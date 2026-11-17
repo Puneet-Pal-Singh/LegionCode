@@ -8,7 +8,9 @@ import {
   ItemIdSchema,
   TurnDiffPayloadSchema,
   TurnIdSchema,
+  type WorkflowDelegation,
 } from "@legioncode/sdk";
+import { DelegationIdSchema } from "@repo/platform-protocol";
 import { createTurnWorkflowProjection } from "@legioncode/sdk";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
@@ -45,6 +47,18 @@ describe("CanonicalWorkflowSurface", () => {
           startedAt: "2026-07-27T10:00:00.000Z",
           completedAt: "2026-07-27T10:00:01.000Z",
         },
+      ],
+      delegations: [
+        {
+          delegationId: DelegationIdSchema.parse("dlg_surface01"),
+          provider: "codex",
+          providerChildId: "provider-child-01",
+          title: "Check build requirements",
+          status: "working",
+          reportedModel: null,
+          firstSequence: 2,
+          lastSequence: 2,
+        } satisfies WorkflowDelegation,
       ],
       terminal: {
         state: "completed" as const,
@@ -104,6 +118,11 @@ describe("CanonicalWorkflowSurface", () => {
       screen.getByTestId("workflow-summary-chevron-down"),
     ).toBeInTheDocument();
     expect(screen.getByText("Read README.md")).toBeInTheDocument();
+    expect(screen.getByText("Check build requirements")).toBeInTheDocument();
+    expect(screen.getByText("Provider managed")).toBeInTheDocument();
+    expect(screen.getByText("Last reported status").parentElement).toHaveTextContent("Working");
+    expect(screen.getByText("Model").parentElement).toHaveTextContent("Not reported");
+    expect(screen.getByText("Child transcript unavailable.")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /read files/i }),
     ).not.toBeInTheDocument();

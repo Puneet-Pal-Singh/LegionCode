@@ -5,6 +5,7 @@ import {
   type LifecycleEvent,
 } from "@repo/platform-protocol";
 import {
+  buildActiveWorkflowTrace,
   buildSegmentTitle,
   groupToolActivity,
 } from "./tool-activity-grouping.js";
@@ -88,15 +89,53 @@ describe("turn workflow projection", () => {
       "git",
       "Git diff",
     );
+    const delegationPayload = {
+      delegationId: "dlg_workflow01",
+      provider: "codex",
+      providerChildId: "provider-child-01",
+      title: "Check build requirements",
+      status: "working",
+      reportedModel: null,
+    };
+    const observed = event(2, "delegation.observed", { payload: delegationPayload });
+    const modelReported = event(4, "delegation.observed", {
+      payload: { ...delegationPayload, reportedModel: "child-model" },
+    });
+    const completed = event(5, "delegation.observed", {
+      payload: { ...delegationPayload, status: "completed" },
+    });
 
     const projection = replayTurnWorkflowProjection(TURN_ID, [
       started,
       started,
+      observed,
+      toolStarted(3, "itm_readnext01", "toolcall_readnext01", "read", "Read build spec"),
+      modelReported,
+      completed,
+      observed,
     ]);
 
-    expect(projection.items).toHaveLength(1);
+    expect(projection.items).toHaveLength(2);
     expect(projection.items[0]?.itemId).toBe("itm_gitcall01");
     expect(projection.items[0]?.sequence).toBe(1);
+    expect(projection.delegations).toEqual([
+      {
+        ...delegationPayload,
+        status: "completed",
+        reportedModel: "child-model",
+        firstSequence: 2,
+        lastSequence: 5,
+      },
+    ]);
+    const segments = groupToolActivity(projection.items, null, projection.delegations);
+    expect(segments.map((segment) => segment.key)).toEqual([
+      "segment:itm_gitcall01",
+      "delegation:dlg_workflow01",
+      "segment:itm_readnext01",
+    ]);
+    expect(buildActiveWorkflowTrace(segments).consumedSegmentKeys).toEqual([
+      "segment:itm_readnext01",
+    ]);
   });
 
   it("keeps distinct repeated Git tool calls auditable", () => {
