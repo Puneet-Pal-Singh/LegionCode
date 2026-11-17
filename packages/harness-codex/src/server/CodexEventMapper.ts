@@ -111,6 +111,8 @@ export function codexEventPayload(
 }
 
 const childId = z.string().min(1).max(256);
+// In Codex 0.167.0, the completion emitter requires AgentStatus::Completed.
+// Interrupted and interacted activities acknowledge control actions.
 const activity = z.object({
   agentThreadId: childId,
   kind: z.enum(["started", "completed"]),
