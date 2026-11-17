@@ -685,3 +685,6 @@ export {
   type UserInputRequest,
   type UserInputResponse,
 } from "./questions.js";
+
+export { DelegationIdSchema, type DelegationId } from "./ids.js";
+export { ObservedDelegationSchema, observedDelegationIdentityInput, type ObservedDelegation } from "./delegation.js";

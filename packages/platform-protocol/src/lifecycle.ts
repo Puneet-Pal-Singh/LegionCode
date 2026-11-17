@@ -8,6 +8,7 @@ import {
   JsonRecordSchema,
   ProtocolTimestampSchema,
 } from "./common.js";
+import { ObservedDelegationSchema } from "./delegation.js";
 import { ProtocolErrorSchema, type ProtocolError } from "./errors.js";
 import {
   ApprovalIdSchema,
@@ -802,6 +803,7 @@ export const LifecycleEventTypeSchema = z.enum([
   "file_change.patch_updated",
   "context_budget.updated",
   "usage.updated",
+  "delegation.observed",
   "harness.activity_measured",
   "harness.provider_limit_notified",
   "context_compaction.requested",
@@ -1195,6 +1197,7 @@ const TurnLifecycleEventSchema = z
       "turn.input.applied",
       "context_budget.updated",
       "usage.updated",
+      "delegation.observed",
       "harness.activity_measured",
       "harness.provider_limit_notified",
       "context_compaction.requested",
@@ -1206,7 +1209,16 @@ const TurnLifecycleEventSchema = z
   })
   .strict();
 
+const DelegationObservedEventSchema = z
+  .object({
+    ...LifecycleEventEnvelopeShape,
+    type: z.literal("delegation.observed"),
+    payload: ObservedDelegationSchema,
+  })
+  .strict();
+
 export const LifecycleEventSchema = z.union([
+  DelegationObservedEventSchema,
   ItemLifecycleEventSchema,
   ItemCompletedEventSchema,
   ItemFailedEventSchema,
