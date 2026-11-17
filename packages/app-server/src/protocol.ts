@@ -889,7 +889,10 @@ export const AppServerFailureResponseSchema = z
   })
   .strict();
 
-export const AppServerResponseSchema = z.union([
+export const AppServerResponseSchema: z.ZodUnion<[
+  typeof AppServerSuccessResponseSchema,
+  typeof AppServerFailureResponseSchema,
+]> = z.union([
   AppServerSuccessResponseSchema,
   AppServerFailureResponseSchema,
 ]);
