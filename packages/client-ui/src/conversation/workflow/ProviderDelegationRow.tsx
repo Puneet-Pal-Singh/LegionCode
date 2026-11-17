@@ -31,6 +31,10 @@ export function ProviderDelegationRow({ delegation }: { delegation: WorkflowDele
             <dd className="inline text-zinc-200">{PROVIDER_LABELS[delegation.provider]}</dd>
           </div>
           <div className="min-w-0 break-words">
+            <dt className="inline">Provider child ID </dt>
+            <dd className="inline text-zinc-200">{delegation.providerChildId}</dd>
+          </div>
+          <div className="min-w-0 break-words">
             <dt className="inline">Model </dt>
             <dd className="inline text-zinc-200">{delegation.reportedModel ?? "Not reported"}</dd>
           </div>
