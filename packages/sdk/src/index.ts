@@ -316,6 +316,7 @@ export {
   workflowPhaseLabel,
   type TurnWorkflowProjection,
   type WorkflowItem,
+  type WorkflowDelegation,
   type WorkflowTerminal,
   type WorkflowTerminalState,
   type WorkflowPhase,

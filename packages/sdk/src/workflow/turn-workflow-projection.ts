@@ -9,6 +9,7 @@ import type {
   ContextBudgetSnapshot,
   ItemId,
   LifecycleEvent,
+  ObservedDelegation,
   TurnDiffPayload,
   TurnId,
   UsageCostSnapshot,
@@ -137,6 +138,11 @@ export interface WorkflowTerminal {
   readonly occurredAt: string;
 }
 
+export interface WorkflowDelegation extends Readonly<ObservedDelegation> {
+  readonly firstSequence: number;
+  readonly lastSequence: number;
+}
+
 export interface TurnWorkflowProjection {
   readonly turnId: TurnId;
   readonly revisionOfTurnId?: TurnId | null;
@@ -149,6 +155,7 @@ export interface TurnWorkflowProjection {
   readonly resumeUnavailableReason: string | null;
   readonly lastSequence: number;
   readonly items: readonly WorkflowItem[];
+  readonly delegations?: readonly WorkflowDelegation[];
   readonly pendingApproval: WorkflowApproval | null;
   readonly terminal: WorkflowTerminal | null;
   readonly turnDiff: TurnDiffPayload | null;
@@ -336,6 +343,8 @@ function applyKnownEvent(
         ...projection,
         usage: readUsage(readPayload(event)),
       };
+    case "delegation.observed":
+      return applyDelegationObservation(projection, event);
     case "context_compaction.requested":
     case "context_compaction.started":
     case "context_compaction.completed":
@@ -354,6 +363,31 @@ function applyKnownEvent(
     default:
       return projection;
   }
+}
+
+function applyDelegationObservation(
+  projection: TurnWorkflowProjection,
+  event: Extract<LifecycleEvent, { type: "delegation.observed" }>,
+): TurnWorkflowProjection {
+  const delegations = projection.delegations ?? [];
+  const previous = delegations.find(
+    (delegation) => delegation.delegationId === event.payload.delegationId,
+  );
+  if (previous && previous.lastSequence >= event.sequence) return projection;
+  const observation: WorkflowDelegation = {
+    ...event.payload,
+    reportedModel: event.payload.reportedModel ?? previous?.reportedModel ?? null,
+    firstSequence: previous?.firstSequence ?? event.sequence,
+    lastSequence: event.sequence,
+  };
+  return {
+    ...projection,
+    delegations: previous
+      ? delegations.map((delegation) =>
+          delegation === previous ? observation : delegation,
+        )
+      : [...delegations, observation],
+  };
 }
 
 function readItemId(event: LifecycleEvent): ItemId | null {

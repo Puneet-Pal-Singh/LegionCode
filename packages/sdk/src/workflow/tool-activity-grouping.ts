@@ -1,4 +1,5 @@
 import type {
+  WorkflowDelegation,
   WorkflowItem,
   WorkflowItemKind,
 } from "./turn-workflow-projection.js";
@@ -11,6 +12,7 @@ export interface ToolActivitySegment {
   readonly children: readonly WorkflowItem[];
   readonly familyLabels: readonly string[];
   readonly isActive: boolean;
+  readonly delegation?: WorkflowDelegation;
 }
 
 export interface ActiveWorkflowTraceProjection {
@@ -32,16 +34,43 @@ const HARD_BOUNDARY_KINDS: ReadonlySet<WorkflowItemKind> = new Set([
 export function groupToolActivity(
   items: readonly WorkflowItem[],
   turnDiff: TurnDiffPayload | null = null,
+  delegations: readonly WorkflowDelegation[] = [],
 ): readonly ToolActivitySegment[] {
   const segments: ToolActivitySegment[] = [];
   let current: ToolActivitySegment | null = null;
+  const pendingDelegations = [...delegations].sort(
+    (left, right) => left.firstSequence - right.firstSequence,
+  );
+  let delegationIndex = 0;
 
   for (const sourceItem of items) {
+    let delegation = pendingDelegations[delegationIndex];
+    while (delegation && delegation.firstSequence < sourceItem.sequence) {
+      segments.push(createDelegationSegment(delegation));
+      current = null;
+      delegation = pendingDelegations[++delegationIndex];
+    }
     const item = enrichEditFromCanonicalTurnDiff(sourceItem, turnDiff);
     current = groupWorkflowItem(segments, current, item);
   }
+  for (const delegation of pendingDelegations.slice(delegationIndex)) {
+    segments.push(createDelegationSegment(delegation));
+  }
 
   return segments;
+}
+
+function createDelegationSegment(
+  delegation: WorkflowDelegation,
+): ToolActivitySegment {
+  return {
+    key: `delegation:${delegation.delegationId}`,
+    reasoning: null,
+    children: [],
+    familyLabels: [],
+    isActive: delegation.status === "working",
+    delegation,
+  };
 }
 
 function groupWorkflowItem(
@@ -303,9 +332,10 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
 export function buildActiveWorkflowTrace(
   segments: readonly ToolActivitySegment[],
 ): ActiveWorkflowTraceProjection {
-  const activeSegment = [...segments]
+  const lastActivity = [...segments]
     .reverse()
-    .find((segment) => segment.children.some(isActiveToolItem));
+    .find((segment) => segment.delegation || segment.children.some(isActiveToolItem));
+  const activeSegment = lastActivity?.delegation ? undefined : lastActivity;
   const currentSegments = collectCurrentTraceSegments(segments);
   // A permission request has its own history row, while its original tool
   // remains active until the tool's canonical completion event arrives.
@@ -372,6 +402,7 @@ function collectCurrentTraceSegments(
   const current: ToolActivitySegment[] = [];
   for (let index = segments.length - 1; index >= 0; index -= 1) {
     const segment = segments[index]!;
+    if (segment.delegation) break;
     if (
       segment.children.some(
         (item) => item.kind === "commentary" || item.kind === "reasoning",
