@@ -1,5 +1,6 @@
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
+import { ProviderDelegationRow } from "./ProviderDelegationRow.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
@@ -58,7 +59,9 @@ export function WorkflowTimeline({
   return (
     <div className="space-y-3" data-testid="workflow-tool-viewport">
       {segments.map((segment) =>
-        activeTrace?.consumedSegmentKeys.includes(segment.key) ? null : (
+        segment.delegation ? (
+          <ProviderDelegationRow key={segment.key} delegation={segment.delegation} />
+        ) : activeTrace?.consumedSegmentKeys.includes(segment.key) ? null : (
           <WorkflowSegment
             key={segment.key}
             segment={segment}
