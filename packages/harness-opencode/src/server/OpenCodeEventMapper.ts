@@ -10,6 +10,9 @@ import type {
 } from "@opencode/client";
 import {
   ApprovalIdSchema,
+  DelegationIdSchema,
+  observedDelegationIdentityInput,
+  type ObservedDelegation,
   ItemIdSchema,
   JsonRecordSchema,
   ToolCallIdSchema,
@@ -44,6 +47,7 @@ type MappedRequest = Readonly<{
 /** Native translation only. Host journals payloads; runtime validates and appends them. */
 export class OpenCodeEventMapper {
   private readonly tools = new Map<string, { name: string; called: boolean }>();
+  private readonly childTitles = new Map<string, string>();
   private readonly rootText = new Map<string, string>();
   private readonly usage: OpenCodeUsageReader;
   private pendingTerminal: Terminal | undefined;
@@ -202,6 +206,18 @@ export class OpenCodeEventMapper {
     event: OpenCodeEvent,
   ): ReadonlyArray<HarnessObservationPayload> {
     switch (event.type) {
+      case "session.created": {
+        if (event.data.parentID !== this.options.session.externalSessionId)
+          return [];
+        const { sessionID } = event.data;
+        const title =
+          event.data.title?.trim().slice(0, 256) || "OpenCode subagent";
+        if (this.childTitles.has(sessionID)) return [];
+        if (!validNativeEvent(event) || this.childTitles.size >= 1000)
+          throw new OpenCodeTransportError("child session evidence", true);
+        this.childTitles.set(sessionID, title);
+        return this.observeChild(sessionID, "unknown");
+      }
       case "session.permissions":
         if (
           !sameNativePermissions(
@@ -212,21 +228,20 @@ export class OpenCodeEventMapper {
           throw new OpenCodeTransportError("native policy changed", true);
         return [];
       case "session.execution.started":
-        if (event.data.sessionID === this.options.session.externalSessionId) {
-          if (
-            this.rootExecutionActive ||
-            (this.pendingTerminal &&
-              this.pendingTerminal.status !== "completed")
-          )
-            throw new OpenCodeTransportError(
-              "unexpected root execution transition",
-              true,
-            );
-          // Native child/background wakeups can open another busy period for
-          // this same admitted prompt. No prompt is resent or session resumed.
-          this.rootExecutionActive = true;
-          this.pendingTerminal = undefined;
-        }
+        if (event.data.sessionID !== this.options.session.externalSessionId)
+          return this.observeChild(event.data.sessionID, "working");
+        if (
+          this.rootExecutionActive ||
+          (this.pendingTerminal && this.pendingTerminal.status !== "completed")
+        )
+          throw new OpenCodeTransportError(
+            "unexpected root execution transition",
+            true,
+          );
+        // Native child/background wakeups can open another busy period for
+        // this same admitted prompt. No prompt is resent or session resumed.
+        this.rootExecutionActive = true;
+        this.pendingTerminal = undefined;
         return [];
       case "session.moved":
         throw new OpenCodeTransportError("native workspace changed", true);
@@ -387,7 +402,10 @@ export class OpenCodeEventMapper {
             authOwnerGeneration: this.options.selection.authOwnerGeneration,
           },
         });
-        if (payload.kind !== "approval_requested" || payload.request.itemId === null)
+        if (
+          payload.kind !== "approval_requested" ||
+          payload.request.itemId === null
+        )
           throw new OpenCodeTransportError("permission mapping", true);
         this.rememberRequest({
           requestType: "approval",
@@ -452,8 +470,14 @@ export class OpenCodeEventMapper {
       case "session.execution.succeeded":
       case "session.execution.failed":
       case "session.execution.interrupted": {
-        if (event.data.sessionID !== this.options.session.externalSessionId)
-          return [];
+        if (event.data.sessionID !== this.options.session.externalSessionId) {
+          const status = {
+            "session.execution.succeeded": "completed",
+            "session.execution.failed": "failed",
+            "session.execution.interrupted": "interrupted",
+          } as const;
+          return this.observeChild(event.data.sessionID, status[event.type]);
+        }
         if (this.pendingTerminal || !this.rootExecutionActive)
           throw new OpenCodeTransportError("duplicate native terminal", true);
         this.rootExecutionActive = false;
@@ -478,6 +502,37 @@ export class OpenCodeEventMapper {
       default:
         return [];
     }
+  }
+
+  private observeChild(
+    providerChildId: string,
+    status: ObservedDelegation["status"],
+  ): ReadonlyArray<HarnessObservationPayload> {
+    const title = this.childTitles.get(providerChildId);
+    if (!title) return [];
+    const provider = "opencode";
+    const digest = createHash("sha256")
+      .update(
+        observedDelegationIdentityInput(
+          provider,
+          this.options.session.runAttemptId,
+          providerChildId,
+        ),
+      )
+      .digest("hex");
+    return [
+      {
+        kind: "delegation_observed",
+        delegation: {
+          delegationId: DelegationIdSchema.parse(`dlg_${digest}`),
+          provider,
+          providerChildId,
+          title,
+          status,
+          reportedModel: null,
+        },
+      },
+    ];
   }
 
   private rememberRequest(request: MappedRequest): void {
