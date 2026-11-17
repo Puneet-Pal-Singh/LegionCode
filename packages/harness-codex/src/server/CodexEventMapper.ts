@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { ItemIdSchema, ToolCallIdSchema } from "@repo/platform-protocol";
+import {
+  DelegationIdSchema,
+  ItemIdSchema,
+  observedDelegationIdentityInput,
+  ToolCallIdSchema,
+  type ObservedDelegation,
+} from "@repo/platform-protocol";
 import type { HarnessObservationPayload } from "@repo/worker-protocol";
 import { codexTurnUsage } from "./CodexUsageReader.js";
 
@@ -30,11 +36,15 @@ export function codexEventPayload(
     return { kind: "usage", usage: codexTurnUsage(value.tokenUsage, model) };
   }
   if (method !== "item/started" && method !== "item/completed") return null;
-  const { item } = nativeIdentity
+  const { threadId, item } = nativeIdentity
     .extend({
       item: z.object({ id: z.string().min(1), type: z.string() }).passthrough(),
     })
     .parse(raw);
+  if (method === "item/completed") {
+    const delegation = codexDelegation(item, threadId, attempt);
+    if (delegation) return { kind: "delegation_observed", delegation };
+  }
   const itemId = codexItemId(attempt, item.id);
   if (item.type === "agentMessage" && method === "item/completed") {
     return {
@@ -97,5 +107,72 @@ export function codexEventPayload(
               .max(1_048_576)
               .parse(JSON.stringify(item.result ?? null))
           : "",
+  };
+}
+
+const childId = z.string().min(1).max(256);
+const activity = z.object({
+  agentThreadId: childId,
+  kind: z.enum(["started", "completed"]),
+  model: z.string().min(1).max(192).nullish(),
+});
+const spawn = z.object({
+  tool: z.literal("spawnAgent"),
+  senderThreadId: childId,
+  status: z.literal("completed"),
+  receiverThreadIds: z.tuple([childId]),
+  agentsStates: z.record(z.object({ status: z.string() })),
+});
+const spawnStatuses: Readonly<Record<string, ObservedDelegation["status"]>> = {
+  pendingInit: "working",
+  running: "working",
+  completed: "completed",
+  errored: "failed",
+  interrupted: "interrupted",
+};
+
+function codexDelegation(
+  item: { type: string },
+  parentId: string,
+  attempt: string,
+): ObservedDelegation | null {
+  let providerChildId: string;
+  let status: ObservedDelegation["status"];
+  let reportedModel: string | null = null;
+  if (item.type === "subAgentActivity") {
+    const evidence = activity.safeParse(item);
+    if (!evidence.success) return null;
+    const { agentThreadId, kind, model } = evidence.data;
+    providerChildId = agentThreadId;
+    status = kind === "started" ? "working" : kind;
+    reportedModel = kind === "started" ? (model ?? null) : null;
+  } else if (item.type === "collabAgentToolCall") {
+    const evidence = spawn.safeParse(item);
+    if (!evidence.success || evidence.data.senderThreadId !== parentId)
+      return null;
+    providerChildId = evidence.data.receiverThreadIds[0];
+    const childStatus = evidence.data.agentsStates[providerChildId]?.status;
+    status =
+      childStatus && Object.hasOwn(spawnStatuses, childStatus)
+        ? (spawnStatuses[childStatus] ?? "unknown")
+        : "unknown";
+  } else {
+    return null;
+  }
+  if (providerChildId === parentId) return null;
+  const provider = "codex";
+  return {
+    delegationId: DelegationIdSchema.parse(
+      `dlg_${createHash("sha256")
+        .update(
+          observedDelegationIdentityInput(provider, attempt, providerChildId),
+        )
+        .digest("hex")}`,
+    ),
+    provider,
+    providerChildId,
+    status,
+    reportedModel,
+    title: "Codex subagent",
   };
 }
