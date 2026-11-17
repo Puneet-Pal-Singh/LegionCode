@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { lstat, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,10 +16,16 @@ import { LocalThreadService } from "./local-threads.js";
 import { LocalWorkspaceService } from "./local-workspace.js";
 import { LocalPersistence } from "@repo/event-store/local";
 import { LocalPersistenceError } from "@repo/event-store/errors";
+import { HarnessObservationIngestor, RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 import {
   EVENT_SCHEMA_VERSION,
+  HarnessSelectionSchema,
   LifecycleEventSchema,
   createTurnId,
+  observedDelegationIdentityInput,
+  ObservedDelegationSchema,
+  type LifecycleEvent,
+  type TurnAdmission,
   ModelIdSchema,
   ProviderIdSchema,
   WorkerIdSchema,
@@ -26,6 +33,7 @@ import {
   LocalWorkspaceGrantSchema,
   PlatformEventSchema,
   ThreadSchema,
+  TurnAdmissionSchema,
 } from "@repo/platform-protocol";
 import { getBuiltinRegistry, builtinProviderRegistry } from "@repo/provider-core";
 
@@ -68,43 +76,52 @@ describe("local App Server HTTP integration", () => {
     });
 
     await close(firstServer);
-    // Seed canonical admissions and runtime envelopes; no provider executes.
     const replayThread = ThreadSchema.parse((created as { result: { thread: unknown } }).result.thread);
     const admissionInput = {
       thread: replayThread, workspaceId: replayThread.workspaceId,
-      clientRequestId: "runtime-replay-completed", prompt: "Replay fixture",
+      clientRequestId: "runtime-replay-parent", prompt: "Replay fixture",
       providerId: ProviderIdSchema.parse("openai"), modelId: ModelIdSchema.parse("gpt-4o"),
       workerId: WorkerIdSchema.parse("worker_localreplayfixture"),
       permissionProfileId: PermissionProfileIdSchema.parse("perm_localreplayfixture"),
     };
-    const completedAdmission = createLocalTurnAdmission(admissionInput);
-    const turnId = completedAdmission.turn.id;
-    const runAttemptId = completedAdmission.runAttemptId;
-    const events = (["turn.queued", "turn.started", "turn.completed"] as const).map((type, index) =>
-      LifecycleEventSchema.parse({
-        eventId: `evt_${crypto.randomUUID().replaceAll("-", "")}`,
-        threadId, turnId, runAttemptId, sequence: index + 1,
-        idempotencyKey: `runtime-replay:${index + 1}`,
-        producer: { kind: "runtime_kernel", id: admissionInput.workerId },
-        schemaVersion: 1, createdAt: new Date().toISOString(), type,
-        payload: type === "turn.completed" ? { outcome: { status: "completed" } } : {},
-      }),
-    );
+    const persisted = new LocalPersistence({ storageDirectory });
+    const draftAdmission = createLocalTurnAdmission(admissionInput);
+    const harnessSelection = {
+      environmentId: persisted.environmentId,
+      selectionRevision: 1,
+      selection: { harness: "codex" as const, instanceId: "fixture-instance", connectionId: "fixture-connection", modelId: draftAdmission.run.modelId },
+    };
+    const parentAdmission = TurnAdmissionSchema.parse({
+      ...draftAdmission,
+      run: { ...draftAdmission.run, harnessSelection },
+      userMessage: { ...draftAdmission.userMessage, content: { ...draftAdmission.userMessage.content, harnessSelection } },
+    });
+    const turnId = parentAdmission.turn.id;
+    const runAttemptId = parentAdmission.runAttemptId;
     const unfinishedAdmission = createLocalTurnAdmission({
       ...admissionInput, clientRequestId: "runtime-replay-unfinished",
-      thread: { ...replayThread, activeLeafItemId: completedAdmission.userMessage.id, lastTerminalTurnId: turnId },
+      thread: { ...replayThread, activeLeafItemId: parentAdmission.userMessage.id, lastTerminalTurnId: turnId },
     });
     const unfinishedTurnId = unfinishedAdmission.turn.id;
     const unfinished = LifecycleEventSchema.parse({
-      ...events[0],
       eventId: `evt_${crypto.randomUUID().replaceAll("-", "")}`,
-      turnId: unfinishedTurnId,
-      runAttemptId: unfinishedAdmission.runAttemptId,
+      threadId, turnId: unfinishedTurnId, runAttemptId: unfinishedAdmission.runAttemptId,
+      sequence: 1, idempotencyKey: "runtime-replay:unfinished",
+      producer: { kind: "runtime_kernel", id: admissionInput.workerId },
+      schemaVersion: 1, createdAt: new Date().toISOString(), type: "turn.queued", payload: {},
     });
-    const persisted = new LocalPersistence({ storageDirectory });
+    let events: readonly LifecycleEvent[];
     try {
-      await persisted.turnAdmissions.admit(completedAdmission);
-      await persisted.lifecycleEvents.appendBatch(events);
+      await persisted.turnAdmissions.admit(parentAdmission);
+      const lifecycle = new RuntimeLifecycleCoordinator({
+        threadId: replayThread.id, turnId, runAttemptId, workspaceId: replayThread.workspaceId,
+        producerId: admissionInput.workerId, sink: persisted.lifecycleEvents,
+        clock: { now: () => new Date().toISOString() },
+      });
+      await lifecycle.start();
+      await ingestProviderDelegation(persisted, parentAdmission, lifecycle);
+      await lifecycle.interrupt("Finish replay fixture");
+      events = (await persisted.lifecycleEvents.replay({ turnId, afterSequence: null, limit: 30 })).events;
       await persisted.turnAdmissions.admit(unfinishedAdmission);
       await persisted.lifecycleEvents.append(unfinished);
     } finally { persisted.close(); }
@@ -120,10 +137,16 @@ describe("local App Server HTTP integration", () => {
     await expect(send(restartedUrl, "turn/lifecycleEvents", { turnId, limit: 2 })).resolves.toMatchObject({
       ok: true, result: { events: events.slice(0, 2), nextSequence: 2 },
     });
-    await expect(send(restartedUrl, "turn/lifecycleEvents", { turnId, afterSequence: 2 })).resolves.toMatchObject({
-      ok: true, result: { events: events.slice(2), nextSequence: 3 },
+    await expect(send(restartedUrl, "turn/lifecycleEvents", { turnId, afterSequence: 3, limit: 1 })).resolves.toMatchObject({
+      ok: true, result: { events: [expect.objectContaining({ type: "delegation.observed", payload: expect.objectContaining({ status: "working", reportedModel: null }) })], nextSequence: 4 },
     });
-    await expect(send(restartedUrl, "turn/lifecycleEvents", { turnId, afterSequence: 3 })).resolves.toMatchObject({
+    await expect(send(restartedUrl, "turn/lifecycleEvents", { turnId, afterSequence: 4, limit: 1 })).resolves.toMatchObject({
+      ok: true, result: { events: [expect.objectContaining({ type: "delegation.observed", payload: expect.objectContaining({ status: "completed", reportedModel: null }) })], nextSequence: 5 },
+    });
+    await expect(send(restartedUrl, "turn/lifecycleEvents", { turnId, afterSequence: 5 })).resolves.toMatchObject({
+      ok: true, result: { events: events.slice(5), nextSequence: events.length },
+    });
+    await expect(send(restartedUrl, "turn/lifecycleEvents", { turnId, afterSequence: events.length })).resolves.toMatchObject({
       ok: true, result: { events: [], nextSequence: null },
     });
     await expect(send(restartedUrl, "turn/lifecycleEvents", { turnId: createTurnId() })).resolves.toMatchObject({
@@ -134,7 +157,7 @@ describe("local App Server HTTP integration", () => {
     });
     const otherWorkspace = await fixture();
     await send(restartedUrl, "workspace/grant", { path: otherWorkspace.workspacePath });
-    await send(restartedUrl, "workspace/revoke", { workspaceId: completedAdmission.run.workspaceId });
+    await send(restartedUrl, "workspace/revoke", { workspaceId: parentAdmission.run.workspaceId });
     await expect(send(restartedUrl, "turn/lifecycleEvents", { turnId })).resolves.toMatchObject({
       ok: false, error: { code: "not_found" },
     });
@@ -424,6 +447,53 @@ describe("local App Server HTTP integration", () => {
     expect(persistedBytes.toString("utf8")).not.toContain(secretSentinel);
   });
 });
+
+async function ingestProviderDelegation(
+  persistence: LocalPersistence,
+  admission: TurnAdmission,
+  lifecycle: RuntimeLifecycleCoordinator,
+) {
+  const { id: runId, userId, workspaceId, threadId, permissionProfileId, harnessSelection } = admission.run;
+  const turnId = admission.turn.id;
+  const runAttemptId = admission.runAttemptId;
+  const selection = HarnessSelectionSchema.parse({
+    ...harnessSelection?.selection, userId, workspaceId, threadId, runId, turnId, runAttemptId,
+    environmentId: harnessSelection?.environmentId, selectionRevision: harnessSelection?.selectionRevision,
+    workspaceGrantId: workspaceId, authOwnerGeneration: 1, policyId: permissionProfileId, policyRevision: "1",
+    billingSource: "external", runtimeVersion: "fixture", protocolVersion: "fixture", transport: "codex_app_server_stdio",
+  });
+  const stored = { userId, sessionId: threadId, runId, workspaceId, threadId, turnId, runAttemptId, selectionJson: JSON.stringify(selection) };
+  const origin = {
+    instanceId: selection.instanceId, externalSessionId: "fixture-provider-parent",
+    processGeneration: crypto.randomUUID(), authOwnerGeneration: selection.authOwnerGeneration,
+  };
+  const { instanceId, externalSessionId, processGeneration } = origin;
+  const session = { runAttemptId, instanceId, externalSessionId, processGeneration };
+  await persistence.harnessBindings.freezeAndClaim({ selection: stored, claimId: "fixture-claim" });
+  await persistence.harnessBindings.attach({ selection: stored, origin, expectedProcessGeneration: null });
+  const observations = persistence.createHarnessObservationCommitPort(stored);
+  const ingestor = new HarnessObservationIngestor({
+    selection, session, lifecycle, persistence: observations,
+    onApproval: vi.fn(), onUserInput: vi.fn(), onWithdrawal: vi.fn(),
+  });
+  const providerChildId = "fixture-provider-child";
+  const identity = observedDelegationIdentityInput("codex", runAttemptId, providerChildId);
+  const delegation = {
+    delegationId: `dlg_${createHash("sha256").update(identity).digest("hex")}`,
+    provider: "codex", providerChildId, title: "Inspect event replay", reportedModel: null,
+  };
+  const working = {
+    session, sequence: 1, externalTurnId: "fixture-provider-turn",
+    payload: { kind: "delegation_observed" as const, delegation: ObservedDelegationSchema.parse({ ...delegation, status: "working" }) },
+  };
+  await expect(observations.commit({ observation: working, events: [] })).rejects.toMatchObject({ code: "corrupt" });
+  await expect(ingestor.observe(working)).resolves.toMatchObject({ committedSequence: 1 });
+  await expect(ingestor.observe(working)).resolves.toMatchObject({ committedSequence: 1 });
+  await expect(ingestor.observe({
+    ...working, sequence: 2,
+    payload: { ...working.payload, delegation: { ...delegation, status: "completed" } },
+  })).resolves.toMatchObject({ committedSequence: 2 });
+}
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "legioncode-app-server-http-"));
