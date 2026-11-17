@@ -262,7 +262,12 @@ export class OpenCodeEventMapper {
       case "session.model.selected":
       case "session.step.started": {
         const { sessionID, model } = event.data;
-        if (model.providerID !== this.options.model.providerID) {
+        // Descendant usage is aggregated under this exact admitted model.
+        if (
+          model.providerID !== this.options.model.providerID ||
+          model.id !== this.options.model.id ||
+          model.variant !== this.options.model.variant
+        ) {
           throw new OpenCodeTransportError("selected model changed", true);
         }
         if (sessionID !== this.options.session.externalSessionId) {
@@ -276,12 +281,6 @@ export class OpenCodeEventMapper {
           const reportedModel = `${model.providerID}/${model.id}`;
           if (reportedModel.length > 192) return [];
           return this.observeChild(sessionID, { reportedModel });
-        }
-        if (
-          model.id !== this.options.model.id ||
-          model.variant !== this.options.model.variant
-        ) {
-          throw new OpenCodeTransportError("selected model changed", true);
         }
         return [];
       }
