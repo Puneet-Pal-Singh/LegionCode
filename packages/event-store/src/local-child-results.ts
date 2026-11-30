@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { LifecycleEventSchema, type EventId, type LifecycleEvent } from "@repo/platform-protocol";
+import { LifecycleEventSchema, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
@@ -12,6 +12,8 @@ import { LOCAL_CHILD_RESULT_ARTIFACT_PREFIX, putChildResultArtifactWithin, readC
 import {
   LocalChildResultArtifactSchema,
   LocalChildResultBindingSchema,
+  LocalChildResultBindingRequestSchema,
+  LocalChildResultRootEpochSchema,
   type LocalChildResultArtifact,
   type LocalChildResultBinding,
   type LocalChildResultInput,
@@ -21,14 +23,17 @@ const BINDING_PREFIX = "local_child_result_binding_v1:";
 const ROOT_PREFIX = "local_child_result_root_v1:";
 const RootInputSchema = z.object({
   root: LocalTurnArtifactScopeSchema,
-  rootEpoch: LocalChildResultBindingSchema.shape.rootEpoch,
+  rootEpoch: LocalChildResultRootEpochSchema,
 }).strict();
 const RootSealReasonSchema = z.enum(["stopped", "finalizing"]);
 const RootRecordSchema = RootInputSchema.extend({ seal: RootSealReasonSchema.nullable() });
 type RootInput = z.infer<typeof RootInputSchema>;
 type Terminal = Extract<LifecycleEvent, { type: "turn.completed" | "turn.failed" | "turn.interrupted" }>;
-type BindingInput = Omit<LocalChildResultBinding, "bindingId">;
+type BindingInput = z.infer<typeof LocalChildResultBindingRequestSchema>;
+type BindingReceipt = { status: "registered" | "existing"; binding: LocalChildResultBinding };
 type StoredValue = { value: string };
+// Reserved lineage name, used only by the private writer until Native registers the tool.
+const SPAWN_TOOL = "subagent_spawn";
 
 /** Private coordinator sink on LocalPersistence's exclusively owned connection. */
 export class LocalChildResults {
@@ -44,7 +49,7 @@ export class LocalChildResults {
   initialize(): void {
     this.guard(() => this.database.transaction(() => {
       for (const result of this.inputs.listAllChildResultsWithin()) {
-        const binding = this.requireInput(result.binding.parent, result);
+        const binding = this.requireInput(result.binding.parent, result, "inventory");
         readChildResultArtifact(this.database, binding, result.artifact);
       }
     })());
@@ -77,10 +82,10 @@ export class LocalChildResults {
     });
   }
 
-  async bind(input: BindingInput): Promise<LocalChildResultBinding> {
-    const candidate = LocalChildResultBindingSchema.parse({ ...input, bindingId: randomUUID() });
+  async bind(input: BindingInput): Promise<BindingReceipt> {
+    const requested = LocalChildResultBindingRequestSchema.parse(input);
     return this.write(() => {
-      const { root, parent, child } = candidate;
+      const { root, parent, child, parentToolCallId } = requested;
       const parentAdmission = this.requireAdmission(parent);
       const childAdmission = this.requireAdmission(child);
       if (!same(root, parent) || parent.threadId === child.threadId ||
@@ -89,19 +94,19 @@ export class LocalChildResults {
           parentAdmission.run.modelId !== childAdmission.run.modelId)
         throw conflict("Attached child differs from its exact root scope");
       const key = bindingKey(child.turnId);
-      const rootRecord = this.requireRoot(candidate);
-      const credential = this.admissions.readCredentialAcquisition(parent);
-      if (!credential || !this.admissions.matchesCredentialAcquisition(child, credential))
-        throw conflict("Child admission does not share the root credential capture");
+      const rootRecord = this.requireRoot(requested);
+      this.requireCredential(requested);
+      const spawn = this.requireSpawnCall(parent, parentToolCallId);
+      const candidate = { ...requested, bindingId: randomUUID(), parentToolStartedEventId: spawn.eventId };
       const existing = this.readBinding(key);
       if (existing) {
         if (!same(existing, { ...candidate, bindingId: existing.bindingId }))
           throw conflict("Child already has a different delegation binding");
-        return existing;
+        return { status: "existing", binding: existing };
       }
       this.requireRunningRoot(parent);
-      if (rootRecord.seal !== null || this.latest(child) !== null)
-        throw conflict("Attaching a child requires an active root and an unstarted child");
+      if (rootRecord.seal !== null || this.latest(child) !== null || spawn.settled)
+        throw conflict("Attaching a child requires an active root, open spawn call and unstarted child");
       const siblings = this.database.prepare(`
         SELECT value FROM metadata WHERE substr(key,1,?)=? AND
         (json_extract(CASE WHEN json_valid(value) THEN value END,'$.delegationId')=?
@@ -110,11 +115,12 @@ export class LocalChildResults {
       for (const row of siblings) {
         const sibling = LocalChildResultBindingSchema.parse(JSON.parse(row.value));
         if (sibling.delegationId === candidate.delegationId ||
+            (same(sibling.parent, parent) && sibling.parentToolCallId === candidate.parentToolCallId) ||
             !same(sibling.root, root) || sibling.rootEpoch !== candidate.rootEpoch)
-          throw conflict("Delegation identity or root epoch conflicts with existing binding");
+          throw conflict("Delegation, spawn call or root epoch conflicts with existing binding");
       }
       this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(key, JSON.stringify(candidate));
-      return candidate;
+      return { status: "registered", binding: candidate };
     });
   }
 
@@ -179,7 +185,10 @@ export class LocalChildResults {
       const status = terminal.payload.outcome.status;
       const parentTerminal = this.latest(binding.parent);
       const root = this.requireRoot(binding);
-      const disposition = root.seal === "stopped" ? "root_stopped" : isTerminal(parentTerminal) ? "parent_terminal" : null;
+      const spawn = this.requireBindingSpawnCall(binding);
+      const disposition = root.seal === "stopped" ? "root_stopped"
+        : isTerminal(parentTerminal) ? "parent_terminal"
+        : spawn.failed ? "spawn_unavailable" : null;
       this.inputs.admitChildResultWithin({ kind: "child_result", binding, artifact, status }, disposition);
       return appended;
     });
@@ -232,7 +241,7 @@ export class LocalChildResults {
       const artifacts = rows.map((row) => {
         const record = validateChildResultArtifact(row.key, row.value);
         if (!same(record.binding.root, scope)) throw conflict("Artifact debt escaped its exact root");
-        this.requireBinding(record.binding);
+        this.requireBinding(record.binding, "inventory");
         return { binding: record.binding, artifact: record.artifact };
       });
       return { artifacts, nextArtifactId: artifacts.at(-1)?.artifact.artifactId ?? null };
@@ -246,8 +255,8 @@ export class LocalChildResults {
       throw conflict("Bound child terminal requires same-writer result settlement");
   }
 
-  private requireInput(parent: LocalTurnArtifactScope, input: LocalChildResultInput) {
-    const binding = this.requireBinding(input.binding);
+  private requireInput(parent: LocalTurnArtifactScope, input: LocalChildResultInput, mode: "active" | "inventory" = "active") {
+    const binding = this.requireBinding(input.binding, mode);
     const terminal = this.latest(binding.child);
     if (!same(parent, binding.parent) || !isTerminal(terminal) ||
         terminal.eventId !== input.artifact.terminalEventId || terminal.payload.outcome.status !== input.status)
@@ -255,14 +264,51 @@ export class LocalChildResults {
     return binding;
   }
 
-  private requireBinding(value: LocalChildResultBinding) {
+  private requireBinding(value: LocalChildResultBinding, mode: "active" | "inventory" = "active") {
     const binding = LocalChildResultBindingSchema.parse(value);
     const stored = this.readBinding(bindingKey(binding.child.turnId));
     if (!stored || !same(stored, binding)) throw conflict("Child result binding is missing or changed");
     this.requireAdmission(stored.parent);
     this.requireAdmission(stored.child);
     this.requireRoot({ root: stored.root, rootEpoch: stored.rootEpoch });
+    if (mode === "active" || stored.parentToolCallId !== undefined) {
+      this.requireCredential(stored);
+      this.requireBindingSpawnCall(stored);
+    }
     return stored;
+  }
+
+  private requireCredential({ parent, child }: Pick<LocalChildResultBinding, "parent" | "child">) {
+    const credential = this.admissions.readCredentialAcquisition(parent);
+    if (!credential || !this.admissions.matchesCredentialAcquisition(child, credential))
+      throw conflict("Child admission does not share the root credential capture");
+  }
+
+  private requireBindingSpawnCall(binding: LocalChildResultBinding) {
+    if (!binding.parentToolCallId || !binding.parentToolStartedEventId)
+      throw conflict("Child binding predates canonical spawn lineage");
+    const spawn = this.requireSpawnCall(binding.parent, binding.parentToolCallId);
+    if (spawn.eventId !== binding.parentToolStartedEventId)
+      throw conflict("Child binding spawn start event has changed");
+    return spawn;
+  }
+
+  private requireSpawnCall(parent: LocalTurnArtifactScope, parentToolCallId: ToolCallId) {
+    const rows = this.database.prepare(`SELECT event_json FROM events WHERE family='lifecycle' AND stream_type='turn'
+      AND stream_id=? AND json_extract(event_json,'$.toolCallId')=?
+      AND json_extract(event_json,'$.type') IN ('tool_call.started','tool_call.completed','tool_call.failed',
+        'tool_call.declined','tool_call.interrupted') ORDER BY sequence LIMIT 3`)
+      .all(parent.turnId, parentToolCallId) as { event_json: string }[];
+    const events = rows.map(({ event_json }) => LifecycleEventSchema.parse(JSON.parse(event_json)));
+    this.assertEvents(parent, events);
+    const [started, settled] = events;
+    if (events.some((event) => event.producer.kind !== "runtime_kernel") ||
+        started?.type !== "tool_call.started" || started.payload.toolName !== SPAWN_TOOL || events.length > 2 ||
+        (settled && (!isSpawnSettlement(settled) || settled.itemId !== started.itemId ||
+          (settled.payload.toolName !== undefined && settled.payload.toolName !== SPAWN_TOOL) ||
+          (settled.payload.callBatchId !== undefined && settled.payload.callBatchId !== started.payload.callBatchId))))
+      throw conflict("Child binding has no exact canonical parent spawn call");
+    return { eventId: started.eventId, settled: settled !== undefined, failed: settled !== undefined && settled.type !== "tool_call.completed" };
   }
 
   private readRoot(turnId: LocalTurnArtifactScope["turnId"]) {
@@ -350,6 +396,11 @@ export class LocalChildResults {
 
 function bindingKey(turnId: LocalTurnArtifactScope["turnId"]): string {
   return BINDING_PREFIX + turnId;
+}
+
+function isSpawnSettlement(event: LifecycleEvent) {
+  return event.type === "tool_call.completed" || event.type === "tool_call.failed" ||
+    event.type === "tool_call.declined" || event.type === "tool_call.interrupted";
 }
 function isTerminal(event: LifecycleEvent | null | undefined): event is Terminal {
   return event?.type === "turn.completed" || event?.type === "turn.failed" || event?.type === "turn.interrupted";

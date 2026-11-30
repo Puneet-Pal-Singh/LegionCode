@@ -36,7 +36,7 @@ const RecordSchema = ThreadInputQueueItemSchema.extend({
 type Row = { item_id: string; thread_id: string; user_id: string; workspace_id: string; client_input_id: string;
   order_number: number; version: number; state: StoredThreadInput["state"]; delivery: StoredThreadInput["delivery"] | "child_result"; record_json: string };
 type State = { thread_id: string; user_id: string; workspace_id: string; revision: number; next_order: number; paused: number; pause_reason: string | null };
-const ChildResultDispositionSchema = z.enum(["root_stopped", "parent_terminal"]);
+const ChildResultDispositionSchema = z.enum(["root_stopped", "parent_terminal", "spawn_unavailable"]);
 type ChildResultDisposition = z.infer<typeof ChildResultDispositionSchema>;
 const StoredChildResultSchema = LocalChildResultInputSchema.extend({ disposition: ChildResultDispositionSchema.nullable() });
 export type LocalQueuedInputStart = ThreadInputScope & {
@@ -167,7 +167,9 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     if (!this.database.inTransaction) throw corrupt("Child result read requires the existing SQLite transaction");
     const rows = this.database.prepare(`SELECT * FROM local_thread_inputs WHERE thread_id=? AND delivery='child_result'
       AND state='pending' AND order_number>? AND json_extract(record_json,'$.binding.parent.turnId')=?
-      AND json_extract(record_json,'$.binding.parent.runAttemptId')=? ORDER BY order_number LIMIT ?`)
+      AND json_extract(record_json,'$.binding.parent.runAttemptId')=?
+      AND json_extract(record_json,'$.binding.parentToolCallId') IS NOT NULL
+      AND json_extract(record_json,'$.binding.parentToolStartedEventId') IS NOT NULL ORDER BY order_number LIMIT ?`)
       .all(parent.threadId, afterOrder, parent.turnId, parent.runAttemptId, limit) as Row[];
     return rows.map(parseChildResultRow);
   }
@@ -183,14 +185,16 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
   disposeChildResultsWithin(
     parent: Pick<LocalChildResultInput["binding"]["parent"], "threadId" | "turnId" | "runAttemptId">,
     reason: ChildResultDisposition,
+    parentToolCallId: string | null = null,
   ): void {
     if (!this.database.inTransaction) throw corrupt("Child result disposition requires the existing SQLite transaction");
     this.database.prepare(`UPDATE local_thread_inputs SET state='cancelled',version=version+1,
       record_json=json_set(record_json,'$.disposition',?)
       WHERE thread_id=? AND delivery='child_result' AND state='pending'
       AND json_extract(record_json,'$.binding.parent.turnId')=?
-      AND json_extract(record_json,'$.binding.parent.runAttemptId')=?`)
-      .run(reason, parent.threadId, parent.turnId, parent.runAttemptId);
+      AND json_extract(record_json,'$.binding.parent.runAttemptId')=?
+      AND (? IS NULL OR json_extract(record_json,'$.binding.parentToolCallId')=?)`)
+      .run(reason, parent.threadId, parent.turnId, parent.runAttemptId, parentToolCallId, parentToolCallId);
   }
 
   async enqueue(input: CreateThreadInput) {
@@ -350,6 +354,10 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     if (event.threadId !== admission.run.threadId || event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId)
       throw corrupt("Input projection lifecycle has a foreign scope or producer");
     if (event.type === "turn.started") { if (this.state(scope)) this.bump(scope); return; }
+    if (event.producer.kind === "runtime_kernel" && (event.type === "tool_call.failed" ||
+        event.type === "tool_call.declined" || event.type === "tool_call.interrupted")) {
+      this.disposeChildResultsWithin(event, "spawn_unavailable", event.toolCallId);
+    }
     if (event.type === "turn.input.accepted" || event.type === "turn.input.applied") {
       const item = this.get(scope, event.payload.inputId);
       if (!item || item.delivery !== "steer" || item.targetTurnId !== event.turnId || item.targetRunAttemptId !== event.runAttemptId)

@@ -1,15 +1,22 @@
-import { ArtifactIdSchema, DelegationIdSchema, EventIdSchema } from "@repo/platform-protocol";
+import { ArtifactIdSchema, DelegationIdSchema, EventIdSchema, ToolCallIdSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 import { LocalTurnArtifactScopeSchema } from "./local-turn-artifact-scope.js";
 
-export const LocalChildResultBindingSchema = z.object({
-  bindingId: z.string().uuid(),
+export const LocalChildResultRootEpochSchema = z.string().min(1).max(128);
+const LocalChildResultBindingScopeSchema = z.object({
   delegationId: DelegationIdSchema,
   root: LocalTurnArtifactScopeSchema,
   parent: LocalTurnArtifactScopeSchema,
   child: LocalTurnArtifactScopeSchema,
-  rootEpoch: z.string().min(1).max(128),
+  rootEpoch: LocalChildResultRootEpochSchema,
 }).strict();
+export const LocalChildResultBindingRequestSchema = LocalChildResultBindingScopeSchema.extend({ parentToolCallId: ToolCallIdSchema });
+export const LocalChildResultBindingSchema = LocalChildResultBindingScopeSchema.extend({
+  bindingId: z.string().uuid(),
+  parentToolCallId: ToolCallIdSchema.optional(),
+  parentToolStartedEventId: EventIdSchema.optional(),
+}).refine((binding) => (binding.parentToolCallId === undefined) === (binding.parentToolStartedEventId === undefined),
+  "Spawn lineage requires both the canonical tool call and start event");
 export type LocalChildResultBinding = z.infer<typeof LocalChildResultBindingSchema>;
 
 export const LocalChildResultArtifactSchema = z.object({
