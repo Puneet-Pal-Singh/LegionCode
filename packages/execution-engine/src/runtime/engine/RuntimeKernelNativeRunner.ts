@@ -30,7 +30,6 @@ import type {
   RuntimeKernelDependencies,
   RuntimeLifecycleEventStore,
   RuntimeHookOrchestrationPort,
-  RuntimeTurnArtifactPort,
   WorkerProtocolPort,
   WorkerToolResult,
 } from "@repo/runtime-kernel";
@@ -394,7 +393,13 @@ export class RuntimeKernelNativeRunner {
       workspaceManifests: protocol.manifest ? createWorkspaceManifestRepository(protocol.manifest) : undefined,
       gitSnapshots:
         protocol.manifest && !planMode ? this.gitSnapshots ?? createUnavailableSnapshotPort(protocol.manifest) : undefined,
-      turnArtifacts: planMode ? undefined : createTurnArtifactPort(),
+      turnArtifacts: protocol.manifest && !planMode
+        ? this.dependencies.createTurnArtifactPort?.({
+            run: protocol.run,
+            turnId: protocol.turn.id,
+            runAttemptId: protocol.runAttemptId,
+          })
+        : undefined,
       ...(planMode ? { artifactCapture: "omitted_read_only" as const } : {}),
       contextAssembly: agenticProvider ? createNativeContextAssembly(
         input.input,
@@ -1486,19 +1491,6 @@ function createUnavailableSnapshotPort(
         "The runtime Git snapshot port is not configured",
       );
     },
-  };
-}
-
-function createTurnArtifactPort(): RuntimeTurnArtifactPort {
-  return {
-    putSnapshot: async ({ snapshot }) => ({
-      phase: snapshot.phase,
-      headSha: snapshot.headSha,
-    }),
-    putTurnDiff: async ({ diff }) => ({
-      files: diff.files,
-      patch: diff.patch,
-    }),
   };
 }
 
