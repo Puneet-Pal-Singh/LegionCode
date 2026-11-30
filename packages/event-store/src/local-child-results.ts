@@ -90,6 +90,9 @@ export class LocalChildResults {
         throw conflict("Attached child differs from its exact root scope");
       const key = bindingKey(child.turnId);
       const rootRecord = this.requireRoot(candidate);
+      const credential = this.admissions.readCredentialAcquisition(parent);
+      if (!credential || !this.admissions.matchesCredentialAcquisition(child, credential))
+        throw conflict("Child admission does not share the root credential capture");
       const existing = this.readBinding(key);
       if (existing) {
         if (!same(existing, { ...candidate, bindingId: existing.bindingId }))
@@ -99,9 +102,6 @@ export class LocalChildResults {
       this.requireRunningRoot(parent);
       if (rootRecord.seal !== null || this.latest(child) !== null)
         throw conflict("Attaching a child requires an active root and an unstarted child");
-      const credential = this.admissions.readCredentialAcquisition(parent);
-      if (!credential || !this.admissions.matchesCredentialAcquisition(child, credential))
-        throw conflict("Child admission does not share the root credential capture");
       const siblings = this.database.prepare(`
         SELECT value FROM metadata WHERE substr(key,1,?)=? AND
         (json_extract(CASE WHEN json_valid(value) THEN value END,'$.delegationId')=?
