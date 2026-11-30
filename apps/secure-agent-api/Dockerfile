@@ -47,8 +47,11 @@ ENV DEBIAN_FRONTEND=noninteractive
 # cloudflare/sandbox already includes node, npm, npx, git, and curl, so we do not reinstall them here.
 # The packaged Rust compiler brings its linker explicitly; the previous Rustup-only layer exposed rustc
 # but could not produce binaries because no linker was installed.
+COPY container-tools/prefetch-snapshot-package.mjs /tmp/prefetch-snapshot-package.mjs
 RUN sed -i -E "s#http://(archive|security).ubuntu.com/ubuntu/#https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#g" /etc/apt/sources.list \
     && apt-get update \
+    && node /tmp/prefetch-snapshot-package.mjs "${UBUNTU_SNAPSHOT}" \
+    && rm /tmp/prefetch-snapshot-package.mjs \
     && apt-get install -y --no-install-recommends \
     gh=2.4.0+dfsg1-2 \
     netcat-openbsd=1.218-4ubuntu1 \
