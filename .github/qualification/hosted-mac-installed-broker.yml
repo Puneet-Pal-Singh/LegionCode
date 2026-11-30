@@ -1,0 +1,47 @@
+# Inactive review candidate. Activate only on the isolated ref after Main approval.
+name: Qualify the original Desktop native setup package
+
+on:
+  push:
+    branches: [codex/feat-hosted-mac-installed-broker-qualification]
+    paths: [.github/workflows/hosted-mac-installed-broker.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  qualify:
+    if: github.repository == 'Puneet-Pal-Singh/LegionCode' && github.ref == 'refs/heads/codex/feat-hosted-mac-installed-broker-qualification' && github.event_name == 'push' && github.run_attempt == '1'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d63e3e82302dd9b0d0823fd3d5778a000632d3c7
+          path: desktop-source
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Fetch original package artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/legioncode-qualification"
+          cd "$RUNNER_TEMP/legioncode-qualification"
+          endpoint=repos/Puneet-Pal-Singh/LegionCode/actions/artifacts/15409475848
+          if ! gh api --hostname github.com "$endpoint" > artifact.json 2>/dev/null ||
+             ! gh api --hostname github.com "$endpoint/zip" > original.zip 2>/dev/null; then
+            echo 'installed_broker_qualification=fail phase=artifact_download'
+            exit 1
+          fi
+      - name: Qualify installed C broker
+        run: |
+          exec node --disable-warning=ExperimentalWarning --experimental-transform-types \
+            scripts/qualify-installed-mac-broker.mjs
