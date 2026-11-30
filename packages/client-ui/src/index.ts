@@ -39,6 +39,17 @@ export type { ArtifactOpenHandler, ArtifactOpenOptions } from "./conversation/ar
 export { DiffViewer, ChangesList, ChangeItem, DiffLine } from "./review/index.js";
 export { ReviewScopeDropdown } from "./review/ReviewScopeDropdown.js";
 export { FileTypeIcon } from "./review/FileTypeIcon.js";
+export {
+  HarnessConnectionSettings,
+  type HarnessConnectionSettingsClient,
+  type HarnessConnectionSettingsProps,
+} from "./harness/HarnessConnectionSettings.js";
+export type {
+  HarnessConnectionLoader,
+  HarnessConnectionOption,
+  HarnessConnectionPlacement,
+  HarnessConnectionQuery,
+} from "./harness/HarnessConnectionSetup.js";
 export { TreeFilter } from "./review/TreeFilter.js";
 export { CODE_TYPOGRAPHY_STYLE } from "./review/codeTypography.js";
 export { REVIEW_SOURCE_LABELS, type ReviewScope, type ReviewSourceKind } from "./review/reviewScope.js";
