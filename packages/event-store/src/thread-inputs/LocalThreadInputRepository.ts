@@ -81,14 +81,21 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
         this.database.prepare("INSERT INTO metadata(key,value) VALUES ('local_thread_inputs_v1','1')").run();
       }).immediate();
     }
-    if (marker?.value !== "2") this.extendInputDelivery();
+    const hasChildDelivery = marker?.value === "2";
     for (const [table, required, unique] of [
       ["local_thread_input_state", ["thread_id", "user_id", "workspace_id", "revision", "next_order", "paused", "pause_reason"], [["thread_id"]]],
       ["local_thread_inputs", ["item_id", "thread_id", "user_id", "workspace_id", "client_input_id", "order_number", "version", "state", "delivery", "record_json"],
-        [["item_id"], ["thread_id", "workspace_id", "input_namespace", "client_input_id"], ["thread_id", "order_number"]]],
+        [["item_id"], hasChildDelivery
+          ? ["thread_id", "workspace_id", "input_namespace", "client_input_id"]
+          : ["thread_id", "workspace_id", "client_input_id"], ["thread_id", "order_number"]]],
     ] as const) {
-      const columns = this.database.pragma(`table_info(${table})`) as { name: string; pk: number }[];
+      const columns = this.database.pragma(`table_xinfo(${table})`) as { name: string; hidden: number }[];
       if (required.some((name) => !columns.some((column) => column.name === name))) throw corrupt("Local input columns are incomplete");
+      if (table === "local_thread_inputs") {
+        const namespace = columns.find((column) => column.name === "input_namespace");
+        if (hasChildDelivery ? namespace?.hidden !== 3 : namespace !== undefined)
+          throw corrupt("Local input delivery schema does not match its version");
+      }
       const indexes = this.database.pragma(`index_list(${table})`) as { name: string; unique: number; partial: number }[];
       const keys = indexes.filter((index) => index.unique === 1 && index.partial === 0).map((index) =>
         (this.database.pragma(`index_info('${index.name.replaceAll("'", "''")}')`) as { name: string }[]).map((column) => column.name).join(","));
@@ -100,6 +107,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     }
     for (const row of this.database.prepare("SELECT * FROM local_thread_inputs").iterate() as Iterable<Row>) {
       if (row.delivery === "child_result") {
+        if (!hasChildDelivery) throw corrupt("Child result has no compatible local input schema");
         const result = parseChildResultRow(row);
         const state = this.state(childResultScope(result));
         if (!state || result.order > state.next_order) throw corrupt("Child result order has no canonical input state");
@@ -123,9 +131,11 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     }
   }
 
-  private extendInputDelivery(): void {
-    this.database.transaction(() => {
-      this.database.exec(`CREATE TABLE local_thread_inputs_v2 (
+  private extendInputDeliveryWithin(): void {
+    const marker = this.database.prepare("SELECT value FROM metadata WHERE key='local_thread_inputs_v1'").get() as { value: string } | undefined;
+    if (marker?.value === "2") return;
+    if (marker?.value !== "1") throw corrupt("Local input delivery schema is unavailable");
+    this.database.exec(`CREATE TABLE local_thread_inputs_v2 (
         item_id TEXT PRIMARY KEY NOT NULL,thread_id TEXT NOT NULL REFERENCES local_thread_input_state(thread_id),
         user_id TEXT NOT NULL,workspace_id TEXT NOT NULL,client_input_id TEXT NOT NULL,
         order_number INTEGER NOT NULL CHECK(order_number>0),version INTEGER NOT NULL CHECK(version>0),
@@ -139,11 +149,11 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
         ALTER TABLE local_thread_inputs_v2 RENAME TO local_thread_inputs;
         CREATE INDEX local_thread_inputs_pending ON local_thread_inputs(thread_id,state,order_number);
         UPDATE metadata SET value='2' WHERE key='local_thread_inputs_v1';`);
-    }).immediate();
   }
 
   admitChildResultWithin(input: Omit<LocalChildResultInput, "order">, disposition: ChildResultDisposition | null): void {
     if (!this.database.inTransaction) throw corrupt("Child result admission requires the existing SQLite transaction");
+    this.extendInputDeliveryWithin();
     const prior = this.database.prepare("SELECT * FROM local_thread_inputs WHERE item_id=?")
       .get(input.artifact.artifactId) as Row | undefined;
     if (prior) {
