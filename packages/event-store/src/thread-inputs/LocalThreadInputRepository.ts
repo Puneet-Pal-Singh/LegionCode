@@ -17,6 +17,7 @@ import type { LocalTurnAdmissions } from "../local-turn-admissions.js";
 import type { AppendEventInput } from "../types.js";
 import { ThreadInputConflictError } from "./errors.js";
 import { createStableEventFingerprint } from "../fingerprint.js";
+import { LocalChildResultInputSchema, type LocalChildResultInput } from "../local-child-result-types.js";
 import type { ClaimQueuedInputForSteering, CreateThreadInput, StoredThreadInput, ThreadInputMutation, ThreadInputRepository, ThreadInputScope, UpdateThreadInput } from "./types.js";
 
 const RecordSchema = ThreadInputQueueItemSchema.extend({
@@ -33,8 +34,11 @@ const RecordSchema = ThreadInputQueueItemSchema.extend({
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Local input scope or immutable media ownership is inconsistent" });
 });
 type Row = { item_id: string; thread_id: string; user_id: string; workspace_id: string; client_input_id: string;
-  order_number: number; version: number; state: StoredThreadInput["state"]; delivery: StoredThreadInput["delivery"]; record_json: string };
+  order_number: number; version: number; state: StoredThreadInput["state"]; delivery: StoredThreadInput["delivery"] | "child_result"; record_json: string };
 type State = { thread_id: string; user_id: string; workspace_id: string; revision: number; next_order: number; paused: number; pause_reason: string | null };
+const ChildResultDispositionSchema = z.enum(["root_stopped", "parent_terminal"]);
+type ChildResultDisposition = z.infer<typeof ChildResultDispositionSchema>;
+const StoredChildResultSchema = LocalChildResultInputSchema.extend({ disposition: ChildResultDispositionSchema.nullable() });
 export type LocalQueuedInputStart = ThreadInputScope & {
   readonly itemId: string; readonly expectedVersion: number; readonly expectedRevision: number;
   readonly explicitStart: boolean; readonly candidate: TurnAdmission;
@@ -52,7 +56,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
   initialize(): void {
     const marker = this.database.prepare("SELECT value FROM metadata WHERE key='local_thread_inputs_v1'").get() as { value: string } | undefined;
     const tables = this.database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('local_thread_inputs','local_thread_input_state')").all();
-    if (marker ? marker.value !== "1" || tables.length !== 2 : tables.length !== 0) throw corrupt("Local input schema is incomplete");
+    if (marker ? !["1", "2"].includes(marker.value) || tables.length !== 2 : tables.length !== 0) throw corrupt("Local input schema is incomplete");
     if (!marker) {
       const history = this.database.prepare("SELECT event_json FROM events WHERE family='lifecycle' AND json_extract(event_json,'$.type') IN ('turn.input.accepted','turn.input.applied')")
         .iterate() as Iterable<{ event_json: string }>;
@@ -77,10 +81,11 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
         this.database.prepare("INSERT INTO metadata(key,value) VALUES ('local_thread_inputs_v1','1')").run();
       }).immediate();
     }
+    if (marker?.value !== "2") this.extendInputDelivery();
     for (const [table, required, unique] of [
       ["local_thread_input_state", ["thread_id", "user_id", "workspace_id", "revision", "next_order", "paused", "pause_reason"], [["thread_id"]]],
       ["local_thread_inputs", ["item_id", "thread_id", "user_id", "workspace_id", "client_input_id", "order_number", "version", "state", "delivery", "record_json"],
-        [["item_id"], ["thread_id", "workspace_id", "client_input_id"], ["thread_id", "order_number"]]],
+        [["item_id"], ["thread_id", "workspace_id", "input_namespace", "client_input_id"], ["thread_id", "order_number"]]],
     ] as const) {
       const columns = this.database.pragma(`table_info(${table})`) as { name: string; pk: number }[];
       if (required.some((name) => !columns.some((column) => column.name === name))) throw corrupt("Local input columns are incomplete");
@@ -94,6 +99,12 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
       readLocalOwnedThread(this.database, { threadId: state.thread_id, userId: state.user_id, workspaceId: state.workspace_id }, false);
     }
     for (const row of this.database.prepare("SELECT * FROM local_thread_inputs").iterate() as Iterable<Row>) {
+      if (row.delivery === "child_result") {
+        const result = parseChildResultRow(row);
+        const state = this.state(childResultScope(result));
+        if (!state || result.order > state.next_order) throw corrupt("Child result order has no canonical input state");
+        continue;
+      }
       const item = this.parseRow(row);
       const state = this.state(item);
       if (!state || item.order > state.next_order) throw corrupt("Input order has no canonical queue state");
@@ -112,18 +123,88 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     }
   }
 
+  private extendInputDelivery(): void {
+    this.database.transaction(() => {
+      this.database.exec(`CREATE TABLE local_thread_inputs_v2 (
+        item_id TEXT PRIMARY KEY NOT NULL,thread_id TEXT NOT NULL REFERENCES local_thread_input_state(thread_id),
+        user_id TEXT NOT NULL,workspace_id TEXT NOT NULL,client_input_id TEXT NOT NULL,
+        order_number INTEGER NOT NULL CHECK(order_number>0),version INTEGER NOT NULL CHECK(version>0),
+        state TEXT NOT NULL CHECK(state IN ('pending','consuming','consumed','cancelled')),
+        delivery TEXT NOT NULL CHECK(delivery IN ('queue','steer','child_result')),record_json TEXT NOT NULL,
+        input_namespace TEXT GENERATED ALWAYS AS (CASE WHEN delivery='child_result' THEN 'system' ELSE 'user' END) STORED,
+        UNIQUE(thread_id,workspace_id,input_namespace,client_input_id),UNIQUE(thread_id,order_number));
+        INSERT INTO local_thread_inputs_v2(item_id,thread_id,user_id,workspace_id,client_input_id,order_number,version,state,delivery,record_json)
+        SELECT item_id,thread_id,user_id,workspace_id,client_input_id,order_number,version,state,delivery,record_json FROM local_thread_inputs;
+        DROP TABLE local_thread_inputs;
+        ALTER TABLE local_thread_inputs_v2 RENAME TO local_thread_inputs;
+        CREATE INDEX local_thread_inputs_pending ON local_thread_inputs(thread_id,state,order_number);
+        UPDATE metadata SET value='2' WHERE key='local_thread_inputs_v1';`);
+    }).immediate();
+  }
+
+  admitChildResultWithin(input: Omit<LocalChildResultInput, "order">, disposition: ChildResultDisposition | null): void {
+    if (!this.database.inTransaction) throw corrupt("Child result admission requires the existing SQLite transaction");
+    const prior = this.database.prepare("SELECT * FROM local_thread_inputs WHERE item_id=?")
+      .get(input.artifact.artifactId) as Row | undefined;
+    if (prior) {
+      const { order, ...actual } = parseChildResultRow(prior);
+      if (createStableEventFingerprint(actual) !== createStableEventFingerprint(input))
+        throw corrupt("Child result identity conflicts with its original input");
+      return;
+    }
+    const scope = childResultScope(input);
+    const state = this.ensureState(scope);
+    const result = LocalChildResultInputSchema.parse({ ...input, order: state.next_order + 1 });
+    this.database.prepare(`INSERT INTO local_thread_inputs
+      (item_id,thread_id,user_id,workspace_id,client_input_id,order_number,version,state,delivery,record_json)
+      VALUES (?,?,?,?,?,?,1,?,'child_result',?)`)
+      .run(result.artifact.artifactId, scope.threadId, scope.userId, scope.workspaceId,
+        result.binding.bindingId, result.order, disposition ? "cancelled" : "pending", JSON.stringify({ ...result, disposition }));
+    this.database.prepare("UPDATE local_thread_input_state SET next_order=? WHERE thread_id=?").run(result.order, scope.threadId);
+  }
+
+  listChildResultsWithin(parent: LocalChildResultInput["binding"]["parent"], afterOrder: number, limit: number): LocalChildResultInput[] {
+    if (!this.database.inTransaction) throw corrupt("Child result read requires the existing SQLite transaction");
+    const rows = this.database.prepare(`SELECT * FROM local_thread_inputs WHERE thread_id=? AND delivery='child_result'
+      AND state='pending' AND order_number>? AND json_extract(record_json,'$.binding.parent.turnId')=?
+      AND json_extract(record_json,'$.binding.parent.runAttemptId')=? ORDER BY order_number LIMIT ?`)
+      .all(parent.threadId, afterOrder, parent.turnId, parent.runAttemptId, limit) as Row[];
+    return rows.map(parseChildResultRow);
+  }
+
+  listAllChildResultsWithin(): Iterable<LocalChildResultInput> {
+    if (!this.database.inTransaction) throw corrupt("Child result validation requires the existing SQLite transaction");
+    const rows = this.database.prepare("SELECT * FROM local_thread_inputs WHERE delivery='child_result'").iterate() as Iterable<Row>;
+    return (function* () {
+      for (const row of rows) yield parseChildResultRow(row);
+    })();
+  }
+
+  disposeChildResultsWithin(
+    parent: Pick<LocalChildResultInput["binding"]["parent"], "threadId" | "turnId" | "runAttemptId">,
+    reason: ChildResultDisposition,
+  ): void {
+    if (!this.database.inTransaction) throw corrupt("Child result disposition requires the existing SQLite transaction");
+    this.database.prepare(`UPDATE local_thread_inputs SET state='cancelled',version=version+1,
+      record_json=json_set(record_json,'$.disposition',?)
+      WHERE thread_id=? AND delivery='child_result' AND state='pending'
+      AND json_extract(record_json,'$.binding.parent.turnId')=?
+      AND json_extract(record_json,'$.binding.parent.runAttemptId')=?`)
+      .run(reason, parent.threadId, parent.turnId, parent.runAttemptId);
+  }
+
   async enqueue(input: CreateThreadInput) {
     return this.database.transaction(() => {
       this.authorize(input, true);
       const state = this.ensureState(input);
-      const prior = this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND workspace_id=? AND client_input_id=?")
+      const prior = this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND workspace_id=? AND client_input_id=? AND delivery IN ('queue','steer')")
         .get(input.threadId, input.workspaceId, input.clientInputId) as Row | undefined;
       if (prior) {
         const item = this.parseRow(prior);
         if (item.fingerprint !== input.fingerprint) throw new ThreadInputConflictError("Client input ID was reused with different content", "client_input_conflict");
         return { item, revision: state.revision, duplicate: true };
       }
-      const count = this.database.prepare("SELECT COUNT(*) AS count FROM local_thread_inputs WHERE thread_id=? AND state IN ('pending','consuming')").get(input.threadId) as { count: number };
+      const count = this.database.prepare("SELECT COUNT(*) AS count FROM local_thread_inputs WHERE thread_id=? AND delivery IN ('queue','steer') AND state IN ('pending','consuming')").get(input.threadId) as { count: number };
       if (count.count >= 500) throw new ThreadInputConflictError("Queue exceeds its supported item bound", "queue_capacity_exceeded");
       if (input.delivery === "steer") this.requireTarget(input, input.targetTurnId, input.targetRunAttemptId);
       const item = RecordSchema.parse({ ...input, itemId: input.itemId ?? randomUUID(), order: state.next_order + 1, version: 1,
@@ -289,6 +370,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
       this.bump(scope); return;
     }
     if (isTerminal(event)) {
+      this.disposeChildResultsWithin(event, "parent_terminal");
       this.ensureState(scope);
       let unknownInput = false;
       for (const row of this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND state IN ('pending','consuming') AND delivery='steer'").iterate(scope.threadId) as Iterable<Row>) {
@@ -325,7 +407,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     return item;
   }
   private get(scope: ThreadInputScope, itemId: string): StoredThreadInput | null {
-    const row = this.database.prepare("SELECT * FROM local_thread_inputs WHERE item_id=?").get(itemId) as Row | undefined;
+    const row = this.database.prepare("SELECT * FROM local_thread_inputs WHERE item_id=? AND delivery IN ('queue','steer')").get(itemId) as Row | undefined;
     if (!row) return null; const item = this.parseRow(row);
     if (item.userId !== scope.userId || item.threadId !== scope.threadId || item.workspaceId !== scope.workspaceId || item.sessionId !== scope.sessionId)
       throw new ThreadInputConflictError("Input scope changed", "thread_scope_conflict");
@@ -381,7 +463,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
   }
   private snapshot(scope: ThreadInputScope) {
     const state = this.state(scope); const latest = this.latest(scope);
-    const rows = this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND state IN ('pending','consuming') ORDER BY order_number LIMIT 501").all(scope.threadId) as Row[];
+    const rows = this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND delivery IN ('queue','steer') AND state IN ('pending','consuming') ORDER BY order_number LIMIT 501").all(scope.threadId) as Row[];
     if (rows.length > 500) throw corrupt("Local queue exceeds its public item bound");
     const started = this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND json_extract(record_json,'$.receipt.status')='started' ORDER BY order_number DESC LIMIT 1").get(scope.threadId) as Row | undefined;
     const lastStarted = started ? this.parseRow(started) : null;
@@ -456,6 +538,22 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
       }
     }
   }
+}
+function childResultScope(input: Omit<LocalChildResultInput, "order">): ThreadInputScope {
+  const { userId, workspaceId, threadId } = input.binding.parent;
+  return { userId, workspaceId, threadId, sessionId: threadId };
+}
+function parseChildResultRow(row: Row): LocalChildResultInput {
+  const { disposition, ...result } = StoredChildResultSchema.parse(JSON.parse(row.record_json));
+  const scope = childResultScope(result);
+  if (row.delivery !== "child_result" ||
+      (row.state === "pending" ? disposition !== null || row.version !== 1 :
+        row.state !== "cancelled" || disposition === null || ![1, 2].includes(row.version)) ||
+      row.item_id !== result.artifact.artifactId || row.client_input_id !== result.binding.bindingId ||
+      row.thread_id !== scope.threadId || row.workspace_id !== scope.workspaceId ||
+      row.user_id !== scope.userId || row.order_number !== result.order)
+    throw corrupt("Child result index conflicts with its canonical input");
+  return result;
 }
 function mutationConflict(current: StoredThreadInput | null): ThreadInputMutation {
   return { status: "conflict", code: current && current.state !== "pending" ? "queue_item_consumed" : "queue_item_changed" };
