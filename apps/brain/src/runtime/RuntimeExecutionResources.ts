@@ -181,7 +181,8 @@ async function prepareOwnedRuntimeResources(
       workspaceScope: issued.workspaceScope,
       executionSession: issued.executionSession,
     });
-    const [repoOwner, repoName] = session.repository.toLowerCase().split("/");
+    const repoOwner = selected.owner.toLowerCase();
+    const repoName = selected.repo.toLowerCase();
     const artifactScope = Object.freeze({
       userId,
       workspaceId,
