@@ -25,4 +25,14 @@ export class ProviderToolCallIdentityMap {
     if (this.ambiguousProtocolIds.has(protocolToolCallId)) return undefined;
     return this.providerIdsByProtocolId.get(protocolToolCallId);
   }
+
+  readRegisteredProtocolId(providerToolCallId: string): string | undefined {
+    let match: string | undefined;
+    for (const [protocolId, providerId] of this.providerIdsByProtocolId) {
+      if (providerId !== providerToolCallId) continue;
+      if (match || this.ambiguousProtocolIds.has(protocolId)) return undefined;
+      match = protocolId;
+    }
+    return match;
+  }
 }

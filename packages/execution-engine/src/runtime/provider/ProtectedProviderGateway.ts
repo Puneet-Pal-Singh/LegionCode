@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { RunIdSchema, TurnIdSchema } from "@repo/platform-protocol";
+import { RunIdSchema, ToolCallIdSchema, TurnIdSchema, type ToolCallId } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import { normalizeProviderTextResponse } from "../llm/ProviderTextResponse.js";
@@ -52,6 +52,17 @@ export interface ProtectedChildProviderCustody extends Readonly<ChildWaitScope> 
     receipt: { state: string } | null;
     results: readonly DurableChildProviderResult[];
   }>;
+  verifyCompletedChildWait?(toolCallId: ToolCallId): Promise<{
+    marker: { status: string; receiptId: string };
+    result: unknown;
+    waitCarrier: {
+      scope: ChildWaitScope;
+      artifactId: string | null;
+      toolCallId: string;
+      startedEventId: string;
+      completedEventId: string;
+    };
+  } | null>;
   prepareProviderRequest(input: ChildProviderLookup & { inputIds: string[] }): Promise<unknown>;
   dispatchProviderRequest(input: ChildProviderLookup): Promise<{ dispatchToken: string | null }>;
   settleProviderRequest(input: ChildProviderDispatch & { responseJson: string }): Promise<{
@@ -68,6 +79,7 @@ export interface ProtectedProviderGateway extends Pick<ILLMGateway, "generateTex
     request: LLMTextRequest,
     custody: ProtectedChildProviderCustody,
     readRegisteredProviderCallId: (canonicalCallId: string) => string | undefined,
+    readRegisteredCanonicalCallId: (providerCallId: string) => string | undefined,
   ): Promise<LLMTextResponse | undefined>;
 }
 
@@ -134,7 +146,7 @@ export function createProtectedProviderGateway(
       const identity = readIdentity(request);
       return normalize(await adapter.generate(generationParams(request)), request.context.phase, identity);
     },
-    async generateChildResultText(request, custody, readRegisteredProviderCallId) {
+    async generateChildResultText(request, custody, readRegisteredProviderCallId, readRegisteredCanonicalCallId) {
       const identity = readIdentity(request);
       const requestId = request.context.idempotencyKey;
       const phase = request.context.phase;
@@ -155,16 +167,23 @@ export function createProtectedProviderGateway(
         if (receipt && receipt.state !== "prepared") {
           throw invalidChildProviderRequest();
         }
-        const hasWaitCarrier = readChildResultContext(params.messages);
-        if (!receipt && !hasWaitCarrier) {
+        const waitCallIds = readChildResultContext(params.messages);
+        const timeouts = await verifyChildWaitTimeouts(params.messages, waitCallIds, custody, readRegisteredCanonicalCallId);
+        signal.throwIfAborted();
+        const resultWaitCallIds = [...waitCallIds].filter((id) => !timeouts.has(id));
+        if (!receipt && resultWaitCallIds.length === 0) {
           return undefined;
         }
-        if (!hasWaitCarrier || results.length === 0) throw invalidChildProviderRequest();
-        const result = await adapter.generateBoundResponses(params, async ({ endpoint, serializedBody }) => {
+        if (resultWaitCallIds.length === 0 || results.length === 0) throw invalidChildProviderRequest();
+        const projected = projectChildResultContext(
+          params.messages, results, custody, readRegisteredProviderCallId, resultWaitCallIds, timeouts,
+        );
+        const result = await adapter.generateBoundResponses({ ...params, messages: projected.messages }, async ({ endpoint, serializedBody }) => {
           if (endpoint !== CHILD_RESPONSES_ENDPOINT || Buffer.byteLength(serializedBody, "utf8") > MAX_CHILD_PROVIDER_REQUEST_BYTES) {
             throw invalidChildProviderRequest();
           }
-          const manifest = verifyChildResultManifest(serializedBody, results, custody, readRegisteredProviderCallId);
+          verifyChildResultManifest(serializedBody, projected.carriers, timeouts);
+          const manifest = projected.carriers.map(({ modelResult: _modelResult, ...carrier }) => carrier);
           const fingerprint = sha256(JSON.stringify({
             version: 1, transport: "openai-responses", provider: adapter.provider,
             phase, endpoint, requestSha256: sha256(serializedBody), manifest,
@@ -209,8 +228,7 @@ function generationParams(request: LLMTextRequest) {
   return { messages, system, tools, model, temperature, reasoningEffort, signal };
 }
 
-function readChildResultContext(messages: LLMTextRequest["messages"]): boolean {
-  let hasWaitCarrier = false;
+function readChildResultContext(messages: LLMTextRequest["messages"]): ReadonlySet<string> {
   const declaredSpawnIds = new Set<string>();
   for (const message of messages) {
     if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
@@ -226,13 +244,17 @@ function readChildResultContext(messages: LLMTextRequest["messages"]): boolean {
     if (!Array.isArray(message.content)) continue;
     for (const part of message.content) {
       if (part.type !== "tool-call" && part.type !== "tool-result") continue;
-      if (part.toolName === CHILD_WAIT_TOOL || waitCallIds.has(part.toolCallId)) hasWaitCarrier = true;
       if (part.type === "tool-call") {
-        if (part.toolName === CHILD_WAIT_TOOL) waitCallIds.add(part.toolCallId);
+        if (part.toolName === CHILD_WAIT_TOOL) {
+          if (waitCallIds.has(part.toolCallId)) throw invalidChildProviderRequest();
+          waitCallIds.add(part.toolCallId);
+        }
         if (part.toolName === CHILD_SPAWN_TOOL || declaredSpawnIds.has(part.toolCallId)) {
           if (part.toolName !== CHILD_SPAWN_TOOL || spawnCallIds.has(part.toolCallId)) throw invalidChildProviderRequest();
           spawnCallIds.add(part.toolCallId);
         }
+      } else if (part.toolName === CHILD_WAIT_TOOL && !waitCallIds.has(part.toolCallId)) {
+        throw invalidChildProviderRequest();
       } else if (part.toolName === CHILD_SPAWN_TOOL || declaredSpawnIds.has(part.toolCallId)) {
         if (!spawnCallIds.has(part.toolCallId) || spawnOutputs.has(part.toolCallId) || isChildResultEnvelope(part.result)) {
           throw invalidChildProviderRequest();
@@ -242,7 +264,43 @@ function readChildResultContext(messages: LLMTextRequest["messages"]): boolean {
     }
   }
   if (spawnCallIds.size !== spawnOutputs.size) throw invalidChildProviderRequest();
-  return hasWaitCarrier;
+  return waitCallIds;
+}
+
+async function verifyChildWaitTimeouts(
+  messages: LLMTextRequest["messages"],
+  waitCallIds: ReadonlySet<string>,
+  custody: ProtectedChildProviderCustody,
+  readRegisteredCanonicalCallId: (providerCallId: string) => string | undefined,
+) {
+  const verified = new Map<string, string>();
+  const results = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "tool") continue;
+    for (const part of message.content) {
+      if (!waitCallIds.has(part.toolCallId)) continue;
+      if (part.toolName !== CHILD_WAIT_TOOL || part.isError || results.has(part.toolCallId)) {
+        throw invalidChildProviderRequest();
+      }
+      results.add(part.toolCallId);
+      const marker = part.result;
+      if (typeof marker !== "object" || marker === null || !("status" in marker) || marker.status !== "timeout") continue;
+      if (Object.keys(marker).length !== 2 || !("receiptId" in marker) || typeof marker.receiptId !== "string") {
+        throw invalidChildProviderRequest();
+      }
+      const canonicalId = ToolCallIdSchema.parse(readRegisteredCanonicalCallId(part.toolCallId));
+      const timeout = await custody.verifyCompletedChildWait?.(canonicalId);
+      if (!timeout || timeout.result !== null || timeout.marker.status !== "timeout" ||
+          timeout.marker.receiptId !== marker.receiptId || timeout.waitCarrier.startedEventId !== marker.receiptId ||
+          timeout.waitCarrier.toolCallId !== canonicalId || timeout.waitCarrier.artifactId !== null ||
+          timeout.waitCarrier.completedEventId === marker.receiptId || !isSameChildWaitScope(timeout.waitCarrier.scope, custody)) {
+        throw invalidChildProviderRequest();
+      }
+      verified.set(part.toolCallId, marker.receiptId);
+    }
+  }
+  if (results.size !== waitCallIds.size) throw invalidChildProviderRequest();
+  return verified;
 }
 
 function isChildResultEnvelope(value: unknown): boolean {
@@ -259,26 +317,20 @@ function isChildResultEnvelope(value: unknown): boolean {
     (value.status === "completed" || value.status === "failed" || value.status === "interrupted");
 }
 
-function verifyChildResultManifest(
-  serializedBody: string,
+function projectChildResultContext(
+  messages: LLMTextRequest["messages"],
   results: readonly DurableChildProviderResult[],
   scope: ChildWaitScope,
   readRegisteredProviderCallId: (canonicalCallId: string) => string | undefined,
+  waitCallIds: readonly string[],
+  timeouts: ReadonlyMap<string, string>,
 ) {
-  const body = JSON.parse(serializedBody) as { input: Array<Record<string, unknown>> };
-  const waitCalls = body.input.filter((part) => part.type === "function_call" && part.name === CHILD_WAIT_TOOL);
   // Historical results need their own receipt-backed projection before they can
   // accompany a newly claimed result. This lane only accepts the selected set.
-  if (waitCalls.length === 0 || waitCalls.length > results.length) throw invalidChildProviderRequest();
-  const precedingCalls = new Set<unknown>();
-  for (const part of body.input) {
-    if (part.type === "function_call") precedingCalls.add(part.call_id);
-    if (part.type === "function_call_output" && !precedingCalls.delete(part.call_id)) {
-      throw invalidChildProviderRequest();
-    }
+  if (waitCallIds.length > results.length) {
+    throw invalidChildProviderRequest();
   }
-  let previousOutput = -1;
-  return results.slice(0, waitCalls.length).map(({ input, output, waitCarrier }) => {
+  const carriers = results.slice(0, waitCallIds.length).map(({ input, output, waitCarrier }, index) => {
     const { parentToolCallId, parentToolStartedEventId } = input.binding;
     const { artifact } = input;
     if (!parentToolCallId || !parentToolStartedEventId || !waitCarrier ||
@@ -289,19 +341,75 @@ function verifyChildResultManifest(
       throw invalidChildProviderRequest();
     }
     const providerCallId = readRegisteredProviderCallId(waitCarrier.toolCallId);
+    if (!providerCallId || providerCallId !== waitCallIds[index] ||
+        Buffer.byteLength(output) !== artifact.byteLength || sha256(output) !== artifact.sha256) {
+      throw invalidChildProviderRequest();
+    }
+    return {
+      ...artifact, order: input.order, status: input.status, parentToolCallId, parentToolStartedEventId,
+      waitCarrier, providerCallId, modelResult: { status: input.status, output },
+    };
+  });
+  const pending = new Map(carriers.map((carrier) => [carrier.providerCallId, carrier]));
+  const projected = messages.map((message) => message.role !== "tool" ? message : {
+    ...message,
+    content: message.content.map((part) => {
+      if (timeouts.has(part.toolCallId)) return part;
+      const carrier = pending.get(part.toolCallId);
+      if (!carrier) {
+        if (part.toolName === CHILD_WAIT_TOOL) throw invalidChildProviderRequest();
+        return part;
+      }
+      if (part.toolName !== CHILD_WAIT_TOOL || part.isError || !isChildWaitResultMarker(part.result, carrier)) {
+        throw invalidChildProviderRequest();
+      }
+      pending.delete(part.toolCallId);
+      return { ...part, result: carrier.modelResult };
+    }),
+  });
+  if (pending.size !== 0) throw invalidChildProviderRequest();
+  return { messages: projected, carriers };
+}
+
+function isChildWaitResultMarker(value: unknown, carrier: { status: string; waitCarrier: { startedEventId: string } }) {
+  return typeof value === "object" && value !== null && Object.keys(value).length === 2 &&
+    "status" in value && value.status === carrier.status &&
+    "receiptId" in value && value.receiptId === carrier.waitCarrier.startedEventId;
+}
+
+function verifyChildResultManifest(
+  serializedBody: string,
+  carriers: ReturnType<typeof projectChildResultContext>["carriers"],
+  timeouts: ReadonlyMap<string, string>,
+) {
+  const body = JSON.parse(serializedBody) as { input: Array<Record<string, unknown>> };
+  const waitCalls = body.input.filter((part) => part.type === "function_call" && part.name === CHILD_WAIT_TOOL);
+  if (waitCalls.length !== carriers.length + timeouts.size) throw invalidChildProviderRequest();
+  const precedingCalls = new Set<unknown>();
+  for (const part of body.input) {
+    if (part.type === "function_call") precedingCalls.add(part.call_id);
+    if (part.type === "function_call_output" && !precedingCalls.delete(part.call_id)) throw invalidChildProviderRequest();
+  }
+  for (const [callId, receiptId] of timeouts) {
+    const [call, result, extra] = body.input.filter((part) => part.call_id === callId);
+    if (extra || call?.type !== "function_call" || call.name !== CHILD_WAIT_TOOL ||
+        result?.type !== "function_call_output" || typeof result.output !== "string" ||
+        !isChildWaitResultMarker(JSON.parse(result.output), { status: "timeout", waitCarrier: { startedEventId: receiptId } })) {
+      throw invalidChildProviderRequest();
+    }
+  }
+  let previousOutput = -1;
+  for (const { providerCallId, modelResult } of carriers) {
     const items = body.input.filter((part) => part.call_id === providerCallId);
     const [call, result] = items;
-    if (!providerCallId || items.length !== 2 ||
-        call?.type !== "function_call" || call.name !== CHILD_WAIT_TOOL ||
-        result?.type !== "function_call_output" || result.output !== JSON.stringify({ status: input.status, output }) ||
-        Buffer.byteLength(output) !== artifact.byteLength || sha256(output) !== artifact.sha256) {
+    if (items.length !== 2 || call?.type !== "function_call" || call.name !== CHILD_WAIT_TOOL ||
+        result?.type !== "function_call_output" || result.output !== JSON.stringify(modelResult)) {
       throw invalidChildProviderRequest();
     }
     const outputIndex = body.input.indexOf(result);
     if (outputIndex <= previousOutput) throw invalidChildProviderRequest();
     previousOutput = outputIndex;
-    return { ...artifact, order: input.order, status: input.status, parentToolCallId, parentToolStartedEventId, waitCarrier, providerCallId };
-  });
+  }
 }
 
 function isSameChildWaitScope(left: ChildWaitScope, right: ChildWaitScope) {

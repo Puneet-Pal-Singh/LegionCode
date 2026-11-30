@@ -586,6 +586,7 @@ export class KernelAgenticProvider implements ProviderPort {
         request,
         binding.custody,
         (toolCallId) => this.providerToolCallIdentities.readRegisteredProviderId(toolCallId),
+        (toolCallId) => this.providerToolCallIdentities.readRegisteredProtocolId(toolCallId),
       );
       if (response) {
         await this.acknowledgeStagedThreadInputs(input);
