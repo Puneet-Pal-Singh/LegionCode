@@ -10,6 +10,12 @@ import type { LocalTurnAdmissions } from "./local-turn-admissions.js";
 import type { LocalThreadInputRepository } from "./thread-inputs/LocalThreadInputRepository.js";
 import { LOCAL_CHILD_RESULT_ARTIFACT_PREFIX, putChildResultArtifactWithin, readChildResultArtifact, validateChildResultArtifact } from "./local-child-result-artifact.js";
 import {
+  activeChildProviderRequest, ChildProviderLookupSchema, ChildProviderPrepareSchema, ChildProviderRequestIdSchema,
+  ChildProviderScopeSchema, ChildProviderSettleSchema, ChildProviderTokenSchema, childProviderReceiptKey,
+  createResponseEvidence, MAX_CHILD_PROVIDER_INPUTS, MAX_CHILD_PROVIDER_INPUT_BYTES, readChildProviderReceipt,
+  writeChildProviderReceipt, type ChildProviderReceipt,
+} from "./local-child-provider-receipt.js";
+import {
   LocalChildResultArtifactSchema,
   LocalChildResultBindingSchema,
   LocalChildResultBindingRequestSchema,
@@ -78,7 +84,10 @@ export class LocalChildResults {
       this.requireRunningRoot(input.root);
       this.database.prepare("UPDATE metadata SET value=? WHERE key=?")
         .run(JSON.stringify({ ...saved, seal: reason }), ROOT_PREFIX + input.root.turnId);
-      if (reason === "stopped") this.inputs.disposeChildResultsWithin(input.root, "root_stopped");
+      if (reason === "stopped") {
+        this.abandonPreparedProviderRequest(input);
+        this.inputs.disposeChildResultsWithin(input.root, "root_stopped");
+      }
     });
   }
 
@@ -215,6 +224,195 @@ export class LocalChildResults {
       const binding = this.requireInput(parent, saved);
       return readChildResultArtifact(this.database, binding, saved.artifact);
     })());
+  }
+
+  async previewProviderInputs(scope: RootInput, value: string) {
+    const exact = ChildProviderScopeSchema.parse(scope);
+    const requestId = ChildProviderRequestIdSchema.parse(value);
+    return this.guard(() => this.database.transaction(() => {
+      this.requireRoot(exact);
+      this.requireAdmission(exact.root);
+      const existing = readChildProviderReceipt(this.database, exact, requestId);
+      if (existing) {
+        if (existing.state === "prepared") this.requireProviderOpen(exact, requestId);
+        const results = this.readProviderClaims(existing, existing.state === "prepared");
+        return { receipt: publicProviderReceipt(existing), results: existing.state === "prepared" ? results : [] };
+      }
+      this.requireProviderOpen(exact);
+      return { receipt: null, results: this.pendingProviderInputs(exact, MAX_CHILD_PROVIDER_INPUTS) };
+    })());
+  }
+
+  async prepareProviderRequest(scope: RootInput, value: z.input<typeof ChildProviderPrepareSchema>) {
+    const exact = ChildProviderScopeSchema.parse(scope);
+    const input = ChildProviderPrepareSchema.parse(value);
+    return this.write(() => {
+      const existing = readChildProviderReceipt(this.database, exact, input.requestId);
+      if (existing) {
+        this.verifyProviderReceipt(existing, input);
+        if (!same(existing.inputIds, input.inputIds)) throw conflict("Provider request ordered input prefix changed");
+        if (existing.state === "prepared") {
+          this.requireProviderOpen(exact, input.requestId);
+          this.readProviderClaims(existing, true);
+        }
+        return publicProviderReceipt(existing);
+      }
+      this.requireProviderOpen(exact);
+      const results = this.pendingProviderInputs(exact, input.inputIds.length).map(({ input: result }) => result);
+      if (!same(results.map((result) => result.artifact.artifactId), input.inputIds))
+        throw conflict("Provider request does not claim the exact ordered child result prefix");
+      const receipt = { ...input, scope: exact, state: "prepared" } as const;
+      this.inputs.claimChildResultsWithin(results, childProviderReceiptKey(exact, input.requestId));
+      writeChildProviderReceipt(this.database, receipt, true);
+      return publicProviderReceipt(receipt);
+    });
+  }
+
+  async dispatchProviderRequest(scope: RootInput, value: z.input<typeof ChildProviderLookupSchema>) {
+    const exact = ChildProviderScopeSchema.parse(scope);
+    const input = ChildProviderLookupSchema.parse(value);
+    return this.write(() => {
+      const receipt = this.requireProviderReceipt(exact, input);
+      if (receipt.state !== "prepared") return { dispatchToken: null, receipt: publicProviderReceipt(receipt) };
+      this.requireProviderOpen(exact, input.requestId);
+      this.readProviderClaims(receipt, true);
+      const dispatchToken = randomUUID();
+      const dispatched = { ...receipt, state: "in_flight", dispatchToken } as const;
+      writeChildProviderReceipt(this.database, dispatched, false);
+      return { dispatchToken, receipt: publicProviderReceipt(dispatched) };
+    });
+  }
+
+  async settleProviderRequest(scope: RootInput, value: z.input<typeof ChildProviderSettleSchema>) {
+    const exact = ChildProviderScopeSchema.parse(scope);
+    const input = ChildProviderSettleSchema.parse(value);
+    const evidence = createResponseEvidence(input.responseJson);
+    return this.write(() => {
+      const receipt = this.requireProviderReceipt(exact, input);
+      if (receipt.state === "prepared" || receipt.state === "abandoned" || receipt.dispatchToken !== input.dispatchToken)
+        throw conflict("Provider response has no exact dispatch authority");
+      if (receipt.state === "settled") {
+        if (!same(receipt.evidence, evidence)) throw conflict("Immutable provider response evidence changed");
+        return publicProviderReceipt(receipt);
+      }
+      const results = this.readProviderClaims(receipt).map(({ input: result }) => result);
+      this.inputs.acknowledgeChildResultsWithin(results, childProviderReceiptKey(exact, input.requestId));
+      const settled = { ...receipt, state: "settled", evidence } as const;
+      writeChildProviderReceipt(this.database, settled, false);
+      return publicProviderReceipt(settled);
+    });
+  }
+
+  async markProviderRequestAmbiguous(scope: RootInput, value: z.input<typeof ChildProviderTokenSchema>) {
+    const exact = ChildProviderScopeSchema.parse(scope);
+    const input = ChildProviderTokenSchema.parse(value);
+    return this.write(() => {
+      const receipt = this.requireProviderReceipt(exact, input);
+      if (receipt.state === "prepared" || receipt.state === "abandoned" || receipt.dispatchToken !== input.dispatchToken)
+        throw conflict("Provider ambiguity has no exact dispatch authority");
+      if (receipt.state !== "in_flight") return publicProviderReceipt(receipt);
+      const ambiguous = { ...receipt, state: "ambiguous" } as const;
+      writeChildProviderReceipt(this.database, ambiguous, false);
+      return publicProviderReceipt(ambiguous);
+    });
+  }
+
+  private requireProviderOpen(scope: RootInput, preparedId?: string) {
+    if (this.requireRoot(scope).seal === "stopped") throw conflict("Stopped root cannot dispatch provider requests");
+    this.requireRunningRoot(scope.root);
+    const active = this.activeProviderRequest(scope);
+    if (active !== (preparedId ?? null)) throw conflict("Root already has an unresolved provider request");
+  }
+
+  assertProviderSuccessAllowedWithin(event: LifecycleEvent): void {
+    if (event.type !== "run_attempt.succeeded" && event.type !== "turn.completed") return;
+    const registered = this.readRoot(event.turnId);
+    if (!registered) return;
+    const { root, rootEpoch } = registered;
+    const scope = { root, rootEpoch };
+    this.assertEvents(root, [event]);
+    if (registered.seal === "stopped") throw conflict("Stopped root cannot append successful terminal evidence");
+    if (this.activeProviderRequest(scope) !== null) throw conflict("Root cannot complete with an unresolved provider request");
+    this.assertChildTerminalsWithin(scope);
+    const [pending] = this.pendingProviderInputs(scope, 1);
+    if (pending) throw conflict("Root cannot complete with an unclaimed child result");
+  }
+
+  private assertChildTerminalsWithin(scope: RootInput): void {
+    const rows = this.database.prepare(`SELECT value FROM metadata WHERE substr(key,1,?)=?
+      AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.parent.turnId')=?
+      AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.parent.runAttemptId')=?
+      AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.rootEpoch')=?
+      AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.parentToolStartedEventId') IS NOT NULL`)
+      .iterate(BINDING_PREFIX.length, BINDING_PREFIX, scope.root.turnId, scope.root.runAttemptId, scope.rootEpoch) as Iterable<StoredValue>;
+    for (const row of rows) {
+      const binding = this.requireBinding(LocalChildResultBindingSchema.parse(JSON.parse(row.value)));
+      if (!same(binding.root, scope.root) || !same(binding.parent, scope.root) || !isTerminal(this.latest(binding.child)))
+        throw conflict("Root cannot complete without exact registered child terminal evidence");
+    }
+  }
+
+  private abandonPreparedProviderRequest(scope: RootInput) {
+    const requestId = this.activeProviderRequest(scope);
+    if (requestId === null) return;
+    const receipt = readChildProviderReceipt(this.database, scope, requestId);
+    if (receipt?.state !== "prepared") return;
+    const claims = this.readProviderClaims(receipt).map(({ input }) => input);
+    this.inputs.abandonChildResultsWithin(claims, childProviderReceiptKey(scope, requestId));
+    writeChildProviderReceipt(this.database, { ...receipt, state: "abandoned" }, false);
+  }
+
+  private activeProviderRequest(scope: RootInput): string | null {
+    const active = activeChildProviderRequest(this.database, scope);
+    if (active === null && this.inputs.hasProviderClaimsWithin(scope.root, scope.rootEpoch))
+      throw conflict("Root has child result claims without an active provider request");
+    return active;
+  }
+
+  private pendingProviderInputs(scope: RootInput, limit: number) {
+    const results = this.inputs.listChildResultsWithin(scope.root, 0, limit, scope.rootEpoch);
+    let total = 0;
+    return results.filter((result) => (total += result.artifact.byteLength) <= MAX_CHILD_PROVIDER_INPUT_BYTES)
+      .map((result) => this.readProviderInput(scope, result, true));
+  }
+
+  private readProviderInput(scope: RootInput, input: LocalChildResultInput, requireAvailable: boolean) {
+    const binding = this.requireInput(scope.root, input);
+    if (!same(binding.root, scope.root) || binding.rootEpoch !== scope.rootEpoch)
+      throw conflict("Child result escaped its exact root epoch");
+    if (requireAvailable && this.requireBindingSpawnCall(binding).failed)
+      throw conflict("Child result spawn became unavailable before provider dispatch");
+    return { input, output: readChildResultArtifact(this.database, binding, input.artifact) };
+  }
+
+  private readProviderClaims(receipt: ChildProviderReceipt, requireAvailable = false) {
+    const { scope, requestId, state, inputIds } = receipt;
+    if (state !== "settled" && state !== "abandoned" && activeChildProviderRequest(this.database, scope) !== requestId)
+      throw conflict("Provider request has no exact active receipt");
+    const rowState = state === "abandoned" ? "cancelled" : state === "settled" ? "consumed" : "consuming";
+    const results = this.inputs.readClaimedChildResultsWithin(inputIds, childProviderReceiptKey(scope, requestId), rowState);
+    let order = 0;
+    let bytes = 0;
+    for (const result of results) {
+      bytes += result.artifact.byteLength;
+      if (result.order <= order || bytes > MAX_CHILD_PROVIDER_INPUT_BYTES) throw conflict("Provider request claim exceeded its ordered bounds");
+      order = result.order;
+    }
+    return results.map((result) => this.readProviderInput(scope, result, requireAvailable));
+  }
+
+  private verifyProviderReceipt(receipt: ChildProviderReceipt, input: z.input<typeof ChildProviderLookupSchema>) {
+    this.requireRoot(receipt.scope);
+    this.requireAdmission(receipt.scope.root);
+    if (receipt.fingerprint !== input.fingerprint) throw conflict("Provider request fingerprint changed");
+    this.readProviderClaims(receipt);
+  }
+
+  private requireProviderReceipt(scope: RootInput, input: z.input<typeof ChildProviderLookupSchema>) {
+    const receipt = readChildProviderReceipt(this.database, scope, input.requestId);
+    if (!receipt) throw conflict("Provider request was not prepared");
+    this.verifyProviderReceipt(receipt, input);
+    return receipt;
   }
 
   /** Recovery inventory. Absence of an inbox reference does not authorize reclamation. */
@@ -396,6 +594,13 @@ export class LocalChildResults {
 
 function bindingKey(turnId: LocalTurnArtifactScope["turnId"]): string {
   return BINDING_PREFIX + turnId;
+}
+
+function publicProviderReceipt(receipt: ChildProviderReceipt) {
+  const { requestId, fingerprint, inputIds, state } = receipt;
+  return state === "settled"
+    ? { requestId, fingerprint, inputIds, state, evidence: receipt.evidence }
+    : { requestId, fingerprint, inputIds, state };
 }
 
 function isSpawnSettlement(event: LifecycleEvent) {

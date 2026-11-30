@@ -559,6 +559,7 @@ export class LocalPersistence {
       }
       return parseStoredLifecycleEvent(existing.event_json);
     }
+    this.childResults.assertProviderSuccessAllowedWithin(event);
     const stream = this.database.prepare(`
       SELECT thread_id, sequence, event_json FROM events
       WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ?
