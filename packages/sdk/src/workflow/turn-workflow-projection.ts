@@ -376,6 +376,9 @@ function applyDelegationObservation(
   if (previous && previous.lastSequence >= event.sequence) return projection;
   const observation: WorkflowDelegation = {
     ...event.payload,
+    status: event.payload.status === "unknown"
+      ? (previous?.status ?? "unknown")
+      : event.payload.status,
     reportedModel: event.payload.reportedModel ?? previous?.reportedModel ?? null,
     firstSequence: previous?.firstSequence ?? event.sequence,
     lastSequence: event.sequence,
