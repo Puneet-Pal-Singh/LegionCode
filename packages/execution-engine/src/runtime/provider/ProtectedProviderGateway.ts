@@ -12,6 +12,7 @@ import {
 
 const CHILD_RESPONSES_ENDPOINT = "https://api.openai.com/v1/responses";
 const MAX_CHILD_PROVIDER_REQUEST_BYTES = 16 * 1024 * 1024;
+const MAX_CHILD_RESULT_CARRIERS = 16;
 const CHILD_SPAWN_TOOL = "subagent_spawn";
 const CHILD_WAIT_TOOL = "subagent_wait";
 
@@ -23,6 +24,15 @@ export type ProtectedProviderGatewayOptions = Omit<
 type ChildProviderLookup = { requestId: string; fingerprint: string };
 type ChildProviderDispatch = ChildProviderLookup & { dispatchToken: string };
 type ChildWaitScope = { runId: string; turnId: string; runAttemptId: string; rootEpoch: string };
+type ChildWaitHistory = {
+  toolCallId: ToolCallId;
+  receiptId: string;
+  artifactId: string;
+  providerRequestId: string;
+  providerFingerprint: string;
+  providerResponseSha256: string;
+  providerResponseByteLength: number;
+};
 type DurableChildProviderResult = {
   output: string;
   /** Supplied only by custody after verifying the exact completed wait and its reserved artifact. */
@@ -63,7 +73,21 @@ export interface ProtectedChildProviderCustody extends Readonly<ChildWaitScope> 
       completedEventId: string;
     };
   } | null>;
-  prepareProviderRequest(input: ChildProviderLookup & { inputIds: string[] }): Promise<unknown>;
+  readHistoricalChildWait?(toolCallId: ToolCallId): Promise<{
+    marker: { status: string; receiptId: string };
+    result: Omit<DurableChildProviderResult, "waitCarrier">;
+    waitCarrier: NonNullable<DurableChildProviderResult["waitCarrier"]>;
+    providerReceipt: {
+      requestId: string;
+      fingerprint: string;
+      state: "settled";
+      evidence: { byteLength: number; sha256: string };
+    };
+  } | null>;
+  prepareProviderRequest(input: ChildProviderLookup & {
+    inputIds: string[];
+    history?: readonly ChildWaitHistory[];
+  }): Promise<unknown>;
   dispatchProviderRequest(input: ChildProviderLookup): Promise<{ dispatchToken: string | null }>;
   settleProviderRequest(input: ChildProviderDispatch & { responseJson: string }): Promise<{
     requestId: string;
@@ -168,15 +192,17 @@ export function createProtectedProviderGateway(
           throw invalidChildProviderRequest();
         }
         const waitCallIds = readChildResultContext(params.messages);
+        if (waitCallIds.size > MAX_CHILD_RESULT_CARRIERS) throw invalidChildProviderRequest();
         const timeouts = await verifyChildWaitTimeouts(params.messages, waitCallIds, custody, readRegisteredCanonicalCallId);
         signal.throwIfAborted();
         const resultWaitCallIds = [...waitCallIds].filter((id) => !timeouts.has(id));
         if (!receipt && resultWaitCallIds.length === 0) {
           return undefined;
         }
-        if (resultWaitCallIds.length === 0 || results.length === 0) throw invalidChildProviderRequest();
-        const projected = projectChildResultContext(
-          params.messages, results, custody, readRegisteredProviderCallId, resultWaitCallIds, timeouts,
+        if (resultWaitCallIds.length === 0) throw invalidChildProviderRequest();
+        const projected = await projectChildResultContext(
+          params.messages, results, custody, readRegisteredProviderCallId, readRegisteredCanonicalCallId,
+          resultWaitCallIds, timeouts, requestId,
         );
         const result = await adapter.generateBoundResponses({ ...params, messages: projected.messages }, async ({ endpoint, serializedBody }) => {
           if (endpoint !== CHILD_RESPONSES_ENDPOINT || Buffer.byteLength(serializedBody, "utf8") > MAX_CHILD_PROVIDER_REQUEST_BYTES) {
@@ -185,12 +211,16 @@ export function createProtectedProviderGateway(
           verifyChildResultManifest(serializedBody, projected.carriers, timeouts);
           const manifest = projected.carriers.map(({ modelResult: _modelResult, ...carrier }) => carrier);
           const fingerprint = sha256(JSON.stringify({
-            version: 1, transport: "openai-responses", provider: adapter.provider,
+            version: projected.history.length ? 2 : 1, transport: "openai-responses", provider: adapter.provider,
             phase, endpoint, requestSha256: sha256(serializedBody), manifest,
+            ...(projected.history.length ? { freshInputIds: projected.inputIds, history: projected.history } : {}),
           }));
           const lookup = { requestId, fingerprint };
           signal?.throwIfAborted();
-          await custody.prepareProviderRequest({ ...lookup, inputIds: manifest.map(({ artifactId }) => artifactId) });
+          await custody.prepareProviderRequest({
+            ...lookup, inputIds: projected.inputIds,
+            ...(projected.history.length ? { history: projected.history } : {}),
+          });
           signal?.throwIfAborted();
           const { dispatchToken } = await custody.dispatchProviderRequest(lookup);
           if (!dispatchToken) throw invalidChildProviderRequest();
@@ -210,12 +240,13 @@ export function createProtectedProviderGateway(
         settled = true;
         signal?.throwIfAborted();
         return response;
-      } catch {
+      } catch (error) {
         if (dispatch && !settled) {
           // A failed CAS leaves the durable in-flight receipt blocking later dispatch.
           await custody.markProviderRequestAmbiguous(dispatch).catch(() => undefined);
         }
         if (signal?.aborted) signal.throwIfAborted();
+        if (error instanceof ChildProviderHistoryUnavailableError) throw error;
         // Bound failures remain private, including transport errors and custody details.
         throw invalidChildProviderRequest();
       }
@@ -317,39 +348,51 @@ function isChildResultEnvelope(value: unknown): boolean {
     (value.status === "completed" || value.status === "failed" || value.status === "interrupted");
 }
 
-function projectChildResultContext(
+async function projectChildResultContext(
   messages: LLMTextRequest["messages"],
   results: readonly DurableChildProviderResult[],
-  scope: ChildWaitScope,
+  scope: ProtectedChildProviderCustody,
   readRegisteredProviderCallId: (canonicalCallId: string) => string | undefined,
+  readRegisteredCanonicalCallId: (providerCallId: string) => string | undefined,
   waitCallIds: readonly string[],
   timeouts: ReadonlyMap<string, string>,
+  requestId: string,
 ) {
-  // Historical results need their own receipt-backed projection before they can
-  // accompany a newly claimed result. This lane only accepts the selected set.
-  if (waitCallIds.length > results.length) {
-    throw invalidChildProviderRequest();
+  const inputIds: string[] = [];
+  const history: ChildWaitHistory[] = [];
+  const carriers: ReturnType<typeof validateChildResultCarrier>[] = [];
+  let byteLength = 0;
+  for (const providerCallId of waitCallIds) {
+    const next = results[inputIds.length];
+    const freshCallId = next?.waitCarrier && readRegisteredProviderCallId(next.waitCarrier.toolCallId);
+    let carrier: ReturnType<typeof validateChildResultCarrier>;
+    if (next && freshCallId === providerCallId) {
+      carrier = validateChildResultCarrier(next, providerCallId, scope);
+      inputIds.push(carrier.artifactId);
+    } else {
+      const id = ToolCallIdSchema.safeParse(readRegisteredCanonicalCallId(providerCallId));
+      if (!id.success || readRegisteredProviderCallId(id.data) !== providerCallId) {
+        throw new ChildProviderHistoryUnavailableError("Historical child wait has no registered provider identity");
+      }
+      const toolCallId = id.data;
+      const stored = await scope.readHistoricalChildWait?.(toolCallId).catch(() => null);
+      if (!stored || stored.waitCarrier.toolCallId !== toolCallId ||
+          stored.providerReceipt.state !== "settled" || stored.providerReceipt.requestId === requestId) {
+        throw new ChildProviderHistoryUnavailableError("Historical child wait has no verified settled receipt");
+      }
+      carrier = validateChildResultCarrier({ ...stored.result, waitCarrier: stored.waitCarrier }, providerCallId, scope);
+      if (!isChildWaitResultMarker(stored.marker, carrier)) throw invalidChildProviderRequest();
+      const { requestId: providerRequestId, fingerprint: providerFingerprint, evidence } = stored.providerReceipt;
+      history.push({
+        toolCallId, receiptId: carrier.waitCarrier.startedEventId, artifactId: carrier.artifactId,
+        providerRequestId, providerFingerprint,
+        providerResponseSha256: evidence.sha256, providerResponseByteLength: evidence.byteLength,
+      });
+    }
+    byteLength += carrier.byteLength;
+    if (byteLength > MAX_CHILD_PROVIDER_REQUEST_BYTES) throw invalidChildProviderRequest();
+    carriers.push(carrier);
   }
-  const carriers = results.slice(0, waitCallIds.length).map(({ input, output, waitCarrier }, index) => {
-    const { parentToolCallId, parentToolStartedEventId } = input.binding;
-    const { artifact } = input;
-    if (!parentToolCallId || !parentToolStartedEventId || !waitCarrier ||
-        !isSameChildWaitScope(waitCarrier.scope, scope) ||
-        !isSameChildWaitScope({ ...input.binding.parent, rootEpoch: input.binding.rootEpoch }, scope) ||
-        waitCarrier.artifactId !== artifact.artifactId || waitCarrier.toolCallId === parentToolCallId ||
-        waitCarrier.startedEventId === parentToolStartedEventId || waitCarrier.startedEventId === waitCarrier.completedEventId) {
-      throw invalidChildProviderRequest();
-    }
-    const providerCallId = readRegisteredProviderCallId(waitCarrier.toolCallId);
-    if (!providerCallId || providerCallId !== waitCallIds[index] ||
-        Buffer.byteLength(output) !== artifact.byteLength || sha256(output) !== artifact.sha256) {
-      throw invalidChildProviderRequest();
-    }
-    return {
-      ...artifact, order: input.order, status: input.status, parentToolCallId, parentToolStartedEventId,
-      waitCarrier, providerCallId, modelResult: { status: input.status, output },
-    };
-  });
   const pending = new Map(carriers.map((carrier) => [carrier.providerCallId, carrier]));
   const projected = messages.map((message) => message.role !== "tool" ? message : {
     ...message,
@@ -368,7 +411,28 @@ function projectChildResultContext(
     }),
   });
   if (pending.size !== 0) throw invalidChildProviderRequest();
-  return { messages: projected, carriers };
+  return { messages: projected, carriers, inputIds, history };
+}
+
+function validateChildResultCarrier(
+  { input, output, waitCarrier }: DurableChildProviderResult,
+  providerCallId: string,
+  scope: ChildWaitScope,
+) {
+  const { parentToolCallId, parentToolStartedEventId } = input.binding;
+  const { artifact } = input;
+  if (!parentToolCallId || !parentToolStartedEventId || !waitCarrier ||
+      !isSameChildWaitScope(waitCarrier.scope, scope) ||
+      !isSameChildWaitScope({ ...input.binding.parent, rootEpoch: input.binding.rootEpoch }, scope) ||
+      waitCarrier.artifactId !== artifact.artifactId || waitCarrier.toolCallId === parentToolCallId ||
+      waitCarrier.startedEventId === parentToolStartedEventId || waitCarrier.startedEventId === waitCarrier.completedEventId ||
+      Buffer.byteLength(output) !== artifact.byteLength || sha256(output) !== artifact.sha256) {
+    throw invalidChildProviderRequest();
+  }
+  return {
+    ...artifact, order: input.order, status: input.status, parentToolCallId, parentToolStartedEventId,
+    waitCarrier, providerCallId, modelResult: { status: input.status, output },
+  };
 }
 
 function isChildWaitResultMarker(value: unknown, carrier: { status: string; waitCarrier: { startedEventId: string } }) {
@@ -379,7 +443,7 @@ function isChildWaitResultMarker(value: unknown, carrier: { status: string; wait
 
 function verifyChildResultManifest(
   serializedBody: string,
-  carriers: ReturnType<typeof projectChildResultContext>["carriers"],
+  carriers: Awaited<ReturnType<typeof projectChildResultContext>>["carriers"],
   timeouts: ReadonlyMap<string, string>,
 ) {
   const body = JSON.parse(serializedBody) as { input: Array<Record<string, unknown>> };
@@ -424,4 +488,10 @@ function sha256(value: string): string {
 function invalidChildProviderRequest() {
   return new ProviderError("native", "Child result provider request could not be authorized or reconciled", undefined,
     { code: "INVALID_PROVIDER_CONFIGURATION", retryable: false });
+}
+
+class ChildProviderHistoryUnavailableError extends ProviderError {
+  constructor(message: string) {
+    super("native", message, undefined, { code: "INVALID_PROVIDER_CONFIGURATION", retryable: false });
+  }
 }
