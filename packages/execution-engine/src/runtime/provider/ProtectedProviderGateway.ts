@@ -211,6 +211,14 @@ function generationParams(request: LLMTextRequest) {
 
 function readChildResultContext(messages: LLMTextRequest["messages"]): boolean {
   let hasWaitCarrier = false;
+  const declaredSpawnIds = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (part.type === "tool-call" && part.toolName === CHILD_SPAWN_TOOL) declaredSpawnIds.add(part.toolCallId);
+    }
+  }
+
   const spawnCallIds = new Set<string>();
   const spawnOutputs = new Set<string>();
   const waitCallIds = new Set<string>();
@@ -221,11 +229,11 @@ function readChildResultContext(messages: LLMTextRequest["messages"]): boolean {
       if (part.toolName === CHILD_WAIT_TOOL || waitCallIds.has(part.toolCallId)) hasWaitCarrier = true;
       if (part.type === "tool-call") {
         if (part.toolName === CHILD_WAIT_TOOL) waitCallIds.add(part.toolCallId);
-        if (part.toolName === CHILD_SPAWN_TOOL) {
-          if (spawnCallIds.has(part.toolCallId)) throw invalidChildProviderRequest();
+        if (part.toolName === CHILD_SPAWN_TOOL || declaredSpawnIds.has(part.toolCallId)) {
+          if (part.toolName !== CHILD_SPAWN_TOOL || spawnCallIds.has(part.toolCallId)) throw invalidChildProviderRequest();
           spawnCallIds.add(part.toolCallId);
         }
-      } else if (part.toolName === CHILD_SPAWN_TOOL || spawnCallIds.has(part.toolCallId)) {
+      } else if (part.toolName === CHILD_SPAWN_TOOL || declaredSpawnIds.has(part.toolCallId)) {
         if (!spawnCallIds.has(part.toolCallId) || spawnOutputs.has(part.toolCallId) || isChildResultEnvelope(part.result)) {
           throw invalidChildProviderRequest();
         }
