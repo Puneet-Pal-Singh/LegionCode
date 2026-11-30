@@ -1030,4 +1030,3 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     </>
   );
 }
-
