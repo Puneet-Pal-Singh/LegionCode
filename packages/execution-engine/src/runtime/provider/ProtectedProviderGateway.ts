@@ -12,6 +12,8 @@ import {
 
 const CHILD_RESPONSES_ENDPOINT = "https://api.openai.com/v1/responses";
 const MAX_CHILD_PROVIDER_REQUEST_BYTES = 16 * 1024 * 1024;
+const CHILD_SPAWN_TOOL = "subagent_spawn";
+const CHILD_WAIT_TOOL = "subagent_wait";
 
 export type ProtectedProviderGatewayOptions = Omit<
   ProtectedProviderInferenceOptions,
@@ -20,20 +22,32 @@ export type ProtectedProviderGatewayOptions = Omit<
 
 type ChildProviderLookup = { requestId: string; fingerprint: string };
 type ChildProviderDispatch = ChildProviderLookup & { dispatchToken: string };
+type ChildWaitScope = { runId: string; turnId: string; runAttemptId: string; rootEpoch: string };
 type DurableChildProviderResult = {
   output: string;
+  /** Supplied only by custody after verifying the exact completed wait and its reserved artifact. */
+  waitCarrier?: {
+    scope: ChildWaitScope;
+    artifactId: string;
+    toolCallId: string;
+    startedEventId: string;
+    completedEventId: string;
+  };
   input: {
     order: number;
     status: "completed" | "failed" | "interrupted";
-    binding: { parentToolCallId?: string; parentToolStartedEventId?: string };
+    binding: {
+      parent: Omit<ChildWaitScope, "rootEpoch">;
+      rootEpoch: string;
+      parentToolCallId?: string;
+      parentToolStartedEventId?: string;
+    };
     artifact: { artifactId: string; terminalEventId: string; sha256: string; byteLength: number };
   };
 };
 
 /** A caller binds the SQLite methods to one admitted root and its root epoch. */
-export interface ProtectedChildProviderCustody {
-  readonly runId: string;
-  readonly turnId: string;
+export interface ProtectedChildProviderCustody extends Readonly<ChildWaitScope> {
   previewProviderInputs(requestId: string): Promise<{
     receipt: { state: string } | null;
     results: readonly DurableChildProviderResult[];
@@ -141,15 +155,16 @@ export function createProtectedProviderGateway(
         if (receipt && receipt.state !== "prepared") {
           throw invalidChildProviderRequest();
         }
-        if (!receipt && results.length === 0) {
-          if (containsChildResultCall(params.messages)) throw invalidChildProviderRequest();
+        const hasWaitCarrier = readChildResultContext(params.messages);
+        if (!receipt && !hasWaitCarrier) {
           return undefined;
         }
+        if (!hasWaitCarrier || results.length === 0) throw invalidChildProviderRequest();
         const result = await adapter.generateBoundResponses(params, async ({ endpoint, serializedBody }) => {
           if (endpoint !== CHILD_RESPONSES_ENDPOINT || Buffer.byteLength(serializedBody, "utf8") > MAX_CHILD_PROVIDER_REQUEST_BYTES) {
             throw invalidChildProviderRequest();
           }
-          const manifest = verifyChildResultManifest(serializedBody, results, readRegisteredProviderCallId);
+          const manifest = verifyChildResultManifest(serializedBody, results, custody, readRegisteredProviderCallId);
           const fingerprint = sha256(JSON.stringify({
             version: 1, transport: "openai-responses", provider: adapter.provider,
             phase, endpoint, requestSha256: sha256(serializedBody), manifest,
@@ -194,22 +209,59 @@ function generationParams(request: LLMTextRequest) {
   return { messages, system, tools, model, temperature, reasoningEffort, signal };
 }
 
-function containsChildResultCall(messages: LLMTextRequest["messages"]): boolean {
-  return messages.some((message) => Array.isArray(message.content) && message.content.some(
-    (part) => (part.type === "tool-call" || part.type === "tool-result") && part.toolName === "subagent_spawn",
-  ));
+function readChildResultContext(messages: LLMTextRequest["messages"]): boolean {
+  let hasWaitCarrier = false;
+  const spawnCallIds = new Set<string>();
+  const spawnOutputs = new Set<string>();
+  const waitCallIds = new Set<string>();
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (part.type !== "tool-call" && part.type !== "tool-result") continue;
+      if (part.toolName === CHILD_WAIT_TOOL || waitCallIds.has(part.toolCallId)) hasWaitCarrier = true;
+      if (part.type === "tool-call") {
+        if (part.toolName === CHILD_WAIT_TOOL) waitCallIds.add(part.toolCallId);
+        if (part.toolName === CHILD_SPAWN_TOOL) {
+          if (spawnCallIds.has(part.toolCallId)) throw invalidChildProviderRequest();
+          spawnCallIds.add(part.toolCallId);
+        }
+      } else if (part.toolName === CHILD_SPAWN_TOOL || spawnCallIds.has(part.toolCallId)) {
+        if (!spawnCallIds.has(part.toolCallId) || spawnOutputs.has(part.toolCallId) || isChildResultEnvelope(part.result)) {
+          throw invalidChildProviderRequest();
+        }
+        spawnOutputs.add(part.toolCallId);
+      }
+    }
+  }
+  if (spawnCallIds.size !== spawnOutputs.size) throw invalidChildProviderRequest();
+  return hasWaitCarrier;
+}
+
+function isChildResultEnvelope(value: unknown): boolean {
+  if (typeof value === "string") {
+    if (!value.trimStart().startsWith("{")) return false;
+    if (Buffer.byteLength(value, "utf8") > MAX_CHILD_PROVIDER_REQUEST_BYTES) throw invalidChildProviderRequest();
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return false;
+    }
+  }
+  return typeof value === "object" && value !== null && "status" in value && "output" in value &&
+    (value.status === "completed" || value.status === "failed" || value.status === "interrupted");
 }
 
 function verifyChildResultManifest(
   serializedBody: string,
   results: readonly DurableChildProviderResult[],
+  scope: ChildWaitScope,
   readRegisteredProviderCallId: (canonicalCallId: string) => string | undefined,
 ) {
   const body = JSON.parse(serializedBody) as { input: Array<Record<string, unknown>> };
-  const spawnCalls = body.input.filter((part) => part.type === "function_call" && part.name === "subagent_spawn");
+  const waitCalls = body.input.filter((part) => part.type === "function_call" && part.name === CHILD_WAIT_TOOL);
   // Historical results need their own receipt-backed projection before they can
   // accompany a newly claimed result. This lane only accepts the selected set.
-  if (spawnCalls.length !== results.length) throw invalidChildProviderRequest();
+  if (waitCalls.length === 0 || waitCalls.length > results.length) throw invalidChildProviderRequest();
   const precedingCalls = new Set<unknown>();
   for (const part of body.input) {
     if (part.type === "function_call") precedingCalls.add(part.call_id);
@@ -218,14 +270,21 @@ function verifyChildResultManifest(
     }
   }
   let previousOutput = -1;
-  return results.map(({ input, output }) => {
+  return results.slice(0, waitCalls.length).map(({ input, output, waitCarrier }) => {
     const { parentToolCallId, parentToolStartedEventId } = input.binding;
     const { artifact } = input;
-    const providerCallId = parentToolCallId && readRegisteredProviderCallId(parentToolCallId);
+    if (!parentToolCallId || !parentToolStartedEventId || !waitCarrier ||
+        !isSameChildWaitScope(waitCarrier.scope, scope) ||
+        !isSameChildWaitScope({ ...input.binding.parent, rootEpoch: input.binding.rootEpoch }, scope) ||
+        waitCarrier.artifactId !== artifact.artifactId || waitCarrier.toolCallId === parentToolCallId ||
+        waitCarrier.startedEventId === parentToolStartedEventId || waitCarrier.startedEventId === waitCarrier.completedEventId) {
+      throw invalidChildProviderRequest();
+    }
+    const providerCallId = readRegisteredProviderCallId(waitCarrier.toolCallId);
     const items = body.input.filter((part) => part.call_id === providerCallId);
     const [call, result] = items;
-    if (!providerCallId || !parentToolStartedEventId || items.length !== 2 ||
-        call?.type !== "function_call" || call.name !== "subagent_spawn" ||
+    if (!providerCallId || items.length !== 2 ||
+        call?.type !== "function_call" || call.name !== CHILD_WAIT_TOOL ||
         result?.type !== "function_call_output" || result.output !== JSON.stringify({ status: input.status, output }) ||
         Buffer.byteLength(output) !== artifact.byteLength || sha256(output) !== artifact.sha256) {
       throw invalidChildProviderRequest();
@@ -233,8 +292,13 @@ function verifyChildResultManifest(
     const outputIndex = body.input.indexOf(result);
     if (outputIndex <= previousOutput) throw invalidChildProviderRequest();
     previousOutput = outputIndex;
-    return { ...artifact, order: input.order, status: input.status, parentToolCallId, parentToolStartedEventId, providerCallId };
+    return { ...artifact, order: input.order, status: input.status, parentToolCallId, parentToolStartedEventId, waitCarrier, providerCallId };
   });
+}
+
+function isSameChildWaitScope(left: ChildWaitScope, right: ChildWaitScope) {
+  return left.runId === right.runId && left.turnId === right.turnId &&
+    left.runAttemptId === right.runAttemptId && left.rootEpoch === right.rootEpoch;
 }
 
 function sha256(value: string): string {

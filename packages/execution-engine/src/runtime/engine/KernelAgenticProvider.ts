@@ -578,6 +578,9 @@ export class KernelAgenticProvider implements ProviderPort {
   ): Promise<LLMTextResponse> {
     const binding = this.options.childResultInference;
     if (binding) {
+      if (binding.custody.runAttemptId !== input.runAttemptId) {
+        throw new Error("Child result provider custody does not match the current attempt");
+      }
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
       const response = await binding.gateway.generateChildResultText(
         request,
