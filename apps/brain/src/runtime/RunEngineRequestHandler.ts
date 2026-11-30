@@ -1,4 +1,5 @@
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
+import { requireTaskCheckoutSettlementEvidence } from "./task-workspaces/TaskCheckoutSettlementEvidence";
 import type { CoreMessage, CoreTool } from "ai";
 import { z } from "zod";
 import type {
@@ -1365,6 +1366,7 @@ export class RunEngineRequestHandler {
               workspaceId: workspaceId.data,
               threadId,
               claimId,
+              purpose: "execute",
             }),
         ) : {
           status: !sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) ? "conflict" as const
@@ -1559,14 +1561,16 @@ export class RunEngineRequestHandler {
             });
           }
           await editArtifactCoordinator?.waitForPendingCapture();
-          artifactsSettled = true;
-          const lifecycleEvents = await readAllLifecycleEvents(
-            this.createLifecycleEventStore(),
-            turnId,
-          );
-          const terminalLifecycleEvent = lifecycleEvents.find(
-            isTerminalLifecycleEvent,
-          );
+          let terminalLifecycleEvent;
+          try {
+            const lifecycleEvents = await readAllLifecycleEvents(this.createLifecycleEventStore(), turnId);
+            terminalLifecycleEvent = taskCheckoutLifecycle
+              ? requireTaskCheckoutSettlementEvidence(lifecycleEvents, { turnId, threadId, runAttemptId })
+              : lifecycleEvents.find(isTerminalLifecycleEvent);
+          } catch (error) {
+            taskCheckoutLifecycle?.retainForRecovery();
+            throw error;
+          }
           if (!terminalLifecycleEvent) {
             throw new DomainError(
               "RUNTIME_TERMINAL_SETTLEMENT_MISSING",
@@ -1576,6 +1580,7 @@ export class RunEngineRequestHandler {
               effectivePayload.correlationId,
             );
           }
+          artifactsSettled = true;
           await taskCheckoutLifecycle?.settle(
             terminalLifecycleEvent.type === "turn.completed"
               ? { status: "settled" }
@@ -1587,7 +1592,7 @@ export class RunEngineRequestHandler {
                       : "RUNTIME_TERMINAL_FAILURE",
                 },
           );
-          checkoutSettled = true;
+          checkoutSettled = taskCheckoutLifecycle?.isSettled ?? true;
           console.log(
             formatDiagnosticLogLine("run/runtime", "artifacts-settled", {
               correlationId: effectivePayload.correlationId,
@@ -1602,27 +1607,11 @@ export class RunEngineRequestHandler {
             "X-Run-Attempt-Id": runAttemptId,
           });
         } catch (error) {
-          if (taskCheckoutLifecycle && !taskCheckoutLifecycle.isSettled) {
-            try {
-              await taskCheckoutLifecycle?.settle({
-                status: "failed",
-                failureCode: "RUN_PIPELINE_FAILED",
-              });
-              checkoutSettled = true;
-            } catch {
-              throw new DomainError(
-                "TASK_CHECKOUT_SETTLEMENT_FAILED",
-                "The task failed and its isolated checkout could not be settled. Retry after capacity recovery.",
-                503,
-                true,
-                effectivePayload.correlationId,
-                {
-                  checkoutId: resources.checkoutId,
-                  runAttemptId,
-                },
-              );
-            }
-          }
+          // An exception (including a swallowed legacy artifact capture) is
+          // not committed canonical evidence. Preserve this original lease for
+          // recovery instead of retiring the checkout on an inferred failure.
+          if (taskCheckoutLifecycle && !taskCheckoutLifecycle.isSettled)
+            taskCheckoutLifecycle.retainForRecovery();
           throw error;
         } finally {
           try {
@@ -1631,7 +1620,7 @@ export class RunEngineRequestHandler {
             providerDrained = true;
             if (!artifactsSettled) {
               await editArtifactCoordinator?.waitForPendingCapture();
-              artifactsSettled = true;
+              artifactsSettled = taskCheckoutLifecycle === undefined;
             }
             await taskCheckoutLifecycle?.release();
             // A void checkout/session release (including HTTP 404) proves no

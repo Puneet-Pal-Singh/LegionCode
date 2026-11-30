@@ -16,6 +16,7 @@ export type TaskCheckoutTerminalOutcome =
 export class TaskCheckoutRunLifecycle {
   private settled = false;
   private retainedUntilLeaseExpiry = false;
+  private recoveryRequired = false;
 
   constructor(
     private readonly checkoutId: TaskCheckout["checkoutId"],
@@ -27,7 +28,14 @@ export class TaskCheckoutRunLifecycle {
     return this.settled;
   }
 
+  /** Unreadable/incomplete canonical evidence cannot retire the original lease. */
+  retainForRecovery(): void {
+    this.recoveryRequired = true;
+  }
+
   async settle(outcome: TaskCheckoutTerminalOutcome): Promise<TaskCheckout> {
+    outcome = Object.freeze({ ...outcome });
+    if (this.recoveryRequired) throw new Error("Task checkout requires canonical recovery evidence");
     if (this.settled) {
       throw new Error("Task checkout has already settled");
     }
@@ -35,6 +43,11 @@ export class TaskCheckoutRunLifecycle {
       this.checkoutId,
       outcome,
     );
+    if (checkout.checkoutId !== this.checkoutId || checkout.status !== outcome.status ||
+        (outcome.status === "failed" && checkout.failureCode !== outcome.failureCode)) {
+      this.retainForRecovery();
+      throw new Error("Task checkout settlement receipt does not match the original owner");
+    }
     this.settled = true;
     this.retainedUntilLeaseExpiry =
       outcome.status === "settled" && checkout.status === "settled";
@@ -42,6 +55,7 @@ export class TaskCheckoutRunLifecycle {
   }
 
   async release(): Promise<void> {
+    if (this.recoveryRequired) return;
     if (this.settled && this.retainedUntilLeaseExpiry) return;
     await this.executionSession.release();
   }
