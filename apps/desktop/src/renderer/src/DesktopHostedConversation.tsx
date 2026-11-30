@@ -12,7 +12,7 @@ import {
 } from "@legioncode/client-ui";
 import { projectApprovalPresentation, type AppServerClient } from "@legioncode/sdk";
 import type { GetTurnDiffResponse, HostedSession } from "@repo/platform-protocol";
-import type { ApprovalDecisionKind, DiffContent, FileStatus } from "@repo/shared-types";
+import type { ApprovalDecisionKind, FileStatus } from "@repo/shared-types";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useDesktopHostedInputQueue, type DesktopHostedInputQueueControls, type DesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
 import { useDesktopHostedImagePreviews } from "./useDesktopHostedImagePreviews";
@@ -21,7 +21,6 @@ export type DesktopHostedConversationController = ReturnType<typeof useHostedNat
 export interface DesktopHostedReviewTurn {
   readonly turnId: string;
   readonly files: FileStatus[];
-  readonly loadFileDiff: (file: FileStatus) => Promise<DiffContent>;
   readonly error: string | null;
   readonly readDiff: () => Promise<GetTurnDiffResponse>;
 }
@@ -219,7 +218,12 @@ export function DesktopHostedConversation({
       const captured = controller.projections[source.turnId];
       if (!current.current.active || current.current.scopeKey !== scopeKey || !captured?.terminal ||
           captured.workspaceSnapshotState !== "captured" || captured.turnDiff?.turnId !== source.turnId) return;
-      onReviewTurn?.({ ...source, readDiff: () => controller.readTurnDiff(source.turnId) });
+      onReviewTurn?.({
+        turnId: source.turnId,
+        files: source.files,
+        error: source.error,
+        readDiff: () => controller.readTurnDiff(source.turnId),
+      });
     }}
     terminalViewModel={null}
     terminalReviewFiles={review.files}

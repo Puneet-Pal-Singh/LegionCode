@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Resizer,
   ReviewDialogCloseButton,
@@ -6,7 +6,7 @@ import {
   WorkspaceSidebarHeader,
   WorkspaceSurfaceHeader,
 } from "@legioncode/client-ui";
-import type { DiffContent } from "@repo/shared-types";
+import { buildDiffContentFromTurnDiff, type TurnDiffPayload } from "@legioncode/sdk";
 import type { DesktopHostedReviewTurn } from "./DesktopHostedConversation";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import { DesktopReviewPresentation } from "./DesktopReviewPresentation";
@@ -18,11 +18,10 @@ export interface DesktopHostedRightPanelProps {
   readonly width?: number;
   readonly active?: boolean;
 }
-type FileRead = {
+type TurnRead = {
   readonly review: DesktopHostedReviewTurn;
-  readonly path: string;
   readonly status: "loading" | "ready" | "error";
-  readonly diff: DiffContent | null;
+  readonly diff: TurnDiffPayload | null;
 };
 
 /** Saved captured review only. No checkout, local grant or Git mutation authority. */
@@ -43,31 +42,38 @@ export function DesktopHostedRightPanel({
   const selectedFile = review?.files.find((file) => selection?.review === review && file.path === selection.path)
     ?? review?.files[0] ?? null;
   const [revision, setRevision] = useState(0);
-  const [read, setRead] = useState<FileRead | null>(null);
-  const current = useRef({ review, active, path: selectedFile?.path ?? null, onClose, onResize });
-  current.current = { review, active, path: selectedFile?.path ?? null, onClose, onResize };
+  const [read, setRead] = useState<TurnRead | null>(null);
+  const current = useRef({ review, active, onClose, onResize });
+  current.current = { review, active, onClose, onResize };
   useEffect(() => { setExpanded(false); }, [review, active]);
   useEffect(() => {
-    if (!active || !review || review.error || !selectedFile) return;
-    const captured = { review, path: selectedFile.path };
+    if (!active || !review || review.error || review.files.length === 0) return;
     let reading = true;
-    const isCurrent = () => reading && current.current.active && current.current.review === captured.review &&
-      current.current.path === captured.path;
-    setRead({ ...captured, status: "loading", diff: null });
-    void review.loadFileDiff(selectedFile).then((diff) => {
-      if (isCurrent()) setRead({ ...captured, status: "ready", diff });
+    const isCurrent = () => reading && current.current.active && current.current.review === review;
+    setRead({ review, status: "loading", diff: null });
+    void review.readDiff().then(({ diff }) => {
+      if (!isCurrent()) return;
+      if (!diff || diff.turnId !== review.turnId) throw new Error("The selected reply has no matching saved diff.");
+      setRead({ review, status: "ready", diff });
     }).catch(() => {
-      if (isCurrent()) setRead({ ...captured, status: "error", diff: null });
+      if (isCurrent()) setRead({ review, status: "error", diff: null });
     });
     return () => { reading = false; };
-  }, [active, review, selectedFile, revision]);
+  }, [active, review, revision]);
+
+  const result = read?.review === review ? read : null;
+  const turnDiff = result?.diff ?? null;
+  const selectedPath = selectedFile?.path ?? null;
+  const diff = useMemo(() => turnDiff && selectedPath
+    ? buildDiffContentFromTurnDiff(turnDiff, selectedPath)
+    : null, [turnDiff, selectedPath]);
+  const readError = result?.status === "error" || (result?.status === "ready" && !diff);
 
   if (!active) return null;
-  const result = read?.review === review && read.path === selectedFile?.path ? read : null;
   const message = !review ? "Select a settled reply to review its saved changes."
     : review.error ?? (review.files.length === 0 ? "No saved changes in this reply."
       : !result || result.status === "loading" ? "Loading saved file diff…"
-        : result.status === "error" ? "The saved file diff could not be loaded." : undefined);
+        : readError ? "The saved file diff could not be loaded." : undefined);
   const selectPath = (path: string) => {
     const source = current.current;
     if (!source.active || !source.review?.files.some((file) => file.path === path)) return;
@@ -100,10 +106,10 @@ export function DesktopHostedRightPanel({
       files={review?.files ?? []}
       selectedFile={selectedFile}
       onSelectFile={(file) => selectPath(file.path)}
-      diff={result?.status === "ready" ? result.diff : null}
+      diff={diff}
       message={message}
-      error={Boolean(review?.error || result?.status === "error")}
-      onRetry={result?.status === "error" ? () => setRevision((value) => value + 1) : undefined}
+      error={Boolean(review?.error || readError)}
+      onRetry={readError ? () => setRevision((value) => value + 1) : undefined}
       emptyLabel="No saved changes in this reply."
     />
   </div>;
