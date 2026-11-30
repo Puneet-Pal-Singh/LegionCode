@@ -13,7 +13,7 @@ permissions:
 jobs:
   qualify:
     if: github.repository == 'Puneet-Pal-Singh/LegionCode' && github.ref == 'refs/heads/codex/feat-hosted-mac-installed-broker-qualification' && github.event_name == 'push' && github.run_attempt == '1'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
