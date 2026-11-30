@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { LifecycleEventSchema, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
+import { LifecycleEventSchema, ToolCallIdSchema, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
@@ -15,6 +15,10 @@ import {
   createResponseEvidence, MAX_CHILD_PROVIDER_INPUTS, MAX_CHILD_PROVIDER_INPUT_BYTES, readChildProviderReceipt,
   writeChildProviderReceipt, type ChildProviderReceipt,
 } from "./local-child-provider-receipt.js";
+import {
+  completeChildWaitReceipt, findChildWaitCall, insertChildWaitPin, LOCAL_CHILD_WAIT_TOOL,
+  readChildWaitReceipt, type LocalChildWaitReceipt,
+} from "./local-child-wait-receipt.js";
 import {
   LocalChildResultArtifactSchema,
   LocalChildResultBindingSchema,
@@ -40,9 +44,14 @@ type BindingReceipt = { status: "registered" | "existing"; binding: LocalChildRe
 type StoredValue = { value: string };
 // Reserved lineage name, used only by the private writer until Native registers the tool.
 const SPAWN_TOOL = "subagent_spawn";
+const MAX_WAIT_MS = 30_000;
+const MAX_WAITERS = 64;
 
 /** Private coordinator sink on LocalPersistence's exclusively owned connection. */
 export class LocalChildResults {
+  private readonly wakes = new Map<string, Set<() => void>>();
+  private waiterCount = 0;
+  private closed = false;
   constructor(
     private readonly database: Database.Database,
     private readonly admissions: LocalTurnAdmissions,
@@ -89,6 +98,7 @@ export class LocalChildResults {
         this.inputs.disposeChildResultsWithin(input.root, "root_stopped");
       }
     });
+    if (reason === "stopped") this.wakeTurn(input.root.turnId);
   }
 
   async bind(input: BindingInput): Promise<BindingReceipt> {
@@ -176,7 +186,7 @@ export class LocalChildResults {
     artifact: LocalChildResultArtifact;
     events: readonly LifecycleEvent[];
   }): Promise<readonly LifecycleEvent[]> {
-    return this.write(() => {
+    const result = this.write(() => {
       const binding = this.requireBinding(input.binding);
       const artifact = LocalChildResultArtifactSchema.parse(input.artifact);
       const events = input.events.map((event) => LifecycleEventSchema.parse(event));
@@ -201,6 +211,8 @@ export class LocalChildResults {
       this.inputs.admitChildResultWithin({ kind: "child_result", binding, artifact, status }, disposition);
       return appended;
     });
+    this.wakeTurn(input.binding.parent.turnId);
+    return result;
   }
 
   async listPending(parent: LocalTurnArtifactScope, afterOrder: number | null, limit: number) {
@@ -226,6 +238,168 @@ export class LocalChildResults {
     })());
   }
 
+  /** Called by the authorized Native wait tool, after its ordinary lifecycle start. */
+  async waitForChildResult(scope: RootInput, input: { toolCallId: ToolCallId; timeoutMs: number; signal: AbortSignal }) {
+    const exact = ChildProviderScopeSchema.parse(scope);
+    const toolCallId = ToolCallIdSchema.parse(input.toolCallId);
+    const timeout = z.number().int().min(0).max(MAX_WAIT_MS).parse(input.timeoutMs);
+    const deadline = performance.now() + timeout;
+    const probe = () => {
+      input.signal.throwIfAborted();
+      if (this.closed) throw conflict("Local child wait writer is closed");
+      return this.write(() => this.pinWaitWithin(exact, toolCallId, performance.now() >= deadline));
+    };
+    for (;;) {
+      const ready = probe();
+      if (ready) return ready;
+      const wake = this.watchTurn(exact.root.turnId, Math.max(0, deadline - performance.now()), input.signal);
+      try {
+        const rechecked = probe();
+        if (rechecked) return rechecked;
+        await wake.ready;
+      } finally {
+        wake.dispose();
+      }
+    }
+  }
+
+  async verifyCompletedChildWait(scope: RootInput, value: ToolCallId) {
+    const exact = ChildProviderScopeSchema.parse(scope);
+    const toolCallId = ToolCallIdSchema.parse(value);
+    return this.guard(() => this.database.transaction(() => {
+      this.requireRoot(exact);
+      this.requireAdmission(exact.root);
+      const receipt = readChildWaitReceipt(this.database, exact, toolCallId);
+      return receipt?.state === "completed" ? this.verifyWaitCompletion(receipt) : null;
+    })());
+  }
+
+  wakeCommittedLifecycle(events: readonly LifecycleEvent[]): void {
+    for (const event of events) {
+      if (isTerminal(event) || isAttemptTerminal(event) || isSpawnSettlement(event)) this.wakeTurn(event.turnId);
+    }
+  }
+
+  closeWaits(): void {
+    this.closed = true;
+    for (const turnId of this.wakes.keys()) this.wakeTurn(turnId);
+  }
+
+  projectWaitCompletionWithin(event: LifecycleEvent, replay = false): void {
+    if (event.type !== "tool_call.completed") return;
+    const registered = this.readRoot(event.turnId);
+    if (!registered) return;
+    const { root, rootEpoch, seal } = registered;
+    const scope = { root, rootEpoch };
+    const receipt = readChildWaitReceipt(this.database, scope, event.toolCallId);
+    const call = this.readWaitCall(root, event.toolCallId);
+    if (!call && !receipt && event.payload.toolName !== LOCAL_CHILD_WAIT_TOOL) return;
+    if (!call || event.producer.kind !== "runtime_kernel") throw conflict("Child wait completion has no exact Native wait start");
+    if (!receipt) throw conflict("Canonical child wait completion has no immutable result pin");
+    if (receipt.state === "completed") {
+      if (!replay || receipt.completedEventId !== event.eventId) throw conflict("Canonical child wait completion changed");
+      this.verifyWaitCompletion(receipt);
+      return;
+    }
+    if (replay || seal === "stopped") throw conflict("Child wait pin cannot complete under this root state");
+    const completed = { ...receipt, state: "completed", completedEventId: event.eventId } as const;
+    const verified = this.verifyWaitCompletion(completed);
+    this.requireRunningRoot(root);
+    if (verified.result && this.requireBindingSpawnCall(verified.result.input.binding).failed)
+      throw conflict("Child wait result became unavailable before completion");
+    completeChildWaitReceipt(this.database, completed);
+  }
+
+  private pinWaitWithin(scope: RootInput, toolCallId: ToolCallId, timedOut: boolean) {
+    const root = this.requireRoot(scope);
+    const call = this.readWaitCall(root.root, toolCallId);
+    if (!call) throw conflict("Child wait has no exact canonical wait start");
+    const prior = readChildWaitReceipt(this.database, scope, toolCallId);
+    if (prior?.state === "completed") return this.verifyWaitCompletion(prior).marker;
+    if (root.seal === "stopped" || call.settlement) throw conflict("Child wait is no longer active");
+    this.requireRunningRoot(scope.root);
+    if (prior) {
+      this.verifyWaitPin(prior, call);
+      return waitMarker(prior);
+    }
+    const [result] = this.pendingProviderInputs(scope, 1);
+    const available = result && !findChildWaitCall(this.database, result.input.artifact.artifactId) ? result.input : null;
+    if (!available && !timedOut) return null;
+    if (available?.binding.parentToolCallId === toolCallId) throw conflict("A spawn call cannot carry its child result");
+    const receipt = { scope, toolCallId, state: "pinned", itemId: call.start.itemId, startedEventId: call.start.eventId,
+      result: available ? { artifact: available.artifact, status: available.status } : null } as const;
+    insertChildWaitPin(this.database, receipt);
+    return waitMarker(receipt);
+  }
+
+  private readWaitCall(root: LocalTurnArtifactScope, toolCallId: ToolCallId) {
+    const rows = this.database.prepare(`SELECT event_json FROM events WHERE family='lifecycle' AND stream_type='turn'
+      AND stream_id=? AND json_extract(event_json,'$.toolCallId')=?
+      AND json_extract(event_json,'$.type') IN ('tool_call.started','tool_call.completed','tool_call.failed',
+        'tool_call.declined','tool_call.interrupted') ORDER BY sequence LIMIT 3`)
+      .all(root.turnId, toolCallId) as { event_json: string }[];
+    const events = rows.map(({ event_json }) => LifecycleEventSchema.parse(JSON.parse(event_json)));
+    const [start, settlement] = events;
+    if (start?.type !== "tool_call.started" || start.payload.toolName !== LOCAL_CHILD_WAIT_TOOL) return null;
+    this.assertEvents(root, events);
+    if (events.length > 2 || events.some((event) => event.producer.kind !== "runtime_kernel") ||
+        (settlement && (!isSpawnSettlement(settlement) || settlement.itemId !== start.itemId ||
+          (settlement.payload.toolName !== undefined && settlement.payload.toolName !== LOCAL_CHILD_WAIT_TOOL) ||
+          (settlement.payload.callBatchId !== undefined && settlement.payload.callBatchId !== start.payload.callBatchId))))
+      throw conflict("Canonical child wait call changed scope or lifecycle state");
+    return { start, settlement };
+  }
+
+  private verifyWaitPin(receipt: LocalChildWaitReceipt, call: NonNullable<ReturnType<LocalChildResults["readWaitCall"]>>) {
+    if (call.start.eventId !== receipt.startedEventId || call.start.itemId !== receipt.itemId)
+      throw conflict("Child wait receipt start has changed");
+    if (!receipt.result) return null;
+    const input = this.inputs.readChildResultByIdWithin(receipt.result.artifact.artifactId);
+    if (!input || input.binding.parentToolCallId === receipt.toolCallId ||
+        input.status !== receipt.result.status || !same(input.artifact, receipt.result.artifact))
+      throw conflict("Child wait receipt has no exact child result");
+    return this.readProviderInput(receipt.scope, input, false);
+  }
+
+  private verifyWaitCompletion(receipt: Extract<LocalChildWaitReceipt, { state: "completed" }>) {
+    const call = this.readWaitCall(receipt.scope.root, receipt.toolCallId);
+    const marker = waitMarker(receipt);
+    if (!call || call.settlement?.type !== "tool_call.completed" || call.settlement.eventId !== receipt.completedEventId ||
+        !same(call.settlement.payload.result, marker))
+      throw conflict("Child wait receipt has no exact canonical completion");
+    return { marker, result: this.verifyWaitPin(receipt, call), waitCarrier: {
+      scope: { ...receipt.scope.root, rootEpoch: receipt.scope.rootEpoch },
+      artifactId: receipt.result?.artifact.artifactId ?? null,
+      toolCallId: receipt.toolCallId, startedEventId: receipt.startedEventId, completedEventId: receipt.completedEventId,
+    } };
+  }
+
+  private watchTurn(turnId: string, timeout: number, signal: AbortSignal) {
+    if (this.waiterCount >= MAX_WAITERS) throw conflict("Local child wait capacity exhausted");
+    const callbacks = this.wakes.get(turnId) ?? new Set<() => void>();
+    this.wakes.set(turnId, callbacks);
+    this.waiterCount++;
+    let wake!: () => void;
+    const ready = new Promise<void>((resolve) => { wake = resolve; });
+    const dispose = () => {
+      if (!callbacks.delete(finish)) return;
+      this.waiterCount--;
+      if (callbacks.size === 0) this.wakes.delete(turnId);
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+    };
+    const finish = () => { dispose(); wake(); };
+    const timer = setTimeout(finish, timeout);
+    callbacks.add(finish);
+    signal.addEventListener("abort", finish, { once: true });
+    if (signal.aborted) finish();
+    return { ready, dispose };
+  }
+
+  private wakeTurn(turnId: string): void {
+    for (const wake of this.wakes.get(turnId) ?? []) wake();
+  }
+
   async previewProviderInputs(scope: RootInput, value: string) {
     const exact = ChildProviderScopeSchema.parse(scope);
     const requestId = ChildProviderRequestIdSchema.parse(value);
@@ -239,7 +413,7 @@ export class LocalChildResults {
         return { receipt: publicProviderReceipt(existing), results: existing.state === "prepared" ? results : [] };
       }
       this.requireProviderOpen(exact);
-      return { receipt: null, results: this.pendingProviderInputs(exact, MAX_CHILD_PROVIDER_INPUTS) };
+      return { receipt: null, results: this.pendingWaitCarriers(exact, MAX_CHILD_PROVIDER_INPUTS) };
     })());
   }
 
@@ -258,7 +432,7 @@ export class LocalChildResults {
         return publicProviderReceipt(existing);
       }
       this.requireProviderOpen(exact);
-      const results = this.pendingProviderInputs(exact, input.inputIds.length).map(({ input: result }) => result);
+      const results = this.pendingWaitCarriers(exact, input.inputIds.length).map(({ input: result }) => result);
       if (!same(results.map((result) => result.artifact.artifactId), input.inputIds))
         throw conflict("Provider request does not claim the exact ordered child result prefix");
       const receipt = { ...input, scope: exact, state: "prepared" } as const;
@@ -287,7 +461,7 @@ export class LocalChildResults {
     const exact = ChildProviderScopeSchema.parse(scope);
     const input = ChildProviderSettleSchema.parse(value);
     const evidence = createResponseEvidence(input.responseJson);
-    return this.write(() => {
+    const settledReceipt = this.write(() => {
       const receipt = this.requireProviderReceipt(exact, input);
       if (receipt.state === "prepared" || receipt.state === "abandoned" || receipt.dispatchToken !== input.dispatchToken)
         throw conflict("Provider response has no exact dispatch authority");
@@ -301,6 +475,8 @@ export class LocalChildResults {
       writeChildProviderReceipt(this.database, settled, false);
       return publicProviderReceipt(settled);
     });
+    this.wakeTurn(exact.root.turnId);
+    return settledReceipt;
   }
 
   async markProviderRequestAmbiguous(scope: RootInput, value: z.input<typeof ChildProviderTokenSchema>) {
@@ -376,6 +552,29 @@ export class LocalChildResults {
       .map((result) => this.readProviderInput(scope, result, true));
   }
 
+  private pendingWaitCarriers(scope: RootInput, limit: number) {
+    const results = [];
+    for (const result of this.pendingProviderInputs(scope, limit)) {
+      const carried = this.readWaitCarrier(scope, result);
+      if (!carried) break;
+      results.push(carried);
+    }
+    return results;
+  }
+
+  private readWaitCarrier(scope: RootInput, result: { input: LocalChildResultInput; output: string }) {
+    const artifactId = result.input.artifact.artifactId;
+    const toolCallId = findChildWaitCall(this.database, artifactId);
+    if (!toolCallId) return null;
+    const receipt = readChildWaitReceipt(this.database, scope, toolCallId);
+    if (!receipt) throw conflict("Child result wait reservation has no exact receipt");
+    if (receipt.state !== "completed") return null;
+    const verified = this.verifyWaitCompletion(receipt);
+    if (!verified.result || verified.waitCarrier.artifactId !== artifactId || !same(verified.result, result))
+      throw conflict("Child result wait carrier escaped the selected result");
+    return { ...result, waitCarrier: { ...verified.waitCarrier, artifactId } };
+  }
+
   private readProviderInput(scope: RootInput, input: LocalChildResultInput, requireAvailable: boolean) {
     const binding = this.requireInput(scope.root, input);
     if (!same(binding.root, scope.root) || binding.rootEpoch !== scope.rootEpoch)
@@ -398,7 +597,12 @@ export class LocalChildResults {
       if (result.order <= order || bytes > MAX_CHILD_PROVIDER_INPUT_BYTES) throw conflict("Provider request claim exceeded its ordered bounds");
       order = result.order;
     }
-    return results.map((result) => this.readProviderInput(scope, result, requireAvailable));
+    return results.map((result) => {
+      const verified = this.readProviderInput(scope, result, requireAvailable);
+      const carrier = this.readWaitCarrier(scope, verified);
+      if (!carrier) throw conflict("Provider claim lacks its canonical wait carrier");
+      return carrier;
+    });
   }
 
   private verifyProviderReceipt(receipt: ChildProviderReceipt, input: z.input<typeof ChildProviderLookupSchema>) {
@@ -594,6 +798,10 @@ export class LocalChildResults {
 
 function bindingKey(turnId: LocalTurnArtifactScope["turnId"]): string {
   return BINDING_PREFIX + turnId;
+}
+
+function waitMarker(receipt: LocalChildWaitReceipt) {
+  return { status: receipt.result?.status ?? "timeout", receiptId: receipt.startedEventId } as const;
 }
 
 function publicProviderReceipt(receipt: ChildProviderReceipt) {

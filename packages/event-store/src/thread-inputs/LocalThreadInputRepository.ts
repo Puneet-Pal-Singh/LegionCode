@@ -198,6 +198,13 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     }
   }
 
+  readChildResultByIdWithin(inputId: string): LocalChildResultInput | null {
+    if (!this.database.inTransaction) throw corrupt("Child result read requires the existing SQLite transaction");
+    const row = this.database.prepare("SELECT * FROM local_thread_inputs WHERE item_id=? AND delivery='child_result'")
+      .get(inputId) as Row | undefined;
+    return row ? parseChildResultRow(row) : null;
+  }
+
   readClaimedChildResultsWithin(inputIds: readonly string[], requestKey: string, state: "consuming" | "consumed" | "cancelled"): LocalChildResultInput[] {
     if (!this.database.inTransaction) throw corrupt("Child result claim read requires the existing SQLite transaction");
     const query = this.database.prepare(`SELECT * FROM local_thread_inputs WHERE item_id=? AND delivery='child_result'

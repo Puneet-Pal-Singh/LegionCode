@@ -329,6 +329,7 @@ export class LocalPersistence {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.childResults.closeWaits();
     this.database.close();
   }
 
@@ -537,11 +538,15 @@ export class LocalPersistence {
   }
 
   private appendLifecycle(event: LifecycleEvent): LifecycleEvent {
-    return this.guardStorage(() => this.database.transaction(() => this.appendLifecycleWithin(event)).immediate());
+    const appended = this.guardStorage(() => this.database.transaction(() => this.appendLifecycleWithin(event)).immediate());
+    this.childResults.wakeCommittedLifecycle([appended]);
+    return appended;
   }
 
   private appendLifecycleBatch(events: readonly LifecycleEvent[]): readonly LifecycleEvent[] {
-    return this.guardStorage(() => this.database.transaction(() => events.map((event) => this.appendLifecycleWithin(event))).immediate());
+    const appended = this.guardStorage(() => this.database.transaction(() => events.map((event) => this.appendLifecycleWithin(event))).immediate());
+    this.childResults.wakeCommittedLifecycle(appended);
+    return appended;
   }
 
   private appendLifecycleWithin(input: LifecycleEvent, childResultBindingId?: string): LifecycleEvent {
@@ -557,7 +562,9 @@ export class LocalPersistence {
       if (existing.fingerprint !== fingerprint) {
         throw new EventStoreError("idempotency_conflict", "Lifecycle idempotency key was already used for a different event");
       }
-      return parseStoredLifecycleEvent(existing.event_json);
+      const stored = parseStoredLifecycleEvent(existing.event_json);
+      this.childResults.projectWaitCompletionWithin(stored, true);
+      return stored;
     }
     this.childResults.assertProviderSuccessAllowedWithin(event);
     const stream = this.database.prepare(`
@@ -582,6 +589,7 @@ export class LocalPersistence {
       fingerprint, event,
     });
     this.inputQueue?.projectLifecycleWithin(event);
+    this.childResults.projectWaitCompletionWithin(event);
     return event;
   }
 
