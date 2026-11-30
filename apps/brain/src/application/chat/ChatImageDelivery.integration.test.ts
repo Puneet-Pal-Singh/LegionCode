@@ -653,6 +653,19 @@ function createRuntime(payload: Payload, withTools = false, projectless = false)
         }),
         getSnapshotDiff: async () => ({ files: [], patch: "" }),
       },
+      createTurnArtifactPort: () => {
+        const artifacts = new Map<string, string>();
+        return {
+          putSnapshot: async ({ snapshot }) => {
+            artifacts.set(snapshot.phase, JSON.stringify(snapshot));
+            return { phase: snapshot.phase, headSha: snapshot.headSha };
+          },
+          putTurnDiff: async ({ diff }) => {
+            artifacts.set("diff", JSON.stringify(diff));
+            return { files: diff.files, patch: diff.patch };
+          },
+        };
+      },
     },
   );
   return {
