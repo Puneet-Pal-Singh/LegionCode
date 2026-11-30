@@ -10,10 +10,10 @@ import {
   type HostedNativeConversationBinding,
   type HostedNativeDraft,
 } from "@legioncode/client-ui";
-import { projectApprovalPresentation, type AppServerClient } from "@legioncode/sdk";
+import { collectLifecycleTurnDiffFiles, projectApprovalPresentation, type AppServerClient } from "@legioncode/sdk";
 import type { GetTurnDiffResponse, HostedSession } from "@repo/platform-protocol";
 import type { ApprovalDecisionKind, FileStatus } from "@repo/shared-types";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useDesktopHostedInputQueue, type DesktopHostedInputQueueControls, type DesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
 import { useDesktopHostedImagePreviews } from "./useDesktopHostedImagePreviews";
 
@@ -40,6 +40,7 @@ export interface DesktopHostedConversationProps {
   readonly projectName?: string;
   readonly renderComposer: (context: DesktopHostedComposerContext) => ReactNode;
   readonly onReviewTurn?: (turn: DesktopHostedReviewTurn) => void;
+  readonly onLatestSavedReview?: (turn: DesktopHostedReviewTurn | null) => void;
   /** Observe the current controller through a host ref; submission intent stays with the host. */
   readonly onControllerReady?: (controller: DesktopHostedConversationController | null) => void;
   readonly onAcceptedDraft: (draft: HostedNativeDraft) => void;
@@ -50,7 +51,7 @@ export interface DesktopHostedConversationProps {
 /** Hosted transport/controller bindings only; shared components own the presentation. */
 export function DesktopHostedConversation({
   client, binding, session, runId, enabled = true, active, projectName,
-  renderComposer, onReviewTurn, onControllerReady, onAcceptedDraft, onSessionRefresh, inputQueueCustody,
+  renderComposer, onReviewTurn, onLatestSavedReview, onControllerReady, onAcceptedDraft, onSessionRefresh, inputQueueCustody,
 }: DesktopHostedConversationProps) {
   const controller = useHostedNativeConversation({ client, binding, session, runId, enabled });
   const imagePreviews = useDesktopHostedImagePreviews(client, session.id, { messages: controller.canonicalMessages });
@@ -80,6 +81,31 @@ export function DesktopHostedConversation({
     ? JSON.stringify([scopeKey, controller.scope.turnId, controller.scope.runAttemptId, approval.approvalId]) : null;
   const current = useRef({ active, scopeKey, approvalKey, controller });
   current.current = { active, scopeKey, approvalKey, controller };
+  const buildReview = useCallback((turnId: string, files: FileStatus[], error: string | null): DesktopHostedReviewTurn => ({
+    turnId,
+    files,
+    error,
+    readDiff: async () => {
+      const view = current.current;
+      if (!view.active || view.scopeKey !== scopeKey) throw new Error("The cloud task changed before its saved review could load.");
+      return view.controller.readTurnDiff(turnId);
+    },
+  }), [scopeKey]);
+  const { conversationTurns, projections, historyReady } = controller;
+  const latestSavedReview = useMemo(() => {
+    if (!active || !historyReady) return null;
+    for (let index = conversationTurns.length - 1; index >= 0; index--) {
+      const turnId = conversationTurns[index]!.turnId;
+      if (!turnId) continue;
+      const saved = projections[turnId];
+      if (!saved?.terminal || saved.executionCapability === "conversation" ||
+          saved.workspaceSnapshotState !== "captured" || saved.turnDiff?.turnId !== turnId ||
+          saved.turnDiff.files.length === 0) continue;
+      return buildReview(turnId, collectLifecycleTurnDiffFiles(saved), null);
+    }
+    return null;
+  }, [active, buildReview, conversationTurns, historyReady, projections]);
+  useEffect(() => { onLatestSavedReview?.(latestSavedReview); }, [latestSavedReview, onLatestSavedReview]);
   const [decision, setDecision] = useState<{ key: string; value: ApprovalDecisionKind } | null>(null);
   const [commandError, setCommandError] = useState<{ key: string; message: string } | null>(null);
   const decisionRequest = useRef<{ key: string; operation: Promise<void> } | null>(null);
@@ -218,12 +244,7 @@ export function DesktopHostedConversation({
       const captured = controller.projections[source.turnId];
       if (!current.current.active || current.current.scopeKey !== scopeKey || !captured?.terminal ||
           captured.workspaceSnapshotState !== "captured" || captured.turnDiff?.turnId !== source.turnId) return;
-      onReviewTurn?.({
-        turnId: source.turnId,
-        files: source.files,
-        error: source.error,
-        readDiff: () => controller.readTurnDiff(source.turnId),
-      });
+      onReviewTurn?.(buildReview(source.turnId, source.files, source.error));
     }}
     terminalViewModel={null}
     terminalReviewFiles={review.files}
