@@ -21,6 +21,7 @@ import {
   type StreamChunk,
 } from "./base/ProviderAdapter.js";
 import { createProviderInferenceAdapter } from "./ProviderInferenceFactory.js";
+import { OpenAIResponsesAdapter, type ResponsesDispatchGuard } from "./adapters/OpenAIResponsesAdapter.js";
 
 /** Trusted process-only credential resolver. Never expose through public SDK or HTTP. */
 export interface ProtectedProviderCredential {
@@ -41,7 +42,9 @@ export interface ProtectedProviderInferenceOptions {
 /** Local provider selection stays explicit; credential material lives only for one request. */
 export function createProtectedProviderAdapter(
   options: ProtectedProviderInferenceOptions,
-): ProviderAdapter {
+): ProviderAdapter & {
+  generateBoundResponses(params: GenerationParams, beforeDispatch: ResponsesDispatchGuard): Promise<GenerationResult>;
+} {
   const providerId = ProviderIdSchema.safeParse(options.providerId);
   const provider = providerId.success
     ? builtinProviderRegistry.getProvider(providerId.data)
@@ -142,6 +145,11 @@ export function createProtectedProviderAdapter(
       } catch (error) {
         throw publicFailure(error, params.signal);
       }
+    },
+    async generateBoundResponses(params, beforeDispatch) {
+      const adapter = await resolveAdapter(params);
+      if (!(adapter instanceof OpenAIResponsesAdapter)) throw configurationFailure();
+      return adapter.generate({ ...params, model: runtimeModelId }, beforeDispatch);
     },
     async *generateStream(
       params,

@@ -1,23 +1,66 @@
+import { createHash } from "node:crypto";
 import { RunIdSchema, TurnIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
-import type { ILLMGateway } from "../llm/types.js";
+import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import { normalizeProviderTextResponse } from "../llm/ProviderTextResponse.js";
 import { LegacyProviderTranscriptPartNormalizer } from "../llm/TranscriptPartNormalizer.js";
-import { ProviderError } from "./base/ProviderAdapter.js";
+import { ProviderError, type GenerationResult } from "./base/ProviderAdapter.js";
 import {
   createProtectedProviderAdapter,
   type ProtectedProviderInferenceOptions,
 } from "./ProtectedProviderInference.js";
+
+const CHILD_RESPONSES_ENDPOINT = "https://api.openai.com/v1/responses";
+const MAX_CHILD_PROVIDER_REQUEST_BYTES = 16 * 1024 * 1024;
 
 export type ProtectedProviderGatewayOptions = Omit<
   ProtectedProviderInferenceOptions,
   "providerId"
 > & { readonly providerId: string };
 
+type ChildProviderLookup = { requestId: string; fingerprint: string };
+type ChildProviderDispatch = ChildProviderLookup & { dispatchToken: string };
+type DurableChildProviderResult = {
+  output: string;
+  input: {
+    order: number;
+    status: "completed" | "failed" | "interrupted";
+    binding: { parentToolCallId?: string; parentToolStartedEventId?: string };
+    artifact: { artifactId: string; terminalEventId: string; sha256: string; byteLength: number };
+  };
+};
+
+/** A caller binds the SQLite methods to one admitted root and its root epoch. */
+export interface ProtectedChildProviderCustody {
+  readonly runId: string;
+  readonly turnId: string;
+  previewProviderInputs(requestId: string): Promise<{
+    receipt: { state: string } | null;
+    results: readonly DurableChildProviderResult[];
+  }>;
+  prepareProviderRequest(input: ChildProviderLookup & { inputIds: string[] }): Promise<unknown>;
+  dispatchProviderRequest(input: ChildProviderLookup): Promise<{ dispatchToken: string | null }>;
+  settleProviderRequest(input: ChildProviderDispatch & { responseJson: string }): Promise<{
+    requestId: string;
+    fingerprint: string;
+    state: string;
+    evidence?: { byteLength: number; sha256: string };
+  }>;
+  markProviderRequestAmbiguous(input: ChildProviderDispatch): Promise<unknown>;
+}
+
+export interface ProtectedProviderGateway extends Pick<ILLMGateway, "generateText"> {
+  generateChildResultText(
+    request: LLMTextRequest,
+    custody: ProtectedChildProviderCustody,
+    readRegisteredProviderCallId: (canonicalCallId: string) => string | undefined,
+  ): Promise<LLMTextResponse | undefined>;
+}
+
 /** Trusted runtime bridge; pricing, stepping and lifecycle remain with their existing owners. */
 export function createProtectedProviderGateway(
   options: ProtectedProviderGatewayOptions,
-): Pick<ILLMGateway, "generateText"> {
+): ProtectedProviderGateway {
   const providerId = ProviderIdSchema.safeParse(options.providerId);
   if (!providerId.success) {
     throw new ProviderError(
@@ -35,52 +78,170 @@ export function createProtectedProviderGateway(
     providerId: providerId.data,
   });
   const normalizer = new LegacyProviderTranscriptPartNormalizer();
+  function readIdentity(request: LLMTextRequest) {
+    const runId = RunIdSchema.safeParse(request.context.runId);
+    const turnId = TurnIdSchema.safeParse(request.context.turnId);
+    if (
+      !runId.success ||
+      !turnId.success ||
+      (request.providerId !== undefined && request.providerId !== adapter.provider) ||
+      (request.runtimeModelId !== undefined && !adapter.supportsModel(request.runtimeModelId))
+    ) {
+      throw new ProviderError(
+        adapter.provider,
+        "Native inference requires its explicit run, turn and selected provider",
+        undefined,
+        { code: "INVALID_PROVIDER_CONFIGURATION", retryable: false },
+      );
+    }
+    return { runId: runId.data, turnId: turnId.data };
+  }
+  function normalize(
+    result: GenerationResult,
+    phase: LLMTextRequest["context"]["phase"],
+    identity: ReturnType<typeof readIdentity>,
+  ) {
+    return normalizeProviderTextResponse({
+      result: {
+        text: result.content,
+        usage: result.usage,
+        finishReason: result.finishReason,
+        toolCalls: result.toolCalls,
+        transcriptParts: result.transcriptParts,
+      },
+      ...identity,
+      providerId: adapter.provider,
+      outputIntent: phase === "synthesis" ? "final" : "intermediate",
+      normalizer,
+    });
+  }
   return {
     async generateText(request) {
-      const runId = RunIdSchema.safeParse(request.context.runId);
-      const turnId = TurnIdSchema.safeParse(request.context.turnId);
+      const identity = readIdentity(request);
+      return normalize(await adapter.generate(generationParams(request)), request.context.phase, identity);
+    },
+    async generateChildResultText(request, custody, readRegisteredProviderCallId) {
+      const identity = readIdentity(request);
+      const requestId = request.context.idempotencyKey;
+      const phase = request.context.phase;
+      const params = generationParams(request);
+      const { signal } = params;
       if (
-        !runId.success ||
-        !turnId.success ||
-        (request.providerId !== undefined &&
-          request.providerId !== adapter.provider) ||
-        (request.runtimeModelId !== undefined &&
-          !adapter.supportsModel(request.runtimeModelId))
+        !requestId || !signal || identity.runId !== custody.runId || identity.turnId !== custody.turnId ||
+        (phase !== "task" && phase !== "synthesis") || (phase === "synthesis" && params.tools) ||
+        adapter.provider !== "openai"
       ) {
-        throw new ProviderError(
-          adapter.provider,
-          "Native inference requires its explicit run, turn and selected provider",
-          undefined,
-          {
-            code: "INVALID_PROVIDER_CONFIGURATION",
-            retryable: false,
-          },
-        );
+        throw invalidChildProviderRequest();
       }
-      const result = await adapter.generate({
-        messages: request.messages,
-        system: request.system,
-        tools: request.tools,
-        model: request.model,
-        temperature: request.temperature,
-        reasoningEffort: request.reasoningEffort,
-        signal: request.signal,
-      });
-      return normalizeProviderTextResponse({
-        result: {
-          text: result.content,
-          usage: result.usage,
-          finishReason: result.finishReason,
-          toolCalls: result.toolCalls,
-          transcriptParts: result.transcriptParts,
-        },
-        runId: runId.data,
-        turnId: turnId.data,
-        providerId: adapter.provider,
-        outputIntent:
-          request.context.phase === "synthesis" ? "final" : "intermediate",
-        normalizer,
-      });
+      let dispatch: ChildProviderDispatch | undefined;
+      let settled = false;
+      try {
+        signal?.throwIfAborted();
+        const { receipt, results } = await custody.previewProviderInputs(requestId);
+        if (receipt && receipt.state !== "prepared") {
+          throw invalidChildProviderRequest();
+        }
+        if (!receipt && results.length === 0) {
+          if (containsChildResultCall(params.messages)) throw invalidChildProviderRequest();
+          return undefined;
+        }
+        const result = await adapter.generateBoundResponses(params, async ({ endpoint, serializedBody }) => {
+          if (endpoint !== CHILD_RESPONSES_ENDPOINT || Buffer.byteLength(serializedBody, "utf8") > MAX_CHILD_PROVIDER_REQUEST_BYTES) {
+            throw invalidChildProviderRequest();
+          }
+          const manifest = verifyChildResultManifest(serializedBody, results, readRegisteredProviderCallId);
+          const fingerprint = sha256(JSON.stringify({
+            version: 1, transport: "openai-responses", provider: adapter.provider,
+            phase, endpoint, requestSha256: sha256(serializedBody), manifest,
+          }));
+          const lookup = { requestId, fingerprint };
+          signal?.throwIfAborted();
+          await custody.prepareProviderRequest({ ...lookup, inputIds: manifest.map(({ artifactId }) => artifactId) });
+          signal?.throwIfAborted();
+          const { dispatchToken } = await custody.dispatchProviderRequest(lookup);
+          if (!dispatchToken) throw invalidChildProviderRequest();
+          dispatch = { ...lookup, dispatchToken };
+        });
+        if (!dispatch) throw invalidChildProviderRequest();
+        const { raw: _raw, ...usage } = result.usage;
+        const response = normalize({ ...result, usage }, phase, identity);
+        const responseJson = JSON.stringify(response);
+        const applied = await custody.settleProviderRequest({ ...dispatch, responseJson });
+        if (
+          applied.state !== "settled" || applied.requestId !== dispatch.requestId ||
+          applied.fingerprint !== dispatch.fingerprint ||
+          applied.evidence?.byteLength !== Buffer.byteLength(responseJson, "utf8") ||
+          applied.evidence?.sha256 !== sha256(responseJson)
+        ) throw invalidChildProviderRequest();
+        settled = true;
+        signal?.throwIfAborted();
+        return response;
+      } catch {
+        if (dispatch && !settled) {
+          // A failed CAS leaves the durable in-flight receipt blocking later dispatch.
+          await custody.markProviderRequestAmbiguous(dispatch).catch(() => undefined);
+        }
+        if (signal?.aborted) signal.throwIfAborted();
+        // Bound failures remain private, including transport errors and custody details.
+        throw invalidChildProviderRequest();
+      }
     },
   };
+}
+
+function generationParams(request: LLMTextRequest) {
+  const { messages, system, tools, model, temperature, reasoningEffort, signal } = request;
+  return { messages, system, tools, model, temperature, reasoningEffort, signal };
+}
+
+function containsChildResultCall(messages: LLMTextRequest["messages"]): boolean {
+  return messages.some((message) => Array.isArray(message.content) && message.content.some(
+    (part) => (part.type === "tool-call" || part.type === "tool-result") && part.toolName === "subagent_spawn",
+  ));
+}
+
+function verifyChildResultManifest(
+  serializedBody: string,
+  results: readonly DurableChildProviderResult[],
+  readRegisteredProviderCallId: (canonicalCallId: string) => string | undefined,
+) {
+  const body = JSON.parse(serializedBody) as { input: Array<Record<string, unknown>> };
+  const spawnCalls = body.input.filter((part) => part.type === "function_call" && part.name === "subagent_spawn");
+  // Historical results need their own receipt-backed projection before they can
+  // accompany a newly claimed result. This lane only accepts the selected set.
+  if (spawnCalls.length !== results.length) throw invalidChildProviderRequest();
+  const precedingCalls = new Set<unknown>();
+  for (const part of body.input) {
+    if (part.type === "function_call") precedingCalls.add(part.call_id);
+    if (part.type === "function_call_output" && !precedingCalls.delete(part.call_id)) {
+      throw invalidChildProviderRequest();
+    }
+  }
+  let previousOutput = -1;
+  return results.map(({ input, output }) => {
+    const { parentToolCallId, parentToolStartedEventId } = input.binding;
+    const { artifact } = input;
+    const providerCallId = parentToolCallId && readRegisteredProviderCallId(parentToolCallId);
+    const items = body.input.filter((part) => part.call_id === providerCallId);
+    const [call, result] = items;
+    if (!providerCallId || !parentToolStartedEventId || items.length !== 2 ||
+        call?.type !== "function_call" || call.name !== "subagent_spawn" ||
+        result?.type !== "function_call_output" || result.output !== JSON.stringify({ status: input.status, output }) ||
+        Buffer.byteLength(output) !== artifact.byteLength || sha256(output) !== artifact.sha256) {
+      throw invalidChildProviderRequest();
+    }
+    const outputIndex = body.input.indexOf(result);
+    if (outputIndex <= previousOutput) throw invalidChildProviderRequest();
+    previousOutput = outputIndex;
+    return { ...artifact, order: input.order, status: input.status, parentToolCallId, parentToolStartedEventId, providerCallId };
+  });
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function invalidChildProviderRequest() {
+  return new ProviderError("native", "Child result provider request could not be authorized or reconciled", undefined,
+    { code: "INVALID_PROVIDER_CONFIGURATION", retryable: false });
 }
