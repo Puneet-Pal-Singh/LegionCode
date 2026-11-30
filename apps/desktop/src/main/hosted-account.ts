@@ -13,6 +13,7 @@ export class DesktopHostedAccount {
   private generation = 0;
   private snapshot: HostedAccountSnapshot = { target, state: "signed_out", generation: 0 };
   private connection: Promise<HostedAccountSnapshot> | null = null;
+  private statusRead: { generation: number; promise: Promise<HostedAccountSnapshot> } | null = null;
   private disconnection: Promise<HostedAccountSnapshot> | null = null;
   private window: BrowserWindow | null = null;
   private readonly pending = new Set<Promise<unknown>>();
@@ -97,11 +98,17 @@ export class DesktopHostedAccount {
     if (this.connection) return this.connection;
     if (this.snapshot.state === "sign_out_failed") return this.snapshot;
     const generation = this.generation;
-    try { return await this.readSession(generation); }
-    catch {
+    if (this.statusRead?.generation === generation) return this.statusRead.promise;
+
+    // A late response to a concurrent status read could invalidate a verified session.
+    const promise = this.readSession(generation).catch(() => {
       if (generation !== this.generation || this.closing) return this.snapshot;
       return this.publish("unavailable");
-    }
+    }).finally(() => {
+      if (this.statusRead?.promise === promise) this.statusRead = null;
+    });
+    this.statusRead = { generation, promise };
+    return promise;
   }
 
   connect(parent: BrowserWindow, reauthorize = false): Promise<HostedAccountSnapshot> {
