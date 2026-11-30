@@ -1859,7 +1859,9 @@ async function assertOriginalProviderDrain(outcome: "fulfilled" | "rejected", fa
   const textProvider = vi.spyOn(AIService.prototype, "generateText").mockImplementation(() => original);
   const structuredProvider = vi.spyOn(AIService.prototype, "generateStructured").mockImplementation(() => original);
   const provider = outcome === "fulfilled" ? structuredProvider : textProvider;
-  const settle = vi.fn(async () => undefined);
+  let checkoutSettled = false;
+  const settle = vi.fn(async () => { checkoutSettled = true; });
+  const retainForRecovery = vi.fn();
   const release = vi.fn(async () => {
     if (failure === "release") throw new Error("Physical release is unresolved");
   });
@@ -1878,7 +1880,7 @@ async function assertOriginalProviderDrain(outcome: "fulfilled" | "rejected", fa
       : args[2];
     resourceIdentityWorkspace = resourcePayload.identity?.workspaceId;
     return { ...await prepare(args[0], args[1], resourcePayload, args[3], args[4]),
-      checkoutLifecycle: { isSettled: false, settle, release } as unknown as NonNullable<Awaited<ReturnType<typeof prepare>>["checkoutLifecycle"]> };
+      checkoutLifecycle: { get isSettled() { return checkoutSettled; }, settle, release, retainForRecovery } as unknown as NonNullable<Awaited<ReturnType<typeof prepare>>["checkoutLifecycle"]> };
   });
   const quotaClaims: Record<string, unknown>[] = [];
   let lockHeld = false;
@@ -1926,6 +1928,38 @@ async function assertOriginalProviderDrain(outcome: "fulfilled" | "rejected", fa
     revisionOfTurnId: null, continuationOfTurnId: null, originalPromptId: null, continuationTerminalSequence: null,
     requestFingerprint: null, admissionOrder: 1, createdAt: "2026-11-14T00:00:00Z", admittedAt: "2026-11-14T00:00:00Z",
   });
+  const startSnapshot = {
+    turnId: scope.turnId, snapshotKey: scope.turnId, treeId: "a".repeat(40), headSha: "b".repeat(40),
+    phase: "start", capturedAt: "2026-11-14T00:00:00Z",
+  };
+  const terminalSnapshot = { ...startSnapshot, phase: "terminal", capturedAt: "2026-11-14T00:00:01Z" };
+  const canonicalEvents = [
+    { type: "turn.queued", payload: {} },
+    { type: "turn.started", payload: {} },
+    { type: "run_attempt.started", payload: { executionCapability: "repository" } },
+    { type: "workspace.snapshot_captured", payload: { snapshot: { snapshot: startSnapshot,
+      artifact: { phase: "start", headSha: startSnapshot.headSha } } } },
+    { type: "workspace.snapshot_captured", payload: { snapshot: { snapshot: terminalSnapshot,
+      artifact: { phase: "terminal", headSha: terminalSnapshot.headSha } } } },
+    { type: "turn.diff_updated", payload: { diff: { turnId: scope.turnId, startSnapshot, terminalSnapshot, files: [], patch: "" } } },
+    { type: "artifact.created", payload: { artifact: { files: [], patch: "" } } },
+    outcome === "fulfilled"
+      ? { type: "run_attempt.succeeded", payload: {} }
+      : { type: "run_attempt.failed", payload: { failure: {
+        code: "internal_error", message: "observer stopped after timeout", retryable: false, correlationId: "drain-fixture", details: null,
+      } } },
+    outcome === "fulfilled"
+      ? { type: "turn.completed", payload: { outcome: { status: "completed" } } }
+      : { type: "turn.failed", payload: { outcome: { status: "failed", failure: {
+        code: "internal_error", message: "observer stopped after timeout", retryable: false, correlationId: "drain-fixture", details: null,
+      } } } },
+  ].map((event, index) => ({
+    ...event, eventId: `evt_drainfixture${index + 1}`, threadId: scope.threadId,
+    turnId: scope.turnId, runAttemptId: scope.runAttemptId, sequence: index + 1,
+    idempotencyKey: `drain-fixture:${scope.turnId}:${index + 1}`,
+    producer: { kind: "runtime_kernel", id: "runtime-kernel-native" }, schemaVersion: 1,
+    createdAt: "2026-11-14T00:00:01Z",
+  }));
   try {
     const handler = new RunEngineRequestHandler(ctx as unknown as DurableObjectState, {
       HYPERDRIVE: { connectionString: "postgres://fixture:fixture@127.0.0.1:1/fixture" },
@@ -1946,7 +1980,7 @@ async function assertOriginalProviderDrain(outcome: "fulfilled" | "rejected", fa
       },
     } as unknown as Env, lock, undefined, {
       interruptRegistry: registry,
-      lifecycleEventStore: { replay: async () => ({ events: [{ type: "turn.completed" }], nextSequence: null }) } as unknown as LifecycleEventStore,
+      lifecycleEventStore: { replay: async () => ({ events: canonicalEvents, nextSequence: null }) } as unknown as LifecycleEventStore,
     });
     let handlerSettled = false;
     const retained: Promise<unknown>[] = [];
