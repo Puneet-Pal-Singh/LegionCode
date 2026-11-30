@@ -44,11 +44,26 @@ function signedPackageMetadata() {
   return matching.values().next().value;
 }
 
-function receive(url, metadata) {
+function receive(metadata) {
+  // The signed snapshot supplies the exact package selection and SHA-256.
+  // Fetch only that file from Ubuntu's archive so the snapshot need not
+  // serve both repository metadata and the package payload.
+  const url = `https://archive.ubuntu.com/ubuntu/${metadata.filename}`;
   // Node's buffer cap also bounds chunked responses on older curl versions.
   // Reserve only the three HTTP status bytes in addition to the signed size.
   const result = spawnSync("curl", ["--disable", "--proto", "=https", "--path-as-is", "--max-redirs", "0", "--fail", "--silent", "--show-error", "--connect-timeout", "20", "--max-time", "180", "--max-filesize", String(metadata.size), "--header", "Accept-Encoding: identity", "--write-out", "%{stderr}%{http_code}", url], { env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: metadata.size + 3, timeout: 200_000, killSignal: "SIGKILL" });
-  if (result.error || result.status !== 0 || result.signal !== null || !Buffer.isBuffer(result.stdout) || !Buffer.isBuffer(result.stderr) || !result.stderr.equals(Buffer.from("200")) || result.stdout.length !== metadata.size) fail("APT_SNAPSHOT_PACKAGE_TRANSFER_FAILED");
+  if (result.error || result.status !== 0 || result.signal !== null || !Buffer.isBuffer(result.stdout) || !Buffer.isBuffer(result.stderr) || !result.stderr.equals(Buffer.from("200")) || result.stdout.length !== metadata.size) {
+    const diagnostic = {
+      httpStatus: Buffer.isBuffer(result.stderr) ? /([1-5][0-9]{2})$/.exec(result.stderr.toString("ascii"))?.[1] ?? null : null,
+      exitCode: result.status,
+      receivedBytes: Buffer.isBuffer(result.stdout) ? result.stdout.length : null,
+      expectedBytes: metadata.size,
+      processError: result.error?.code === "ENOBUFS" ? "buffer_limit" :
+        result.error?.code === "ETIMEDOUT" ? "timeout" : result.error ? "unavailable" : null,
+    };
+    console.error(JSON.stringify(diagnostic));
+    fail("APT_SNAPSHOT_PACKAGE_TRANSFER_FAILED");
+  }
   if (createHash("sha256").update(result.stdout).digest("hex") !== metadata.sha256) fail("APT_SNAPSHOT_PACKAGE_CHECKSUM_MISMATCH");
   return result.stdout;
 }
@@ -57,9 +72,7 @@ function main() {
   const snapshot = process.argv[2];
   if (process.platform !== "linux" || process.getuid?.() !== 0 || process.argv.length !== 3 || !/^[0-9]{8}T[0-9]{6}Z$/.test(snapshot)) fail("APT_SNAPSHOT_PREFETCH_SCOPE_INVALID");
   const metadata = signedPackageMetadata();
-  // Only the demonstrated URI normalization changes: same snapshot host,
-  // timestamp and signed Filename, with literal '~' and no redirect following.
-  const bytes = receive(`https://snapshot.ubuntu.com/ubuntu/${snapshot}/${metadata.filename}`, metadata);
+  const bytes = receive(metadata);
   const directory = lstatSync(cache);
   if (!directory.isDirectory() || directory.isSymbolicLink() || directory.uid !== 0) fail("APT_SNAPSHOT_CACHE_UNAVAILABLE");
   const temporaryDirectory = mkdtempSync(join(cache, ".legioncode-prefetch-"));
