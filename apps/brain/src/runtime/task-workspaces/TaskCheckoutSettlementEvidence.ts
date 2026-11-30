@@ -6,6 +6,7 @@ import { LifecycleEventSchema, type LifecycleEvent } from "@repo/platform-protoc
 export function requireTaskCheckoutSettlementEvidence(
   events: readonly LifecycleEvent[],
   scope: Readonly<{ turnId: string; threadId: string; runAttemptId: string }>,
+  artifactCapture: "required" | "omitted_read_only" = "required",
 ): Extract<LifecycleEvent, { type: "turn.completed" | "turn.failed" | "turn.interrupted" }> {
   events = events.map((event) => LifecycleEventSchema.parse(event));
   const terminals = events.filter((event) =>
@@ -25,6 +26,13 @@ export function requireTaskCheckoutSettlementEvidence(
   const starts = snapshots.filter(({ snapshot }) => snapshot.phase === "start");
   const ends = snapshots.filter(({ snapshot }) => snapshot.phase === "terminal");
   const diffs = events.filter((event) => event.type === "turn.diff_updated");
+  // The actual Native Plan owner deliberately omits artifact capture. Its
+  // frozen runtime manifest, never a caller's mode label, selects this policy.
+  if (artifactCapture === "omitted_read_only") {
+    if (snapshots.length !== 0 || diffs.length !== 0)
+      throw new Error("Read-only canonical checkout unexpectedly captured mutation artifacts");
+    return terminal;
+  }
   if (starts.length !== 1 || ends.length !== 1 || diffs.length !== 1)
     throw new Error("Canonical checkout snapshot/diff evidence is incomplete");
   const start = starts[0]!;

@@ -1440,6 +1440,24 @@ export class RunEngineRequestHandler {
         let bodyDrained = false;
         let artifactsSettled = false;
         let checkoutSettled = taskCheckoutLifecycle === undefined;
+        const readSettlementTerminal = async () => {
+          const lifecycleEvents = await readAllLifecycleEvents(this.createLifecycleEventStore(), turnId);
+          if (!taskCheckoutLifecycle) return lifecycleEvents.find(isTerminalLifecycleEvent);
+          const executedRun = await new RunRepository(runtimeState).getById(effectivePayload.runId);
+          const omittedReadOnlyArtifacts = resources.workspace != null &&
+            executedRun?.id === claimedAdmission.runId && executedRun.sessionId === claimedAdmission.sessionId &&
+            executedRun.metadata.actorUserId === claimedAdmission.userId && executedRun.metadata.manifest?.mode === "plan";
+          return requireTaskCheckoutSettlementEvidence(lifecycleEvents, { turnId, threadId, runAttemptId },
+            omittedReadOnlyArtifacts ? "omitted_read_only" : "required");
+        };
+        const settleFromTerminal = async (terminal: NonNullable<Awaited<ReturnType<typeof readSettlementTerminal>>>) => {
+          await taskCheckoutLifecycle?.settle(terminal.type === "turn.completed"
+            ? { status: "settled" }
+            : { status: "failed", failureCode: terminal.type === "turn.interrupted"
+              ? "RUNTIME_TURN_INTERRUPTED" : "RUNTIME_TERMINAL_FAILURE" });
+          checkoutSettled = taskCheckoutLifecycle?.isSettled ?? true;
+          artifactsSettled = true;
+        };
         try {
           const userMessageId = readLatestUserMessageId(effectivePayload.messages);
           editArtifactCoordinator?.setMessageContext({ userMessageId: userMessageId ?? undefined });
@@ -1561,16 +1579,7 @@ export class RunEngineRequestHandler {
             });
           }
           await editArtifactCoordinator?.waitForPendingCapture();
-          let terminalLifecycleEvent;
-          try {
-            const lifecycleEvents = await readAllLifecycleEvents(this.createLifecycleEventStore(), turnId);
-            terminalLifecycleEvent = taskCheckoutLifecycle
-              ? requireTaskCheckoutSettlementEvidence(lifecycleEvents, { turnId, threadId, runAttemptId })
-              : lifecycleEvents.find(isTerminalLifecycleEvent);
-          } catch (error) {
-            taskCheckoutLifecycle?.retainForRecovery();
-            throw error;
-          }
+          const terminalLifecycleEvent = await readSettlementTerminal();
           if (!terminalLifecycleEvent) {
             throw new DomainError(
               "RUNTIME_TERMINAL_SETTLEMENT_MISSING",
@@ -1580,19 +1589,7 @@ export class RunEngineRequestHandler {
               effectivePayload.correlationId,
             );
           }
-          artifactsSettled = true;
-          await taskCheckoutLifecycle?.settle(
-            terminalLifecycleEvent.type === "turn.completed"
-              ? { status: "settled" }
-              : {
-                  status: "failed",
-                  failureCode:
-                    terminalLifecycleEvent.type === "turn.interrupted"
-                      ? "RUNTIME_TURN_INTERRUPTED"
-                      : "RUNTIME_TERMINAL_FAILURE",
-                },
-          );
-          checkoutSettled = taskCheckoutLifecycle?.isSettled ?? true;
+          await settleFromTerminal(terminalLifecycleEvent);
           console.log(
             formatDiagnosticLogLine("run/runtime", "artifacts-settled", {
               correlationId: effectivePayload.correlationId,
@@ -1607,11 +1604,17 @@ export class RunEngineRequestHandler {
             "X-Run-Attempt-Id": runAttemptId,
           });
         } catch (error) {
-          // An exception (including a swallowed legacy artifact capture) is
-          // not committed canonical evidence. Preserve this original lease for
-          // recovery instead of retiring the checkout on an inferred failure.
-          if (taskCheckoutLifecycle && !taskCheckoutLifecycle.isSettled)
-            taskCheckoutLifecycle.retainForRecovery();
+          // Projection/response persistence can fail AFTER canonical commit.
+          // Settle from that committed outcome, never from the exception itself.
+          if (taskCheckoutLifecycle && !taskCheckoutLifecycle.isSettled) {
+            try {
+              const terminal = await readSettlementTerminal();
+              if (!terminal) throw new Error("Canonical checkout terminal evidence is missing");
+              await settleFromTerminal(terminal);
+            } catch {
+              taskCheckoutLifecycle.retainForRecovery();
+            }
+          }
           throw error;
         } finally {
           try {
