@@ -12,7 +12,7 @@ export interface ToolActivitySegment {
   readonly children: readonly WorkflowItem[];
   readonly familyLabels: readonly string[];
   readonly isActive: boolean;
-  readonly delegation?: WorkflowDelegation;
+  readonly delegations?: readonly WorkflowDelegation[];
 }
 
 export interface ActiveWorkflowTraceProjection {
@@ -46,7 +46,7 @@ export function groupToolActivity(
   for (const sourceItem of items) {
     let delegation = pendingDelegations[delegationIndex];
     while (delegation && delegation.firstSequence < sourceItem.sequence) {
-      segments.push(createDelegationSegment(delegation));
+      appendDelegationSegment(segments, delegation);
       current = null;
       delegation = pendingDelegations[++delegationIndex];
     }
@@ -54,23 +54,34 @@ export function groupToolActivity(
     current = groupWorkflowItem(segments, current, item);
   }
   for (const delegation of pendingDelegations.slice(delegationIndex)) {
-    segments.push(createDelegationSegment(delegation));
+    appendDelegationSegment(segments, delegation);
   }
 
   return segments;
 }
 
-function createDelegationSegment(
+function appendDelegationSegment(
+  segments: ToolActivitySegment[],
   delegation: WorkflowDelegation,
-): ToolActivitySegment {
-  return {
+): void {
+  const previous = segments.at(-1);
+  const isActive = delegation.status === "working";
+  if (previous?.delegations) {
+    segments[segments.length - 1] = {
+      ...previous,
+      delegations: [...previous.delegations, delegation],
+      isActive: previous.isActive || isActive,
+    };
+    return;
+  }
+  segments.push({
     key: `delegation:${delegation.delegationId}`,
     reasoning: null,
     children: [],
     familyLabels: [],
-    isActive: delegation.status === "working",
-    delegation,
-  };
+    isActive,
+    delegations: [delegation],
+  });
 }
 
 function groupWorkflowItem(
@@ -307,6 +318,18 @@ function getItemFamilyLabel(item: WorkflowItem): string {
 }
 
 export function buildSegmentTitle(segment: ToolActivitySegment): string {
+  if (segment.delegations) {
+    const counts = { failed: 0, interrupted: 0, working: 0, completed: 0, unknown: 0 };
+    for (const delegation of segment.delegations) counts[delegation.status] += 1;
+    return [
+      "Subagents",
+      counts.failed && `${counts.failed} failed`,
+      counts.interrupted && `${counts.interrupted} interrupted`,
+      counts.working && `${counts.working} working`,
+      counts.completed && `${counts.completed} done`,
+      counts.unknown && `${counts.unknown} unreported`,
+    ].filter(Boolean).join(" · ");
+  }
   if (segment.isActive) {
     const activeTool = segment.children.find(
       (item) => item.status === "active" && isToolItem(item),
@@ -334,8 +357,8 @@ export function buildActiveWorkflowTrace(
 ): ActiveWorkflowTraceProjection {
   const lastActivity = [...segments]
     .reverse()
-    .find((segment) => segment.delegation || segment.children.some(isActiveToolItem));
-  const activeSegment = lastActivity?.delegation ? undefined : lastActivity;
+    .find((segment) => segment.delegations || segment.children.some(isActiveToolItem));
+  const activeSegment = lastActivity?.delegations ? undefined : lastActivity;
   const currentSegments = collectCurrentTraceSegments(segments);
   // A permission request has its own history row, while its original tool
   // remains active until the tool's canonical completion event arrives.
@@ -402,7 +425,7 @@ function collectCurrentTraceSegments(
   const current: ToolActivitySegment[] = [];
   for (let index = segments.length - 1; index >= 0; index -= 1) {
     const segment = segments[index]!;
-    if (segment.delegation) break;
+    if (segment.delegations) break;
     if (
       segment.children.some(
         (item) => item.kind === "commentary" || item.kind === "reasoning",
