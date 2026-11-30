@@ -3,12 +3,16 @@ import type { JsonValue } from "@repo/shared-types";
 import type { RunRecord, RunStatus } from "../runs/types.js";
 import type { TranscriptMessagePartType } from "../sessions/types.js";
 import type { HarnessAdmissionSelection, HarnessSelection } from "@repo/platform-protocol";
+import type { HarnessPrivateAdmissionAuthority } from "./harness-private-authority.js";
 
 export interface HarnessAdmissionReceipt {
   readonly capture: HarnessAdmissionSelection;
   readonly authOwnerGeneration: number | null;
   readonly requestFingerprint: string;
   readonly binding: HarnessSelection | null;
+  /** Absent legacy receipts cannot authorize a hosted launch. */
+  readonly privateAuthority?: HarnessPrivateAdmissionAuthority;
+  readonly privateAuthorityDigest?: string;
 }
 
 export interface TurnAdmissionRecord {

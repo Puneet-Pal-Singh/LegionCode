@@ -5,6 +5,7 @@ import {
   type NativeProviderBinding, type NativeProviderBindingScope,
 } from "./native-provider-binding.js";
 import type { SqlClient, SqlRow } from "../sql.js";
+import { harnessPrivateAdmissionAuthorityDigest, type HarnessPrivateAdmissionCapture } from "./harness-private-authority.js";
 import { HarnessControlPlaneConflictError, PostgresHarnessControlPlaneRepository, parseHarnessAdmissionReceipt } from "../harness/PostgresHarnessControlPlaneRepository.js";
 import { PostgresRunRepository } from "../runs/PostgresRunRepository.js";
 import { PostgresTranscriptRepository } from "../sessions/PostgresTranscriptRepository.js";
@@ -121,7 +122,8 @@ function resolveEstablishedWorkspace(session: AdmissionRow): string | null {
 export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository {
   constructor(private readonly client: SqlClient,
     private readonly nativeProviderCapture?: NativeProviderAdmissionCapture,
-    private readonly expectedHarnessEnvironmentId?: string | null) {}
+    private readonly expectedHarnessEnvironmentId?: string | null,
+    private readonly harnessPrivateCapture?: HarnessPrivateAdmissionCapture) {}
 
   async assertNativeRootAdmissionAllowed(input: NativeRootAdmissionGuardInput): Promise<void> {
     input = structuredClone(input);
@@ -715,7 +717,9 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       scope: { userId: input.userId, workspaceId: requested.workspaceId, environmentId },
       sessionId: input.sessionId, threadId: admission.threadId, turnId: admission.turnId,
       capture, expectedEnvironmentId: environmentId, requestFingerprint: input.requestFingerprint, admitted: admission.state === "admitted",
-    });
+      attempt: { ...admissionBindingScope(admission), environmentId,
+        clientMessageId: admission.clientMessageId, requestFingerprint: input.requestFingerprint },
+    }, this.harnessPrivateCapture);
   }
 
   private withProviderBinding<T>(
@@ -819,6 +823,10 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       // The separate provider-free failure owner may still settle an unstarted
       // attempt, using this sole claim authority without projecting a secret.
       if (admission.harnessSelection?.selection != null && input.purpose !== "no_exposure_settlement") {
+        const receipt = admission.harnessAdmissionReceipt;
+        if (!receipt?.privateAuthority || !receipt.privateAuthorityDigest ||
+            await harnessPrivateAdmissionAuthorityDigest(receipt.privateAuthority) !== receipt.privateAuthorityDigest)
+          return { status: "recovery_required", admission };
         throw new TurnAdmissionConflictError(
           "The selected hosted harness execution is unavailable",
           "hosted_harness_execution_unavailable",
@@ -892,6 +900,12 @@ function mapAdmission(row: AdmissionRow): TurnAdmissionRecord {
       throw new TurnAdmissionConflictError("Stored harness binding differs from its admission scope", "harness_selection_conflict");
     admission.harnessSelection = receipt.capture;
     admission.harnessAdmissionReceipt = receipt;
+    if (receipt.privateAuthority) {
+      const expected = { ...admissionBindingScope(admission), environmentId: receipt.capture.environmentId,
+        clientMessageId: admission.clientMessageId, requestFingerprint: admission.requestFingerprint };
+      if (JSON.stringify(receipt.privateAuthority.scope) !== JSON.stringify(expected))
+        throw new TurnAdmissionConflictError("Stored private authority differs from its attempt", "harness_selection_conflict");
+    }
   }
   return admission;
 }

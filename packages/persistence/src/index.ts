@@ -78,6 +78,10 @@ export type {
 } from "./harness/PostgresHarnessControlPlaneRepository.js";
 export { PostgresTurnAdmissionRepository, TurnAdmissionConflictError } from "./turn-admissions/PostgresTurnAdmissionRepository.js";
 export {
+  HarnessPrivateAdmissionAuthoritySchema, harnessPrivateAdmissionAuthorityDigest,
+  type HarnessPrivateAdmissionAuthority, type HarnessPrivateAdmissionInput, type HarnessPrivateAdmissionCapture,
+} from "./turn-admissions/harness-private-authority.js";
+export {
   NativeProviderBindingScopeSchema,
   NativeProviderBindingSchema,
   NativeProviderAdmissionRouteSchema,

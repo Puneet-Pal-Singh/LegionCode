@@ -7,6 +7,8 @@ import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceR
 import type { Env } from "../../types/ai";
 import { DependencyError } from "../../domain/errors";
 import { createNativeProviderAdmissionCapture } from "../providers/NativeProviderAdmissionCapture";
+import { PostgresHarnessAdmissionAuthority, UnavailableHostedHarnessAdmissionPreflight } from "../harness/PostgresHarnessAdmissionAuthority";
+import { createPostgresSelectedApiKeyProjection } from "../providers/stores/PostgresStoreFactory";
 
 function expectedHarnessEnvironmentId(env: Env): string | undefined {
   if (env.APP_SERVER_ENVIRONMENT_ID === undefined) return undefined;
@@ -29,7 +31,12 @@ export async function withTurnAdmissionRepository<T>(
     return await withBrainPersistenceRepository(
       env,
       env.AUTH_TURN_ADMISSION_REPOSITORY,
-      (client) => new PostgresTurnAdmissionRepository(client, createNativeProviderAdmissionCapture(env), environmentId),
+      (client) => new PostgresTurnAdmissionRepository(client, createNativeProviderAdmissionCapture(env), environmentId,
+        new PostgresHarnessAdmissionAuthority(new UnavailableHostedHarnessAdmissionPreflight(), {
+          projectSelectedApiKey: (transaction, selected) => createPostgresSelectedApiKeyProjection(
+            env, selected.request.scope.userId, selected.request.scope.workspaceId,
+          ).projectSelectedApiKey(transaction, selected),
+        })),
       callback,
     );
   } catch (error) {

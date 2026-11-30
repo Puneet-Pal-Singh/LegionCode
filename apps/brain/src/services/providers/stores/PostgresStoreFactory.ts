@@ -26,7 +26,7 @@ import {
   NativeProviderCredentialResolver,
   type NativeProviderCredentialContext,
 } from "../NativeProviderCredentialResolver";
-import { HarnessConnectionService, type HarnessSelectedAccountAuthority } from "../../harness/HarnessConnectionService";
+import { HarnessConnectionService, type HarnessSelectedAccountAuthority, type HarnessSelectedKeyProjection } from "../../harness/HarnessConnectionService";
 import { assertSelectedApiKeyRecord, projectSelectedApiKeyProvenance, unavailable } from "../../harness/SelectedApiKeyProvenance";
 
 export function createPostgresProviderConfigService(
@@ -120,8 +120,19 @@ export function createPostgresHarnessConnectionService(
   authority: HarnessSelectedAccountAuthority,
   expectedEnvironmentId: string,
 ): HarnessConnectionService {
+  return new HarnessConnectionService(authority,
+    createPostgresSelectedApiKeyProjection(env, userId, workspaceId), expectedEnvironmentId);
+}
+
+/** Canonical admission/recovery supplies its already-locked immutable tuple.
+ * This projection never reads the current conversation picker or opens a client. */
+export function createPostgresSelectedApiKeyProjection(
+  env: Env,
+  userId: string,
+  workspaceId: string,
+): HarnessSelectedKeyProjection {
   const encryption = getProviderEncryptionConfig(env as unknown as Record<string, unknown>);
-  return new HarnessConnectionService(authority, {
+  return {
     async projectSelectedApiKey(transaction, selected) {
       if (selected.request.scope.userId !== userId || selected.request.scope.workspaceId !== workspaceId) throw unavailable();
       const credentials = new PostgresCredentialStore(transaction, userId, workspaceId,
@@ -141,7 +152,7 @@ export function createPostgresHarnessConnectionService(
         JSON.stringify(current.connectionConfig) !== JSON.stringify(acquired.record.connectionConfig)) throw unavailable();
       return provenance;
     },
-  }, expectedEnvironmentId);
+  };
 }
 
 /** Explicit user-owned metadata for pre-selection setup. No decryption,

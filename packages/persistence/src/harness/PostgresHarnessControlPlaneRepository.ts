@@ -20,6 +20,10 @@ import {
 import { createStableEventFingerprint } from "@repo/event-store";
 import type { SqlClient, SqlRow } from "../sql.js";
 import type { HarnessAdmissionReceipt } from "../turn-admissions/types.js";
+import {
+  HarnessPrivateAdmissionAuthoritySchema, harnessPrivateAdmissionAuthorityDigest,
+  type HarnessPrivateAdmissionCapture, type HarnessPrivateAdmissionInput, type HarnessPrivateAdmissionAuthority,
+} from "../turn-admissions/harness-private-authority.js";
 import { ProviderIdSchema, type ProviderId, type CredentialSecret } from "@repo/shared-types";
 export interface HarnessControlPlaneScope {
   userId: string;
@@ -453,6 +457,23 @@ export class PostgresHarnessControlPlaneRepository {
         tokenMaterialVersion: databaseVersion(credential.token_material_version, 1) }) });
   }
 
+  /** Recovery validates the frozen instance, never a current picker selection.
+   * Caller already holds session/admission; all these locks precede custody. */
+  async assertFrozenAdmissionInstanceWithin(tx: SqlClient, value: HarnessPrivateAdmissionAuthority): Promise<void> {
+    const frozen = HarnessPrivateAdmissionAuthoritySchema.parse(value);
+    const scope = { userId: frozen.scope.userId, workspaceId: frozen.scope.workspaceId,
+      environmentId: frozen.scope.environmentId };
+    const params = HarnessSelectionReadRequestSchema.parse({ workspaceId: scope.workspaceId,
+      environmentId: scope.environmentId, sessionId: frozen.scope.sessionId, threadId: frozen.scope.threadId });
+    assertScope(scope, params);
+    await ownedConversation(tx, scope, params, true, true);
+    await ownedWorkspace(tx, scope, true);
+    const stored = await readInstance(tx, scope, frozen.selection.instanceId, true);
+    if (!stored || stored.harness !== frozen.selection.harness || stored.connectionId !== frozen.credential.connectionId ||
+        stored.authOwnerGeneration !== frozen.credential.ownerGeneration)
+      fail("connection_unavailable", "Frozen admitted instance is no longer current");
+  }
+
   /** Uses the canonical admission caller's already-locked session/admission transaction. */
   async captureAdmissionSelection(
     tx: SqlClient,
@@ -465,7 +486,9 @@ export class PostgresHarnessControlPlaneRepository {
       expectedEnvironmentId: string;
       requestFingerprint: string;
       admitted: boolean;
+      attempt?: HarnessPrivateAdmissionInput["scope"];
     },
+    authority?: HarnessPrivateAdmissionCapture,
   ): Promise<void> {
     input = structuredClone(input);
     const capture = HarnessAdmissionSelectionSchema.parse(input.capture);
@@ -492,10 +515,38 @@ export class PostgresHarnessControlPlaneRepository {
         "admission_conflict",
         "Admitted harness receipt missing; recovery required",
       );
+    const privateInput = input.attempt ? { scope: input.attempt, capture } : null;
+    if (privateInput && (privateInput.scope.userId !== input.scope.userId ||
+        privateInput.scope.workspaceId !== input.scope.workspaceId || privateInput.scope.environmentId !== input.scope.environmentId ||
+        privateInput.scope.sessionId !== input.sessionId || privateInput.scope.threadId !== input.threadId ||
+        privateInput.scope.turnId !== input.turnId || privateInput.scope.requestFingerprint !== input.requestFingerprint))
+      fail("admission_conflict", "Private attempt scope differs from canonical admission");
+    if (capture.selection !== null && (!authority || !privateInput))
+      fail("execution_unavailable", "Qualified hosted admission authority is unavailable");
+    // This gate must finish before ANY secret projection. It never supplies a
+    // substitute transaction or successful placeholder host qualification.
+    const qualifiedSelection = capture.selection !== null && authority && privateInput
+      ? await authority.preflight(tx, privateInput) : null;
     const resolved = await this.resolveAdmissionSelectionWithin(tx, {
       scope: input.scope, sessionId: input.sessionId, threadId: input.threadId,
       capture, expectedEnvironmentId: input.expectedEnvironmentId,
     });
+    const privateAuthority = qualifiedSelection && authority && privateInput
+      ? HarnessPrivateAdmissionAuthoritySchema.parse(
+        await authority.captureWithin(tx, privateInput, qualifiedSelection, resolved)) : undefined;
+    if (privateAuthority && (!resolved.credential || !resolved.instance ||
+        privateAuthority.credential.connectionId !== resolved.credential.connectionId ||
+        privateAuthority.credential.providerId !== resolved.credential.providerId ||
+        privateAuthority.credentialKind !== resolved.credential.credentialKind ||
+        privateAuthority.credential.ownerGeneration !== resolved.credential.authOwnerGeneration ||
+        privateAuthority.credential.tokenMaterialVersion !== resolved.credential.tokenMaterialVersion ||
+        privateAuthority.selection.authOwnerGeneration !== resolved.instance.authOwnerGeneration ||
+        createStableEventFingerprint(privateAuthority.scope) !== createStableEventFingerprint(input.attempt) ||
+        createStableEventFingerprint(privateAuthority.capture) !== createStableEventFingerprint(capture) ||
+        createStableEventFingerprint(privateAuthority.selection) !== createStableEventFingerprint(qualifiedSelection)))
+      fail("admission_conflict", "Private authority changed canonical admission facts");
+    const privateAuthorityDigest = privateAuthority
+      ? await harnessPrivateAdmissionAuthorityDigest(privateAuthority) : undefined;
     const authOwnerGeneration = resolved.credential?.authOwnerGeneration ?? null;
     await tx.query(
       "UPDATE canonical_turn_admissions SET harness_admission_receipt_json=$2::jsonb WHERE turn_id=$1",
@@ -506,6 +557,7 @@ export class PostgresHarnessControlPlaneRepository {
           authOwnerGeneration,
           requestFingerprint: input.requestFingerprint,
           binding: null,
+          ...(privateAuthority ? { privateAuthority, privateAuthorityDigest } : {}),
         }),
       ],
     );
@@ -533,13 +585,22 @@ export function parseHarnessAdmissionReceipt(value: unknown): HarnessAdmissionRe
     authOwnerGeneration = generation;
   }
   const binding = raw.binding === null ? null : HarnessSelectionSchema.parse(raw.binding);
+  const privateAuthority = raw.privateAuthority === undefined ? undefined
+    : HarnessPrivateAdmissionAuthoritySchema.parse(raw.privateAuthority);
+  if ((privateAuthority === undefined) !== (raw.privateAuthorityDigest === undefined) ||
+      (privateAuthority && (typeof raw.privateAuthorityDigest !== "string" || !/^[a-f0-9]{64}$/.test(raw.privateAuthorityDigest) ||
+        privateAuthority.scope.requestFingerprint !== raw.requestFingerprint ||
+        createStableEventFingerprint(privateAuthority.capture) !== createStableEventFingerprint(capture) ||
+        privateAuthority.credential.ownerGeneration !== generation)))
+    fail("admission_conflict", "Stored private harness authority is malformed");
   if (binding && (!capture.selection || binding.environmentId !== capture.environmentId ||
       binding.selectionRevision !== capture.selectionRevision || binding.authOwnerGeneration !== generation ||
       binding.harness !== capture.selection.harness || binding.instanceId !== capture.selection.instanceId ||
       binding.connectionId !== capture.selection.connectionId || binding.modelId !== capture.selection.modelId))
     fail("admission_conflict", "Stored harness binding differs from its capture");
   return { capture, authOwnerGeneration,
-    requestFingerprint: raw.requestFingerprint, binding };
+    requestFingerprint: raw.requestFingerprint, binding,
+    ...(privateAuthority ? { privateAuthority, privateAuthorityDigest: raw.privateAuthorityDigest as string } : {}) };
 }
 function assertScope(
   scope: HarnessControlPlaneScope,
