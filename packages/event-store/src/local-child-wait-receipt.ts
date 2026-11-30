@@ -23,6 +23,11 @@ const pin = z.object({
 const schema = z.discriminatedUnion("state", [
   pin.extend({ state: z.literal("pinned") }),
   pin.extend({ state: z.literal("completed"), completedEventId: EventIdSchema }),
+  pin.extend({
+    state: z.literal("released"),
+    releasedEventId: EventIdSchema,
+    releasedEventType: z.enum(["tool_call.failed", "tool_call.declined", "tool_call.interrupted"]),
+  }),
 ]);
 
 export type LocalChildWaitReceipt = z.infer<typeof schema>;
@@ -46,9 +51,21 @@ export function readChildWaitReceipt(db: Database.Database, scope: ChildProvider
   const receipt = schema.parse(JSON.parse(row.value));
   if (receipt.toolCallId !== toolCallId || childWaitScopeKey(receipt.scope) !== childWaitScopeKey(scope))
     throw corrupt("Child wait receipt escaped its canonical scope");
-  if (receipt.result && findChildWaitCall(db, receipt.result.artifact.artifactId) !== toolCallId)
-    throw corrupt("Child wait receipt lost its immutable result reservation");
+  if (receipt.result) {
+    const ownsResult = findChildWaitCall(db, receipt.result.artifact.artifactId) === toolCallId;
+    if (ownsResult === (receipt.state === "released")) throw corrupt("Child wait receipt disagrees with its result ownership");
+  }
   return receipt;
+}
+
+export function releaseChildWaitReceipt(db: Database.Database, receipt: Extract<LocalChildWaitReceipt, { state: "released" }>) {
+  if (!db.inTransaction) throw corrupt("Child wait release requires the canonical SQLite writer");
+  if (receipt.result && db.prepare("DELETE FROM metadata WHERE key=? AND value=?")
+      .run(artifactKey(receipt.result.artifact.artifactId), receipt.toolCallId).changes !== 1)
+    throw corrupt("Child wait pin lost ownership before release");
+  if (db.prepare("UPDATE metadata SET value=? WHERE key=? AND json_extract(value,'$.state')='pinned'")
+      .run(JSON.stringify(schema.parse(receipt)), waitKey(receipt.scope, receipt.toolCallId)).changes !== 1)
+    throw corrupt("Child wait receipt changed before release");
 }
 
 export function findChildWaitCall(db: Database.Database, artifactId: string) {

@@ -18,7 +18,7 @@ import {
 } from "./local-child-provider-receipt.js";
 import {
   completeChildWaitReceipt, findChildWaitCall, insertChildWaitPin, LOCAL_CHILD_WAIT_TOOL,
-  readChildWaitReceipt, type LocalChildWaitReceipt,
+  readChildWaitReceipt, releaseChildWaitReceipt, type LocalChildWaitReceipt,
 } from "./local-child-wait-receipt.js";
 import {
   LocalChildResultArtifactSchema,
@@ -330,23 +330,37 @@ export class LocalChildResults {
     for (const turnId of this.wakes.keys()) this.wakeTurn(turnId);
   }
 
-  projectWaitCompletionWithin(event: LifecycleEvent, replay = false): void {
-    if (event.type !== "tool_call.completed") return;
+  projectWaitSettlementWithin(event: LifecycleEvent, replay = false): void {
+    if (!isSpawnSettlement(event)) return;
     const registered = this.readRoot(event.turnId);
     if (!registered) return;
     const { root, rootEpoch, seal } = registered;
     const scope = { root, rootEpoch };
     const receipt = readChildWaitReceipt(this.database, scope, event.toolCallId);
+    if (!receipt && event.type !== "tool_call.completed") return;
     const call = this.readWaitCall(root, event.toolCallId);
     if (!call && !receipt && event.payload.toolName !== LOCAL_CHILD_WAIT_TOOL) return;
     if (!call || event.producer.kind !== "runtime_kernel") throw conflict("Child wait completion has no exact Native wait start");
     if (!receipt) throw conflict("Canonical child wait completion has no immutable result pin");
+    if (event.type !== "tool_call.completed") {
+      if (call.settlement?.type !== event.type || call.settlement.eventId !== event.eventId || receipt.state === "completed")
+        throw conflict("Child wait release has no exact unsuccessful settlement");
+      this.verifyWaitPin(receipt, call);
+      if (receipt.state === "released") {
+        if (!replay || receipt.releasedEventId !== event.eventId || receipt.releasedEventType !== event.type)
+          throw conflict("Child wait release receipt has changed");
+        return;
+      }
+      if (receipt.result) this.inputs.assertChildResultUnclaimedWithin(receipt.result.artifact.artifactId);
+      releaseChildWaitReceipt(this.database, { ...receipt, state: "released", releasedEventId: event.eventId, releasedEventType: event.type });
+      return;
+    }
     if (receipt.state === "completed") {
       if (!replay || receipt.completedEventId !== event.eventId) throw conflict("Canonical child wait completion changed");
       this.verifyWaitCompletion(receipt);
       return;
     }
-    if (replay || seal === "stopped") throw conflict("Child wait pin cannot complete under this root state");
+    if (receipt.state === "released" || replay || seal === "stopped") throw conflict("Child wait pin cannot complete under this root state");
     const completed = { ...receipt, state: "completed", completedEventId: event.eventId } as const;
     const verified = this.verifyWaitCompletion(completed);
     this.requireRunningRoot(root);
@@ -361,7 +375,7 @@ export class LocalChildResults {
     if (!call) throw conflict("Child wait has no exact canonical wait start");
     const prior = readChildWaitReceipt(this.database, scope, toolCallId);
     if (prior?.state === "completed") return this.verifyWaitCompletion(prior).marker;
-    if (root.seal === "stopped" || call.settlement) throw conflict("Child wait is no longer active");
+    if (root.seal === "stopped" || call.settlement || prior?.state === "released") throw conflict("Child wait is no longer active");
     this.requireRunningRoot(scope.root);
     if (prior) {
       this.verifyWaitPin(prior, call);

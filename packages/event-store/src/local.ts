@@ -563,7 +563,7 @@ export class LocalPersistence {
         throw new EventStoreError("idempotency_conflict", "Lifecycle idempotency key was already used for a different event");
       }
       const stored = parseStoredLifecycleEvent(existing.event_json);
-      this.childResults.projectWaitCompletionWithin(stored, true);
+      this.childResults.projectWaitSettlementWithin(stored, true);
       return stored;
     }
     this.childResults.assertProviderSuccessAllowedWithin(event);
@@ -589,7 +589,7 @@ export class LocalPersistence {
       fingerprint, event,
     });
     this.inputQueue?.projectLifecycleWithin(event);
-    this.childResults.projectWaitCompletionWithin(event);
+    this.childResults.projectWaitSettlementWithin(event);
     return event;
   }
 
