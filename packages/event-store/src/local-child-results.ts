@@ -10,10 +10,11 @@ import type { LocalTurnAdmissions } from "./local-turn-admissions.js";
 import type { LocalThreadInputRepository } from "./thread-inputs/LocalThreadInputRepository.js";
 import { LOCAL_CHILD_RESULT_ARTIFACT_PREFIX, putChildResultArtifactWithin, readChildResultArtifact, validateChildResultArtifact } from "./local-child-result-artifact.js";
 import {
-  activeChildProviderRequest, ChildProviderLookupSchema, ChildProviderPrepareSchema, ChildProviderRequestIdSchema,
+  activeChildProviderRequest, assertChildProviderManifest, ChildProviderLookupSchema, ChildProviderPrepareSchema, ChildProviderRequestIdSchema,
   ChildProviderScopeSchema, ChildProviderSettleSchema, ChildProviderTokenSchema, childProviderReceiptKey,
-  createResponseEvidence, MAX_CHILD_PROVIDER_INPUTS, MAX_CHILD_PROVIDER_INPUT_BYTES, readChildProviderReceipt,
-  writeChildProviderReceipt, type ChildProviderReceipt,
+  createResponseEvidence, MAX_CHILD_PROVIDER_INPUTS, MAX_CHILD_PROVIDER_INPUT_BYTES, MAX_CHILD_PROVIDER_MANIFEST_BYTES,
+  readChildProviderReceipt,
+  readChildProviderReceiptByKey, writeChildProviderReceipt, type ChildProviderReceipt, type HistoricalChildProviderProof,
 } from "./local-child-provider-receipt.js";
 import {
   completeChildWaitReceipt, findChildWaitCall, insertChildWaitPin, LOCAL_CHILD_WAIT_TOOL,
@@ -274,6 +275,50 @@ export class LocalChildResults {
     })());
   }
 
+  async readHistoricalChildWait(scope: RootInput, value: ToolCallId) {
+    const exact = ChildProviderScopeSchema.parse(scope);
+    const toolCallId = ToolCallIdSchema.parse(value);
+    return this.guard(() => this.database.transaction(() => {
+      this.requireRoot(exact);
+      this.requireAdmission(exact.root);
+      return this.readHistoricalChildWaitWithin(exact, toolCallId);
+    })());
+  }
+
+  private readHistoricalChildWaitWithin(scope: RootInput, toolCallId: ToolCallId) {
+    const receipt = readChildWaitReceipt(this.database, scope, toolCallId);
+    if (receipt?.state !== "completed" || !receipt.result) return null;
+    const artifactId = receipt.result.artifact.artifactId;
+    const requestKey = this.inputs.readSettledChildResultRequestKeyWithin(artifactId);
+    if (!requestKey) return null;
+    const originating = readChildProviderReceiptByKey(this.database, scope, requestKey);
+    if (originating?.state !== "settled" || !originating.inputIds.includes(artifactId))
+      throw conflict("Historical child result has no exact settled provider receipt");
+    const verified = this.verifyWaitCompletion(receipt);
+    if (!verified.result || verified.waitCarrier.artifactId !== artifactId)
+      throw conflict("Historical child wait result changed");
+    const { requestId, fingerprint, state, evidence: { sha256, byteLength } } = originating;
+    return { ...verified, result: verified.result, waitCarrier: { ...verified.waitCarrier, artifactId },
+      providerReceipt: { requestId, fingerprint, state, evidence: { sha256, byteLength } } };
+  }
+
+  private verifyProviderHistory(scope: RootInput, history: readonly HistoricalChildProviderProof[], requestId: string,
+    fresh: readonly LocalChildResultInput[]): void {
+    let bytes = fresh.reduce((total, result) => total + result.artifact.byteLength, 0);
+    for (const proof of history) {
+      const historical = this.readHistoricalChildWaitWithin(scope, proof.toolCallId);
+      if (!historical || historical.providerReceipt.requestId === requestId ||
+          historical.marker.receiptId !== proof.receiptId || historical.waitCarrier.artifactId !== proof.artifactId ||
+          historical.providerReceipt.requestId !== proof.providerRequestId || historical.providerReceipt.fingerprint !== proof.providerFingerprint ||
+          historical.providerReceipt.evidence.sha256 !== proof.providerResponseSha256 ||
+          historical.providerReceipt.evidence.byteLength !== proof.providerResponseByteLength)
+        throw conflict("Historical child provider proof changed");
+      bytes += historical.result.input.artifact.byteLength;
+      if (bytes > MAX_CHILD_PROVIDER_MANIFEST_BYTES)
+        throw conflict("Historical child provider result bytes exceeded their bound");
+    }
+  }
+
   wakeCommittedLifecycle(events: readonly LifecycleEvent[]): void {
     for (const event of events) {
       if (isTerminal(event) || isAttemptTerminal(event) || isSpawnSettlement(event)) this.wakeTurn(event.turnId);
@@ -410,6 +455,7 @@ export class LocalChildResults {
       if (existing) {
         if (existing.state === "prepared") this.requireProviderOpen(exact, requestId);
         const results = this.readProviderClaims(existing, existing.state === "prepared");
+        this.verifyProviderHistory(exact, existing.history ?? [], requestId, results.map(({ input }) => input));
         return { receipt: publicProviderReceipt(existing), results: existing.state === "prepared" ? results : [] };
       }
       this.requireProviderOpen(exact);
@@ -420,11 +466,13 @@ export class LocalChildResults {
   async prepareProviderRequest(scope: RootInput, value: z.input<typeof ChildProviderPrepareSchema>) {
     const exact = ChildProviderScopeSchema.parse(scope);
     const input = ChildProviderPrepareSchema.parse(value);
+    assertChildProviderManifest(input);
     return this.write(() => {
       const existing = readChildProviderReceipt(this.database, exact, input.requestId);
       if (existing) {
         this.verifyProviderReceipt(existing, input);
-        if (!same(existing.inputIds, input.inputIds)) throw conflict("Provider request ordered input prefix changed");
+        if (!same(existing.inputIds, input.inputIds) || !same(existing.history ?? [], input.history ?? []))
+          throw conflict("Provider request ordered input or history manifest changed");
         if (existing.state === "prepared") {
           this.requireProviderOpen(exact, input.requestId);
           this.readProviderClaims(existing, true);
@@ -435,6 +483,7 @@ export class LocalChildResults {
       const results = this.pendingWaitCarriers(exact, input.inputIds.length).map(({ input: result }) => result);
       if (!same(results.map((result) => result.artifact.artifactId), input.inputIds))
         throw conflict("Provider request does not claim the exact ordered child result prefix");
+      this.verifyProviderHistory(exact, input.history ?? [], input.requestId, results);
       const receipt = { ...input, scope: exact, state: "prepared" } as const;
       this.inputs.claimChildResultsWithin(results, childProviderReceiptKey(exact, input.requestId));
       writeChildProviderReceipt(this.database, receipt, true);
@@ -609,7 +658,8 @@ export class LocalChildResults {
     this.requireRoot(receipt.scope);
     this.requireAdmission(receipt.scope.root);
     if (receipt.fingerprint !== input.fingerprint) throw conflict("Provider request fingerprint changed");
-    this.readProviderClaims(receipt);
+    const results = this.readProviderClaims(receipt);
+    this.verifyProviderHistory(receipt.scope, receipt.history ?? [], receipt.requestId, results.map(({ input: result }) => result));
   }
 
   private requireProviderReceipt(scope: RootInput, input: z.input<typeof ChildProviderLookupSchema>) {
@@ -805,10 +855,10 @@ function waitMarker(receipt: LocalChildWaitReceipt) {
 }
 
 function publicProviderReceipt(receipt: ChildProviderReceipt) {
-  const { requestId, fingerprint, inputIds, state } = receipt;
+  const { requestId, fingerprint, inputIds, history, state } = receipt;
   return state === "settled"
-    ? { requestId, fingerprint, inputIds, state, evidence: receipt.evidence }
-    : { requestId, fingerprint, inputIds, state };
+    ? { requestId, fingerprint, inputIds, history, state, evidence: receipt.evidence }
+    : { requestId, fingerprint, inputIds, history, state };
 }
 
 function isSpawnSettlement(event: LifecycleEvent) {
