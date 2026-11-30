@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { LifecycleEventSchema, ToolCallIdSchema, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
+import { LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
@@ -272,6 +272,31 @@ export class LocalChildResults {
       this.requireAdmission(exact.root);
       const receipt = readChildWaitReceipt(this.database, exact, toolCallId);
       return receipt?.state === "completed" ? this.verifyWaitCompletion(receipt) : null;
+    })());
+  }
+
+  async verifyFailedChildWait(scope: RootInput, value: ToolCallId) {
+    const exact = ChildProviderScopeSchema.parse(scope);
+    const toolCallId = ToolCallIdSchema.parse(value);
+    return this.guard(() => this.database.transaction(() => {
+      this.requireRoot(exact);
+      this.requireAdmission(exact.root);
+      const call = this.readWaitCall(exact.root, toolCallId);
+      const settlement = call?.settlement;
+      if (!call || (settlement?.type !== "tool_call.failed" && settlement?.type !== "tool_call.declined")) return null;
+      const receipt = readChildWaitReceipt(this.database, exact, toolCallId);
+      if (receipt) {
+        if (receipt.state !== "released" || receipt.releasedEventId !== settlement.eventId || receipt.releasedEventType !== settlement.type)
+          throw conflict("Unsuccessful child wait has no exact released pin receipt");
+        this.verifyWaitPin(receipt, call);
+      }
+      const message = settlement.type === "tool_call.failed" ? settlement.payload.failure.message : settlement.payload.reason;
+      const publicFailure = toPublicProtocolError(settlement.type === "tool_call.failed" ? settlement.payload.failure : { code: "policy_denied" });
+      if (message !== publicFailure.message) throw conflict("Unsuccessful child wait has no exact public error message");
+      return {
+        scope: { ...exact.root, rootEpoch: exact.rootEpoch }, toolCallId,
+        startedEventId: call.start.eventId, settledEventId: settlement.eventId, message,
+      };
     })());
   }
 

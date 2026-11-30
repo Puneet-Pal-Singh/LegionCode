@@ -73,6 +73,13 @@ export interface ProtectedChildProviderCustody extends Readonly<ChildWaitScope> 
       completedEventId: string;
     };
   } | null>;
+  verifyFailedChildWait?(toolCallId: ToolCallId): Promise<{
+    scope: ChildWaitScope;
+    toolCallId: ToolCallId;
+    startedEventId: string;
+    settledEventId: string;
+    message: string;
+  } | null>;
   readHistoricalChildWait?(toolCallId: ToolCallId): Promise<{
     marker: { status: string; receiptId: string };
     result: Omit<DurableChildProviderResult, "waitCarrier">;
@@ -193,22 +200,22 @@ export function createProtectedProviderGateway(
         }
         const waitCallIds = readChildResultContext(params.messages);
         if (waitCallIds.size > MAX_CHILD_RESULT_CARRIERS) throw invalidChildProviderRequest();
-        const timeouts = await verifyChildWaitTimeouts(params.messages, waitCallIds, custody, readRegisteredCanonicalCallId);
+        const noResults = await verifyChildWaitWithoutResult(params.messages, waitCallIds, custody, readRegisteredCanonicalCallId);
         signal.throwIfAborted();
-        const resultWaitCallIds = [...waitCallIds].filter((id) => !timeouts.has(id));
+        const resultWaitCallIds = [...waitCallIds].filter((id) => !noResults.has(id));
         if (!receipt && resultWaitCallIds.length === 0) {
           return undefined;
         }
         if (resultWaitCallIds.length === 0) throw invalidChildProviderRequest();
         const projected = await projectChildResultContext(
           params.messages, results, custody, readRegisteredProviderCallId, readRegisteredCanonicalCallId,
-          resultWaitCallIds, timeouts, requestId,
+          resultWaitCallIds, noResults, requestId,
         );
         const result = await adapter.generateBoundResponses({ ...params, messages: projected.messages }, async ({ endpoint, serializedBody }) => {
           if (endpoint !== CHILD_RESPONSES_ENDPOINT || Buffer.byteLength(serializedBody, "utf8") > MAX_CHILD_PROVIDER_REQUEST_BYTES) {
             throw invalidChildProviderRequest();
           }
-          verifyChildResultManifest(serializedBody, projected.carriers, timeouts);
+          verifyChildResultManifest(serializedBody, projected.carriers, noResults);
           const manifest = projected.carriers.map(({ modelResult: _modelResult, ...carrier }) => carrier);
           const fingerprint = sha256(JSON.stringify({
             version: projected.history.length ? 2 : 1, transport: "openai-responses", provider: adapter.provider,
@@ -261,10 +268,12 @@ function generationParams(request: LLMTextRequest) {
 
 function readChildResultContext(messages: LLMTextRequest["messages"]): ReadonlySet<string> {
   const declaredSpawnIds = new Set<string>();
+  const declaredWaitIds = new Set<string>();
   for (const message of messages) {
     if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
     for (const part of message.content) {
       if (part.type === "tool-call" && part.toolName === CHILD_SPAWN_TOOL) declaredSpawnIds.add(part.toolCallId);
+      if (part.type === "tool-call" && part.toolName === CHILD_WAIT_TOOL) declaredWaitIds.add(part.toolCallId);
     }
   }
 
@@ -276,16 +285,16 @@ function readChildResultContext(messages: LLMTextRequest["messages"]): ReadonlyS
     for (const part of message.content) {
       if (part.type !== "tool-call" && part.type !== "tool-result") continue;
       if (part.type === "tool-call") {
-        if (part.toolName === CHILD_WAIT_TOOL) {
-          if (waitCallIds.has(part.toolCallId)) throw invalidChildProviderRequest();
+        if (part.toolName === CHILD_WAIT_TOOL || declaredWaitIds.has(part.toolCallId)) {
+          if (part.toolName !== CHILD_WAIT_TOOL || waitCallIds.has(part.toolCallId)) throw invalidChildProviderRequest();
           waitCallIds.add(part.toolCallId);
         }
         if (part.toolName === CHILD_SPAWN_TOOL || declaredSpawnIds.has(part.toolCallId)) {
           if (part.toolName !== CHILD_SPAWN_TOOL || spawnCallIds.has(part.toolCallId)) throw invalidChildProviderRequest();
           spawnCallIds.add(part.toolCallId);
         }
-      } else if (part.toolName === CHILD_WAIT_TOOL && !waitCallIds.has(part.toolCallId)) {
-        throw invalidChildProviderRequest();
+      } else if (part.toolName === CHILD_WAIT_TOOL || declaredWaitIds.has(part.toolCallId)) {
+        if (part.toolName !== CHILD_WAIT_TOOL || !waitCallIds.has(part.toolCallId)) throw invalidChildProviderRequest();
       } else if (part.toolName === CHILD_SPAWN_TOOL || declaredSpawnIds.has(part.toolCallId)) {
         if (!spawnCallIds.has(part.toolCallId) || spawnOutputs.has(part.toolCallId) || isChildResultEnvelope(part.result)) {
           throw invalidChildProviderRequest();
@@ -298,7 +307,7 @@ function readChildResultContext(messages: LLMTextRequest["messages"]): ReadonlyS
   return waitCallIds;
 }
 
-async function verifyChildWaitTimeouts(
+async function verifyChildWaitWithoutResult(
   messages: LLMTextRequest["messages"],
   waitCallIds: ReadonlySet<string>,
   custody: ProtectedChildProviderCustody,
@@ -310,11 +319,25 @@ async function verifyChildWaitTimeouts(
     if (message.role !== "tool") continue;
     for (const part of message.content) {
       if (!waitCallIds.has(part.toolCallId)) continue;
-      if (part.toolName !== CHILD_WAIT_TOOL || part.isError || results.has(part.toolCallId)) {
+      if (part.toolName !== CHILD_WAIT_TOOL || results.has(part.toolCallId)) {
         throw invalidChildProviderRequest();
       }
       results.add(part.toolCallId);
       const marker = part.result;
+      if (part.isError) {
+        if (typeof marker !== "object" || marker === null || Object.keys(marker).length !== 1 ||
+            !("error" in marker) || typeof marker.error !== "string") {
+          throw invalidChildProviderRequest();
+        }
+        const canonicalId = ToolCallIdSchema.parse(readRegisteredCanonicalCallId(part.toolCallId));
+        const failure = await custody.verifyFailedChildWait?.(canonicalId);
+        if (!failure || failure.toolCallId !== canonicalId || failure.message !== marker.error ||
+            failure.startedEventId === failure.settledEventId || !isSameChildWaitScope(failure.scope, custody)) {
+          throw invalidChildProviderRequest();
+        }
+        verified.set(part.toolCallId, JSON.stringify(marker));
+        continue;
+      }
       if (typeof marker !== "object" || marker === null || !("status" in marker) || marker.status !== "timeout") continue;
       if (Object.keys(marker).length !== 2 || !("receiptId" in marker) || typeof marker.receiptId !== "string") {
         throw invalidChildProviderRequest();
@@ -327,7 +350,7 @@ async function verifyChildWaitTimeouts(
           timeout.waitCarrier.completedEventId === marker.receiptId || !isSameChildWaitScope(timeout.waitCarrier.scope, custody)) {
         throw invalidChildProviderRequest();
       }
-      verified.set(part.toolCallId, marker.receiptId);
+      verified.set(part.toolCallId, JSON.stringify(marker));
     }
   }
   if (results.size !== waitCallIds.size) throw invalidChildProviderRequest();
@@ -355,7 +378,7 @@ async function projectChildResultContext(
   readRegisteredProviderCallId: (canonicalCallId: string) => string | undefined,
   readRegisteredCanonicalCallId: (providerCallId: string) => string | undefined,
   waitCallIds: readonly string[],
-  timeouts: ReadonlyMap<string, string>,
+  noResults: ReadonlyMap<string, string>,
   requestId: string,
 ) {
   const inputIds: string[] = [];
@@ -397,7 +420,7 @@ async function projectChildResultContext(
   const projected = messages.map((message) => message.role !== "tool" ? message : {
     ...message,
     content: message.content.map((part) => {
-      if (timeouts.has(part.toolCallId)) return part;
+      if (noResults.has(part.toolCallId)) return part;
       const carrier = pending.get(part.toolCallId);
       if (!carrier) {
         if (part.toolName === CHILD_WAIT_TOOL) throw invalidChildProviderRequest();
@@ -444,21 +467,20 @@ function isChildWaitResultMarker(value: unknown, carrier: { status: string; wait
 function verifyChildResultManifest(
   serializedBody: string,
   carriers: Awaited<ReturnType<typeof projectChildResultContext>>["carriers"],
-  timeouts: ReadonlyMap<string, string>,
+  noResults: ReadonlyMap<string, string>,
 ) {
   const body = JSON.parse(serializedBody) as { input: Array<Record<string, unknown>> };
   const waitCalls = body.input.filter((part) => part.type === "function_call" && part.name === CHILD_WAIT_TOOL);
-  if (waitCalls.length !== carriers.length + timeouts.size) throw invalidChildProviderRequest();
+  if (waitCalls.length !== carriers.length + noResults.size) throw invalidChildProviderRequest();
   const precedingCalls = new Set<unknown>();
   for (const part of body.input) {
     if (part.type === "function_call") precedingCalls.add(part.call_id);
     if (part.type === "function_call_output" && !precedingCalls.delete(part.call_id)) throw invalidChildProviderRequest();
   }
-  for (const [callId, receiptId] of timeouts) {
+  for (const [callId, expectedOutput] of noResults) {
     const [call, result, extra] = body.input.filter((part) => part.call_id === callId);
     if (extra || call?.type !== "function_call" || call.name !== CHILD_WAIT_TOOL ||
-        result?.type !== "function_call_output" || typeof result.output !== "string" ||
-        !isChildWaitResultMarker(JSON.parse(result.output), { status: "timeout", waitCarrier: { startedEventId: receiptId } })) {
+        result?.type !== "function_call_output" || result.output !== expectedOutput) {
       throw invalidChildProviderRequest();
     }
   }
