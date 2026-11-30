@@ -89,16 +89,16 @@ export class LocalChildResults {
           parentAdmission.run.modelId !== childAdmission.run.modelId)
         throw conflict("Attached child differs from its exact root scope");
       const key = bindingKey(child.turnId);
-      this.requireRunningRoot(parent);
-      if (this.requireRoot({ root, rootEpoch: candidate.rootEpoch }).seal !== null || this.latest(child) !== null)
-        throw conflict("Attaching a child requires an active root and an unstarted child");
+      const rootRecord = this.requireRoot(candidate);
       const existing = this.readBinding(key);
       if (existing) {
-        const { bindingId, ...saved } = existing;
-        void bindingId;
-        if (!same(saved, input)) throw conflict("Child already has a different delegation binding");
+        if (!same(existing, { ...candidate, bindingId: existing.bindingId }))
+          throw conflict("Child already has a different delegation binding");
         return existing;
       }
+      this.requireRunningRoot(parent);
+      if (rootRecord.seal !== null || this.latest(child) !== null)
+        throw conflict("Attaching a child requires an active root and an unstarted child");
       const credential = this.admissions.readCredentialAcquisition(parent);
       if (!credential || !this.admissions.matchesCredentialAcquisition(child, credential))
         throw conflict("Child admission does not share the root credential capture");
