@@ -22,6 +22,7 @@ describe("platform protocol IDs", () => {
       [
         "ApprovalId",
         "ArtifactId",
+        "DelegationId",
         "EventCursor",
         "EventId",
         "ItemId",
