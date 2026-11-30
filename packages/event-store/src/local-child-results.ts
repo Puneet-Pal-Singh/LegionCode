@@ -381,14 +381,43 @@ export class LocalChildResults {
       this.verifyWaitPin(prior, call);
       return waitMarker(prior);
     }
-    const [result] = this.pendingProviderInputs(scope, 1);
-    const available = result && !findChildWaitCall(this.database, result.input.artifact.artifactId) ? result.input : null;
+    const available = this.nextWaitPinWithin(scope, call.start);
     if (!available && !timedOut) return null;
     if (available?.binding.parentToolCallId === toolCallId) throw conflict("A spawn call cannot carry its child result");
     const receipt = { scope, toolCallId, state: "pinned", itemId: call.start.itemId, startedEventId: call.start.eventId,
       result: available ? { artifact: available.artifact, status: available.status } : null } as const;
     insertChildWaitPin(this.database, receipt);
     return waitMarker(receipt);
+  }
+
+  private nextWaitPinWithin(scope: RootInput, current: Extract<LifecycleEvent, { type: "tool_call.started" }>) {
+    const candidates = this.inputs.listChildResultsWithin(scope.root, 0, MAX_CHILD_PROVIDER_INPUTS, scope.rootEpoch);
+    let bytes = 0;
+    for (const input of candidates) {
+      bytes += input.artifact.byteLength;
+      if (bytes > MAX_CHILD_PROVIDER_INPUT_BYTES) return null;
+      this.readProviderInput(scope, input, true);
+      const earlierCallId = findChildWaitCall(this.database, input.artifact.artifactId);
+      if (!earlierCallId) return input;
+
+      // Only consecutive waits from the current provider batch can reserve a
+      // larger prefix before that batch reaches provider dispatch.
+      const batchId = current.payload.callBatchId;
+      if (!batchId) return null;
+      const earlierReceipt = readChildWaitReceipt(this.database, scope, earlierCallId);
+      if (!earlierReceipt) throw conflict("Child result wait reservation has no exact receipt");
+      if (earlierReceipt.state !== "completed") return null;
+      const earlier = this.readWaitCall(scope.root, earlierCallId);
+      if (!earlier || earlier.start.payload.callBatchId !== batchId ||
+          earlier.start.sequence >= current.sequence || !earlier.settlement || earlier.settlement.sequence >= current.sequence) {
+        return null;
+      }
+      const verified = this.verifyWaitCompletion(earlierReceipt);
+      if (!verified.result || !same(verified.result.input, input)) {
+        throw conflict("Child result wait reservation has changed its ordered result");
+      }
+    }
+    return null;
   }
 
   private readWaitCall(root: LocalTurnArtifactScope, toolCallId: ToolCallId) {
