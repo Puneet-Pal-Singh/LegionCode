@@ -4,8 +4,13 @@
  */
 export class ProviderToolCallIdentityMap {
   private readonly providerIdsByProtocolId = new Map<string, string>();
+  private readonly ambiguousProtocolIds = new Set<string>();
 
   register(protocolToolCallId: string, providerToolCallId: string): void {
+    const previous = this.providerIdsByProtocolId.get(protocolToolCallId);
+    if (previous !== undefined && previous !== providerToolCallId) {
+      this.ambiguousProtocolIds.add(protocolToolCallId);
+    }
     this.providerIdsByProtocolId.set(protocolToolCallId, providerToolCallId);
   }
 
@@ -14,5 +19,10 @@ export class ProviderToolCallIdentityMap {
       this.providerIdsByProtocolId.get(protocolToolCallId) ??
       protocolToolCallId
     );
+  }
+
+  readRegisteredProviderId(protocolToolCallId: string): string | undefined {
+    if (this.ambiguousProtocolIds.has(protocolToolCallId)) return undefined;
+    return this.providerIdsByProtocolId.get(protocolToolCallId);
   }
 }

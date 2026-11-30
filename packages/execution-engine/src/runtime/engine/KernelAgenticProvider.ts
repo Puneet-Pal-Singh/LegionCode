@@ -24,7 +24,8 @@ import type {
 } from "../types.js";
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
-import { type ILLMGateway, type LLMTextResponse } from "../llm/index.js";
+import { type ILLMGateway, type LLMTextRequest, type LLMTextResponse } from "../llm/index.js";
+import type { ProtectedChildProviderCustody, ProtectedProviderGateway } from "../provider/ProtectedProviderGateway.js";
 import { type IBudgetManager } from "../cost/index.js";
 import {
   buildAgenticLoopSystemPrompt,
@@ -169,6 +170,10 @@ export class KernelAgenticProvider implements ProviderPort {
       messages: CoreMessage[];
       tools: Record<string, CoreTool>;
       llmGateway: Pick<ILLMGateway, "generateText">;
+      childResultInference?: {
+        gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
+        custody: ProtectedChildProviderCustody;
+      };
       budget?: Pick<IBudgetManager, "isOverBudget">;
       legacyObserver?: Pick<
         RunEventRecorder,
@@ -293,97 +298,67 @@ export class KernelAgenticProvider implements ProviderPort {
       );
 
       if (finalRecovery) {
-        const recovered = await this.requestWithProviderRecovery(
-          input,
+        const response = await this.requestGeneratedText(input, context, {
           context,
-          async (attemptContext) => {
-            const request = generateNativeProviderFinalRecovery(
-              this.options.llmGateway,
-              {
-                context: attemptContext,
-                messages,
-                system: buildAgenticLoopSystemPrompt({
-                  finalSynthesisOnly: true,
-                  requiresMutation: this.requiresMutation,
-                  completedMutatingToolCount: this.completedMutatingToolCount,
-                  completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                  explicitCiLogRequest: false,
-                  encounteredCiLogsAuthorizationBoundary: false,
-                  attemptedCiLogsCliFallback: false,
-                }),
-                model: this.options.input.modelId,
-                providerId: this.options.input.providerId,
-                runtimeModelId: this.options.input.runtimeModelId,
-                providerTransport: this.options.input.providerTransport,
-                providerEndpoint: this.options.input.providerEndpoint,
-                temperature: 0,
-                signal: input.signal,
-              },
-            );
-            try {
-              await this.acknowledgeStagedThreadInputs(input);
-            } catch (error) {
-              await request.catch(() => undefined);
-              throw error;
-            }
-            return await request;
-          },
-        );
-        const response = recovered;
+          messages,
+          system: buildAgenticLoopSystemPrompt({
+            finalSynthesisOnly: true,
+            requiresMutation: this.requiresMutation,
+            completedMutatingToolCount: this.completedMutatingToolCount,
+            completedReadOnlyToolCount: this.completedReadOnlyToolCount,
+            explicitCiLogRequest: false,
+            encounteredCiLogsAuthorizationBoundary: false,
+            attemptedCiLogsCliFallback: false,
+          }),
+          model: this.options.input.modelId,
+          providerId: this.options.input.providerId,
+          runtimeModelId: this.options.input.runtimeModelId,
+          providerTransport: this.options.input.providerTransport,
+          providerEndpoint: this.options.input.providerEndpoint,
+          temperature: 0,
+          signal: input.signal,
+        });
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         responseParts = response.parts ?? [];
         toolCalls = [];
       } else {
-        const response = await this.requestWithProviderRecovery(
-          input,
+        const response = await this.requestGeneratedText(input, context, {
           context,
-          async (attemptContext) => {
-            const request = this.options.llmGateway.generateText({
-              context: attemptContext,
-              messages,
-              system: buildAgenticLoopSystemPrompt({
-                workspaceContext: buildAgenticLoopWorkspaceContext({
-                  repositoryContext:
-                    readContextRecord(
-                      providerContext.metadata,
-                      "repositoryContext",
-                    ) ?? this.options.input.repositoryContext,
-                  prompt: providerContext.instructions,
-                  continuation: this.options.workspaceHints?.continuation,
-                  workspaceBootstrap:
-                    this.options.workspaceHints?.workspaceBootstrap,
-                  gitTaskStrategy: this.options.workspaceHints?.gitTaskStrategy,
-                }),
-                finalSynthesisOnly: false,
-                requiresMutation: this.requiresMutation,
-                completedMutatingToolCount: this.completedMutatingToolCount,
-                completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                explicitCiLogRequest: false,
-                encounteredCiLogsAuthorizationBoundary: false,
-                attemptedCiLogsCliFallback: false,
-              }),
-              tools: this.options.tools,
-              model: this.options.input.modelId,
-              providerId: this.options.input.providerId,
-              runtimeModelId: this.options.input.runtimeModelId,
-              providerTransport: this.options.input.providerTransport,
-              providerEndpoint: this.options.input.providerEndpoint,
-              temperature: 0.2,
-              reasoningEffort: parseReasoningEffort(
-                this.options.input.metadata?.reasoningEffort,
-              ),
-              signal: input.signal,
-            });
-            try {
-              await this.acknowledgeStagedThreadInputs(input);
-            } catch (error) {
-              await request.catch(() => undefined);
-              throw error;
-            }
-            return await request;
-          },
-        );
+          messages,
+          system: buildAgenticLoopSystemPrompt({
+            workspaceContext: buildAgenticLoopWorkspaceContext({
+              repositoryContext:
+                readContextRecord(
+                  providerContext.metadata,
+                  "repositoryContext",
+                ) ?? this.options.input.repositoryContext,
+              prompt: providerContext.instructions,
+              continuation: this.options.workspaceHints?.continuation,
+              workspaceBootstrap:
+                this.options.workspaceHints?.workspaceBootstrap,
+              gitTaskStrategy: this.options.workspaceHints?.gitTaskStrategy,
+            }),
+            finalSynthesisOnly: false,
+            requiresMutation: this.requiresMutation,
+            completedMutatingToolCount: this.completedMutatingToolCount,
+            completedReadOnlyToolCount: this.completedReadOnlyToolCount,
+            explicitCiLogRequest: false,
+            encounteredCiLogsAuthorizationBoundary: false,
+            attemptedCiLogsCliFallback: false,
+          }),
+          tools: this.options.tools,
+          model: this.options.input.modelId,
+          providerId: this.options.input.providerId,
+          runtimeModelId: this.options.input.runtimeModelId,
+          providerTransport: this.options.input.providerTransport,
+          providerEndpoint: this.options.input.providerEndpoint,
+          temperature: 0.2,
+          reasoningEffort: parseReasoningEffort(
+            this.options.input.metadata?.reasoningEffort,
+          ),
+          signal: input.signal,
+        });
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
@@ -594,6 +569,39 @@ export class KernelAgenticProvider implements ProviderPort {
         },
       ),
     );
+  }
+
+  private async requestGeneratedText(
+    input: ProviderCallInput,
+    context: NativeProviderCallContext,
+    request: LLMTextRequest,
+  ): Promise<LLMTextResponse> {
+    const binding = this.options.childResultInference;
+    if (binding) {
+      await assertNativeRunNotCancelled(this.options.isRunCancelled);
+      const response = await binding.gateway.generateChildResultText(
+        request,
+        binding.custody,
+        (toolCallId) => this.providerToolCallIdentities.readRegisteredProviderId(toolCallId),
+      );
+      if (response) {
+        await this.acknowledgeStagedThreadInputs(input);
+        return response;
+      }
+    }
+    return this.requestWithProviderRecovery(input, context, async (attemptContext) => {
+      const attempt = { ...request, context: attemptContext };
+      const pending = context.phase === "synthesis"
+        ? generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
+        : this.options.llmGateway.generateText(attempt);
+      try {
+        await this.acknowledgeStagedThreadInputs(input);
+      } catch (error) {
+        await pending.catch(() => undefined);
+        throw error;
+      }
+      return await pending;
+    });
   }
 
   private async requestWithProviderRecovery<T>(
