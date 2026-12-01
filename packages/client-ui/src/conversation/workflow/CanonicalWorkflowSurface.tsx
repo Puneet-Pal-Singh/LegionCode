@@ -33,7 +33,7 @@ export function CanonicalWorkflowSurface({
     projection.settledAt,
     now,
   );
-  const title = resolveWorkflowTitle(projection, segments, duration);
+  const title = resolveWorkflowTitle(projection, duration);
 
   return (
     <section

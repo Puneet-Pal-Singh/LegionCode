@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  type ToolActivitySegment,
   type TurnWorkflowProjection,
   type WorkflowItem,
 } from "@legioncode/sdk";
@@ -34,18 +33,18 @@ export function formatTurnDuration(
 
 export function resolveWorkflowTitle(
   projection: TurnWorkflowProjection,
-  segments: readonly ToolActivitySegment[],
   duration: string,
 ): string {
+  const count = projection.delegations?.length ?? 0;
+  const subagents = count ? ` · ${count} ${count === 1 ? "subagent" : "subagents"}` : "";
   const terminal = projection.terminal;
   if (terminal) {
-    if (terminal.state === "completed") return `Worked for ${duration}`;
-    if (terminal.state === "interrupted") return `Stopped after ${duration}`;
-    return `Failed after ${duration}`;
+    if (terminal.state === "completed") return `Worked for ${duration}${subagents}`;
+    if (terminal.state === "interrupted") return `Stopped after ${duration}${subagents}`;
+    return `Failed after ${duration}${subagents}`;
   }
 
-  void segments;
-  return `Working for ${duration}`;
+  return `Working for ${duration}${subagents}`;
 }
 
 export function itemDisplayText(item: WorkflowItem): string | null {
