@@ -1,3 +1,4 @@
+import { GitHubIcon } from "@legioncode/client-ui";
 import { useDesktopHostedAccount, type DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 
 /** Account connection only; local providers and active attempts are untouched. */
@@ -26,7 +27,8 @@ function HostedAccountView({ snapshot, busy, error, perform }: DesktopHostedAcco
           <p className="mt-1 text-xs text-zinc-500">Local projects and provider keys stay on this computer.</p>
         </div>
         <button type="button" disabled={busy} onClick={() => void perform(signedIn || signOutFailed ? "disconnect" : "connect")}
-          className="rounded-md border border-zinc-700 px-3 py-2 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50">
+          className="inline-flex items-center gap-2 rounded-md border border-zinc-700 px-3 py-2 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50">
+          {!signedIn && !signOutFailed ? <GitHubIcon size={16} aria-hidden="true" /> : null}
           {signOutFailed ? "Retry sign out" : signedIn ? "Sign out" : "Sign in"}
         </button>
       </div>
