@@ -14,6 +14,9 @@ export type { NativePrivateFileTransaction } from "./NativePrivateFileTransactio
 export interface NativeFilesystemExecution {
   readonly closed: Promise<void>;
   readonly quiescent: boolean;
+  /** M only. Normal helper completion through its staged-edit cleanup epilogue.
+   * This does not establish whether the requested write committed. */
+  readonly mutationCleanup?: Promise<boolean>;
 }
 
 /** Opaque physical identity; persist the string, parse before trusted comparison. */
@@ -111,9 +114,10 @@ export class NativeFilesystemBridge {
       readonly rootDirectory: FileHandle;
       /** Borrowed canonical writer lease; never acquired, unlocked or closed here. */
       readonly writerLease?: { readonly fd: number };
+      /** M awaits the original writer's tracking acknowledgement, if supplied. */
       readonly observeExecution?: (
         execution: NativeFilesystemExecution,
-      ) => void;
+      ) => void | Promise<void>;
     },
   ) {}
 
@@ -588,12 +592,21 @@ export class NativeFilesystemBridge {
         resolve({ code, signal, ...(error ? { error } : {}) });
       });
     });
+    // The native epilogue overrides either normal outcome with exit 2 if
+    // staged cleanup or descriptor closure could not be confirmed.
+    const mutationCleanup = operation === "M"
+      ? closed.then(({ code, signal, error }) =>
+          !error && signal === null && (code === 0 || code === 1),
+        )
+      : undefined;
     const execution: NativeFilesystemExecution = {
       closed: closed.then(() => undefined),
+      ...(mutationCleanup ? { mutationCleanup } : {}),
       get quiescent() {
         return physicallyClosed;
       },
     };
+    let mutationObserved: Promise<boolean> | undefined;
     const closeFailedSetup = async () => {
       // Even failed spawn/channel setup can have an owned child. Observe it
       // before accessing pipes, drain available channels, then await real close.
@@ -604,9 +617,13 @@ export class NativeFilesystemBridge {
       if (child.stdin instanceof Writable) child.stdin.end();
       child.kill("SIGTERM");
       await closed;
+      if (mutationObserved) await mutationObserved;
     };
     try {
-      this.options.observeExecution?.(execution);
+      const observation = this.options.observeExecution?.(execution);
+      if (mutationCleanup && observation) {
+        mutationObserved = observation.then(() => true, () => false);
+      }
     } catch {
       await closeFailedSetup();
       throw new NativeFilesystemError(
@@ -673,7 +690,11 @@ export class NativeFilesystemBridge {
       stdout.destroy();
       // Never fabricate quiescence while a syscall, cleanup or child remains active.
       const outcome = await closed;
+      // The original writer applies the cleanup verdict before the worker can
+      // settle this tool and the kernel can request a terminal snapshot.
+      const observed = mutationObserved ? await mutationObserved : true;
       if (
+        !observed ||
         outcome.error ||
         outcome.signal !== null ||
         (outcome.code !== 0 && outcome.code !== 1) ||
