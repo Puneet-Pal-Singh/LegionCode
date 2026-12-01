@@ -211,30 +211,36 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: 
     const operation = Promise.resolve(drain.current).then(async () => {
       if (request.signal.aborted) return;
       const { threadId, turnId, runId, runAttemptId } = child.scope;
-      const afterSequence = accepted.current.lastSequence;
       let outcome: "ready" | "unavailable" = "unavailable";
       try {
-        const page = await client.replayLocalSubagentLifecycleEvents({
-          ...root, child: { threadId, turnId, runId, runAttemptId, delegationId: child.delegationId },
-          afterSequence: afterSequence || null, limit: 40,
-        }, { signal: request.signal });
-        if (request.signal.aborted) return;
-        if (page.events.some((event, index) => event.turnId !== turnId || event.threadId !== threadId ||
-            event.runAttemptId !== runAttemptId || event.sequence !== afterSequence + index + 1) ||
-            page.nextSequence !== (page.events.at(-1)?.sequence ?? null) ||
-            (page.recovery && (page.recovery.turnId !== turnId || page.recovery.threadId !== threadId ||
-              page.recovery.runAttemptId !== runAttemptId))) {
-          throw new Error("Child transcript page does not match its scope");
+        // A verified page can contain fewer events than the requested limit.
+        const maxPages = hint === undefined ? 1 : 3;
+        for (let index = 0; index < maxPages; index += 1) {
+          if (request.signal.aborted) return;
+          const afterSequence = accepted.current.lastSequence;
+          const page = await client.replayLocalSubagentLifecycleEvents({
+            ...root, child: { threadId, turnId, runId, runAttemptId, delegationId: child.delegationId },
+            afterSequence: afterSequence || null, limit: 40,
+          }, { signal: request.signal });
+          if (request.signal.aborted) return;
+          if (page.events.some((event, index) => event.turnId !== turnId || event.threadId !== threadId ||
+              event.runAttemptId !== runAttemptId || event.sequence !== afterSequence + index + 1) ||
+              page.nextSequence !== (page.events.at(-1)?.sequence ?? null) ||
+              (page.recovery && (page.recovery.turnId !== turnId || page.recovery.threadId !== threadId ||
+                page.recovery.runAttemptId !== runAttemptId))) {
+            throw new Error("Child transcript page does not match its scope");
+          }
+          if (page.events.length === 0 && (hint ?? 0) > afterSequence) return;
+          const next = applyConversationLifecycleRecovery(
+            page.events.reduce(applyConversationLifecycleEvent, accepted.current), page.recovery,
+          );
+          if (next.lastSequence !== (page.nextSequence ?? afterSequence))
+            throw new Error("Child transcript projection did not accept the page");
+          accepted.current = next;
+          setProjection(next);
+          setAtEnd(page.nextSequence === null);
+          if (page.nextSequence === null || hint === undefined || next.lastSequence >= hint) break;
         }
-        if (page.events.length === 0 && (hint ?? 0) > afterSequence) return;
-        const next = applyConversationLifecycleRecovery(
-          page.events.reduce(applyConversationLifecycleEvent, accepted.current), page.recovery,
-        );
-        if (next.lastSequence !== (page.nextSequence ?? afterSequence))
-          throw new Error("Child transcript projection did not accept the page");
-        accepted.current = next;
-        setProjection(next);
-        setAtEnd(page.nextSequence === null);
         outcome = "ready";
       } catch {
         if (!request.signal.aborted) {
@@ -289,6 +295,8 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: 
       <p role="status" className="text-sm text-zinc-400">
         {loading ? "Loading child transcript…" :
           state === "unavailable" ? "The child transcript is unavailable." :
+          state === "ready" && sequenceHint !== undefined && sequenceHint > projection.lastSequence
+            ? "More saved child events remain to load." :
           state === "ready" && atEnd ? projection.lastSequence === 0
             ? "No saved child events yet." : "End of saved child events." : ""}
       </p>
