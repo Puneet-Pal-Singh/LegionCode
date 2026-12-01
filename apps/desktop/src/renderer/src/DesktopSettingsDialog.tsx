@@ -48,7 +48,7 @@ export function DesktopSettingsDialog({
   onUnarchiveThread,
   hostedAccount,
 }: Props) {
-  const provider = useDesktopProviderSettings(client, ready && open);
+  const provider = useDesktopProviderSettings(ready ? client : null, open);
   const preferences = useComposerPreferences();
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
