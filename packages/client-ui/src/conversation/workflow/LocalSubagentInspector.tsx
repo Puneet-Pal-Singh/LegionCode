@@ -14,6 +14,7 @@ type RequestPage = Extract<Awaited<ReturnType<Client["readLocalSubagentRequests"
 type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
 type Member = Extract<Graph, { status: "available" }>["children"][number];
 type Scope = Omit<GraphParams, "after" | "limit" | "validator">;
+type TranscriptDrain = { current: Promise<void> | null };
 
 const button = "rounded border border-zinc-700 px-2 py-1 text-sm text-zinc-200 hover:border-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50";
 const evidence: Record<Member["executionEvidence"], string> = {
@@ -35,6 +36,7 @@ const resultDelivery: Record<NonNullable<Member["resultState"]>, string> = {
 export function LocalSubagentInspector({ client, scope }: { client: Client; scope: Scope }) {
   const [opened, setOpened] = useState<{ client: Client; scope: Scope } | null>(null);
   const [owner] = useState(createLocalSubagentGraphReadOwner);
+  const transcriptDrain = useRef<Promise<void> | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const current = opened?.client === client && sameScope(opened.scope, scope) ? opened : null;
@@ -52,16 +54,17 @@ export function LocalSubagentInspector({ client, scope }: { client: Client; scop
         {current ? "Close local subagents" : "Inspect local subagents"}
       </button>
       <div id={id} hidden={!current}>
-        {current ? <GraphPage client={current.client} scope={current.scope} owner={owner} onClose={close} /> : null}
+        {current ? <GraphPage client={current.client} scope={current.scope} owner={owner} transcriptDrain={transcriptDrain} onClose={close} /> : null}
       </div>
     </section>
   );
 }
 
-function GraphPage({ client, scope, owner, onClose }: {
+function GraphPage({ client, scope, owner, transcriptDrain, onClose }: {
   client: Client;
   scope: Scope;
   owner: ReturnType<typeof createLocalSubagentGraphReadOwner>;
+  transcriptDrain: TranscriptDrain;
   onClose: () => void;
 }) {
   const [page, setPage] = useState<Exclude<Graph, { status: "unchanged" }> | null>(null);
@@ -168,7 +171,10 @@ function GraphPage({ client, scope, owner, onClose }: {
       ) : null}
       {selected ? (
         <ChildTranscript key={JSON.stringify([selected.member.delegationId, selected.member.scope])}
-          client={client} root={scope} child={selected.member} onClose={closeChild} />
+          client={client} root={scope} child={selected.member} drain={transcriptDrain}
+          sequenceHint={page?.status === "available" ? page.children.find((child) =>
+            child.delegationId === selected.member.delegationId && sameScope(child.scope, selected.member.scope))?.sequence : undefined}
+          onClose={closeChild} />
       ) : (
         <LocalSubagentRequests page={page?.status === "available" && requests?.revision === page.revision ? requests : null}
           suppressed={page?.status === "available" && (page.root.seal === "stopped" ||
@@ -180,58 +186,93 @@ function GraphPage({ client, scope, owner, onClose }: {
   );
 }
 
-function ChildTranscript({ client, root, child, onClose }: { client: Client; root: Scope; child: Member; onClose: () => void }) {
+function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: {
+  client: Client;
+  root: Scope;
+  child: Member;
+  drain: TranscriptDrain;
+  sequenceHint: number | undefined;
+  onClose: () => void;
+}) {
   const [projection, setProjection] = useState(() => createLifecycleProjection(child.scope.turnId));
-  const [cursor, setCursor] = useState<number | null>(null);
-  const [state, setState] = useState<"loading" | "ready" | "unavailable">("loading");
+  const accepted = useRef(projection);
+  const attemptedHint = useRef(0);
+  const [atEnd, setAtEnd] = useState(false);
+  const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
   const active = useRef<AbortController | null>(null);
-
   const heading = useRef<HTMLHeadingElement>(null);
 
-  const load = useCallback(async (afterSequence: number | null) => {
-    active.current?.abort();
+  const load = useCallback((hint: number | undefined) => {
+    if (active.current) return;
     const request = new AbortController();
     active.current = request;
+    attemptedHint.current = Math.max(attemptedHint.current, hint ?? 0);
     setState("loading");
-    try {
-      const { threadId, turnId, runId, runAttemptId } = child.scope;
-      const page = await client.replayLocalSubagentLifecycleEvents({
-        ...root, child: { threadId, turnId, runId, runAttemptId, delegationId: child.delegationId },
-        afterSequence, limit: 40,
-      }, { signal: request.signal });
+    // The SDK fences replay and chunk consumption, while the shared slot also
+    // waits for a previously selected child's outstanding transport to drain.
+    const operation = Promise.resolve(drain.current).then(async () => {
       if (request.signal.aborted) return;
-      if (page.events.some((event, index) => event.turnId !== turnId || event.threadId !== threadId ||
-          event.runAttemptId !== runAttemptId || event.sequence !== (afterSequence ?? 0) + index + 1) ||
-          page.nextSequence !== (page.events.at(-1)?.sequence ?? null)) {
-        throw new Error("Child transcript page does not match its scope");
+      const { threadId, turnId, runId, runAttemptId } = child.scope;
+      const afterSequence = accepted.current.lastSequence;
+      let outcome: "ready" | "unavailable" = "unavailable";
+      try {
+        const page = await client.replayLocalSubagentLifecycleEvents({
+          ...root, child: { threadId, turnId, runId, runAttemptId, delegationId: child.delegationId },
+          afterSequence: afterSequence || null, limit: 40,
+        }, { signal: request.signal });
+        if (request.signal.aborted) return;
+        if (page.events.some((event, index) => event.turnId !== turnId || event.threadId !== threadId ||
+            event.runAttemptId !== runAttemptId || event.sequence !== afterSequence + index + 1) ||
+            page.nextSequence !== (page.events.at(-1)?.sequence ?? null) ||
+            (page.recovery && (page.recovery.turnId !== turnId || page.recovery.threadId !== threadId ||
+              page.recovery.runAttemptId !== runAttemptId))) {
+          throw new Error("Child transcript page does not match its scope");
+        }
+        if (page.events.length === 0 && (hint ?? 0) > afterSequence) return;
+        const next = applyConversationLifecycleRecovery(
+          page.events.reduce(applyConversationLifecycleEvent, accepted.current), page.recovery,
+        );
+        if (next.lastSequence !== (page.nextSequence ?? afterSequence))
+          throw new Error("Child transcript projection did not accept the page");
+        accepted.current = next;
+        setProjection(next);
+        setAtEnd(page.nextSequence === null);
+        outcome = "ready";
+      } catch {
+        if (!request.signal.aborted) {
+          accepted.current = createLifecycleProjection(turnId);
+          setProjection(accepted.current);
+          setAtEnd(false);
+        }
+      } finally {
+        if (active.current === request) active.current = null;
+        if (!request.signal.aborted) setState(outcome);
       }
-      setProjection((current) => applyConversationLifecycleRecovery(
-        page.events.reduce(applyConversationLifecycleEvent, current), page.recovery,
-      ));
-      setCursor(page.nextSequence);
-      setState("ready");
-    } catch {
-      if (!request.signal.aborted) {
-        setProjection(createLifecycleProjection(child.scope.turnId));
-        setCursor(null);
-        setState("unavailable");
-      }
-    }
-  }, [client, root, child]);
+    }).finally(() => {
+      if (active.current === request) active.current = null;
+      if (drain.current === operation) drain.current = null;
+    });
+    drain.current = operation;
+  }, [client, root, child, drain]);
 
   useLayoutEffect(() => {
     heading.current?.focus();
-    let mounted = true;
-    queueMicrotask(() => { if (mounted) void load(null); });
     return () => {
-      mounted = false;
       active.current?.abort();
+      active.current = null;
     };
-  }, [load]);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (state === "idle" || (state === "ready" && sequenceHint !== undefined &&
+        sequenceHint > Math.max(projection.lastSequence, attemptedHint.current))) {
+      load(sequenceHint);
+    }
+  }, [load, projection.lastSequence, sequenceHint, state]);
 
   const terminal = buildLifecycleTerminalViewModel(projection);
   const assistantText = projection.assistantText || (terminal?.state === "completed" ? terminal.content : "");
-  const finished = state === "ready" && cursor === null;
+  const loading = state === "idle" || state === "loading";
 
   return (
     <section aria-label="Child transcript" className="space-y-3 border-l border-zinc-700 pl-3"
@@ -243,14 +284,14 @@ function ChildTranscript({ client, root, child, onClose }: { client: Client; roo
       }}>
       <h4 ref={heading} tabIndex={-1} className="text-sm font-medium">Child transcript</h4>
       <button type="button" className={button} onClick={onClose}>Back to subagents</button>
-      <button type="button" className={button} aria-disabled={state === "loading" || finished}
-        onClick={() => { if (state !== "loading" && !finished) void load(cursor); }}>
-        {state === "unavailable" ? "Retry transcript" : "Load more transcript"}
+      <button type="button" className={button} aria-disabled={loading}
+        onClick={() => { if (!loading) load(sequenceHint); }}>
+        {state === "unavailable" ? "Retry transcript" : atEnd ? "Refresh transcript" : "Load more transcript"}
       </button>
       <p role="status" className="text-sm text-zinc-400">
-        {state === "loading" ? "Loading child transcript…" :
+        {loading ? "Loading child transcript…" :
           state === "unavailable" ? "The child transcript is unavailable." :
-          state === "ready" && cursor === null ? projection.lastSequence === 0
+          state === "ready" && atEnd ? projection.lastSequence === 0
             ? "No saved child events yet." : "End of saved child events." : ""}
       </p>
       {projection.lastSequence > 0 ? <CanonicalWorkflowSurface projection={projection} /> : null}
