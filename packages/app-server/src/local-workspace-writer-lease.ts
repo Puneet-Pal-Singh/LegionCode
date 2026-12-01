@@ -35,6 +35,8 @@ export interface LocalWorkspaceWriterAuthority extends LocalMutationLease {
 }
 
 export interface LocalWorkspaceWriterLease extends LocalWorkspaceWriterAuthority {
+  /** Prove that this original acquisition never loaned effect-capable authority. */
+  proveUnusedPreparation(): Promise<boolean>;
   /** Metadata-only loan: never exposes FileHandles or execution authority. */
   withPredecessorVerification<T>(operation: (identity: LocalWorkspaceWriterReleaseReceipt) => Promise<T>): Promise<T>;
   withMutationAuthority<T>(
@@ -369,6 +371,13 @@ export class LocalWorkspaceWriterLeaseOwner {
     };
     return Object.freeze({
       ...authority,
+      proveUnusedPreparation: async () => {
+        const unused = () => !entry.physicalExposure && !entry.unknown && !entry.released &&
+          entry.loans.size === 0 && entry.resources.size === 0;
+        if (!unused()) return false;
+        await this.assertEntry(entry, true);
+        return unused();
+      },
       withPredecessorVerification: <T>(operation: (identity: LocalWorkspaceWriterReleaseReceipt) => Promise<T>) => {
         if (entry.unknown || entry.executionSealed || entry.releasing || entry.released) {
           return Promise.reject(new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable"));

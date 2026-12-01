@@ -121,12 +121,20 @@ export function createLocalCapturedExecutionCapability(
           "Captured ports require a canonical mutating repository admission",
         );
       }
-      signal.throwIfAborted();
-      binding.assertCurrent();
       if (reserved && (reserved.binding !== binding || !isDeepStrictEqual(reserved.admission, admission) ||
           reserved.lease.rootDirectory !== binding.rootDirectory || reserved.lease.filesystemRoot !== binding.filesystemRoot ||
           Object.keys(attempt).some((key) => reserved.lease.attempt[key as keyof LocalTurnAttemptIdentity] !== attempt[key as keyof LocalTurnAttemptIdentity])))
         throw new Error("Reserved captured lease belongs to a different exact admission or binding");
+      const throwIfStopped = (lease?: LocalWorkspaceWriterLease) => {
+        if (!signal.aborted) return;
+        if (!lease) signal.throwIfAborted();
+        else throw new LocalTurnPreparationFailure({
+          attempt,
+          awaitQuiescence: () => lease.proveUnusedPreparation(),
+        }, signal.reason);
+      };
+      throwIfStopped(reserved?.lease);
+      binding.assertCurrent();
       const lease = reserved?.lease ?? await options.leases
         .acquire({ binding, attempt })
         .catch((error: unknown) => {
@@ -148,8 +156,10 @@ export function createLocalCapturedExecutionCapability(
           }
           throw error;
         });
+      // Construction below may hand authority to native owners. Only a Stop
+      // observed before entering it can use the unused-preparation proof.
+      throwIfStopped(lease);
       try {
-        signal.throwIfAborted();
         const scope = { userId: admission.run.userId, ...attempt };
         const artifacts = options.persistence.turnArtifacts.forAttempt(scope);
         const activeSignal = AbortSignal.any([
