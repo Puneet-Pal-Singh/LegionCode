@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useId, useRef, useState } from "react";
 import {
-  applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection, type AppServerClient,
+  AppServerClientError, applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection, type AppServerClient,
 } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
 import { ChatMessage } from "../ChatMessage.js";
@@ -57,6 +57,7 @@ export function LocalSubagentInspector({ client, scope }: { client: Client; scop
 
 function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; onClose: () => void }) {
   const [page, setPage] = useState<Exclude<Graph, { status: "unchanged" }> | null>(null);
+  const legacyGraph = useRef(false);
   const firstPage = useRef<Extract<Graph, { status: "available" }> | null>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<{ member: Member; row: HTMLButtonElement } | null>(null);
@@ -73,13 +74,28 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
     firstPage.current = null;
     if (!cached) setSelected(null);
     const validator = cached?.validator ?? null;
+    const conditional = !after && !legacyGraph.current;
+    const params = { ...scope, after, limit: 24 };
     try {
-      const next = await client.readLocalSubagentGraph({
-        ...scope, after, limit: 24, ...(!after ? { validator } : {}),
-      });
+      let next: Graph;
+      let retried = false;
+      try {
+        next = await client.readLocalSubagentGraph(conditional ? { ...params, validator } : params);
+      } catch (error) {
+        if (request.signal.aborted) return;
+        if (!conditional || !(error instanceof AppServerClientError) ||
+            error.method !== "thread/subagentGraph" || error.code !== "server_error" ||
+            error.serverCode !== "invalid_request" || error.serverError?.code !== "invalid_request" ||
+            error.serverError.message !== "App Server request is invalid" ||
+            (error.serverError.statusCode ?? 400) !== 400) throw error;
+        setSelected(null);
+        setPage(null);
+        retried = true;
+        next = await client.readLocalSubagentGraph(params);
+      }
       if (request.signal.aborted) return;
       if (next.status === "unchanged") {
-        if (cached && validator && next.validator === validator && next.revision === cached.revision) {
+        if (conditional && !retried && cached && validator && next.validator === validator && next.revision === cached.revision) {
           firstPage.current = cached;
           return;
         }
@@ -100,8 +116,10 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
               (after && next.next.turnId <= after.turnId))))) {
         setPage({ status: "unavailable" });
       } else {
-        if (!after && next.status === "available" && !next.next && next.validator)
-          firstPage.current = next;
+        if (next.status === "available") {
+          if (retried && !next.validator) legacyGraph.current = true;
+          if (conditional && !retried && !next.next && next.validator) firstPage.current = next;
+        }
         setPage(next);
       }
     } catch {
