@@ -96,6 +96,12 @@ export class LocalTurnExecutor<
       readonly awaitPreparationQuiescence?: (
         attempt: LocalTurnAttemptIdentity,
       ) => Promise<boolean>;
+      /** Only the original host binder can attest an unused captured preparation. */
+      readonly proveUninvokedCapturedPreparation?: (
+        admission: TurnAdmission,
+        bound: TBinding | undefined,
+        cause: unknown,
+      ) => LocalTurnPreparationFailure;
       readonly lifecycleEvents: RuntimeKernelDependencies["lifecycleEvents"];
       readonly producerId: string;
       readonly createKernelPorts: (
@@ -143,7 +149,15 @@ export class LocalTurnExecutor<
       }
       return existing.result;
     }
+    const identity: LocalTurnAttemptIdentity = {
+      workspaceId: admission.run.workspaceId,
+      threadId: admission.run.threadId,
+      runId: admission.run.id,
+      turnId: admission.turn.id,
+      runAttemptId: admission.runAttemptId,
+    };
     const controller = new AbortController();
+    let capturedConstructionInvoked = false;
     let workspaceBinding: TBinding | undefined;
     let workerOwner: WorkerProtocolPort | undefined;
     let preparationFailure: LocalTurnPreparationFailure | undefined;
@@ -176,6 +190,7 @@ export class LocalTurnExecutor<
             "tool_policy_denied", "Captured execution requires its canonical tool authorization owner",
           );
           try {
+            capturedConstructionInvoked = true;
             capturedPorts = await capability.createExecutionPorts(
               admission,
               binding,
@@ -185,13 +200,7 @@ export class LocalTurnExecutor<
           } catch (error) {
             if (
               error instanceof LocalTurnPreparationFailure &&
-              error.matchesAttempt({
-                workspaceId: admission.run.workspaceId,
-                threadId: admission.run.threadId,
-                runId: admission.run.id,
-                turnId: admission.turn.id,
-                runAttemptId: admission.runAttemptId,
-              })
+              error.matchesAttempt(identity)
             ) {
               preparationFailure = error;
             }
@@ -300,6 +309,15 @@ export class LocalTurnExecutor<
           await lifecycle.fail(toProtocolError(error));
         }
         preflightStatus = lifecycle.terminalStatus;
+        if (this.capability.artifactCapture === "required" && !capturedConstructionInvoked) {
+          try {
+            const proof = this.options.proveUninvokedCapturedPreparation?.(admission, workspaceBinding, error);
+            if (proof instanceof LocalTurnPreparationFailure && proof.matchesAttempt(identity))
+              preparationFailure = proof;
+          } catch {
+            // A failed attestation leaves resource ownership with this attempt.
+          }
+        }
         throw error;
       });
     const result = kernel
@@ -340,13 +358,7 @@ export class LocalTurnExecutor<
       terminalStatus: () =>
         kernelOwner?.getTurnTerminalStatus(admission.turn.id) ??
         preflightStatus,
-      identity: {
-        workspaceId: admission.run.workspaceId,
-        threadId: admission.run.threadId,
-        runId: admission.run.id,
-        turnId: admission.turn.id,
-        runAttemptId: admission.runAttemptId,
-      },
+      identity,
     });
     return result;
   }

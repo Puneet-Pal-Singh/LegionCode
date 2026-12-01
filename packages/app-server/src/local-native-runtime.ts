@@ -38,6 +38,7 @@ import {
 import { RegistryToolAuthorization } from "@legioncode/execution-engine/runtime/contracts/RegistryToolAuthorization";
 import { reconcileLocalNativePlanTurn } from "@legioncode/execution-engine/runtime/desktop/LocalNativePlanRecovery";
 import { createLocalTurnAdmission } from "@legioncode/execution-engine/runtime/desktop/LocalTurnAdmission";
+import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtime/desktop/LocalTurnPreparationFailure";
 import { LocalTurnExecutor } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnAttemptIdentity } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnExecutionCapability } from "@legioncode/execution-engine/runtime/desktop/LocalTurnExecutionCapability";
@@ -196,7 +197,41 @@ export function createLocalNativeRuntime(
             // settled execution and exact durable canonical terminal evidence.
             return !kernelPortsReturned && !manifestGitClosureUnknown;
           },
-        } : {}),
+        } : {
+          proveUninvokedCapturedPreparation(
+            admission: TurnAdmission,
+            bound: LocalWorkspaceExecutionBinding | undefined,
+            cause: unknown,
+          ) {
+            const expected = TurnAdmissionSchema.parse(preparedAdmission);
+            return new LocalTurnPreparationFailure({
+              attempt: {
+                workspaceId: expected.run.workspaceId,
+                threadId: expected.run.threadId,
+                runId: expected.run.id,
+                turnId: expected.turn.id,
+                runAttemptId: expected.runAttemptId,
+              },
+              async awaitQuiescence() {
+                if ((bound !== undefined && bound !== binding) ||
+                    !isDeepStrictEqual(TurnAdmissionSchema.parse(admission), expected) ||
+                    binding.workspace.workspaceId !== expected.run.workspaceId ||
+                    !isDeepStrictEqual(await options.persistence.turnAdmissions.getByTurn(expected.turn.id), expected))
+                  return false;
+                // bindWorkspace only checks this retained binding; it starts no
+                // helpers. A direct writer is acquired only by captured construction.
+                binding.assertSettlementCurrent();
+                if (!(await binding.rootDirectory.stat()).isDirectory()) return false;
+                const unused = heldCapability
+                  ? heldCapability.artifactCapture === "required" &&
+                    await heldCapability.proveUnusedReservation?.(expected, binding) === true
+                  : true;
+                binding.assertSettlementCurrent();
+                return unused;
+              },
+            }, cause);
+          },
+        }),
         async bindWorkspace(admission, signal) {
           signal.throwIfAborted();
           binding.assertCurrent();

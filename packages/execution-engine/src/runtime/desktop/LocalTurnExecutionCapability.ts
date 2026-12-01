@@ -51,6 +51,8 @@ export type LocalTurnExecutionCapability<
       readonly artifactCapture: "required";
       /** Description from the concrete backend, never inferred from artifact capture. */
       readonly commandExecution?: NonNullable<LocalTurnConfigurationOptions["commandExecution"]>[ChatRunMode];
+      /** Present on a reserved capability only. Check its original unused writer. */
+      readonly proveUnusedReservation?: (admission: TurnAdmission, binding: TBinding) => Promise<boolean>;
       readonly createExecutionPorts: (
         admission: TurnAdmission,
         binding: TBinding,
