@@ -203,11 +203,17 @@ export function DesktopWorkspaceBootstrapHero({
           onOpen={canRetry ? onRetry : undefined}
         />
       ) : workspace && workspace.readiness !== "ready" ? (
-        <ChatErrorNotice
-          message="Confirm project folder access."
-          actionLabel="Choose folder"
-          onOpen={canChoose ? onChoose : undefined}
-        />
+        canChoose ? (
+          <div className="flex justify-end py-1">
+            <button
+              type="button"
+              onClick={onChoose}
+              className="rounded px-2.5 py-1 text-xs text-zinc-200 transition hover:bg-zinc-800"
+            >
+              Choose folder
+            </button>
+          </div>
+        ) : null
       ) : workspace?.readiness === "ready" && (threadError || threadLoadState === "error") ? (
         <ChatErrorNotice
           message={threadError ?? "The local task list could not be loaded."}
