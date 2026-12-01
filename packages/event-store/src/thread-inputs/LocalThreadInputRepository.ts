@@ -160,8 +160,8 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     const prior = this.database.prepare("SELECT * FROM local_thread_inputs WHERE item_id=?")
       .get(input.artifact.artifactId) as Row | undefined;
     if (prior) {
-      const { order, ...actual } = parseChildResultRow(prior);
-      if (createStableEventFingerprint(actual) !== createStableEventFingerprint(input))
+      const actual = parseChildResultRow(prior);
+      if (createStableEventFingerprint(actual) !== createStableEventFingerprint({ ...input, order: actual.order }))
         throw corrupt("Child result identity conflicts with its original input");
       return;
     }
