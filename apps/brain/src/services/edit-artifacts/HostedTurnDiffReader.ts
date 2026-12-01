@@ -9,6 +9,7 @@ import {
   userIdFromExternalId,
   workspaceIdFromExternalId,
   type ArtifactMetadata,
+  type LifecycleEvent,
   type TurnDiffPayload,
   type TurnId,
   type TurnWorkspaceSnapshot,
@@ -30,8 +31,9 @@ async function readAuthorizedScope(env: Env, userId: string, turnId: TurnId) {
   const run = await withRunRepository(env, (repository) => repository.getRun(runId, userId));
   if (!run || run.id !== runId || run.userId !== userId) return null;
   const admission = await withTurnAdmissionRepository(env, (repository) => repository.getByTurnId(turnId));
+  if (!admission) return { kind: "pre_admission" as const };
   if (
-    !admission || admission.state !== "admitted" ||
+    admission.state !== "admitted" ||
     admission.userId !== userId || admission.runId !== runId ||
     admission.turnId !== turnId || admission.sessionId !== run.sessionId ||
     admission.workspaceId !== run.workspaceId
@@ -39,16 +41,24 @@ async function readAuthorizedScope(env: Env, userId: string, turnId: TurnId) {
 
   // Field order is part of the #873 writer's deterministic identity.
   return {
-    userId: userIdFromExternalId(run.userId),
-    workspaceId: run.workspaceId === null ? null : workspaceIdFromExternalId(run.workspaceId),
-    threadId: ThreadIdSchema.parse(admission.threadId),
-    runId,
-    turnId,
-    runAttemptId: RunAttemptIdSchema.parse(admission.runAttemptId),
+    kind: "admitted" as const,
+    scope: {
+      userId: userIdFromExternalId(run.userId),
+      workspaceId: run.workspaceId === null ? null : workspaceIdFromExternalId(run.workspaceId),
+      threadId: ThreadIdSchema.parse(admission.threadId),
+      runId,
+      turnId,
+      runAttemptId: RunAttemptIdSchema.parse(admission.runAttemptId),
+    },
   };
 }
 
-type AuthorizedScope = NonNullable<Awaited<ReturnType<typeof readAuthorizedScope>>>;
+type AuthorizedScope = Extract<
+  Awaited<ReturnType<typeof readAuthorizedScope>>,
+  { kind: "admitted" }
+>["scope"];
+
+const NATIVE_START_EVENTS = ["turn.queued", "turn.started", "run_attempt.started"];
 
 export async function readLatestTurnDiff(
   env: Env,
@@ -56,10 +66,12 @@ export async function readLatestTurnDiff(
   userId: string,
   turnId: TurnId,
 ): Promise<{ diff: TurnDiffPayload | null } | null> {
-  const scope = await readAuthorizedScope(env, userId, turnId);
-  if (!scope) return null;
+  const authority = await readAuthorizedScope(env, userId, turnId);
+  if (!authority) return null;
 
-  const diffId = await artifactId(scope, "turn_diff");
+  const scope = authority.kind === "admitted" ? authority.scope : null;
+  const diffId = scope ? await artifactId(scope, "turn_diff") : null;
+  let legacyIdentity: Pick<LifecycleEvent, "threadId" | "runAttemptId"> | undefined;
   let canonicalSnapshotSeen = false;
   let terminalSnapshot: TurnWorkspaceSnapshot | undefined;
   let selected: { diff: TurnDiffPayload; expectsRef: boolean; artifact?: ArtifactMetadata } | undefined;
@@ -75,6 +87,12 @@ export async function readLatestTurnDiff(
     if (!replay.events.length) {
       if (replay.nextSequence !== null) throw unavailable();
       if (!selected) return { diff: null };
+      if (!scope) {
+        // A new admission may have appeared while replay was in flight.
+        const admission = await withTurnAdmissionRepository(env, (repository) => repository.getByTurnId(turnId));
+        if (admission) throw unavailable();
+        return { diff: selected.diff };
+      }
       if (selected.artifact) return { diff: await readArtifact(env, scope, selected.diff, selected.artifact) };
       if (!selected.expectsRef) return { diff: selected.diff };
       // The writer appends the diff and its reference separately.
@@ -84,16 +102,29 @@ export async function readLatestTurnDiff(
       continue;
     }
     for (const event of replay.events) {
-      if (event.turnId !== turnId || event.threadId !== scope.threadId || event.sequence !== cursor + 1) {
+      if (event.turnId !== turnId || event.sequence !== cursor + 1) {
         throw unavailable();
       }
       cursor = event.sequence;
-      if (event.runAttemptId !== scope.runAttemptId) continue;
+      if (scope) {
+        if (event.threadId !== scope.threadId) throw unavailable();
+        if (event.runAttemptId !== scope.runAttemptId) continue;
+      } else {
+        // Before admissions, the native writer put the server-routed turn
+        // under its run and sealed one thread/attempt in the opening events.
+        legacyIdentity ??= event;
+        if (
+          event.threadId !== legacyIdentity.threadId || event.runAttemptId !== legacyIdentity.runAttemptId ||
+          event.producer.kind !== "runtime_kernel" || event.producer.id !== "runtime-kernel-native" ||
+          (cursor <= NATIVE_START_EVENTS.length && event.type !== NATIVE_START_EVENTS[cursor - 1])
+        ) throw unavailable();
+      }
 
       if (event.type === "workspace.snapshot_captured") {
         const capture = record(event.payload.snapshot);
         const artifact = record(capture?.artifact);
         if (artifact && ("payloadRef" in artifact || "artifactId" in artifact)) {
+          if (!scope) throw unavailable();
           const snapshot = TurnWorkspaceSnapshotSchema.parse(capture?.snapshot);
           const role = snapshot.phase === "start" ? "snapshot_start" : "snapshot_terminal";
           const marker = validateArtifact(artifact, scope, await artifactId(scope, role), role);
@@ -116,11 +147,11 @@ export async function readLatestTurnDiff(
       if (event.type === "artifact.created") {
         const artifact = record(event.payload.artifact);
         if (artifact && (
-          artifact.artifactId === diffId ||
+          (diffId !== null && artifact.artifactId === diffId) ||
           record(artifact.metadata)?.role === "turn_diff" ||
-          (event.itemId === undefined && artifact.kind === "diff")
+          (event.itemId === undefined && (artifact.kind === "diff" || (!scope && "payloadRef" in artifact)))
         )) {
-          if (!selected || selected.artifact || event.itemId !== undefined) throw unavailable();
+          if (!scope || !diffId || !selected || selected.artifact || event.itemId !== undefined) throw unavailable();
           selected.artifact = validateArtifact(artifact, scope, diffId, "turn_diff");
         }
       }
