@@ -1,3 +1,4 @@
+import { LocalSubagentGraphParamsSchema, LocalSubagentRequestsParamsSchema, type LocalSubagentGraphParams, type LocalSubagentGraphResult, type LocalSubagentRequestsParams, type LocalSubagentRequestsResult } from "@legioncode/app-server/protocol";
 import { HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse, type HarnessModelsRequest, type HarnessModelsResponse, type HarnessSelectionReadRequest, type HarnessSelectionResponse, type HarnessSelectRequest } from "@repo/platform-protocol";
 import { CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
@@ -238,6 +239,8 @@ export type AppServerClient = {
   removeThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.remove" }>): Promise<ThreadInputReceipt>;
   steerQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.steer" }>): Promise<ThreadInputReceipt>;
   startQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.start" }>): Promise<ThreadInputReceipt>;
+  readLocalSubagentGraph(params: LocalSubagentGraphParams): Promise<LocalSubagentGraphResult>;
+  readLocalSubagentRequests(params: LocalSubagentRequestsParams): Promise<LocalSubagentRequestsResult>;
   replayLifecycleEvents(params: ReplayLifecycleEventsRequest, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
@@ -465,6 +468,12 @@ export function createAppServerClient(
     startQueuedThreadInput: (params) => request(options, {
       method: "thread/input/start", params,
     }, AppServerResultSchemas["thread/input/start"]),
+    readLocalSubagentGraph: (params) => request(options, {
+      method: "thread/subagentGraph", params: LocalSubagentGraphParamsSchema.parse(params),
+    }, AppServerResultSchemas["thread/subagentGraph"]),
+    readLocalSubagentRequests: (params) => request(options, {
+      method: "thread/subagentRequests", params: LocalSubagentRequestsParamsSchema.parse(params),
+    }, AppServerResultSchemas["thread/subagentRequests"]),
     replayLifecycleEvents: async (params, operationOptions) => {
       const signal = operationOptions?.signal;
       signal?.throwIfAborted();
