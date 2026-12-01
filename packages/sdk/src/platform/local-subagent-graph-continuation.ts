@@ -6,7 +6,7 @@ type GraphParams = Parameters<Client["readLocalSubagentGraph"]>[0];
 type RequestParams = Parameters<Client["readLocalSubagentRequests"]>[0];
 type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
 type Requests = Awaited<ReturnType<Client["readLocalSubagentRequests"]>>;
-type Scope = Omit<GraphParams, "after" | "limit" | "validator">;
+type Scope = Omit<GraphParams, "after" | "limit" | "validator" | "includeRequests">;
 type GraphPage = Extract<Graph, { status: "available" }>;
 type RequestPage = Extract<Requests, { status: "available" }>;
 type Action =
@@ -16,7 +16,7 @@ type Action =
 
 const pollMs = 2_000;
 
-function rejectsValidator(error: unknown): boolean {
+function rejectsGraphOptions(error: unknown): boolean {
   return error instanceof AppServerClientError && error.method === "thread/subagentGraph" &&
     error.code === "server_error" && error.serverCode === "invalid_request" &&
     error.serverError?.code === "invalid_request" && error.serverError.message === "App Server request is invalid" &&
@@ -88,6 +88,7 @@ export function followLocalSubagentGraph(options: {
   let graphAfter: GraphParams["after"] = null;
   let first: GraphPage | null = null;
   let requests: RequestPage | null = null;
+  let manualRequests = false;
   let requestAfter: RequestParams["after"] = null;
   let legacy = false;
   let stopped = false;
@@ -130,15 +131,23 @@ export function followLocalSubagentGraph(options: {
         if (action.kind !== "requests") {
           const after = action.kind === "graph" ? action.after : graphAfter;
           const cached = first;
-          const validator = !after && !legacy ? (cached?.next ? null : cached?.validator ?? null) : undefined;
+          const combined = !legacy && includeRequests();
+          const sameMode = (cached?.pendingRequests !== undefined) === combined;
+          const validator = !after && !legacy
+            ? (sameMode && !cached?.next ? cached?.validator ?? null : null)
+            : undefined;
           const params = { ...scope, after, limit: 24 };
           let next: Graph;
           let retried = false;
           try {
-            next = await client.readLocalSubagentGraph(validator === undefined ? params : { ...params, validator });
+            next = await client.readLocalSubagentGraph({
+              ...params,
+              ...(validator === undefined ? {} : { validator }),
+              ...(combined ? { includeRequests: true } : {}),
+            });
           } catch (error) {
             if (!live()) return;
-            if (validator === undefined || !rejectsValidator(error)) throw error;
+            if ((!combined && validator === undefined) || !rejectsGraphOptions(error)) throw error;
             first = graph = requests = null;
             graphAfter = requestAfter = null;
             publishPage(true);
@@ -154,7 +163,10 @@ export function followLocalSubagentGraph(options: {
           if (next.status === "available") {
             if (!validGraph(next, scope, after) || (graph?.status === "available" && next.revision < graph.revision))
               throw new Error("Invalid subagent graph page");
-            if (retried && !next.validator) legacy = true;
+            if ((next.pendingRequests !== undefined) !== (combined && !retried) ||
+                (next.pendingRequests?.status === "available" && !validRequests(next.pendingRequests, next, null)))
+              throw new Error("Invalid embedded subagent request page");
+            if (retried) legacy = true;
             if (!after) first = next;
             graphAfter = after;
           } else {
@@ -167,9 +179,28 @@ export function followLocalSubagentGraph(options: {
         if (graph?.status !== "available" || requests?.revision !== graph.revision) {
           requests = null;
           requestAfter = null;
+          manualRequests = false;
         }
-        if (graph?.status === "available" && includeRequests() && requestFailures < 3 &&
-            graph.root.seal !== "stopped" && !["attempt_terminal", "completed", "failed", "interrupted"].includes(graph.root.executionEvidence)) {
+        const actionable = graph?.status === "available" && graph.root.seal !== "stopped" &&
+          !["attempt_terminal", "completed", "failed", "interrupted"].includes(graph.root.executionEvidence);
+        if (!actionable) {
+          requests = null;
+          requestAfter = null;
+          manualRequests = false;
+        }
+        if (graph?.status === "available" && actionable && includeRequests() &&
+            action.kind !== "requests" && !legacy) {
+          const embedded = graph.pendingRequests;
+          if (embedded?.status !== "available") {
+            requests = null;
+            requestAfter = null;
+            manualRequests = false;
+          } else if (!manualRequests) {
+            requests = embedded;
+          }
+        }
+        if (graph?.status === "available" && actionable && includeRequests() && requestFailures < 3 &&
+            (legacy || action.kind === "requests")) {
           const after = action.kind === "requests" ? action.after : requestAfter;
           try {
             const next = await client.readLocalSubagentRequests({ ...scope, after, limit: 32 });
@@ -178,6 +209,7 @@ export function followLocalSubagentGraph(options: {
             if (includeRequests()) {
               requests = next.status === "available" && validRequests(next, graph, after) ? next : null;
               requestAfter = requests ? after : null;
+              manualRequests = requests !== null && action.kind === "requests";
             }
           } catch (error) {
             if (!live()) return;
@@ -186,6 +218,7 @@ export function followLocalSubagentGraph(options: {
             if (!canRetry(error)) throw error;
             requests = null;
             requestAfter = null;
+            manualRequests = false;
             requestFailures++;
           }
         }
