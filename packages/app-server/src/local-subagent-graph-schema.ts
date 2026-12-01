@@ -23,10 +23,12 @@ const cursor = z.object({
   revision: sequence.positive(),
   turnId: TurnIdSchema,
 }).strict();
+const graphValidator = z.string().regex(/^[a-f0-9]{48}$/u);
 const requestCursor = cursor.extend({ sequence: sequence.positive() });
 export const LocalSubagentGraphParamsSchema = selector.extend({
   limit: z.number().int().min(1).max(graphCapacity),
   after: cursor.nullable(),
+  validator: graphValidator.nullable().optional(),
 });
 export const LocalSubagentRequestsParamsSchema = selector.extend({
   limit: z.number().int().min(1).max(requestCapacity),
@@ -43,6 +45,7 @@ const stale = z.object({ status: z.literal("stale") }).strict();
 const unavailable = z.object({ status: z.literal("unavailable") }).strict();
 export const LocalSubagentGraphResultSchema = z.discriminatedUnion("status", [
   stale, unavailable,
+  z.object({ status: z.literal("unchanged"), revision: sequence.positive(), validator: graphValidator }).strict(),
   z.object({
     status: z.literal("available"),
     revision: sequence.positive(),
@@ -52,6 +55,7 @@ export const LocalSubagentGraphResultSchema = z.discriminatedUnion("status", [
       resultState: z.enum(["pending", "consuming", "consumed", "cancelled"]).nullable(),
     })).max(graphCapacity),
     next: cursor.nullable(),
+    validator: graphValidator.optional(),
   }).strict(),
 ]);
 

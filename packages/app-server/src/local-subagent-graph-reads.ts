@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { EventIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { LOCAL_USER_ID } from "./local-threads.js";
@@ -13,17 +14,51 @@ import type {
 type GraphStore = LocalPersistence["childResults"];
 type Scope = Omit<Parameters<GraphStore["resolveGraphRoot"]>[0], "userId">;
 
+type GraphInput = Extract<ReturnType<GraphStore["resolveGraphRoot"]>, { status: "available" }>["input"];
+type PageValidator = {
+  key: string;
+  revision: number;
+  isCurrent: () => boolean;
+  expires: number;
+};
+const validatorLifetimeMs = 30_000;
+const validatorCapacity = 128;
+
+type GraphReader = Pick<GraphStore, "resolveGraphRoot" | "readGraph" | "readGraphPendingRequests" | "resolveGraphTranscript">;
+// The HTTP adapter is request-scoped. The graph owner lives for the Local server.
+const validatorsByGraph = new WeakMap<GraphReader, Map<string, PageValidator>>();
+
 export class LocalSubagentGraphReads {
+  private readonly validators: Map<string, PageValidator>;
+
   constructor(
     private readonly workspace: Pick<LocalWorkspaceService, "openSubagentReadGrant">,
-    private readonly graph: Pick<GraphStore, "resolveGraphRoot" | "readGraph" | "readGraphPendingRequests" | "resolveGraphTranscript">,
+    private readonly graph: GraphReader,
     private readonly lifecycle: Pick<LocalLifecycleReplay, "replayScoped" | "readChunkScoped">,
-  ) {}
+  ) {
+    const existing = validatorsByGraph.get(graph);
+    this.validators = existing ?? new Map();
+    if (!existing) validatorsByGraph.set(graph, this.validators);
+  }
 
-  async readGraph({ limit, after, ...scope }: LocalSubagentGraphParams): Promise<LocalSubagentGraphResult> {
-    return this.read(scope, async (input) => {
-      const page = await this.graph.readGraph(input, { limit, after: after && { ...after, epoch: input.rootEpoch } });
-      if (page.status !== "available") return { status: page.status };
+  async readGraph({ limit, after, validator, ...scope }: LocalSubagentGraphParams): Promise<LocalSubagentGraphResult> {
+    const prior = !after && validator ? this.validators.get(validator) : undefined;
+    let accepted: PageValidator | undefined;
+    let grantIsCurrent: (() => boolean) | undefined;
+    const page = await this.read<LocalSubagentGraphResult>(scope, async (input, isCurrent) => {
+      grantIsCurrent = isCurrent;
+      const { userId, workspaceId, threadId, runId, turnId, runAttemptId } = input.root;
+      const key = JSON.stringify([userId, workspaceId, threadId, runId, turnId, runAttemptId, input.rootEpoch, limit]);
+      const result = await this.graph.readGraph(input, {
+        limit, after: after && { ...after, epoch: input.rootEpoch },
+        unchangedRevision: prior?.key === key && this.validatorIsCurrent(prior) ? prior.revision : undefined,
+      });
+      if (result.status === "unchanged" && validator)
+        return { status: "unchanged", validator, revision: result.revision };
+      if (result.status !== "available") return { status: result.status === "unchanged" ? "unavailable" : result.status };
+      if (!after && !result.next && validator !== undefined)
+        accepted = { key, revision: result.revision, isCurrent, expires: performance.now() + validatorLifetimeMs };
+      const page = result;
       return {
         status: page.status,
         revision: page.revision,
@@ -36,6 +71,26 @@ export class LocalSubagentGraphReads {
         next: page.next && publicCursor(page.next),
       };
     });
+    if (grantIsCurrent) requireCurrentGrant(grantIsCurrent());
+    if (page.status === "unchanged") {
+      if (prior && this.validatorIsCurrent(prior)) return page;
+      return this.readGraph({ ...scope, limit, after, validator: null });
+    }
+    if (page.status !== "available" || !accepted || !this.validatorIsCurrent(accepted)) return page;
+    for (const [token, entry] of this.validators) {
+      if (!this.validatorIsCurrent(entry)) this.validators.delete(token);
+    }
+    if (this.validators.size >= validatorCapacity) {
+      const oldest = this.validators.keys().next().value;
+      if (oldest !== undefined) this.validators.delete(oldest);
+    }
+    const token = randomBytes(24).toString("hex");
+    this.validators.set(token, accepted);
+    return { ...page, validator: token };
+  }
+
+  private validatorIsCurrent(value: PageValidator): boolean {
+    return performance.now() < value.expires && value.isCurrent();
   }
 
   async readRequests({ limit, after, ...scope }: LocalSubagentRequestsParams): Promise<LocalSubagentRequestsResult> {
@@ -88,14 +143,14 @@ export class LocalSubagentGraphReads {
 
   private async read<T>(
     scope: Scope,
-    operation: (input: Extract<ReturnType<GraphStore["resolveGraphRoot"]>, { status: "available" }>["input"]) => Promise<T>,
+    operation: (input: GraphInput, isCurrent: () => boolean) => Promise<T>,
   ): Promise<T | { status: "unavailable" }> {
     const grant = await this.workspace.openSubagentReadGrant(scope.workspaceId);
     if (!grant?.isCurrent()) throw notFound();
     try {
       const resolved = this.graph.resolveGraphRoot({ ...scope, userId: LOCAL_USER_ID });
       if (resolved.status === "not_found") throw notFound();
-      return resolved.status === "available" ? await operation(resolved.input) : { status: "unavailable" };
+      return resolved.status === "available" ? await operation(resolved.input, grant.isCurrent) : { status: "unavailable" };
     } catch (error) {
       if (error instanceof AppServerOperationError) throw error;
       throw new AppServerOperationError(503, "server_unavailable", "Local subagent data is unavailable");

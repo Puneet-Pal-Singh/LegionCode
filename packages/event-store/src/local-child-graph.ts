@@ -6,6 +6,7 @@ import type { LocalTurnArtifactScope } from "./local-turn-artifact-scope.js";
 
 export const LocalChildGraphPageSchema = z.object({
   limit: z.number().int().min(1).max(100),
+  unchangedRevision: z.number().int().positive().safe().optional(),
   after: z.object({
     root: TurnIdSchema,
     attemptId: RunAttemptIdSchema,
@@ -15,7 +16,7 @@ export const LocalChildGraphPageSchema = z.object({
   }).strict().nullable(),
 }).strict();
 
-export const LocalChildGraphRequestPageSchema = LocalChildGraphPageSchema.extend({
+export const LocalChildGraphRequestPageSchema = LocalChildGraphPageSchema.omit({ unchangedRevision: true }).extend({
   after: LocalChildGraphPageSchema.shape.after.unwrap().extend({
     sequence: z.number().int().positive().safe(),
   }).nullable(),
@@ -192,7 +193,7 @@ export class LocalChildGraph {
     this.advance(member.root_turn_id);
   }
 
-  read(root: LocalTurnArtifactScope, epoch: string, { after, limit }: z.infer<typeof LocalChildGraphPageSchema>) {
+  read(root: LocalTurnArtifactScope, epoch: string, { after, limit, unchangedRevision }: z.infer<typeof LocalChildGraphPageSchema>) {
     const revision = (this.database.prepare("SELECT revision FROM local_child_graph_roots WHERE turn_id=? AND epoch=?")
       .get(root.turnId, epoch) as { revision: number } | undefined)?.revision;
     if (revision === undefined) return { status: "unavailable" } as const;
@@ -204,6 +205,7 @@ export class LocalChildGraph {
     const rootMember = this.database.prepare("SELECT * FROM local_child_graph_members WHERE turn_id=?")
       .get(root.turnId) as Member | undefined;
     if (!rootMember) throw new EventStoreError("corrupt_event_stream", "Registered graph lacks its root member");
+    if (!after && revision === unchangedRevision) return { status: "unchanged", revision, rootMember } as const;
     const children = this.database.prepare(`SELECT * FROM local_child_graph_members
       WHERE root_turn_id=? AND turn_id>? AND turn_id<>? ORDER BY turn_id LIMIT ?`)
       .all(root.turnId, after?.turnId ?? "", root.turnId, limit + 1) as Member[];

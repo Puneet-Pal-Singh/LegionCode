@@ -292,6 +292,10 @@ export class LocalChildResults {
       const root = this.requireRoot(exact);
       const rootWorkerId = this.requireGraphWorkerId(root.root);
       const graph = this.graph.read(root.root, root.rootEpoch, page);
+      if (graph.status === "unchanged") {
+        this.graph.assertCanonicalMember(root.root, root.root, graph.rootMember, rootWorkerId);
+        return { status: "unchanged", revision: graph.revision } as const;
+      }
       if (graph.status !== "available") return graph;
 
       const readMember = (row: typeof graph.rootMember, scope: LocalTurnArtifactScope, workerId: string) => {

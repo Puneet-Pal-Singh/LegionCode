@@ -11,7 +11,7 @@ type Client = Pick<AppServerClient, "readLocalSubagentGraph" | "readLocalSubagen
 type GraphParams = Parameters<Client["readLocalSubagentGraph"]>[0];
 type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
 type Member = Extract<Graph, { status: "available" }>["children"][number];
-type Scope = Omit<GraphParams, "after" | "limit">;
+type Scope = Omit<GraphParams, "after" | "limit" | "validator">;
 
 const button = "rounded border border-zinc-700 px-2 py-1 text-sm text-zinc-200 hover:border-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50";
 const evidence: Record<Member["executionEvidence"], string> = {
@@ -56,7 +56,8 @@ export function LocalSubagentInspector({ client, scope }: { client: Client; scop
 }
 
 function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; onClose: () => void }) {
-  const [page, setPage] = useState<Graph | null>(null);
+  const [page, setPage] = useState<Exclude<Graph, { status: "unchanged" }> | null>(null);
+  const firstPage = useRef<Extract<Graph, { status: "available" }> | null>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<{ member: Member; row: HTMLButtonElement } | null>(null);
   const active = useRef<AbortController | null>(null);
@@ -68,10 +69,25 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
     const request = new AbortController();
     active.current = request;
     setLoading(true);
-    setSelected(null);
+    const cached = !after ? firstPage.current : null;
+    firstPage.current = null;
+    if (!cached) setSelected(null);
+    const validator = cached?.validator ?? null;
     try {
-      const next = await client.readLocalSubagentGraph({ ...scope, after, limit: 24 });
+      const next = await client.readLocalSubagentGraph({
+        ...scope, after, limit: 24, ...(!after ? { validator } : {}),
+      });
       if (request.signal.aborted) return;
+      if (next.status === "unchanged") {
+        if (cached && validator && next.validator === validator && next.revision === cached.revision) {
+          firstPage.current = cached;
+          return;
+        }
+        setSelected(null);
+        setPage({ status: "unavailable" });
+        return;
+      }
+      setSelected(null);
       if (next.status === "available" &&
           (!sameScope(next.root.scope, scope) ||
             next.children.some((child) => child.scope.workspaceId !== scope.workspaceId ||
@@ -84,10 +100,13 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
               (after && next.next.turnId <= after.turnId))))) {
         setPage({ status: "unavailable" });
       } else {
+        if (!after && next.status === "available" && !next.next && next.validator)
+          firstPage.current = next;
         setPage(next);
       }
     } catch {
       if (!request.signal.aborted) {
+        setSelected(null);
         setPage({ status: "unavailable" });
       }
     } finally {
