@@ -139,7 +139,7 @@ export function codexCompletedDelegation(raw: unknown, attempt: string): Observe
 const spawn = z.object({
   tool: z.literal("spawnAgent"),
   senderThreadId: childId,
-  status: z.literal("completed"),
+  status: z.enum(["completed", "failed"]),
   receiverThreadIds: z.tuple([childId]),
   agentsStates: z.record(z.object({ status: z.string() })),
 });
@@ -194,7 +194,7 @@ export function codexWaitDelegations(raw: unknown, attempt: string): ObservedDel
 }
 
 function codexDelegation(
-  item: { type: string },
+  item: { type: string; agentsStates?: unknown },
   parentId: string,
   attempt: string,
 ): ObservedDelegation | null {
@@ -220,7 +220,13 @@ function codexDelegation(
     if (!evidence.success || evidence.data.senderThreadId !== parentId)
       return null;
     providerChildId = evidence.data.receiverThreadIds[0];
-    const childStatus = evidence.data.agentsStates[providerChildId]?.status;
+    const { agentsStates, status: spawnStatus } = evidence.data;
+    const childStatus = Object.hasOwn(agentsStates, providerChildId) ? agentsStates[providerChildId]?.status : undefined;
+    if (spawnStatus === "failed") {
+      const rawStates = item.agentsStates;
+      if (childStatus !== "errored" || typeof rawStates !== "object" || rawStates === null ||
+          Object.keys(rawStates).length !== 1) return null;
+    }
     status =
       childStatus && Object.hasOwn(spawnStatuses, childStatus)
         ? (spawnStatuses[childStatus] ?? "unknown")
