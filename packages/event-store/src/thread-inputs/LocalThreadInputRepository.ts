@@ -244,14 +244,17 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     });
   }
 
-  abandonChildResultsWithin(results: readonly LocalChildResultInput[], requestKey: string): void {
+  abandonChildResultsWithin(
+    results: readonly LocalChildResultInput[], requestKey: string,
+    disposition: Extract<ChildResultDisposition, "root_stopped" | "parent_terminal">,
+  ): void {
     if (!this.database.inTransaction) throw corrupt("Provider claim disposal requires the existing SQLite transaction");
     const update = this.database.prepare(`UPDATE local_thread_inputs SET state='cancelled',version=3,
-      record_json=json_set(record_json,'$.disposition','root_stopped')
+      record_json=json_set(record_json,'$.disposition',?)
       WHERE item_id=? AND delivery='child_result' AND state='consuming' AND version=2
       AND json_extract(record_json,'$.providerRequestKey')=?`);
     for (const result of results) {
-      if (update.run(result.artifact.artifactId, requestKey).changes !== 1) throw corrupt("Child result lost its provider claim");
+      if (update.run(disposition, result.artifact.artifactId, requestKey).changes !== 1) throw corrupt("Child result lost its provider claim");
     }
   }
 
@@ -656,7 +659,7 @@ function parseChildResultRow(row: Row): LocalChildResultInput {
   const scope = childResultScope(result);
   const validState = providerRequestKey !== undefined
     ? disposition === null && (row.state === "consuming" && row.version === 2 || row.state === "consumed" && row.version === 3) ||
-      disposition === "root_stopped" && row.state === "cancelled" && row.version === 3
+      (disposition === "root_stopped" || disposition === "parent_terminal") && row.state === "cancelled" && row.version === 3
     : row.state === "pending" && disposition === null && row.version === 1 ||
       row.state === "cancelled" && disposition !== null && [1, 2].includes(row.version);
   if (row.delivery !== "child_result" ||

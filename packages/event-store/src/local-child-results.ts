@@ -102,7 +102,7 @@ export class LocalChildResults {
         .run(JSON.stringify({ ...saved, seal: reason }), ROOT_PREFIX + input.root.turnId);
       this.graph.advance(input.root.turnId);
       if (reason === "stopped") {
-        this.abandonPreparedProviderRequest(input);
+        this.abandonPreparedProviderRequest(input, "root_stopped");
         this.inputs.disposeChildResultsWithin(input.root, "root_stopped");
       }
     });
@@ -341,6 +341,15 @@ export class LocalChildResults {
   }
 
   projectChildGraphWithin(event: LifecycleEvent): void {
+    if (event.type === "run_attempt.failed" || event.type === "run_attempt.interrupted" ||
+        event.type === "turn.failed" || event.type === "turn.interrupted") {
+      const registered = this.readRoot(event.turnId);
+      if (registered) {
+        const { root, rootEpoch } = registered;
+        this.assertEvents(root, [event]);
+        this.abandonPreparedProviderRequest({ root, rootEpoch }, "parent_terminal");
+      }
+    }
     this.graph.projectLifecycle(event);
   }
 
@@ -775,13 +784,17 @@ export class LocalChildResults {
     }
   }
 
-  private abandonPreparedProviderRequest(scope: RootInput) {
-    const requestId = this.activeProviderRequest(scope);
+  private abandonPreparedProviderRequest(scope: RootInput, disposition: "root_stopped" | "parent_terminal") {
+    // Terminal append only disposes an owned receipt. A claim with no active
+    // pointer stays untouched for the existing orphan checks.
+    const requestId = disposition === "root_stopped"
+      ? this.activeProviderRequest(scope)
+      : activeChildProviderRequest(this.database, scope);
     if (requestId === null) return;
     const receipt = readChildProviderReceipt(this.database, scope, requestId);
     if (receipt?.state !== "prepared") return;
     const claims = this.readProviderClaims(receipt).map(({ input }) => input);
-    this.inputs.abandonChildResultsWithin(claims, childProviderReceiptKey(scope, requestId));
+    this.inputs.abandonChildResultsWithin(claims, childProviderReceiptKey(scope, requestId), disposition);
     writeChildProviderReceipt(this.database, { ...receipt, state: "abandoned" }, false);
   }
 
