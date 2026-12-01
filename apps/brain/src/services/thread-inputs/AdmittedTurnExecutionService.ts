@@ -211,6 +211,7 @@ export async function settleUnclaimedStartupFailure(input: {
         workspaceId: input.workspaceId,
         threadId: input.identity.threadId,
         claimId,
+        purpose: "no_exposure_settlement",
       }),
     );
   } catch (error) {

@@ -184,6 +184,8 @@ export interface TurnAdmissionRepository {
     workspaceId: string;
     threadId: string;
     claimId: string;
+    /** Server-owned purpose. Settlement claims cannot authorize provider dispatch. */
+    purpose?: "execute" | "no_exposure_settlement";
   }): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }>;
   markRecoveryRequired(input: { turnId: string; claimId: string }): Promise<boolean>;
   /** Retains an exact unowned Stop without retiring or replacing its claim. */
