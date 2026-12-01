@@ -204,8 +204,7 @@ export function DesktopWorkspaceBootstrapHero({
         />
       ) : workspace && workspace.readiness !== "ready" ? (
         <ChatErrorNotice
-          message={workspace.reason ?? "Local workspace access is unavailable."}
-          remediation="Choose the folder again to confirm local workspace access."
+          message="Confirm project folder access."
           actionLabel="Choose folder"
           onOpen={canChoose ? onChoose : undefined}
         />
