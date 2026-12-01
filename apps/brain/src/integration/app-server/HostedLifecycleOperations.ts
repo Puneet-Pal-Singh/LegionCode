@@ -24,6 +24,7 @@ import {
   runIdFromTurnId,
 } from "@repo/platform-protocol";
 import { fetchRunRuntimeRoute } from "../../controllers/chat-runtime-helpers";
+import { HOSTED_TURN_DIFF_OWNER_HEADER } from "../../services/edit-artifacts/HostedTurnDiffReader";
 import { isSessionStoreUnavailableError } from "../../services/AuthService";
 import { withTurnAdmissionRepository } from "../../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
@@ -107,6 +108,7 @@ async function getDiff(
     const response = await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
       method: "GET",
       path: `/turn-diff?${query.toString()}`,
+      headers: { [HOSTED_TURN_DIFF_OWNER_HEADER]: userId },
       signal: request.signal,
     });
     return await readRuntimeResponse(response, GetTurnDiffResponseSchema);

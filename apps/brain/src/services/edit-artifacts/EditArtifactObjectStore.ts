@@ -14,6 +14,10 @@ const RUNTIME_TURN_KEY_PREFIX = `${EDIT_ARTIFACT_KEY_PREFIX}runtime-turn/v1/`;
 const JSON_CONTENT_TYPE = "application/json";
 export const MAX_RUNTIME_TURN_ARTIFACT_BYTES = 5_000_000;
 
+export function runtimeTurnArtifactKey(artifactId: string): string {
+  return `${RUNTIME_TURN_KEY_PREFIX}${ArtifactIdSchema.parse(artifactId)}.json`;
+}
+
 export interface StoredEditArtifactPatch {
   key: string;
   etag: string;
@@ -90,8 +94,7 @@ export class EditArtifactObjectStore {
       throw new Error("Canonical artifact exceeds the size limit");
     }
 
-    const artifactId = ArtifactIdSchema.parse(scope.artifactId);
-    const key = `${RUNTIME_TURN_KEY_PREFIX}${artifactId}.json`;
+    const key = runtimeTurnArtifactKey(scope.artifactId);
     const sha256 = await sha256Hex(payload);
     const customMetadata = { ...scope, sha256 };
     await this.bucket.put(key, bytes, {
