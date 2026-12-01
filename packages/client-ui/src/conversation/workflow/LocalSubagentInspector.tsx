@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useId, useRef, useState } from "react";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection, type AppServerClient,
 } from "@legioncode/sdk";
@@ -23,36 +23,44 @@ const evidence: Record<Member["executionEvidence"], string> = {
 };
 
 export function LocalSubagentInspector({ client, scope }: { client: Client; scope: Scope }) {
-  const [open, setOpen] = useState(false);
+  const [opened, setOpened] = useState<{ client: Client; scope: Scope } | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const current = opened?.client === client && sameScope(opened.scope, scope) ? opened : null;
+  if (opened && !current) setOpened(null);
+
+  function close() {
+    setOpened(null);
+    trigger.current?.focus();
+  }
+
   return (
     <section aria-label="Local subagents" className="space-y-2">
-      <button type="button" aria-expanded={open} aria-controls={id} className={button}
-        onClick={() => setOpen((value) => !value)}>
-        {open ? "Close local subagents" : "Inspect local subagents"}
+      <button ref={trigger} type="button" aria-expanded={current !== null} aria-controls={id} className={button}
+        onClick={() => current ? close() : setOpened({ client, scope })}>
+        {current ? "Close local subagents" : "Inspect local subagents"}
       </button>
-      <div id={id} hidden={!open}>
-        {open ? <GraphPage key={JSON.stringify(scope)} client={client} scope={scope} /> : null}
+      <div id={id} hidden={!current}>
+        {current ? <GraphPage client={current.client} scope={current.scope} onClose={close} /> : null}
       </div>
     </section>
   );
 }
 
-function GraphPage({ client, scope }: { client: Client; scope: Scope }) {
+function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; onClose: () => void }) {
   const [page, setPage] = useState<Graph | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [selected, setSelected] = useState<Member | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState<{ member: Member; row: HTMLButtonElement } | null>(null);
   const active = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    return () => active.current?.abort();
-  }, [client]);
+  const heading = useRef<HTMLHeadingElement>(null);
 
-  async function load(after: GraphParams["after"]) {
+  const load = useCallback(async (after: GraphParams["after"]) => {
     active.current?.abort();
     const request = new AbortController();
     active.current = request;
     setLoading(true);
+    setSelected(null);
     try {
       const next = await client.readLocalSubagentGraph({ ...scope, after, limit: 24 });
       if (request.signal.aborted) return;
@@ -70,21 +78,43 @@ function GraphPage({ client, scope }: { client: Client; scope: Scope }) {
       } else {
         setPage(next);
       }
-      setSelected(null);
     } catch {
       if (!request.signal.aborted) {
         setPage({ status: "unavailable" });
-        setSelected(null);
       }
     } finally {
       if (!request.signal.aborted) setLoading(false);
     }
+  }, [client, scope]);
+
+  useLayoutEffect(() => {
+    heading.current?.focus();
+    // Skip the discarded setup when React replays mount effects.
+    let mounted = true;
+    queueMicrotask(() => { if (mounted) void load(null); });
+    return () => {
+      mounted = false;
+      active.current?.abort();
+    };
+  }, [load]);
+
+  function closeChild() {
+    if (!selected) return;
+    setSelected(null);
+    selected.row.focus();
   }
 
   return (
-    <div className="space-y-3 border-l border-zinc-700 pl-3">
+    <div className="space-y-3 border-l border-zinc-700 pl-3"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}>
+      <h3 ref={heading} tabIndex={-1} className="text-sm font-medium">Local subagents</h3>
       <button type="button" className={button} aria-disabled={loading} onClick={() => { if (!loading) void load(null); }}>
-        {page ? "Reload subagents" : "Load subagents"}
+        Reload subagents
       </button>
       <p role="status" className="text-sm text-zinc-400">
         {loading ? "Loading local subagents…" :
@@ -105,8 +135,11 @@ function GraphPage({ client, scope }: { client: Client; scope: Scope }) {
             {page.children.map((member) => (
               <li key={member.delegationId} className="flex flex-wrap items-center gap-2">
                 <button type="button" className={button} disabled={loading}
-                  aria-pressed={selected?.delegationId === member.delegationId}
-                  onClick={() => setSelected((current) => current?.delegationId === member.delegationId ? null : member)}>
+                  aria-pressed={selected?.member.delegationId === member.delegationId}
+                  onClick={(event) => {
+                    if (selected?.member.delegationId === member.delegationId) closeChild();
+                    else setSelected({ member, row: event.currentTarget });
+                  }}>
                   Transcript <span className="break-all font-mono">{member.scope.turnId}</span>
                 </button>
                 <span className="text-xs text-zinc-400">{evidence[member.executionEvidence]}</span>
@@ -114,8 +147,8 @@ function GraphPage({ client, scope }: { client: Client; scope: Scope }) {
             ))}
           </ul>
           {selected ? (
-            <ChildTranscript key={`${selected.delegationId}:${selected.scope.runAttemptId}`}
-              client={client} root={scope} child={selected} />
+            <ChildTranscript key={`${selected.member.delegationId}:${selected.member.scope.runAttemptId}`}
+              client={client} root={scope} child={selected.member} onClose={closeChild} />
           ) : null}
         </>
       ) : null}
@@ -123,17 +156,15 @@ function GraphPage({ client, scope }: { client: Client; scope: Scope }) {
   );
 }
 
-function ChildTranscript({ client, root, child }: { client: Client; root: Scope; child: Member }) {
+function ChildTranscript({ client, root, child, onClose }: { client: Client; root: Scope; child: Member; onClose: () => void }) {
   const [projection, setProjection] = useState(() => createLifecycleProjection(child.scope.turnId));
   const [cursor, setCursor] = useState<number | null>(null);
-  const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  const [state, setState] = useState<"loading" | "ready" | "unavailable">("loading");
   const active = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    return () => active.current?.abort();
-  }, [client]);
+  const heading = useRef<HTMLHeadingElement>(null);
 
-  async function load() {
+  const load = useCallback(async (afterSequence: number | null) => {
     active.current?.abort();
     const request = new AbortController();
     active.current = request;
@@ -142,11 +173,11 @@ function ChildTranscript({ client, root, child }: { client: Client; root: Scope;
       const { threadId, turnId, runId, runAttemptId } = child.scope;
       const page = await client.replayLocalSubagentLifecycleEvents({
         ...root, child: { threadId, turnId, runId, runAttemptId, delegationId: child.delegationId },
-        afterSequence: cursor, limit: 40,
+        afterSequence, limit: 40,
       }, { signal: request.signal });
       if (request.signal.aborted) return;
       if (page.events.some((event, index) => event.turnId !== turnId || event.threadId !== threadId ||
-          event.runAttemptId !== runAttemptId || event.sequence !== (cursor ?? 0) + index + 1) ||
+          event.runAttemptId !== runAttemptId || event.sequence !== (afterSequence ?? 0) + index + 1) ||
           page.nextSequence !== (page.events.at(-1)?.sequence ?? null)) {
         throw new Error("Child transcript page does not match its scope");
       }
@@ -162,17 +193,35 @@ function ChildTranscript({ client, root, child }: { client: Client; root: Scope;
         setState("unavailable");
       }
     }
-  }
+  }, [client, root, child]);
+
+  useLayoutEffect(() => {
+    heading.current?.focus();
+    let mounted = true;
+    queueMicrotask(() => { if (mounted) void load(null); });
+    return () => {
+      mounted = false;
+      active.current?.abort();
+    };
+  }, [load]);
 
   const terminal = buildLifecycleTerminalViewModel(projection);
   const assistantText = projection.assistantText || (terminal?.state === "completed" ? terminal.content : "");
   const finished = state === "ready" && cursor === null;
 
   return (
-    <section aria-label="Child transcript" className="space-y-3 border-l border-zinc-700 pl-3">
+    <section aria-label="Child transcript" className="space-y-3 border-l border-zinc-700 pl-3"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}>
+      <h4 ref={heading} tabIndex={-1} className="text-sm font-medium">Child transcript</h4>
+      <button type="button" className={button} onClick={onClose}>Back to subagents</button>
       <button type="button" className={button} aria-disabled={state === "loading" || finished}
-        onClick={() => { if (state !== "loading" && !finished) void load(); }}>
-        {projection.lastSequence === 0 ? "Load child transcript" : "Load more transcript"}
+        onClick={() => { if (state !== "loading" && !finished) void load(cursor); }}>
+        {state === "unavailable" ? "Retry transcript" : "Load more transcript"}
       </button>
       <p role="status" className="text-sm text-zinc-400">
         {state === "loading" ? "Loading child transcript…" :
