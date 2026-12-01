@@ -802,7 +802,7 @@ function ChatInputBarView({
             aria-activedescendant={activeSuggestionId}
             placeholder={effectivePlaceholder}
             rows={1}
-            className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-hidden min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}
+            className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-x-hidden overflow-y-auto min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}
             style={{ lineHeight: "1.5" }}
           />
           {!composerPreferences.plainTextComposer && input.trim() ? (
