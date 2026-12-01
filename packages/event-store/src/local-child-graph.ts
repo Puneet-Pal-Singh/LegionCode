@@ -277,6 +277,22 @@ export class LocalChildGraph {
     } as const;
   }
 
+  readTranscriptMember(
+    root: LocalTurnArtifactScope, epoch: string, rootWorkerId: string,
+    child: LocalTurnArtifactScope, childWorkerId: string,
+  ): boolean {
+    const parent = this.database.prepare(`SELECT members.* FROM local_child_graph_roots roots
+      JOIN local_child_graph_members members ON members.turn_id=roots.turn_id
+      WHERE roots.turn_id=? AND roots.epoch=?`).get(root.turnId, epoch) as Member | undefined;
+    if (!parent) return false;
+    this.assertCanonicalMember(root, root, parent, rootWorkerId);
+    const member = this.database.prepare(`SELECT * FROM local_child_graph_members
+      WHERE turn_id=? AND root_turn_id=? AND turn_id<>root_turn_id`).get(child.turnId, root.turnId) as Member | undefined;
+    if (!member) return false;
+    this.assertCanonicalMember(root, child, member, childWorkerId);
+    return true;
+  }
+
   requireRequestMember(root: LocalTurnArtifactScope, scope: LocalTurnArtifactScope, workerId: string): void {
     const member = this.database.prepare("SELECT * FROM local_child_graph_members WHERE turn_id=?")
       .get(scope.turnId) as Member | undefined;

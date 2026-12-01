@@ -247,6 +247,33 @@ export class LocalChildResults {
     })());
   }
 
+  resolveGraphTranscript(value: RootInput, childValue: LocalTurnArtifactScope, delegationId: LocalChildResultBinding["delegationId"]) {
+    const input = RootInputSchema.parse(value);
+    const child = LocalTurnArtifactScopeSchema.parse(childValue);
+    return this.guard(() => this.database.transaction(() => {
+      const root = this.requireRoot(input);
+      const binding = this.readBinding(bindingKey(child.turnId));
+      if (!binding || !same(binding.root, root.root) || !same(binding.parent, root.root) ||
+          !same(binding.child, child) || binding.rootEpoch !== root.rootEpoch ||
+          binding.delegationId !== delegationId || child.userId !== root.root.userId ||
+          child.workspaceId !== root.root.workspaceId || !binding.parentToolStartedEventId ||
+          !binding.parentToolCallId) return null;
+
+      const workerId = this.requireGraphWorkerId(child);
+      const rootWorkerId = this.requireGraphWorkerId(root.root);
+      if (!this.graph.readTranscriptMember(root.root, root.rootEpoch, rootWorkerId, child, workerId)) return null;
+      const started = this.database.prepare(`SELECT event_json FROM events WHERE event_id=? AND family='lifecycle'
+        AND stream_type='turn' AND stream_id=?`).get(binding.parentToolStartedEventId, root.root.turnId) as { event_json: string } | undefined;
+      const event = started && LifecycleEventSchema.parse(JSON.parse(started.event_json));
+      if (!event || event.type !== "tool_call.started" || event.toolCallId !== binding.parentToolCallId ||
+          event.payload.toolName !== SPAWN_TOOL || event.threadId !== root.root.threadId ||
+          event.turnId !== root.root.turnId || event.runAttemptId !== root.root.runAttemptId ||
+          event.producer.kind !== "runtime_kernel" || event.producer.id !== rootWorkerId)
+        throw new LocalPersistenceError("corrupt", "Graph child has no exact parent spawn evidence");
+      return { bindingId: binding.bindingId, workerId };
+    })());
+  }
+
   /** Bounded private custody view. Pre-projection roots require a separate recovery path. */
   async readGraph(value: RootInput, input: z.input<typeof LocalChildGraphPageSchema>) {
     const exact = RootInputSchema.parse(value);
