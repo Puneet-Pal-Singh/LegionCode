@@ -3,16 +3,19 @@ import { createHash } from "node:crypto";
 import { constants, closeSync, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const packageName = "libquadmath0";
-const version = "12.3.0-1ubuntu1~22.04.3";
 const architecture = "amd64";
-const archiveName = `${packageName}_${version}_${architecture}.deb`;
-const filename = `pool/main/g/gcc-12/${archiveName}`;
+const archive = "https://archive.ubuntu.com/ubuntu";
+const packages = [
+  { packageName: "libquadmath0", version: "12.3.0-1ubuntu1~22.04.3", pool: "g/gcc-12" },
+  { packageName: "libpython3.10-minimal", version: "3.10.12-1~22.04.16", pool: "p/python3.10", historical: true },
+  { packageName: "libpython3-stdlib", version: "3.10.6-1~22.04.1", pool: "p/python3-defaults" },
+  { packageName: "netcat-openbsd", version: "1.218-4ubuntu1", pool: "n/netcat-openbsd" },
+];
 const cache = "/var/cache/apt/archives";
 const fail = code => { throw new Error(code); };
 const env = { PATH: process.env.PATH, LC_ALL: "C" };
 
-function signedPackageMetadata() {
+function signedPackageMetadata(packageName, version, filename) {
   // The preceding signed apt-get update is the sole package/hash authority.
   const result = spawnSync("apt-cache", ["show", `${packageName}:${architecture}=${version}`], { env, encoding: "utf8", maxBuffer: 1024 * 1024 });
   if (result.error || result.status !== 0 || result.signal !== null || result.stdout.includes("\r")) fail("APT_SNAPSHOT_METADATA_UNAVAILABLE");
@@ -36,7 +39,7 @@ function signedPackageMetadata() {
     if (required.some(name => !fields.has(name)) || fields.get("Package") !== packageName || fields.get("Version") !== version || fields.get("Architecture") !== architecture || fields.get("Filename") !== filename || !/^[1-9][0-9]*$/.test(fields.get("Size")) || !/^[a-f0-9]{64}$/.test(fields.get("SHA256"))) fail("APT_SNAPSHOT_METADATA_MISMATCH");
     const size = Number(fields.get("Size"));
     if (!Number.isSafeInteger(size) || size > 2 * 1024 * 1024) fail("APT_SNAPSHOT_PACKAGE_SIZE_LIMIT");
-    const metadata = { filename, size, sha256: fields.get("SHA256") };
+    const metadata = { size, sha256: fields.get("SHA256") };
     matching.set(JSON.stringify(metadata), metadata);
   }
   // Duplicate repository records must agree on one exact size/hash tuple.
@@ -44,16 +47,13 @@ function signedPackageMetadata() {
   return matching.values().next().value;
 }
 
-function receive(metadata) {
-  // The signed snapshot supplies the exact package selection and SHA-256.
-  // Fetch only that file from Ubuntu's archive so the snapshot need not
-  // serve both repository metadata and the package payload.
-  const url = `https://archive.ubuntu.com/ubuntu/${metadata.filename}`;
+function receive(url, metadata, packageName) {
   // Node's buffer cap also bounds chunked responses on older curl versions.
   // Reserve only the three HTTP status bytes in addition to the signed size.
   const result = spawnSync("curl", ["--disable", "--proto", "=https", "--path-as-is", "--max-redirs", "0", "--fail", "--silent", "--show-error", "--connect-timeout", "20", "--max-time", "180", "--max-filesize", String(metadata.size), "--header", "Accept-Encoding: identity", "--write-out", "%{stderr}%{http_code}", url], { env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: metadata.size + 3, timeout: 200_000, killSignal: "SIGKILL" });
   if (result.error || result.status !== 0 || result.signal !== null || !Buffer.isBuffer(result.stdout) || !Buffer.isBuffer(result.stderr) || !result.stderr.equals(Buffer.from("200")) || result.stdout.length !== metadata.size) {
     const diagnostic = {
+      package: packageName,
       httpStatus: Buffer.isBuffer(result.stderr) ? /([1-5][0-9]{2})$/.exec(result.stderr.toString("ascii"))?.[1] ?? null : null,
       exitCode: result.status,
       receivedBytes: Buffer.isBuffer(result.stdout) ? result.stdout.length : null,
@@ -68,13 +68,7 @@ function receive(metadata) {
   return result.stdout;
 }
 
-function main() {
-  const snapshot = process.argv[2];
-  if (process.platform !== "linux" || process.getuid?.() !== 0 || process.argv.length !== 3 || !/^[0-9]{8}T[0-9]{6}Z$/.test(snapshot)) fail("APT_SNAPSHOT_PREFETCH_SCOPE_INVALID");
-  const metadata = signedPackageMetadata();
-  const bytes = receive(metadata);
-  const directory = lstatSync(cache);
-  if (!directory.isDirectory() || directory.isSymbolicLink() || directory.uid !== 0) fail("APT_SNAPSHOT_CACHE_UNAVAILABLE");
+function stage(archiveName, bytes) {
   const temporaryDirectory = mkdtempSync(join(cache, ".legioncode-prefetch-"));
   const temporary = join(temporaryDirectory, archiveName);
   const fd = openSync(temporary, constants.O_NOFOLLOW | constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
@@ -82,17 +76,37 @@ function main() {
     writeFileSync(fd, bytes);
     const held = fstatSync(fd);
     const current = lstatSync(temporary);
-    if (!held.isFile() || held.size !== metadata.size || held.nlink !== 1 || held.dev !== current.dev || held.ino !== current.ino) fail("APT_SNAPSHOT_CACHE_WRITE_MISMATCH");
+    if (!held.isFile() || held.size !== bytes.length || held.nlink !== 1 || held.dev !== current.dev || held.ino !== current.ino) fail("APT_SNAPSHOT_CACHE_WRITE_MISMATCH");
     fchmodSync(fd, 0o644);
     fsyncSync(fd);
     // Atomic, no-clobber placement under APT's canonical package_version_arch
     // cache name. No dpkg invocation or change to normal APT installation.
     linkSync(temporary, join(cache, archiveName));
-    console.log(JSON.stringify({ package: packageName, version, architecture, size: metadata.size, sha256: metadata.sha256, snapshot, verified: true }));
   } finally {
     closeSync(fd);
     unlinkSync(temporary);
     rmdirSync(temporaryDirectory);
+  }
+}
+
+function main() {
+  const snapshot = process.argv[2];
+  if (process.platform !== "linux" || process.getuid?.() !== 0 || process.argv.length !== 3 || !/^[0-9]{8}T[0-9]{6}Z$/.test(snapshot)) fail("APT_SNAPSHOT_PREFETCH_SCOPE_INVALID");
+  const directory = lstatSync(cache);
+  if (!directory.isDirectory() || directory.isSymbolicLink() || directory.uid !== 0) fail("APT_SNAPSHOT_CACHE_UNAVAILABLE");
+
+  // APT still resolves and installs the signed set. Prefetch only the
+  // known failing bodies, with one bounded transfer at a time.
+  for (const { packageName, version, pool, historical } of packages) {
+    const archiveName = `${packageName}_${version}_${architecture}.deb`;
+    const filename = `pool/main/${pool}/${archiveName}`;
+    const metadata = signedPackageMetadata(packageName, version, filename);
+    // The live archive has dropped the historical binary. Request its
+    // literal filename, including "~", from the same snapshot.
+    const origin = historical ? `https://snapshot.ubuntu.com/ubuntu/${snapshot}` : archive;
+    const bytes = receive(`${origin}/${filename}`, metadata, packageName);
+    stage(archiveName, bytes);
+    console.log(JSON.stringify({ package: packageName, version, architecture, size: metadata.size, sha256: metadata.sha256, snapshot, verified: true }));
   }
 }
 
