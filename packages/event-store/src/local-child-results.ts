@@ -165,9 +165,11 @@ export class LocalChildResults {
         return this.appendTerminal({ binding, artifact, events });
       }
       return this.write(() => {
-        this.requireBinding(binding);
-        this.assertEvents(binding.child, events);
-        return events.map((event) => this.appendWithin(event));
+        const saved = this.requireBinding(binding);
+        this.assertEvents(saved.child, events);
+        if (events.some((event) => isTerminal(event) || isAttemptTerminal(event)))
+          throw conflict("Bound child terminal requires same-writer result settlement");
+        return events.map((event) => this.appendWithin(event, saved.bindingId));
       });
     };
     return {
@@ -911,11 +913,10 @@ export class LocalChildResults {
     })());
   }
 
-  assertTerminalOwnerWithin(event: LifecycleEvent, bindingId?: string): void {
-    if (!isTerminal(event) && !isAttemptTerminal(event)) return;
+  assertLifecycleOwnerWithin(event: LifecycleEvent, bindingId?: string): void {
     const binding = this.readBinding(bindingKey(event.turnId));
-    if (binding && binding.bindingId !== bindingId)
-      throw conflict("Bound child terminal requires same-writer result settlement");
+    if (binding?.bindingId !== bindingId)
+      throw conflict("Child lifecycle append requires its exact indexed binding");
   }
 
   private requireInput(parent: LocalTurnArtifactScope, input: LocalChildResultInput, mode: "active" | "inventory" = "active") {

@@ -551,7 +551,7 @@ export class LocalPersistence {
 
   private appendLifecycleWithin(input: LifecycleEvent, childResultBindingId?: string): LifecycleEvent {
     const event = parseLifecycleEvent(input);
-    this.childResults.assertTerminalOwnerWithin(event, childResultBindingId);
+    this.childResults.assertLifecycleOwnerWithin(event, childResultBindingId);
     this.admissions?.assertLifecycleIdentity(event);
     const fingerprint = createStableEventFingerprint(event);
     const existing = this.database.prepare(`
