@@ -11,8 +11,8 @@
  * - Preserve current selection validity
  */
 
-import React, { useEffect, useMemo, useState } from "react";
-import { Search, Plus } from "lucide-react";
+import React, { useEffect, useId, useMemo, useState } from "react";
+import { ChevronRight, Search, Plus } from "lucide-react";
 import { type ProviderRegistryEntry } from "@repo/shared-types";
 import type {
   ProviderSettingsCredential as ProviderCredential,
@@ -211,6 +211,8 @@ export function ManageModelsDialog({
   visibilityUnavailableReason,
 }: ManageModelsDialogProps): React.ReactElement | null {
   const [searchQuery, setSearchQuery] = useState("");
+  const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
+  const modelListPrefix = useId();
 
   useEffect(() => {
     if (!isOpen || !onLoadProviderModels) {
@@ -241,6 +243,7 @@ export function ManageModelsDialog({
   const filteredGroups = useMemo(() => {
     return filterProviderGroups(providerGroups, searchQuery);
   }, [providerGroups, searchQuery]);
+  const expandByDefault = Boolean(searchQuery.trim()) || providerGroups.length === 1;
 
   if (!isOpen) return null;
 
@@ -313,7 +316,10 @@ export function ManageModelsDialog({
               type="text"
               placeholder="Search models"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(event) => {
+                setSearchQuery(event.target.value);
+                setExpandedProviders({});
+              }}
               className="ui-input h-11 w-full bg-black/20 pl-9 pr-3 text-sm"
             />
           </div>
@@ -341,20 +347,38 @@ export function ManageModelsDialog({
                   ? visibleSet.size > 0
                   : group.models.length > 0;
                 const canToggleProviderVisibility = group.models.length > 0;
+                const isExpanded = expandedProviders[group.providerId] ?? expandByDefault;
+                const modelListId = `${modelListPrefix}-${group.providerId}`;
 
                 return (
                   <section key={group.providerId} className="space-y-2.5">
                     {/* Provider Header */}
                     <div className={`${VISIBILITY_ROW_CLASS} px-2 py-1`}>
-                      <div className="min-w-0 text-left">
-                        <h3 className="text-sm font-medium text-neutral-300">
-                          {group.displayName}
-                        </h3>
-                        <p className="mt-0.5 text-xs text-neutral-500">
-                          {visibleSet?.size ?? group.models.length} enabled ·{" "}
-                          {group.models.length} discovered
-                        </p>
-                      </div>
+                      <h3 className="min-w-0">
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          aria-controls={modelListId}
+                          aria-label={`${group.displayName} models`}
+                          onClick={() => setExpandedProviders((current) => ({
+                            ...current,
+                            [group.providerId]: !(current[group.providerId] ?? expandByDefault),
+                          }))}
+                          className="flex w-full min-w-0 items-center gap-2 rounded-md text-left hover:bg-neutral-800/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-neutral-500"
+                        >
+                          <ChevronRight aria-hidden="true" size={16}
+                            className={`shrink-0 text-neutral-400 transition-transform ${isExpanded ? "rotate-90" : ""}`} />
+                          <span className="min-w-0">
+                            <span className="block text-sm font-medium text-neutral-300">
+                              {group.displayName}
+                            </span>
+                            <span className="mt-0.5 block text-xs text-neutral-500">
+                              {visibleSet?.size ?? group.models.length} enabled ·{" "}
+                              {group.models.length} discovered
+                            </span>
+                          </span>
+                        </button>
+                      </h3>
                       <button
                         type="button"
                         role="switch"
@@ -389,15 +413,15 @@ export function ManageModelsDialog({
                     </div>
 
                     {/* Models */}
-                    <div className="divide-y divide-neutral-800 overflow-hidden rounded-xl border border-neutral-800 bg-black/20">
-                      {filteredModels.length === 0 && (
+                    <div id={modelListId} hidden={!isExpanded} className="divide-y divide-neutral-800 overflow-hidden rounded-xl border border-neutral-800 bg-black/20">
+                      {isExpanded && filteredModels.length === 0 && (
                         <div className="px-4 py-5 text-sm text-neutral-500">
                           {group.isModelListLoaded
                             ? "No models available yet."
                             : "Models loading..."}
                         </div>
                       )}
-                      {filteredModels.map((model: ProviderModelOption) => {
+                      {isExpanded && filteredModels.map((model: ProviderModelOption) => {
                         const isVisible = visibleSet
                           ? visibleSet.has(model.id)
                           : true;
