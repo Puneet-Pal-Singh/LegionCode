@@ -64,6 +64,18 @@ function selectionUnavailableReason(snapshot: Snapshot, selected: ProviderSelect
   return !model || (model.availability !== undefined && model.availability !== "available") || (visible && !visible.has(modelId))
     ? "The selected hosted model is unavailable or hidden." : null;
 }
+function reasoningSelection(snapshot: Snapshot) {
+  const selected = snapshot.selected;
+  if (snapshot.status !== "ready" || selectionUnavailableReason(snapshot, selected) ||
+      snapshot.loadingModels[selected.selectedProviderId ?? ""]) return null;
+  const model = snapshot.pages[selected.selectedProviderId!]?.models.find((item) => item.id === selected.selectedModelId);
+  const route = model?.runtimeRoute;
+  if (!model) return null;
+  return { key: JSON.stringify([selected.selectedProviderId, selected.selectedCredentialId, selected.selectedModelId,
+    route?.providerId ?? null, route?.modelId ?? null, route?.transport ?? null, route?.endpoint ?? null]),
+    efforts: model.capabilities?.reasoningEfforts ?? [] };
+}
+
 function verifyOwner(scope: Scope, value: { userId: string; workspaceId: string }): void {
   if (value.userId !== scope.binding.accountId || value.workspaceId !== scope.binding.workspaceId)
     throw new Error("Hosted provider response belongs to a different account or workspace.");
@@ -395,9 +407,16 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     expected.reads.set(key, pending);
     return pending;
   }, [requireCurrent, loadPage, publish]);
-  return { provider, selection: snapshot.resolution, reload, selectModel,
-    resolveForSubmission: () => write(async (expected) => {
+  return { provider, selection: snapshot.resolution, reasoning: reasoningSelection(snapshot), reload, selectModel,
+    resolveForSubmission: (reasoning?: { key: string; effort: string }) => write(async (expected) => {
+      const assertReasoning = () => {
+        const current = reasoningSelection(expected.snapshot);
+        if (reasoning && (!current || current.key !== reasoning.key || !current.efforts.includes(reasoning.effort)))
+          throw new Error("Hosted reasoning selection changed. Choose an available effort again.");
+      };
+      assertReasoning();
       const resolution = await resolveSelection(expected, expected.snapshot.selected);
+      assertReasoning();
       publish(expected, { resolution, error: null });
       return resolution;
     }),

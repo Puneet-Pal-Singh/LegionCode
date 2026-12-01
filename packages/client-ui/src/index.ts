@@ -200,3 +200,5 @@ export type {
   HarnessConnectionPlacement,
   HarnessConnectionQuery,
 } from "./harness/HarnessConnectionSetup.js";
+
+export { ControlledReasoningEffortPicker } from "./provider/ControlledReasoningEffortPicker.js";

@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import {
   ChatErrorNotice,
   ChatInputBar,
+  ControlledReasoningEffortPicker,
   captureHostedNativeDraft,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
@@ -17,6 +18,7 @@ export interface DesktopHostedComposerDraft {
   readonly mode: RunMode;
   readonly productMode: ProductMode;
   readonly reasoningEffort?: ReasoningEffort;
+  readonly reasoningBinding?: string;
 }
 export interface DesktopHostedComposerProps {
   readonly draft: DesktopHostedComposerDraft;
@@ -67,17 +69,22 @@ export function DesktopHostedComposer({
   }, [scopeKey, active, isHidden]);
   const hidden = !active || isHidden;
   const locked = configurationLocked || busy || preparing;
+  const reasoning = controls.reasoning;
+  const selectedEffort = reasoning && draft.reasoningEffort && draft.reasoningBinding === reasoning.key &&
+    reasoning.efforts.includes(draft.reasoningEffort) ? draft.reasoningEffort : undefined;
+  const reasoningChanged = Boolean(draft.reasoningEffort && !selectedEffort);
   const configurationUnavailable = !availableModes.includes(draft.mode) || !availablePermissionModes.includes(draft.productMode)
     ? "Choose an available mode before sending." : undefined;
   const blocked = hidden ? "This conversation is not currently editable."
     : preparing ? "Confirming the selected hosted provider…"
-      : unavailableReason ?? configurationUnavailable ?? controls.unavailableReason;
+      : unavailableReason ?? configurationUnavailable ?? (draft.reasoningEffort && !reasoning
+        ? "Wait for the selected model reasoning options to be confirmed." : undefined) ?? controls.unavailableReason;
 
   const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer"): Promise<boolean> => {
     if (blocked || submitting.current || (!draft.input.trim() && !attachments?.imageAttachments.length) ||
       (delivery ? !busy || !onFollowUpSubmit : busy)) return false;
     // Freeze the human's draft before any provider request can yield to editing or navigation.
-    const captured = Object.freeze({ ...draft });
+    const captured = Object.freeze({ ...draft, reasoningEffort: selectedEffort });
     const capturedImages = Object.freeze((attachments?.imageAttachments ?? []).map((image) => Object.freeze({ ...image })));
     const messageId = crypto.randomUUID();
     const capturedLifetime = lifetime.current;
@@ -87,7 +94,8 @@ export function DesktopHostedComposer({
     setError(null);
     let resolved = false;
     try {
-      const selection = Object.freeze({ ...await controls.resolveForSubmission() });
+      const selection = Object.freeze({ ...await controls.resolveForSubmission(captured.reasoningEffort && captured.reasoningBinding
+        ? { key: captured.reasoningBinding, effort: captured.reasoningEffort } : undefined) });
       if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
       resolved = true;
       const outgoing = captureHostedNativeDraft({
@@ -142,7 +150,8 @@ export function DesktopHostedComposer({
       showContextWindowUsage={preferences.showContextWindowUsage}
       submissionUnavailableReason={blocked}
       showSubmissionUnavailableNotice={false}
-      renderModelPicker={hidden ? undefined : (onModelSwitchWarning) => <DesktopHostedModelPicker
+      renderModelPicker={hidden ? undefined : (onModelSwitchWarning) => <>
+      <DesktopHostedModelPicker
         controls={{ ...controls, selectModel: async (providerId, modelId) => {
           const capturedLifetime = lifetime.current;
           const changed = controls.provider.selectedProviderId !== providerId || controls.provider.selectedModelId !== modelId;
@@ -152,7 +161,18 @@ export function DesktopHostedComposer({
         disabled={locked}
         onConnectProvider={onConnectProvider}
         onManageModels={onManageModels}
-      />}
+      />
+      {reasoning?.efforts.length ? <ControlledReasoningEffortPicker selectionKey={reasoning.key}
+        efforts={reasoning.efforts} value={selectedEffort ?? "default"} disabled={locked}
+        onChange={(value) => { if (!locked && !hidden) onDraftChange({
+          reasoningEffort: value === "default" ? undefined : value, reasoningBinding: reasoning.key,
+        }); }} /> : null}
+      </>}
+      providerNotice={reasoningChanged ? <p role="status" className="mt-2 text-xs text-zinc-400">
+        {configurationLocked ? `Kept message reasoning: ${draft.reasoningEffort}. Retry the unchanged message from its recovery control.`
+          : !reasoning ? "Confirming the selected model reasoning options…"
+            : "Reasoning is Default for this model. Choose an available effort to change it."}
+      </p> : undefined}
       isLoading={busy}
       canStop={!hidden && canStop && !stopPending && Boolean(onStop)}
       onStop={onStop ? () => {
