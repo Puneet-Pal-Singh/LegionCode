@@ -4,9 +4,10 @@ import {
 } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
 import { ChatMessage } from "../ChatMessage.js";
+import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
-type Client = Pick<AppServerClient, "readLocalSubagentGraph" | "replayLocalSubagentLifecycleEvents">;
+type Client = Pick<AppServerClient, "readLocalSubagentGraph" | "readLocalSubagentRequests" | "replayLocalSubagentLifecycleEvents">;
 type GraphParams = Parameters<Client["readLocalSubagentGraph"]>[0];
 type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
 type Member = Extract<Graph, { status: "available" }>["children"][number];
@@ -152,6 +153,7 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
           ) : null}
         </>
       ) : null}
+      {!selected ? <LocalSubagentRequests client={client} scope={scope} buttonClassName={button} /> : null}
     </div>
   );
 }
