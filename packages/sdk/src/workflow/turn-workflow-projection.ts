@@ -141,6 +141,8 @@ export interface WorkflowTerminal {
 export interface WorkflowDelegation extends Readonly<ObservedDelegation> {
   readonly firstSequence: number;
   readonly lastSequence: number;
+  readonly firstObservedAt: string;
+  readonly lastObservedAt: string;
 }
 
 export interface TurnWorkflowProjection {
@@ -382,6 +384,8 @@ function applyDelegationObservation(
     reportedModel: event.payload.reportedModel ?? previous?.reportedModel ?? null,
     firstSequence: previous?.firstSequence ?? event.sequence,
     lastSequence: event.sequence,
+    firstObservedAt: previous?.firstObservedAt ?? event.createdAt,
+    lastObservedAt: event.createdAt,
   };
   return {
     ...projection,
