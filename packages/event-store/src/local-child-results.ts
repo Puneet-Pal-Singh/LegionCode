@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
+import { PlatformEventSchema, LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
@@ -223,6 +223,28 @@ export class LocalChildResults {
     });
     this.wakeTurn(input.binding.parent.turnId);
     return result;
+  }
+
+  /** Resolve a graph epoch only for an exact, already physically authorized Local scope. */
+  resolveGraphRoot(value: LocalTurnArtifactScope) {
+    const scope = LocalTurnArtifactScopeSchema.parse(value);
+    return this.guard(() => this.database.transaction(() => {
+      const created = this.database.prepare(`SELECT event_json FROM events WHERE family='platform'
+        AND stream_type='thread' AND stream_id=? AND sequence=1`).get(scope.threadId) as { event_json: string } | undefined;
+      if (!created) return { status: "not_found" } as const;
+      const event = PlatformEventSchema.parse(JSON.parse(created.event_json));
+      if (event.type !== "thread.created" || event.scopeType !== "thread" ||
+          event.scopeId !== scope.threadId || event.threadId !== scope.threadId || event.sequence !== 1 ||
+          event.payload.thread.id !== scope.threadId || event.workspaceId !== event.payload.thread.workspaceId)
+        throw new LocalPersistenceError("corrupt", "Graph Thread ownership record is inconsistent");
+      if (event.workspaceId !== scope.workspaceId || event.payload.thread.userId !== scope.userId)
+        return { status: "not_found" } as const;
+      if (this.admissions.readGraphWorkerId(scope) === null) return { status: "not_found" } as const;
+      const root = this.readRoot(scope.turnId);
+      if (!root) return { status: "unavailable" } as const;
+      if (!same(scope, root.root)) throw new LocalPersistenceError("corrupt", "Graph root differs from its admission");
+      return { status: "available", input: { root: root.root, rootEpoch: root.rootEpoch } } as const;
+    })());
   }
 
   /** Bounded private custody view. Pre-projection roots require a separate recovery path. */
