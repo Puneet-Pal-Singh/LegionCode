@@ -241,9 +241,18 @@ export class OpenCodeEventMapper {
         )
           throw new OpenCodeTransportError("native policy changed", true);
         return [];
-      case "session.execution.started":
-        if (event.data.sessionID !== this.options.session.externalSessionId)
-          return this.observeChild(event.data.sessionID, { status: "working" });
+      case "session.execution.started": {
+        const { sessionID } = event.data;
+        if (sessionID !== this.options.session.externalSessionId) {
+          if (!this.children.has(sessionID)) return [];
+          if (
+            !validNativeEvent(event) ||
+            event.durable.aggregateID !== sessionID
+          ) {
+            throw new OpenCodeTransportError("child execution evidence", true);
+          }
+          return this.observeChild(sessionID, { status: "working" });
+        }
         if (
           this.rootExecutionActive ||
           (this.pendingTerminal && this.pendingTerminal.status !== "completed")
@@ -257,6 +266,7 @@ export class OpenCodeEventMapper {
         this.rootExecutionActive = true;
         this.pendingTerminal = undefined;
         return [];
+      }
       case "session.moved":
         throw new OpenCodeTransportError("native workspace changed", true);
       case "session.model.selected":
