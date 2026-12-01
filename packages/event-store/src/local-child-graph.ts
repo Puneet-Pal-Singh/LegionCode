@@ -136,11 +136,15 @@ export class LocalChildGraph {
     if (member.thread_id !== event.threadId || member.attempt_id !== event.runAttemptId ||
         member.worker_id !== event.producer.id || member.sequence + 1 !== event.sequence)
       throw new EventStoreError("corrupt_event_stream", "Graph lifecycle conflicts with its admitted scope or sequence");
+    const incomingEvidence = executionEvidence(event);
+    const evidence = incomingEvidence === "started" && isTerminalEvidence(member.execution_evidence)
+      ? null
+      : incomingEvidence;
     this.database.prepare(`UPDATE local_child_graph_members
       SET sequence=?,event_type=?,event_id=?,execution_evidence=COALESCE(?,execution_evidence) WHERE turn_id=?`)
-      .run(event.sequence, event.type, event.eventId, executionEvidence(event), event.turnId);
+      .run(event.sequence, event.type, event.eventId, evidence, event.turnId);
     this.advance(member.root_turn_id);
-    if (isTerminalEvidence(executionEvidence(event))) {
+    if (isTerminalEvidence(incomingEvidence)) {
       this.database.prepare("DELETE FROM local_child_graph_approvals WHERE turn_id=?").run(event.turnId);
       this.database.prepare("DELETE FROM local_child_graph_requests WHERE root_turn_id=? AND turn_id=?")
         .run(member.root_turn_id, event.turnId);
