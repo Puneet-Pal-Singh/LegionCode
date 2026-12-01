@@ -58,7 +58,7 @@ import type { LocalTurnRuntime } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import type { LocalTurnMediaPort } from "./local-turn-media.js";
 import { attachPreparedLocalImages, localUserProviderMessage } from "./local-turn-images.js";
-import { captureLocalTurnModel } from "./local-turn-model.js";
+import { assertLocalTurnReasoningEffort, captureLocalTurnModel } from "./local-turn-model.js";
 import { createLocalNativeThreadTitleGenerator } from "./local-native-thread-titles.js";
 import { prepareLocalNativeSettlement } from "./local-native-settlement.js";
 import { NativeProviderRequests } from "@legioncode/execution-engine/runtime/llm/NativeProviderRequests";
@@ -149,6 +149,7 @@ export function createLocalNativeRuntime(
       });
       binding.assertCurrent();
       const configuration = readConfiguration(preparedAdmission);
+      assertLocalTurnReasoningEffort(modelSnapshot, configuration.reasoningEffort);
       const selectedProfileId = profileFor(configuration);
       const capability: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding> =
         heldCapability ?? (configuration.mode === "build" ? availableCapability : { artifactCapture: "omitted_read_only" });
@@ -199,12 +200,14 @@ export function createLocalNativeRuntime(
         async bindWorkspace(admission, signal) {
           signal.throwIfAborted();
           binding.assertCurrent();
+          const admittedConfiguration = readConfiguration(admission);
           if (
             admission.run.workspaceId !== binding.workspace.workspaceId ||
             admission.run.workerId !== workerId ||
             admission.run.permissionProfileId !== selectedProfileId ||
-            readConfiguration(admission).mode !== configuration.mode ||
-            readConfiguration(admission).productMode !== configuration.productMode ||
+            admittedConfiguration.mode !== configuration.mode ||
+            admittedConfiguration.productMode !== configuration.productMode ||
+            admittedConfiguration.reasoningEffort !== configuration.reasoningEffort ||
             admission.run.mode !== (configuration.mode === "build" ? "auto_edit" : "plan")
           ) {
             throw new Error(
@@ -271,8 +274,13 @@ export function createLocalNativeRuntime(
             admission,
             messages,
             gateway,
-            ...(modelSnapshot.contextWindow !== undefined ? {
-              metadata: { contextWindowTokens: modelSnapshot.contextWindow },
+            ...(modelSnapshot.contextWindow !== undefined || configuration.reasoningEffort !== undefined ? {
+              metadata: {
+                ...(modelSnapshot.contextWindow !== undefined
+                  ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
+                ...(configuration.reasoningEffort !== undefined
+                  ? { reasoningEffort: configuration.reasoningEffort } : {}),
+              },
             } : {}),
             signal,
             execution,

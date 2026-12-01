@@ -1,6 +1,7 @@
 import {
   ChatErrorNotice,
   ChatInputBar,
+  ControlledReasoningEffortPicker,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
 } from "@legioncode/client-ui";
@@ -165,6 +166,19 @@ function ThreadComposer({
         (model) => model.id === selectedRoute.modelId,
       )
     : undefined;
+  const runtimeRoute = selectedModel?.runtimeRoute;
+  const reasoningKey = selectedRoute && runtimeRoute ? JSON.stringify([
+    selectedRoute.providerId, selectedRoute.modelId, runtimeRoute.providerId,
+    runtimeRoute.modelId, runtimeRoute.transport, runtimeRoute.endpoint,
+  ]) : null;
+  const reasoningEfforts = selectedModel?.capabilities?.reasoningEfforts ?? [];
+  const requestedReasoning = draft.value.reasoning;
+  const selectedEffort = reasoningKey && requestedReasoning?.modelKey === reasoningKey &&
+    reasoningEfforts.includes(requestedReasoning.effort) ? requestedReasoning.effort : undefined;
+  const pendingEffort = pendingConfiguration?.reasoningEffort;
+  const visibleEffort = pendingConfiguration ? pendingEffort : selectedEffort;
+  const showReasoningPicker = Boolean(reasoningKey && reasoningEfforts.length &&
+    (!pendingEffort || reasoningEfforts.includes(pendingEffort)));
   const attachmentsAvailable = Boolean(
     scopeReady &&
     configurationOptions?.attachments &&
@@ -267,16 +281,36 @@ function ThreadComposer({
           isHidden
             ? undefined
             : (onModelSwitchWarning) => (
-                <DesktopModelPicker
-                  controls={modelPicker}
-                  selectionOverride={pendingSelection ?? undefined}
-                  disabled={configurationLocked}
-                  onModelSwitchWarning={onModelSwitchWarning}
-                  onConnectProvider={onConnectProvider}
-                  onManageModels={onManageModels}
-                />
+                <>
+                  <DesktopModelPicker
+                    controls={modelPicker}
+                    selectionOverride={pendingSelection ?? undefined}
+                    disabled={configurationLocked}
+                    onModelSwitchWarning={onModelSwitchWarning}
+                    onConnectProvider={onConnectProvider}
+                    onManageModels={onManageModels}
+                  />
+                  {showReasoningPicker && reasoningKey ? (
+                    <ControlledReasoningEffortPicker
+                      selectionKey={reasoningKey}
+                      efforts={reasoningEfforts}
+                      value={visibleEffort ?? "default"}
+                      disabled={configurationLocked || modelPicker.saving}
+                      onChange={(effort) => updateDraft((current) => ({
+                        ...current,
+                        configurationTouched: true,
+                        reasoning: effort === "default" ? undefined : { modelKey: reasoningKey, effort },
+                      }))}
+                    />
+                  ) : null}
+                </>
               )
         }
+        providerNotice={pendingEffort && !showReasoningPicker ? (
+          <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
+        ) : !pendingConfiguration && requestedReasoning && !selectedEffort && reasoningKey ? (
+          <p role="status" className="mt-2 text-xs text-zinc-400">Reasoning is Default for this model.</p>
+        ) : undefined}
         isLoading={busy}
         canStop={busy && Boolean(onStop) && !stopping}
         onSubmit={async (attachments) => {
@@ -304,7 +338,10 @@ function ThreadComposer({
               throw new Error("Select a provider and model before sending.");
             const accepted = await onSubmit(
               prompt,
-              configuration,
+              pendingConfiguration ?? {
+                ...configuration,
+                ...(selectedEffort !== undefined ? { reasoningEffort: selectedEffort } : {}),
+              },
               expectedSelection,
               images,
             );

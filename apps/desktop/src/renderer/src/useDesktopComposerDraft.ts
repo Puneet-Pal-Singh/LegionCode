@@ -10,6 +10,7 @@ export interface DesktopComposerDraftValue {
   readonly input: string;
   readonly configuration: LocalTurnConfiguration;
   readonly configurationTouched: boolean;
+  readonly reasoning?: { readonly modelKey: string; readonly effort: NonNullable<LocalTurnConfiguration["reasoningEffort"]> };
 }
 
 export interface DesktopComposerDraftBinding {

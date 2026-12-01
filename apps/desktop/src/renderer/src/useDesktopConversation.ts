@@ -430,6 +430,7 @@ export function useDesktopConversation(
       ? LocalTurnConfigurationSchema.parse({
           mode: pendingRequest.current.mode,
           productMode: pendingRequest.current.productMode,
+          reasoningEffort: pendingRequest.current.reasoningEffort,
         })
       : null,
     submit, stop, interrupting: scopeMatches && interrupting,
