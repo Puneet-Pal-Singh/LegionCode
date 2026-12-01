@@ -56,9 +56,9 @@ export function ChatComposerToolbar({
   actions: ReactNode;
 }) {
   return (
-    <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 pt-2">
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
-        <div className="flex min-w-0 max-w-full items-center gap-1.5 sm:gap-2">
+    <div className="lc-composer-toolbar mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 pt-2">
+      <div className="lc-composer-toolbar-controls flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
+        <div className="lc-composer-toolbar-models flex min-w-0 max-w-full items-center gap-1.5 sm:gap-2">
           <div className="shrink-0">{addControl}</div>
           <div className="h-3.5 w-px shrink-0 bg-zinc-700/80" />
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2">{modelPicker}</div>
@@ -66,7 +66,7 @@ export function ChatComposerToolbar({
         {permissionControl}
         {providerQuota}
       </div>
-      <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+      <div className="lc-composer-toolbar-actions flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
         {actions}
       </div>
     </div>

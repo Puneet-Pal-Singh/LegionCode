@@ -602,7 +602,7 @@ export function ModelPickerPopover({
         disabled={disabled}
         onClick={disabled ? undefined : handleToggle}
         className={`
-          inline-flex h-8 min-w-0 max-w-[min(18rem,100%,calc(100vw-6rem))] items-center gap-2 rounded-lg
+          lc-composer-model-trigger inline-flex h-8 min-w-0 max-w-[min(18rem,100%,calc(100vw-6rem))] items-center gap-2 rounded-lg
           px-2 text-sm font-medium text-neutral-400
           transition-colors hover:bg-neutral-800/70 hover:text-neutral-100
           focus:outline-none focus:ring-1 focus:ring-zinc-400
@@ -611,7 +611,7 @@ export function ModelPickerPopover({
         aria-expanded={isOpen}
         title={triggerLabel}
       >
-        <span className="truncate max-w-[14rem]">{triggerLabel}</span>
+        <span className="lc-composer-model-label min-w-0 truncate max-w-[14rem]">{triggerLabel}</span>
         <ChevronDown
           size={14}
           className={`shrink-0 transition-transform ${
