@@ -274,6 +274,7 @@ export function createLocalCapturedExecutionCapability(
         const git = await options.createCaptureGitService(lease, binding, activeSignal);
         await assertActive();
         const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
+        const otherWorkers = [reader, files, executable, gitReads];
         const worker: LocalQuiescentWorker = {
           // The existing executor's tracked wrapper forwards provider results;
           // these adapters never add a second tracker or lifecycle producer.
@@ -306,10 +307,7 @@ export function createLocalCapturedExecutionCapability(
           ) {
             if (request.turnId !== attempt.turnId) return false;
             const results = await Promise.all([
-              reader.awaitQuiescence(request),
-              files.awaitQuiescence(request),
-              executable.awaitQuiescence(request),
-              gitReads.awaitQuiescence(request),
+              ...otherWorkers.map((owner) => owner.awaitQuiescence(request)),
               hostCommands?.awaitQuiescence(request) ?? Promise.resolve(true),
             ]);
             return results.every(Boolean);
@@ -335,6 +333,27 @@ export function createLocalCapturedExecutionCapability(
         );
         return {
           worker,
+          async proveStartCapture(identity) {
+            const request = { turnId: attempt.turnId, timeoutMs: 500 };
+            const closed = await Promise.all(
+              otherWorkers.map((owner) => owner.awaitQuiescence(request)),
+            );
+            await assertActive();
+            if (
+              !closed.every(Boolean) ||
+              !isDeepStrictEqual(identity, attempt) ||
+              !isDeepStrictEqual(lease.attempt, attempt) ||
+              lease.rootDirectory !== binding.rootDirectory ||
+              lease.filesystemRoot !== binding.filesystemRoot ||
+              binding.workspace.workspaceId !== attempt.workspaceId
+            ) return null;
+            // The backend is fixed at composition. Only the original Bash worker
+            // can prove that its intake and broker attempt are still untouched.
+            const commandPristine = hostCommands
+              ? hostCommands.isPristineForStartCapture(identity)
+              : !hostBroker;
+            return commandPristine ? activeSignal : null;
+          },
           gitSnapshots,
           turnArtifacts: artifacts,
           mutationLease: lease,

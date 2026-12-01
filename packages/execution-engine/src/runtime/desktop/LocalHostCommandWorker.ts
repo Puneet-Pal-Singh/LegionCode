@@ -39,6 +39,7 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
   private resource: MacHostCommandAttempt | null = null;
   private authority: LocalHostCommandAuthority | null = null;
   private unknown = false;
+  private commandReceived = false;
   constructor(private readonly options: {
     admission: Pick<StartTurnInput, "run" | "turn" | "runAttemptId">;
     lease: LocalHostCommandLease;
@@ -53,7 +54,16 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
     this.identity = Object.freeze({ workspaceId: run.workspaceId, threadId: run.threadId,
       runId: run.id, turnId: turn.id, runAttemptId });
   }
+  /** Positive startup proof from this original command owner. No broker attempt
+   * could have been prepared and intake has never been stopped. */
+  isPristineForStartCapture(attempt: LocalTurnAttemptIdentity): boolean {
+    return (Object.keys(this.identity) as Array<keyof LocalTurnAttemptIdentity>)
+      .every((key) => attempt[key] === this.identity[key]) &&
+      !this.commandReceived && !this.stopped.signal.aborted && !this.unknown &&
+      this.pending.size === 0 && this.resource === null && this.authority === null;
+  }
   executeTool(input: Input): Promise<WorkerToolResult> {
+    this.commandReceived = true;
     let captured: Input;
     try { captured = { ...input, workspace: { ...input.workspace }, toolCall: ToolCallItemContentSchema.parse(input.toolCall),
       approval: input.approval ? { ...input.approval } : null }; }
