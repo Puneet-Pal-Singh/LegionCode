@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useId, useRef, useState } from "react";
 import {
-  AppServerClientError, applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection, type AppServerClient,
+  applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
+  createLocalSubagentGraphReadOwner, followLocalSubagentGraph, type AppServerClient,
 } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
 import { ChatMessage } from "../ChatMessage.js";
@@ -9,6 +10,7 @@ import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
 type Client = Pick<AppServerClient, "readLocalSubagentGraph" | "readLocalSubagentRequests" | "replayLocalSubagentLifecycleEvents">;
 type GraphParams = Parameters<Client["readLocalSubagentGraph"]>[0];
+type RequestPage = Extract<Awaited<ReturnType<Client["readLocalSubagentRequests"]>>, { status: "available" }>;
 type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
 type Member = Extract<Graph, { status: "available" }>["children"][number];
 type Scope = Omit<GraphParams, "after" | "limit" | "validator">;
@@ -32,6 +34,7 @@ const resultDelivery: Record<NonNullable<Member["resultState"]>, string> = {
 
 export function LocalSubagentInspector({ client, scope }: { client: Client; scope: Scope }) {
   const [opened, setOpened] = useState<{ client: Client; scope: Scope } | null>(null);
+  const [owner] = useState(createLocalSubagentGraphReadOwner);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const current = opened?.client === client && sameScope(opened.scope, scope) ? opened : null;
@@ -49,104 +52,63 @@ export function LocalSubagentInspector({ client, scope }: { client: Client; scop
         {current ? "Close local subagents" : "Inspect local subagents"}
       </button>
       <div id={id} hidden={!current}>
-        {current ? <GraphPage client={current.client} scope={current.scope} onClose={close} /> : null}
+        {current ? <GraphPage client={current.client} scope={current.scope} owner={owner} onClose={close} /> : null}
       </div>
     </section>
   );
 }
 
-function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; onClose: () => void }) {
+function GraphPage({ client, scope, owner, onClose }: {
+  client: Client;
+  scope: Scope;
+  owner: ReturnType<typeof createLocalSubagentGraphReadOwner>;
+  onClose: () => void;
+}) {
   const [page, setPage] = useState<Exclude<Graph, { status: "unchanged" }> | null>(null);
-  const legacyGraph = useRef(false);
-  const firstPage = useRef<Extract<Graph, { status: "available" }> | null>(null);
+  const [requests, setRequests] = useState<RequestPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<{ member: Member; row: HTMLButtonElement } | null>(null);
-  const active = useRef<AbortController | null>(null);
-
+  const following = useRef<ReturnType<typeof followLocalSubagentGraph> | null>(null);
+  const selection = useRef<typeof selected>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-
-  const load = useCallback(async (after: GraphParams["after"]) => {
-    active.current?.abort();
-    const request = new AbortController();
-    active.current = request;
-    setLoading(true);
-    const cached = !after ? firstPage.current : null;
-    firstPage.current = null;
-    if (!cached) setSelected(null);
-    const validator = cached?.validator ?? null;
-    const conditional = !after && !legacyGraph.current;
-    const params = { ...scope, after, limit: 24 };
-    try {
-      let next: Graph;
-      let retried = false;
-      try {
-        next = await client.readLocalSubagentGraph(conditional ? { ...params, validator } : params);
-      } catch (error) {
-        if (request.signal.aborted) return;
-        if (!conditional || !(error instanceof AppServerClientError) ||
-            error.method !== "thread/subagentGraph" || error.code !== "server_error" ||
-            error.serverCode !== "invalid_request" || error.serverError?.code !== "invalid_request" ||
-            error.serverError.message !== "App Server request is invalid" ||
-            (error.serverError.statusCode ?? 400) !== 400) throw error;
-        setSelected(null);
-        setPage(null);
-        retried = true;
-        next = await client.readLocalSubagentGraph(params);
-      }
-      if (request.signal.aborted) return;
-      if (next.status === "unchanged") {
-        if (conditional && !retried && cached && validator && next.validator === validator && next.revision === cached.revision) {
-          firstPage.current = cached;
-          return;
-        }
-        setSelected(null);
-        setPage({ status: "unavailable" });
-        return;
-      }
-      setSelected(null);
-      if (next.status === "available" &&
-          (!sameScope(next.root.scope, scope) ||
-            next.children.some((child) => child.scope.workspaceId !== scope.workspaceId ||
-              child.scope.turnId === scope.turnId) ||
-            new Set(next.children.map((child) => child.scope.turnId)).size !== next.children.length ||
-            new Set(next.children.map((child) => child.delegationId)).size !== next.children.length ||
-            (after && next.revision !== after.revision) ||
-            (next.next && (next.next.root !== scope.turnId || next.next.attemptId !== scope.runAttemptId ||
-              next.next.revision !== next.revision || next.next.turnId !== next.children.at(-1)?.scope.turnId ||
-              (after && next.next.turnId <= after.turnId))))) {
-        setPage({ status: "unavailable" });
-      } else {
-        if (next.status === "available") {
-          if (retried && !next.validator) legacyGraph.current = true;
-          if (conditional && !retried && !next.next && next.validator) firstPage.current = next;
-        }
-        setPage(next);
-      }
-    } catch {
-      if (!request.signal.aborted) {
-        setSelected(null);
-        setPage({ status: "unavailable" });
-      }
-    } finally {
-      if (!request.signal.aborted) setLoading(false);
-    }
-  }, [client, scope]);
 
   useLayoutEffect(() => {
     heading.current?.focus();
-    // Skip the discarded setup when React replays mount effects.
-    let mounted = true;
-    queueMicrotask(() => { if (mounted) void load(null); });
+    const continuation = followLocalSubagentGraph({
+      client, scope, owner,
+      visible: () => document.visibilityState !== "hidden",
+      includeRequests: () => selection.current === null,
+      publish(graph, pending, busy, completeFirstPage) {
+        setPage(graph);
+        setRequests(pending);
+        setLoading(busy);
+        const member = selection.current?.member;
+        if (member && (!graph || graph.status === "unavailable" ||
+            (completeFirstPage && graph.status === "available" && !graph.children.some((child) =>
+              child.delegationId === member.delegationId && sameScope(child.scope, member.scope))))) {
+          selection.current = null;
+          setSelected(null);
+        }
+      },
+    });
+    following.current = continuation;
+    const visibilityChanged = () => continuation.visibilityChanged();
+    document.addEventListener("visibilitychange", visibilityChanged);
+    continuation.refresh();
     return () => {
-      mounted = false;
-      active.current?.abort();
+      continuation.close();
+      following.current = null;
+      document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [load]);
+  }, [client, scope, owner]);
 
   function closeChild() {
     if (!selected) return;
+    selection.current = null;
     setSelected(null);
-    selected.row.focus();
+    if (selected.row.isConnected) selected.row.focus();
+    else heading.current?.focus();
+    following.current?.refresh();
   }
 
   return (
@@ -158,7 +120,7 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
         onClose();
       }}>
       <h3 ref={heading} tabIndex={-1} className="text-sm font-medium">Local subagents</h3>
-      <button type="button" className={button} aria-disabled={loading} onClick={() => { if (!loading) void load(null); }}>
+      <button type="button" className={button} aria-disabled={loading} onClick={() => { if (!loading) void following.current?.graph(null); }}>
         Reload subagents
       </button>
       <p role="status" className="text-sm text-zinc-400">
@@ -170,7 +132,7 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
       {page ? (
         <button type="button" className={button}
           aria-disabled={loading || page.status !== "available" || !page.next}
-          onClick={() => { if (!loading && page.status === "available" && page.next) void load(page.next); }}>
+          onClick={() => { if (!loading && page.status === "available" && page.next) void following.current?.graph(page.next); }}>
           Next subagents
         </button>
       ) : null}
@@ -183,10 +145,15 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
             {page.children.map((member) => (
               <li key={member.delegationId} className="flex flex-wrap items-center gap-2">
                 <button type="button" className={button} disabled={loading}
-                  aria-pressed={selected?.member.delegationId === member.delegationId}
+                  aria-pressed={selected?.member.delegationId === member.delegationId && sameScope(selected.member.scope, member.scope)}
                   onClick={(event) => {
-                    if (selected?.member.delegationId === member.delegationId) closeChild();
-                    else setSelected({ member, row: event.currentTarget });
+                    if (selected?.member.delegationId === member.delegationId && sameScope(selected.member.scope, member.scope)) closeChild();
+                    else {
+                      const childSelection = { member, row: event.currentTarget };
+                      selection.current = childSelection;
+                      setRequests(null);
+                      setSelected(childSelection);
+                    }
                   }}>
                   Transcript <span className="break-all font-mono">{member.scope.turnId}</span>
                 </button>
@@ -197,13 +164,18 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
               </li>
             ))}
           </ul>
-          {selected ? (
-            <ChildTranscript key={`${selected.member.delegationId}:${selected.member.scope.runAttemptId}`}
-              client={client} root={scope} child={selected.member} onClose={closeChild} />
-          ) : null}
         </>
       ) : null}
-      {!selected ? <LocalSubagentRequests client={client} scope={scope} buttonClassName={button} /> : null}
+      {selected ? (
+        <ChildTranscript key={JSON.stringify([selected.member.delegationId, selected.member.scope])}
+          client={client} root={scope} child={selected.member} onClose={closeChild} />
+      ) : (
+        <LocalSubagentRequests page={page?.status === "available" && requests?.revision === page.revision ? requests : null}
+          suppressed={page?.status === "available" && (page.root.seal === "stopped" ||
+            ["attempt_terminal", "completed", "failed", "interrupted"].includes(page.root.executionEvidence))}
+          rootTurnId={scope.turnId} loading={loading} buttonClassName={button}
+          load={(after) => { void following.current?.requests(after); }} />
+      )}
     </div>
   );
 }
