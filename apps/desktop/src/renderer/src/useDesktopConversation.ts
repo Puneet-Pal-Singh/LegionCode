@@ -300,12 +300,16 @@ export function useDesktopConversation(
           (operationCode === "local_provider_selection_changed" ||
             operationCode === "local_model_unavailable" ||
             operationCode === "local_provider_discovery_unavailable" ||
+            operationCode === "local_reasoning_effort_unsupported" ||
             operationCode === "local_image_unavailable" ||
             operationCode === "local_image_validation_failed" ||
             operationCode === "local_image_model_unsupported");
         if (freshInputRejection) {
           if (pendingRequest.current?.clientRequestId === request.clientRequestId)
             pendingRequest.current = null;
+          if (operationCode === "local_reasoning_effort_unsupported") {
+            throw new Error("The selected model no longer supports this reasoning effort. Choose Default or another model, then retry your draft.");
+          }
           throw new Error(
             operationCode === "local_provider_selection_changed"
               ? "The selected model changed before delivery. Select your model again and retry your kept draft."
