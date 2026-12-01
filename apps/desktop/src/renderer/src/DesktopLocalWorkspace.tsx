@@ -692,6 +692,40 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     void chooseWorkspace();
   }, [active, sdkReady, workspaceBusy, workspacePickerOpen, nativeOpenRequestId, chooseWorkspace]);
 
+  const commandExecution =
+    sdkReady && initialization?.client === appServerClient &&
+    environment?.kind === "local" && environment.status === "ready" &&
+    workspaceBootstrapState.status === "ready" && workspace?.readiness === "ready" &&
+    workspaceAvailability.execution.available &&
+    !projects.intent && !workspaceBusy && !workspacePickerOpen && !workspaceError
+      ? turnConfigurationOptions?.commandExecution
+      : undefined;
+
+  const renderedThreadScope = threadScope.current;
+  const canShowUnboundSummary = active && !selectedThread &&
+    Boolean(commandExecution?.plan || commandExecution?.build);
+  const summaryRead = useMemo(() => canShowUnboundSummary && appServerClient && workspace
+    ? { client: appServerClient, workspace, scope: renderedThreadScope, commandExecution }
+    : null, [canShowUnboundSummary, appServerClient, workspace, renderedThreadScope, commandExecution]);
+  const [confirmedSummary, setConfirmedSummary] = useState<typeof summaryRead>(null);
+  const currentProjectIntent = projects.currentIntent;
+  useEffect(() => {
+    if (!summaryRead) return;
+    let cancelled = false;
+    const isCurrent = () => !cancelled && threadScope.current === summaryRead.scope &&
+      !workspaceCommand.current && !workspacePickerActive.current && !currentProjectIntent.current;
+    if (!isCurrent()) return;
+    void summaryRead.client.getWorkspaceGrant().then((grant) => {
+      if (isCurrent() && grant?.readiness === "ready" && grant.capabilities.includes("git") &&
+          grant.workspaceId === summaryRead.workspace.workspaceId &&
+          grant.grantedAt === summaryRead.workspace.grantedAt &&
+          grant.repositoryIdentity === summaryRead.workspace.repositoryIdentity) {
+        setConfirmedSummary(summaryRead);
+      }
+    }).catch(() => { /* Keep the Summary hidden without a confirmed current grant. */ });
+    return () => { cancelled = true; };
+  }, [summaryRead, currentProjectIntent]);
+
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
   }
@@ -703,28 +737,40 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       ? "Wait for project access to finish before changing projects."
       : undefined;
 
-  const environmentSummary = (onOpenChanges: () => void) => active && selectedThread ? (
-    <EnvironmentSummaryMenu
-      commandExecution={sdkReady && environment.kind === "local" && environment.status === "ready"
-        ? turnConfigurationOptions?.commandExecution : undefined}
-      repo={workspace ? { default_branch: workspace.branch ?? "" } : null}
-      branch={workspace?.branch ?? ""}
-      readOnlyBranch={Boolean(workspace?.branch)}
-      changedFileCount={activeReviewSource === "turn-diff" && savedReview.read.status === "ready" ? savedReview.read.diff?.files.length : undefined}
-      onOpenChanges={savedReview.selection || workspaceAvailability.gitReads ? onOpenChanges : undefined}
-      onOpenCommit={
-        activeReviewSource === "turn-diff" &&
-        sdkReady && environment.status === "ready" &&
-        workspaceAvailability.commit &&
-        savedReview.read.status === "ready" && savedReview.read.diff?.files.length
-          ? () => setCommitOpen(true)
-          : undefined
-      }
-      pullRequestResult={{ status: "unavailable", sessionId: selectedThread.id }}
-    />
-  ) : null;
-
-  const renderedThreadScope = threadScope.current;
+  const environmentSummary = (onOpenChanges: () => void) => {
+    if (!active) return null;
+    if (!selectedThread) {
+      return summaryRead && confirmedSummary === summaryRead ? (
+        <EnvironmentSummaryMenu
+          repo={null}
+          branch=""
+          commandExecution={summaryRead.commandExecution}
+          pullRequestResult={null}
+        />
+      ) : null;
+    }
+    if (selectedThread.workspaceId !== workspace?.workspaceId ||
+        workspace.readiness !== "ready" || projects.intent || workspaceBusy || workspacePickerOpen || workspaceError) return null;
+    return (
+      <EnvironmentSummaryMenu
+        commandExecution={commandExecution}
+        repo={{ default_branch: workspace.branch ?? "" }}
+        branch={workspace.branch ?? ""}
+        readOnlyBranch={Boolean(workspace.branch)}
+        changedFileCount={activeReviewSource === "turn-diff" && savedReview.read.status === "ready" ? savedReview.read.diff?.files.length : undefined}
+        onOpenChanges={savedReview.selection || workspaceAvailability.gitReads ? onOpenChanges : undefined}
+        onOpenCommit={
+          activeReviewSource === "turn-diff" &&
+          sdkReady && environment.status === "ready" &&
+          workspaceAvailability.commit &&
+          savedReview.read.status === "ready" && savedReview.read.diff?.files.length
+            ? () => setCommitOpen(true)
+            : undefined
+        }
+        pullRequestResult={{ status: "unavailable", sessionId: selectedThread.id }}
+      />
+    );
+  };
 
   function closeCompactSidebar(): void {
     if (window.matchMedia("(max-width: 1023px)").matches) setSidebarOpen(false);

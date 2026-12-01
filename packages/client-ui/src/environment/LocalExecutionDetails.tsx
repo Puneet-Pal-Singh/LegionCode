@@ -7,9 +7,7 @@ export function LocalExecutionDetails({
 }): React.JSX.Element | null {
   const entries = (["plan", "build"] as const).flatMap((mode) => {
     const profile = commandExecution?.[mode];
-    return profile === "unavailable" || profile === "single_executable_nofork"
-      ? [{ mode, profile }]
-      : [];
+    return profile ? [{ mode, profile }] : [];
   });
   if (entries.length === 0) return null;
 
@@ -25,7 +23,11 @@ export function LocalExecutionDetails({
               {mode === "plan" ? "Plan" : "Build"}
             </dt>
             <dd className="mt-0.5 text-zinc-400">
-              {profile === "unavailable" ? "Commands unavailable" : "Single executable"}
+              {profile === "unavailable"
+                ? "Commands unavailable"
+                : profile === "native_host_sandbox"
+                  ? "Shell commands and subprocesses"
+                  : "Single executable"}
               {profile === "single_executable_nofork" ? (
                 <p className="mt-1 leading-relaxed">
                   Runs with your user account’s filesystem, network and local-service access.

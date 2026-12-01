@@ -54,7 +54,8 @@ export interface EnvironmentSummaryMenuProps {
   changedFileCount?: number;
   /** Show the supplied native branch without advertising an unavailable change command. */
   readOnlyBranch?: boolean;
-  pullRequestResult?: HostedSessionPullRequestsResponse;
+  /** Null omits the section. Undefined means a session lookup is pending. */
+  pullRequestResult?: HostedSessionPullRequestsResponse | null;
   savedSources?: EnvironmentSavedSources;
   commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
   onBranchChange?: (branch: string) => void;
@@ -289,7 +290,7 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
           <SectionHeading>Pull requests</SectionHeading>
           <PullRequestStatus
             loading={pullRequestLoading}
-            result={props.pullRequestResult}
+            result={props.pullRequestResult ?? undefined}
           />
         </section>
       ) : null}
