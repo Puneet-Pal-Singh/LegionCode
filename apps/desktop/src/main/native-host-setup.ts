@@ -121,14 +121,17 @@ export class DesktopNativeHostSetup {
     this.continueBeforeEffect();
     await runNativeHostToolchainInspection({ installerPath: options.inspectorPath, nodePath, npmDirectory });
     this.continueBeforeEffect();
+    let canRecoverStoppedRuntime = !this.namespace && !this.uncertain && !this.qualification;
     await options.stopLocalRuntime();
-    this.continueBeforeEffect();
-    const namespace = await open(options.namespacePath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    this.namespace = namespace;
+    let namespace: FileHandle | undefined;
     let effectsMayExist = false;
     try {
+      this.continueBeforeEffect();
+      namespace = await open(options.namespacePath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      this.namespace = namespace;
       const actorUid = await this.assertNamespace(namespace);
       this.continueBeforeEffect();
+      canRecoverStoppedRuntime = false;
       effectsMayExist = true;
       const permit = await runNativeHostConfigure({
         installerPath: INSTALLED_INSTALLER, actorUid, namespacePath: options.namespacePath, nodePath, npmDirectory,
@@ -139,7 +142,8 @@ export class DesktopNativeHostSetup {
       await this.qualify(namespace, permit.setupPermitId, (value) => { effectsMayExist = value; });
     } catch (error) {
       if (effectsMayExist) this.uncertain = true;
-      else if (this.namespace && !this.uncertain) await this.closeNamespace(this.namespace);
+      else if (canRecoverStoppedRuntime) await this.recoverStoppedRuntime(namespace);
+      else if (namespace && this.namespace && !this.uncertain) await this.closeNamespace(namespace);
       throw error;
     }
   }
@@ -153,12 +157,14 @@ export class DesktopNativeHostSetup {
     });
     if (accepted !== 0) return;
     this.continueBeforeEffect();
+    let canRecoverStoppedRuntime = !this.namespace && !this.uncertain && !this.qualification;
     await options.stopLocalRuntime();
-    this.continueBeforeEffect();
-    const namespace = this.namespace ?? await open(options.namespacePath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    this.namespace = namespace;
+    let namespace: FileHandle | undefined;
     let effectsMayExist = false;
     try {
+      this.continueBeforeEffect();
+      namespace = this.namespace ?? await open(options.namespacePath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      this.namespace = namespace;
       const actorUid = await this.assertNamespace(namespace);
       const descriptor = await readInstalledMacHostBrokerDescriptor({ trustedReaderPath: options.bridgePath });
       if (descriptor.state !== "configured" || descriptor.options.bridgePath !== options.bridgePath)
@@ -166,6 +172,7 @@ export class DesktopNativeHostSetup {
       const client = MacHostBrokerClient.setup(descriptor.options);
       const identity = { generation: descriptor.generation, configurationSHA256: descriptor.configurationSHA256 };
       this.continueBeforeEffect();
+      canRecoverStoppedRuntime = false;
       effectsMayExist = true;
       const deadline = Date.now() + 60_000;
       let seal = await client.sealForReauthorization(identity);
@@ -197,8 +204,27 @@ export class DesktopNativeHostSetup {
       });
     } catch (error) {
       if (effectsMayExist) this.uncertain = true;
-      else if (this.namespace && !this.uncertain) await this.closeNamespace(this.namespace);
+      else if (canRecoverStoppedRuntime) await this.recoverStoppedRuntime(namespace);
+      else if (namespace && this.namespace && !this.uncertain) await this.closeNamespace(namespace);
       throw error;
+    }
+  }
+
+  private async recoverStoppedRuntime(namespace: FileHandle | undefined): Promise<void> {
+    if (this.uncertain || this.qualification) return;
+    if (namespace) {
+      try { await this.closeNamespace(namespace); }
+      catch {
+        this.uncertain = true;
+        return;
+      }
+    }
+    if (this.namespace) return;
+    try {
+      this.continueBeforeEffect();
+      await this.dependencies.refreshLocalRuntime();
+    } catch {
+      // The original setup error remains authoritative. Do not retry refresh.
     }
   }
 
