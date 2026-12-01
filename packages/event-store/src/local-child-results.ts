@@ -214,7 +214,7 @@ export class LocalChildResults {
       const root = this.requireRoot(binding);
       const spawn = this.requireBindingSpawnCall(binding);
       const disposition = root.seal === "stopped" ? "root_stopped"
-        : isTerminal(parentTerminal) ? "parent_terminal"
+        : isTerminal(parentTerminal) || isAttemptTerminal(parentTerminal) ? "parent_terminal"
         : spawn.failed ? "spawn_unavailable" : null;
       this.inputs.admitChildResultWithin({ kind: "child_result", binding, artifact, status }, disposition);
       this.graph.recordResult(binding.child.turnId, artifact.artifactId);
@@ -362,6 +362,9 @@ export class LocalChildResults {
         const { root, rootEpoch } = registered;
         this.assertEvents(root, [event]);
         this.abandonPreparedProviderRequest({ root, rootEpoch }, "parent_terminal");
+        if (event.type === "run_attempt.failed" || event.type === "run_attempt.interrupted") {
+          this.inputs.disposeChildResultsWithin(root, "parent_terminal");
+        }
       }
     }
     this.graph.projectLifecycle(event);
