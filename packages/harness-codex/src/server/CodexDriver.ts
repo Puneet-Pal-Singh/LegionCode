@@ -22,6 +22,7 @@ import { initializeCodex } from "./initialize.js";
 import { CodexUsageReader } from "./CodexUsageReader.js";
 import { CodexNativeSession } from "./CodexNativeSession.js";
 import {
+  codexCompletedDelegation,
   codexEventPayload,
   codexItemId,
   codexWaitDelegations,
@@ -215,6 +216,14 @@ export class CodexDriver implements HarnessDriver {
       await observe({ session, externalTurnId, payload: owned });
     };
     const observedChildren = new Map<string, string>();
+    const deferredCompletions = new Map<string, NonNullable<ReturnType<typeof codexCompletedDelegation>>>();
+    const updateKnownChild = async (delegation: NonNullable<ReturnType<typeof codexCompletedDelegation>>) => {
+      const { providerChildId, status } = delegation;
+      const previous = observedChildren.get(providerChildId);
+      if (previous === undefined || previous === status) return;
+      await emit({ kind: "delegation_observed", delegation });
+      observedChildren.set(providerChildId, status);
+    };
     const notification = (method: string, raw: unknown) => {
       try {
         if (authentication.observeNotification(method, raw)) return;
@@ -352,25 +361,31 @@ export class CodexDriver implements HarnessDriver {
             finalOutput += payload.text;
           }
         }
-        if (payload) {
+        if (payload?.kind === "delegation_observed") {
+          const { providerChildId, status } = payload.delegation;
+          if (!observedChildren.has(providerChildId) && observedChildren.size < 4096) {
+            await emit(payload);
+            observedChildren.set(providerChildId, status);
+            const deferred = deferredCompletions.get(providerChildId);
+            deferredCompletions.delete(providerChildId);
+            if (deferred && (status === "working" || status === "unknown"))
+              await updateKnownChild(deferred);
+          }
+        } else if (payload) {
           await emit(payload);
-          if (payload.kind === "delegation_observed") {
-            const { providerChildId, status } = payload.delegation;
+        }
+        if (method === "item/completed" && !payload) {
+          const completion = codexCompletedDelegation(raw, selection.runAttemptId);
+          if (completion) {
+            const { providerChildId } = completion;
             if (observedChildren.has(providerChildId)) {
-              if (status !== "unknown") observedChildren.set(providerChildId, status);
-            } else if (observedChildren.size < 4096) {
-              observedChildren.set(providerChildId, status);
+              await updateKnownChild(completion);
+            } else if (deferredCompletions.size < 256) {
+              deferredCompletions.set(providerChildId, completion);
             }
           }
-        }
-        if (method === "item/completed") {
-          for (const delegation of codexWaitDelegations(raw, selection.runAttemptId)) {
-            const { providerChildId, status } = delegation;
-            const previous = observedChildren.get(providerChildId);
-            if (previous === undefined || previous === status) continue;
-            await emit({ kind: "delegation_observed", delegation });
-            observedChildren.set(providerChildId, status);
-          }
+          for (const delegation of codexWaitDelegations(raw, selection.runAttemptId))
+            await updateKnownChild(delegation);
         }
       });
     };

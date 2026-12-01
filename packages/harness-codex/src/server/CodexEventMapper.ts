@@ -116,11 +116,26 @@ const childId = z.string().min(1).max(256);
 // Interrupted and interacted activities acknowledge control actions.
 const activity = z.object({
   agentThreadId: childId,
-  kind: z.enum(["started", "completed"]),
+  kind: z.literal("started"),
   model: z.string().min(1).max(192).nullish(),
   agentPath: z.unknown().optional(),
   reasoningEffort: z.unknown().optional(),
 });
+const completedActivity = nativeIdentity.extend({
+  item: activity.extend({
+    id: z.string().min(1),
+    type: z.literal("subAgentActivity"),
+    kind: z.literal("completed"),
+  }),
+});
+
+// A completion may be addressed to an initiating agent, so it never proves lineage.
+export function codexCompletedDelegation(raw: unknown, attempt: string): ObservedDelegation | null {
+  const evidence = completedActivity.safeParse(raw);
+  if (!evidence.success || evidence.data.item.agentThreadId === evidence.data.threadId) return null;
+  return observedCodexChild(attempt, evidence.data.item.agentThreadId, "completed", null);
+}
+
 const spawn = z.object({
   tool: z.literal("spawnAgent"),
   senderThreadId: childId,
@@ -190,15 +205,15 @@ function codexDelegation(
   if (item.type === "subAgentActivity") {
     const evidence = activity.safeParse(item);
     if (!evidence.success) return null;
-    const { agentThreadId, kind, model, agentPath, reasoningEffort } = evidence.data;
+    const { agentThreadId, model, agentPath, reasoningEffort } = evidence.data;
     providerChildId = agentThreadId;
-    status = kind === "started" ? "working" : kind;
-    reportedModel = kind === "started" ? (model ?? null) : null;
+    status = "working";
+    reportedModel = model ?? null;
     const path = ObservedDelegationSchema.shape.reportedAgentPath.safeParse(agentPath);
     const effort = ObservedDelegationSchema.shape.reportedReasoningEffort.safeParse(reasoningEffort);
     reportedMetadata = {
       ...(path.success && path.data ? { reportedAgentPath: path.data } : {}),
-      ...(kind === "started" && effort.success && effort.data ? { reportedReasoningEffort: effort.data } : {}),
+      ...(effort.success && effort.data ? { reportedReasoningEffort: effort.data } : {}),
     };
   } else if (item.type === "collabAgentToolCall") {
     const evidence = spawn.safeParse(item);
