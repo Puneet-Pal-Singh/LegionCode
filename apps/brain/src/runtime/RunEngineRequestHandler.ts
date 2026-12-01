@@ -24,7 +24,6 @@ import {
   WorkspaceIdSchema,
   TurnScopeBootstrapRequestSchema,
   TurnScopeBootstrapSchema,
-  TurnDiffPayloadSchema,
   TurnIdSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
@@ -75,6 +74,10 @@ import {
   runEngineJsonResponse,
   withRunEngineHeaders,
 } from "./RunEngineHttpResponse";
+import {
+  HOSTED_TURN_DIFF_OWNER_HEADER,
+  readLatestTurnDiff,
+} from "../services/edit-artifacts/HostedTurnDiffReader";
 import { withTurnAdmissionRepository } from "../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import { withTranscriptRepository } from "../services/sessions/TranscriptPersistenceFactory";
 import { RunEngineCanonicalEventSink } from "./RunEngineCanonicalEventSink";
@@ -271,12 +274,23 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, input.message, 400);
     }
 
-    return runEngineJsonResponse(request, this.env, {
-      diff: await readLatestTurnDiff(
+    const userId = request.headers.get(HOSTED_TURN_DIFF_OWNER_HEADER);
+    if (!userId) {
+      return runEngineErrorResponse(request, this.env, "Turn not found", 404);
+    }
+    try {
+      const result = await readLatestTurnDiff(
+        this.env,
         this.createLifecycleEventStore(),
+        userId,
         input.value.turnId,
-      ),
-    });
+      );
+      return result
+        ? runEngineJsonResponse(request, this.env, result)
+        : runEngineErrorResponse(request, this.env, "Turn not found", 404);
+    } catch {
+      return runEngineErrorResponse(request, this.env, "Saved turn diff is unavailable", 503);
+    }
   }
 
   async handleSummaryRequest(request: Request): Promise<Response> {
@@ -2027,30 +2041,6 @@ function readOptionalSequence(params: URLSearchParams): number | null {
 function readOptionalLimit(params: URLSearchParams): number {
   const value = params.get("limit");
   return value === null || value.trim() === "" ? 100 : Number(value);
-}
-
-async function readLatestTurnDiff(store: LifecycleEventStore, turnId: string) {
-  let afterSequence: number | null = null;
-  let latestDiff: unknown = null;
-
-  while (true) {
-    const replay = await store.replay({
-      turnId: TurnIdSchema.parse(turnId),
-      afterSequence,
-      limit: 1_000,
-    });
-    for (const event of replay.events) {
-      if (event.type === "turn.diff_updated") {
-        latestDiff = event.payload.diff;
-      }
-    }
-    if (replay.events.length < 1_000 || replay.nextSequence === null) {
-      break;
-    }
-    afterSequence = replay.nextSequence;
-  }
-
-  return latestDiff === null ? null : TurnDiffPayloadSchema.parse(latestDiff);
 }
 
 async function readAllLifecycleEvents(
