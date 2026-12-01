@@ -237,6 +237,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
       if (!candidateConfiguration.success ||
           candidateConfiguration.data.mode !== captured.configuration.mode ||
           candidateConfiguration.data.productMode !== captured.configuration.productMode ||
+          candidateConfiguration.data.reasoningEffort !== captured.configuration.reasoningEffort ||
           candidate.run.mode !== (captured.configuration.mode === "build" ? "auto_edit" : "plan") ||
           (captured.expectedSelection !== undefined &&
             (candidate.run.providerId !== captured.expectedSelection.providerId ||

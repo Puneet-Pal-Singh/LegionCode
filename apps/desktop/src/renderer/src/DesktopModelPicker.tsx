@@ -30,6 +30,7 @@ export type DesktopModelPickerClient = Pick<
   | "selectProvider"
 >;
 type Selection = Awaited<ReturnType<AppServerClient["getProviderSelection"]>>;
+type LocalProviderModel = Awaited<ReturnType<AppServerClient["getProviderModels"]>>["models"][number];
 type Scope = {
   client: DesktopModelPickerClient | null;
   revision: number;
@@ -43,7 +44,7 @@ type PickerRead = {
   scope: Scope;
   catalog: ProviderRegistryEntry[];
   credentials: Array<{ providerId: string }>;
-  models: Record<string, ModelPickerModel[]>;
+  models: Record<string, LocalProviderModel[]>;
   pages: Record<string, Awaited<ReturnType<AppServerClient["getProviderModels"]>>>;
   providerErrors: Record<string, string>;
   selection: Selection;

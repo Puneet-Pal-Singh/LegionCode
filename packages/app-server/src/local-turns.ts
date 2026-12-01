@@ -48,7 +48,7 @@ import { AppServerOperationError } from "./server.js";
 import { LocalApprovalService } from "./local-approvals.js";
 import type { LocalTurnMediaPort, LocalTurnPreparedMedia } from "./local-turn-media.js";
 import { localTurnImageReferences } from "./local-turn-images.js";
-import { captureLocalTurnModel } from "./local-turn-model.js";
+import { assertLocalTurnReasoningEffort, captureLocalTurnModel } from "./local-turn-model.js";
 import { LocalTurnResources, type LocalTurnPreparation, type LocalTurnBindingClosure } from "./local-turn-resources.js";
 import { LocalThreadTitleGeneration } from "./local-thread-title-generation.js";
 import type { ThreadTitleGenerator } from "./thread-titles/index.js";
@@ -205,7 +205,7 @@ export class LocalTurnService {
     }
     const params: LocalTurnStartParams = { workspaceId: WorkspaceIdSchema.parse(input.scope.workspaceId),
       threadId: ThreadIdSchema.parse(input.scope.threadId), clientRequestId: `thread-input:${input.item.itemId}`, prompt: input.item.text,
-      mode: captured.configuration.mode, productMode: captured.configuration.productMode,
+      ...captured.configuration,
       ...(captured.expectedSelection ? { expectedSelection: captured.expectedSelection } : {}),
     };
     try {
@@ -303,6 +303,7 @@ export class LocalTurnService {
     const configuration = LocalTurnConfigurationSchema.parse({
       mode: params.mode,
       productMode: params.productMode,
+      ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
     });
     const productModes = runtime.configurationOptions.productModesByMode?.[configuration.mode]
       ?? runtime.configurationOptions.productModes;
@@ -333,6 +334,7 @@ export class LocalTurnService {
         await this.options.providers.getModel(selection.providerId, selection.modelId),
         selection,
       );
+      assertLocalTurnReasoningEffort(model, configuration.reasoningEffort);
       const imageCount = queued?.item.mediaRefs.length ?? images.length;
       const hasImages = imageCount > 0 || await this.hasImageHistory(thread.id);
       if (hasImages && model.capabilities?.supportsVision !== true) {
@@ -595,7 +597,9 @@ function validateSavedAdmission(
   thread: Thread,
   imageFingerprint?: string,
 ): TurnAdmission {
-  const configuration = LocalTurnConfigurationSchema.parse({ mode: params.mode, productMode: params.productMode });
+  const configuration = LocalTurnConfigurationSchema.parse({
+    mode: params.mode, productMode: params.productMode, reasoningEffort: params.reasoningEffort,
+  });
   const saved = admission.userMessage.type === "user_message"
     ? admission.userMessage.content.configuration
     : undefined;
@@ -611,8 +615,10 @@ function validateSavedAdmission(
       admission.run.modelId !== params.expectedSelection.modelId
     )) ||
     (savedConfiguration
-      ? savedConfiguration.mode !== configuration.mode || savedConfiguration.productMode !== configuration.productMode
-      : params.mode !== undefined || params.productMode !== undefined)
+      ? savedConfiguration.mode !== configuration.mode ||
+        savedConfiguration.productMode !== configuration.productMode ||
+        savedConfiguration.reasoningEffort !== configuration.reasoningEffort
+      : params.mode !== undefined || params.productMode !== undefined || params.reasoningEffort !== undefined)
   ) {
     throw new AppServerOperationError(
       409,

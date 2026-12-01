@@ -219,11 +219,16 @@ export const LocalTurnStartParamsSchema = z.object({
   images: z.array(ThreadInputImageSchema).max(MAX_LOCAL_APP_SERVER_IMAGES).optional(),
   mode: LocalTurnConfigurationSchema.shape.mode.optional(),
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
+  reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
   expectedSelection: z.object({
     providerId: ProviderIdSchema,
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
+  if (value.reasoningEffort !== undefined && value.expectedSelection === undefined) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["expectedSelection"],
+      message: "Reasoning effort requires an explicit provider and model" });
+  }
   // Local field bounds above stay stricter; the shared content owner decides
   // whether text/image input is present, including image-only submissions.
   const content = ThreadInputContentSchema.safeParse({ text: value.prompt, images: value.images ?? [] });
