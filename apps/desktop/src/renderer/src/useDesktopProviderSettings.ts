@@ -22,10 +22,13 @@ import type {
 } from "@legioncode/client-ui";
 import type { DesktopCredentialStatus } from "../../shared/desktop-api";
 
+type CredentialScope = {
+  credentialGeneration: Map<string, number>;
+};
 type Scope = {
   client: AppServerClient | null;
+  credentials: CredentialScope;
   grant: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt"> | null;
-  credentialGeneration: Map<string, number>;
   inventoryGeneration: Map<string, number>;
   modelReads: Map<string, Promise<ProviderSettingsModel[]>>;
 };
@@ -56,6 +59,9 @@ export function useDesktopProviderSettings(
   enabled: boolean,
 ): ProviderSettingsPort {
   const active = useRef<Scope | null>(null);
+  // Main owns the vault even when the Local runtime starts or restarts.
+  const credentialScope = useMemo<CredentialScope | null>(() =>
+    enabled ? { credentialGeneration: new Map() } : null, [enabled]);
   const [credentials, setCredentials] = useState<ProviderSettingsCredential[]>(
     [],
   );
@@ -75,50 +81,56 @@ export function useDesktopProviderSettings(
 
   useLayoutEffect(() => {
     setCredentials([]);
+    setError(null);
+    if (!credentialScope) {
+      setStatus("idle");
+      return;
+    }
+    let observing = true;
+    setStatus("loading");
+    void Promise.all(localProviderCatalog.map(async (entry): Promise<DesktopCredentialStatus> => {
+      const providerId = ProviderIdSchema.parse(entry.providerId);
+      const result = await window.desktop.credential({ operation: "status", providerId }).catch(() => null);
+      if (result && !Array.isArray(result) && "status" in result && result.providerId === providerId) return result;
+      return { providerId, status: "unavailable" };
+    })).then((statuses) => {
+      if (!observing) return;
+      const { credentialGeneration } = credentialScope;
+      setCredentials((current) => [
+        ...current.filter((item) => credentialGeneration.has(item.providerId)),
+        ...statuses.filter((item) => item.status === "present" && !credentialGeneration.has(item.providerId)),
+      ]);
+      if (statuses.some((item) => item.status === "unavailable" && !credentialGeneration.has(item.providerId)))
+        setError("Protected OS credential storage is unavailable for one or more providers.");
+      setStatus("ready");
+    });
+    return () => { observing = false; };
+  }, [credentialScope]);
+
+  useLayoutEffect(() => {
     setSelection(null);
     setPreferences(null);
     setModels({});
     setManageModels({});
     setLoading({});
     setManageLoading({});
-    setError(null);
     setModelError(null);
     setVisibilityBusy(false);
     setVisibilityError(undefined);
-    if (!enabled) {
-      active.current = null;
-      setStatus("idle");
-      return;
-    }
-    const scope: Scope = { client, grant: null, credentialGeneration: new Map(), inventoryGeneration: new Map(), modelReads: new Map() };
+    if (!credentialScope) return;
+    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map() };
     active.current = scope;
-    setStatus("loading");
-    void Promise.allSettled(localProviderCatalog.map((entry) =>
-      window.desktop.credential({
-        operation: "status",
-        providerId: ProviderIdSchema.parse(entry.providerId),
-      }),
-    )).then((statuses) => {
-      if (active.current !== scope) return;
-      const metadata = statuses.flatMap((result) =>
-        result.status === "fulfilled" && !Array.isArray(result.value) && "status" in result.value
-          ? [result.value] : [],
-      );
-      setCredentials((current) => [
-        ...current.filter((item) => scope.credentialGeneration.has(item.providerId)),
-        ...metadata.filter((item) => item.status === "present" && !scope.credentialGeneration.has(item.providerId)),
-      ]);
-      if (metadata.length !== statuses.length || metadata.some((item) => item.status === "unavailable"))
-        setError("Protected OS credential storage is unavailable for one or more providers.");
-      setStatus("ready");
-    });
+    const capturedGenerations = new Map(credentialScope.credentialGeneration);
     const loadRuntimeSettings = async (client: AppServerClient) => {
       const [selected, grant] = await Promise.allSettled([
         client.getProviderSelection(), client.getWorkspaceGrant(),
       ]);
       if (active.current !== scope) return;
-      if (selected.status === "fulfilled" && scope.credentialGeneration.size === 0)
-        setSelection((current) => current ?? selected.value);
+      if (selected.status === "fulfilled") {
+        const providerId = selected.value?.providerId;
+        if (!providerId || credentialScope.credentialGeneration.get(providerId) === capturedGenerations.get(providerId))
+          setSelection((current) => current ?? selected.value);
+      }
       scope.grant =
         grant.status === "fulfilled" && grant.value?.readiness === "ready"
           ? { workspaceId: grant.value.workspaceId, grantedAt: grant.value.grantedAt }
@@ -147,17 +159,23 @@ export function useDesktopProviderSettings(
     return () => {
       if (active.current === scope) active.current = null;
     };
-  }, [client, enabled]);
+  }, [client, credentialScope]);
 
   const requireScope = useCallback((): Scope => {
     const scope = active.current;
-    if (!scope || scope.client !== client || !enabled)
+    if (!scope || scope.client !== client || scope.credentials !== credentialScope)
       throw new Error("Provider settings scope changed.");
     return scope;
-  }, [client, enabled]);
+  }, [client, credentialScope]);
   const assertCurrent = useCallback((scope: Scope) => {
     if (active.current !== scope)
       throw new Error("Provider settings scope changed.");
+  }, []);
+  const currentCredentialScope = useCallback((scope: Scope, providerId: string, generation: number) => {
+    const current = active.current;
+    if (!current || current.credentials !== scope.credentials ||
+      current.credentials.credentialGeneration.get(providerId) !== generation) return null;
+    return current;
   }, []);
 
   const loadInventory = useCallback(
@@ -165,7 +183,8 @@ export function useDesktopProviderSettings(
       const scope = requireScope();
       const client = requireRuntime(scope);
       providerId = ProviderIdSchema.parse(providerId);
-      const generation = scope.credentialGeneration.get(providerId) ?? 0;
+      const { credentialGeneration } = scope.credentials;
+      const generation = credentialGeneration.get(providerId) ?? 0;
       const inventoryGeneration = scope.inventoryGeneration.get(providerId) ?? 0;
       const key = `${providerId}:${generation}:${inventoryGeneration}:${surface}:${limit}`;
       const pending = scope.modelReads.get(key);
@@ -173,7 +192,7 @@ export function useDesktopProviderSettings(
       const setBusy = surface === "manage" ? setManageLoading : setLoading;
       setBusy((current) => ({ ...current, [providerId]: true }));
       const isReadCurrent = () => active.current === scope &&
-        (scope.credentialGeneration.get(providerId) ?? 0) === generation &&
+        (credentialGeneration.get(providerId) ?? 0) === generation &&
         (scope.inventoryGeneration.get(providerId) ?? 0) === inventoryGeneration;
       const assertReadCurrent = () => {
         assertCurrent(scope);
@@ -225,16 +244,18 @@ export function useDesktopProviderSettings(
       const providerId = ProviderIdSchema.parse(request.providerId);
       if (!localProviderCatalog.some((entry) => entry.providerId === providerId))
         throw new Error("This provider is not available.");
-      const generation = (scope.credentialGeneration.get(providerId) ?? 0) + 1;
-      scope.credentialGeneration.set(providerId, generation);
+      const { credentialGeneration } = scope.credentials;
+      const generation = (credentialGeneration.get(providerId) ?? 0) + 1;
+      credentialGeneration.set(providerId, generation);
       setLoading((current) => ({ ...current, [providerId]: false }));
       setManageLoading((current) => ({ ...current, [providerId]: false }));
       const assertCredentialCurrent = () => {
-        assertCurrent(scope);
-        if (scope.credentialGeneration.get(providerId) !== generation) throw new Error("Provider credential changed.");
+        const current = currentCredentialScope(scope, providerId, generation);
+        if (!current) throw new Error("Provider credential changed.");
+        return current;
       };
-      const invalidateInventory = () => {
-        scope.inventoryGeneration.set(providerId, (scope.inventoryGeneration.get(providerId) ?? 0) + 1);
+      const invalidateInventory = (current: Scope) => {
+        current.inventoryGeneration.set(providerId, (current.inventoryGeneration.get(providerId) ?? 0) + 1);
         setModels((current) => {
           const next = { ...current }; delete next[providerId]; return next;
         });
@@ -261,7 +282,7 @@ export function useDesktopProviderSettings(
           operation: "status",
           providerId,
         });
-        assertCredentialCurrent();
+        const current = assertCredentialCurrent();
         if (
           Array.isArray(receipt) ||
           !("status" in receipt) ||
@@ -276,15 +297,21 @@ export function useDesktopProviderSettings(
           ...current.filter((item) => item.providerId !== providerId),
           { providerId, status: receipt.status },
         ]);
-        invalidateInventory();
+        invalidateInventory(current);
+        if (current !== scope) {
+          setError("Credential saved in protected storage. Choose its model when the Local runtime is ready.");
+          return;
+        }
         const client = requireRuntime(scope);
         await client.refreshProviderModels(providerId);
         assertCredentialCurrent();
+        assertCurrent(scope);
         // Invalidate in-flight catalog deliveries from before this refresh;
         // the protected credential generation remains unchanged.
-        invalidateInventory();
+        invalidateInventory(scope);
         const discovered = await loadModels(providerId);
         assertCredentialCurrent();
+        assertCurrent(scope);
         const first = discovered.find(
           (model) => model.availability === undefined || model.availability === "available",
         );
@@ -294,14 +321,16 @@ export function useDesktopProviderSettings(
             first.id,
           );
           assertCredentialCurrent();
+          assertCurrent(scope);
           setSelection(selected);
         } else throw new Error("No available provider model was discovered.");
         setError(null);
         setModelError(null);
       } catch {
-        if (confirmedStatus && active.current === scope && scope.credentialGeneration.get(providerId) === generation) {
+        const current = currentCredentialScope(scope, providerId, generation);
+        if (confirmedStatus && current) {
           setModelError(null);
-          setError(scope.client
+          setError(current.client
             ? "Credential saved in protected storage. Model discovery or selection is unavailable; retry discovery or choose an available model in Manage models."
             : "Credential saved in protected storage. Start the Local runtime to discover and select its models.");
           return;
@@ -313,24 +342,23 @@ export function useDesktopProviderSettings(
         );
       }
     },
-    [requireScope, assertCurrent, loadModels],
+    [requireScope, assertCurrent, currentCredentialScope, loadModels],
   );
 
   const disconnectCredential = useCallback(
     async (credential: ProviderSettingsCredential) => {
       const scope = requireScope();
       const providerId = ProviderIdSchema.parse(credential.providerId);
-      const generation = (scope.credentialGeneration.get(providerId) ?? 0) + 1;
-      scope.credentialGeneration.set(providerId, generation);
+      const { credentialGeneration } = scope.credentials;
+      const generation = (credentialGeneration.get(providerId) ?? 0) + 1;
+      credentialGeneration.set(providerId, generation);
       setLoading((current) => ({ ...current, [providerId]: false }));
       setManageLoading((current) => ({ ...current, [providerId]: false }));
-      const assertCredentialCurrent = () => {
-        assertCurrent(scope);
-        if (scope.credentialGeneration.get(providerId) !== generation) throw new Error("Provider credential changed.");
-      };
       try {
         await window.desktop.credential({ operation: "delete", providerId });
-        assertCredentialCurrent();
+        const current = currentCredentialScope(scope, providerId, generation);
+        if (!current) return;
+        current.inventoryGeneration.set(providerId, (current.inventoryGeneration.get(providerId) ?? 0) + 1);
         setCredentials((current) =>
           current.filter((item) => item.providerId !== providerId),
         );
@@ -344,19 +372,19 @@ export function useDesktopProviderSettings(
         });
         setLoading((current) => ({ ...current, [providerId]: false }));
         setManageLoading((current) => ({ ...current, [providerId]: false }));
-        if (scope.client && selection?.providerId === providerId) {
+        if (current === scope && scope.client && selection?.providerId === providerId) {
           await scope.client.clearProviderSelection();
-          assertCredentialCurrent();
-          setSelection(null);
+          if (active.current === scope && currentCredentialScope(scope, providerId, generation))
+            setSelection(null);
         }
-        setError(null);
+        if (currentCredentialScope(scope, providerId, generation)) setError(null);
       } catch {
-        if (active.current === scope && scope.credentialGeneration.get(providerId) === generation)
+        if (currentCredentialScope(scope, providerId, generation))
           setError("Provider credential could not be disconnected.");
         throw new Error("Provider credential could not be disconnected.");
       }
     },
-    [requireScope, assertCurrent, selection],
+    [requireScope, currentCredentialScope, selection],
   );
 
   const applySessionSelection = useCallback(
