@@ -95,6 +95,7 @@ const config: Configuration = {
   },
   files: ["out/**/*", "package.json"],
   mac: {
+    icon: "resources/icon.icns",
     minimumSystemVersion: minimumMacOSVersion,
     category: "public.app-category.developer-tools",
     target: ["dmg", "zip"],
