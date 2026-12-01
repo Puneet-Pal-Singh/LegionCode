@@ -219,13 +219,15 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     metadataReads.current.seen.add(key);
     void sessions.reload();
   }, [handoff.observe, actualSession, accountKey, sessions.reload]);
+  const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
     <ClientShell>
       <WorkspaceFrame className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
         sidebar={<ThreadSidebar model={sidebarModel} visible={active && sidebarOpen} width={320}
-          collapsibleProjects retainWorkspaceGroups mutationError={sessions.error ?? actionError}
+          collapsibleProjects retainWorkspaceGroups
+          mutationError={actionError === sessions.error ? undefined : actionError ?? undefined}
           onSelect={(id) => navigate(() => sessions.selectSession(id))}
           onCreate={binding ? createNewChat : undefined}
           onAddWorkspace={binding ? openPicker : undefined}
@@ -251,72 +253,76 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           onResize={(delta) => setRightWidth((width) => clampRightSidebarWidth(width + delta))} /> : undefined}
         rightPanelWidth={rightWidth} rightPanelLabel="Saved cloud turn review">
         <WorkspaceSummaryLayout>
-          {sessions.error || actionError ? <ChatErrorNotice message={actionError ?? sessions.error!}
-            remediation="Your saved cloud tasks remain on the hosted service."
-            actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
-          {creationRecovery?.error ? <ChatErrorNotice message={creationRecovery.error}
-            remediation="Recover the same task creation before submitting its kept prompt."
-            actionLabel="Retry unchanged task creation" onOpen={creationRecovery.retryable ? () => void handoff.retryCreation() : undefined} /> : null}
-          {!session && pendingWelcome?.session && pendingWelcome.retryable ? <ChatErrorNotice
-            message="Your kept message belongs to an existing cloud task."
-            remediation="Open that task to send the unchanged message explicitly."
-            actionLabel="Open kept task" onOpen={() => sessions.selectSession(pendingWelcome.session!.id)} /> : null}
-          {captured?.error && captured.phase !== "creation-unconfirmed" ? <ChatErrorNotice message={captured.error}
-            remediation="The unchanged message is retained. Confirm delivery before sending another prompt."
-            actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
-          {binding && workspaceClient && session && runId ? <DesktopHostedConversation
-            client={workspaceClient} binding={binding} session={session} runId={runId}
-            inputQueueCustody={inputQueueCustody}
-            active={active} projectName={projectName} onControllerReady={observe}
-            onAcceptedDraft={(outgoing) => {
-              if (current.current.accountKey !== accountKey) return;
-              settleAcceptedDraft(outgoing);
-            }}
-            onSessionRefresh={sessions.reload}
-            onReviewTurn={openSavedReview}
-            onLatestSavedReview={rememberLatestReview}
-            renderComposer={({ layout, controller, approvalVisible, queuePanel, pendingDelivery, onFollowUpSubmit, canFollowUp }) => <>
-              {queuePanel}
-              {!controller.isSubmitting && captured?.retryable ? <ChatErrorNotice message={captured.phase === "waiting"
-                ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
-                remediation="Retry only the unchanged message, or reload its saved status."
-                actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
-              <DesktopHostedComposer draft={draft} imageDraft={imageDraft} onDraftChange={changeDraft} controls={provider}
-                scopeKey={viewKey} active={active} layout={layout} isHidden={approvalVisible}
-                workspaceBar={layout === "hero" ? renderWorkspaceBar() : undefined}
-                configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}
-                busy={controller.isSubmitting || controller.isStopping || controller.canStop} canStop={controller.canStop} onStop={controller.stop}
-                onConnectProvider={connectProvider} onManageModels={manageModels}
-                unavailableReason={pendingDelivery ? "Confirm the unchanged queued input before sending another."
-                  : !controller.canSubmit && !canFollowUp ? "Read the current cloud task's saved status before sending." : undefined}
-                onFollowUpSubmit={canFollowUp ? (outgoing, selection, delivery) => {
-                  rememberDraft(outgoing);
-                  return onFollowUpSubmit(outgoing, selection, delivery);
-                } : undefined}
-                onSubmit={(outgoing, selection) => {
-                  rememberDraft(outgoing);
-                  setSelections((previous) => ({ ...previous, [draftKey]: selection }));
-                  return handoff.submit(controller, session, outgoing, selection);
-                }} />
-            </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
-            <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openPicker}>
-              {!binding ? <DesktopHostedAccount controls={account} /> : null}
-              <DesktopHostedComposer draft={draft} imageDraft={imageDraft} onDraftChange={changeDraft} controls={provider}
-                active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
-                configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}
-                onConnectProvider={connectProvider} onManageModels={manageModels}
-                unavailableReason={!binding ? "Connect your hosted account before sending."
-                  : session ? "This saved task needs a valid hosted run. Choose another task or start a new chat."
-                  : !workspaceId ? "Choose a hosted project before sending."
-                    : sessions.pendingCreation ? "Confirm the pending cloud task before sending again." : undefined}
-                onSubmit={(outgoing, selection) => {
-                  if (!workspaceId || session) return Promise.resolve(false);
-                  rememberDraft(outgoing);
-                  setSelections((previous) => ({ ...previous, [draftKey]: selection }));
-                  return handoff.submitWelcome(outgoing, selection, workspaceId);
-                }} />
-            </ConversationHero>
-          </div>}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="mx-auto max-h-[40%] w-full max-w-4xl shrink-0 space-y-2 overflow-y-auto px-3 pt-3 empty:hidden sm:px-6">
+              {cloudError ? <ChatErrorNotice message={cloudError}
+                remediation="Your saved cloud tasks remain on the hosted service."
+                actionLabel="Reload cloud tasks" onOpen={() => { setActionError(null); void sessions.reload(); }} /> : null}
+              {creationRecovery?.error ? <ChatErrorNotice message={creationRecovery.error}
+                remediation="Recover the same task creation before submitting its kept prompt."
+                actionLabel="Retry unchanged task creation" onOpen={creationRecovery.retryable ? () => void handoff.retryCreation() : undefined} /> : null}
+              {!session && pendingWelcome?.session && pendingWelcome.retryable ? <ChatErrorNotice
+                message="Your kept message belongs to an existing cloud task."
+                remediation="Open that task to send the unchanged message explicitly."
+                actionLabel="Open kept task" onOpen={() => sessions.selectSession(pendingWelcome.session!.id)} /> : null}
+              {captured?.error && captured.phase !== "creation-unconfirmed" ? <ChatErrorNotice message={captured.error}
+                remediation="The unchanged message is retained. Confirm delivery before sending another prompt."
+                actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
+            </div>
+            {binding && workspaceClient && session && runId ? <DesktopHostedConversation
+              client={workspaceClient} binding={binding} session={session} runId={runId}
+              inputQueueCustody={inputQueueCustody}
+              active={active} projectName={projectName} onControllerReady={observe}
+              onAcceptedDraft={(outgoing) => {
+                if (current.current.accountKey !== accountKey) return;
+                settleAcceptedDraft(outgoing);
+              }}
+              onSessionRefresh={sessions.reload}
+              onReviewTurn={openSavedReview}
+              onLatestSavedReview={rememberLatestReview}
+              renderComposer={({ layout, controller, approvalVisible, queuePanel, pendingDelivery, onFollowUpSubmit, canFollowUp }) => <>
+                {queuePanel}
+                {!controller.isSubmitting && captured?.retryable ? <ChatErrorNotice message={captured.phase === "waiting"
+                  ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
+                  remediation="Retry only the unchanged message, or reload its saved status."
+                  actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
+                <DesktopHostedComposer draft={draft} imageDraft={imageDraft} onDraftChange={changeDraft} controls={provider}
+                  scopeKey={viewKey} active={active} layout={layout} isHidden={approvalVisible}
+                  workspaceBar={layout === "hero" ? renderWorkspaceBar() : undefined}
+                  configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}
+                  busy={controller.isSubmitting || controller.isStopping || controller.canStop} canStop={controller.canStop} onStop={controller.stop}
+                  onConnectProvider={connectProvider} onManageModels={manageModels}
+                  unavailableReason={pendingDelivery ? "Confirm the unchanged queued input before sending another."
+                    : !controller.canSubmit && !canFollowUp ? "Read the current cloud task's saved status before sending." : undefined}
+                  onFollowUpSubmit={canFollowUp ? (outgoing, selection, delivery) => {
+                    rememberDraft(outgoing);
+                    return onFollowUpSubmit(outgoing, selection, delivery);
+                  } : undefined}
+                  onSubmit={(outgoing, selection) => {
+                    rememberDraft(outgoing);
+                    setSelections((previous) => ({ ...previous, [draftKey]: selection }));
+                    return handoff.submit(controller, session, outgoing, selection);
+                  }} />
+              </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
+              <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openPicker}>
+                {!binding ? <DesktopHostedAccount controls={account} /> : null}
+                <DesktopHostedComposer draft={draft} imageDraft={imageDraft} onDraftChange={changeDraft} controls={provider}
+                  active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
+                  configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}
+                  onConnectProvider={connectProvider} onManageModels={manageModels}
+                  unavailableReason={!binding ? "Connect your hosted account before sending."
+                    : session ? "This saved task needs a valid hosted run. Choose another task or start a new chat."
+                    : !workspaceId ? "Choose a hosted project before sending."
+                      : sessions.pendingCreation ? "Confirm the pending cloud task before sending again." : undefined}
+                  onSubmit={(outgoing, selection) => {
+                    if (!workspaceId || session) return Promise.resolve(false);
+                    rememberDraft(outgoing);
+                    setSelections((previous) => ({ ...previous, [draftKey]: selection }));
+                    return handoff.submitWelcome(outgoing, selection, workspaceId);
+                  }} />
+              </ConversationHero>
+            </div>}
+          </div>
         </WorkspaceSummaryLayout>
       </WorkspaceFrame>
     </ClientShell>
