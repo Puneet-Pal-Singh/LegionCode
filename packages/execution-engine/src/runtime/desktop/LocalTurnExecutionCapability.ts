@@ -29,6 +29,11 @@ export type LocalQuiescentWorker = WorkerProtocolPort &
 
 export interface LocalCapturedExecutionPorts {
   readonly worker: LocalQuiescentWorker;
+  /** Prove the original producers are pristine for the fresh baseline and
+   * return the active authority signal to check at invocation. */
+  readonly proveStartCapture?: (
+    attempt: LocalTurnAttemptIdentity,
+  ) => Promise<AbortSignal | null>;
   readonly gitSnapshots: RuntimeGitSnapshotPort;
   readonly turnArtifacts: RuntimeTurnArtifactPort;
   readonly mutationLease: LocalMutationLease;

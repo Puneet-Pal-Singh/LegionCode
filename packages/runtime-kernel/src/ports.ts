@@ -155,6 +155,8 @@ export interface RuntimeGitSnapshotPort {
     };
     readonly snapshotKey: string;
   }): Promise<RuntimeGitWorkspaceSnapshot>;
+  /** Baseline capture for a fresh begin(), before this attempt can dispatch tools. */
+  captureStartSnapshot?: RuntimeGitSnapshotPort["captureSnapshot"];
   captureResumeSnapshot?(input: {
     readonly workspace: {
       readonly runId: Run["id"];
