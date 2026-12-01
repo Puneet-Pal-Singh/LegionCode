@@ -28,6 +28,7 @@ import { LocalProviderPreferences } from "./local-provider-preferences.js";
 import { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
 import { LocalChatMediaStore } from "./local-chat-media-store.js";
 import { LocalChatMediaReads } from "./local-chat-media-reads.js";
+import { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
 import { LocalLifecycleReplay } from "./local-lifecycle-replay.js";
 import type { LocalTurnMediaPort } from "./local-turn-media.js";
 
@@ -287,6 +288,7 @@ async function handleRequest(
     localTurnArtifactCommitService: artifactCommits,
     hostedThreadInputOperationsService: threadInputs,
     threadService,
+    localSubagentGraphReadsService: new LocalSubagentGraphReads(workspaceService, persistence.childResults),
     localLifecycleReplayService: new LocalLifecycleReplay(persistence, threadService),
   };
   const boundaryFailure = validateAppServerHttpBoundary(baseInput, composition);

@@ -1,3 +1,5 @@
+import type { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
+import { LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES, LOCAL_SUBAGENT_REQUESTS_MAX_RESPONSE_BYTES } from "./local-subagent-graph-schema.js";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
@@ -157,6 +159,7 @@ export type AppServerComposition = {
   hostedThreadInputOperationsService?: {
     execute(command: ThreadInputCommand): Promise<AppServerMethodOutcome>;
   };
+  localSubagentGraphReadsService?: Pick<LocalSubagentGraphReads, "readGraph" | "readRequests">;
   localLifecycleReplayService?: {
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     readLifecycleEventChunk?(params: ReadLifecycleEventChunkRequest): Promise<ReadLifecycleEventChunkResponse>;
@@ -300,6 +303,11 @@ export async function handleAppServerHttpRequest(
       ok: true,
       result,
     });
+    const subagentBudget = request.method === "thread/subagentGraph" ? LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES
+      : request.method === "thread/subagentRequests" ? LOCAL_SUBAGENT_REQUESTS_MAX_RESPONSE_BYTES : null;
+    if (subagentBudget !== null && appServerJsonByteLength(response) > subagentBudget) {
+      throw new AppServerOperationError(503, "server_unavailable", "Local subagent page exceeds the supported response size");
+    }
     if ((request.method === "thread/history" || request.method === "turn/lifecycleEvents" || request.method === "turn/lifecycleEventChunk") &&
         appServerJsonByteLength(response) > APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES) {
       throw new AppServerOperationError(503, "server_unavailable",
@@ -468,6 +476,14 @@ async function dispatch(
     case "thread/input/start": {
       if (!composition.hostedThreadInputOperationsService) throw new Error("unsupported");
       return composition.hostedThreadInputOperationsService.execute(request.params);
+    }
+    case "thread/subagentGraph": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.readGraph(request.params);
+    }
+    case "thread/subagentRequests": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.readRequests(request.params);
     }
     case "turn/lifecycleEvents": {
       if (composition.environment === "local") {
