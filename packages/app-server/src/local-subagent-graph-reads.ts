@@ -5,10 +5,11 @@ import { LOCAL_USER_ID } from "./local-threads.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
 import type { LocalLifecycleReplay } from "./local-lifecycle-replay.js";
 import { AppServerOperationError } from "./server.js";
-import type {
-  LocalSubagentGraphParams, LocalSubagentGraphResult,
-  LocalSubagentRequestsParams, LocalSubagentRequestsResult,
-  LocalSubagentLifecycleEventsParams, LocalSubagentLifecycleEventChunkParams,
+import {
+  LOCAL_SUBAGENT_EMBEDDED_REQUEST_LIMIT,
+  type LocalSubagentGraphParams, type LocalSubagentGraphResult,
+  type LocalSubagentRequestsParams, type LocalSubagentRequestsResult,
+  type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams,
 } from "./local-subagent-graph-schema.js";
 
 type GraphStore = LocalPersistence["childResults"];
@@ -41,18 +42,18 @@ export class LocalSubagentGraphReads {
     if (!existing) validatorsByGraph.set(graph, this.validators);
   }
 
-  async readGraph({ limit, after, validator, ...scope }: LocalSubagentGraphParams): Promise<LocalSubagentGraphResult> {
+  async readGraph({ limit, after, validator, includeRequests, ...scope }: LocalSubagentGraphParams): Promise<LocalSubagentGraphResult> {
     const prior = !after && validator ? this.validators.get(validator) : undefined;
     let accepted: PageValidator | undefined;
     let grantIsCurrent: (() => boolean) | undefined;
     const page = await this.read<LocalSubagentGraphResult>(scope, async (input, isCurrent) => {
       grantIsCurrent = isCurrent;
       const { userId, workspaceId, threadId, runId, turnId, runAttemptId } = input.root;
-      const key = JSON.stringify([userId, workspaceId, threadId, runId, turnId, runAttemptId, input.rootEpoch, limit]);
+      const key = JSON.stringify([userId, workspaceId, threadId, runId, turnId, runAttemptId, input.rootEpoch, limit, includeRequests === true]);
       const result = await this.graph.readGraph(input, {
         limit, after: after && { ...after, epoch: input.rootEpoch },
         unchangedRevision: prior?.key === key && this.validatorIsCurrent(prior) ? prior.revision : undefined,
-      });
+      }, includeRequests ? LOCAL_SUBAGENT_EMBEDDED_REQUEST_LIMIT : undefined);
       if (result.status === "unchanged" && validator)
         return { status: "unchanged", validator, revision: result.revision };
       if (result.status !== "available") return { status: result.status === "unchanged" ? "unavailable" : result.status };
@@ -69,12 +70,13 @@ export class LocalSubagentGraphReads {
           resultState: child.result?.state ?? null,
         })),
         next: page.next && publicCursor(page.next),
+        ...(page.pendingRequests === undefined ? {} : { pendingRequests: publicRequests(page.pendingRequests) }),
       };
     });
     if (grantIsCurrent) requireCurrentGrant(grantIsCurrent());
     if (page.status === "unchanged") {
       if (prior && this.validatorIsCurrent(prior)) return page;
-      return this.readGraph({ ...scope, limit, after, validator: null });
+      return this.readGraph({ ...scope, limit, after, includeRequests, validator: null });
     }
     if (page.status !== "available" || !accepted || !this.validatorIsCurrent(accepted)) return page;
     for (const [token, entry] of this.validators) {
@@ -96,11 +98,7 @@ export class LocalSubagentGraphReads {
   async readRequests({ limit, after, ...scope }: LocalSubagentRequestsParams): Promise<LocalSubagentRequestsResult> {
     return this.read(scope, async (input) => {
       const page = await this.graph.readGraphPendingRequests(input, { limit, after: after && { ...after, epoch: input.rootEpoch } });
-      if (page.status !== "available") return { status: page.status };
-      return {
-        status: page.status, revision: page.revision, coverage: page.coverage, requests: page.requests,
-        next: page.next && { ...publicCursor(page.next), sequence: page.next.sequence },
-      };
+      return publicRequests(page);
     });
   }
 
@@ -184,4 +182,12 @@ type Cursor = NonNullable<Extract<LocalSubagentGraphResult, { status: "available
 function publicCursor(value: Cursor): Cursor {
   const { root, attemptId, revision, turnId } = value;
   return { root, attemptId, revision, turnId };
+}
+
+function publicRequests(page: Awaited<ReturnType<GraphStore["readGraphPendingRequests"]>>): LocalSubagentRequestsResult {
+  if (page.status !== "available") return { status: page.status };
+  return {
+    status: page.status, revision: page.revision, coverage: page.coverage, requests: page.requests,
+    next: page.next && { ...publicCursor(page.next), sequence: page.next.sequence },
+  };
 }

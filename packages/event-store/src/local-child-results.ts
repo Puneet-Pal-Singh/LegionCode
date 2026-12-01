@@ -284,7 +284,11 @@ export class LocalChildResults {
   }
 
   /** Bounded private custody view. Pre-projection roots require a separate recovery path. */
-  async readGraph(value: RootInput, input: z.input<typeof LocalChildGraphPageSchema>) {
+  async readGraph(
+    value: RootInput,
+    input: z.input<typeof LocalChildGraphPageSchema>,
+    embeddedRequestLimit?: number,
+  ) {
     const exact = RootInputSchema.parse(value);
     const page = LocalChildGraphPageSchema.parse(input);
     return this.guard(() => this.database.transaction(() => {
@@ -312,9 +316,16 @@ export class LocalChildResults {
         };
       };
 
+      const pendingRequests = embeddedRequestLimit === undefined ? undefined : this.readPendingRequestsWithin(
+        root, rootWorkerId, LocalChildGraphRequestPageSchema.parse({ limit: embeddedRequestLimit, after: null }),
+      );
+      if (pendingRequests?.status === "available" && pendingRequests.revision !== graph.revision)
+        throw conflict("Pending requests do not match the canonical graph revision");
+
       return {
         status: "available",
         revision: graph.revision,
+        ...(pendingRequests === undefined ? {} : { pendingRequests }),
         root: { scope: root.root, seal: root.seal, ...readMember(graph.rootMember, root.root, rootWorkerId) },
         children: graph.children.map((row) => {
           const binding = this.readBinding(bindingKey(row.turn_id));
@@ -339,18 +350,26 @@ export class LocalChildResults {
     return this.guard(() => this.database.transaction(() => {
       const root = this.requireRoot(exact);
       const workerId = this.requireGraphWorkerId(root.root);
-      const pending = this.graph.readPendingRequests(root.root, root.rootEpoch, root.seal === "stopped", workerId, page);
-      if (pending.status !== "available") return pending;
-      for (const turnId of new Set(pending.requests.map((request) => request.turnId))) {
-        if (turnId === root.root.turnId) continue;
-        const binding = this.readBinding(bindingKey(turnId));
-        if (!binding || !same(binding.root, root.root) || !same(binding.parent, root.root) ||
-            binding.rootEpoch !== root.rootEpoch)
-          throw conflict("Pending request has no exact persisted delegation");
-        this.graph.requireRequestMember(root.root, binding.child, this.requireGraphWorkerId(binding.child));
-      }
-      return pending;
+      return this.readPendingRequestsWithin(root, workerId, page);
     })());
+  }
+
+  private readPendingRequestsWithin(
+    root: z.infer<typeof RootRecordSchema>,
+    workerId: string,
+    page: z.infer<typeof LocalChildGraphRequestPageSchema>,
+  ) {
+    const pending = this.graph.readPendingRequests(root.root, root.rootEpoch, root.seal === "stopped", workerId, page);
+    if (pending.status !== "available") return pending;
+    for (const turnId of new Set(pending.requests.map((request) => request.turnId))) {
+      if (turnId === root.root.turnId) continue;
+      const binding = this.readBinding(bindingKey(turnId));
+      if (!binding || !same(binding.root, root.root) || !same(binding.parent, root.root) ||
+          binding.rootEpoch !== root.rootEpoch)
+        throw conflict("Pending request has no exact persisted delegation");
+      this.graph.requireRequestMember(root.root, binding.child, this.requireGraphWorkerId(binding.child));
+    }
+    return pending;
   }
 
   projectChildGraphWithin(event: LifecycleEvent): void {
