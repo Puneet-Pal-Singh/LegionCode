@@ -1,4 +1,4 @@
-import { EventIdSchema, type LocalWorkspaceGrant, type LifecycleEvent } from "@repo/platform-protocol";
+import { EventIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { LOCAL_USER_ID } from "./local-threads.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
@@ -15,7 +15,7 @@ type Scope = Omit<Parameters<GraphStore["resolveGraphRoot"]>[0], "userId">;
 
 export class LocalSubagentGraphReads {
   constructor(
-    private readonly workspace: Pick<LocalWorkspaceService, "getAuthorized">,
+    private readonly workspace: Pick<LocalWorkspaceService, "openSubagentReadGrant">,
     private readonly graph: Pick<GraphStore, "resolveGraphRoot" | "readGraph" | "readGraphPendingRequests" | "resolveGraphTranscript">,
     private readonly lifecycle: Pick<LocalLifecycleReplay, "replayScoped" | "readChunkScoped">,
   ) {}
@@ -90,8 +90,8 @@ export class LocalSubagentGraphReads {
     scope: Scope,
     operation: (input: Extract<ReturnType<GraphStore["resolveGraphRoot"]>, { status: "available" }>["input"]) => Promise<T>,
   ): Promise<T | { status: "unavailable" }> {
-    const grant = await this.workspace.getAuthorized(scope.workspaceId);
-    if (!grant || grant.workspaceId !== scope.workspaceId || grant.readiness !== "ready") throw notFound();
+    const grant = await this.workspace.openSubagentReadGrant(scope.workspaceId);
+    if (!grant?.isCurrent()) throw notFound();
     try {
       const resolved = this.graph.resolveGraphRoot({ ...scope, userId: LOCAL_USER_ID });
       if (resolved.status === "not_found") throw notFound();
@@ -100,16 +100,13 @@ export class LocalSubagentGraphReads {
       if (error instanceof AppServerOperationError) throw error;
       throw new AppServerOperationError(503, "server_unavailable", "Local subagent data is unavailable");
     } finally {
-      await this.assertCurrentGrant(grant);
+      requireCurrentGrant(await grant.recheck() && grant.isCurrent());
     }
   }
+}
 
-  private async assertCurrentGrant(grant: LocalWorkspaceGrant): Promise<void> {
-    const current = await this.workspace.getAuthorized(grant.workspaceId);
-    if (!current || current.readiness !== "ready" || current.workspaceId !== grant.workspaceId ||
-        current.repositoryIdentity !== grant.repositoryIdentity || current.grantedAt !== grant.grantedAt)
-      throw notFound();
-  }
+function requireCurrentGrant(current: boolean): void {
+  if (!current) throw notFound();
 }
 
 function notFound(): AppServerOperationError {
