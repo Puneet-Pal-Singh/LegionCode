@@ -360,6 +360,7 @@ export function ManageModelsDialog({
                           aria-expanded={isExpanded}
                           aria-controls={modelListId}
                           aria-label={`${group.displayName} models`}
+                          aria-describedby={`${modelListId}-counts`}
                           onClick={() => setExpandedProviders((current) => ({
                             ...current,
                             [group.providerId]: !(current[group.providerId] ?? expandByDefault),
@@ -372,7 +373,7 @@ export function ManageModelsDialog({
                             <span className="block text-sm font-medium text-neutral-300">
                               {group.displayName}
                             </span>
-                            <span className="mt-0.5 block text-xs text-neutral-500">
+                            <span id={`${modelListId}-counts`} className="mt-0.5 block text-xs text-neutral-500">
                               {visibleSet?.size ?? group.models.length} enabled ·{" "}
                               {group.models.length} discovered
                             </span>
