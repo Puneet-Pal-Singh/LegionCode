@@ -173,6 +173,7 @@ export function DesktopWorkspaceBootstrapHero({
   onRetryThreads,
   onChoose,
   onRetry,
+  onRetryRetainedSelection,
   canChoose,
   canRetry,
   showProjectChip = true,
@@ -185,6 +186,7 @@ export function DesktopWorkspaceBootstrapHero({
   onRetryThreads: () => void;
   onChoose: () => void;
   onRetry: () => void;
+  onRetryRetainedSelection?: () => void;
   canChoose: boolean;
   canRetry: boolean;
   showProjectChip?: boolean;
@@ -201,6 +203,12 @@ export function DesktopWorkspaceBootstrapHero({
           remediation="Try loading the saved workspace again."
           actionLabel="Retry"
           onOpen={canRetry ? onRetry : undefined}
+        />
+      ) : onRetryRetainedSelection ? (
+        <ChatErrorNotice
+          message="Project access could not be confirmed."
+          actionLabel="Retry"
+          onOpen={canRetry ? onRetryRetainedSelection : undefined}
         />
       ) : workspace && workspace.readiness !== "ready" ? (
         canChoose ? (
