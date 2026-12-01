@@ -415,9 +415,9 @@ export function useDesktopProviderSettings(
       if (!scope.grant || !scope.preferences) return;
       // Admit synchronously, before React can render the busy state. Every admitted
       // edit reads the project owner again, never a stale React render.
+      if (scope.visibilityPending === 0) setVisibilitySaveError(undefined);
       scope.visibilityPending += 1;
       setVisibilityBusy(true);
-      setVisibilitySaveError(undefined);
       scope.visibilityQueue = scope.visibilityQueue.then(async () => {
         assertCurrent(scope);
         const grant = await currentPreferenceScope(scope, assertCurrent);
@@ -429,10 +429,9 @@ export function useDesktopProviderSettings(
         assertCurrent(scope);
         scope.preferences = value;
         setPreferences(value);
-        setVisibilitySaveError(undefined);
       }).catch(() => {
         if (active.current === scope)
-          setVisibilitySaveError("Could not confirm model visibility for this project. Retry; if project access changed, restore it and reopen settings.");
+          setVisibilitySaveError("Could not confirm model visibility. Try again or reopen the project if access changed.");
       }).finally(() => {
         scope.visibilityPending -= 1;
         if (active.current === scope) setVisibilityBusy(scope.visibilityPending > 0);
@@ -451,10 +450,10 @@ export function useDesktopProviderSettings(
     (providerId: string, modelId: string) => {
       const discovered = (manageModels[providerId] ?? models[providerId] ?? []).map((model) => model.id);
       const displayed = preferences?.visibleModelIds[providerId];
-      const desiredVisible = displayed === undefined || displayed.includes(modelId) ? false : true;
+      const desiredVisible = !(displayed?.includes(modelId) ?? true);
       queueVisibility(providerId, (currentPreferences) => {
         const current = new Set(currentPreferences.visibleModelIds[providerId] ?? discovered);
-        // Retrying an unacknowledged save repeats intent; it must not invert a committed edit.
+        // Retry the displayed intent even if the previous save committed without a response.
         if (desiredVisible) current.add(modelId);
         else current.delete(modelId);
         return [...current];
@@ -509,7 +508,7 @@ export function useDesktopProviderSettings(
     visibilitySaveError,
     visibilityUnavailableReason: visibilityBusy
       ? "Saving model visibility…"
-      : visibilityError,
+      : visibilityError ?? (client && !preferences ? "Loading model visibility…" : undefined),
     credentialValidationUnavailableReason: unsupportedValidation,
   };
 }

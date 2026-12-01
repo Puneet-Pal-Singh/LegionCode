@@ -186,6 +186,7 @@ export interface ManageModelsDialogProps {
   onSetProviderVisibleModels: (providerId: string, modelIds: string[]) => void;
   onConnectProvider?: () => void;
   visibilityUnavailableReason?: string;
+  visibilitySaveError?: string;
   guidanceBanner?: {
     title: string;
     description: string;
@@ -209,6 +210,7 @@ export function ManageModelsDialog({
   onConnectProvider,
   guidanceBanner = null,
   visibilityUnavailableReason,
+  visibilitySaveError,
 }: ManageModelsDialogProps): React.ReactElement | null {
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
@@ -297,6 +299,11 @@ export function ManageModelsDialog({
           {visibilityUnavailableReason ? (
             <p role="status" className="mb-4 text-sm text-neutral-400">
               {visibilityUnavailableReason}
+            </p>
+          ) : null}
+          {visibilitySaveError ? (
+            <p role="alert" className="mb-3 text-sm text-red-300">
+              {visibilitySaveError}
             </p>
           ) : null}
           {guidanceBanner ? (
