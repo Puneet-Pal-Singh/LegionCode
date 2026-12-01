@@ -538,9 +538,9 @@ export function HeroComposer({
   showProjectChip?: boolean;
 }) {
   return (
-    <div className="mx-auto flex min-h-full min-w-0 w-full max-w-4xl items-center justify-center py-8">
+    <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full max-w-4xl items-center justify-center py-8">
       <div className="min-w-0 w-full">
-        <h1 className="mb-5 text-center text-3xl font-semibold tracking-tight text-zinc-100 sm:text-5xl">
+        <h1 className="lc-composer-hero-heading mb-5 text-center text-3xl font-semibold tracking-tight text-zinc-100 sm:text-5xl">
           What should we build{projectName ? " in " : "?"}
           {projectName ? (
             <button
