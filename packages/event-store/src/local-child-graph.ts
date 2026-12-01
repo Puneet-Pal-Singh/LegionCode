@@ -226,6 +226,7 @@ export class LocalChildGraph {
     rootStopped: boolean,
     workerId: string,
     { after, limit }: z.infer<typeof LocalChildGraphRequestPageSchema>,
+    { childOnly = false }: { childOnly?: boolean } = {},
   ) {
     const head = this.database.prepare(`SELECT roots.revision, members.*
       FROM local_child_graph_request_roots request_roots
@@ -238,7 +239,7 @@ export class LocalChildGraph {
     this.assertCanonicalMember(root, root, head, workerId);
     const { revision } = head;
     const terminal = rootStopped || isTerminalEvidence(head.execution_evidence);
-    if (after && (after.root !== root.turnId || after.attemptId !== root.runAttemptId ||
+    if (after && (childOnly || after.root !== root.turnId || after.attemptId !== root.runAttemptId ||
         after.epoch !== epoch || after.revision !== revision || terminal ||
         !this.database.prepare(`SELECT 1 FROM local_child_graph_requests
           WHERE root_turn_id=? AND turn_id=? AND sequence=?`).get(root.turnId, after.turnId, after.sequence)))
@@ -246,7 +247,8 @@ export class LocalChildGraph {
     const coverage = { rootAfterSequence: head.coverage_start, childrenAfterSequence: 0 } as const;
     const rows = terminal ? [] : this.database.prepare(`SELECT turn_id AS turnId, item_id AS itemId, event_id AS eventId,
         sequence, kind, request_id AS requestId FROM local_child_graph_requests
-      WHERE root_turn_id=? AND (turn_id,sequence)>(?,?) ORDER BY turn_id,sequence LIMIT ?`)
+      WHERE root_turn_id=? AND (turn_id,sequence)>(?,?)
+        ${childOnly ? "AND turn_id<>root_turn_id" : ""} ORDER BY turn_id,sequence LIMIT ?`)
       .all(root.turnId, after?.turnId ?? "", after?.sequence ?? 0, limit + 1);
     const requests = rows.slice(0, limit).map((row) => PendingRequestSchema.parse(row));
     const canonicalRequest = this.database.prepare(`SELECT 1 FROM events

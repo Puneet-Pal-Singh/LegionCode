@@ -318,6 +318,7 @@ export class LocalChildResults {
 
       const pendingRequests = embeddedRequestLimit === undefined ? undefined : this.readPendingRequestsWithin(
         root, rootWorkerId, LocalChildGraphRequestPageSchema.parse({ limit: embeddedRequestLimit, after: null }),
+        { childOnly: true },
       );
       if (pendingRequests?.status === "available" && pendingRequests.revision !== graph.revision)
         throw conflict("Pending requests do not match the canonical graph revision");
@@ -358,8 +359,9 @@ export class LocalChildResults {
     root: z.infer<typeof RootRecordSchema>,
     workerId: string,
     page: z.infer<typeof LocalChildGraphRequestPageSchema>,
+    options?: { childOnly: true },
   ) {
-    const pending = this.graph.readPendingRequests(root.root, root.rootEpoch, root.seal === "stopped", workerId, page);
+    const pending = this.graph.readPendingRequests(root.root, root.rootEpoch, root.seal === "stopped", workerId, page, options);
     if (pending.status !== "available") return pending;
     for (const turnId of new Set(pending.requests.map((request) => request.turnId))) {
       if (turnId === root.root.turnId) continue;
