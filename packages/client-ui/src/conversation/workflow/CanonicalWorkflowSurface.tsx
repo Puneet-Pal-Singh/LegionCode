@@ -42,6 +42,7 @@ export function CanonicalWorkflowSurface({
       data-phase={projection.phase}
       data-terminal-state={terminal?.state ?? undefined}
       className="max-w-full"
+      onFocusCapture={terminal ? undefined : () => setExpanded(true)}
     >
       <WorkflowSummaryButton
         expanded={expanded}
