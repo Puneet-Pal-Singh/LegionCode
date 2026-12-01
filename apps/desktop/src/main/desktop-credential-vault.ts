@@ -51,8 +51,9 @@ export class DesktopCredentialVault implements CredentialVault {
 
   async status(providerId: ProviderId): Promise<"present" | "missing" | "unavailable"> {
     try {
-      await this.getApiKey(providerId);
-      return (await this.hasCredential(providerId)) ? "present" : "missing";
+      // A settings panel reopened during a save should see the settled write.
+      await this.writes;
+      return (await this.isConnected(providerId)) ? "present" : "missing";
     } catch {
       return "unavailable";
     }
@@ -127,11 +128,6 @@ export class DesktopCredentialVault implements CredentialVault {
 
   async isConnected(providerId: ProviderId): Promise<boolean> {
     return (await this.getApiKey(providerId)) !== null;
-  }
-
-  private async hasCredential(providerId: ProviderId): Promise<boolean> {
-    const file = await this.loadRaw();
-    return Object.hasOwn(file.credentials, providerId);
   }
 
   /** Trusted main-process read: key and endpoint configuration come from one encrypted value.
