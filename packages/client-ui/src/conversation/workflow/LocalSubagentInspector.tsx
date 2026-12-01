@@ -23,6 +23,13 @@ const evidence: Record<Member["executionEvidence"], string> = {
   interrupted: "Interrupted",
 };
 
+const resultDelivery: Record<NonNullable<Member["resultState"]>, string> = {
+  pending: "Result queued",
+  consuming: "Result claimed",
+  consumed: "Result delivered",
+  cancelled: "Result delivery cancelled",
+};
+
 export function LocalSubagentInspector({ client, scope }: { client: Client; scope: Scope }) {
   const [opened, setOpened] = useState<{ client: Client; scope: Scope } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -132,6 +139,9 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
       ) : null}
       {page?.status === "available" ? (
         <>
+          {page.root.seal === "stopped" ? (
+            <p className="text-sm text-zinc-400">Stop requested. New subagent admissions are closed.</p>
+          ) : null}
           <ul aria-label="Attached local subagents" className="space-y-2">
             {page.children.map((member) => (
               <li key={member.delegationId} className="flex flex-wrap items-center gap-2">
@@ -144,6 +154,9 @@ function GraphPage({ client, scope, onClose }: { client: Client; scope: Scope; o
                   Transcript <span className="break-all font-mono">{member.scope.turnId}</span>
                 </button>
                 <span className="text-xs text-zinc-400">{evidence[member.executionEvidence]}</span>
+                {member.resultState !== null ? (
+                  <span className="text-xs text-zinc-400">{resultDelivery[member.resultState]}</span>
+                ) : null}
               </li>
             ))}
           </ul>
