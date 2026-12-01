@@ -25,6 +25,7 @@ export {
   type ConversationLifecycleContinuationStatus,
   type ConversationLifecycleProjectionBindings,
 } from "./platform/conversation-lifecycle.js";
+export { createLocalSubagentGraphReadOwner, followLocalSubagentGraph } from "./platform/local-subagent-graph-continuation.js";
 export {
   acquireSubmissionAttempt,
   findSubmissionAttempt,
