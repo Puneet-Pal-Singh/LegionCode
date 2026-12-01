@@ -80,7 +80,7 @@ function GraphPage({ client, scope, owner, transcriptDrain, onClose }: {
     const continuation = followLocalSubagentGraph({
       client, scope, owner,
       visible: () => document.visibilityState !== "hidden",
-      includeRequests: () => selection.current === null,
+      includeRequests: () => true,
       publish(graph, pending, busy, completeFirstPage) {
         setPage(graph);
         setRequests(pending);
@@ -154,7 +154,6 @@ function GraphPage({ client, scope, owner, transcriptDrain, onClose }: {
                     else {
                       const childSelection = { member, row: event.currentTarget };
                       selection.current = childSelection;
-                      setRequests(null);
                       setSelected(childSelection);
                     }
                   }}>
@@ -175,13 +174,12 @@ function GraphPage({ client, scope, owner, transcriptDrain, onClose }: {
           sequenceHint={page?.status === "available" ? page.children.find((child) =>
             child.delegationId === selected.member.delegationId && sameScope(child.scope, selected.member.scope))?.sequence : undefined}
           onClose={closeChild} />
-      ) : (
-        <LocalSubagentRequests page={page?.status === "available" && requests?.revision === page.revision ? requests : null}
-          suppressed={page?.status === "available" && (page.root.seal === "stopped" ||
-            ["attempt_terminal", "completed", "failed", "interrupted"].includes(page.root.executionEvidence))}
-          rootTurnId={scope.turnId} loading={loading} buttonClassName={button}
-          load={(after) => { void following.current?.requests(after); }} />
-      )}
+      ) : null}
+      <LocalSubagentRequests page={page?.status === "available" && requests?.revision === page.revision ? requests : null}
+        suppressed={page?.status === "available" && (page.root.seal === "stopped" ||
+          ["attempt_terminal", "completed", "failed", "interrupted"].includes(page.root.executionEvidence))}
+        rootTurnId={scope.turnId} loading={loading} buttonClassName={button}
+        load={(after) => { void following.current?.requests(after); }} />
     </div>
   );
 }
