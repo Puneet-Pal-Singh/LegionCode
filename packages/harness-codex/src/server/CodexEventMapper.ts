@@ -136,6 +136,48 @@ const spawnStatuses: Readonly<Record<string, ObservedDelegation["status"]>> = {
   interrupted: "interrupted",
 };
 
+const waitState = z.object({
+  status: z.enum(["pendingInit", "running", "interrupted", "completed", "errored", "shutdown", "notFound"]),
+  message: z.string().nullable().optional(),
+});
+const wait = nativeIdentity.extend({
+  item: z.object({
+    id: z.string().min(1).max(256),
+    type: z.literal("collabAgentToolCall"),
+    tool: z.literal("wait"),
+    status: z.enum(["completed", "failed"]),
+    senderThreadId: childId,
+    receiverThreadIds: z.array(childId).max(256),
+    agentsStates: z.unknown(),
+  }),
+});
+
+export function codexWaitDelegations(raw: unknown, attempt: string): ObservedDelegation[] {
+  const evidence = wait.safeParse(raw);
+  if (!evidence.success) return [];
+  const { threadId, item } = evidence.data;
+  const { senderThreadId, receiverThreadIds, agentsStates } = item;
+  if (typeof agentsStates !== "object" || agentsStates === null || Array.isArray(agentsStates)) return [];
+  const targets = new Set(receiverThreadIds);
+  const entries = Object.entries(agentsStates);
+  if (senderThreadId !== threadId || targets.has(threadId) ||
+      targets.size !== receiverThreadIds.length || entries.length !== targets.size)
+    return [];
+
+  const delegations: ObservedDelegation[] = [];
+  let failed = false;
+  for (const [id, rawState] of entries) {
+    const state = waitState.safeParse(rawState);
+    if (!targets.has(id) || !state.success) return [];
+    const { status } = state.data;
+    if (status === "errored" || status === "notFound") failed = true;
+    if (status === "completed" || status === "errored" || status === "interrupted")
+      delegations.push(observedCodexChild(attempt, id, status === "errored" ? "failed" : status, null));
+  }
+  if (failed !== (item.status === "failed")) return [];
+  return delegations.sort((a, b) => a.providerChildId < b.providerChildId ? -1 : 1);
+}
+
 function codexDelegation(
   item: { type: string },
   parentId: string,
@@ -172,6 +214,16 @@ function codexDelegation(
     return null;
   }
   if (providerChildId === parentId) return null;
+  return observedCodexChild(attempt, providerChildId, status, reportedModel, reportedMetadata);
+}
+
+function observedCodexChild(
+  attempt: string,
+  providerChildId: string,
+  status: ObservedDelegation["status"],
+  reportedModel: string | null,
+  reportedMetadata: Pick<ObservedDelegation, "reportedAgentPath" | "reportedReasoningEffort"> = {},
+): ObservedDelegation {
   const provider = "codex";
   return {
     delegationId: DelegationIdSchema.parse(

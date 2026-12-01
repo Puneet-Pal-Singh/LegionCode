@@ -24,6 +24,7 @@ import { CodexNativeSession } from "./CodexNativeSession.js";
 import {
   codexEventPayload,
   codexItemId,
+  codexWaitDelegations,
   nativeIdentity,
 } from "./CodexEventMapper.js";
 import { codexQuestion } from "./CodexQuestionMapper.js";
@@ -213,6 +214,7 @@ export class CodexDriver implements HarnessDriver {
           : payload;
       await observe({ session, externalTurnId, payload: owned });
     };
+    const observedChildren = new Map<string, string>();
     const notification = (method: string, raw: unknown) => {
       try {
         if (authentication.observeNotification(method, raw)) return;
@@ -350,7 +352,26 @@ export class CodexDriver implements HarnessDriver {
             finalOutput += payload.text;
           }
         }
-        if (payload) await emit(payload);
+        if (payload) {
+          await emit(payload);
+          if (payload.kind === "delegation_observed") {
+            const { providerChildId, status } = payload.delegation;
+            if (observedChildren.has(providerChildId)) {
+              if (status !== "unknown") observedChildren.set(providerChildId, status);
+            } else if (observedChildren.size < 4096) {
+              observedChildren.set(providerChildId, status);
+            }
+          }
+        }
+        if (method === "item/completed") {
+          for (const delegation of codexWaitDelegations(raw, selection.runAttemptId)) {
+            const { providerChildId, status } = delegation;
+            const previous = observedChildren.get(providerChildId);
+            if (previous === undefined || previous === status) continue;
+            await emit({ kind: "delegation_observed", delegation });
+            observedChildren.set(providerChildId, status);
+          }
+        }
       });
     };
     const request = (raw: CodexServerRequest) => {
