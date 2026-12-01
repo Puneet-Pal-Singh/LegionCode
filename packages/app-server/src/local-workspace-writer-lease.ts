@@ -27,7 +27,7 @@ export interface LocalWorkspaceWriterAuthority extends LocalMutationLease {
   /** Final capture/publication only; never substitutes for active tool authority. */
   readonly settlementSignal: AbortSignal;
   trackProcess(execution: SingleProcessMacExecution): void;
-  trackFilesystem(execution: NativeFilesystemExecution): void;
+  trackFilesystem(execution: NativeFilesystemExecution): void | Promise<void>;
   /** Register the original resource.closed promise before broker preparation. */
   trackHostResource(resource: MacHostCommandResource): void;
   /** Required when construction may have spawned a child without returning its execution. */
@@ -269,7 +269,7 @@ export class LocalWorkspaceWriterLeaseOwner {
       entry.physicalExposure = true;
       const closed = proof
         .then(
-          () => execution.quiescent === true,
+          (confirmed) => confirmed !== false && execution.quiescent === true,
           () => false,
         )
         .then((known) => {
@@ -283,6 +283,7 @@ export class LocalWorkspaceWriterLeaseOwner {
           "workspace_writer_unavailable",
         );
       }
+      return closed;
     };
     const authority: LocalWorkspaceWriterAuthority = Object.freeze({
       attempt: entry.attempt,
@@ -322,10 +323,15 @@ export class LocalWorkspaceWriterLeaseOwner {
         assertLoan();
         return layout;
       },
-      trackProcess: (execution: SingleProcessMacExecution) =>
-        track(execution, execution.result),
-      trackFilesystem: (execution: NativeFilesystemExecution) =>
-        track(execution, execution.closed),
+      trackProcess: (execution: SingleProcessMacExecution) => {
+        track(execution, execution.result);
+      },
+      trackFilesystem: (execution: NativeFilesystemExecution) => {
+        const { mutationCleanup } = execution;
+        const tracked = track(execution, mutationCleanup ?? execution.closed);
+        // The bridge awaits this acknowledgement for M before returning or throwing.
+        if (mutationCleanup) return tracked.then(() => undefined);
+      },
       trackHostResource: (resource: MacHostCommandResource) => {
         // Observe the original promise and keep exposure sticky even when a
         // caller registers late. No broker preparation may follow a seal.
