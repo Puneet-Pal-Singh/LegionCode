@@ -158,8 +158,9 @@ export class LocalChildResults {
       const terminal = events.at(-1);
       if (isTerminal(terminal)) {
         const output = this.guard(() => {
-          this.requireBinding(binding);
-          return terminal.type === "turn.completed" ? this.readCompletedOutput(binding.child, terminal) : "";
+          const saved = this.requireBinding(binding);
+          const validated = this.requireTerminalBatch(saved, events);
+          return validated.type === "turn.completed" ? this.readCompletedOutput(saved.child, validated) : "";
         });
         const artifact = await this.putResult({ binding, terminalEventId: terminal.eventId, output });
         return this.appendTerminal({ binding, artifact, events });
@@ -201,12 +202,8 @@ export class LocalChildResults {
       const binding = this.requireBinding(input.binding);
       const artifact = LocalChildResultArtifactSchema.parse(input.artifact);
       const events = input.events.map((event) => LifecycleEventSchema.parse(event));
-      const attempt = events[0];
-      const terminal = events[1];
-      this.assertEvents(binding.child, events);
-      if (events.length !== 2 || !attempt || !isTerminal(terminal) || artifact.terminalEventId !== terminal.eventId ||
-          attempt.sequence + 1 !== terminal.sequence ||
-          attempt.type !== (terminal.type === "turn.completed" ? "run_attempt.succeeded" : terminal.type.replace("turn.", "run_attempt.")))
+      const terminal = this.requireTerminalBatch(binding, events);
+      if (artifact.terminalEventId !== terminal.eventId)
         throw conflict("Child result requires its canonical attempt and turn terminal batch");
       const output = readChildResultArtifact(this.database, binding, artifact);
       if (output !== (terminal.type === "turn.completed" ? this.readCompletedOutput(binding.child, terminal) : ""))
@@ -225,6 +222,17 @@ export class LocalChildResults {
     });
     this.wakeTurn(input.binding.parent.turnId);
     return result;
+  }
+
+  private requireTerminalBatch(binding: LocalChildResultBinding, events: readonly LifecycleEvent[]) {
+    const attempt = events[0];
+    const terminal = events[1];
+    this.assertEvents(binding.child, events);
+    if (events.length !== 2 || !attempt || !isTerminal(terminal) ||
+        attempt.sequence + 1 !== terminal.sequence ||
+        attempt.type !== (terminal.type === "turn.completed" ? "run_attempt.succeeded" : terminal.type.replace("turn.", "run_attempt.")))
+      throw conflict("Child result requires its canonical attempt and turn terminal batch");
+    return terminal;
   }
 
   /** Resolve a graph epoch only for an exact, already physically authorized Local scope. */
