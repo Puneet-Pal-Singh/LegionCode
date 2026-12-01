@@ -231,19 +231,12 @@ export class LocalChildResults {
     const page = LocalChildGraphPageSchema.parse(input);
     return this.guard(() => this.database.transaction(() => {
       const root = this.requireRoot(exact);
-      const rootAdmission = this.requireAdmission(root.root);
+      const rootWorkerId = this.requireGraphWorkerId(root.root);
       const graph = this.graph.read(root.root, root.rootEpoch, page);
       if (graph.status !== "available") return graph;
 
       const readMember = (row: typeof graph.rootMember, scope: LocalTurnArtifactScope, workerId: string) => {
-        if (row.root_turn_id !== root.root.turnId || row.turn_id !== scope.turnId ||
-            row.thread_id !== scope.threadId || row.attempt_id !== scope.runAttemptId || row.worker_id !== workerId)
-          throw conflict("Graph member escaped its exact admission scope");
-        const latest = this.database.prepare(`SELECT sequence,event_id FROM events
-          WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? ORDER BY sequence DESC LIMIT 1`)
-          .get(scope.turnId) as { sequence: number; event_id: string } | undefined;
-        if (row.sequence !== (latest?.sequence ?? 0) || row.event_id !== (latest?.event_id ?? null))
-          throw conflict("Graph member is out of sync with its canonical lifecycle stream");
+        this.graph.assertCanonicalMember(root.root, scope, row, workerId);
         return {
           sequence: row.sequence,
           executionEvidence: row.execution_evidence,
@@ -260,17 +253,17 @@ export class LocalChildResults {
       return {
         status: "available",
         revision: graph.revision,
-        root: { scope: root.root, seal: root.seal, ...readMember(graph.rootMember, root.root, rootAdmission.run.workerId) },
+        root: { scope: root.root, seal: root.seal, ...readMember(graph.rootMember, root.root, rootWorkerId) },
         children: graph.children.map((row) => {
           const binding = this.readBinding(bindingKey(row.turn_id));
           if (!binding || !same(binding.root, root.root) || !same(binding.parent, root.root) ||
               binding.rootEpoch !== root.rootEpoch)
             throw conflict("Graph child has no exact persisted delegation");
-          const childAdmission = this.requireAdmission(binding.child);
+          const childWorkerId = this.requireGraphWorkerId(binding.child);
           const result = row.result_id ? this.inputs.readChildResultStateWithin(row.result_id) : null;
           if (row.result_id && (!result || !same(result.input.binding, binding)))
             throw conflict("Graph result has no exact canonical input");
-          return { binding, ...readMember(row, binding.child, childAdmission.run.workerId), result };
+          return { binding, ...readMember(row, binding.child, childWorkerId), result };
         }),
         next: graph.next,
       } as const;
@@ -283,7 +276,8 @@ export class LocalChildResults {
     const page = LocalChildGraphRequestPageSchema.parse(input);
     return this.guard(() => this.database.transaction(() => {
       const root = this.requireRoot(exact);
-      const pending = this.graph.readPendingRequests(root.root, root.rootEpoch, root.seal === "stopped", page);
+      const workerId = this.requireGraphWorkerId(root.root);
+      const pending = this.graph.readPendingRequests(root.root, root.rootEpoch, root.seal === "stopped", workerId, page);
       if (pending.status !== "available") return pending;
       for (const turnId of new Set(pending.requests.map((request) => request.turnId))) {
         if (turnId === root.root.turnId) continue;
@@ -291,7 +285,7 @@ export class LocalChildResults {
         if (!binding || !same(binding.root, root.root) || !same(binding.parent, root.root) ||
             binding.rootEpoch !== root.rootEpoch)
           throw conflict("Pending request has no exact persisted delegation");
-        this.graph.requireRequestMember(root.root, binding.child);
+        this.graph.requireRequestMember(root.root, binding.child, this.requireGraphWorkerId(binding.child));
       }
       return pending;
     })());
@@ -951,6 +945,12 @@ export class LocalChildResults {
     const binding = LocalChildResultBindingSchema.parse(JSON.parse(row.value));
     if (key !== bindingKey(binding.child.turnId)) throw conflict("Stored child binding is in the wrong scope");
     return binding;
+  }
+
+  private requireGraphWorkerId(scope: LocalTurnArtifactScope): string {
+    const workerId = this.admissions.readGraphWorkerId(scope);
+    if (workerId === null) throw conflict("Child graph scope differs from the canonical Native admission");
+    return workerId;
   }
 
   private requireAdmission(scope: LocalTurnArtifactScope) {

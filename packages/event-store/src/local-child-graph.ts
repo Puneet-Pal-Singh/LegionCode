@@ -222,6 +222,7 @@ export class LocalChildGraph {
     root: LocalTurnArtifactScope,
     epoch: string,
     rootStopped: boolean,
+    workerId: string,
     { after, limit }: z.infer<typeof LocalChildGraphRequestPageSchema>,
   ) {
     const head = this.database.prepare(`SELECT roots.revision, members.*
@@ -232,7 +233,7 @@ export class LocalChildGraph {
       .get(root.turnId, epoch, root.threadId, root.runAttemptId) as
       (Member & { revision: number }) | undefined;
     if (!head) return { status: "unavailable", reason: "requests_not_indexed" } as const;
-    this.assertCanonicalMember(root, head);
+    this.assertCanonicalMember(root, root, head, workerId);
     const { revision } = head;
     const terminal = rootStopped || isTerminalEvidence(head.execution_evidence);
     if (after && (after.root !== root.turnId || after.attemptId !== root.runAttemptId ||
@@ -276,39 +277,28 @@ export class LocalChildGraph {
     } as const;
   }
 
-  requireRequestMember(root: LocalTurnArtifactScope, scope: LocalTurnArtifactScope): void {
+  requireRequestMember(root: LocalTurnArtifactScope, scope: LocalTurnArtifactScope, workerId: string): void {
     const member = this.database.prepare("SELECT * FROM local_child_graph_members WHERE turn_id=?")
       .get(scope.turnId) as Member | undefined;
-    if (!member || member.root_turn_id !== root.turnId || isTerminalEvidence(member.execution_evidence))
+    if (!member || isTerminalEvidence(member.execution_evidence))
       throw new EventStoreError("corrupt_event_stream", "Pending request escaped its active graph member");
-    this.assertCanonicalMember(scope, member);
+    this.assertCanonicalMember(root, scope, member, workerId);
   }
 
-  private assertCanonicalMember(scope: LocalTurnArtifactScope, member: Member): void {
-    // Full admission validation happened at enrollment. Verify its indexed
-    // identity and canonical Run reference without replaying the member history.
-    const admission = this.database.prepare(`SELECT 1 FROM turn_admissions admission
-      JOIN events run ON run.event_id=admission.run_event_id
-      WHERE admission.turn_id=? AND admission.thread_id=? AND admission.run_attempt_id=?
-      AND admission.run_id=? AND admission.workspace_id=?
-      AND run.family='platform' AND run.stream_type='run' AND run.sequence=1
-      AND run.stream_id=admission.run_id AND run.thread_id=admission.thread_id
-      AND json_extract(run.event_json,'$.type')='run.created'
-      AND json_extract(run.event_json,'$.producer.kind')='runtime_kernel'
-      AND json_extract(run.event_json,'$.payload.run.id')=admission.run_id
-      AND json_extract(run.event_json,'$.payload.run.threadId')=admission.thread_id
-      AND json_extract(run.event_json,'$.payload.run.workspaceId')=admission.workspace_id
-      AND json_extract(run.event_json,'$.payload.run.userId')=?
-      AND json_extract(run.event_json,'$.payload.run.workerId')=?
-      AND json_type(run.event_json,'$.payload.run.harnessSelection') IS NULL`)
-      .get(scope.turnId, scope.threadId, scope.runAttemptId, scope.runId, scope.workspaceId, scope.userId, member.worker_id);
+  assertCanonicalMember(
+    root: LocalTurnArtifactScope,
+    scope: LocalTurnArtifactScope,
+    member: Member,
+    workerId: string,
+  ): void {
     const latest = this.database.prepare(`SELECT sequence,event_id FROM events
       WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? ORDER BY sequence DESC LIMIT 1`)
       .get(scope.turnId) as { sequence: number; event_id: string } | undefined;
-    if (!admission || member.turn_id !== scope.turnId || member.thread_id !== scope.threadId ||
+    if (member.root_turn_id !== root.turnId || member.turn_id !== scope.turnId ||
+        member.thread_id !== scope.threadId || member.worker_id !== workerId ||
         member.attempt_id !== scope.runAttemptId || member.sequence !== (latest?.sequence ?? 0) ||
         member.event_id !== (latest?.event_id ?? null))
-      throw new EventStoreError("corrupt_event_stream", "Pending request graph is out of sync with its canonical member");
+      throw new EventStoreError("corrupt_event_stream", "Child graph is out of sync with its canonical member");
   }
 
   firstPendingApproval(turnId: string) {
