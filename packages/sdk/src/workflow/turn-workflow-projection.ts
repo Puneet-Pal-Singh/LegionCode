@@ -158,6 +158,7 @@ export interface TurnWorkflowProjection {
   readonly lastSequence: number;
   readonly items: readonly WorkflowItem[];
   readonly delegations?: readonly WorkflowDelegation[];
+  readonly nativeSubagentSpawnWorkerId?: string;
   readonly pendingApproval: WorkflowApproval | null;
   readonly terminal: WorkflowTerminal | null;
   readonly turnDiff: TurnDiffPayload | null;
@@ -309,6 +310,13 @@ function applyKnownEvent(
     case "item.interrupted":
       return { ...settleItem(projection, event, type), phase: "working" };
     case "tool_call.started":
+      return {
+        ...handleToolCallEvent(projection, event, type),
+        ...(event.producer.kind === "runtime_kernel" && event.payload.toolName === "subagent_spawn"
+          ? { nativeSubagentSpawnWorkerId: event.producer.id }
+          : {}),
+        phase: "working",
+      };
     case "tool_call.input_delta":
     case "tool_call.output_delta":
     case "tool_call.completed":

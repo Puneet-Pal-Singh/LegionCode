@@ -1,4 +1,5 @@
-import { ChatErrorNotice } from "@legioncode/client-ui";
+import { Fragment } from "react";
+import { ChatErrorNotice, LocalSubagentInspector } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { Thread } from "@repo/platform-protocol";
 import { DesktopApproval } from "./DesktopApproval";
@@ -143,17 +144,37 @@ function SelectedConversation({
             const terminal = projection?.turnId === item.turn.id
               && projection.executionCapability !== "conversation" ? projection.terminal : null;
             return (
-              <DesktopTurnTranscript
-                key={item.turn.id}
-                {...item}
-                projection={projection ?? null}
-                onReview={terminal && onReviewTurn ? () => onReviewTurn({
-                  workspaceId: item.run.workspaceId,
-                  threadId: item.turn.threadId,
-                  turnId: item.turn.id,
-                  terminalState: terminal.state,
-                }) : undefined}
-              />
+              <Fragment key={item.turn.id}>
+                <DesktopTurnTranscript
+                  {...item}
+                  projection={projection ?? null}
+                  onReview={terminal && onReviewTurn ? () => onReviewTurn({
+                    workspaceId: item.run.workspaceId,
+                    threadId: item.turn.threadId,
+                    turnId: item.turn.id,
+                    terminalState: terminal.state,
+                  }) : undefined}
+                />
+                {projection?.nativeSubagentSpawnWorkerId === item.run.workerId &&
+                projection.turnId === item.turn.id &&
+                projection.runtimeAttempt?.runAttemptId === item.runAttemptId &&
+                projection.runtimeAttempt.threadId === item.turn.threadId &&
+                item.run.harnessSelection === undefined &&
+                item.userMessage.type === "user_message" &&
+                item.userMessage.content.harnessSelection === undefined ? (
+                  <LocalSubagentInspector
+                    key={item.runAttemptId}
+                    client={client}
+                    scope={{
+                      workspaceId: item.run.workspaceId,
+                      threadId: item.turn.threadId,
+                      runId: item.run.id,
+                      turnId: item.turn.id,
+                      runAttemptId: item.runAttemptId,
+                    }}
+                  />
+                ) : null}
+              </Fragment>
             );
           })}
         </div>
