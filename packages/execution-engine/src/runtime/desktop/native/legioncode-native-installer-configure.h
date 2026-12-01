@@ -257,11 +257,22 @@ static bool cfg_selected_node_valid(const char *path, int fd, uid_t actor, lc_in
   if (okay) { budget->entries = 1; budget->bytes = (uint64_t)before.st_size; } return okay;
 }
 
+/* Keep the diagnostic codes in sync with Desktop Main's allowlist. They confer
+ * no authority to retry, start qualification, or release state. */
+enum lc_configure_failure {
+  LC_CONFIGURE_UNCONFIRMED = 78,
+  LC_CONFIGURE_PREREQUISITES = 80,
+  LC_CONFIGURE_TOOLCHAIN = 81,
+  LC_CONFIGURE_PRINCIPALS = 82,
+  LC_CONFIGURE_APPROVAL = 83,
+};
+
 /* CLI: --configure ACTOR_UID NAMESPACE NODE_SOURCE NPM_DIRECTORY (argc == 6).
  * Explicit OS authorization belongs to Main/Installer, never this function. */
 static int install_configure(const char *actor_uid, const char *namespace_path, const char *node_source, const char *npm_source) {
   uid_t actor = 0; char home[PATH_MAX]; int namespace = -1, state = -1, resources = -1, node = -1, npm = -1, toolchain = -1, npm_output = -1;
   struct stat namespace_identity; CFArrayRef principals = NULL; CFMutableDictionaryRef manifest = NULL;
+  enum lc_configure_failure failure = LC_CONFIGURE_PREREQUISITES;
   bool okay = !getuid() && !geteuid() && install_application_valid() && cfg_installed_helpers() && install_absent(LC_HOST_APPROVAL) &&
     install_absent(LC_INSTALL_DIRECTORY "/configure.pending") && install_absent(LC_INSTALL_DIRECTORY "/configure.staged") &&
     install_absent(LC_INSTALL_TOOLCHAIN) && cfg_actor_namespace(actor_uid, namespace_path, &actor, home, &namespace) && !fstat(namespace, &namespace_identity);
@@ -271,7 +282,11 @@ static int install_configure(const char *actor_uid, const char *namespace_path, 
     okay = state >= 0 && resources >= 0 && staged >= 0 && cfg_directory_empty(resources);
     if (staged >= 0 && close(staged)) okay = false;
   }
-  if (okay) { node = cfg_source_open(node_source, actor, false); npm = cfg_source_open(npm_source, actor, true); okay = node >= 0 && npm >= 0; }
+  if (okay) {
+    failure = LC_CONFIGURE_TOOLCHAIN;
+    node = cfg_source_open(node_source, actor, false); npm = cfg_source_open(npm_source, actor, true);
+    okay = node >= 0 && npm >= 0;
+  }
   lc_install_copy_budget preflight = { actor, 0, 0 };
   if (okay) okay = cfg_selected_node_valid(node_source, node, actor, &preflight) &&
     cfg_validate_tree(npm, &preflight) && cfg_npm_package(npm, actor);
@@ -290,8 +305,14 @@ static int install_configure(const char *actor_uid, const char *namespace_path, 
     if (copied_node >= 0 && close(copied_node)) okay = false;
   }
   unsigned char random[32]; char permit[65]; arc4random_buf(random, sizeof(random)); lc_host_hex(random, 32, permit, sizeof(permit));
-  if (okay) { principals = cfg_create_principals(state, actor, permit); okay = principals != NULL; }
-  if (okay) { manifest = cfg_manifest(actor, home, namespace_path, &namespace_identity, principals, permit); okay = manifest != NULL; }
+  if (okay) {
+    failure = LC_CONFIGURE_PRINCIPALS;
+    principals = cfg_create_principals(state, actor, permit); okay = principals != NULL;
+  }
+  if (okay) {
+    failure = LC_CONFIGURE_APPROVAL;
+    manifest = cfg_manifest(actor, home, namespace_path, &namespace_identity, principals, permit); okay = manifest != NULL;
+  }
   if (okay) okay = cfg_directory_empty(resources) && cfg_namespace_current(namespace_path, namespace, actor, &namespace_identity) &&
     install_application_valid() && cfg_installed_helpers() && cfg_write_plist(state, "approval.plist", manifest);
   if (okay) {
@@ -301,6 +322,7 @@ static int install_configure(const char *actor_uid, const char *namespace_path, 
     okay = lc_host_load_approval(&approved);
     if (okay) okay = !renameatx_np(state, "configure.pending", state, "configure.staged", RENAME_EXCL) && lc_host_sync(state);
   }
+  if (okay) failure = LC_CONFIGURE_UNCONFIRMED;
   if (manifest) CFRelease(manifest); if (principals) CFRelease(principals);
   int fds[] = { npm_output, toolchain, npm, node, resources, state, namespace };
   for (size_t i = 0; i < sizeof(fds) / sizeof(fds[0]); i++) if (fds[i] >= 0 && close(fds[i])) okay = false;
@@ -311,6 +333,6 @@ static int install_configure(const char *actor_uid, const char *namespace_path, 
     int length = snprintf(receipt, sizeof(receipt), "LC_NATIVE_SETUP_V1:%s\n", permit);
     okay = length > 0 && length < (int)sizeof(receipt) && lc_host_io(STDOUT_FILENO, receipt, (size_t)length, true);
   }
-  return okay ? 0 : 78;
+  return okay ? 0 : failure;
 }
 #endif

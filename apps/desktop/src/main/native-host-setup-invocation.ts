@@ -6,6 +6,14 @@ const INSTALLED_INSTALLER = "/Library/PrivilegedHelperTools/dev.legioncode.deskt
 const MAX_OUTPUT_BYTES = 4_096;
 const INSPECTION_TIMEOUT_MS = 30_000;
 const activeInvocations = new Set<ChildProcess>();
+// Matches the Native installer's configure exit codes. These messages describe
+// the failed stage without changing uncertainty or namespace custody.
+const configureFailures = new Map<number, string>([
+  [80, "Native setup could not confirm the installed service and signed-in Mac session."],
+  [81, "Native setup could not validate or capture the selected Node and npm installation."],
+  [82, "Native setup could not prepare the isolated macOS execution accounts."],
+  [83, "Native setup could not verify the execution service configuration."],
+]);
 
 // Only argv is variable. Each complete argument is independently shell quoted
 // by AppleScript; neither the renderer nor selected paths supply script source.
@@ -25,12 +33,21 @@ const CONFIGURE_SCRIPT = `on run argv
   repeat with argumentValue in items 2 thru argumentCount of argv
     set commandText to commandText & " " & quoted form of (contents of argumentValue)
   end repeat
-  return do shell script commandText with administrator privileges
+  try
+    return do shell script commandText with administrator privileges
+  on error number failureCode
+    if operationName is "--configure" then
+      if failureCode is in { ${[...configureFailures.keys()].join(", ")} } then
+        return "LC_NATIVE_SETUP_FAILURE_V1:" & failureCode
+      end if
+    end if
+    error number failureCode
+  end try
 end run`;
 
 export class NativeHostSetupUnconfirmedError extends Error {
-  constructor() {
-    super("Native setup did not return a confirmed completion receipt. Its original outcome must be recovered before retrying.");
+  constructor(detail = "Native setup did not return a confirmed completion receipt.") {
+    super(`${detail} Its original outcome must be recovered before retrying.`);
     this.name = "NativeHostSetupUnconfirmedError";
   }
 }
@@ -82,8 +99,10 @@ export async function runNativeHostConfigure(
   // do shell script strips its result's final newline; osascript prints one.
   // Accept only that receipt and, at most, one additional output newline.
   const receipt = /^LC_NATIVE_SETUP_V1:([0-9a-f]{64})\n(?:\n)?$/u.exec(output);
-  if (!receipt || receipt[0] !== output) throw new NativeHostSetupUnconfirmedError();
-  return Object.freeze({ setupPermitId: receipt[1]! });
+  if (receipt && receipt[0] === output) return Object.freeze({ setupPermitId: receipt[1]! });
+  const failure = /^LC_NATIVE_SETUP_FAILURE_V1:([0-9]{2})\n(?:\n)?$/u.exec(output);
+  const detail = failure && failure[0] === output ? configureFailures.get(Number(failure[1])) : undefined;
+  throw new NativeHostSetupUnconfirmedError(detail);
 }
 
 /** Explicit clean-history permission for the same installed configuration.
