@@ -9,7 +9,7 @@ import {
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
 } from "@legioncode/client-ui";
-import { AppServerClientError, createAppServerClient } from "@legioncode/sdk";
+import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import type { Thread } from "@repo/platform-protocol";
@@ -84,6 +84,13 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [newDraftRequested, setNewDraftRequested] = useState(false);
   const drafts = useDesktopComposerDraft();
   const [threadError, setThreadError] = useState<string | null>(null);
+  const [retainedSelectionRetry, setRetainedSelectionRetry] = useState<{
+    client: AppServerClient;
+    scope: number;
+    selection: number;
+    intent: DesktopProjectIntent;
+    source: Extract<DesktopWorkspaceAccessSource, { kind: "retained" }>;
+  } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(
     () => !window.matchMedia("(max-width: 1023px)").matches,
   );
@@ -116,6 +123,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     commandActive: workspaceCommand,
     pickerOpen: workspacePickerOpen,
     onScopeReset: () => {
+      setRetainedSelectionRetry(null);
       threadScope.current += 1;
       selectionRequest.current += 1;
       threadListRequest.current += 1;
@@ -125,6 +133,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       setThreadLoadState("loading");
     },
     onReadStart: () => {
+      setRetainedSelectionRetry(null);
       selectionRequest.current += 1;
       threadListRequest.current += 1;
       setThreadError(null);
@@ -342,6 +351,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
 
   async function requestProjectAccess(intent: DesktopProjectIntent): Promise<void> {
     if (!active || !sdkReady || workspaceCommand.current || workspacePickerActive.current) return;
+    setRetainedSelectionRetry(null);
     projects.capture(intent);
     selectionRequest.current += 1;
     drafts.cancelHandoff();
@@ -556,6 +566,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     pickerActive: workspacePickerActive,
     onOpenChange: setWorkspacePickerOpen,
     onStart: (preserveProjectIntent) => {
+      setRetainedSelectionRetry(null);
       if (!preserveProjectIntent) projects.clear();
       setWorkspaceError(null);
     },
@@ -575,6 +586,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   async function changeWorkspace(source: DesktopWorkspaceAccessSource): Promise<void> {
     if (!active || !sdkReady || !appServerClient || workspaceCommand.current) return;
     const client = appServerClient;
+    const retainedSource = source.kind === "retained" ? Object.freeze({ ...source }) : null;
+    setRetainedSelectionRetry(null);
     workspaceCommand.current = true;
     setWorkspaceBusy(true);
     setWorkspaceError(null);
@@ -583,6 +596,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     selectionRequest.current += 1;
     threadListRequest.current += 1;
     const commandScope = threadScope.current;
+    const commandSelection = selectionRequest.current;
     const isCurrent = (): boolean => threadScope.current === commandScope &&
       workspaceAccessContext.current.client === client && workspaceAccessContext.current.enabled &&
       projects.currentIntent.current === intent;
@@ -590,9 +604,14 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     // until the actual grant succeeds. A failed receipt must not erase it.
     let result: Awaited<ReturnType<typeof acquireDesktopWorkspaceAccess>>;
     try {
-      result = await acquireDesktopWorkspaceAccess(client, source, isCurrent);
+      result = await acquireDesktopWorkspaceAccess(client, retainedSource ?? source, isCurrent);
     } catch (error: unknown) {
       if (!isCurrent()) return;
+      if (retainedSource && intent && retainedSource.workspaceId === intent.workspaceId) {
+        setThreadError(null);
+        setRetainedSelectionRetry({ client, scope: commandScope, selection: commandSelection, intent, source: retainedSource });
+        return;
+      }
       setThreadError("Workspace access could not be confirmed. Choose a folder again before opening or creating a task.");
       setWorkspaceError(
         error instanceof AppServerClientError && error.code === "server_error" &&
@@ -632,6 +651,20 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     }
     if (granted.readiness === "ready") await refreshThreads();
   }
+
+  const currentRetainedRetry = retainedSelectionRetry && active && sdkReady &&
+    retainedSelectionRetry.client === appServerClient &&
+    retainedSelectionRetry.scope === threadScope.current &&
+    retainedSelectionRetry.selection === selectionRequest.current &&
+    retainedSelectionRetry.intent === projects.currentIntent.current ? retainedSelectionRetry : null;
+  const retryRetainedSelection = currentRetainedRetry ? () => {
+    const captured = currentRetainedRetry;
+    if (!active || !sdkReady || workspaceCommand.current || workspacePickerActive.current ||
+        threadScope.current !== captured.scope || selectionRequest.current !== captured.selection ||
+        projects.currentIntent.current !== captured.intent ||
+        workspaceAccessContext.current.client !== captured.client || !workspaceAccessContext.current.enabled) return;
+    void changeWorkspace(captured.source);
+  } : undefined;
 
   async function removeProject(workspaceSelectionId: string): Promise<void> {
     if (!appServerClient || !sdkReady || workspaceCommand.current || workspacePickerActive.current) return;
@@ -989,6 +1022,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               onRetryThreads={() => { if (sdkReady) void refreshThreads(); }}
               onChoose={() => void chooseWorkspace(Boolean(projects.currentIntent.current))}
               onRetry={retryWorkspaceRead}
+              onRetryRetainedSelection={retryRetainedSelection}
               canChoose={sdkReady && !workspaceBusy && !workspacePickerOpen}
               canRetry={environment.status === "ready" && !workspaceBusy && !workspacePickerOpen}
             >
