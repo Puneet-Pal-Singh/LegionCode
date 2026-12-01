@@ -124,11 +124,21 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const [pickerOpen, setPickerOpen] = useState(false);
   const [settings, setSettings] = useState<"general" | "connect-only" | "manage-models-only" | null>(null);
   const [review, setReview] = useState<{ key: string; value: DesktopHostedReviewTurn } | null>(null);
+  const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const current = useRef({ active, accountKey, sessionId: session?.id ?? null, runId });
-  current.current = { active, accountKey, sessionId: session?.id ?? null, runId };
-  const viewKey = JSON.stringify([accountKey, workspaceId, session?.id, runId]);
+  const viewKey = JSON.stringify([accountKey, workspaceId, session?.id, session?.threadId, runId]);
+  const current = useRef({ active, accountKey, viewKey });
+  current.current = { active, accountKey, viewKey };
   const selectedReview = review?.key === viewKey ? review.value : null;
+  const summaryReview = selectedReview ?? (latestSavedReview?.key === viewKey ? latestSavedReview.value : null);
+  const rememberLatestReview = useCallback((value: DesktopHostedReviewTurn | null) => {
+    if (current.current.viewKey === viewKey) setLatestSavedReview(value ? { key: viewKey, value } : null);
+  }, [viewKey]);
+  const openSavedReview = (value: DesktopHostedReviewTurn) => {
+    if (!current.current.active || current.current.viewKey !== viewKey) return;
+    setReview({ key: viewKey, value });
+    setRightOpen(true);
+  };
   const projectName = session
     ? sessions.workspaceContext?.repository?.name ?? session.repository?.split("/").at(-1) ?? "Cloud project"
     : sessions.workspaceSelection?.workspaceName;
@@ -231,8 +241,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
           {active && session ? <EnvironmentSummaryMenu repo={branch ? { default_branch: branch } : null}
-            branch={branch} readOnlyBranch changedFileCount={selectedReview?.files.length}
-            onOpenChanges={() => setRightOpen(true)}
+            branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
+            onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={{ status: "unavailable", sessionId: session.id }} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
@@ -263,10 +273,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
               settleAcceptedDraft(outgoing);
             }}
             onSessionRefresh={sessions.reload}
-            onReviewTurn={(value) => {
-              if (!current.current.active || current.current.accountKey !== accountKey || current.current.sessionId !== session.id || current.current.runId !== runId) return;
-              setReview({ key: viewKey, value }); setRightOpen(true);
-            }}
+            onReviewTurn={openSavedReview}
+            onLatestSavedReview={rememberLatestReview}
             renderComposer={({ layout, controller, approvalVisible, queuePanel, pendingDelivery, onFollowUpSubmit, canFollowUp }) => <>
               {queuePanel}
               {!controller.isSubmitting && captured?.retryable ? <ChatErrorNotice message={captured.phase === "waiting"
