@@ -4,7 +4,7 @@ import { LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type Eve
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
-import { LocalChildGraph, LocalChildGraphPageSchema } from "./local-child-graph.js";
+import { isTerminalEvidence, LocalChildGraph, LocalChildGraphPageSchema, LocalChildGraphRequestPageSchema } from "./local-child-graph.js";
 import type { LifecycleEventStore } from "./lifecycle-types.js";
 import { LocalTurnArtifactScopeSchema, type LocalTurnArtifactScope } from "./local-turn-artifact-scope.js";
 import type { LocalTurnAdmissions } from "./local-turn-admissions.js";
@@ -251,7 +251,8 @@ export class LocalChildResults {
           latestEventType: row.event_type,
           projectedApprovals: {
             afterSequence: row.coverage_start,
-            firstPending: this.graph.firstPendingApproval(scope.turnId),
+            firstPending: root.seal === "stopped" || isTerminalEvidence(graph.rootMember.execution_evidence) ||
+                isTerminalEvidence(row.execution_evidence) ? null : this.graph.firstPendingApproval(scope.turnId),
           },
         };
       };
@@ -273,6 +274,26 @@ export class LocalChildResults {
         }),
         next: graph.next,
       } as const;
+    })());
+  }
+
+  /** Private request references, paged independently of graph membership. */
+  async readGraphPendingRequests(value: RootInput, input: z.input<typeof LocalChildGraphRequestPageSchema>) {
+    const exact = RootInputSchema.parse(value);
+    const page = LocalChildGraphRequestPageSchema.parse(input);
+    return this.guard(() => this.database.transaction(() => {
+      const root = this.requireRoot(exact);
+      const pending = this.graph.readPendingRequests(root.root, root.rootEpoch, root.seal === "stopped", page);
+      if (pending.status !== "available") return pending;
+      for (const turnId of new Set(pending.requests.map((request) => request.turnId))) {
+        if (turnId === root.root.turnId) continue;
+        const binding = this.readBinding(bindingKey(turnId));
+        if (!binding || !same(binding.root, root.root) || !same(binding.parent, root.root) ||
+            binding.rootEpoch !== root.rootEpoch)
+          throw conflict("Pending request has no exact persisted delegation");
+        this.graph.requireRequestMember(root.root, binding.child);
+      }
+      return pending;
     })());
   }
 
