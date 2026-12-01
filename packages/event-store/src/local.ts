@@ -590,6 +590,7 @@ export class LocalPersistence {
     });
     this.inputQueue?.projectLifecycleWithin(event);
     this.childResults.projectWaitSettlementWithin(event);
+    this.childResults.projectChildGraphWithin(event);
     return event;
   }
 

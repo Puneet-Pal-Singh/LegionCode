@@ -4,6 +4,7 @@ import { LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type Eve
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
+import { LocalChildGraph, LocalChildGraphPageSchema } from "./local-child-graph.js";
 import type { LifecycleEventStore } from "./lifecycle-types.js";
 import { LocalTurnArtifactScopeSchema, type LocalTurnArtifactScope } from "./local-turn-artifact-scope.js";
 import type { LocalTurnAdmissions } from "./local-turn-admissions.js";
@@ -50,6 +51,7 @@ const MAX_WAITERS = 64;
 
 /** Private coordinator sink on LocalPersistence's exclusively owned connection. */
 export class LocalChildResults {
+  private readonly graph: LocalChildGraph;
   private readonly wakes = new Map<string, Set<() => void>>();
   private waiterCount = 0;
   private closed = false;
@@ -60,10 +62,13 @@ export class LocalChildResults {
     private readonly appendWithin: (event: LifecycleEvent, bindingId?: string) => LifecycleEvent,
     private readonly replay: LifecycleEventStore["replay"],
     private readonly guard: <T>(operation: () => T) => T,
-  ) {}
+  ) {
+    this.graph = new LocalChildGraph(database);
+  }
 
   initialize(): void {
     this.guard(() => this.database.transaction(() => {
+      this.graph.initialize();
       for (const result of this.inputs.listAllChildResultsWithin()) {
         const binding = this.requireInput(result.binding.parent, result, "inventory");
         readChildResultArtifact(this.database, binding, result.artifact);
@@ -82,6 +87,7 @@ export class LocalChildResults {
       }
       this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)")
         .run(ROOT_PREFIX + input.root.turnId, JSON.stringify({ ...input, seal: null }));
+      this.graph.open(input.root, input.rootEpoch, this.requireAdmission(input.root).run.workerId, this.latest(input.root));
     });
   }
 
@@ -94,6 +100,7 @@ export class LocalChildResults {
       this.requireRunningRoot(input.root);
       this.database.prepare("UPDATE metadata SET value=? WHERE key=?")
         .run(JSON.stringify({ ...saved, seal: reason }), ROOT_PREFIX + input.root.turnId);
+      this.graph.advance(input.root.turnId);
       if (reason === "stopped") {
         this.abandonPreparedProviderRequest(input);
         this.inputs.disposeChildResultsWithin(input.root, "root_stopped");
@@ -140,6 +147,7 @@ export class LocalChildResults {
           throw conflict("Delegation, spawn call or root epoch conflicts with existing binding");
       }
       this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(key, JSON.stringify(candidate));
+      this.graph.attach(root.turnId, child, childAdmission.run.workerId);
       return { status: "registered", binding: candidate };
     });
   }
@@ -210,10 +218,66 @@ export class LocalChildResults {
         : isTerminal(parentTerminal) ? "parent_terminal"
         : spawn.failed ? "spawn_unavailable" : null;
       this.inputs.admitChildResultWithin({ kind: "child_result", binding, artifact, status }, disposition);
+      this.graph.recordResult(binding.child.turnId, artifact.artifactId);
       return appended;
     });
     this.wakeTurn(input.binding.parent.turnId);
     return result;
+  }
+
+  /** Bounded private custody view. Pre-projection roots require a separate recovery path. */
+  async readGraph(value: RootInput, input: z.input<typeof LocalChildGraphPageSchema>) {
+    const exact = RootInputSchema.parse(value);
+    const page = LocalChildGraphPageSchema.parse(input);
+    return this.guard(() => this.database.transaction(() => {
+      const root = this.requireRoot(exact);
+      const rootAdmission = this.requireAdmission(root.root);
+      const graph = this.graph.read(root.root, root.rootEpoch, page);
+      if (graph.status !== "available") return graph;
+
+      const readMember = (row: typeof graph.rootMember, scope: LocalTurnArtifactScope, workerId: string) => {
+        if (row.root_turn_id !== root.root.turnId || row.turn_id !== scope.turnId ||
+            row.thread_id !== scope.threadId || row.attempt_id !== scope.runAttemptId || row.worker_id !== workerId)
+          throw conflict("Graph member escaped its exact admission scope");
+        const latest = this.database.prepare(`SELECT sequence,event_id FROM events
+          WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? ORDER BY sequence DESC LIMIT 1`)
+          .get(scope.turnId) as { sequence: number; event_id: string } | undefined;
+        if (row.sequence !== (latest?.sequence ?? 0) || row.event_id !== (latest?.event_id ?? null))
+          throw conflict("Graph member is out of sync with its canonical lifecycle stream");
+        return {
+          sequence: row.sequence,
+          executionEvidence: row.execution_evidence,
+          latestEventId: row.event_id,
+          latestEventType: row.event_type,
+          projectedApprovals: {
+            afterSequence: row.coverage_start,
+            firstPending: this.graph.firstPendingApproval(scope.turnId),
+          },
+        };
+      };
+
+      return {
+        status: "available",
+        revision: graph.revision,
+        root: { scope: root.root, seal: root.seal, ...readMember(graph.rootMember, root.root, rootAdmission.run.workerId) },
+        children: graph.children.map((row) => {
+          const binding = this.readBinding(bindingKey(row.turn_id));
+          if (!binding || !same(binding.root, root.root) || !same(binding.parent, root.root) ||
+              binding.rootEpoch !== root.rootEpoch)
+            throw conflict("Graph child has no exact persisted delegation");
+          const childAdmission = this.requireAdmission(binding.child);
+          const result = row.result_id ? this.inputs.readChildResultStateWithin(row.result_id) : null;
+          if (row.result_id && (!result || !same(result.input.binding, binding)))
+            throw conflict("Graph result has no exact canonical input");
+          return { binding, ...readMember(row, binding.child, childAdmission.run.workerId), result };
+        }),
+        next: graph.next,
+      } as const;
+    })());
+  }
+
+  projectChildGraphWithin(event: LifecycleEvent): void {
+    this.graph.projectLifecycle(event);
   }
 
   async listPending(parent: LocalTurnArtifactScope, afterOrder: number | null, limit: number) {
@@ -554,6 +618,7 @@ export class LocalChildResults {
       this.verifyProviderHistory(exact, input.history ?? [], input.requestId, results);
       const receipt = { ...input, scope: exact, state: "prepared" } as const;
       this.inputs.claimChildResultsWithin(results, childProviderReceiptKey(exact, input.requestId));
+      if (results.length > 0) this.graph.advance(exact.root.turnId);
       writeChildProviderReceipt(this.database, receipt, true);
       return publicProviderReceipt(receipt);
     });
@@ -588,6 +653,7 @@ export class LocalChildResults {
       }
       const results = this.readProviderClaims(receipt).map(({ input: result }) => result);
       this.inputs.acknowledgeChildResultsWithin(results, childProviderReceiptKey(exact, input.requestId));
+      if (results.length > 0) this.graph.advance(exact.root.turnId);
       const settled = { ...receipt, state: "settled", evidence } as const;
       writeChildProviderReceipt(this.database, settled, false);
       return publicProviderReceipt(settled);
