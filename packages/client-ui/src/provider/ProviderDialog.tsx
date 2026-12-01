@@ -83,6 +83,7 @@ export function SharedProviderDialog({
     toggleModelVisibility,
     setProviderVisibleModels,
     visibilityUnavailableReason,
+    visibilitySaveError,
     credentialValidationUnavailableReason,
   } = provider;
 
@@ -359,6 +360,7 @@ export function SharedProviderDialog({
         onToggleModelVisibility={toggleModelVisibility}
         onSetProviderVisibleModels={setProviderVisibleModels}
         visibilityUnavailableReason={visibilityUnavailableReason}
+        visibilitySaveError={visibilitySaveError}
         onConnectProvider={() => setManageOnlyView("connect")}
         guidanceBanner={manageModelsGuidance}
       />
@@ -381,6 +383,7 @@ export function SharedProviderDialog({
             onToggleModelVisibility={toggleModelVisibility}
             onSetProviderVisibleModels={setProviderVisibleModels}
             visibilityUnavailableReason={visibilityUnavailableReason}
+            visibilitySaveError={visibilitySaveError}
             guidanceBanner={manageModelsGuidance}
           />
           <ProviderConnectToastStack
@@ -576,6 +579,7 @@ export function SharedProviderDialog({
         onToggleModelVisibility={toggleModelVisibility}
         onSetProviderVisibleModels={setProviderVisibleModels}
         visibilityUnavailableReason={visibilityUnavailableReason}
+        visibilitySaveError={visibilitySaveError}
         onConnectProvider={() => {
           setShowManageModels(false);
           setActiveTab("available");
