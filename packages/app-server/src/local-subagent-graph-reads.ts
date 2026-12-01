@@ -1,4 +1,4 @@
-import { EventIdSchema } from "@repo/platform-protocol";
+import { EventIdSchema, type LocalWorkspaceGrant } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { LOCAL_USER_ID } from "./local-threads.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
@@ -60,11 +60,15 @@ export class LocalSubagentGraphReads {
       if (error instanceof AppServerOperationError) throw error;
       throw new AppServerOperationError(503, "server_unavailable", "Local subagent data is unavailable");
     } finally {
-      const current = await this.workspace.getAuthorized(scope.workspaceId);
-      if (!current || current.readiness !== "ready" || current.workspaceId !== grant.workspaceId ||
-          current.repositoryIdentity !== grant.repositoryIdentity || current.grantedAt !== grant.grantedAt)
-        throw notFound();
+      await this.assertCurrentGrant(grant);
     }
+  }
+
+  private async assertCurrentGrant(grant: LocalWorkspaceGrant): Promise<void> {
+    const current = await this.workspace.getAuthorized(grant.workspaceId);
+    if (!current || current.readiness !== "ready" || current.workspaceId !== grant.workspaceId ||
+        current.repositoryIdentity !== grant.repositoryIdentity || current.grantedAt !== grant.grantedAt)
+      throw notFound();
   }
 }
 
