@@ -21,6 +21,10 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
 });
 
+function childTitle(delegation: WorkflowDelegation) {
+  return delegation.reportedAgentPath?.slice("/root/".length) ?? delegation.title;
+}
+
 export function ProviderDelegationRoster({
   delegations,
 }: {
@@ -31,6 +35,11 @@ export function ProviderDelegationRoster({
   const inspectorId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
+  const titleCounts = new Map<string, number>();
+  for (const delegation of delegations) {
+    const title = childTitle(delegation);
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+  }
 
   useEffect(() => {
     if (selectedId) headingRef.current?.focus();
@@ -47,6 +56,7 @@ export function ProviderDelegationRoster({
         {delegations.map((delegation) => {
           const status = STATUS[delegation.status];
           const isSelected = selectedId === delegation.delegationId;
+          const title = childTitle(delegation);
           return (
             <li key={delegation.delegationId} data-delegation-id={delegation.delegationId}>
               <button
@@ -64,7 +74,15 @@ export function ProviderDelegationRoster({
                 }}
               >
                 <span className={cn("size-2 shrink-0 rounded-full", status.color)} aria-hidden="true" />
-                <span className="min-w-0 flex-1 break-words">{delegation.title}</span>
+                <span className="min-w-0 flex-1 break-words">
+                  {title}
+                  {(titleCounts.get(title) ?? 0) > 1 ? (
+                    <span className="ml-2 font-mono text-xs text-zinc-400">
+                      <span className="sr-only">Provider child ID ending in </span>
+                      {delegation.providerChildId.slice(-8)}
+                    </span>
+                  ) : null}
+                </span>
                 <span className="text-xs text-zinc-400" role="status">
                   <span className="sr-only">Last reported status </span>
                   {status.label}
@@ -101,13 +119,15 @@ export function ProviderDelegationRoster({
             tabIndex={-1}
             className="break-words font-medium text-zinc-100 outline-none"
           >
-            {selected.title}
+            {childTitle(selected)}
           </h3>
           <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-zinc-400">
             <dt>Provider</dt>
             <dd className="text-zinc-200">{PROVIDER_LABELS[selected.provider]}</dd>
             <dt>Model</dt>
             <dd className="break-words text-zinc-200">{selected.reportedModel ?? "Not reported"}</dd>
+            <dt>Reasoning effort</dt>
+            <dd className="break-words text-zinc-200">{selected.reportedReasoningEffort ?? "Not reported"}</dd>
             <dt>First reported</dt>
             <dd className="text-zinc-200">
               <time dateTime={selected.firstObservedAt}>{dateTime.format(new Date(selected.firstObservedAt))}</time>
