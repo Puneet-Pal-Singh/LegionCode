@@ -1,6 +1,7 @@
 import {
   ApprovalIdSchema, DelegationIdSchema, EventIdSchema, ItemIdSchema, RunAttemptIdSchema,
   RunIdSchema, ThreadIdSchema, TurnIdSchema, WorkspaceIdSchema,
+  ReadLifecycleEventChunkRequestSchema, ReplayLifecycleEventsRequestSchema,
 } from "@repo/platform-protocol";
 import { z } from "zod";
 
@@ -73,3 +74,15 @@ export type LocalSubagentGraphParams = z.infer<typeof LocalSubagentGraphParamsSc
 export type LocalSubagentGraphResult = z.infer<typeof LocalSubagentGraphResultSchema>;
 export type LocalSubagentRequestsParams = z.infer<typeof LocalSubagentRequestsParamsSchema>;
 export type LocalSubagentRequestsResult = z.infer<typeof LocalSubagentRequestsResultSchema>;
+
+const transcriptSelector = selector.extend({
+  child: selector.omit({ workspaceId: true }).extend({ delegationId: DelegationIdSchema }),
+});
+export const LocalSubagentLifecycleEventsParamsSchema = transcriptSelector.merge(
+  ReplayLifecycleEventsRequestSchema.omit({ turnId: true, backend: true }),
+);
+export const LocalSubagentLifecycleEventChunkParamsSchema = transcriptSelector.merge(
+  ReadLifecycleEventChunkRequestSchema.omit({ turnId: true, backend: true }),
+);
+export type LocalSubagentLifecycleEventsParams = z.infer<typeof LocalSubagentLifecycleEventsParamsSchema>;
+export type LocalSubagentLifecycleEventChunkParams = z.infer<typeof LocalSubagentLifecycleEventChunkParamsSchema>;

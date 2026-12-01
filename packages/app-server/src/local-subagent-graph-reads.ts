@@ -1,11 +1,13 @@
-import { EventIdSchema, type LocalWorkspaceGrant } from "@repo/platform-protocol";
+import { EventIdSchema, type LocalWorkspaceGrant, type LifecycleEvent } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { LOCAL_USER_ID } from "./local-threads.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
+import type { LocalLifecycleReplay } from "./local-lifecycle-replay.js";
 import { AppServerOperationError } from "./server.js";
 import type {
   LocalSubagentGraphParams, LocalSubagentGraphResult,
   LocalSubagentRequestsParams, LocalSubagentRequestsResult,
+  LocalSubagentLifecycleEventsParams, LocalSubagentLifecycleEventChunkParams,
 } from "./local-subagent-graph-schema.js";
 
 type GraphStore = LocalPersistence["childResults"];
@@ -14,7 +16,8 @@ type Scope = Omit<Parameters<GraphStore["resolveGraphRoot"]>[0], "userId">;
 export class LocalSubagentGraphReads {
   constructor(
     private readonly workspace: Pick<LocalWorkspaceService, "getAuthorized">,
-    private readonly graph: Pick<GraphStore, "resolveGraphRoot" | "readGraph" | "readGraphPendingRequests">,
+    private readonly graph: Pick<GraphStore, "resolveGraphRoot" | "readGraph" | "readGraphPendingRequests" | "resolveGraphTranscript">,
+    private readonly lifecycle: Pick<LocalLifecycleReplay, "replayScoped" | "readChunkScoped">,
   ) {}
 
   async readGraph({ limit, after, ...scope }: LocalSubagentGraphParams): Promise<LocalSubagentGraphResult> {
@@ -44,6 +47,43 @@ export class LocalSubagentGraphReads {
         next: page.next && { ...publicCursor(page.next), sequence: page.next.sequence },
       };
     });
+  }
+
+  async replayLifecycleEvents({ child, afterSequence, limit, ...root }: LocalSubagentLifecycleEventsParams) {
+    const result = await this.read(root, async (input) => {
+      const scope = this.transcriptScope(input, child);
+      return this.lifecycle.replayScoped({ turnId: child.turnId, afterSequence, limit }, scope, "turn/subagentLifecycleEvents");
+    });
+    if ("status" in result) throw notFound();
+    return result;
+  }
+
+  async readLifecycleEventChunk({ child, eventId, sequence, sha256, offset, limit, ...root }: LocalSubagentLifecycleEventChunkParams) {
+    const result = await this.read(root, async (input) => {
+      const scope = this.transcriptScope(input, child);
+      return this.lifecycle.readChunkScoped({ turnId: child.turnId, eventId, sequence, sha256, offset, limit }, scope);
+    });
+    if ("status" in result) throw notFound();
+    return result;
+  }
+
+  private transcriptScope(input: Parameters<GraphStore["resolveGraphTranscript"]>[0], child: LocalSubagentLifecycleEventsParams["child"]) {
+    const { delegationId, ...selector } = child;
+    const scope = { ...selector, userId: input.root.userId, workspaceId: input.root.workspaceId };
+    const resolve = () => this.graph.resolveGraphTranscript(input, scope, delegationId);
+    const admitted = resolve();
+    if (!admitted) throw notFound();
+    return {
+      validate: (event: LifecycleEvent) => {
+        if (event.turnId !== scope.turnId || event.threadId !== scope.threadId ||
+            event.runAttemptId !== scope.runAttemptId || event.producer.id !== admitted.workerId)
+          throw new AppServerOperationError(503, "server_unavailable", "Local child history does not match its admission");
+      },
+      reauthorize: async () => {
+        const current = resolve();
+        if (!current || current.bindingId !== admitted.bindingId || current.workerId !== admitted.workerId) throw notFound();
+      },
+    };
   }
 
   private async read<T>(

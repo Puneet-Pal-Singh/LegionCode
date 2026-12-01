@@ -271,6 +271,7 @@ async function handleRequest(
     authorization: request.headers.authorization,
     contentType: request.headers["content-type"],
   };
+  const lifecycleReplay = new LocalLifecycleReplay(persistence, threadService);
   const composition = {
     environment: "local" as const,
     serverId: "legioncode-local",
@@ -288,8 +289,8 @@ async function handleRequest(
     localTurnArtifactCommitService: artifactCommits,
     hostedThreadInputOperationsService: threadInputs,
     threadService,
-    localSubagentGraphReadsService: new LocalSubagentGraphReads(workspaceService, persistence.childResults),
-    localLifecycleReplayService: new LocalLifecycleReplay(persistence, threadService),
+    localSubagentGraphReadsService: new LocalSubagentGraphReads(workspaceService, persistence.childResults, lifecycleReplay),
+    localLifecycleReplayService: lifecycleReplay,
   };
   const boundaryFailure = validateAppServerHttpBoundary(baseInput, composition);
   if (boundaryFailure) {

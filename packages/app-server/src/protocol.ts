@@ -1,4 +1,5 @@
-import { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema } from "./local-subagent-graph-schema.js";
+export { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema, type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "./local-subagent-graph-schema.js";
+import { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema } from "./local-subagent-graph-schema.js";
 export { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, type LocalSubagentGraphParams, type LocalSubagentGraphResult, type LocalSubagentRequestsParams, type LocalSubagentRequestsResult } from "./local-subagent-graph-schema.js";
 import { HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
 import { BYOKPreferenceSchema, BYOKPreferencesUpdateRequestSchema, BYOKResolutionSchema, BYOKResolveRequestSchema } from "@repo/shared-types";
@@ -537,6 +538,8 @@ export const AppServerMethodSchema = z.enum([
   "thread/subagentGraph",
   "thread/subagentRequests",
   "turn/lifecycleEvents",
+  "turn/subagentLifecycleEvents",
+  "turn/subagentLifecycleEventChunk",
   "turn/lifecycleEventChunk",
   "turn/diff",
   "turn/approval",
@@ -649,6 +652,8 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("thread/subagentGraph"), params: LocalSubagentGraphParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("thread/subagentRequests"), params: LocalSubagentRequestsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/lifecycleEvents"), params: ReplayLifecycleEventsRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("turn/subagentLifecycleEvents"), params: LocalSubagentLifecycleEventsParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("turn/subagentLifecycleEventChunk"), params: LocalSubagentLifecycleEventChunkParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/lifecycleEventChunk"), params: ReadLifecycleEventChunkRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/diff"), params: GetTurnDiffRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/approval"), params: SubmitLifecycleApprovalRequestSchema }).strict(),
@@ -751,6 +756,8 @@ export const AppServerResultSchemas = {
   "thread/subagentGraph": LocalSubagentGraphResultSchema,
   "thread/subagentRequests": LocalSubagentRequestsResultSchema,
   "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
+  "turn/subagentLifecycleEvents": ReplayLifecycleEventsResponseSchema,
+  "turn/subagentLifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/diff": GetTurnDiffResponseSchema,
   "turn/approval": LifecycleEventSchema,
@@ -853,6 +860,8 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("thread/subagentGraph", AppServerResultSchemas["thread/subagentGraph"]),
   success("thread/subagentRequests", AppServerResultSchemas["thread/subagentRequests"]),
   success("turn/lifecycleEvents", AppServerResultSchemas["turn/lifecycleEvents"]),
+  success("turn/subagentLifecycleEvents", AppServerResultSchemas["turn/subagentLifecycleEvents"]),
+  success("turn/subagentLifecycleEventChunk", AppServerResultSchemas["turn/subagentLifecycleEventChunk"]),
   success("turn/lifecycleEventChunk", AppServerResultSchemas["turn/lifecycleEventChunk"]),
   success("turn/diff", AppServerResultSchemas["turn/diff"]),
   success("turn/approval", AppServerResultSchemas["turn/approval"]),

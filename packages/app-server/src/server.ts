@@ -159,7 +159,7 @@ export type AppServerComposition = {
   hostedThreadInputOperationsService?: {
     execute(command: ThreadInputCommand): Promise<AppServerMethodOutcome>;
   };
-  localSubagentGraphReadsService?: Pick<LocalSubagentGraphReads, "readGraph" | "readRequests">;
+  localSubagentGraphReadsService?: Pick<LocalSubagentGraphReads, "readGraph" | "readRequests" | "replayLifecycleEvents" | "readLifecycleEventChunk">;
   localLifecycleReplayService?: {
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     readLifecycleEventChunk?(params: ReadLifecycleEventChunkRequest): Promise<ReadLifecycleEventChunkResponse>;
@@ -308,7 +308,8 @@ export async function handleAppServerHttpRequest(
     if (subagentBudget !== null && appServerJsonByteLength(response) > subagentBudget) {
       throw new AppServerOperationError(503, "server_unavailable", "Local subagent page exceeds the supported response size");
     }
-    if ((request.method === "thread/history" || request.method === "turn/lifecycleEvents" || request.method === "turn/lifecycleEventChunk") &&
+    if ((request.method === "thread/history" || request.method === "turn/lifecycleEvents" || request.method === "turn/lifecycleEventChunk" ||
+        request.method === "turn/subagentLifecycleEvents" || request.method === "turn/subagentLifecycleEventChunk") &&
         appServerJsonByteLength(response) > APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES) {
       throw new AppServerOperationError(503, "server_unavailable",
         request.method === "thread/history" ? "History page exceeds the supported response size" : "Lifecycle response exceeds the supported response size",
@@ -492,6 +493,14 @@ async function dispatch(
       }
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
       return composition.hostedLifecycleOperationsService.replayLifecycleEvents(request.params);
+    }
+    case "turn/subagentLifecycleEvents": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.replayLifecycleEvents(request.params);
+    }
+    case "turn/subagentLifecycleEventChunk": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.readLifecycleEventChunk(request.params);
     }
     case "turn/lifecycleEventChunk": {
       if (composition.environment !== "local") {
