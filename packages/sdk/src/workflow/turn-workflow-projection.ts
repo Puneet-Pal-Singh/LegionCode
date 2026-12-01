@@ -382,6 +382,8 @@ function applyDelegationObservation(
       ? (previous?.status ?? "unknown")
       : event.payload.status,
     reportedModel: event.payload.reportedModel ?? previous?.reportedModel ?? null,
+    reportedAgentPath: event.payload.reportedAgentPath ?? previous?.reportedAgentPath,
+    reportedReasoningEffort: event.payload.reportedReasoningEffort ?? previous?.reportedReasoningEffort,
     firstSequence: previous?.firstSequence ?? event.sequence,
     lastSequence: event.sequence,
     firstObservedAt: previous?.firstObservedAt ?? event.createdAt,

@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   DelegationIdSchema,
   ItemIdSchema,
+  ObservedDelegationSchema,
   observedDelegationIdentityInput,
   ToolCallIdSchema,
   type ObservedDelegation,
@@ -117,6 +118,8 @@ const activity = z.object({
   agentThreadId: childId,
   kind: z.enum(["started", "completed"]),
   model: z.string().min(1).max(192).nullish(),
+  agentPath: z.unknown().optional(),
+  reasoningEffort: z.unknown().optional(),
 });
 const spawn = z.object({
   tool: z.literal("spawnAgent"),
@@ -141,13 +144,20 @@ function codexDelegation(
   let providerChildId: string;
   let status: ObservedDelegation["status"];
   let reportedModel: string | null = null;
+  let reportedMetadata: Pick<ObservedDelegation, "reportedAgentPath" | "reportedReasoningEffort"> = {};
   if (item.type === "subAgentActivity") {
     const evidence = activity.safeParse(item);
     if (!evidence.success) return null;
-    const { agentThreadId, kind, model } = evidence.data;
+    const { agentThreadId, kind, model, agentPath, reasoningEffort } = evidence.data;
     providerChildId = agentThreadId;
     status = kind === "started" ? "working" : kind;
     reportedModel = kind === "started" ? (model ?? null) : null;
+    const path = ObservedDelegationSchema.shape.reportedAgentPath.safeParse(agentPath);
+    const effort = ObservedDelegationSchema.shape.reportedReasoningEffort.safeParse(reasoningEffort);
+    reportedMetadata = {
+      ...(path.success && path.data ? { reportedAgentPath: path.data } : {}),
+      ...(kind === "started" && effort.success && effort.data ? { reportedReasoningEffort: effort.data } : {}),
+    };
   } else if (item.type === "collabAgentToolCall") {
     const evidence = spawn.safeParse(item);
     if (!evidence.success || evidence.data.senderThreadId !== parentId)
@@ -175,6 +185,7 @@ function codexDelegation(
     providerChildId,
     status,
     reportedModel,
+    ...reportedMetadata,
     title: "Codex subagent",
   };
 }

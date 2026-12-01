@@ -16,6 +16,8 @@ export const ObservedDelegationSchema = z
       "unknown",
     ]),
     reportedModel: z.string().min(1).max(192).nullable(),
+    reportedAgentPath: z.string().max(256).regex(/^\/root(?:\/[a-z0-9_]+)+$/u).optional(),
+    reportedReasoningEffort: z.string().max(48).regex(/^[a-z0-9_-]+$/u).optional(),
   })
   .strict();
 export type ObservedDelegation = z.infer<typeof ObservedDelegationSchema>;
