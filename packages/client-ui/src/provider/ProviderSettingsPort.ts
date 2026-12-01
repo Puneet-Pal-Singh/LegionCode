@@ -57,5 +57,6 @@ export interface ProviderSettingsPort {
   toggleModelVisibility(providerId: string, modelId: string): void;
   setProviderVisibleModels(providerId: string, modelIds: string[]): void;
   visibilityUnavailableReason?: string;
+  visibilitySaveError?: string;
   credentialValidationUnavailableReason?: string;
 }

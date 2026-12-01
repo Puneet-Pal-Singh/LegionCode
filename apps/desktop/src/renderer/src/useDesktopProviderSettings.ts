@@ -31,6 +31,9 @@ type Scope = {
   grant: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt"> | null;
   inventoryGeneration: Map<string, number>;
   modelReads: Map<string, Promise<ProviderSettingsModel[]>>;
+  preferences: BYOKPreference | null;
+  visibilityQueue: Promise<void>;
+  visibilityPending: number;
 };
 type Selection = Awaited<ReturnType<AppServerClient["getProviderSelection"]>>;
 const unsupportedValidation =
@@ -76,6 +79,7 @@ export function useDesktopProviderSettings(
   const [status, setStatus] = useState<ProviderSettingsPort["status"]>("idle");
   const [error, setError] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
+  const [visibilitySaveError, setVisibilitySaveError] = useState<string | undefined>();
   const [visibilityBusy, setVisibilityBusy] = useState(false);
   const [visibilityError, setVisibilityError] = useState<string | undefined>();
 
@@ -117,8 +121,9 @@ export function useDesktopProviderSettings(
     setModelError(null);
     setVisibilityBusy(false);
     setVisibilityError(undefined);
+    setVisibilitySaveError(undefined);
     if (!credentialScope) return;
-    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map() };
+    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map(), preferences: null, visibilityQueue: Promise.resolve(), visibilityPending: 0 };
     active.current = scope;
     const capturedGenerations = new Map(credentialScope.credentialGeneration);
     const loadRuntimeSettings = async (client: AppServerClient) => {
@@ -142,6 +147,7 @@ export function useDesktopProviderSettings(
           });
           const value = await client.readProviderPreferences(undefined, grant);
           if (active.current !== scope) return;
+          scope.preferences = value;
           setPreferences(value);
         } catch {
           if (active.current !== scope) return;
@@ -151,7 +157,7 @@ export function useDesktopProviderSettings(
         }
       } else
         setVisibilityError(
-          "Open a granted workspace to save its model visibility preferences.",
+          "Choose a project folder and restore access to save that project's model visibility.",
         );
     };
     if (client) void loadRuntimeSettings(client);
@@ -403,50 +409,60 @@ export function useDesktopProviderSettings(
     [requireScope, assertCurrent],
   );
 
+  const queueVisibility = useCallback(
+    (providerId: string, change: (current: BYOKPreference) => string[]) => {
+      const scope = requireScope();
+      if (!scope.grant || !scope.preferences) return;
+      // Admit synchronously, before React can render the busy state. Every admitted
+      // edit reads the project owner again, never a stale React render.
+      scope.visibilityPending += 1;
+      setVisibilityBusy(true);
+      setVisibilitySaveError(undefined);
+      scope.visibilityQueue = scope.visibilityQueue.then(async () => {
+        assertCurrent(scope);
+        const grant = await currentPreferenceScope(scope, assertCurrent);
+        assertCurrent(scope);
+        const current = await requireRuntime(scope).readProviderPreferences(undefined, grant);
+        assertCurrent(scope);
+        const visibleModelIds = { ...current.visibleModelIds, [providerId]: change(current) };
+        const value = await requireRuntime(scope).updateProviderPreferences(undefined, { visibleModelIds }, grant);
+        assertCurrent(scope);
+        scope.preferences = value;
+        setPreferences(value);
+        setVisibilitySaveError(undefined);
+      }).catch(() => {
+        if (active.current === scope)
+          setVisibilitySaveError("Could not confirm model visibility for this project. Retry; if project access changed, restore it and reopen settings.");
+      }).finally(() => {
+        scope.visibilityPending -= 1;
+        if (active.current === scope) setVisibilityBusy(scope.visibilityPending > 0);
+      });
+    },
+    [requireScope, assertCurrent],
+  );
   const saveVisibility = useCallback(
     (providerId: string, modelIds: string[]) => {
-      const scope = requireScope();
-      if (!scope.grant || !preferences || visibilityBusy) return;
-      setVisibilityBusy(true);
-      setError(null);
-      const visibleModelIds = {
-        ...preferences.visibleModelIds,
-        [providerId]: modelIds,
-      };
-      void currentPreferenceScope(scope, assertCurrent)
-        .then((grant) => {
-          assertCurrent(scope);
-          return requireRuntime(scope).updateProviderPreferences(undefined, { visibleModelIds }, grant);
-        })
-        .then((value) => {
-          assertCurrent(scope);
-          setPreferences(value);
-          setVisibilityError(undefined);
-        })
-        .catch(() => {
-          if (active.current === scope)
-            setError("Model visibility could not be saved. Restore workspace access and retry.");
-        })
-        .finally(() => {
-          if (active.current === scope) setVisibilityBusy(false);
-        });
+      const captured = [...modelIds];
+      queueVisibility(providerId, () => captured);
     },
-    [requireScope, assertCurrent, preferences, visibilityBusy],
+    [queueVisibility],
   );
   const toggleModelVisibility = useCallback(
     (providerId: string, modelId: string) => {
-      const current = new Set(
-        preferences?.visibleModelIds[providerId] ??
-          manageModels[providerId]?.map((model) => model.id) ??
-          models[providerId]?.map((model) => model.id) ??
-          [],
-      );
-      if (current.has(modelId)) current.delete(modelId);
-      else current.add(modelId);
-      saveVisibility(providerId, [...current]);
+      const discovered = (manageModels[providerId] ?? models[providerId] ?? []).map((model) => model.id);
+      const displayed = preferences?.visibleModelIds[providerId];
+      const desiredVisible = displayed === undefined || displayed.includes(modelId) ? false : true;
+      queueVisibility(providerId, (currentPreferences) => {
+        const current = new Set(currentPreferences.visibleModelIds[providerId] ?? discovered);
+        // Retrying an unacknowledged save repeats intent; it must not invert a committed edit.
+        if (desiredVisible) current.add(modelId);
+        else current.delete(modelId);
+        return [...current];
+      });
     },
-    [preferences, manageModels, models, saveVisibility],
+    [preferences, manageModels, models, queueVisibility],
   );
+
   const visibleModelIds = useMemo(
     () =>
       Object.fromEntries(
@@ -490,6 +506,7 @@ export function useDesktopProviderSettings(
     },
     toggleModelVisibility,
     setProviderVisibleModels: saveVisibility,
+    visibilitySaveError,
     visibilityUnavailableReason: visibilityBusy
       ? "Saving model visibility…"
       : visibilityError,
