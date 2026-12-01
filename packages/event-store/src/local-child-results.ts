@@ -210,11 +210,10 @@ export class LocalChildResults {
         throw conflict("Child result differs from the canonical final answer");
       const appended = events.map((event) => this.appendWithin(event, binding.bindingId));
       const status = terminal.payload.outcome.status;
-      const parentTerminal = this.latest(binding.parent);
       const root = this.requireRoot(binding);
       const spawn = this.requireBindingSpawnCall(binding);
       const disposition = root.seal === "stopped" ? "root_stopped"
-        : isTerminal(parentTerminal) || isAttemptTerminal(parentTerminal) ? "parent_terminal"
+        : this.parentHasTerminated(binding.parent) ? "parent_terminal"
         : spawn.failed ? "spawn_unavailable" : null;
       this.inputs.admitChildResultWithin({ kind: "child_result", binding, artifact, status }, disposition);
       this.graph.recordResult(binding.child.turnId, artifact.artifactId);
@@ -1007,14 +1006,28 @@ export class LocalChildResults {
 
   private requireRunningRoot(scope: LocalTurnArtifactScope) {
     this.requireAdmission(scope);
-    const last = this.latest(scope);
-    if (this.readBinding(bindingKey(scope.turnId)) || isTerminal(last) || isAttemptTerminal(last))
+    if (this.readBinding(bindingKey(scope.turnId)) || this.parentHasTerminated(scope))
       throw conflict("A registered child or terminal turn cannot become an active root");
+  }
+
+  private parentHasTerminated(scope: LocalTurnArtifactScope): boolean {
+    const latest = this.latest(scope);
+    if (isTerminal(latest)) {
+      if (latest.producer.kind !== "runtime_kernel") throw conflict("Parent terminal has no Native producer");
+      return true;
+    }
+
+    // A later ordinary event or repeated start cannot reopen a finished attempt.
     const row = this.database.prepare(`SELECT event_json FROM events WHERE family='lifecycle' AND stream_type='turn'
-      AND stream_id=? AND json_extract(event_json,'$.type')='run_attempt.started' ORDER BY sequence DESC LIMIT 1`)
-      .get(scope.turnId) as { event_json: string } | undefined;
-    if (!row) throw conflict("Root admission has no canonical running attempt");
-    this.assertEvents(scope, [LifecycleEventSchema.parse(JSON.parse(row.event_json))]);
+      AND stream_id=? AND json_extract(event_json,'$.type') IN
+        ('run_attempt.started','run_attempt.succeeded','run_attempt.failed','run_attempt.interrupted')
+      ORDER BY CASE WHEN json_extract(event_json,'$.type')='run_attempt.started' THEN 1 ELSE 0 END,
+        sequence DESC LIMIT 1`).get(scope.turnId) as { event_json: string } | undefined;
+    if (!row) throw conflict("Root admission has no canonical attempt boundary");
+    const boundary = LifecycleEventSchema.parse(JSON.parse(row.event_json));
+    this.assertEvents(scope, [boundary]);
+    if (boundary.producer.kind !== "runtime_kernel") throw conflict("Parent attempt boundary has no Native producer");
+    return isAttemptTerminal(boundary);
   }
 
   private readBinding(key: string) {
