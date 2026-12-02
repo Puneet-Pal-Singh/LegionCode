@@ -136,6 +136,7 @@ export function createArtifactGitExecutor(
                 ...(guardedFence ? {
                   commonGitFence: {
                     ...guardedFence,
+                    metadataIdentity: layout.identity,
                     assertActiveAdmission: () => {
                       guardedFence.assertActiveAdmission();
                       entered = true; // The native helper may now inherit both descriptors.
