@@ -2,6 +2,7 @@ import {
   BYOKConnectResponseSchema,
   BYOKDisconnectResponseSchema,
   BYOKValidateResponseSchema,
+  type BYOKConnectResponse,
   type BYOKValidateResponse,
   type BYOKCredentialConnectRequest,
   type BYOKCredentialUpdateRequest,
@@ -278,11 +279,25 @@ export async function connectProviderCredential(
     correlationId,
   );
 
-  await readProxyResponseJson(
+  const connected = await readProxyResponseJson<BYOKConnectResponse>(
     response,
     BYOKConnectResponseSchema,
     correlationId,
   );
+  if (connected.providerId !== request.providerId) {
+    throw new ValidationError(
+      "Provider runtime returned a different provider.",
+      "INVALID_PROVIDER_RESPONSE",
+      correlationId,
+    );
+  }
+  if (connected.status !== "connected") {
+    throw new ValidationError(
+      "A new provider key could not be confirmed. Reload provider settings before retrying.",
+      "PROVIDER_NOT_CONNECTED",
+      correlationId,
+    );
+  }
   await configureDefaultPreferenceWhenAvailable(
     req,
     env,
