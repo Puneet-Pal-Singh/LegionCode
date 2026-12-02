@@ -1,6 +1,13 @@
 import type { LocalPersistence } from "@repo/event-store/local";
+import { randomUUID } from "node:crypto";
 import { GitServiceError } from "@repo/git-service/errors";
 import type { NativeGitRefEffect } from "@repo/git-service/executor";
+import {
+  ReadTurnArtifactCommitRequestSchema,
+  ReadTurnArtifactCommitResponseSchema,
+  type ReadTurnArtifactCommitRequest,
+  type ReadTurnArtifactCommitResponse,
+} from "@repo/platform-protocol";
 import type {
   ArtifactGitCommonBorrow,
   ArtifactGitCommitDelivery,
@@ -12,12 +19,13 @@ import { LocalTurnArtifactCommitService, savedCommitWaitMs } from "./local-turn-
 import type { LocalWorkspaceService, LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { LocalWorkspaceWriterLeaseError, type LocalWorkspaceWriterLeaseOwner, type LocalWorkspaceWriterLease } from "./local-workspace-writer-lease.js";
 import type { LocalReviewedCommitExport } from "./local-reviewed-commit-export.js";
+import { AppServerOperationError } from "./server.js";
 
 export { createLocalReviewedCommitExport } from "./local-reviewed-commit-export.js";
 
 export type LocalArtifactCommitCompositionOptions = {
   readonly persistence: Pick<LocalPersistence, "turnAdmissions" | "workspaceGrants" | "turnArtifacts" | "lifecycleEvents">;
-  readonly workspaces: Pick<LocalWorkspaceService, "bindForExecution">;
+  readonly workspaces: Pick<LocalWorkspaceService, "bindForExecution" | "getAuthorizedCurrent">;
   readonly reads: LocalTurnArtifactReads;
   readonly leases: LocalWorkspaceWriterLeaseOwner;
   readonly createGitService: (
@@ -29,9 +37,10 @@ export type LocalArtifactCommitCompositionOptions = {
   readonly reviewedCommitExport?: LocalReviewedCommitExport;
 };
 
-/** Private host port. HTTP/SDK still expose only the existing commit command. */
+/** Only the local supervised App Server exposes receipt recovery. */
 export type LocalArtifactCommitComposition = LocalTurnArtifactCommitService & {
   shutdown(): Promise<void>;
+  readTurnArtifactCommit(request: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
   readonly exportReviewedCommit?: LocalReviewedCommitExport;
 };
 
@@ -60,8 +69,8 @@ export function createLocalArtifactCommitComposition(
     ? (request, signal) => own(() => reviewedCommitExport(request, signal))
     : undefined;
 
-  function own<T>(run: () => Promise<T>): Promise<T> {
-    if (stopping || retainedBindings.size) throw unavailable();
+  function own<T>(run: () => Promise<T>, readOnly = false): Promise<T> {
+    if (stopping || (!readOnly && retainedBindings.size)) throw unavailable();
     // Register original work before its first await, including private exports.
     const operation = Promise.resolve().then(run);
     resources.operations.add(operation);
@@ -91,6 +100,8 @@ export function createLocalArtifactCommitComposition(
   });
   return Object.assign(service, {
     ...(exportReviewedCommit ? { exportReviewedCommit } : {}),
+    readTurnArtifactCommit: (request: ReadTurnArtifactCommitRequest) =>
+      own(() => readTurnArtifactCommit(request), true),
     shutdown(): Promise<void> {
       stopping = true; // Synchronous fence before waiting for original work.
       shutdownPromise ??= Promise.resolve().then(async () => {
@@ -104,6 +115,53 @@ export function createLocalArtifactCommitComposition(
       return shutdownPromise;
     },
   });
+
+  async function readTurnArtifactCommit(input: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse> {
+    const request = ReadTurnArtifactCommitRequestSchema.parse(input);
+    const source = await options.reads.getTurnDiffArtifact({ turnId: request.turnId });
+    if (!source || source.admission.turn.id !== request.turnId || source.diff.turnId !== request.turnId)
+      throw receiptUnavailable();
+    const { run, turn, runAttemptId } = source.admission;
+    const matchesGrant = (grant: Awaited<ReturnType<LocalWorkspaceService["getAuthorizedCurrent"]>>) =>
+      grant?.readiness === "ready" && grant.workspaceId === run.workspaceId &&
+      grant.grantedAt === request.grantedAt;
+    if (!matchesGrant(await options.workspaces.getAuthorizedCurrent())) throw receiptUnavailable();
+
+    const binding = await options.workspaces.bindForExecution(run.workspaceId);
+    const repositoryIdentity = binding.workspace.repositoryIdentity;
+    let result: ReadTurnArtifactCommitResponse;
+    try {
+      binding.assertCurrent();
+      if (!matchesGrant(binding.workspace) || !repositoryIdentity) throw receiptUnavailable();
+      const outcome = await options.persistence.turnArtifacts.forAttempt({
+        userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
+        runId: run.id, turnId: turn.id, runAttemptId,
+      }).readReviewedCommitOutcome(source.artifactId);
+      binding.assertCurrent();
+      const durable = outcome.status === "closed" ? outcome.receipt : null;
+      const dispatch = outcome.status === "dispatch" ? outcome.dispatch : null;
+      const evidence = durable ?? dispatch;
+      const effect = durable ?? dispatch?.effect;
+      if (outcome.status === "unrecorded") result = { status: "unrecorded" };
+      else if (!evidence || !effect || evidence.grantedAt !== request.grantedAt ||
+          evidence.repositoryIdentity !== repositoryIdentity) result = { status: "unconfirmed" };
+      else result = ReadTurnArtifactCommitResponseSchema.parse({
+        status: "recorded",
+        canPublish: durable !== null && durable.parentSha !== null,
+        receipt: {
+          turnId: request.turnId, artifactId: source.artifactId,
+          commitSha: effect.commitSha, branchName: effect.branchName,
+          cleanupStatus: durable ? "closed" : "retained",
+        },
+      });
+    } finally {
+      await binding.close();
+    }
+    const current = await options.workspaces.getAuthorizedCurrent();
+    binding.signal.throwIfAborted();
+    if (!matchesGrant(current) || current?.repositoryIdentity !== repositoryIdentity) throw receiptUnavailable();
+    return result;
+  }
 
   function commitWithBoundedDelivery(
     command: Parameters<LocalGitService["commit"]>[0],
@@ -161,6 +219,13 @@ export function createLocalArtifactCommitComposition(
       runAttemptId: command.runAttemptId,
     };
     const { repositoryIdentity, grantedAt } = binding.workspace;
+    const operationId = randomUUID();
+    const journal = options.persistence.turnArtifacts.forAttempt({
+      ...attempt, userId: source.admission.run.userId,
+    });
+    const dispatch = { artifactId: command.artifactId, operationId };
+    let reserved = false;
+    let knownNoEffect = false;
     let lease: LocalWorkspaceWriterLease | undefined;
     let acquisitionQuiescent = false;
     let operationSettled = false;
@@ -195,10 +260,32 @@ export function createLocalArtifactCommitComposition(
       if (delivery) {
         if (!heldLease.withCommonGitWriterFence) throw unavailable();
         delivery.assertAdmissionOpen();
+        const evidenceDelivery = {
+          ...delivery,
+          recordRefEffect(effect: NativeGitRefEffect) {
+            delivery.recordRefEffect(effect);
+            try {
+              journal.recordReviewedCommitEffect({
+                ...dispatch, commitSha: effect.commitSha, branchName: effect.branchName,
+              });
+            } catch {
+              // Keep the known live SHA and the earlier durable dispatch marker.
+            }
+          },
+        };
         type Outcome = { ok: true; value: CommitResult } | { ok: false; error: unknown };
         const receipt = await heldLease.withCommonGitWriterFence<Outcome>(async (fence, authority) => {
           try {
-            return { result: { ok: true, value: await commit({ fence, authority, delivery }) }, resourcesClosed: true };
+            const value = await commit({ fence, authority, delivery: evidenceDelivery,
+              reserveRefPublication() {
+                if (reserved) return;
+                if (!repositoryIdentity || !journal.reserveReviewedCommitDispatch({
+                  ...dispatch, repositoryIdentity, grantedAt,
+                })) throw unavailable();
+                reserved = true;
+              },
+            });
+            return { result: { ok: true, value }, resourcesClosed: true };
           } catch (error) {
             // A logical refusal can have clean physical resources. The lease
             // checks the original tracked completions and sticky uncertainty.
@@ -206,7 +293,13 @@ export function createLocalArtifactCommitComposition(
           }
         });
         commonClosed = receipt.cleanupStatus === "closed";
-        if (!receipt.result.ok) throw receipt.result.error;
+        if (!receipt.result.ok) {
+          const error = receipt.result.error;
+          // After the dispatch marker, this is the native updater's positive
+          // unchanged-ref readback. Unknown index/helper closure takes precedence.
+          knownNoEffect = error instanceof GitServiceError && error.code === "git_artifact_conflict";
+          throw error;
+        }
         committed = receipt.result.value;
       } else {
         committed = await commit();
@@ -231,15 +324,17 @@ export function createLocalArtifactCommitComposition(
           cleanupConfirmed = true;
         } catch { retainedBindings.add(binding); }
       } else retainedBindings.add(binding);
+      if (reserved && knownNoEffect && cleanupConfirmed && commonClosed) {
+        try { journal.clearReviewedCommitNoEffect(dispatch); }
+        catch { /* Unconfirmed durable retirement stays fenced. */ }
+      }
     }
     // An irreversible commit keeps its SHA even when the original owner
     // cannot confirm closure.
     const cleanupStatus: "closed" | "retained" = cleanupConfirmed && commonClosed ? "closed" : "retained";
     if (cleanupStatus === "closed" && repositoryIdentity) {
       try {
-        await options.persistence.turnArtifacts.forAttempt({
-          ...attempt, userId: source.admission.run.userId,
-        }).putReviewedCommit({
+        await journal.putReviewedCommit({
           artifactId: command.artifactId,
           commitSha: committed.commitSha,
           parentSha: committed.parentSha,
@@ -247,13 +342,17 @@ export function createLocalArtifactCommitComposition(
           repositoryIdentity,
           grantedAt,
           cleanupStatus,
-        });
+        }, delivery ? operationId : undefined);
       } catch {
         // Preserve the known Git result. Publishing requires the durable receipt.
       }
     }
     return { ...committed, cleanupStatus };
   }
+}
+
+function receiptUnavailable(): AppServerOperationError {
+  return new AppServerOperationError(503, "server_unavailable", "The current saved commit could not be verified");
 }
 
 function unavailable(): LocalGitOperationError {
