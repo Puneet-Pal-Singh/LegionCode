@@ -142,6 +142,7 @@ export {
   ProviderConnectionConfigSchema,
   ProviderConnectionSchema,
   ProviderConnectionsResponseSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   BYOKConnectRequestSchema,
   BYOKConnectResponseSchema,
   BYOKDisconnectRequestSchema,
