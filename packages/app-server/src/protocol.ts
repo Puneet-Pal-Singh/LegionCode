@@ -489,6 +489,16 @@ export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitStatusParamsSc
 }).strict();
 export type LocalWorkspaceGitStatusParams = z.infer<typeof LocalWorkspaceGitStatusParamsSchema>;
 export type LocalWorkspaceGitDiffParams = z.infer<typeof LocalWorkspaceGitDiffParamsSchema>;
+export const LocalWorkspaceWorktreesParamsSchema = LocalWorkspaceGrantSchema.pick({
+  workspaceId: true, grantedAt: true,
+}).strict();
+export const LocalWorkspaceWorktreesResultSchema = z.object({
+  worktrees: z.array(LocalWorkspaceGrantSchema.pick({
+    workspaceId: true, displayName: true, branch: true,
+  }).strict()).max(256),
+}).strict();
+export type LocalWorkspaceWorktreesParams = z.infer<typeof LocalWorkspaceWorktreesParamsSchema>;
+export type LocalWorkspaceWorktreesResult = z.infer<typeof LocalWorkspaceWorktreesResultSchema>;
 
 const GitStatusParamsSchema = z.union([GitRequestContextSchema, LocalWorkspaceGitStatusParamsSchema]);
 const HostedGitDiffParamsSchema = GitRequestContextSchema.extend({
@@ -585,6 +595,7 @@ export const AppServerMethodSchema = z.enum([
   "workspace/readFile",
   "workspace/current",
   "workspace/localProjects",
+  "workspace/localWorktrees",
   "workspace/forgetLocalProject",
   "workspace/grant",
   "workspace/grants",
@@ -689,6 +700,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/readFile"), params: LocalWorkspaceReadFileParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/current"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/localProjects"), params: EmptyParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("workspace/localWorktrees"), params: LocalWorkspaceWorktreesParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/forgetLocalProject"), params: z.object({ workspaceId: WorkspaceIdSchema }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/grant"), params: WorkspaceGrantSourceSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/grants"), params: EmptyParamsSchema }).strict(),
@@ -789,6 +801,7 @@ export const AppServerResultSchemas = {
   "workspace/readFile": LocalWorkspaceReadFileResultSchema,
   "workspace/current": LocalWorkspaceGrantResponseSchema,
   "workspace/localProjects": LocalWorkspaceProjectsResponseSchema,
+  "workspace/localWorktrees": LocalWorkspaceWorktreesResultSchema,
   "workspace/forgetLocalProject": z.object({ forgotten: z.literal(true) }).strict(),
   "workspace/grant": LocalWorkspaceGrantResponseSchema,
   "workspace/grants": z.object({ grants: z.array(LocalWorkspaceGrantSchema) }).strict(),
@@ -889,6 +902,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("workspace/readFile", AppServerResultSchemas["workspace/readFile"]),
   success("workspace/current", AppServerResultSchemas["workspace/current"]),
   success("workspace/localProjects", AppServerResultSchemas["workspace/localProjects"]),
+  success("workspace/localWorktrees", AppServerResultSchemas["workspace/localWorktrees"]),
   success("workspace/forgetLocalProject", AppServerResultSchemas["workspace/forgetLocalProject"]),
   success("workspace/grant", AppServerResultSchemas["workspace/grant"]),
   success("workspace/grants", AppServerResultSchemas["workspace/grants"]),
