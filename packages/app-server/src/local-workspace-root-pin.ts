@@ -28,6 +28,13 @@ type CommonGitDirectoryOperation<T> = (authority: CommonGitDirectoryAuthority) =
 
 export type CommonGitClosure<T> = Readonly<{ result: T; cleanupStatus: "closed" | "retained" }>;
 
+/** The common-directory borrower was never invoked and preparation has no retained resources. */
+export class CommonGitPreparationClosedError extends Error {
+  constructor(cause: unknown) {
+    super("Common Git directory preparation closed before borrowing", { cause });
+  }
+}
+
 type CommonGitSettlement = Readonly<{
   signal: AbortSignal;
   assertCurrent(): Promise<void>;
@@ -174,9 +181,14 @@ export class LocalWorkspaceRootPin {
     operation: CommonGitDirectoryOperation<T>,
     operationSignal: AbortSignal,
   ): Promise<CommonGitClosure<T>> {
-    this.assertCurrent();
     const signal = AbortSignal.any([this.signal, operationSignal]);
-    signal.throwIfAborted();
+    try {
+      this.assertCurrent();
+      signal.throwIfAborted();
+    } catch (error) {
+      if (this.quarantined) throw error;
+      throw new CommonGitPreparationClosedError(error);
+    }
     const loan = this.borrowCommonGitDirectory(inspectActive, inspectSettlement, settlement, retainDirectory, operation, signal);
     this.loans.add(loan);
     try { return await loan; } finally { this.loans.delete(loan); }
@@ -190,16 +202,24 @@ export class LocalWorkspaceRootPin {
     operation: CommonGitDirectoryOperation<T>,
     signal: AbortSignal,
   ): Promise<CommonGitClosure<T>> {
-    await this.assertPathCurrent();
-    const original = await inspectActive(signal);
-    const identity = commonGitDirectoryIdentity(original);
-    const commonPath = original.commonDirectory;
     const assertCurrent = () => {
       this.assertCurrent();
       signal.throwIfAborted();
     };
-    assertCurrent();
-    const directory = await open(commonPath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    let original: NativeGitMetadataLayout;
+    let identity: CommonGitDirectoryIdentity;
+    let directory: FileHandle;
+    try {
+      await this.assertPathCurrent();
+      original = await inspectActive(signal);
+      identity = commonGitDirectoryIdentity(original);
+      assertCurrent();
+      directory = await open(original.commonDirectory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    } catch (error) {
+      if (this.quarantined) throw error;
+      throw new CommonGitPreparationClosedError(error);
+    }
+    const commonPath = original.commonDirectory;
     const quarantine = () => {
       this.state = "quarantined";
       retainDirectory(directory);
@@ -267,10 +287,14 @@ export class LocalWorkspaceRootPin {
         },
       }));
     } catch (error) {
-      if (exposed || this.quarantined) quarantine();
-      else {
-        try { await directory.close(); } catch { quarantine(); }
+      if (!exposed && !this.quarantined) {
+        try { await directory.close(); } catch (closeError) {
+          quarantine();
+          throw closeError;
+        }
+        if (!this.quarantined) throw new CommonGitPreparationClosedError(error);
       }
+      quarantine();
       throw error;
     } finally {
       borrowerActive = false;

@@ -13,7 +13,7 @@ import type {
   LocalTurnExecutor,
 } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
-import type { CommonGitClosure, CommonGitDirectoryIdentity } from "./local-workspace-root-pin.js";
+import { CommonGitPreparationClosedError, type CommonGitClosure, type CommonGitDirectoryIdentity } from "./local-workspace-root-pin.js";
 
 export interface LocalWorkspaceWriterAuthority extends LocalMutationLease {
   assertCurrent(): Promise<void>;
@@ -75,9 +75,13 @@ type CommonGitWriterFence = Readonly<{
   directoryFd: number;
   directoryIdentity: CommonGitDirectoryIdentity;
   writerLeaseFd: number;
-  signal: AbortSignal;
+  /** Lifetime of already dispatched active helpers. Admission is checked separately. */
+  activeLifetimeSignal: AbortSignal;
   settlementSignal: AbortSignal;
   assertCurrent(): Promise<void>;
+  /** Recheck the selected phase synchronously after the final await before dispatch. */
+  assertActiveAdmission(): void;
+  assertSettlementAdmission(): void;
   /** Arm settlement for the same transaction before its irreversible boundary. */
   beginSettlement(): Promise<void>;
   assertSettlementCurrent(): Promise<void>;
@@ -297,6 +301,12 @@ export class LocalWorkspaceWriterLeaseOwner {
       if (lease) this.quarantinedCommonFences.add(lease);
       authority.markUnknown();
     };
+    const assertRetainedPin = () => {
+      if (entry.unknown || entry.releasing || entry.released || this.entries.get(entry.key) !== entry)
+        throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+      authority.settlementSignal.throwIfAborted();
+      entry.binding.assertSettlementCurrent();
+    };
     const outcome = await withDirectory<Outcome>({
       signal: authority.settlementSignal,
       assertCurrent: authority.assertSettlementCurrent,
@@ -329,6 +339,7 @@ export class LocalWorkspaceWriterLeaseOwner {
               !sameIdentity(held, identity) || !sameIdentity(named, held) ||
               this.quarantinedCommonFences.size !== 0)
             throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+          assertRetainedPin();
         };
         await verifyFence();
         await authority.assertCurrent();
@@ -358,40 +369,63 @@ export class LocalWorkspaceWriterLeaseOwner {
       const assertBorrow = () => {
         if (!using) throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
       };
-      const assertCurrent = async () => {
+      const assertActiveAdmission = () => {
         assertBorrow();
+        if (settlementAdmitted)
+          throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+        assertRetainedPin();
+        common.assertCurrent();
+      };
+      const assertSettling = () => {
+        assertBorrow();
+        if (!settlementAdmitted)
+          throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+        assertRetainedPin();
+      };
+      const assertCurrent = async () => {
+        assertActiveAdmission();
         await common.assertAssociationCurrent();
         await verifyFence!();
         await authority.assertCurrent();
-        assertBorrow();
-        common.assertCurrent();
+        assertActiveAdmission();
       };
+      const assertSettlementCurrent = async () => {
+        assertSettling();
+        await common.assertAssociationSettlementCurrent();
+        await verifyFence!();
+        assertSettling();
+      };
+      const transactionAuthority: LocalWorkspaceWriterAuthority = Object.freeze({
+        ...authority,
+        assertCurrent,
+        assertSettlementCurrent,
+        readMetadataLayout: async (request: Parameters<LocalWorkspaceWriterAuthority["readMetadataLayout"]>[0]) => {
+          await assertCurrent();
+          const layout = await authority.readMetadataLayout(request);
+          assertActiveAdmission();
+          return layout;
+        },
+      });
       let receipt: CommonGitWriterResult<T>;
       try {
         receipt = await use(Object.freeze({
           directoryFd: common.directoryFd,
           directoryIdentity: common.identity,
           writerLeaseFd: lease!.fd,
-          signal: common.signal,
+          activeLifetimeSignal: common.signal,
           settlementSignal: common.settlementSignal,
           assertCurrent,
+          assertActiveAdmission,
+          assertSettlementAdmission: assertSettling,
           beginSettlement: async () => {
             await assertCurrent();
-            assertBorrow();
-            common.assertCurrent();
-            if (settlementAdmitted)
-              throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+            assertActiveAdmission();
+            // Close admission without stopping helpers already owned by this
+            // transaction. The irreversible continuation uses settlementSignal.
             settlementAdmitted = true;
           },
-          assertSettlementCurrent: async () => {
-            assertBorrow();
-            if (!settlementAdmitted)
-              throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
-            await common.assertAssociationSettlementCurrent();
-            await verifyFence!();
-            assertBorrow();
-          },
-        }), authority);
+          assertSettlementCurrent,
+        }), transactionAuthority);
       } finally {
         using = false;
       }
@@ -401,7 +435,12 @@ export class LocalWorkspaceWriterLeaseOwner {
           .every((closed) => closed.status === "fulfilled" && closed.value) &&
         !entry.unknown && resources.length === entry.resources.size;
       return { result: { ok: true, value: receipt.result }, resourcesClosed };
-    }, authority.signal).catch((error: unknown) => { retain(); throw error; });
+    }, authority.signal).catch((error: unknown) => {
+      if (error instanceof CommonGitPreparationClosedError && !lease && !entry.unknown)
+        throw error.cause;
+      retain();
+      throw error;
+    });
     let cleanupStatus = outcome.cleanupStatus;
     if (cleanupStatus === "closed") {
       try {
@@ -504,11 +543,17 @@ export class LocalWorkspaceWriterLeaseOwner {
       markUnknown,
     });
     let commonFenceBorrowed = false;
+    const assertOrdinaryAdmission = () => {
+      if (commonFenceBorrowed)
+        throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+    };
     const borrow = <T>(
       settlement: boolean,
       operation: (value: LocalWorkspaceWriterAuthority) => Promise<T>,
+      dedicatedCommon = false,
     ): Promise<T> => {
-      if (entry.unknown || entry.releasing || entry.released || (!settlement && entry.executionSealed)) {
+      if (entry.unknown || entry.releasing || entry.released || (!settlement && entry.executionSealed) ||
+          (commonFenceBorrowed && !dedicatedCommon)) {
         return Promise.reject(new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable"));
       }
       // Sticky: even a completed loan may have authorized physical execution.
@@ -530,6 +575,22 @@ export class LocalWorkspaceWriterLeaseOwner {
     };
     return Object.freeze({
       ...authority,
+      assertCurrent: async () => {
+        assertOrdinaryAdmission();
+        await authority.assertCurrent();
+        assertOrdinaryAdmission();
+      },
+      assertSettlementCurrent: async () => {
+        assertOrdinaryAdmission();
+        await authority.assertSettlementCurrent();
+        assertOrdinaryAdmission();
+      },
+      readMetadataLayout: async (request: Parameters<LocalWorkspaceWriterAuthority["readMetadataLayout"]>[0]) => {
+        assertOrdinaryAdmission();
+        const layout = await authority.readMetadataLayout(request);
+        assertOrdinaryAdmission();
+        return layout;
+      },
       proveUnusedPreparation: async () => {
         const unused = () => !entry.physicalExposure && !entry.unknown && !entry.released &&
           entry.loans.size === 0 && entry.resources.size === 0;
@@ -538,7 +599,7 @@ export class LocalWorkspaceWriterLeaseOwner {
         return unused();
       },
       withPredecessorVerification: <T>(operation: (identity: LocalWorkspaceWriterReleaseReceipt) => Promise<T>) => {
-        if (entry.unknown || entry.executionSealed || entry.releasing || entry.released) {
+        if (entry.unknown || entry.executionSealed || entry.releasing || entry.released || commonFenceBorrowed) {
           return Promise.reject(new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable"));
         }
         const loan = Promise.resolve().then(async () => {
@@ -567,10 +628,12 @@ export class LocalWorkspaceWriterLeaseOwner {
       withCommonGitWriterFence: <T>(
         use: (fence: CommonGitWriterFence, authority: LocalWorkspaceWriterAuthority) => Promise<CommonGitWriterResult<T>>,
       ) => {
-        if (commonFenceBorrowed)
+        if (commonFenceBorrowed || entry.physicalExposure || entry.loans.size !== 0 || entry.resources.size !== 0)
           return Promise.reject(new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable"));
+        // A fresh same-root lease is dedicated one time, before any generic
+        // loan can dispatch. Its release still observes the original resources.
         commonFenceBorrowed = true;
-        return borrow(false, (authority) => this.withCommonGitWriterFence(entry, authority, use));
+        return borrow(false, (authority) => this.withCommonGitWriterFence(entry, authority, use), true);
       },
       release: (proof: LocalTurnExecutor["awaitResourceRelease"]) =>
         this.release(entry, proof),
