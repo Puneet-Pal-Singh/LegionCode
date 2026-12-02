@@ -1,3 +1,5 @@
+import type { GitCommandExecutor } from "./executor.js";
+
 export interface GitWorkspaceContext {
   readonly runId: string;
   readonly filesystemRoot: string;
@@ -78,6 +80,39 @@ export interface GitRepoIdentityInput {
 
 export interface GitRepositoryProbeInput {
   readonly workspaceRoot: string;
+}
+
+export interface GitWorktreeListInput {
+  readonly workspaceRoot: string;
+}
+
+/** Private Git inventory; these paths are neither grants nor UI projections. */
+export interface GitWorktreeEntry {
+  readonly path: string;
+  readonly headSha: string | null;
+  readonly branchRef: string | null;
+  readonly detached: boolean;
+  readonly bare: boolean;
+  /** null means absent; empty string means present without a reason. */
+  readonly locked: string | null;
+  readonly prunable: string | null;
+}
+
+export interface GitWorktreeExecutionLoan {
+  /** Actual qualified canonical Git transport; bound retained output to 1 MiB
+   * while draining original channels. Overflow is never a closure receipt. */
+  readonly executor: GitCommandExecutor;
+  assertCurrent(): Promise<void>;
+  /** Verify paths against the original held repository metadata. */
+  verifyRepositoryMetadata(paths: GitRepositoryMetadataPaths): Promise<void>;
+}
+
+/** The existing host owner lends a verified, read-only repository binding. */
+export interface GitWorktreeExecutionOwner {
+  withOperation<T>(
+    operation: { readonly kind: "list" } & GitWorktreeListInput,
+    consume: (loan: GitWorktreeExecutionLoan) => Promise<T>,
+  ): Promise<T>;
 }
 
 export interface GitRepositoryProbeResult {
@@ -227,6 +262,20 @@ export type GitChangedFileStatus =
   | "type_changed"
   | "unmerged"
   | "untracked";
+
+/** Resolution metadata only. A backend must verify held filesystem identities
+ * and protect the full metadata/alias graph before treating it as authority. */
+export interface GitRepositoryMetadataPaths {
+  readonly version: 1;
+  readonly workspaceRoot: string;
+  readonly gitEntry: string;
+  readonly gitDirectory: string;
+  readonly commonDirectory: string;
+  /** Linked checkout's .git target, matching the native layout contract. */
+  readonly backlinkPath: string | null;
+  /** Git-directory record whose association the physical owner must verify. */
+  readonly backlinkRecordPath: string | null;
+}
 
 export interface GitService {
   getStatus(input: GitReadStatusInput): Promise<GitStatusResult>;

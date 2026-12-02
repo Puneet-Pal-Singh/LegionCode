@@ -10,17 +10,25 @@ import { isReservedNativeWorkspacePath } from "@legioncode/execution-engine/runt
 import {
   LocalWorkspaceGitDiffParamsSchema,
   LocalWorkspaceGitStatusParamsSchema,
+  LocalWorkspaceWorktreesParamsSchema,
+  LocalWorkspaceWorktreesResultSchema,
   type LocalWorkspaceGitDiffParams,
   type LocalWorkspaceGitStatusParams,
+  type LocalWorkspaceWorktreesParams,
+  type LocalWorkspaceWorktreesResult,
 } from "./protocol.js";
+import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+import { readGrantedLinkedWorktrees, type WorktreeInventoryOptions } from "./local-workspace-worktrees.js";
 import { AppServerOperationError } from "./server.js";
 
-type ReadGit = Pick<DefaultGitService, "getStatus" | "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff">;
+type ReadGit = Pick<DefaultGitService, "getStatus" | "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff"> &
+  Partial<Pick<DefaultGitService, "listWorktrees">>;
 
 /** Trusted held-root owner; no client-supplied filesystem root or Run identity. */
 export interface LocalWorkspaceGitReadBinding {
   readonly filesystemRoot: string;
   readonly signal: AbortSignal;
+  readonly worktreeBinding?: LocalWorkspaceExecutionBinding;
   assertCurrent(): Promise<void>;
   /** Fresh grant/physical identity check after the original held root closes. */
   authorizeResult(): Promise<void>;
@@ -46,8 +54,26 @@ export class LocalWorkspaceGitReads {
   private stopping = false;
   private cleanupUnknown = false;
   private shutdownPromise?: Promise<void>;
+  readonly listWorktrees?: (input: LocalWorkspaceWorktreesParams) => Promise<LocalWorkspaceWorktreesResult>;
 
-  constructor(private readonly bindWorkspace: (workspaceId: WorkspaceId) => Promise<LocalWorkspaceGitReadBinding>) {}
+  constructor(
+    private readonly bindWorkspace: (workspaceId: WorkspaceId) => Promise<LocalWorkspaceGitReadBinding>,
+    worktreeInventory?: WorktreeInventoryOptions,
+  ) {
+    if (!worktreeInventory) return;
+    this.listWorktrees = async (input) => {
+      const params = LocalWorkspaceWorktreesParamsSchema.parse(input);
+      const result = await this.read(params.workspaceId, (git, binding, _check, signal) => {
+        const source = binding.worktreeBinding;
+        const listWorktrees = git.listWorktrees;
+        if (!source || !listWorktrees || source.workspace.workspaceId !== params.workspaceId ||
+            source.workspace.grantedAt !== params.grantedAt) throw unavailable("workspace_worktree_inventory_unavailable");
+        return readGrantedLinkedWorktrees(worktreeInventory, source, signal,
+          () => listWorktrees({ workspaceRoot: source.filesystemRoot }));
+      }, (observed) => observed.authorizeResult());
+      return LocalWorkspaceWorktreesResultSchema.parse(result.result);
+    };
+  }
 
   status(input: LocalWorkspaceGitStatusParams): Promise<GitStatusReady> {
     const params = LocalWorkspaceGitStatusParamsSchema.parse(input);
@@ -127,8 +153,8 @@ export class LocalWorkspaceGitReads {
   }
 
   private read<T>(workspaceId: WorkspaceId, operation: (
-    git: ReadGit, binding: LocalWorkspaceGitReadBinding, check: () => Promise<void>,
-  ) => Promise<T>): Promise<T> {
+    git: ReadGit, binding: LocalWorkspaceGitReadBinding, check: () => Promise<void>, signal: AbortSignal,
+  ) => Promise<T>, authorizeResult?: (result: T) => Promise<void>): Promise<T> {
     if (this.stopping || this.cleanupUnknown) return Promise.reject(unavailable());
     if (this.operations.size >= MAX_READS) return Promise.reject(unavailable("workspace_git_busy"));
     const owner: ReadOperation = { cleanupUnknown: false };
@@ -150,7 +176,7 @@ export class LocalWorkspaceGitReads {
           await check();
           const git = await binding.createGit(signal);
           await check();
-          result = await operation(git, binding, check);
+          result = await operation(git, binding, check, signal);
           await check();
         } finally {
           try { await binding.close(); }
@@ -161,6 +187,7 @@ export class LocalWorkspaceGitReads {
           }
         }
         await binding.authorizeResult();
+        await authorizeResult?.(result);
         signal.throwIfAborted();
         return result;
       } catch (error) {
