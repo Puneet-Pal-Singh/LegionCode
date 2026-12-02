@@ -16,7 +16,7 @@ const WEB_PROVIDER_POLICY = resolveWebProviderProductPolicy();
 
 export type ConnectProviderChooserProps = Omit<
   SharedConnectProviderChooserProps,
-  "catalog" | "errorRecovery" | "credentialStorage"
+  "catalog" | "errorRecovery"
 > & { catalog: ProviderRegistryEntry[] };
 
 export function ConnectProviderChooser(
@@ -35,7 +35,6 @@ export function ConnectProviderChooser(
     <SharedConnectProviderChooser
       {...props}
       catalog={catalog}
-      credentialStorage="cloud"
       errorRecovery={
         recovery
           ? { message: recovery.message, remediation: recovery.remediation }
