@@ -1,6 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type {
   HarnessInstanceStatus,
+  HarnessModelsRequest,
+  HarnessModelsResponse,
   HarnessSetupRequest,
   HarnessSetupResponse,
   HarnessStatusRequest,
@@ -20,6 +22,9 @@ export interface HarnessConnectionSettingsClient {
   getHarnessStatus(
     params: HarnessStatusRequest,
   ): Promise<HarnessStatusResponse>;
+  getHarnessModels?(
+    params: HarnessModelsRequest,
+  ): Promise<HarnessModelsResponse>;
 }
 
 export interface HarnessConnectionSettingsProps {
@@ -41,11 +46,11 @@ const healthLabels: Record<HarnessInstanceStatus["state"], string> = {
 
 function matchesScope(
   scope: HarnessStatusRequest,
-  instance: HarnessInstanceStatus,
+  candidate: HarnessStatusRequest,
 ) {
   return (
-    scope.workspaceId === instance.workspaceId &&
-    scope.environmentId === instance.environmentId
+    scope.workspaceId === candidate.workspaceId &&
+    scope.environmentId === candidate.environmentId
   );
 }
 
@@ -269,6 +274,26 @@ function ScopedSettings({
                 </dd>
               </dl>
               {instance.reason ? <p>{instance.reason}</p> : null}
+              {active &&
+              !locked &&
+              client.getHarnessModels &&
+              instance.connectionId !== null ? (
+                <HarnessModelCheck
+                  key={instance.connectionId}
+                  client={client}
+                  scope={{
+                    workspaceId,
+                    environmentId,
+                    instanceId: instance.instanceId,
+                    connectionId: instance.connectionId,
+                  }}
+                  label={
+                    instance.accountLabel
+                      ? `${harnessLabels[instance.harness]} for ${instance.accountLabel}`
+                      : harnessLabels[instance.harness]
+                  }
+                />
+              ) : null}
               {instance.connectionId !== null && instance.state !== "ready" ? (
                 <button
                   type="button"
@@ -328,6 +353,89 @@ function ScopedSettings({
             Retry configuration request
           </button>
         </div>
+      ) : null}
+    </>
+  );
+}
+
+type ModelCheck =
+  | { state: "idle" | "loading" | "error" }
+  | { state: "reported"; message: string; observedAt: string };
+
+function HarnessModelCheck({
+  client,
+  scope: { workspaceId, environmentId, instanceId, connectionId },
+  label,
+}: {
+  client: HarnessConnectionSettingsClient;
+  scope: HarnessModelsRequest;
+  label: string;
+}) {
+  const [check, setCheck] = useState<ModelCheck>({ state: "idle" });
+  const pending = useRef<symbol | null>(null);
+
+  useLayoutEffect(() => {
+    setCheck({ state: "idle" });
+    return () => {
+      pending.current = null;
+    };
+  }, [client, workspaceId, environmentId, instanceId, connectionId]);
+
+  async function checkModels() {
+    if (!client.getHarnessModels || pending.current !== null) return;
+    const request = { workspaceId, environmentId, instanceId, connectionId };
+    const token = Symbol();
+    pending.current = token;
+    setCheck({ state: "loading" });
+    try {
+      const result = await client.getHarnessModels(request);
+      if (
+        !matchesScope(request, result) ||
+        result.instanceId !== instanceId ||
+        result.connectionId !== connectionId
+      ) {
+        throw new Error("Mismatched harness model catalog");
+      }
+      if (pending.current !== token) return;
+      const count = result.models.length;
+      setCheck({
+        state: "reported",
+        message:
+          result.availability === "unavailable"
+            ? result.reason || "Model catalog unavailable."
+            : `${count} ${count === 1 ? "model" : "models"} reported.`,
+        observedAt: result.observedAt,
+      });
+    } catch {
+      if (pending.current === token) setCheck({ state: "error" });
+    } finally {
+      if (pending.current === token) pending.current = null;
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`${harnessControlClass} justify-self-start`}
+        aria-label={`Check models for ${label}`}
+        disabled={check.state === "loading"}
+        onClick={() => void checkModels()}
+      >
+        Check models
+      </button>
+      {check.state === "loading" ? <p role="status">Checking models…</p> : null}
+      {check.state === "error" ? (
+        <p role="alert">Model check failed. Use Check models to try again.</p>
+      ) : null}
+      {check.state === "reported" ? (
+        <p role="status">
+          {check.message} Last checked{" "}
+          <time dateTime={check.observedAt}>
+            {new Date(check.observedAt).toLocaleString()}
+          </time>
+          .
+        </p>
       ) : null}
     </>
   );
