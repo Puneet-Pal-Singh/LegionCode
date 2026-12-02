@@ -11,6 +11,7 @@ import {
   CommitTurnArtifactRequestSchema,
   CommitTurnArtifactResponseSchema,
   type CommitTurnArtifactResponse,
+  type ReadTurnArtifactCommitResponse,
   type TurnDiffPayload,
 } from "@repo/platform-protocol";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -22,7 +23,7 @@ import type {
 export interface DesktopSavedCommitDialogProps {
   isOpen: boolean;
   onClose: () => void;
-  client: Pick<AppServerClient, "commitTurnArtifact">;
+  client: Pick<AppServerClient, "commitTurnArtifact" | "readTurnArtifactCommit">;
   selection: DesktopSavedReviewTurn | null;
   diff: TurnDiffPayload | null;
   scope: Pick<
@@ -71,6 +72,11 @@ type ConfirmedAttemptEvidence = {
 type AttemptEvidence =
   | { status: "unconfirmed" }
   | ConfirmedAttemptEvidence;
+
+function sameCommit(a: CommitTurnArtifactResponse, b: CommitTurnArtifactResponse): boolean {
+  return a.turnId === b.turnId && a.artifactId === b.artifactId &&
+    a.commitSha === b.commitSha && a.branchName === b.branchName;
+}
 
 function savedCommitRejection(error: unknown): string | null {
   if (!(error instanceof AppServerClientError) || error.code !== "server_error" ||
@@ -159,6 +165,20 @@ export function DesktopSavedCommitDialog(props: DesktopSavedCommitDialogProps) {
         records.set(identity, { status: "confirmed", receipt, commitSummary, formKey: ++formSequence.current });
         refreshEvidence((value) => value + 1);
       }}
+      recover={(receipt) => {
+        const original = records.get(identity);
+        if (original?.status === "confirmed") {
+          if (!sameCommit(original.receipt, receipt)) return false;
+          if (original.receipt.cleanupStatus === receipt.cleanupStatus) return true;
+          records.set(identity, { ...original, receipt });
+        } else {
+          records.set(identity, {
+            status: "confirmed", receipt, commitSummary: "", formKey: ++formSequence.current,
+          });
+        }
+        refreshEvidence((value) => value + 1);
+        return true;
+      }}
       recordPublication={(receipt, previous, next) => {
         const record = records.get(identity);
         if (record?.status !== "confirmed" || record.receipt !== receipt ||
@@ -180,6 +200,7 @@ function SelectedSavedCommit({
   isOpen,
   onClose,
   client,
+  scope,
   selection,
   diff,
   availability,
@@ -189,6 +210,7 @@ function SelectedSavedCommit({
   evidence,
   markUnconfirmed,
   confirm,
+  recover,
   recordPublication,
   recordRejection,
 }: DesktopSavedCommitDialogProps & {
@@ -202,6 +224,7 @@ function SelectedSavedCommit({
     receipt: CommitTurnArtifactResponse,
     commitSummary: string,
   ) => void;
+  recover: (receipt: CommitTurnArtifactResponse) => boolean;
   recordPublication: (
     receipt: CommitTurnArtifactResponse,
     previous: PublicationEvidence | undefined,
@@ -217,13 +240,22 @@ function SelectedSavedCommit({
   const [authorName, setAuthorName] = useState("");
   const [authorEmail, setAuthorEmail] = useState("");
   const [busy, setBusy] = useState(false);
-  const uncertain = evidence?.status === "unconfirmed";
+  const [readRevision, checkReceipt] = useState(0);
+  const [receiptRead, setReceiptRead] = useState<{
+    client: typeof client;
+    revision: number;
+    value: ReadTurnArtifactCommitResponse | "error";
+  } | null>(null);
+  const outcome = receiptRead?.client === client && receiptRead.revision === readRevision
+    ? receiptRead.value : null;
+  const uncertain = evidence?.status === "unconfirmed" || (outcome !== "error" && outcome?.status === "unconfirmed");
   const confirmedReceipt =
     evidence?.status === "confirmed" ? evidence.receipt : null;
   const [error, setError] = useState<string | null>(null);
   const [nextStep, setNextStep] = useState<CommitNextStep>("commit");
   const command = useRef(false);
   const mounted = useRef(false);
+  const restoreReceipt = useRef(recover);
   const active = useRef({
     client,
     identity,
@@ -240,12 +272,46 @@ function SelectedSavedCommit({
       isOpen,
     };
   }, [client, identity, publication, availability.available, isOpen]);
+  useLayoutEffect(() => { restoreReceipt.current = recover; }, [recover]);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
     };
   }, []);
+  const grantedAt = scope?.grantedAt;
+  useLayoutEffect(() => {
+    setReceiptRead(null);
+    if (!isOpen || !availability.available || !grantedAt) return;
+    let current = true;
+    void client.readTurnArtifactCommit({ turnId: selection.turnId, grantedAt }).then((result) => {
+      if (!current) return;
+      if (result.status === "recorded" && (result.receipt.turnId !== selection.turnId ||
+          !restoreReceipt.current(result.receipt))) {
+        setReceiptRead({ client, revision: readRevision, value: "error" });
+        return;
+      }
+      setReceiptRead({ client, revision: readRevision, value: result });
+    }).catch(() => {
+      if (current) setReceiptRead({ client, revision: readRevision, value: "error" });
+    });
+    return () => { current = false; };
+  }, [availability.available, client, grantedAt, isOpen, readRevision, selection.turnId]);
+  const canStartCommit = outcome !== "error" && outcome?.status === "unrecorded" && !evidence;
+  const canPublish = outcome !== "error" && outcome?.status === "recorded" && outcome.canPublish &&
+    confirmedReceipt !== null && sameCommit(confirmedReceipt, outcome.receipt);
+  const originalClosed = outcome !== "error" && outcome?.status === "recorded" &&
+    outcome.receipt.cleanupStatus === "closed";
+  let receiptNotice: string | null = null;
+  if (!availability.available) receiptNotice = availability.reason;
+  else if (!busy && outcome === null) receiptNotice = "Checking saved commit status…";
+  else if (outcome === "error") receiptNotice = "The saved commit status could not be checked.";
+  else if (confirmedReceipt && originalClosed && !canPublish)
+    receiptNotice = "This commit has no verified parent for publication.";
+  else if (confirmedReceipt && !canPublish)
+    receiptNotice = "The commit is known. Its saved publication evidence is not available yet.";
+  else if (uncertain && !busy)
+    receiptNotice = "The earlier commit outcome is unconfirmed. Check its saved status.";
   const request = CommitTurnArtifactRequestSchema.safeParse({
     turnId: selection.turnId,
     includeCleanupStatus: true,
@@ -299,7 +365,7 @@ function SelectedSavedCommit({
       !isOpen ||
       !availability.available ||
       command.current ||
-      uncertain ||
+      !canStartCommit ||
       nextStep !== "commit"
     )
       return;
@@ -332,7 +398,10 @@ function SelectedSavedCommit({
         );
       return;
     } finally {
-      if (mounted.current) setBusy(false);
+      if (mounted.current) {
+        setBusy(false);
+        checkReceipt((revision) => revision + 1);
+      }
       command.current = false;
     }
     if (
@@ -344,7 +413,7 @@ function SelectedSavedCommit({
   };
   if (!isOpen) return null;
 
-  if (publication && evidence?.status === "confirmed" && evidence.receipt.cleanupStatus === "closed") {
+  if (publication && evidence?.status === "confirmed" && canPublish) {
     return (
       <PickerModal layer="dialog" backdrop={false}>
         <SavedCommitFocusFrame onClose={onClose} label="Publish saved commit">
@@ -447,26 +516,29 @@ function SelectedSavedCommit({
               ? { kind: "commit", branch: confirmedReceipt.branchName }
               : null
           }
-          errorMessage={
-            confirmedReceipt && confirmedReceipt.cleanupStatus !== "closed"
-              ? "Workspace cleanup is unconfirmed."
-              : !availability.available
-                ? availability.reason
-                : (error ??
-                  (uncertain && !busy
-                    ? "The earlier commit outcome is unconfirmed. Automatic retry is disabled. Inspect the repository before another commit."
-                    : null))
-          }
+          errorMessage={error ?? receiptNotice}
           handleContinue={commit}
           canContinue={
             Boolean(confirmedReceipt) ||
             (availability.available &&
               request.success &&
+              canStartCommit &&
               !locked &&
               diff.files.length > 0)
           }
           submittingFlow={busy}
         />
+        {confirmedReceipt || (availability.available && (uncertain || outcome === "error")) ? (
+          <div className="flex flex-wrap items-center gap-3 px-6 pb-4 text-sm text-zinc-300">
+            {confirmedReceipt ? <code className="break-all">{confirmedReceipt.commitSha}</code> : null}
+            {!originalClosed && availability.available ? (
+              <button type="button" className="underline underline-offset-2" disabled={busy || outcome === null}
+                onClick={() => { setError(null); checkReceipt((revision) => revision + 1); }}>
+                Check saved commit
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </SavedCommitFocusFrame>
     </PickerModal>
   );
