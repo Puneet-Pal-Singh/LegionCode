@@ -81,6 +81,10 @@ import {
   CommitTurnArtifactResponseSchema,
   type CommitTurnArtifactRequest,
   type CommitTurnArtifactResponse,
+  ReadTurnArtifactCommitRequestSchema,
+  ReadTurnArtifactCommitResponseSchema,
+  type ReadTurnArtifactCommitRequest,
+  type ReadTurnArtifactCommitResponse,
   type SubmitLifecycleApprovalRequest,
   type CompactTurnRequest,
   type CompactTurnResponse,
@@ -256,6 +260,7 @@ export type AppServerClient = {
   getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params']): Promise<DiffContent>;
   stageGitFiles(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
   commitTurnArtifact(params: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
+  readTurnArtifactCommit(params: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
   commitGitChanges(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
   createGitBranch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
   pushGitBranch(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
@@ -549,6 +554,9 @@ export function createAppServerClient(
     commitTurnArtifact: (params) => request(options, {
       method: "git/commitTurnArtifact", params: CommitTurnArtifactRequestSchema.parse(params),
     }, CommitTurnArtifactResponseSchema),
+    readTurnArtifactCommit: (params) => request(options, {
+      method: "git/readTurnArtifactCommit", params: ReadTurnArtifactCommitRequestSchema.parse(params),
+    }, ReadTurnArtifactCommitResponseSchema),
     commitGitChanges: (params) => requestGitMutation(options, {
       method: "git/commit", params,
     }, AppServerResultSchemas["git/commit"]),

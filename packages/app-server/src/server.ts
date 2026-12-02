@@ -36,6 +36,8 @@ import type {
   GetTurnDiffResponse,
   CommitTurnArtifactRequest,
   CommitTurnArtifactResponse,
+  ReadTurnArtifactCommitRequest,
+  ReadTurnArtifactCommitResponse,
   LifecycleEvent,
   ReplayLifecycleEventsRequest,
   ReplayLifecycleEventsResponse,
@@ -186,6 +188,7 @@ export type AppServerComposition = {
   };
   localTurnArtifactCommitService?: {
     commitTurnArtifact(request: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
+    readTurnArtifactCommit?(request: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
   };
   hostedGitOperationsService?: {
     status(params: Extract<Extract<AppServerRequest, { method: "git/status" }>['params'], { runId: string }>): Promise<GitStatusResponse>;
@@ -580,6 +583,12 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Local Turn artifact commits are unavailable", undefined, false);
       }
       return composition.localTurnArtifactCommitService.commitTurnArtifact(request.params);
+    }
+    case "git/readTurnArtifactCommit": {
+      const commits = composition.localTurnArtifactCommitService;
+      if (composition.environment !== "local" || !commits?.readTurnArtifactCommit)
+        throw new AppServerOperationError(503, "server_unavailable", "Local saved commit recovery is unavailable");
+      return commits.readTurnArtifactCommit(request.params);
     }
     case "git/commit": {
       if (!composition.hostedGitOperationsService) throw new Error("unsupported");
