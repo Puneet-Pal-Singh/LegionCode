@@ -79,6 +79,8 @@ export class CodexStdioTransport {
   private nextId = 0;
   private closed = false;
   private inputClosed = false;
+  private inputDrainDeadline: ReturnType<typeof setTimeout> | undefined;
+  private pendingWrites = 0;
   private outputClosure: CodexOutputClosure | undefined;
   private readonly outputClosed: Promise<CodexOutputClosure>;
   private resolveOutputClosed!: (closure: CodexOutputClosure) => void;
@@ -96,8 +98,8 @@ export class CodexStdioTransport {
     options.output.on("data", this.onData);
     options.output.on("end", this.onOutputEnd);
     options.output.on("close", this.onOutputClose);
-    options.output.on("error", this.onError);
-    options.input.on("error", this.onError);
+    options.output.on("error", this.onOutputError);
+    options.input.on("error", this.onInputError);
     options.input.on("close", this.onInputClose);
   }
 
@@ -124,6 +126,9 @@ export class CodexStdioTransport {
       try {
         this.write(bytes);
       } catch (error) {
+        // An attempted write can still have a response on the independent read pipe.
+        if (error instanceof CodexTransportError && error.reason === "io")
+          return;
         this.fail(
           error instanceof CodexTransportError
             ? error
@@ -215,14 +220,16 @@ export class CodexStdioTransport {
       this.fail(error);
       throw error;
     }
+    this.pendingWrites++;
     try {
       this.options.input.write(bytes, (error: Error | null | undefined) => {
-        if (error) this.fail(new CodexTransportError("io"));
+        this.pendingWrites--;
+        if (error) this.onInputError();
       });
     } catch {
-      const error = new CodexTransportError("io");
-      this.fail(error);
-      throw error;
+      this.pendingWrites--;
+      this.onInputError();
+      throw new CodexTransportError("io");
     }
   }
 
@@ -294,25 +301,36 @@ export class CodexStdioTransport {
       const reply = { threadId: typeof threadId === "string" ? threadId : null };
       this.replies.set(key, reply);
       const settle = (payload: Record<string, unknown>): void => {
-        if (this.closed || this.replies.get(key) !== reply)
+        if (this.writingClosed || this.replies.get(key) !== reply)
           throw new CodexTransportError("closed", "rejected");
         const bytes = this.serialize({ id, ...payload });
         this.replies.delete(key);
         this.write(bytes);
       };
-      this.options.onRequest(
-        Object.freeze({
-          id,
-          method: value.method,
-          params: value.params,
-          reply: (result: unknown) => settle({ result }),
-          reject: (code: number) => {
-            if (!Number.isSafeInteger(code))
-              throw new CodexTransportError("invalid_frame", "rejected");
-            settle({ error: { code, message: "Request rejected" } });
-          },
-        }),
-      );
+      try {
+        this.options.onRequest(
+          Object.freeze({
+            id,
+            method: value.method,
+            params: value.params,
+            reply: (result: unknown) => settle({ result }),
+            reject: (code: number) => {
+              if (!Number.isSafeInteger(code))
+                throw new CodexTransportError("invalid_frame", "rejected");
+              settle({ error: { code, message: "Request rejected" } });
+            },
+          }),
+        );
+      } catch (error) {
+        // An immediate reply can encounter a half-closed stdin. Subsequent
+        // stdout frames, including withdrawal of this request, still belong here.
+        if (
+          !this.writingClosed ||
+          !(error instanceof CodexTransportError) ||
+          (error.reason !== "closed" && error.reason !== "io")
+        )
+          throw error;
+      }
       return;
     }
     if (!hasId || !isId(value.id) || hasResult === hasError)
@@ -347,16 +365,35 @@ export class CodexStdioTransport {
     this.inputClosed = true;
   };
 
+  private readonly onInputError = (): void => {
+    this.onInputClose();
+    if (this.closed || this.inputDrainDeadline) return;
+    // A write failure fences the outbound half permanently. Keep parsing stdout
+    // within the existing RPC budget, even when there are no pending RPC timers.
+    this.inputDrainDeadline = setTimeout(
+      () => this.fail(new CodexTransportError("io")),
+      this.requestTimeoutMs,
+    );
+    this.inputDrainDeadline.unref();
+  };
+
   private readonly onOutputEnd = (): void => {
+    const inputFailed = this.inputDrainDeadline !== undefined;
+    const unresolved =
+      this.pending.size > 0 || this.replies.size > 0 || this.pendingWrites > 0;
     this.recordOutputClosure(
       this.frameBytes > 0
         ? { kind: "unknown", reason: "incomplete_frame" }
-        : this.pending.size > 0 || this.replies.size > 0
-          ? { kind: "unknown", reason: "unresolved_requests" }
-          : { kind: "natural_eof", frameComplete: true },
+        : inputFailed
+          ? { kind: "unknown", reason: "io" }
+          : unresolved
+            ? { kind: "unknown", reason: "unresolved_requests" }
+            : { kind: "natural_eof", frameComplete: true },
     );
     this.fail(
-      new CodexTransportError(this.frameBytes > 0 ? "invalid_frame" : "closed"),
+      new CodexTransportError(
+        this.frameBytes > 0 ? "invalid_frame" : inputFailed ? "io" : "closed",
+      ),
     );
   };
 
@@ -370,7 +407,7 @@ export class CodexStdioTransport {
     this.fail(new CodexTransportError("closed"));
   };
 
-  private readonly onError = (): void => {
+  private readonly onOutputError = (): void => {
     this.recordOutputClosure({ kind: "unknown", reason: "io" });
     this.fail(new CodexTransportError("io"));
   };
@@ -384,6 +421,7 @@ export class CodexStdioTransport {
   private fail(error: CodexTransportError): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.inputDrainDeadline) clearTimeout(this.inputDrainDeadline);
     this.recordOutputClosure({
       kind: "unknown",
       reason:
