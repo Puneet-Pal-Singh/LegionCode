@@ -1,4 +1,5 @@
 export { DefaultGitService } from "./GitService.js";
+export { isGitWorktreeInventoryCommand } from "./worktrees.js";
 export {
   createGitCommandFailedError,
   createInvalidBranchRefError,

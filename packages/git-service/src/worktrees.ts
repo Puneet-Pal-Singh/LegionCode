@@ -31,6 +31,21 @@ const fixedConfig = [
   "-c",
   "core.untrackedCache=false",
 ] as const;
+const inventoryArgs = ["worktree", "list", "--porcelain", "-z"] as const;
+
+/** A read-only host loan accepts only the inventory and its exact discovery commands. */
+export function isGitWorktreeInventoryCommand(args: readonly string[], workspaceRoot: string): boolean {
+  const commands = [
+    ["rev-parse", "--path-format=absolute", "--show-toplevel"],
+    ["rev-parse", "--absolute-git-dir"],
+    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ["rev-parse", "--path-format=absolute", "--resolve-git-dir", `${workspaceRoot}/.git`],
+    inventoryArgs,
+  ];
+  return fixedConfig.every((argument, index) => args[index] === argument) && commands.some((candidate) =>
+    args.length === fixedConfig.length + candidate.length &&
+    candidate.every((argument, index) => args[fixedConfig.length + index] === argument));
+}
 
 export function listGitWorktrees(
   owner: GitWorktreeExecutionOwner | undefined,
@@ -292,12 +307,7 @@ async function inventory(
   session: WorktreeSession,
   cwd: string,
 ): Promise<readonly GitWorktreeEntry[]> {
-  const result = await session.run(cwd, [
-    "worktree",
-    "list",
-    "--porcelain",
-    "-z",
-  ]);
+  const result = await session.run(cwd, inventoryArgs);
   return parseInventory(result.stdout);
 }
 
