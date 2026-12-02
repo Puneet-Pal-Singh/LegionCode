@@ -1,7 +1,7 @@
 /* Trusted POSIX lifetime guardian. Not a lifecycle/event producer.
  *
  * CLI: --timeout-ms N [--term-grace-ms N] [--cwd-fd 5] [--cwd-relative PATH]
- *      [--lease-fd 6 [--common-dir-fd 7 --common-lease-fd 8]]
+ *      [--lease-fd 6 [--common-dir-fd 7 --common-lease-fd 8 --git-metadata-identity ID]]
  *      [--git-start-deadline-ns N] (paired writer fences only)
  *      --profile TRUSTED_SEATBELT_PROFILE -- /absolute/executable [argv...]
  * Lock-only CLI: --acquire-lease-fd 6 --root-fd 5 --namespace-fd 7
@@ -11,7 +11,8 @@
  *      cancel; EOF means owner loss. FD4: trusted NDJSON v1 receipts only.
  * FD5: optional granted directory. FD6: shared writer-fence open description.
  * FD7/8 optionally carry the common Git directory and its independent fence.
- * The child closes all authority descriptors before policy exec.
+ * The child closes writer descriptors before readiness and all directory
+ * descriptors before policy exec.
  * Lease ownership ends only by close, never LOCK_UN or unlink.
  *
  * Only a terminal receipt following exact-child waitpid proves reaping. Missing
@@ -45,6 +46,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "legioncode-child-intent.h"
+#include "legioncode-git-metadata-layout.h"
 
 #define CONTROL_FD 3
 #define STATUS_FD 4
@@ -259,9 +261,40 @@ static bool enter_root(const char *relative) {
   }
 }
 
+/* The private paired loan only accompanies the app-server native Git prefix. */
+static const char *paired_git_directory(int argc, char **argv, int target) {
+  static const char *const config[] = {
+    "--no-replace-objects", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+    "-c", "core.fsmonitor=false",
+  };
+  int index = target + 1;
+  for (size_t i = 0; i < sizeof(config) / sizeof(config[0]); ++i) {
+    if (index >= argc || strcmp(argv[index++], config[i])) return NULL;
+  }
+  static const char prefix[] = "--git-dir=";
+  if (argc - index < 3 || strncmp(argv[index], prefix, sizeof(prefix) - 1) ||
+      strcmp(argv[index + 1], "--work-tree=.")) return NULL;
+  const char *directory = argv[index] + sizeof(prefix) - 1;
+  return directory[0] == '/' && strlen(directory) <= LC_GIT_METADATA_PATH_BYTES ? directory : NULL;
+}
+
+static bool paired_git_association_current(const char *identity, const char *directory) {
+  struct git_metadata layout;
+  if (resolve_git_metadata(ROOT_FD, &layout, &guardian_signal)) return false;
+  struct stat held;
+  char held_path[LC_GIT_METADATA_PATH_BYTES + 1];
+  bool current = !strcmp(identity, layout.identity) &&
+    !strcmp(directory, layout.directory_path) &&
+    !fstat(COMMON_DIR_FD, &held) && S_ISDIR(held.st_mode) &&
+    metadata_same(&held, &layout.common_stat) &&
+    !metadata_path(COMMON_DIR_FD, held_path) && !strcmp(held_path, layout.common_path);
+  return !metadata_close(&layout) && current;
+}
+
 static void child_exec(char **arguments, bool use_root, const char *relative,
                        long descriptor_limit, int start_fd, int ready_fd,
-                       uint64_t git_start_deadline) {
+                       uint64_t git_start_deadline, const char *git_identity,
+                       const char *git_directory) {
   sigset_t empty;
   if (!set_handler(SIGPIPE, SIG_DFL) || !set_handler(SIGTERM, SIG_DFL) ||
       !set_handler(SIGINT, SIG_DFL) || !set_handler(SIGHUP, SIG_DFL) ||
@@ -269,12 +302,16 @@ static void child_exec(char **arguments, bool use_root, const char *relative,
       sigprocmask(SIG_SETMASK, &empty, NULL) != 0) _exit(126);
   (void)close(CONTROL_FD);
   (void)close(STATUS_FD);
-  (void)close(LEASE_FD);
+  if (close(LEASE_FD) && git_identity) _exit(126);
+  if (git_identity && close(COMMON_LEASE_FD)) _exit(126);
   if (use_root && !enter_root(relative)) _exit(126);
-  (void)close(ROOT_FD);
+  if (!git_identity) (void)close(ROOT_FD);
   for (long descriptor = LEASE_FD + 1; descriptor < descriptor_limit; ++descriptor) {
-    if (descriptor != start_fd && descriptor != ready_fd) (void)close((int)descriptor);
+    if (descriptor == start_fd || descriptor == ready_fd ||
+        (git_identity && (descriptor == COMMON_DIR_FD || descriptor == COMMON_LEASE_FD))) continue;
+    (void)close((int)descriptor);
   }
+  if (git_identity && !paired_git_association_current(git_identity, git_directory)) _exit(126);
   /* The only start writer belongs to the guardian. Its death closes the pipe:
    * a SIGCONT cannot bypass this gate or turn unknown intent into execution. */
   unsigned char command = 'R'; ssize_t count;
@@ -283,7 +320,12 @@ static void child_exec(char **arguments, bool use_root, const char *relative,
   if (count != 1) _exit(126);
   do { count = read(start_fd, &command, 1); } while (count < 0 && errno == EINTR);
   (void)close(start_fd);
-  if (count != 1 || command != 'G' || !git_start_deadline_open(git_start_deadline))
+  if (count != 1 || command != 'G' || !git_start_deadline_open(git_start_deadline)) _exit(126);
+  /* The guard process stays responsive to Stop while this original fork
+   * checks the association again. No held authority reaches the executable. */
+  if (git_identity &&
+      (!paired_git_association_current(git_identity, git_directory) ||
+       close(ROOT_FD) || close(COMMON_DIR_FD) || !git_start_deadline_open(git_start_deadline)))
     _exit(126);
   execv("/usr/bin/sandbox-exec", arguments);
   _exit(127);
@@ -322,6 +364,7 @@ int main(int argc, char **argv) {
   uint64_t timeout = 0, grace = 250, now = 0, deadline, kill_at = 0;
   uint64_t git_start_deadline = 0;
   const char *profile = NULL, *reason = NULL, *cwd_relative = NULL;
+  const char *git_identity = NULL, *git_directory = NULL;
   bool use_root = false, use_lease = false, grace_seen = false;
   bool use_common_directory = false, use_common_lease = false;
   bool stopped = false, announced = false, go = false, resumed = false;
@@ -366,6 +409,8 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[index], "--common-lease-fd") == 0 && !use_common_lease) {
       if (strcmp(argv[++index], "8") != 0) return 64;
       use_common_lease = true;
+    } else if (strcmp(argv[index], "--git-metadata-identity") == 0 && git_identity == NULL) {
+      git_identity = argv[++index];
     } else if (strcmp(argv[index], "--profile") == 0 && profile == NULL) {
       profile = argv[++index];
     } else return 64;
@@ -374,8 +419,11 @@ int main(int argc, char **argv) {
       strlen(profile) > 65536 || target <= 0 || target >= argc ||
       argv[target][0] != '/' ||
       use_common_directory != use_common_lease || (use_common_lease && !use_lease) ||
+      use_common_lease != (git_identity != NULL) ||
       (git_start_deadline != 0 && !use_common_lease) ||
       (cwd_relative != NULL && (!use_root || !valid_relative_directory(cwd_relative)))) return 64;
+  if (git_identity && (!git_identity[0] || strlen(git_identity) > METADATA_ID_BYTES || cwd_relative != NULL ||
+      (git_directory = paired_git_directory(argc, argv, target)) == NULL)) return 64;
   if (!configure_pipe(CONTROL_FD, false) || !configure_pipe(STATUS_FD, true)) return 64;
   if (use_root) {
     struct stat directory;
@@ -415,7 +463,7 @@ int main(int argc, char **argv) {
   if (child == 0) {
     (void)close(start_pipe[1]); (void)close(ready_pipe[0]);
     child_exec(arguments, use_root, cwd_relative, descriptor_limit,
-               start_pipe[0], ready_pipe[1], git_start_deadline);
+               start_pipe[0], ready_pipe[1], git_start_deadline, git_identity, git_directory);
   }
   (void)close(start_pipe[0]); (void)close(ready_pipe[1]);
   free(arguments);

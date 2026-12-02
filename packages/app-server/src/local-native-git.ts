@@ -217,7 +217,9 @@ export function createNativeGitBinding(
             cwd: authority.filesystemRoot,
             cwdFd: authority.rootDirectory.fd,
             writerLease: authority.writerLease,
-            commonGitFence,
+            ...(commonGitFence ? {
+              commonGitFence: { ...commonGitFence, metadataIdentity: layout.identity },
+            } : {}),
             assertBeforeGitStart,
             gitStartDeadlineNs: input.gitStartDeadlineNs,
             sandbox: {

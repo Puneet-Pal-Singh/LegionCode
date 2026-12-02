@@ -10,6 +10,7 @@ import {
 } from "./SingleProcessMacSandbox.js";
 import type { SingleExecutableProcessInput } from "./SingleExecutableProcess.js";
 import { gitConfigurationHome } from "./GitConfigurationHome.js";
+import { parseNativeGitMetadataIdentity } from "./NativeFilesystemBridge.js";
 
 const OUTPUT_BYTES = 64 * 1024;
 const REVIEWED_PACK_BYTES = 8 * 1024 * 1024;
@@ -332,12 +333,18 @@ export class GuardianProcess {
         );
       }
     }
-    let commonFds: readonly [number, number] | undefined;
+    let commonGit: { fds: readonly [number, number]; metadataIdentity: string } | undefined;
     if (input.commonGitFence !== undefined) {
       try {
-        const { directoryFd, directoryIdentity, writerLeaseFd: commonLeaseFd } = input.commonGitFence;
+        const {
+          directoryFd,
+          directoryIdentity,
+          writerLeaseFd: commonLeaseFd,
+          metadataIdentity,
+        } = input.commonGitFence;
         const descriptors = [input.cwdFd, writerLeaseFd, directoryFd, commonLeaseFd];
-        if (typeof writerLeaseFd !== "number" ||
+        if (!privateGit || input.readOnlyProbe || this.assertBeforeGitStart === undefined || cwdRelative !== "" ||
+            typeof writerLeaseFd !== "number" ||
             !Number.isSafeInteger(directoryFd) || directoryFd < 3 ||
             !Number.isSafeInteger(commonLeaseFd) || commonLeaseFd < 3 ||
             new Set(descriptors).size !== descriptors.length) {
@@ -354,7 +361,10 @@ export class GuardianProcess {
             (commonLease.dev === rootLease.dev && commonLease.ino === rootLease.ino)) {
           throw new Error("The held common directory or writer fence changed");
         }
-        commonFds = [directoryFd, commonLeaseFd];
+        commonGit = {
+          fds: [directoryFd, commonLeaseFd],
+          metadataIdentity: parseNativeGitMetadataIdentity(metadataIdentity),
+        };
       } catch (error) {
         throw new SingleProcessMacCapabilityError("The common Git writer-fence loan is unavailable", error);
       }
@@ -374,7 +384,16 @@ export class GuardianProcess {
         "5",
         ...(cwdRelative === "" ? [] : ["--cwd-relative", cwdRelative]),
         ...(writerLeaseFd === undefined ? [] : ["--lease-fd", "6"]),
-        ...(commonFds ? ["--common-dir-fd", "7", "--common-lease-fd", "8"] : []),
+        ...(commonGit
+          ? [
+              "--common-dir-fd",
+              "7",
+              "--common-lease-fd",
+              "8",
+              "--git-metadata-identity",
+              commonGit.metadataIdentity,
+            ]
+          : []),
         "--profile",
         sandbox.profile,
         "--",
@@ -400,7 +419,7 @@ export class GuardianProcess {
           "pipe",
           input.cwdFd,
           ...(writerLeaseFd === undefined ? [] : [writerLeaseFd]),
-          ...(commonFds ?? []),
+          ...(commonGit?.fds ?? []),
         ],
       },
     );
