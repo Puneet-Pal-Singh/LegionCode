@@ -14,7 +14,7 @@
  *   }, []);
  */
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   ProviderStore,
   ProviderStoreState,
@@ -25,11 +25,13 @@ import {
 import {
   type BYOKPreferencesUpdateRequest,
   BYOKResolution as ProviderResolution,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
 } from "@repo/shared-types";
 import type {
   ProviderModelDiscoveryView,
   ProviderModelOption,
 } from "../services/api/providerClient.js";
+import { useAuth } from "../contexts/AuthContext";
 import { useOptionalRunContext } from "./useRunContext";
 import { isCanonicalRunId } from "../lib/run-id.js";
 
@@ -41,6 +43,7 @@ import { isCanonicalRunId } from "../lib/run-id.js";
  */
 type UseProviderStoreResult = ProviderStoreState & {
   bootstrap: () => Promise<void>;
+  credentialScopeKey?: string;
   connectCredential: (req: ConnectCredentialRequest) => Promise<void>;
   disconnectCredential: (credentialId: string) => Promise<void>;
   validateCredential: (
@@ -91,6 +94,24 @@ export function useProviderStore(
   const sessionId = sessionIdOverride ?? contextSessionId;
   const [state, setState] = useState<ProviderStoreState>(store.getState());
   const scopedState = sessionId ? store.getStateForSession(sessionId) : state;
+
+  const auth = useAuth();
+  const accountId = auth.isAuthenticated && auth.hasVerifiedSession && !auth.isLoading && !auth.sessionCheckError
+    ? auth.user?.id : undefined;
+  const activeWorkspaceId = store.getActiveWorkspaceId();
+  const workspaceId = workspaceIdOverride === undefined ? activeWorkspaceId : workspaceIdOverride;
+  const credentialScope = useMemo(() =>
+    accountId && workspaceId && activeWorkspaceId === workspaceId
+      ? { accountId, workspaceId, runId, sessionId }
+      : null,
+  [accountId, activeWorkspaceId, workspaceId, runId, sessionId]);
+  const liveCredentialScope = useRef<typeof credentialScope>(null);
+  useLayoutEffect(() => {
+    liveCredentialScope.current = credentialScope;
+    return () => {
+      if (liveCredentialScope.current === credentialScope) liveCredentialScope.current = null;
+    };
+  }, [credentialScope]);
 
   useEffect(() => {
     // Subscribe to store changes
@@ -144,8 +165,15 @@ export function useProviderStore(
 
   const bootstrap = useCallback(() => store.bootstrap(), [store]);
   const connectCredential = useCallback(
-    (req: ConnectCredentialRequest) => store.connectCredential(req),
-    [store],
+    async (req: ConnectCredentialRequest) => {
+      if (req.cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT)
+        throw new Error("Accept encrypted storage before saving a provider key for cloud runs.");
+      if (!credentialScope || liveCredentialScope.current !== credentialScope ||
+          store.getActiveWorkspaceId() !== credentialScope.workspaceId)
+        throw new Error("Provider setup needs the current signed-in workspace. Reopen settings and try again.");
+      await store.connectCredential(req);
+    },
+    [credentialScope, store],
   );
   const disconnectCredential = useCallback(
     (credentialId: string) => store.disconnectCredential(credentialId),
@@ -211,6 +239,7 @@ export function useProviderStore(
 
   return {
     ...scopedState,
+    credentialScopeKey: credentialScope ? JSON.stringify(credentialScope) : undefined,
     bootstrap,
     connectCredential,
     disconnectCredential,
