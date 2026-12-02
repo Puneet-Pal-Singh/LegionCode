@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
   ClientShellLoading,
@@ -48,8 +48,8 @@ import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
 } from "./lib/settings-dialog-events";
-import type { HookSettingsAuditReadModel } from "@legioncode/sdk";
-import { initializeHostedAppServer } from "./services/api/appServerClient";
+import { WorkspaceScopeIdSchema, type AppServerClient, type HookSettingsAuditReadModel } from "@legioncode/sdk";
+import { createHostedAppServerClient } from "./services/api/appServerClient";
 import { useSessionWorkspaceContext } from "./hooks/useSessionWorkspaceContext";
 import { useOwnedWorkspaceSelection } from "./hooks/useOwnedWorkspaceSelection";
 import { saveSessionBranchPreference } from "./lib/session-branch-preference";
@@ -126,29 +126,6 @@ function App() {
  * Separated to allow useAuth hook access within AuthProvider
  */
 function AppContent() {
-  const [environment, setEnvironment] =
-    useState<AppServerEnvironmentSnapshot>(HOSTED_ENVIRONMENT);
-  useEffect(() => {
-    void initializeHostedAppServer()
-      .then((handshake) => {
-        setEnvironment({
-          kind: handshake.environment,
-          status: "ready",
-          protocolVersion: handshake.protocolVersion,
-          serverVersion: handshake.server.version,
-          capabilities: handshake.capabilities,
-          unavailableCapabilities: handshake.unavailableCapabilities,
-          reason: null,
-        });
-      })
-      .catch(() => {
-        setEnvironment({
-          ...HOSTED_ENVIRONMENT,
-          status: "degraded",
-          reason: "Hosted App Server status is unavailable",
-        });
-      });
-  }, []);
   const {
     isAuthenticated,
     isLoading,
@@ -159,6 +136,50 @@ function AppContent() {
     refreshSession,
     user,
   } = useAuth();
+  const verifiedUserId = isAuthenticated && hasVerifiedSession && !isLoading && !sessionCheckError
+    ? user?.id
+    : undefined;
+  const hostedContext = useMemo(() => verifiedUserId
+    ? { userId: verifiedUserId, client: createHostedAppServerClient() }
+    : null, [verifiedUserId]);
+  const currentHostedContext = useRef(hostedContext);
+  const [hostedInitialization, setHostedInitialization] = useState<{
+    context: NonNullable<typeof hostedContext>;
+    handshake: Awaited<ReturnType<AppServerClient["initialize"]>> | null;
+  } | null>(null);
+  useLayoutEffect(() => {
+    currentHostedContext.current = hostedContext;
+    return () => { currentHostedContext.current = null; };
+  }, [hostedContext]);
+  useEffect(() => {
+    if (!hostedContext) return;
+    let current = true;
+    const isCurrent = () => current && currentHostedContext.current === hostedContext;
+    void hostedContext.client.initialize().then((handshake) => {
+      if (!isCurrent()) return;
+      setHostedInitialization({ context: hostedContext,
+        handshake: handshake.environment === "hosted" ? handshake : null });
+    }).catch(() => {
+      if (isCurrent()) setHostedInitialization({ context: hostedContext, handshake: null });
+    });
+    return () => { current = false; };
+  }, [hostedContext]);
+  const initialized = hostedContext && hostedInitialization?.context === hostedContext
+    ? hostedInitialization : null;
+  const handshake = initialized?.handshake;
+  const environment: AppServerEnvironmentSnapshot = handshake ? {
+    kind: handshake.environment,
+    status: "ready",
+    protocolVersion: handshake.protocolVersion,
+    serverVersion: handshake.server.version,
+    capabilities: handshake.capabilities,
+    unavailableCapabilities: handshake.unavailableCapabilities,
+    reason: null,
+  } : initialized ? {
+    ...HOSTED_ENVIRONMENT,
+    status: "degraded",
+    reason: "Hosted App Server status is unavailable",
+  } : HOSTED_ENVIRONMENT;
   const {
     sessions,
     activeSessionId,
@@ -336,10 +357,16 @@ function AppContent() {
   const {
     selection: ownedWorkspaceSelection,
     isResolved: workspaceSelectionIsResolved,
+    isLoading: workspaceSelectionIsLoading,
     error: workspaceSelectionError,
     recordSelection: recordOwnedWorkspaceSelection,
     retry: retryOwnedWorkspaceSelection,
   } = useOwnedWorkspaceSelection(isAuthenticated ? authenticatedUserId : undefined);
+  const harnessWorkspace = WorkspaceScopeIdSchema.safeParse(ownedWorkspaceSelection?.workspaceId);
+  const harnessScope = verifiedUserId && hostedContext && handshake?.environmentId &&
+    workspaceSelectionIsResolved && !workspaceSelectionIsLoading && !workspaceSelectionError && harnessWorkspace.success
+    ? { workspaceId: harnessWorkspace.data, environmentId: handshake.environmentId }
+    : null;
 
   const providerScopeWorkspaceId = providerScopeSession
     ? providerScopeSession.id === activeSession?.id &&
@@ -1024,6 +1051,9 @@ function AppContent() {
                       <Workspace
                         sessionId={activeSessionId}
                         chat={chat}
+                        savedReviewAccountId={isAuthenticated && hasVerifiedSession && !isLoading && !sessionCheckError && user
+                          ? String(user.id)
+                          : null}
                         productMode={productMode}
                         setProductMode={setProductMode}
                         registerFileCreatedRefresh={registerFileCreatedRefresh}
@@ -1238,6 +1268,9 @@ function AppContent() {
 
           <SettingsDialog
             isOpen={isSettingsDialogOpen}
+            harnessClient={harnessScope ? hostedContext?.client ?? null : null}
+            harnessScope={harnessScope}
+            harnessAccountId={verifiedUserId ?? null}
             runId={
               isAuthenticated
                 ? providerScopeRunId

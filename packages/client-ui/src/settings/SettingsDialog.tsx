@@ -44,6 +44,7 @@ export interface SharedSettingsDialogProps {
   onClose: () => void;
   provider: ProviderSettingsPort;
   isProviderVisible?: (providerId: string) => boolean;
+  generalContent?: ReactNode;
   composerSettings?: ReactNode;
   archivedContent?: ReactNode;
   hooksContent?: ReactNode;
@@ -69,6 +70,7 @@ export function SharedSettingsDialog({
   onClose,
   provider,
   isProviderVisible = () => true,
+  generalContent,
   composerSettings,
   archivedContent,
   hooksContent,
@@ -351,10 +353,13 @@ export function SharedSettingsDialog({
               ) : null}
 
               {activeSection === "general" ? (
-                <SettingsGeneralPanel
-                  composerSettings={composerSettings}
-                  scopeDescription={generalScopeDescription}
-                />
+                <>
+                  {generalContent}
+                  <SettingsGeneralPanel
+                    composerSettings={composerSettings}
+                    scopeDescription={generalScopeDescription}
+                  />
+                </>
               ) : null}
 
               {activeSection === "archived" ? archivedContent : null}

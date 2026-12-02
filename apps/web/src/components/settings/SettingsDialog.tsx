@@ -1,4 +1,10 @@
-import { SharedSettingsDialog } from "@legioncode/client-ui";
+import { useCallback, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  HarnessConnectionSettings,
+  SharedSettingsDialog,
+  type HarnessConnectionSettingsProps,
+} from "@legioncode/client-ui";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import type { SettingsSection } from "../../lib/settings-dialog-events.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
@@ -15,6 +21,9 @@ interface SettingsDialogProps {
   isOpen: boolean;
   runId?: string;
   workspaceId?: string | null;
+  harnessClient?: HarnessConnectionSettingsProps["client"];
+  harnessScope?: HarnessConnectionSettingsProps["scope"];
+  harnessAccountId?: string | null;
   hookAudits?: readonly HookSettingsAuditReadModel[];
   initialSection?: SettingsSection;
   onUnarchiveSession?: (sessionId: string) => Promise<void>;
@@ -24,33 +33,60 @@ export function SettingsDialog({
   isOpen,
   runId,
   workspaceId = null,
+  harnessClient = null,
+  harnessScope = null,
+  harnessAccountId = null,
   hookAudits = [],
   initialSection = "general",
   onUnarchiveSession = async () => undefined,
   onClose,
 }: SettingsDialogProps) {
   const store = useProviderStore(runId, undefined, workspaceId);
+  // Retain an in-flight setup's identity when General is hidden or closed.
+  const [harnessContainer] = useState(() => document.createElement("div"));
+  const harnessSlot = useRef<HTMLDivElement | null>(null);
+  const [harnessAttached, setHarnessAttached] = useState(false);
+  const mountHarnessSettings = useCallback((slot: HTMLDivElement | null) => {
+    if (slot) slot.appendChild(harnessContainer);
+    else if (harnessContainer.parentNode === harnessSlot.current) harnessContainer.remove();
+    harnessSlot.current = slot;
+    setHarnessAttached(Boolean(slot?.isConnected));
+  }, [harnessContainer]);
+
   return (
-    <SharedSettingsDialog
-      isOpen={isOpen}
-      onClose={onClose}
-      initialSection={initialSection}
-      provider={providerSettingsAdapter(store)}
-      isProviderVisible={isProviderVisible}
-      composerSettings={<ComposerSettingsSection />}
-      archivedContent={
-        <ArchivedChatsSettings
-          isActive
-          onUnarchiveSession={onUnarchiveSession}
-        />
-      }
-      hooksContent={
-        <HooksSettingsPanel
-          isActive
-          workspaceId={workspaceId}
-          audits={hookAudits}
-        />
-      }
-    />
+    <>
+      {createPortal(
+        <HarnessConnectionSettings
+          key={JSON.stringify([harnessAccountId, harnessScope?.workspaceId, harnessScope?.environmentId])}
+          client={harnessClient}
+          scope={harnessScope}
+          placement="cloud"
+          active={isOpen && harnessAttached && Boolean(harnessClient && harnessScope)}
+        />,
+        harnessContainer,
+      )}
+      <SharedSettingsDialog
+        isOpen={isOpen}
+        onClose={onClose}
+        initialSection={initialSection}
+        provider={providerSettingsAdapter(store)}
+        isProviderVisible={isProviderVisible}
+        generalContent={<div ref={mountHarnessSettings} />}
+        composerSettings={<ComposerSettingsSection />}
+        archivedContent={
+          <ArchivedChatsSettings
+            isActive
+            onUnarchiveSession={onUnarchiveSession}
+          />
+        }
+        hooksContent={
+          <HooksSettingsPanel
+            isActive
+            workspaceId={workspaceId}
+            audits={hookAudits}
+          />
+        }
+      />
+    </>
   );
 }
