@@ -329,7 +329,8 @@ function unsealToken(key: Buffer, record: Pick<RecordState, "identity" | "target
 }
 
 export function desktopGitHubPublicationResponse(status: number, payload: object): Response {
-  return new Response(JSON.stringify(payload), {
+  const body = payload instanceof ArrayBuffer ? payload : JSON.stringify(payload);
+  return new Response(body, {
     status,
     headers: {
       "Cache-Control": "no-store, private",

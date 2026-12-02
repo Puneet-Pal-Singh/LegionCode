@@ -52,7 +52,10 @@ export const DesktopGitHubPublicationController = {
       });
       // No delivery assumption from this HTTP response. The Durable Object keeps its alarm.
       context?.waitUntil(response.then(() => undefined, () => undefined));
-      return await response;
+      const issued = await response;
+      // The namespace returns a Workers Response. Relay its controlled JSON
+      // bytes through the router's Response while keeping the private headers.
+      return json(issued.status, await issued.arrayBuffer());
     } catch {
       return json(503, { error: "issuer_unavailable" });
     }
