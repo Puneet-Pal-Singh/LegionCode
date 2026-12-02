@@ -102,7 +102,7 @@ static int tx_identity(int directory, const char *name, const struct stat *expec
 static int tx_owned(struct tx_state *state, const char *path) {
   (void)path;
   struct git_metadata current;
-  if (resolve_git_metadata(&current)) return 0;
+  if (resolve_git_metadata(3, &current, &stopped)) return 0;
   int good = !strcmp(current.identity, state->metadata.identity) &&
     !strcmp(current.directory_path, state->metadata.directory_path) &&
     !strcmp(current.common_path, state->metadata.common_path);
@@ -184,7 +184,7 @@ static int run_private_transaction(const char *path, int common_directory_fd) {
   if (tx_string(state.target, TX_NAME) || !tx_component(state.target)) return fail(1, "Invalid private transaction target");
   char expected_identity[METADATA_ID_BYTES + 1], expected_directory[MAX_PATH_BYTES + 1], expected_common[MAX_PATH_BYTES + 1];
   if (tx_string(expected_identity, METADATA_ID_BYTES) || tx_string(expected_directory, MAX_PATH_BYTES) ||
-      tx_string(expected_common, MAX_PATH_BYTES) || tx_string(state.storage_identity, METADATA_ID_BYTES) || resolve_git_metadata(&state.metadata) ||
+      tx_string(expected_common, MAX_PATH_BYTES) || tx_string(state.storage_identity, METADATA_ID_BYTES) || resolve_git_metadata(3, &state.metadata, &stopped) ||
       strcmp(expected_identity, state.metadata.identity) || strcmp(expected_directory, state.metadata.directory_path) ||
       strcmp(expected_common, state.metadata.common_path)) {
     result = fail(2, "Private transaction metadata does not match the trusted layout"); goto done;

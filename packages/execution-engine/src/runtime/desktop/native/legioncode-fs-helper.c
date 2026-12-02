@@ -16,6 +16,7 @@
 #include <strings.h>
 #include <errno.h>
 #include "legioncode-child-intent.h"
+#include "legioncode-git-metadata-layout.h"
 
 /* LCFM/1, no arguments: trusted root directory object is inherited at FD 3.
  * LCFM/2 is private T only: FD7 is the held common Git directory and FD8
@@ -49,15 +50,7 @@ static struct stat staged_stat;
 
 static void on_stop(int sig) { (void)sig; stopped = 1; }
 static int read_exact(int fd, void *buf, size_t length) {
-  unsigned char *cursor = buf;
-  while (length) {
-    if (stopped) return -1;
-    ssize_t got = read(fd, cursor, length);
-    if (got < 0 && errno == EINTR) continue;
-    if (got <= 0) return -1;
-    cursor += got; length -= (size_t)got;
-  }
-  return 0;
+  return read_exact_until_stopped(fd, buf, length, &stopped);
 }
 static int write_exact(int fd, const void *buf, size_t length) {
   const unsigned char *cursor = buf;
@@ -88,19 +81,6 @@ static int fail(unsigned char code, const char *message) {
   (void)write_exact(1, message, size); return 1;
 }
 static int cancelled(void) { return fail(4, "Native filesystem operation cancelled before commit"); }
-static int same_stat(const struct stat *a, const struct stat *b) {
-#if defined(__APPLE__)
-  return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
-    a->st_mode == b->st_mode && a->st_nlink == b->st_nlink &&
-    a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec && a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec &&
-    a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec && a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
-#else
-  return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
-    a->st_mode == b->st_mode && a->st_nlink == b->st_nlink &&
-    a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-    a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
-#endif
-}
 static int open_parent(const char *path, char *name) {
   struct stat root; char copy[MAX_PATH_BYTES + 1];
   if (fstat(3, &root) || !S_ISDIR(root.st_mode)) return -1;
