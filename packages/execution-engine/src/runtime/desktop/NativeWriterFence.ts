@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { lstat, realpath, type FileHandle } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Readable } from "node:stream";
 
@@ -24,7 +25,7 @@ export class NativeWriterFenceUnavailableError extends Error {
 export async function acquireNativeWriterFence(input: {
   readonly helperPath: string;
   readonly leaseFile: FileHandle;
-  readonly rootDirectory: FileHandle;
+  readonly rootDirectory: BorrowedNativeWriterDirectory;
   readonly fenceDirectory: FileHandle;
   /** True only when this owner created the named inode with O_EXCL. */
   readonly initializeEmpty: boolean;
@@ -58,7 +59,9 @@ export async function probeNativeWriterIntentABI(input: {
   ));
 }
 
-type BorrowedPin = { readonly slot: number; readonly handle: FileHandle; readonly directory: boolean };
+export type BorrowedNativeWriterDirectory = Readonly<{ fd: number; stat(): Promise<Stats> }>;
+
+type BorrowedPin = { readonly slot: number; readonly handle: BorrowedNativeWriterDirectory; readonly directory: boolean };
 
 async function runFenceHelper(input: {
   readonly helperPath: string; readonly signal: AbortSignal;

@@ -13,6 +13,7 @@ import type {
   LocalTurnExecutor,
 } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+import type { CommonGitDirectoryIdentity } from "./local-workspace-root-pin.js";
 
 export interface LocalWorkspaceWriterAuthority extends LocalMutationLease {
   assertCurrent(): Promise<void>;
@@ -65,6 +66,20 @@ export interface LocalWorkspaceWriterReleaseReceipt {
   readonly gitMetadataIdentity: string;
   readonly writerFence: LocalNativeReleasedFence;
 }
+
+type CommonGitWriterFence = Readonly<{
+  directoryFd: number;
+  directoryIdentity: CommonGitDirectoryIdentity;
+  writerLeaseFd: number;
+  signal: AbortSignal;
+  assertCurrent(): Promise<void>;
+}>;
+
+type CommonGitWriterResult<T> = Readonly<{
+  result: T;
+  quiescent: true;
+  outputClosed: false;
+}>;
 
 type Resource = {
   readonly execution: SingleProcessMacExecution | NativeFilesystemExecution | MacHostCommandResource;
@@ -123,6 +138,8 @@ export class LocalWorkspaceWriterLeaseError extends Error {
  */
 export class LocalWorkspaceWriterLeaseOwner {
   private readonly entries = new Map<string, Entry>();
+  // Keep the original open descriptions if acquisition, use or close is uncertain.
+  private readonly quarantinedCommonFences = new Set<FileHandle>();
   private directory?: Promise<{ handle: FileHandle; identity: BigIntStats }>;
   private namespaceLost = false;
 
@@ -256,6 +273,110 @@ export class LocalWorkspaceWriterLeaseOwner {
         ? error
         : new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
     }
+  }
+
+  /**
+   * Private fence producer for callers sharing one Git common directory. Existing
+   * root-only writers must join this fence before a registrar can use it.
+   * Acquire any necessary workspace-root authority before taking this fence.
+   */
+  async withCommonGitWriterFence<T>(input: {
+    readonly binding: LocalWorkspaceExecutionBinding;
+    readonly signal?: AbortSignal;
+    readonly use: (fence: CommonGitWriterFence) => Promise<CommonGitWriterResult<T>>;
+  }): Promise<T> {
+    const withDirectory = input.binding.withCommonGitDirectory;
+    if (!withDirectory || this.quarantinedCommonFences.size !== 0)
+      throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+    const outcome = await withDirectory(async (common) => {
+      const path = join(this.options.trustedFenceDirectory,
+        `git-common-${common.identity.device.toString(16)}-${common.identity.inode.toString(16)}.lease`);
+      type Outcome = { ok: true; value: T } | { ok: false; error: unknown };
+      let outcome: Outcome;
+      let lease: FileHandle | undefined;
+      let retain = false;
+      try {
+        await this.assertDirectory();
+        const namespace = await this.directory!;
+        common.assertCurrent();
+        let initializeEmpty = false;
+        try {
+          lease = await open(path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+          initializeEmpty = true;
+        } catch (error) {
+          if (typeof error !== "object" || error === null || !("code" in error) || error.code !== "EEXIST") throw error;
+          lease = await open(path, constants.O_RDWR | constants.O_NOFOLLOW);
+        }
+        const heldLease = lease;
+        const identity = await heldLease.stat({ bigint: true });
+        let active = true;
+        const assertCurrent = async () => {
+          common.assertCurrent();
+          if (!active || this.quarantinedCommonFences.size !== 0)
+            throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+          await this.assertDirectory();
+          const [held, named] = await Promise.all([heldLease.stat({ bigint: true }), lstat(path, { bigint: true })]);
+          if ((await this.directory!).handle !== namespace.handle ||
+              !privateFile(held) || !privateFile(named) ||
+              !sameIdentity(held, identity) || !sameIdentity(named, held) ||
+              !active || this.quarantinedCommonFences.size !== 0)
+            throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+          common.assertCurrent();
+        };
+        await assertCurrent();
+        retain = true;
+        const acquired = await acquireNativeWriterFence({
+          helperPath: this.options.helperPath,
+          leaseFile: heldLease,
+          rootDirectory: common.nativeDirectory,
+          fenceDirectory: namespace.handle,
+          initializeEmpty,
+          signal: common.signal,
+        });
+        retain = false;
+        if (acquired === "busy") throw new LocalWorkspaceWriterLeaseError("workspace_writer_busy");
+        await namespace.handle.sync();
+        await common.assertAssociationCurrent();
+        await assertCurrent();
+        retain = true;
+        try {
+          const receipt = await input.use(Object.freeze({
+            directoryFd: common.directoryFd,
+            directoryIdentity: common.identity,
+            writerLeaseFd: heldLease.fd,
+            signal: common.signal,
+            assertCurrent: async () => {
+              await common.assertAssociationCurrent();
+              await assertCurrent();
+            },
+          }));
+          if (receipt?.quiescent !== true || receipt.outputClosed !== false)
+            throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+          await common.assertAssociationCurrent();
+          await assertCurrent();
+          outcome = { ok: true, value: receipt.result };
+          retain = false;
+        } finally {
+          active = false;
+        }
+      } catch (error) {
+        if (retain && lease) {
+          this.quarantinedCommonFences.add(lease);
+          throw error;
+        }
+        outcome = { ok: false, error };
+      }
+      try {
+        await lease?.close();
+      } catch (error) {
+        if (lease) this.quarantinedCommonFences.add(lease);
+        throw error;
+      }
+      // Known pre-dispatch refusal still closes the directory loan normally.
+      return { result: outcome, quiescent: true as const, outputClosed: false as const };
+    }, input.signal);
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
   }
 
   private authority(entry: Entry): LocalWorkspaceWriterLease {

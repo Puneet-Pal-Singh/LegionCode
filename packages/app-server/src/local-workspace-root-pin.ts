@@ -1,9 +1,10 @@
 import type { NativeFilesystemExecution, NativeGitMetadataLayout } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+import type { BorrowedNativeWriterDirectory } from "@legioncode/execution-engine/runtime/desktop/NativeWriterFence";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import type { MacGitAuthority } from "./local-mac-git-execution.js";
 
-type CommonGitDirectoryIdentity = Readonly<{
+export type CommonGitDirectoryIdentity = Readonly<{
   device: bigint;
   inode: bigint;
   birthtimeNs?: bigint;
@@ -11,9 +12,11 @@ type CommonGitDirectoryIdentity = Readonly<{
 
 type CommonGitDirectoryAuthority = Readonly<{
   directoryFd: number;
+  nativeDirectory: BorrowedNativeWriterDirectory;
   identity: CommonGitDirectoryIdentity;
   signal: AbortSignal;
   assertCurrent(): void;
+  assertAssociationCurrent(): Promise<void>;
 }>;
 
 type CommonGitDirectoryOperation<T> = (authority: CommonGitDirectoryAuthority) => Promise<{
@@ -208,13 +211,23 @@ export class LocalWorkspaceRootPin {
       assertCurrent();
       borrowerActive = true;
       closureUnknown = true;
+      const assertBorrowerCurrent = () => {
+        if (!borrowerActive) throw new Error("Common Git directory loan has ended");
+        assertCurrent();
+      };
       const receipt = await operation(Object.freeze({
         directoryFd: directory.fd,
+        nativeDirectory: Object.freeze({
+          get fd() { assertBorrowerCurrent(); return directory.fd; },
+          stat() { assertBorrowerCurrent(); return directory.stat(); },
+        }),
         identity,
         signal,
-        assertCurrent: () => {
-          if (!borrowerActive) throw new Error("Common Git directory loan has ended");
-          assertCurrent();
+        assertCurrent: assertBorrowerCurrent,
+        assertAssociationCurrent: async () => {
+          assertBorrowerCurrent();
+          await assertAssociation();
+          assertBorrowerCurrent();
         },
       }));
       borrowerActive = false;
