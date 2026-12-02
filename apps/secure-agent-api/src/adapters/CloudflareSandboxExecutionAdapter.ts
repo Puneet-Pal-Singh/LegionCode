@@ -110,10 +110,11 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     if (leaseId !== input.lease.leaseId || !this.isActiveLease(input.lease)) {
       return this.leaseFailure(input);
     }
-    const execute = () => this.executeTaskWithLease(input, hooks);
     return input.lease.mutationMode === "serialized"
-      ? this.withWorkspaceMutationLock(input.lease, execute)
-      : execute();
+      ? this.withWorkspaceMutationLock(input.lease, (retainUntil) =>
+          this.executeTaskWithLease(input, hooks, retainUntil),
+        )
+      : this.executeTaskWithLease(input, hooks);
   }
 
   async cancelTask(leaseId: string, taskId: string): Promise<boolean> {
@@ -163,6 +164,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
   private async executeTaskWithLease(
     input: TaskExecutionInput,
     hooks?: TaskExecutionHooks,
+    retainMutationUntil?: (pluginSettlement: Promise<void>) => void,
   ): Promise<TaskExecutionResult> {
     const { lease } = input;
     // A serialized mutation can wait behind earlier work. The initial check
@@ -207,6 +209,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
         hooks,
       );
       active.pluginOperation = pluginOperation;
+      retainMutationUntil?.(active.quiescence);
       void pluginOperation.then(
         () => this.markPluginSettled(key, active),
         () => this.markPluginSettled(key, active),
@@ -336,7 +339,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
 
   private async withWorkspaceMutationLock<T>(
     lease: SandboxExecutionLease,
-    execute: () => Promise<T>,
+    execute: (retainUntil: (pluginSettlement: Promise<void>) => void) => Promise<T>,
   ): Promise<T> {
     const workspaceKey = workspaceLeaseKey(lease);
     const prior = this.mutationTails.get(workspaceKey) ?? Promise.resolve();
@@ -347,13 +350,20 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     const tail = prior.catch(() => undefined).then(() => current);
     this.mutationTails.set(workspaceKey, tail);
     await prior.catch(() => undefined);
+    let pluginSettlement = Promise.resolve();
     try {
-      return await execute();
+      return await execute((settlement) => {
+        pluginSettlement = settlement;
+      });
     } finally {
-      release?.();
-      if (this.mutationTails.get(workspaceKey) === tail) {
-        this.mutationTails.delete(workspaceKey);
-      }
+      // Cancellation can finish the observer first. Keep the queue ordered
+      // until the original plugin settles, without delaying that response.
+      void pluginSettlement.then(() => {
+        release?.();
+        if (this.mutationTails.get(workspaceKey) === tail) {
+          this.mutationTails.delete(workspaceKey);
+        }
+      });
     }
   }
 
