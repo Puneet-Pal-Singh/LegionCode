@@ -12,6 +12,7 @@ import type { SingleExecutableProcessInput } from "./SingleExecutableProcess.js"
 import { gitConfigurationHome } from "./GitConfigurationHome.js";
 
 const OUTPUT_BYTES = 64 * 1024;
+const REVIEWED_PACK_BYTES = 8 * 1024 * 1024;
 const DEADLINE_MS = 60_000;
 const GRACE_MS = 250;
 
@@ -43,6 +44,11 @@ export class GuardianProcess {
   private cleanGuardianExit = false;
   private uncertain = false;
   private stopped = false;
+  private exactOutput: Uint8Array | undefined;
+
+  get exactStdout(): Uint8Array | undefined {
+    return this.exactOutput;
+  }
 
   constructor(input: SingleExecutableProcessInput) {
     if (process.platform !== "darwin")
@@ -50,6 +56,9 @@ export class GuardianProcess {
         "Single-executable no-fork commands require Darwin Seatbelt",
       );
     input.signal.throwIfAborted();
+    if (input.exactGitStdout !== undefined &&
+        (input.exactGitStdout !== true || input.readOnlyProbe !== true))
+      throw new SingleProcessMacCapabilityError("Exact stdout requires the protected Git read profile");
     if (input.readOnlyProbe !== undefined && input.readOnlyProbe !== true) {
       throw new SingleProcessMacCapabilityError(
         "Unsupported read-only Git probe policy",
@@ -74,12 +83,31 @@ export class GuardianProcess {
         error,
       );
     }
+    const reviewedPack = input.reviewedGitPack;
+    let args = input.args;
+    let gitStdin = input.stdin;
+    if (reviewedPack !== undefined) {
+      const { gitDirectory, commitSha, parentSha } = reviewedPack;
+      const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/u;
+      if (input.readOnlyProbe !== true || input.exactGitStdout !== true ||
+          input.args.length !== 0 || input.stdin !== undefined ||
+          !isAbsolute(gitDirectory) || !oid.test(commitSha) || !oid.test(parentSha) ||
+          commitSha.length !== parentSha.length || commitSha === parentSha)
+        throw new SingleProcessMacCapabilityError("Invalid reviewed Git pack request");
+      args = [
+        "--no-replace-objects", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+        "-c", "core.fsmonitor=false", `--git-dir=${gitDirectory}`,
+        "pack-objects", "--stdout", "--revs", "--threads=1", "--window=0",
+        "--no-sparse", "--no-use-bitmap-index", "--no-reuse-delta",
+      ];
+      gitStdin = `${commitSha}\n^${parentSha}\n`;
+    }
     if (
       !isAbsolute(input.executable) ||
       input.executable.includes("\0") ||
       Buffer.byteLength(input.executable) > 4_096 ||
-      input.args.length > 255 ||
-      input.args.some(
+      args.length > 255 ||
+      args.some(
         (arg) =>
           typeof arg !== "string" ||
           arg.includes("\0") ||
@@ -152,7 +180,7 @@ export class GuardianProcess {
     }
     const gitEnvironment: Record<string, string> = {};
     const privateGit =
-      input.environment !== undefined || input.stdin !== undefined;
+      input.environment !== undefined || gitStdin !== undefined;
     if (
       input.readOnlyProbe &&
       (!privateGit ||
@@ -247,9 +275,9 @@ export class GuardianProcess {
         gitEnvironment[key] = value;
       }
       if (
-        input.stdin !== undefined &&
-        (typeof input.stdin !== "string" ||
-          Buffer.byteLength(input.stdin) > 8 * 1024 * 1024)
+        gitStdin !== undefined &&
+        (typeof gitStdin !== "string" ||
+          Buffer.byteLength(gitStdin) > 8 * 1024 * 1024)
       ) {
         throw new SingleProcessMacCapabilityError(
           "Canonical Git stdin exceeds its supported bound",
@@ -297,7 +325,7 @@ export class GuardianProcess {
         sandbox.profile,
         "--",
         input.executable,
-        ...input.args,
+        ...args,
       ],
       {
         detached: true,
@@ -311,7 +339,7 @@ export class GuardianProcess {
         // The guardian retains this same open description through waitpid;
         // its target closes FD6 before exec. Never reopen/unlock the fence here.
         stdio: [
-          input.stdin === undefined ? "ignore" : "pipe",
+          gitStdin === undefined ? "ignore" : "pipe",
           "pipe",
           "pipe",
           "pipe",
@@ -352,12 +380,14 @@ export class GuardianProcess {
     this.result = new Promise((resolve, reject) => {
       let stdout: Buffer = Buffer.alloc(0);
       let stderr: Buffer = Buffer.alloc(0);
+      const packChunks: Buffer[] = [];
+      let packBytes = 0;
       let truncated = false;
       let statusBuffer = "";
       let statusBytes = 0;
       let settled = false;
       let inputFailure: Error | undefined;
-      let inputSettled = input.stdin === undefined;
+      let inputSettled = gitStdin === undefined;
       const rejectUncertain = (message: string, cause?: unknown) => {
         this.uncertain = true;
         this.stop();
@@ -394,10 +424,12 @@ export class GuardianProcess {
           );
           return;
         }
+        if (input.exactGitStdout && !truncated)
+          this.exactOutput = reviewedPack ? Buffer.concat(packChunks, packBytes) : stdout;
         resolve({
           exitCode: this.receipt.exitCode,
           signal: this.receipt.signal,
-          stdout: stdout.toString("utf8"),
+          stdout: input.exactGitStdout ? "" : stdout.toString("utf8"),
           stderr: stderr.toString("utf8"),
           truncated,
           timedOut: this.receipt.timedOut,
@@ -412,6 +444,16 @@ export class GuardianProcess {
           : target;
       };
       stdoutStream.on("data", (chunk: Buffer) => {
+        if (reviewedPack) {
+          if (chunk.length > REVIEWED_PACK_BYTES - packBytes) {
+            truncated = true;
+            this.stop();
+          } else if (!truncated) {
+            packChunks.push(chunk);
+            packBytes += chunk.length;
+          }
+          return;
+        }
         stdout = append(stdout, chunk);
       });
       stderrStream.on("data", (chunk: Buffer) => {
@@ -475,7 +517,7 @@ export class GuardianProcess {
         deadlineMs + GRACE_MS + 2_000,
       );
       watchdog.unref();
-      if (input.stdin !== undefined) {
+      if (gitStdin !== undefined) {
         const stdin = this.guardian.stdin;
         if (!(stdin instanceof Writable))
           rejectUncertain("Canonical Git stdin channel is unavailable");
@@ -499,7 +541,7 @@ export class GuardianProcess {
             inputSettled = true;
             finish();
           });
-          stdin.end(input.stdin);
+          stdin.end(gitStdin);
         }
       }
       if (input.signal.aborted) this.stop();

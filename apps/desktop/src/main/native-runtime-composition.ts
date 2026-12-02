@@ -8,7 +8,7 @@ import { createLocalCapturedExecutionCapability, type LocalCapturedReservedLease
 import { prepareLocalNativeQueuedExecution, type LocalNativeQueuedPreparationInput } from "@legioncode/app-server/local-native-queued-preparation";
 import { createCaptureGitService } from "@legioncode/app-server/local-capture-git";
 import { createArtifactGitService } from "@legioncode/app-server/local-artifact-git";
-import { createLocalArtifactCommitComposition } from "@legioncode/app-server/local-artifact-commit-composition";
+import { createLocalArtifactCommitComposition, createLocalReviewedCommitExport } from "@legioncode/app-server/local-artifact-commit-composition";
 import type { LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
 import { NativePermissionPolicyResolver } from "@legioncode/execution-engine/runtime/engine/NativePermissionPolicyResolver";
 import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime/desktop/NativeWriterFence";
@@ -87,6 +87,9 @@ export async function createDesktopNativeComposition(
     createArtifactCommitService: leases ? (input) => createLocalArtifactCommitComposition({
       ...input,
       leases,
+      reviewedCommitExport: createLocalReviewedCommitExport({
+        ...input, gitExecutable, processHelperPath,
+      }),
       createGitService: (lease, binding) => createArtifactGitService(lease, {
         gitExecutable,
         processHelperPath,

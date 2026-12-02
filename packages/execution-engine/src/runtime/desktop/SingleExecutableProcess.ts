@@ -25,6 +25,14 @@ export type SingleExecutableProcessInput = {
   stdin?: string;
   /** Private canonical read-only Git invocation only; never model/tool input. */
   readOnlyProbe?: true;
+  /** Private retained Git only. Uses the existing guardian output bound. */
+  exactGitStdout?: true;
+  /** Constructed from a stored, closed saved-commit receipt. No caller argv or stdin. */
+  reviewedGitPack?: {
+    readonly gitDirectory: string;
+    readonly commitSha: string;
+    readonly parentSha: string;
+  };
   /** Private canonical Git context; required for environment/stdin invocation.
    * Trusted host composition supplies this, never run_executable/model input. */
   trustedGitContext?: {
@@ -40,6 +48,7 @@ export interface SingleProcessMacExecution {
   readonly scope: "single_executable_nofork";
   readonly result: Promise<LocalProcessOutput>;
   readonly quiescent: boolean;
+  readonly exactStdout?: Uint8Array;
   stop(): void;
 }
 
@@ -64,6 +73,10 @@ export class SingleExecutableProcess implements SingleProcessMacExecution {
   constructor(input: SingleExecutableProcessInput) {
     this.process = new GuardianProcess(input);
     this.result = this.process.result;
+  }
+
+  get exactStdout(): Uint8Array | undefined {
+    return this.process.exactStdout;
   }
 
   stop(): void {

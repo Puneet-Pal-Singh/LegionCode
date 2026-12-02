@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { utilityProcess, type UtilityProcess } from "electron";
+import { MessageChannelMain, utilityProcess, type UtilityProcess } from "electron";
 import {
   AppServerEnvironmentSnapshotSchema,
   LOCAL_APP_SERVER_UNAVAILABLE_CAPABILITIES,
@@ -32,6 +32,9 @@ import {
   type RuntimeCredentialLease,
 } from "./runtime-credentials";
 import { LocalAppServerClosure } from "./local-app-server-closure";
+import {
+  ReviewedCommitExportReplySchema, ReviewedCommitExportRequestSchema, type ReviewedCommitExportRequest,
+} from "./local-reviewed-commit-export";
 import { NativeHostBrokerConfigurationSchema } from "../shared/native-host-broker-config";
 import type {
   DesktopEnvironmentConnection,
@@ -259,6 +262,46 @@ export class LocalAppServerSupervisor {
       throw new Error("Local App Server changed during the request");
     }
     return response;
+  }
+
+  /** The pack is delivered to a private Main port, never the renderer or loopback API. */
+  async exportReviewedCommit(request: ReviewedCommitExportRequest, signal: AbortSignal) {
+    const command = ReviewedCommitExportRequestSchema.parse({ ...request, type: "export-reviewed-commit" });
+    const child = this.child;
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) throw new Error("The local export service is unavailable");
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+    deadline.throwIfAborted();
+    const { port1, port2 } = new MessageChannelMain();
+    let onAbort: (() => void) | undefined;
+    try {
+      return await new Promise<{ commitSha: string; parentSha: string; pack: Uint8Array }>((resolve, reject) => {
+        const fail = () => reject(new Error("The local reviewed commit could not be exported"));
+        onAbort = fail;
+        deadline.addEventListener("abort", fail, { once: true });
+        port1.once("close", fail);
+        port1.once("message", ({ data }) => {
+          const response = ReviewedCommitExportReplySchema.safeParse(data);
+          if (deadline.aborted || child !== this.child || generation !== this.generation || this.stopping ||
+              !response.success || !response.data.ok || response.data.commitSha !== command.commitSha) {
+            fail();
+            return;
+          }
+          const { commitSha, parentSha, pack } = response.data;
+          resolve({ commitSha, parentSha, pack });
+        });
+        try {
+          port1.start();
+          child.postMessage(command, [port2]);
+        } catch {
+          port2.close();
+          fail();
+        }
+      });
+    } finally {
+      if (onAbort) deadline.removeEventListener("abort", onAbort);
+      port1.close();
+    }
   }
 
   private async handleCredentialRequest(
