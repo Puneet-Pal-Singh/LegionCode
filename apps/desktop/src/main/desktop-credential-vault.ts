@@ -139,7 +139,7 @@ export class DesktopCredentialVault implements CredentialVault {
     if (parsedConfig && (!parsedConfig.success || parsedConfig.data.providerId !== providerId)) {
       throw unavailable();
     }
-    await this.mutate(async (current) => {
+    await this.mutate(providerId, async (current) => {
       const value: DesktopRuntimeCredential = {
         apiKey,
         ...(parsedConfig ? { connectionConfig: parsedConfig.data } : {}),
@@ -172,7 +172,7 @@ export class DesktopCredentialVault implements CredentialVault {
   }
 
   async deleteCredential(providerId: ProviderId): Promise<void> {
-    await this.mutate(async (current) => {
+    await this.mutate(providerId, async (current) => {
       const credentials = { ...current.credentials };
       delete credentials[providerId];
       return { version: 2, credentials };
@@ -342,14 +342,13 @@ export class DesktopCredentialVault implements CredentialVault {
   }
 
   private async mutate(
+    providerId: ProviderId,
     makeNext: (current: VaultFile) => Promise<VaultFile>,
   ): Promise<void> {
     return this.write(async (current) => {
-      // Preserve ordinary corruption protection before replacing/deleting values.
-      for (const rawProviderId of Object.keys(current.credentials)) {
-        const providerId = ProviderIdSchema.parse(rawProviderId);
-        this.decryptCredential(ciphertextFor(current, providerId)!, providerId);
-      }
+      // Validate the affected entry and carry unrelated ciphertext forward unchanged.
+      const encoded = ciphertextFor(current, providerId);
+      if (encoded !== undefined) this.decryptCredential(encoded, providerId);
       return makeNext(current.version === 2 ? current : upgrade(current));
     });
   }
