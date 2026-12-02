@@ -184,11 +184,14 @@ export async function createHarnessHost(input: {
           fenced = true;
           throw new HarnessHostError("invalid_launch");
         }
-        children.add(child);
         if (child.processGeneration !== processGeneration) {
+          // A foreign receipt cannot authorize Stop against its process. The
+          // original policy owner must reconcile the missing launch receipt.
           launchOutcomeUnknown = true;
           fenced = true;
+          throw new HarnessHostError("invalid_launch");
         }
+        children.add(child);
         if (fenced) {
           await child.terminate({ graceMs: 100, killWaitMs: 1000 });
           throw new HarnessHostError("stale_session");
