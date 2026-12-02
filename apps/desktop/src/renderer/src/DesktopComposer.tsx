@@ -179,6 +179,8 @@ function ThreadComposer({
   const visibleEffort = pendingConfiguration ? pendingEffort : selectedEffort;
   const showReasoningPicker = Boolean(reasoningKey && reasoningEfforts.length &&
     (!pendingEffort || reasoningEfforts.includes(pendingEffort)));
+  const reasoningNeedsConfirmation = !pendingConfiguration && !modelPicker.unavailableReason &&
+    Boolean(requestedReasoning && selectedEffort === undefined);
   const attachmentsAvailable = Boolean(
     scopeReady &&
     configurationOptions?.attachments &&
@@ -202,7 +204,8 @@ function ThreadComposer({
           ? "This permission level is unavailable in the current environment."
           : undefined) ??
     (submitting ? "Confirming message delivery…" : undefined) ??
-    (pendingSelection ? undefined : modelPicker.unavailableReason);
+    (pendingSelection ? undefined : modelPicker.unavailableReason) ??
+    (reasoningNeedsConfirmation ? "Confirm the reasoning effort for this model before sending." : undefined);
 
   return (
     <div>
@@ -308,8 +311,22 @@ function ThreadComposer({
         }
         providerNotice={pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
-        ) : !pendingConfiguration && requestedReasoning && !selectedEffort && reasoningKey ? (
-          <p role="status" className="mt-2 text-xs text-zinc-400">Reasoning is Default for this model.</p>
+        ) : reasoningNeedsConfirmation ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+            <span role="status">Confirm reasoning for this model.</span>
+            {!showReasoningPicker ? (
+              <button
+                type="button"
+                className="underline underline-offset-2"
+                disabled={configurationLocked}
+                onClick={() => updateDraft((current) => current.reasoning === requestedReasoning
+                  ? { ...current, configurationTouched: true, reasoning: undefined }
+                  : current)}
+              >
+                Use Default
+              </button>
+            ) : null}
+          </div>
         ) : undefined}
         isLoading={busy}
         canStop={busy && Boolean(onStop) && !stopping}
