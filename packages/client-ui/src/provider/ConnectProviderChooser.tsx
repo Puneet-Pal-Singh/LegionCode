@@ -8,6 +8,8 @@
 import React, { useMemo, useState, useRef, useEffect } from "react";
 import { Search, AlertCircle, CheckCircle, ArrowLeft } from "lucide-react";
 import {
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+  type BYOKCredentialConnectRequest,
   type CloudflareAIGatewayConnectionConfig,
   type CloudflareAIConnectionConfig,
   type CloudflareWorkersAIConnectionConfig,
@@ -27,6 +29,7 @@ export interface ConnectProviderChooserProps {
     secret: string,
     label?: string,
     config?: ProviderConnectionConfig,
+    cloudStorageConsent?: BYOKCredentialConnectRequest["cloudStorageConsent"],
   ) => Promise<void>;
   isConnecting?: boolean;
   error?: string | null;
@@ -207,7 +210,11 @@ export function ConnectProviderChooser({
 
     try {
       const config = buildConnectionConfig();
-      if (config) {
+      if (savesToCloud && acceptCloudStorage) {
+        await onConnect(
+          selectedProviderId, apiSecret, undefined, config, CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+        );
+      } else if (config) {
         await onConnect(selectedProviderId, apiSecret, undefined, config);
       } else {
         await onConnect(selectedProviderId, apiSecret);
