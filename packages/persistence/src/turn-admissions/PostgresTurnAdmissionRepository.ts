@@ -788,8 +788,14 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     workspaceId: string;
     threadId: string;
     claimId: string;
+    purpose?: "execute" | "no_exposure_settlement";
   }): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }> {
+    input = structuredClone(input);
     return await this.client.transaction(async (tx) => {
+      // Admission publication already locks the conversation first. Claims use
+      // that same order, before inspecting either admission or credential state.
+      const session = await tx.query(LOCK_CLAIM_SESSION_SQL, [input.sessionId, input.userId]);
+      if (!session.rows[0]) return { status: "conflict", admission: null };
       const result = await tx.query<AdmissionRow>(LOCK_ADMISSION_BY_TURN_SQL, [input.turnId]);
       const row = result.rows[0];
       if (!row) return { status: "conflict", admission: null };
@@ -807,6 +813,16 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       if (admission.executionState === "settled") return { status: "settled", admission };
       if (admission.executionState !== "pending") {
         return { status: admission.executionState === "recovery_required" ? "recovery_required" : "already_claimed", admission };
+      }
+      // No qualified hosted launch/custody composition is installed here yet.
+      // A frozen delegated receipt must never fall through into Native capture.
+      // The separate provider-free failure owner may still settle an unstarted
+      // attempt, using this sole claim authority without projecting a secret.
+      if (admission.harnessSelection?.selection != null && input.purpose !== "no_exposure_settlement") {
+        throw new TurnAdmissionConflictError(
+          "The selected hosted harness execution is unavailable",
+          "hosted_harness_execution_unavailable",
+        );
       }
       const claimed = await tx.query<AdmissionRow>(CLAIM_EXECUTION_SQL, [
         input.turnId,
@@ -1004,6 +1020,7 @@ const READ_BY_TURN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_
 const READ_SESSION_RUN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.session_id = $1 AND a.run_id = $2 ORDER BY a.admission_order DESC NULLS LAST, a.created_at DESC LIMIT 1`;
 const READ_PROMPT_BY_DEDUPE_SQL = `SELECT id AS prompt_message_id FROM messages WHERE session_id = $1 AND dedupe_key = $2`;
 const LOCK_ADMISSION_BY_TURN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.turn_id = $1 FOR UPDATE OF a`;
+const LOCK_CLAIM_SESSION_SQL = `SELECT id FROM sessions WHERE id = $1 AND user_id = $2 FOR UPDATE`;
 const CLAIM_EXECUTION_SQL = `UPDATE canonical_turn_admissions SET execution_state = 'running', execution_claim_id = $2, execution_claimed_at = now() WHERE turn_id = $1 AND admission_state = 'admitted' AND execution_state = 'pending' RETURNING *, (SELECT user_id FROM sessions WHERE id = canonical_turn_admissions.session_id) AS owner_user_id`;
 const MARK_RECOVERY_REQUIRED_SQL = `UPDATE canonical_turn_admissions SET execution_state = 'recovery_required' WHERE turn_id = $1 AND execution_claim_id = $2 AND execution_state = 'running' RETURNING turn_id`;
 const MARK_UNOWNED_STOP_RECOVERY_SQL = `UPDATE canonical_turn_admissions a SET execution_state = 'recovery_required' WHERE a.session_id = $2 AND a.workspace_id = $3 AND a.run_id = $4 AND a.thread_id = $5 AND a.turn_id = $6 AND a.run_attempt_id = $7 AND a.admission_state = 'admitted' AND a.execution_state IN ('pending', 'running', 'recovery_required') AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = a.session_id AND s.user_id = $1) RETURNING a.turn_id`;
