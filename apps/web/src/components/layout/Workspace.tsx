@@ -607,6 +607,7 @@ export function Workspace({
         isGitWorkspaceRecovering={false}
         artifactIdentity={conversationScope}
         hostedSavedReviewKey={hostedSavedReviewKey}
+        isSavedReviewSidebarVisible={isRightSidebarOpen && (activeTab === "review" || activeTab === "changes")}
         canonicalTurnReview={
           completedTurnReview.turnId
             ? {

@@ -34,6 +34,7 @@ export function GitReviewProvider({
   canonicalTurnReview: providerCanonicalTurnReview = null,
   artifactIdentity = null,
   hostedSavedReviewKey,
+  isSavedReviewSidebarVisible = false,
 }: GitReviewProviderProps) {
   const { runId, sessionId } = useRunContext();
   const reviewTargetKey = JSON.stringify([runId, sessionId, hostedSavedReviewKey === undefined, hostedSavedReviewKey]);
@@ -112,7 +113,7 @@ export function GitReviewProvider({
   );
   const turnDiffTurnId =
     reviewSource.kind === "turn_diff" ? reviewSource.turnId : null;
-  const turnDiffEnabled = hostedSavedReviewKey === undefined || isReviewOpen || isReviewActive;
+  const turnDiffEnabled = hostedSavedReviewKey === undefined || isReviewOpen || isSavedReviewSidebarVisible;
   const { fetchTurnDiff, result: turnDiffResult } = useReviewTurnDiff({
     targetKey: reviewTargetKey,
     turnId: turnDiffTurnId,
@@ -135,8 +136,8 @@ export function GitReviewProvider({
   });
   const { setSelectedFilePath } = fileSelection;
   useLayoutEffect(() => {
-    setSelectedFilePath(null);
-  }, [reviewTargetKey, setSelectedFilePath]);
+    if (turnDiffTurnId !== null) setSelectedFilePath(null);
+  }, [reviewTargetKey, setSelectedFilePath, turnDiffTurnId]);
   const currentTurnDiff = turnDiffResult?.path === fileSelection.activeSelectedFilePath ? turnDiffResult : null;
   const turnDiffError = currentTurnDiff ? currentTurnDiff.error : canonicalTurnReview?.error ?? null;
   const diff =

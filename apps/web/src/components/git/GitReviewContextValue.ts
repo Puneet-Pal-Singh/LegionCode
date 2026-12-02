@@ -28,6 +28,7 @@ export interface GitReviewProviderProps {
   artifactIdentity?: EditArtifactIdentity | null;
   /** Null means the hosted workspace has no authorized saved-review scope. */
   hostedSavedReviewKey?: string | null;
+  isSavedReviewSidebarVisible?: boolean;
 }
 
 export interface GitReviewContextValue {
