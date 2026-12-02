@@ -194,7 +194,7 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: 
 }) {
   const [projection, setProjection] = useState(() => createLifecycleProjection(child.scope.turnId));
   const accepted = useRef(projection);
-  const attemptedHint = useRef(0);
+  const attempted = useRef({ hint: 0, afterSequence: 0 });
   const [atEnd, setAtEnd] = useState(false);
   const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
   const active = useRef<AbortController | null>(null);
@@ -204,7 +204,9 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: 
     if (active.current) return;
     const request = new AbortController();
     active.current = request;
-    attemptedHint.current = Math.max(attemptedHint.current, hint ?? 0);
+    if (hint !== undefined && hint >= attempted.current.hint) {
+      attempted.current = { hint, afterSequence: accepted.current.lastSequence };
+    }
     setState("loading");
     // The SDK fences replay and chunk consumption, while the shared slot also
     // waits for a previously selected child's outstanding transport to drain.
@@ -268,10 +270,19 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: 
   }, []);
 
   useLayoutEffect(() => {
-    if (state === "idle" || (state === "ready" && sequenceHint !== undefined &&
-        sequenceHint > Math.max(projection.lastSequence, attemptedHint.current))) {
+    if (state === "idle") {
       load(sequenceHint);
+      return;
     }
+    if (state !== "ready" || sequenceHint === undefined || sequenceHint <= projection.lastSequence) return;
+
+    const { hint, afterSequence } = attempted.current;
+    const advancedOnSameHint = sequenceHint === hint && projection.lastSequence > afterSequence;
+    if (sequenceHint <= hint && !advancedOnSameHint) return;
+
+    // Yield between bounded batches and cancel when the confirmed view changes.
+    const tick = setTimeout(() => load(sequenceHint), 0);
+    return () => clearTimeout(tick);
   }, [load, projection.lastSequence, sequenceHint, state]);
 
   const terminal = buildLifecycleTerminalViewModel(projection);
