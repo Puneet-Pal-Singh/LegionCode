@@ -64,6 +64,19 @@ export interface ToolAuthorizationPort {
   }): Promise<ToolAuthorizationResult>;
 }
 
+/** Host-owned scope for file reads in a pinned non-Git folder. */
+export interface RuntimeFolderReadScope {
+  readonly kind: "folder_read_only";
+  readonly userId: Run["userId"];
+  readonly workspaceId: Run["workspaceId"];
+  readonly threadId: Run["threadId"];
+  readonly runId: Run["id"];
+  readonly turnId: Turn["id"];
+  readonly runAttemptId: RunAttemptId;
+  readonly workerId: Run["workerId"];
+  readonly permissionProfileId: Run["permissionProfileId"];
+}
+
 export interface WorkerProtocolPort {
   /** A hard backend restriction: all mutating and unclassified routes are unavailable. */
   readonly executionCapability?: "read_only" | "guarded_mutation";
@@ -72,6 +85,11 @@ export interface WorkerProtocolPort {
     readonly turnId: Turn["id"];
     readonly timeoutMs: number;
   }): Promise<boolean>;
+  executeFolderTool?(input: {
+    scope: RuntimeFolderReadScope;
+    toolCall: ToolCallItemContent;
+    signal?: AbortSignal;
+  }): Promise<WorkerToolResult>;
   executeTool(input: {
     runId: Run["id"];
     runAttemptId: RunAttemptId;
