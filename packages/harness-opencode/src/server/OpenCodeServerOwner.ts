@@ -2,6 +2,7 @@ import { open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { HarnessHost, SupervisedProcess } from "@repo/harness-core/server";
 import { OpenCodeClient, OpenCodeTransportError } from "./OpenCodeClient.js";
+import { pinOpenCodeExecutable } from "./OpenCodeExecutable.js";
 import {
   OPENCODE_SERVER_ARGUMENTS,
   readOpenCodeServerUrl,
@@ -52,11 +53,13 @@ export class OpenCodeServerOwner {
       throw new OpenCodeTransportError("private server configuration", false);
     }
     await assertPrivateConfiguration(host);
+    const binary = await pinOpenCodeExecutable(executable, signal);
     await claimFreshStore(host);
     let transport: OpenCodeClient | undefined;
     try {
+      await binary.assertCurrent();
       const probe = await host.launch({
-        executable,
+        executable: binary.path,
         args: ["--version"],
         omitEnvironment: Object.keys(host.environment).filter(
           (name) => !versionProbeEnvironment.has(name),
@@ -65,9 +68,9 @@ export class OpenCodeServerOwner {
       await probe.ready;
       const version = await boundedOutput(probe, signal, false);
       verifyOpenCodeProbe(version);
-      signal.throwIfAborted();
+      await binary.assertCurrent();
       const process = await host.launch({
-        executable,
+        executable: binary.path,
         args: OPENCODE_SERVER_ARGUMENTS,
       });
       await process.ready;
