@@ -52,6 +52,7 @@ type PublicationInput = {
 };
 
 export interface DesktopSavedPublication {
+  readRecorded(receipt: CommitTurnArtifactResponse): Promise<DesktopSavedPublicationResult | null>;
   publish(receipt: CommitTurnArtifactResponse, input: PublicationInput): Promise<DesktopSavedPublicationResult>;
   reconcile(operationId: string): Promise<DesktopSavedPublicationResult>;
 }
@@ -571,7 +572,25 @@ function SavedPublicationDialog({ evidence, previous, publication, availability,
   const [baseBranch, setBaseBranch] = useState("main");
   const [title, setTitle] = useState(() => evidence.commitSummary.slice(0, 240));
   const [body, setBody] = useState("");
-  const canEdit = !previous || previous.status === "cancelled";
+  const [lookupFinished, setLookupFinished] = useState(false);
+  const publicationActions = useRef({ isCurrent, updateEvidence });
+  useLayoutEffect(() => { publicationActions.current = { isCurrent, updateEvidence }; }, [isCurrent, updateEvidence]);
+  useEffect(() => {
+    if (previous) return;
+    let current = true;
+    void publication.readRecorded(receipt).then((result) => {
+      if (!current || !publicationActions.current.isCurrent() || !result ||
+          result.status === "unavailable" || result.status === "cancelled") return;
+      const evidence = result.status === "published" && result.commitSha !== receipt.commitSha
+        ? { status: "unconfirmed" } as const : result;
+      publicationActions.current.updateEvidence(undefined, evidence);
+    }).catch(() => undefined).finally(() => {
+      if (current) setLookupFinished(true);
+    });
+    return () => { current = false; };
+  }, [previous, publication, receipt]);
+  const checkingReceipt = !previous && !lookupFinished;
+  const canEdit = !checkingReceipt && (!previous || previous.status === "cancelled");
   const reconcileTarget = previous?.status === "pushed" || previous?.status === "indeterminate"
     ? previous : null;
   const input = {
@@ -579,7 +598,7 @@ function SavedPublicationDialog({ evidence, previous, publication, availability,
   };
   const canPublish = canEdit && /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/u.test(input.repository) &&
     Boolean(input.baseBranch && input.title);
-  const busy = previous?.status === "publishing" || previous?.status === "reconciling";
+  const busy = checkingReceipt || previous?.status === "publishing" || previous?.status === "reconciling";
 
   const publish = async () => {
     if (!canPublish || !isCurrent()) return;

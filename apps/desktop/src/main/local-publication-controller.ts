@@ -28,7 +28,8 @@ export class LocalPublicationController {
     if (process.platform !== "darwin" || this.closing || this.active || !windowCurrent()) {
       return { status: "unavailable" } as const;
     }
-    if (command.type !== "reconcile-local-publication" && this.supervisor.getEnvironment().status !== "ready") {
+    if ((command.type === "local-publication-status" || command.type === "publish-reviewed-commit") &&
+        this.supervisor.getEnvironment().status !== "ready") {
       return { status: "unavailable" } as const;
     }
     const scope = this.credentials.currentScope();
@@ -75,7 +76,12 @@ export class LocalPublicationController {
         return { status: available && windowCurrent() ? "available" : "unavailable" } as const;
       }
       if (command.type === "reconcile-local-publication") return await service.reconcile(command.operationId, signal);
-      return await service.publish(command, async (plan, approvalSignal) => {
+      const account = { target: scope.target, accountId: scope.accountId };
+      if (command.type === "read-reviewed-publication") {
+        const { turnId, artifactId, commitSha } = command;
+        return await service.readForReview({ ...account, turnId, artifactId, commitSha }, signal);
+      }
+      return await service.publish(command, account, async (plan, approvalSignal) => {
         if (!windowCurrent() || approvalSignal.aborted) return false;
         const choice = await dialog.showMessageBox(window, {
           type: "question",

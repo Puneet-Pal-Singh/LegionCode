@@ -44,6 +44,18 @@ type ThreadLoadState = "loading" | "ready" | "error";
 
 function createLocalPublication(scope: DesktopLocalPublicationScope): DesktopSavedPublication {
   return {
+    async readRecorded(receipt) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "read-reviewed-publication",
+        scope,
+        turnId: receipt.turnId,
+        artifactId: receipt.artifactId,
+        commitSha: receipt.commitSha,
+      }));
+      if (result.status === "no-recorded-publication") return null;
+      if (result.status === "available") throw new Error("The saved publication was not recognized");
+      return result;
+    },
     async publish(receipt, input) {
       const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
         type: "publish-reviewed-commit",
@@ -53,14 +65,16 @@ function createLocalPublication(scope: DesktopLocalPublicationScope): DesktopSav
         commitSha: receipt.commitSha,
         ...input,
       }));
-      if (result.status === "available") throw new Error("The publish result was not recognized");
+      if (result.status === "available" || result.status === "no-recorded-publication")
+        throw new Error("The publish result was not recognized");
       return result;
     },
     async reconcile(operationId) {
       const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
         type: "reconcile-local-publication", scope, operationId,
       }));
-      if (result.status === "available") throw new Error("The publication check result was not recognized");
+      if (result.status === "available" || result.status === "no-recorded-publication")
+        throw new Error("The publication check result was not recognized");
       return result;
     },
   };

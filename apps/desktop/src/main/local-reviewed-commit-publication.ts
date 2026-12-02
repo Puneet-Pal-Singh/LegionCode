@@ -4,7 +4,9 @@ import {
   type LocalGitHubPublishHost, type LocalGitHubPublishPlan, type LocalGitHubPublishResult,
   type LocalGitHubRepository,
 } from "./local-github-publish-operation";
-import { createLocalPublicationJournal, localPublicationBranch, localPublicationId } from "./local-publication-journal";
+import {
+  createLocalPublicationJournal, localPublicationBranch, localPublicationId, type LocalPublicationOrigin,
+} from "./local-publication-journal";
 
 export type LocalReviewedCommitPublicationInput = ReviewedCommitExportRequest & {
   repository: string;
@@ -53,8 +55,25 @@ export function createLocalReviewedCommitPublication(options: {
     return present(result, operationId);
   }
   return {
+    async readForReview(
+      origin: LocalPublicationOrigin,
+      callerSignal: AbortSignal,
+    ): Promise<LocalReviewedCommitPublicationResult | { status: "no-recorded-publication" }> {
+      const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(30_000)]);
+      try {
+        signal.throwIfAborted();
+        const operationId = await journal.readPublicationForReview(origin);
+        if (operationId === null) return { status: "no-recorded-publication" };
+        const plan = await journal.read(operationId);
+        if (!plan || plan.commit.sha !== origin.commitSha) return { status: "unavailable" };
+        return await reconcilePlan(operationId, plan, signal);
+      } catch {
+        return { status: "unavailable" };
+      }
+    },
     async publish(
       input: LocalReviewedCommitPublicationInput,
+      account: Pick<LocalPublicationOrigin, "target" | "accountId">,
       confirm: (approvedPlan: LocalGitHubPublishPlan, signal: AbortSignal) => Promise<boolean>,
       callerSignal: AbortSignal,
     ): Promise<LocalReviewedCommitPublicationResult> {
@@ -63,6 +82,19 @@ export function createLocalReviewedCommitPublication(options: {
       try {
         const [owner, name, extra] = input.repository.split("/");
         if (!owner || !name || extra !== undefined) return { status: "unavailable" };
+        const { turnId, artifactId, commitSha } = input;
+        const origin = { ...account, turnId, artifactId, commitSha };
+        signal.throwIfAborted();
+        const indexed = await journal.readPublicationForReview(origin);
+        if (indexed !== null) {
+          reservedId = indexed;
+          const original = await journal.read(indexed);
+          if (!original || original.commit.sha !== commitSha) return { status: "indeterminate", operationId: indexed };
+          if (original.target.owner.toLowerCase() !== owner.toLowerCase() ||
+              original.target.name.toLowerCase() !== name.toLowerCase() || original.base.branch !== input.baseBranch)
+            return { status: "collision" };
+          return await reconcilePlan(indexed, original, signal);
+        }
         const { writable, ...target } = await options.host.inspectDestination({ owner, name }, signal);
         if (!writable) return { status: "unavailable" };
         const operationId = localPublicationId({
@@ -86,14 +118,15 @@ export function createLocalReviewedCommitPublication(options: {
         signal.throwIfAborted();
         if (!await confirm(plan, signal)) return { status: "cancelled" };
         signal.throwIfAborted();
-        const { turnId, artifactId, commitSha } = input;
         const reviewed = await options.exportReviewedCommit({ turnId, artifactId, commitSha }, signal);
         if (reviewed.commitSha !== plan.commit.sha || reviewed.parentSha !== plan.commit.parentSha)
           return { status: "unavailable" };
         signal.throwIfAborted();
         if (!await journal.reserve(plan)) return { status: "indeterminate", operationId };
         reservedId = operationId;
-        return await present(await publishLocalReviewedCommit({ ...plan, operationId, pack: reviewed.pack }, options.host, signal), operationId);
+        if (!await journal.recordPublicationForReview(origin, operationId)) return { status: "collision" };
+        const result = await publishLocalReviewedCommit({ ...plan, operationId, pack: reviewed.pack }, options.host, signal);
+        return await present(result, operationId);
       } catch {
         return reservedId ? { status: "indeterminate", operationId: reservedId } : { status: "unavailable" };
       }
