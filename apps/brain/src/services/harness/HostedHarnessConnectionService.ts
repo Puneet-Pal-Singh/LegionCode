@@ -1,7 +1,7 @@
 import type { HarnessOperations } from "@legioncode/app-server/server";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
-  HarnessInstanceStatusSchema, HarnessModelsResponseSchema,
+  HarnessConnectionsListResponseSchema, HarnessInstanceStatusSchema, HarnessModelsResponseSchema,
   HarnessSelectionResponseSchema, HarnessSetupResponseSchema, HarnessStatusResponseSchema,
   type HarnessInstanceStatus,
 } from "@repo/platform-protocol";
@@ -9,8 +9,9 @@ import type { StoredHarnessInstance } from "@repo/persistence";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { HostedHarnessControlPlane, HostedHarnessMetadataTransaction } from "./PostgresHostedHarnessControlPlane";
 
+type HostedOperations = Required<HarnessOperations>;
 type ContextualOperations = {
-  [Method in keyof HarnessOperations]: (context: HostedHarnessOperationContext, input: Parameters<HarnessOperations[Method]>[0]) => ReturnType<HarnessOperations[Method]>;
+  [Method in keyof HostedOperations]: (context: HostedHarnessOperationContext, input: Parameters<HostedOperations[Method]>[0]) => ReturnType<HostedOperations[Method]>;
 };
 
 /** Configured metadata only. Account, model catalog and host observations have
@@ -34,6 +35,27 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
     return configuredStatus(stored, connection === null || connection.ownerGeneration !== stored.authOwnerGeneration, new Date().toISOString());
   };
   return {
+    listConnections: (context, params) => controlPlane.within(context, async (ports) => {
+      const resultScope = {
+        workspaceId: context.workspaceId,
+        environmentId: context.environmentId,
+        harness: params.harness ?? null,
+        observedAt: new Date().toISOString(),
+      };
+      if (params.harness !== "codex" || !ports.listCodexConnections) {
+        return HarnessConnectionsListResponseSchema.parse({
+          ...resultScope, connections: [], availability: "unavailable",
+          reason: "This harness does not have an eligible saved connection route in Cloud",
+        });
+      }
+      const saved = await ports.listCodexConnections();
+      return HarnessConnectionsListResponseSchema.parse({
+        ...resultScope, availability: "available", reason: null,
+        connections: saved.map(({ connectionId, label }) => ({
+          connectionId, label, providerId: "openai", credentialKind: "api_key", status: "saved",
+        })),
+      });
+    }),
     setup: (context, params) => controlPlane.within(context, async (ports) => {
       // The canonical command receipt wins before any current credential observation.
       const stored = await ports.setup(params);

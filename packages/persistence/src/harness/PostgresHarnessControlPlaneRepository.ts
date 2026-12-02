@@ -213,6 +213,7 @@ export class PostgresHarnessControlPlaneRepository {
         scope,
         connection.connectionId,
         connection.ownerGeneration,
+        params.harness,
         connection,
       );
       if (!record) {
@@ -354,6 +355,7 @@ export class PostgresHarnessControlPlaneRepository {
           scope,
           configured.connectionId,
           configured.authOwnerGeneration,
+          configured.harness,
         );
       }
       const next = params.expectedRevision + 1;
@@ -582,14 +584,16 @@ async function activeConnection(
   scope: HarnessControlPlaneScope,
   id: string,
   generation: number,
+  harness: HarnessKind,
   expected?: { providerId: ProviderId; credentialKind: CredentialSecret["type"]; tokenMaterialVersion: number },
 ): Promise<void> {
-  const r = await tx.query(
-    `SELECT id FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2 AND auth_owner_generation=$3 AND status='connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL${expected ? " AND provider_id=$4 AND credential_kind=$5 AND token_material_version=$6" : ""} FOR SHARE`,
+  const result = await tx.query<{ provider_id: unknown }>(
+    `SELECT provider_id FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2 AND auth_owner_generation=$3 AND status='connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL${expected ? " AND provider_id=$4 AND credential_kind=$5 AND token_material_version=$6" : ""} FOR SHARE`,
     expected ? [id, scope.userId, generation, expected.providerId, expected.credentialKind, expected.tokenMaterialVersion]
       : [id, scope.userId, generation],
   );
-  if (!r.rows[0])
+  const credential = result.rows[0];
+  if (!credential || (harness === "codex" && credential.provider_id !== "openai"))
     fail("connection_unavailable", "Selected connection is unavailable");
 }
 async function readInstance(

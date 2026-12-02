@@ -16,6 +16,7 @@ import { codexRuntime, codexRuntimePin } from "./runtime.js";
 import {
   CodexStdioTransport,
   CodexTransportError,
+  parseCodexRequestResolution,
   type CodexServerRequest,
 } from "./transport/CodexStdioTransport.js";
 import { initializeCodex } from "./initialize.js";
@@ -122,6 +123,7 @@ export class CodexDriver implements HarnessDriver {
       args: authentication.launchArgs(),
     });
     let stopped = false;
+    let interruptRequested = false;
     let externalTurnId: string | null = null;
     let terminal = false;
     let terminalPayloadFingerprint: string | null = null;
@@ -227,6 +229,35 @@ export class CodexDriver implements HarnessDriver {
             method === "account/gatewayOAuth/changed"))
       ) {
         fail();
+        return;
+      }
+      if (method === "serverRequest/resolved") {
+        enqueue(raw, async () => {
+          const { threadId, requestId } = parseCodexRequestResolution(raw);
+          const key = `${typeof requestId}:${requestId}`;
+          const pending =
+            pendingReplies.get(key)?.payload ??
+            pendingQuestions.get(key)?.payload;
+          // A reply already sent by this driver may also receive a resolution.
+          if (!pending) return;
+          if (pending.replyTo.session.externalSessionId !== threadId)
+            throw new Error("Codex request resolution thread mismatch");
+          const isApproval = pending.kind === "approval_requested";
+          const itemId = isApproval ? pending.request.itemId : pending.itemId;
+          if (itemId === null) throw new Error("Codex request item missing");
+          pendingReplies.delete(key);
+          pendingQuestions.delete(key);
+          await emit({
+            kind: "request_withdrawn",
+            requestType: isApproval ? "approval" : "user_input",
+            requestId: isApproval
+              ? pending.request.approvalId
+              : pending.requestId,
+            itemId,
+            replyTo: pending.replyTo,
+            reason: "native_cancelled",
+          });
+        });
         return;
       }
       if (
@@ -371,6 +402,7 @@ export class CodexDriver implements HarnessDriver {
           const key = mapped.payload.replyTo.requestId;
           if (
             pendingQuestions.has(key) ||
+            pendingReplies.has(key) ||
             pendingQuestions.size + pendingReplies.size >= 64
           )
             throw new Error("Codex request overflow");
@@ -398,7 +430,11 @@ export class CodexDriver implements HarnessDriver {
           externalTurnId,
         );
         const key = mapped.payload.replyTo.requestId;
-        if (pendingReplies.has(key) || pendingReplies.size >= 64)
+        if (
+          pendingReplies.has(key) ||
+          pendingQuestions.has(key) ||
+          pendingQuestions.size + pendingReplies.size >= 64
+        )
           throw new Error("Codex request overflow");
         pendingReplies.set(key, mapped);
         await emit(mapped.payload);
@@ -583,6 +619,7 @@ export class CodexDriver implements HarnessDriver {
               : control.session;
           if (
             stopped ||
+            (interruptRequested && control.kind !== "dispose") ||
             JSON.stringify(target) !== JSON.stringify(learnedSession)
           )
             throw new Error("Codex control fenced");
@@ -593,8 +630,8 @@ export class CodexDriver implements HarnessDriver {
               return { accepted: true };
             }
             if (control.kind === "interrupt") {
-              pendingReplies.clear();
-              pendingQuestions.clear();
+              interruptRequested = true;
+              // Keep the observed request identities for ordered native withdrawals.
               if (externalTurnId) await native.interrupt();
               else fail();
               return { accepted: true };
