@@ -12,6 +12,7 @@ import {
   type JsonRecord,
   type ProtocolError,
   type ResumeWorkspaceUnavailableReason,
+  type Run,
   type RunAttemptId,
   type ThreadId,
   type ToolCallId,
@@ -75,7 +76,7 @@ export interface RuntimeLifecycleCoordinatorOptions extends LifecycleIdentity {
   readonly revisionOfTurnId?: TurnId;
   readonly continuationOfTurnId?: TurnId;
   readonly originalPromptId?: string;
-  readonly executionCapability?: "repository" | "conversation";
+  readonly executionCapability?: Run["executionCapability"];
 }
 
 interface EventFields {
