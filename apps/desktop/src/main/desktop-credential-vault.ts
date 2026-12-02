@@ -215,7 +215,7 @@ export class DesktopCredentialVault implements CredentialVault {
           (this.loaded !== file && this.loaded !== migration.migrated)) throw unavailable();
     } else {
       this.assertCurrentSnapshot(file, revision, signal);
-      migration = hasCredential && file.version === 1 ? this.migrateLegacyVault(file, revision, signal) : null;
+      migration = hasCredential && file.version === 1 ? this.migrateLegacyVault(file, revision) : null;
     }
 
     if (migration) {
@@ -233,10 +233,10 @@ export class DesktopCredentialVault implements CredentialVault {
     return referenceFor(providerId, entry);
   }
 
-  private migrateLegacyVault(source: LegacyVaultFile, sourceRevision: number, signal?: AbortSignal): LegacyVaultMigration {
+  private migrateLegacyVault(source: LegacyVaultFile, sourceRevision: number): LegacyVaultMigration {
     const migrated = upgrade(source);
     const completion = this.write(async (current) => {
-      if (signal?.aborted || current !== source) throw unavailable();
+      if (current !== source) throw unavailable();
       return migrated;
     });
     const migration = { source, sourceRevision, migrated, completion };
