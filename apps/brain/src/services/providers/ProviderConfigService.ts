@@ -12,7 +12,6 @@
 
 import type { Env } from "../../types/ai";
 import type {
-  BYOKConnectRequest,
   BYOKConnectResponse,
   BYOKDiscoveredProviderModel,
   BYOKDiscoveredProviderModelsQuery,
@@ -31,7 +30,6 @@ import type {
   ProviderRegistryEntry,
 } from "@repo/shared-types";
 import {
-  BYOKConnectRequestSchema,
   BYOKDisconnectRequestSchema,
   CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ProviderIdSchema,
@@ -52,6 +50,7 @@ import {
   type ProviderModelCacheStore,
 } from "@repo/provider-core/discovery";
 import { isDomainError, ValidationError } from "../../domain/errors";
+import { HostedProviderConnectRequestSchema, type HostedProviderConnectRequest } from "../../schemas/provider";
 import type { NativeProviderCredentialResolver } from "./NativeProviderCredentialResolver";
 import type { NativeAxisCredentialMaterial } from "./NativeAxisCredentialMaterial";
 
@@ -128,8 +127,8 @@ export class ProviderConfigService {
     return { connections };
   }
 
-  async connect(request: BYOKConnectRequest): Promise<BYOKConnectResponse> {
-    request = BYOKConnectRequestSchema.parse(request);
+  async connect(request: HostedProviderConnectRequest): Promise<BYOKConnectResponse> {
+    request = HostedProviderConnectRequestSchema.parse(request);
     if (request.cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT) {
       throw new ValidationError(
         "Accept encrypted storage before saving a provider key for cloud runs.",
