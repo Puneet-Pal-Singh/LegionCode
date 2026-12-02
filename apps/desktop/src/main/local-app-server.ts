@@ -119,7 +119,10 @@ async function exportReviewedCommit(request: ReviewedCommitExportRequest, port: 
     port.once("close", () => owner.abort());
     port.start();
     const result = await exportCommit(request, owner.signal);
-    if (!owner.signal.aborted) reply({ ok: true, ...result });
+    if (!owner.signal.aborted) {
+      // Send an owned ArrayBuffer across the utility process port.
+      reply({ ok: true, ...result, pack: new Uint8Array(result.pack) });
+    }
   } catch {
     if (!owner.signal.aborted) reply({ ok: false });
   } finally {
