@@ -83,6 +83,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
   const [settingsTarget, setSettingsTarget] = useState<"general" | "connect-only" | "manage-models-only" | null>(null);
   const [providerRevision, setProviderRevision] = useState(0);
+  const refreshProviderCredentials = useCallback(() => setProviderRevision((value) => value + 1), []);
   const [commitOpen, setCommitOpen] = useState(false);
   const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
   useEffect(() => {
@@ -1131,8 +1132,9 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         onUnarchiveThread={unarchiveThread}
         onClose={() => {
           setSettingsTarget(null);
-          setProviderRevision((value) => value + 1);
+          refreshProviderCredentials();
         }}
+        onProviderCredentialsChanged={refreshProviderCredentials}
         client={appServerClient}
         ready={sdkReady}
         harnessScope={

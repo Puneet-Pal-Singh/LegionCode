@@ -44,7 +44,6 @@ type PickerRead = {
   scope: Scope;
   catalog: ProviderRegistryEntry[];
   credentials: Array<{ providerId: string }>;
-  savedProviderIds: Set<string>;
   models: Record<string, LocalProviderModel[]>;
   pages: Record<string, Awaited<ReturnType<AppServerClient["getProviderModels"]>>>;
   providerErrors: Record<string, string>;
@@ -181,7 +180,6 @@ export function useDesktopModelPicker(
             scope,
             catalog,
             credentials,
-            savedProviderIds: new Set(statuses.filter(({ status }) => status === "saved").map(({ providerId }) => providerId)),
             models: Object.fromEntries(pages.map(([id, page]) => [id, page.models])),
             pages: Object.fromEntries(pages),
             providerErrors,
@@ -201,7 +199,6 @@ export function useDesktopModelPicker(
             scope,
             catalog: [],
             credentials: [],
-            savedProviderIds: new Set(),
             models: {},
             pages: {},
             providerErrors: {},
@@ -331,9 +328,6 @@ export function useDesktopModelPicker(
   const selectedProvider = current?.selection?.providerId;
   const selectedCredentialPresent = Boolean(current && selectedProvider &&
     current.credentials.some((item) => item.providerId === selectedProvider));
-  const savedProviderNotice = current && selectedProvider && current.savedProviderIds.has(selectedProvider)
-    ? "Unlock the saved provider before sending."
-    : null;
   const selectedModel = current && selectedProvider
     ? current.models[selectedProvider]?.find((model) => model.id === current.selection?.modelId)
     : undefined;
@@ -356,7 +350,7 @@ export function useDesktopModelPicker(
                 (credential) =>
                   credential.providerId === current.selection?.providerId,
               )
-            ? savedProviderNotice ?? "Connect the selected provider before sending."
+            ? "Connect the selected provider before sending."
             : selectedModelError ?? undefined));
 
   return {
@@ -364,7 +358,7 @@ export function useDesktopModelPicker(
     selection: current?.selection ?? null,
     selectModel,
     unavailableReason,
-    error: selectionError ?? current?.error ?? savedProviderNotice ?? selectedModelError ?? null,
+    error: selectionError ?? current?.error ?? selectedModelError ?? null,
     providerErrors: current?.providerErrors ?? {},
     loading: Boolean(scope.client && scope.enabled && !current),
     saving,

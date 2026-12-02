@@ -6,7 +6,7 @@ import {
 export const desktopProviderRecovery = (message: string | null) => ({
   message: message ?? "Provider configuration is unavailable.",
   remediation:
-    "Local keys use this computer’s protected storage. Model discovery needs the Local runtime.",
+    "Check access to your Desktop profile. Model discovery needs the Local runtime.",
 });
 
 /** Native settings supply the single protected-command projection; presentation is Web's. */

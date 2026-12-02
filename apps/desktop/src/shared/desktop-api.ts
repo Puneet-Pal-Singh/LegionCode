@@ -29,14 +29,17 @@ export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", 
   z.object({ operation: z.literal("save"), request: BYOKConnectRequestSchema }).strict(),
   z.object({ operation: z.literal("delete"), providerId: ProviderIdSchema }).strict(),
   z.object({ operation: z.literal("list") }).strict(),
-  z.object({ operation: z.literal("unlock") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),
+  z.object({ operation: z.literal("legacy-import-status") }).strict(),
+  z.object({ operation: z.literal("import-legacy") }).strict(),
 ]);
 
 export const DesktopCredentialResultSchema = z.union([
   z.object({ ok: z.literal(true) }).strict(),
   DesktopCredentialStatusSchema,
   z.array(DesktopCredentialStatusSchema),
+  z.object({ legacyImport: z.enum(["available", "not_available", "failed"]) }).strict(),
+  z.object({ legacyImport: z.literal("imported"), count: z.number().int().nonnegative() }).strict(),
 ]);
 
 export type DesktopCredentialStatus = z.infer<typeof DesktopCredentialStatusSchema>;
