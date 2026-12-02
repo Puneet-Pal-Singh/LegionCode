@@ -48,22 +48,53 @@ export interface SharedProviderDialogProps extends ProviderDialogProps {
 
 export function SavedProviderAccess({
   access,
+  legacyImport,
 }: {
   access: ProviderSettingsPort["savedProviderAccess"];
+  legacyImport?: ProviderSettingsPort["legacyCredentialImport"];
 }) {
-  if (!access) return null;
-  const count = access.providerIds.length;
+  const count = access?.providerIds.length ?? 0;
   return (
-    <div className="ui-surface-section mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
-      <p>{count === 1 ? "1 saved provider" : `${count} saved providers`}</p>
-      <button
-        type="button"
-        className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50"
-        disabled={access.pending}
-        onClick={() => void access.unlock()}
-      >
-        {access.pending ? "Unlocking…" : "Unlock saved providers"}
-      </button>
+    <>
+      {access && (
+        <div className="ui-surface-section mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+          <p>{count === 1 ? "1 saved provider" : `${count} saved providers`}</p>
+          <button
+            type="button"
+            className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50"
+            disabled={access.pending}
+            onClick={() => void access.unlock()}
+          >
+            {access.pending ? "Unlocking…" : "Unlock saved providers"}
+          </button>
+        </div>
+      )}
+      <LegacyProviderImport action={legacyImport} />
+    </>
+  );
+}
+
+function LegacyProviderImport({
+  action,
+}: {
+  action: ProviderSettingsPort["legacyCredentialImport"];
+}) {
+  if (!action || (!action.available && !action.notice)) return null;
+  return (
+    <div className="ui-surface-section mb-4 flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+      {action.available && (
+        <button
+          type="button"
+          className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50"
+          disabled={action.pending}
+          onClick={() => void action.importExisting()}
+        >
+          {action.pending ? "Importing keys…" : "Import existing keys"}
+        </button>
+      )}
+      {action.notice && (
+        <p role={action.notice.failed ? "alert" : "status"}>{action.notice.message}</p>
+      )}
     </div>
   );
 }
@@ -336,7 +367,10 @@ export function SharedProviderDialog({
         </div>
 
         <div className="overflow-auto px-7 pb-7">
-          <SavedProviderAccess access={provider.savedProviderAccess} />
+          <SavedProviderAccess
+            access={provider.savedProviderAccess}
+            legacyImport={provider.legacyCredentialImport}
+          />
           {status === "error" && error && (
             <div className="mb-4 bg-red-950/40 border border-red-800 px-4 py-3 text-red-200 text-sm space-y-1 rounded-lg">
               <p>{statusRecovery.message}</p>
@@ -503,9 +537,12 @@ export function SharedProviderDialog({
 
         {/* Content */}
         <div className="flex-1 overflow-auto">
-          {provider.savedProviderAccess && (
+          {(provider.savedProviderAccess || provider.legacyCredentialImport) && (
             <div className="px-6 pt-4">
-              <SavedProviderAccess access={provider.savedProviderAccess} />
+              <SavedProviderAccess
+                access={provider.savedProviderAccess}
+                legacyImport={provider.legacyCredentialImport}
+              />
             </div>
           )}
           {status === "error" && error && (
