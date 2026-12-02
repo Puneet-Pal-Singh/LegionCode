@@ -56,6 +56,8 @@ export interface EnvironmentSummaryMenuProps {
   readOnlyBranch?: boolean;
   /** Null omits the section. Undefined means a session lookup is pending. */
   pullRequestResult?: HostedSessionPullRequestsResponse | null;
+  onOpenPullRequest?: (url: string) => void;
+  onRetryPullRequests?: () => void;
   savedSources?: EnvironmentSavedSources;
   commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
   onBranchChange?: (branch: string) => void;
@@ -291,6 +293,8 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
           <PullRequestStatus
             loading={pullRequestLoading}
             result={props.pullRequestResult ?? undefined}
+            onOpenPullRequest={props.onOpenPullRequest}
+            onRetry={props.onRetryPullRequests}
           />
         </section>
       ) : null}
@@ -523,9 +527,13 @@ function CommitAction({
 function PullRequestStatus({
   loading,
   result,
+  onOpenPullRequest,
+  onRetry,
 }: {
   loading: boolean;
   result?: HostedSessionPullRequestsResponse;
+  onOpenPullRequest?: (url: string) => void;
+  onRetry?: () => void;
 }) {
   if (loading)
     return (
@@ -541,7 +549,12 @@ function PullRequestStatus({
         className="flex items-center gap-2 px-2.5 py-1.5 text-xs text-zinc-500"
       >
         <GitPullRequest size={15} />
-        Pull request status unavailable
+        <span className="flex-1">Pull request status unavailable</span>
+        {onRetry ? (
+          <button type="button" className="rounded px-2 py-1 text-zinc-300 hover:bg-zinc-700/60" onClick={onRetry}>
+            Retry
+          </button>
+        ) : null}
       </div>
     );
   }
@@ -560,6 +573,10 @@ function PullRequestStatus({
           href={pullRequest.url}
           target="_blank"
           rel="noreferrer"
+          onClick={onOpenPullRequest ? (event) => {
+            event.preventDefault();
+            onOpenPullRequest(pullRequest.url);
+          } : undefined}
           className="flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-zinc-200 hover:bg-zinc-700/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
         >
           {pullRequest.state === "merged" ? (

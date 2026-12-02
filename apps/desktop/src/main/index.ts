@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from "electron";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -21,6 +21,8 @@ import {
   WORKSPACE_PICK_CHANNEL,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
+  OPEN_GITHUB_PULL_REQUEST_CHANNEL,
+  DesktopGitHubPullRequestUrlSchema,
   DesktopCredentialCommandSchema,
   type LocalAppServerHostConfig,
 } from "../shared/desktop-api";
@@ -150,6 +152,10 @@ function handleNativeInvoke<T>(
 handleNativeInvoke(ENVIRONMENT_SNAPSHOT_CHANNEL, () =>
   localAppServer.getEnvironment(),
 );
+handleNativeInvoke(OPEN_GITHUB_PULL_REQUEST_CHANNEL, async (_event, value) => {
+  const url = DesktopGitHubPullRequestUrlSchema.parse(value);
+  await shell.openExternal(url);
+});
 handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
   if (!hostedAppServer || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
   try {
