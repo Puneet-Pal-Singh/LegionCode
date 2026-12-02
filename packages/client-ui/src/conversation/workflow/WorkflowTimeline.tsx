@@ -527,7 +527,12 @@ function InlineEditPreview({
 
 function InlineShellOutput({ item }: { item: WorkflowItem }) {
   return (
-    <div className="mt-2 max-h-64 overflow-auto rounded-lg border border-zinc-800 bg-[#0c0c0e] px-3 py-2 font-mono text-xs leading-5 sm:ml-6">
+    <div
+      role="region"
+      aria-label="Command details"
+      tabIndex={item.outputContent ? 0 : undefined}
+      className="mt-2 max-h-64 overflow-auto rounded-lg border border-zinc-800 bg-[#0c0c0e] px-3 py-2 font-mono text-xs leading-5 focus-visible:outline focus-visible:outline-zinc-500 sm:ml-6"
+    >
       {item.command ? (
         <div className="text-zinc-200">
           <span className="mr-2 text-zinc-600">$</span>
