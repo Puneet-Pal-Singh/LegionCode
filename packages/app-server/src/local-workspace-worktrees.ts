@@ -1,6 +1,10 @@
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { GitWorktreeEntry } from "@repo/git-service";
-import type { LocalWorkspaceExecutionBinding, LocalWorkspaceService } from "./local-workspace.js";
+import {
+  LocalWorkspaceGrantUnavailableError,
+  type LocalWorkspaceExecutionBinding,
+  type LocalWorkspaceService,
+} from "./local-workspace.js";
 import type { LocalWorkspaceWorktreesResult } from "./protocol.js";
 
 export type WorktreeGrantReads = Pick<LocalPersistence["workspaceGrants"], "list" | "listProjects" | "read">;
@@ -31,7 +35,13 @@ export async function readGrantedLinkedWorktrees(
         grant.grant.workspaceId === source.workspace.workspaceId || !visible.has(grant.grant.workspaceId)) continue;
     const entry = registered.get(grant.path);
     if (!entry) continue;
-    const candidate = await options.workspaces.bindForExecution(grant.grant.workspaceId);
+    let candidate: LocalWorkspaceExecutionBinding;
+    try {
+      candidate = await options.workspaces.bindForExecution(grant.grant.workspaceId);
+    } catch (error) {
+      if (!(error instanceof LocalWorkspaceGrantUnavailableError)) throw error;
+      continue;
+    }
     try {
       if (candidate.filesystemRoot !== grant.path || candidate.metadataIdentity !== grant.gitMetadataIdentity ||
           candidate.workspace.grantedAt !== grant.grant.grantedAt) throw new Error("Worktree grant changed");
