@@ -71,7 +71,7 @@ export interface LocalWorkspaceWriterReleaseReceipt {
   readonly writerFence: LocalNativeReleasedFence;
 }
 
-type CommonGitWriterFence = Readonly<{
+export type CommonGitWriterFence = Readonly<{
   directoryFd: number;
   directoryIdentity: CommonGitDirectoryIdentity;
   writerLeaseFd: number;

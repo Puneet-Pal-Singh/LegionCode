@@ -11,7 +11,10 @@ import {
 import type { SingleExecutableProcessInput } from "./SingleExecutableProcess.js";
 export type { NativePrivateFileTransaction } from "./NativePrivateFileTransaction.js";
 
-type CommonGitFence = NonNullable<SingleExecutableProcessInput["commonGitFence"]>;
+type CommonGitFence = NonNullable<SingleExecutableProcessInput["commonGitFence"]> & Readonly<{
+  assertActiveAdmission(): void;
+  assertSettlementAdmission(): void;
+}>;
 
 /** Physical closure of this trusted helper, which never forks or execs. */
 export interface NativeFilesystemExecution {
@@ -488,6 +491,8 @@ export class NativeFilesystemBridge {
           expectedDirectory: input.expectedLayout.gitDirectory,
           expectedCommonDirectory: input.expectedLayout.commonDirectory,
           expectedStorageIdentity,
+          assertActiveAdmission: input.commonGitFence?.assertActiveAdmission,
+          assertSettlementAdmission: input.commonGitFence?.assertSettlementAdmission,
           reader,
           pipe,
         });
@@ -594,6 +599,7 @@ export class NativeFilesystemBridge {
       }
     }
     input.signal.throwIfAborted();
+    input.commonGitFence?.assertActiveAdmission();
     const child = spawn(this.options.helperPath, [], {
       // The helper retains the original fence open descriptions through exit.
       stdio:
@@ -693,6 +699,7 @@ export class NativeFilesystemBridge {
     let completed = false;
     try {
       const path = Buffer.from(input.path, "utf8");
+      input.commonGitFence?.assertActiveAdmission();
       await send(
         stdin,
         Buffer.concat([
