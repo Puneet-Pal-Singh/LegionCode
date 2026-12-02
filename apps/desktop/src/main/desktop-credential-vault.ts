@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { DesktopCredentialStatus } from "../shared/desktop-api";
 import { RuntimeCredentialReferenceSchema, sameRuntimeCredentialReference, type RuntimeCredentialLease, type RuntimeCredentialReference } from "./runtime-credentials";
 
 import {
@@ -40,6 +41,7 @@ export class DesktopCredentialVault implements CredentialVault {
   // One bounded authority epoch; any admitted write invalidates all older leases.
   private mutationRevision = 0;
   private pendingMutations = 0;
+  private readonly verifiedCiphertexts = new Map<ProviderId, string>();
   private readonly filePath: string;
 
   constructor(
@@ -69,6 +71,57 @@ export class DesktopCredentialVault implements CredentialVault {
       providers.push(parsedProviderId.data);
     }
     return providers;
+  }
+
+  /** macOS inventory only reads metadata; other platforms keep per-provider validation. */
+  async listProviderStatuses(verify: boolean): Promise<DesktopCredentialStatus[]> {
+    await this.writes;
+    const file = await this.loadRaw();
+    const statuses = this.savedProviderStatuses(file);
+    if (!verify) return statuses;
+    return statuses.map(({ providerId }) => {
+      try {
+        this.decryptCredential(ciphertextFor(file, providerId)!, providerId);
+        return { providerId, status: "present" };
+      } catch {
+        return { providerId, status: "unavailable" };
+      }
+    });
+  }
+
+  /** An explicit UI action for reusing the keys already in this profile. */
+  async unlockSavedProviders(): Promise<DesktopCredentialStatus[]> {
+    await this.writes;
+    const file = await this.loadRaw();
+    const statuses = this.savedProviderStatuses(file);
+    const locked = statuses.filter(({ status }) => status === "saved");
+    if (locked.length === 0) return statuses;
+    try {
+      this.assertAvailable();
+    } catch {
+      return statuses;
+    }
+    // Electron's macOS backend caches the Keychain key after availability succeeds.
+    for (const { providerId } of locked) {
+      const encoded = ciphertextFor(file, providerId);
+      if (encoded === undefined) continue;
+      try {
+        this.decryptCredential(encoded, providerId);
+      } catch {
+        // An invalid entry must not hide other keys that the same Keychain key can open.
+      }
+    }
+    return this.savedProviderStatuses(file);
+  }
+
+  private savedProviderStatuses(file: StoredVaultFile): DesktopCredentialStatus[] {
+    return Object.keys(file.credentials).map((id) => {
+      const providerId = ProviderIdSchema.parse(id);
+      return {
+        providerId,
+        status: this.verifiedCiphertexts.get(providerId) === ciphertextFor(file, providerId) ? "present" : "saved",
+      };
+    });
   }
 
   async setCredential(
@@ -201,6 +254,7 @@ export class DesktopCredentialVault implements CredentialVault {
       this.assertAvailable();
       const value: unknown = JSON.parse(this.safeStorage.decryptString(Buffer.from(encoded, "base64")));
       if (!isDesktopRuntimeCredential(value, providerId)) throw unavailable();
+      this.verifiedCiphertexts.set(providerId, encoded);
       return value;
     } catch { throw unavailable(); }
   }

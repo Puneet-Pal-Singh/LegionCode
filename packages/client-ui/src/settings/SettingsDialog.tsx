@@ -30,6 +30,7 @@ export type SettingsSection =
   | "hooks";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
+import { SavedProviderAccess } from "../provider/ProviderDialog.js";
 import { SettingsSwitch as Switch } from "./Switch.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
 import type { ReactNode } from "react";
@@ -123,13 +124,16 @@ export function SharedSettingsDialog({
   useModalFocus({ isOpen, modalRef, onClose });
 
   const connectedProviders = useMemo(
-    () => buildConnectedProviderRows(catalog, credentials),
-    [catalog, credentials],
+    () => buildConnectedProviderRows(catalog, [
+      ...credentials,
+      ...(provider.savedProviderAccess?.providerIds ?? []).map((providerId) => ({ providerId, status: "saved" })),
+    ]),
+    [catalog, credentials, provider.savedProviderAccess?.providerIds],
   );
 
   const connectedProviderIds = useMemo(
-    () => new Set(credentials.map((credential) => credential.providerId)),
-    [credentials],
+    () => new Set(connectedProviders.map(({ providerId }) => providerId)),
+    [connectedProviders],
   );
 
   const availableProviders = useMemo(
@@ -354,6 +358,10 @@ export function SharedSettingsDialog({
               ) : null}
 
               {activeSection === "archived" ? archivedContent : null}
+
+              {(activeSection === "connect" || activeSection === "models") && (
+                <SavedProviderAccess access={provider.savedProviderAccess} />
+              )}
 
               {activeSection === "connect" ? (
                 <SettingsConnectPanel
@@ -618,7 +626,7 @@ function SettingsConnectPanel({
                       {provider.displayName}
                     </p>
                     <span className="rounded border border-zinc-700 bg-zinc-800/70 px-1.5 py-0.5 text-xs text-zinc-400">
-                      API key
+                      {provider.credential.status === "saved" ? "Saved · locked" : "API key"}
                     </span>
                   </div>
                 </div>

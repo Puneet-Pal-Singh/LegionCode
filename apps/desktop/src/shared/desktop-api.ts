@@ -18,13 +18,14 @@ export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
 
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
-  status: z.enum(["present", "missing", "unavailable"]),
+  status: z.enum(["present", "saved", "missing", "unavailable"]),
 }).strict();
 
 export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("save"), request: BYOKConnectRequestSchema }).strict(),
   z.object({ operation: z.literal("delete"), providerId: ProviderIdSchema }).strict(),
   z.object({ operation: z.literal("list") }).strict(),
+  z.object({ operation: z.literal("unlock") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),
 ]);
 

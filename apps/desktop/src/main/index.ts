@@ -216,10 +216,8 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
     }
     return { providerId: command.providerId, status: await credentialVault.status(command.providerId) };
   }
-  if (command.operation === "list" && Object.keys(command).length === 1) {
-    const providerIds = await credentialVault.listConnectedProviders();
-    return providerIds.map((providerId) => ({ providerId, status: "present" as const }));
-  }
+  if (command.operation === "list") return credentialVault.listProviderStatuses(process.platform !== "darwin");
+  if (command.operation === "unlock") return credentialVault.unlockSavedProviders();
   throw new Error("Provider credential request was rejected");
 });
 handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
