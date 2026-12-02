@@ -87,8 +87,11 @@ function savedCommitRejection(error: unknown): string | null {
     if (operationCode === "artifact_conflict" || operationCode === "git_artifact_conflict")
       return "The saved changes conflict with the current repository. Review the workspace before committing.";
   }
-  if (code === "server_unavailable" && statusCode === 503 && operationCode === "identity_mismatch")
-    return "The saved changes could not be verified. Reopen the turn review.";
+  if (code === "server_unavailable" && statusCode === 503) {
+    if (operationCode === "identity_mismatch") return "The saved changes could not be verified. Reopen the turn review.";
+    if (operationCode === "git_commit_preparation_timeout")
+      return "Preparing the saved changes took too long. You can try committing again.";
+  }
   return null;
 }
 
