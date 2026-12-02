@@ -158,7 +158,7 @@ export class LocalTurnAdmissions {
         throw new EventStoreError("idempotency_conflict", "Thread has an unsettled admitted Turn");
       }
       if (this.readFolderAnchor(row.turn_id) && !this.hasFolderClosure(row.turn_id)) {
-        throw new EventStoreError("idempotency_conflict", "Earlier folder Plan resource closure is unconfirmed");
+        throw new EventStoreError("folder_closure_unconfirmed", "Earlier folder Plan resource closure is unconfirmed");
       }
     }
     const scope = { threadId: candidate.run.threadId, userId: candidate.run.userId, workspaceId: candidate.run.workspaceId };

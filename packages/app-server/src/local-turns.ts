@@ -447,6 +447,9 @@ export class LocalTurnService {
       }
       if (error instanceof LocalHarnessControlPlaneError && error.code === "execution_unavailable")
         throw localHarnessExecutionUnavailable();
+      if (error instanceof EventStoreError && error.code === "folder_closure_unconfirmed") {
+        throw new AppServerOperationError(409, "conflict", "Cleanup for the earlier folder task could not be confirmed", "local_folder_closure_unconfirmed", false);
+      }
       if (error instanceof EventStoreError && error.code === "idempotency_conflict") {
         throw new AppServerOperationError(409, "conflict", "Local Turn admission conflicts with its current thread state or request content", "local_admission_conflict", false);
       }

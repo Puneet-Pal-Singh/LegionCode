@@ -453,14 +453,18 @@ export function createLocalNativeRuntime(
       return requireLocalNativeCredentialReference(reference, providerId);
     },
     async reconcileLostTurn(admission) {
-      if (admission.run.executionCapability === "folder_read_only") {
-        // The earlier process's missing close receipt cannot be repaired from
-        // terminal history or a newly opened folder. Never rerun this attempt.
-        return await options.persistence.turnAdmissions.hasFolderClosure(admission.turn.id)
-          ? "already_terminal" : "unsupported";
+      const folder = admission.run.executionCapability === "folder_read_only";
+      if (folder) {
+        const admissions = options.persistence.turnAdmissions;
+        const saved = await admissions.getByTurn(admission.turn.id);
+        // Use the original admission and its private anchor. The current grant
+        // and process-loss history cannot prove the original binding closed.
+        if (!saved || !isDeepStrictEqual(saved, TurnAdmissionSchema.parse(admission)) ||
+            !(await admissions.readFolderAnchor(saved.turn.id))) return "unsupported";
       }
       return reconcileLocalNativePlanTurn({
         admission,
+        ...(folder ? { verifiedFolderAdmission: true as const } : {}),
         lifecycleEvents: options.persistence.lifecycleEvents,
         workerId,
         permissionProfileId,

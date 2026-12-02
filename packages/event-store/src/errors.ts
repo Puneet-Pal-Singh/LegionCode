@@ -5,6 +5,7 @@ export const EVENT_STORE_ERROR_CODES = [
   "cursor_not_found",
   "event_id_conflict",
   "idempotency_conflict",
+  "folder_closure_unconfirmed",
   "invalid_replay_limit",
   "invalid_replay_byte_budget",
   "lifecycle_event_too_large",
