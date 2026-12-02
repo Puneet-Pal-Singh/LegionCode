@@ -1,24 +1,33 @@
 import { net, type Session } from "electron";
+import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { HostedRequestScope } from "../shared/hosted-request";
 import type { DesktopHostedAccount } from "./hosted-account";
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
-import type { LocalGitHubPublishTarget } from "./local-github-publish-operation";
+import {
+  PublicationCredentialClosureUnconfirmed,
+  type LocalGitHubPublishTarget,
+} from "./local-github-publish-operation";
 
 const issuerUrl = `${DESKTOP_HOSTED_TARGET.brainOrigin}/desktop/local-publication/installation-token`;
 const revokeUrl = "https://api.github.com/installation/token";
 const maxResponseBytes = 8 * 1024;
 const requestDeadlineMs = 25_000;
+const handoffDeadlineMs = 10_000;
 const tokenSchema = z.string().regex(/^[A-Za-z0-9_.-]{8,1024}(?![\s\S])/u);
 const availabilitySchema = z.object({ available: z.literal(true) }).strict();
+const timestamp = z.string().datetime({ offset: true });
 const issuedTokenSchema = z.object({
   token: tokenSchema,
-  expiresAt: z.string().datetime({ offset: true }),
+  expiresAt: timestamp,
+  ackBy: timestamp,
   accountId: z.number().safe().int().positive(),
   repositoryId: z.number().safe().int().positive(),
   owner: z.string().min(1).max(39),
   name: z.string().min(1).max(100),
 }).strict();
+const armedSchema = z.object({ armed: z.literal(true), useUntil: timestamp }).strict();
+const closedSchema = z.object({ closed: z.literal(true) }).strict();
 
 /** Main owns the issued token through revocation. Its caller only receives the operation result. */
 export class LocalPublicationCredentials {
@@ -41,37 +50,62 @@ export class LocalPublicationCredentials {
 
   borrow<T>(
     scope: HostedRequestScope,
+    operationId: string,
     target: LocalGitHubPublishTarget,
     signal: AbortSignal,
-    use: (token: string) => Promise<T>,
+    use: (token: string, credentialSignal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     return this.account.run(scope, async (session, assertCurrent) => {
       signal.throwIfAborted();
-      // Once issuance has started, settle the original response even if the UI closes.
-      // A returned token must be revoked whether or not it was handed to Git.
-      const response = await requestIssuer(session, {
-        userId: scope.accountId,
-        accountId: target.accountId,
-        repositoryId: target.repositoryId,
-        owner: target.owner,
-        name: target.name,
-      }, AbortSignal.timeout(requestDeadlineMs));
-      const candidate = z.object({ token: tokenSchema }).safeParse(response);
-      if (!candidate.success) throw unavailable();
-
-      const { token } = candidate.data;
+      const requestKey = randomBytes(32).toString("hex");
+      const identity = { userId: scope.accountId, operationId, requestKey };
+      let token: string | undefined;
       try {
+        // The server retains the credential until an acknowledged handoff or reclaim.
+        // Settle this one response even if the initiating window closes.
+        const response = await requestIssuer(session, { operation: "mint", ...identity, ...target },
+          AbortSignal.timeout(requestDeadlineMs));
+        const candidate = z.object({ token: tokenSchema }).safeParse(response);
+        if (!candidate.success) throw unavailable();
+        token = candidate.data.token;
+
         const issued = issuedTokenSchema.safeParse(response);
         if (!issued.success || issued.data.accountId !== target.accountId ||
             issued.data.repositoryId !== target.repositoryId ||
             issued.data.owner !== target.owner || issued.data.name !== target.name) throw unavailable();
-        const remaining = Date.parse(issued.data.expiresAt) - Date.now();
-        if (!Number.isFinite(remaining) || remaining < 60_000 || remaining > 3_660_000) throw unavailable();
+        const expiresAt = Date.parse(issued.data.expiresAt);
+        const ackBy = Date.parse(issued.data.ackBy);
+        const now = Date.now();
+        const remaining = expiresAt - now;
+        if (!Number.isFinite(remaining) || remaining < 60_000 || remaining > 3_660_000 ||
+            !Number.isFinite(ackBy) || ackBy <= now || ackBy >= expiresAt) throw unavailable();
         assertCurrent();
         signal.throwIfAborted();
-        return await use(token);
+        const proof = createHmac("sha256", token)
+          .update(`legioncode:desktop-publish:ack:v1\n${operationId}\n${requestKey}`)
+          .digest("hex");
+        const armed = armedSchema.safeParse(await requestIssuer(session, { operation: "ack", ...identity, proof },
+          AbortSignal.any([signal, AbortSignal.timeout(handoffDeadlineMs)])));
+        if (!armed.success) throw unavailable();
+        const useUntil = Date.parse(armed.data.useUntil);
+        const duration = useUntil - Date.now();
+        if (!Number.isFinite(duration) || duration <= 0 || useUntil > expiresAt) throw unavailable();
+        assertCurrent();
+        signal.throwIfAborted();
+        return await use(token, AbortSignal.timeout(duration));
       } finally {
-        await revokeInstallationCredential(token);
+        try {
+          const closed = closedSchema.safeParse(await requestIssuer(session, { operation: "close", ...identity },
+            AbortSignal.timeout(handoffDeadlineMs)));
+          if (!closed.success) throw unavailable();
+        } catch {
+          // Close does not depend on the caller's cancelled operation. If the
+          // issuer cannot confirm it, retire any bearer this process received.
+          if (!token) throw new PublicationCredentialClosureUnconfirmed();
+          await revokeInstallationCredential(token).catch(() => {
+            throw new PublicationCredentialClosureUnconfirmed();
+          });
+        }
       }
     });
   }

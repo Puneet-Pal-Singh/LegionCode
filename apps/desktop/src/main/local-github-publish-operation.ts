@@ -29,8 +29,10 @@ const matchesApprovedBase = (plan: z.infer<typeof planShape>) =>
   plan.headBranch !== plan.base.branch;
 export const LocalGitHubPublishPlanSchema = planShape.refine(matchesApprovedBase);
 const requestSchema = planShape.extend({
+  operationId: z.string().regex(/^[a-f0-9]{64}(?![\s\S])/u),
   pack: z.instanceof(Uint8Array).refine(isBoundedGitPack),
-}).refine(matchesApprovedBase);
+}).refine(matchesApprovedBase)
+  .refine(({ operationId, headBranch }) => headBranch === `legioncode/${operationId.slice(0, 32)}`);
 
 export type LocalGitHubPublishTarget = Readonly<z.infer<typeof targetSchema>>;
 export type LocalGitHubPublishPlan = Readonly<z.infer<typeof LocalGitHubPublishPlanSchema>>;
@@ -77,6 +79,7 @@ export interface LocalGitHubPublishHost {
   /** Null only for a confirmed absent ref in the authorized repository. */
   readBranch(target: LocalGitHubPublishTarget, branch: string, signal: AbortSignal): Promise<string | null>;
   withPublication<T>(
+    operationId: string,
     target: LocalGitHubPublishTarget,
     signal: AbortSignal,
     publish: (publication: LocalGitHubPublication, signal: AbortSignal) => Promise<T>,
@@ -113,6 +116,12 @@ class PublicationRefused extends Error {
   }
 }
 
+export class PublicationCredentialClosureUnconfirmed extends Error {
+  constructor() {
+    super("The original GitHub publication credential closure is unconfirmed");
+  }
+}
+
 /** Publish an already approved plan. This path only pushes to a previously absent ref. */
 export async function publishLocalReviewedCommit(
   input: LocalGitHubPublishRequest,
@@ -121,7 +130,7 @@ export async function publishLocalReviewedCommit(
 ): Promise<LocalGitHubPublishResult> {
   const parsed = requestSchema.safeParse(input);
   if (!parsed.success) return { status: "unavailable", reason: "invalid_request" };
-  const { pack, ...plan } = parsed.data;
+  const { operationId, pack, ...plan } = parsed.data;
   const packBytes = Uint8Array.from(pack);
   let dispatched: Stage | undefined;
 
@@ -132,7 +141,7 @@ export async function publishLocalReviewedCommit(
     if ((await findPullRequests(plan, host, signal)).length > 0)
       return { status: "collision", stage: "pull_request" };
 
-    return await host.withPublication<LocalGitHubPublishResult>(plan.target, signal, async (publication, publicationSignal) => {
+    return await host.withPublication<LocalGitHubPublishResult>(operationId, plan.target, signal, async (publication, publicationSignal) => {
       await publication.withScratch(async (scratch) => {
         if (await scratch.fetchBase(plan.base) !== plan.base.sha)
           throw new PublicationRefused({ status: "unavailable", reason: "base_changed" });
@@ -174,6 +183,9 @@ export async function publishLocalReviewedCommit(
     });
   } catch (error) {
     if (!dispatched && error instanceof PublicationRefused) return error.result;
+    if (error instanceof PublicationCredentialClosureUnconfirmed) {
+      return { status: "indeterminate", stage: dispatched ?? "push" };
+    }
     // A timeout, cancellation, or failed read after dispatch is not proof of no effect.
     return dispatched
       ? { status: "indeterminate", stage: dispatched }

@@ -70,7 +70,7 @@ export function createLocalReviewedCommitPublication(options: {
         signal.throwIfAborted();
         if (!await journal.reserve(plan)) return { status: "indeterminate", operationId };
         reservedId = operationId;
-        return present(await publishLocalReviewedCommit({ ...plan, pack: reviewed.pack }, options.host, signal), operationId);
+        return present(await publishLocalReviewedCommit({ ...plan, operationId, pack: reviewed.pack }, options.host, signal), operationId);
       } catch {
         return reservedId ? { status: "indeterminate", operationId: reservedId } : { status: "unavailable" };
       }

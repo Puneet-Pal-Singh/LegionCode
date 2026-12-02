@@ -113,10 +113,10 @@ export class LocalPublicationController {
       try {
         const host = await createLocalGitHubPublishHost({
           gitExecutable, githubCliExecutable: await realpath(candidate), scratchParent, homeDirectory,
-          withInstallationCredential: (target, signal, use) => {
+          withInstallationCredential: (operationId, target, signal, use) => {
             const scope = this.active?.scope;
             if (!scope) throw new Error("The GitHub publication account is unavailable");
-            return this.credentials.borrow(scope, target, signal, use);
+            return this.credentials.borrow(scope, operationId, target, signal, use);
           },
         });
         this.host = host;

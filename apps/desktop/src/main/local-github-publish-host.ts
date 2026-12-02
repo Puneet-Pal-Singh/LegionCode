@@ -67,9 +67,10 @@ export type LocalGitHubPublishHostOptions = Readonly<{
    * approved numeric repository with Contents and Pull requests write. The
    * issuer owns revocation and must never lend a user or multi-repository token. */
   withInstallationCredential<T>(
+    operationId: string,
     target: LocalGitHubPublishTarget,
     signal: AbortSignal,
-    borrow: (token: string) => Promise<T>,
+    borrow: (token: string, credentialSignal: AbortSignal) => Promise<T>,
   ): Promise<T>;
 }>;
 
@@ -261,6 +262,7 @@ export async function createLocalGitHubPublishHost(
   }
 
   async function withPublication<T>(
+    operationId: string,
     target: LocalGitHubPublishTarget,
     signal: AbortSignal,
     publish: (publication: LocalGitHubPublication, signal: AbortSignal) => Promise<T>,
@@ -277,12 +279,13 @@ export async function createLocalGitHubPublishHost(
         if (!isWritable(await readApprovedRepository(target, env, ownerSignal))) throw unavailable();
         requireConfirmedCustody();
         const session = new AbortController();
-        const publicationSignal = AbortSignal.any([ownerSignal, session.signal]);
         let used = false;
         try {
-          return await options.withInstallationCredential(Object.freeze({ ...target }), ownerSignal, async (token) => {
+          return await options.withInstallationCredential(operationId, Object.freeze({ ...target }), ownerSignal, async (token, credentialSignal) => {
             if (used || !/^[A-Za-z0-9_.-]{8,1024}(?![\s\S])/u.test(token)) throw unavailable();
             used = true;
+            const publicationSignal = AbortSignal.any([ownerSignal, session.signal, credentialSignal]);
+            publicationSignal.throwIfAborted();
             const scoped = installationRepositoriesSchema.parse(await installationApi(
               "installation/repositories?per_page=2", token, publicationSignal,
             ));
