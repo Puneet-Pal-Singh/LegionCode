@@ -102,6 +102,8 @@ export function createLocalArtifactCommitComposition(
     let lease: LocalWorkspaceWriterLease | undefined;
     let acquisitionQuiescent = false;
     let operationSettled = false;
+    let cleanupConfirmed = false;
+    let committed: Awaited<ReturnType<LocalGitService["commit"]>>;
     try {
       try {
         lease = await options.leases.acquire({ binding, attempt });
@@ -124,7 +126,7 @@ export function createLocalArtifactCommitComposition(
           return operation(binding);
         },
       });
-      return await git.commit(command);
+      committed = await git.commit(command);
     } finally {
       operationSettled = true;
       // The read owner proved this exact immutable publication terminal.
@@ -142,11 +144,14 @@ export function createLocalArtifactCommitComposition(
         try {
           await binding.close();
           if (lease) resources.leases.delete(lease);
+          cleanupConfirmed = true;
         } catch { retainedBindings.add(binding); }
       } else retainedBindings.add(binding);
-      // Preserve a real irreversible commit receipt even if resource
-      // cleanup is uncertain; the retained authority prevents another write.
     }
+    // An irreversible commit keeps its SHA even when the original owner
+    // cannot confirm closure.
+    const cleanupStatus: "closed" | "retained" = cleanupConfirmed ? "closed" : "retained";
+    return { ...committed, cleanupStatus };
   }
 }
 

@@ -54,6 +54,7 @@ export const CommitTurnArtifactRequestSchema = z
   .object({
     turnId: TurnIdSchema,
     selection: TurnArtifactCommitSelectionSchema,
+    includeCleanupStatus: z.boolean().optional(),
     message: z
       .string()
       .trim()
@@ -84,6 +85,7 @@ export const CommitTurnArtifactResponseSchema = z
     turnId: TurnIdSchema,
     artifactId: ArtifactIdSchema,
     commitSha: GitObjectIdSchema,
+    cleanupStatus: z.enum(["closed", "retained"]).optional(),
     branchName: z
       .string()
       .min(1)

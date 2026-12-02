@@ -9,6 +9,10 @@ import { LocalGitOperationError, type LocalGitService } from "./local-git.js";
 import type { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
 import { AppServerOperationError } from "./server.js";
 
+type CommitOperation = LocalGitService["commit"];
+type CommitReceipt = Awaited<ReturnType<CommitOperation>> &
+  Pick<CommitTurnArtifactResponse, "cleanupStatus">;
+
 /** Scope translation only. The existing read owner authorizes the saved source;
  * the injected Git owner still verifies publication, grant and mutation safety.
  * Trusted composition must leave this service absent while mutations are blocked.
@@ -17,7 +21,9 @@ export class LocalTurnArtifactCommitService {
   constructor(
     private readonly options: {
       readonly reads: Pick<LocalTurnArtifactReads, "getTurnDiffArtifact">;
-      readonly git: Pick<LocalGitService, "commit">;
+      readonly git: {
+        commit(command: Parameters<CommitOperation>[0]): Promise<CommitReceipt>;
+      };
     },
   ) {}
 
@@ -98,6 +104,9 @@ export class LocalTurnArtifactCommitService {
         artifactId: source.artifactId,
         commitSha: committed.commitSha,
         branchName: committed.branchName,
+        ...(request.includeCleanupStatus && committed.cleanupStatus
+          ? { cleanupStatus: committed.cleanupStatus }
+          : {}),
       });
       if (!result.success) throw indeterminate();
       return result.data;
