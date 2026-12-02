@@ -50,7 +50,7 @@ const InstallationRepositoriesSchema = z.object({
   repositories: z.tuple([RepositoryIdentitySchema]),
 });
 const AccessTokenSchema = z.object({
-  token: z.string().max(1_024).regex(/^ghs_[A-Za-z0-9_.-]{36,}(?![\s\S])/u),
+  token: z.string().max(4_096).regex(/^ghs_[A-Za-z0-9_.-]{36,}(?![\s\S])/u),
 });
 const AccessTokenMetadataSchema = z.object({
   expires_at: z.string().datetime(),
@@ -91,6 +91,8 @@ export async function issueGitHubInstallationCredential(input: {
   env: Env;
   signal: AbortSignal;
   requireCurrentSession: () => Promise<void>;
+  beforeMint: () => Promise<void>;
+  retainMinted: (token: string, expiresAt: number) => Promise<void>;
 }): Promise<InstalledCredential> {
   const { configuration, target, oauthToken, sessionScopes, env, signal } = input;
   const repoPath = "/repos/" + target.owner + "/" + target.name;
@@ -114,6 +116,7 @@ export async function issueGitHubInstallationCredential(input: {
     throw new GitHubPublicationAccessDenied();
 
   await input.requireCurrentSession();
+  await input.beforeMint();
   signal.throwIfAborted();
   // Once dispatched, retain the result even if the caller cancels. If GitHub
   // returns a token, the issuer can revoke it before relinquishing custody.
@@ -124,24 +127,31 @@ export async function issueGitHubInstallationCredential(input: {
     { repository_ids: [target.repositoryId], permissions: { contents: "write", pull_requests: "write" } },
   );
   const { token } = AccessTokenSchema.parse(minted.body);
+  const metadata = AccessTokenMetadataSchema.safeParse(minted.body);
+  const expiresAt = metadata.success ? Date.parse(metadata.data.expires_at) : null;
+  const now = Date.now();
+  const knownExpiry = expiresAt !== null && expiresAt > now &&
+    expiresAt <= now + ONE_HOUR_MS + CLOCK_SKEW_MS ? expiresAt : null;
   try {
-    const metadata = AccessTokenMetadataSchema.parse(minted.body);
-    const expiresAt = Date.parse(metadata.expires_at);
-    const now = Date.now();
-    if (expiresAt <= now || expiresAt > now + ONE_HOUR_MS + CLOCK_SKEW_MS)
-      throw new GitHubPublicationAccessDenied();
-
-    const proof = await githubJson("/installation/repositories?per_page=2", token, signal);
-    const scope = InstallationRepositoriesSchema.parse(proof.body);
-    if (!matchesRepository(scope.repositories[0], target) || scope.repositories[0].owner.id !== repo.owner.id)
-      throw new GitHubPublicationAccessDenied();
-    await input.requireCurrentSession();
-    signal.throwIfAborted();
-    return { token, expiresAt: metadata.expires_at };
+    // Custody takes the original bearer before any further network or validation.
+    // A bearer was returned by the mint endpoint. Its documented one-hour
+    // lifetime is also bounded by this receipt time if expiry metadata is invalid.
+    await input.retainMinted(token, knownExpiry ?? now + ONE_HOUR_MS + CLOCK_SKEW_MS);
   } catch (error) {
+    // A failed handoff can leave this as the last known bearer owner.
     await revokeGitHubInstallationCredential(token);
     throw error;
   }
+  if (!metadata.success || knownExpiry === null || token.length > 1_024)
+    throw new GitHubPublicationAccessDenied();
+
+  const proof = await githubJson("/installation/repositories?per_page=2", token, signal);
+  const scope = InstallationRepositoriesSchema.parse(proof.body);
+  if (!matchesRepository(scope.repositories[0], target) || scope.repositories[0].owner.id !== repo.owner.id)
+    throw new GitHubPublicationAccessDenied();
+  await input.requireCurrentSession();
+  signal.throwIfAborted();
+  return { token, expiresAt: metadata.data.expires_at };
 }
 
 /** Revoke a received bearer we could not hand off to Desktop Main. */

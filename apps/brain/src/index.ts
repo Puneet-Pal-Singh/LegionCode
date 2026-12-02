@@ -12,6 +12,7 @@ import { handleOptions, getCorsHeaders } from "./lib/cors";
 import { Env } from "./types/ai";
 import { RunEngineRuntime } from "./runtime/RunEngineRuntime";
 import { RunAdmissionLimiter } from "./runtime/RunAdmissionLimiter";
+import { DesktopGitHubPublicationCustody } from "./services/github/DesktopGitHubPublicationCustody";
 import { getBrainRuntimeHeaders } from "./core/observability/runtime";
 import { EditArtifactRetentionService } from "./services/edit-artifacts/EditArtifactRetentionService";
 import {
@@ -21,7 +22,7 @@ import {
   withObservabilityHeaders,
 } from "./core/observability/BrainErrorReporter";
 
-export { RunEngineRuntime, RunAdmissionLimiter };
+export { DesktopGitHubPublicationCustody, RunEngineRuntime, RunAdmissionLimiter };
 
 /**
  * Route configuration type with HTTP method support
