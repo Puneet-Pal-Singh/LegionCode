@@ -111,45 +111,51 @@ export class LocalChildResults {
 
   async bind(input: BindingInput): Promise<BindingReceipt> {
     const requested = LocalChildResultBindingRequestSchema.parse(input);
-    return this.write(() => {
-      const { root, parent, child, parentToolCallId } = requested;
-      const parentAdmission = this.requireAdmission(parent);
-      const childAdmission = this.requireAdmission(child);
-      if (!same(root, parent) || parent.threadId === child.threadId ||
-          parent.userId !== child.userId || parent.workspaceId !== child.workspaceId ||
-          parentAdmission.run.providerId !== childAdmission.run.providerId ||
-          parentAdmission.run.modelId !== childAdmission.run.modelId)
-        throw conflict("Attached child differs from its exact root scope");
-      const key = bindingKey(child.turnId);
-      const rootRecord = this.requireRoot(requested);
-      this.requireCredential(requested);
-      const spawn = this.requireSpawnCall(parent, parentToolCallId);
-      const candidate = { ...requested, bindingId: randomUUID(), parentToolStartedEventId: spawn.eventId };
-      const existing = this.readBinding(key);
-      if (existing) {
-        if (!same(existing, { ...candidate, bindingId: existing.bindingId }))
-          throw conflict("Child already has a different delegation binding");
-        return { status: "existing", binding: existing };
-      }
-      this.requireRunningRoot(parent);
-      if (rootRecord.seal !== null || this.latest(child) !== null || spawn.settled)
-        throw conflict("Attaching a child requires an active root, open spawn call and unstarted child");
-      const siblings = this.database.prepare(`
-        SELECT value FROM metadata WHERE substr(key,1,?)=? AND
-        (json_extract(CASE WHEN json_valid(value) THEN value END,'$.delegationId')=?
-          OR json_extract(CASE WHEN json_valid(value) THEN value END,'$.parent.turnId')=?)`)
-        .iterate(BINDING_PREFIX.length, BINDING_PREFIX, candidate.delegationId, parent.turnId) as Iterable<StoredValue>;
-      for (const row of siblings) {
-        const sibling = LocalChildResultBindingSchema.parse(JSON.parse(row.value));
-        if (sibling.delegationId === candidate.delegationId ||
-            (same(sibling.parent, parent) && sibling.parentToolCallId === candidate.parentToolCallId) ||
-            !same(sibling.root, root) || sibling.rootEpoch !== candidate.rootEpoch)
-          throw conflict("Delegation, spawn call or root epoch conflicts with existing binding");
-      }
-      this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(key, JSON.stringify(candidate));
-      this.graph.attach(root.turnId, child, childAdmission.run.workerId);
-      return { status: "registered", binding: candidate };
-    });
+    return this.write(() => this.bindWithin(requested));
+  }
+
+  /** Internal seam for the existing LocalPersistence writer transaction. */
+  bindWithin(input: BindingInput): BindingReceipt {
+    if (!this.database.inTransaction)
+      throw new LocalPersistenceError("unavailable", "Atomic child binding requires the existing SQLite writer transaction");
+    const requested = LocalChildResultBindingRequestSchema.parse(input);
+    const { root, parent, child, parentToolCallId } = requested;
+    const parentAdmission = this.requireAdmission(parent);
+    const childAdmission = this.requireAdmission(child);
+    if (!same(root, parent) || parent.threadId === child.threadId ||
+        parent.userId !== child.userId || parent.workspaceId !== child.workspaceId ||
+        parentAdmission.run.providerId !== childAdmission.run.providerId ||
+        parentAdmission.run.modelId !== childAdmission.run.modelId)
+      throw conflict("Attached child differs from its exact root scope");
+    const key = bindingKey(child.turnId);
+    const rootRecord = this.requireRoot(requested);
+    this.requireCredential(requested);
+    const spawn = this.requireSpawnCall(parent, parentToolCallId);
+    const candidate = { ...requested, bindingId: randomUUID(), parentToolStartedEventId: spawn.eventId };
+    const existing = this.readBinding(key);
+    if (existing) {
+      if (!same(existing, { ...candidate, bindingId: existing.bindingId }))
+        throw conflict("Child already has a different delegation binding");
+      return { status: "existing", binding: existing };
+    }
+    this.requireRunningRoot(parent);
+    if (rootRecord.seal !== null || this.latest(child) !== null || spawn.settled)
+      throw conflict("Attaching a child requires an active root, open spawn call and unstarted child");
+    const siblings = this.database.prepare(`
+      SELECT value FROM metadata WHERE substr(key,1,?)=? AND
+      (json_extract(CASE WHEN json_valid(value) THEN value END,'$.delegationId')=?
+        OR json_extract(CASE WHEN json_valid(value) THEN value END,'$.parent.turnId')=?)`)
+      .iterate(BINDING_PREFIX.length, BINDING_PREFIX, candidate.delegationId, parent.turnId) as Iterable<StoredValue>;
+    for (const row of siblings) {
+      const sibling = LocalChildResultBindingSchema.parse(JSON.parse(row.value));
+      if (sibling.delegationId === candidate.delegationId ||
+          (same(sibling.parent, parent) && sibling.parentToolCallId === candidate.parentToolCallId) ||
+          !same(sibling.root, root) || sibling.rootEpoch !== candidate.rootEpoch)
+        throw conflict("Delegation, spawn call or root epoch conflicts with existing binding");
+    }
+    this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(key, JSON.stringify(candidate));
+    this.graph.attach(root.turnId, child, childAdmission.run.workerId);
+    return { status: "registered", binding: candidate };
   }
 
   forBinding(binding: LocalChildResultBinding): LifecycleEventStore {
