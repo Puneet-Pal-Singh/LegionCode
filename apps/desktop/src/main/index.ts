@@ -24,7 +24,7 @@ import {
 } from "../shared/desktop-api";
 import { createWindowOptions } from "./window-options";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
-import { DesktopCredentialVault } from "./desktop-credential-vault";
+import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
   resolveDesktopAppServerRequest,
@@ -36,13 +36,13 @@ const preloadPath = fileURLToPath(
 );
 const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
-let credentialVault: DesktopCredentialVault | null = null;
+let providerCredentialStore: DesktopProviderCredentialStore | null = null;
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
-  async (providerId, signal) => credentialVault?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
+  async (providerId, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
   {
-    captureRuntimeCredentialReference: async (providerId, signal) => credentialVault?.captureRuntimeCredentialReference(providerId, signal) ?? null,
-    acquireRuntimeCredential: async (reference, signal) => credentialVault?.acquireRuntimeCredentialLease(reference, signal) ?? null,
+    captureRuntimeCredentialReference: async (providerId, signal) => providerCredentialStore?.captureRuntimeCredentialReference(providerId, signal) ?? null,
+    acquireRuntimeCredential: async (reference, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(reference, signal) ?? null,
   },
 );
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
@@ -56,10 +56,10 @@ async function providerRequestHeaders(
 ): Promise<Record<string, string>> {
   if (request.method !== "provider/select") return {};
   const providerId = ProviderIdSchema.parse(request.params.providerId);
-  const vault = credentialVault;
-  if (!vault) throw new Error("Protected provider credentials are unavailable");
+  const store = providerCredentialStore;
+  if (!store) throw new Error("Protected provider credentials are unavailable");
   try {
-    if (!(await vault.isConnected(providerId))) {
+    if (!(await store.isConnected(providerId))) {
       throw new Error("Provider credential is missing");
     }
   } catch {
@@ -129,25 +129,25 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
   const parsedCommand = DesktopCredentialCommandSchema.safeParse(value);
   if (!parsedCommand.success) throw new Error("Provider credential request was rejected");
   const command = parsedCommand.data;
-  if (!credentialVault) throw new Error("Protected provider credentials are unavailable");
+  if (!providerCredentialStore) throw new Error("Protected provider credentials are unavailable");
   if (command.operation === "save") {
     const request = command.request;
     const provider = findBuiltinProvider(request.providerId);
     if (!provider || !isLaunchSupportedProvider(provider) || !provider.authModes.includes("api_key")) {
       throw new Error("Provider is not available in this Desktop build");
     }
-    await credentialVault.setCredential(request.providerId, request.apiKey, request.config);
+    await providerCredentialStore.setCredential(request.providerId, request.apiKey, request.config);
     return { ok: true } as const;
   }
   if (command.operation === "delete" || command.operation === "status") {
     if (command.operation === "delete") {
-      await credentialVault.deleteCredential(command.providerId);
+      await providerCredentialStore.deleteCredential(command.providerId);
       return { ok: true } as const;
     }
-    return { providerId: command.providerId, status: await credentialVault.status(command.providerId) };
+    return { providerId: command.providerId, status: await providerCredentialStore.status(command.providerId) };
   }
   if (command.operation === "list" && Object.keys(command).length === 1) {
-    const providerIds = await credentialVault.listConnectedProviders();
+    const providerIds = await providerCredentialStore.listConnectedProviders();
     return providerIds.map((providerId) => ({ providerId, status: "present" as const }));
   }
   throw new Error("Provider credential request was rejected");
@@ -249,22 +249,20 @@ void app.whenReady().then(() => {
   };
   const nativeFilesystemHelperPath = resolveHelper("legioncode-fs-helper");
   const nativeProcessHelperPath = resolveHelper("legioncode-process-helper");
+  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"), (ciphertext) => {
+    if (!safeStorage.isEncryptionAvailable() ||
+        (process.platform === "linux" &&
+          !["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(safeStorage.getSelectedStorageBackend()))) {
+      throw new Error("Legacy provider credential decryption is unavailable");
+    }
+    return safeStorage.decryptString(ciphertext);
+  });
   void localAppServer.start(app.getVersion(), app.getPath("userData"), {
     protectedHostRoots: [...new Set(protectedHostRoots)],
     nativeWriterFenceDirectory,
     nativeFilesystemHelperPath, nativeProcessHelperPath,
   });
   createWindow();
-  credentialVault = new DesktopCredentialVault(app.getPath("userData"), {
-    isEncryptionAvailable: () =>
-      safeStorage.isEncryptionAvailable() &&
-      (process.platform !== "linux" ||
-        ["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(
-          safeStorage.getSelectedStorageBackend(),
-        )),
-    encryptString: (value) => safeStorage.encryptString(value),
-    decryptString: (value) => safeStorage.decryptString(value),
-  });
 });
 
 localAppServer.subscribe((snapshot) => {
