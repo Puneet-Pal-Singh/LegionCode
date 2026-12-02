@@ -44,7 +44,14 @@ export class DesktopHostedAccount {
   }
 
   /** Main-only session loan. Logout/quit fence new loans and drain the original operation. */
-  run<T>(scope: HostedRequestScope, operation: (session: Session, assertCurrent: () => void) => Promise<T>): Promise<T> {
+  run<T>(scope: HostedRequestScope, operation: (session: Session) => Promise<T>): Promise<T> {
+    return this.runWithScopeCheck(scope, operation);
+  }
+
+  runWithScopeCheck<T>(
+    scope: HostedRequestScope,
+    operation: (session: Session, assertCurrent: () => void) => Promise<T>,
+  ): Promise<T> {
     const captured = Object.freeze(HostedRequestScopeSchema.parse(scope));
     const assertCurrent = () => {
       if (captured.target !== target || this.closing || this.disconnection || this.snapshot.state !== "signed_in" ||

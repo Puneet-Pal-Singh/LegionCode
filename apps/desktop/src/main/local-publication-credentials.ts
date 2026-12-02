@@ -17,8 +17,8 @@ const handoffDeadlineMs = 10_000;
 const tokenSchema = z.string().regex(/^[A-Za-z0-9_.-]{8,1024}(?![\s\S])/u);
 const availabilitySchema = z.object({ available: z.literal(true) }).strict();
 const timestamp = z.string().datetime({ offset: true });
-const issuedTokenSchema = z.object({
-  token: tokenSchema,
+const offerSchema = z.object({
+  offerChallenge: z.string().regex(/^[a-f0-9]{64}(?![\s\S])/u),
   expiresAt: timestamp,
   ackBy: timestamp,
   accountId: z.number().safe().int().positive(),
@@ -26,12 +26,12 @@ const issuedTokenSchema = z.object({
   owner: z.string().min(1).max(39),
   name: z.string().min(1).max(100),
 }).strict();
-const armedSchema = z.object({ armed: z.literal(true), useUntil: timestamp }).strict();
+const armedSchema = z.object({ armed: z.literal(true), useUntil: timestamp, token: tokenSchema }).strict();
 const closedSchema = z.object({ closed: z.literal(true) }).strict();
 
 /** Main owns the issued token through revocation. Its caller only receives the operation result. */
 export class LocalPublicationCredentials {
-  constructor(private readonly account: Pick<DesktopHostedAccount, "currentScope" | "run">) {}
+  constructor(private readonly account: Pick<DesktopHostedAccount, "currentScope" | "run" | "runWithScopeCheck">) {}
 
   currentScope(): HostedRequestScope | null {
     return this.account.currentScope();
@@ -55,38 +55,36 @@ export class LocalPublicationCredentials {
     signal: AbortSignal,
     use: (token: string, credentialSignal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    return this.account.run(scope, async (session, assertCurrent) => {
+    return this.account.runWithScopeCheck(scope, async (session, assertCurrent) => {
       signal.throwIfAborted();
       const requestKey = randomBytes(32).toString("hex");
       const identity = { userId: scope.accountId, operationId, requestKey };
       let token: string | undefined;
       try {
-        // The server retains the credential until an acknowledged handoff or reclaim.
-        // Settle this one response even if the initiating window closes.
-        const response = await requestIssuer(session, { operation: "mint", ...identity, ...target },
-          AbortSignal.timeout(requestDeadlineMs));
-        const candidate = z.object({ token: tokenSchema }).safeParse(response);
-        if (!candidate.success) throw unavailable();
-        token = candidate.data.token;
-
-        const issued = issuedTokenSchema.safeParse(response);
-        if (!issued.success || issued.data.accountId !== target.accountId ||
-            issued.data.repositoryId !== target.repositoryId ||
-            issued.data.owner !== target.owner || issued.data.name !== target.name) throw unavailable();
-        const expiresAt = Date.parse(issued.data.expiresAt);
-        const ackBy = Date.parse(issued.data.ackBy);
+        // The server offers a challenge while keeping the credential in custody.
+        const offer = offerSchema.safeParse(await requestIssuer(session,
+          { operation: "mint", ...identity, ...target }, AbortSignal.timeout(requestDeadlineMs)));
+        if (!offer.success || offer.data.accountId !== target.accountId ||
+            offer.data.repositoryId !== target.repositoryId ||
+            offer.data.owner !== target.owner || offer.data.name !== target.name) throw unavailable();
+        const expiresAt = Date.parse(offer.data.expiresAt);
+        const ackBy = Date.parse(offer.data.ackBy);
         const now = Date.now();
         const remaining = expiresAt - now;
         if (!Number.isFinite(remaining) || remaining < 60_000 || remaining > 3_660_000 ||
             !Number.isFinite(ackBy) || ackBy <= now || ackBy >= expiresAt) throw unavailable();
         assertCurrent();
         signal.throwIfAborted();
-        const proof = createHmac("sha256", token)
-          .update(`legioncode:desktop-publish:ack:v1\n${operationId}\n${requestKey}`)
+        const proof = createHmac("sha256", Buffer.from(requestKey, "hex"))
+          .update(`legioncode:desktop-publish:ack:v2\n${operationId}\n${offer.data.offerChallenge}`)
           .digest("hex");
-        const armed = armedSchema.safeParse(await requestIssuer(session, { operation: "ack", ...identity, proof },
-          AbortSignal.any([signal, AbortSignal.timeout(handoffDeadlineMs)])));
-        if (!armed.success) throw unavailable();
+        // Retain the original ACK response even if the initiating window closes.
+        const response = await requestIssuer(session, { operation: "ack", ...identity, proof },
+          AbortSignal.timeout(handoffDeadlineMs));
+        const candidate = z.object({ token: tokenSchema }).safeParse(response);
+        if (candidate.success) token = candidate.data.token;
+        const armed = armedSchema.safeParse(response);
+        if (!armed.success || !token) throw unavailable();
         const useUntil = Date.parse(armed.data.useUntil);
         const duration = useUntil - Date.now();
         if (!Number.isFinite(duration) || duration <= 0 || useUntil > expiresAt) throw unavailable();
