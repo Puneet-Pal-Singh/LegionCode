@@ -15,18 +15,30 @@ type CommonGitDirectoryAuthority = Readonly<{
   nativeDirectory: BorrowedNativeWriterDirectory;
   identity: CommonGitDirectoryIdentity;
   signal: AbortSignal;
+  settlementSignal: AbortSignal;
   assertCurrent(): void;
   assertAssociationCurrent(): Promise<void>;
+  assertAssociationSettlementCurrent(): Promise<void>;
 }>;
 
 type CommonGitDirectoryOperation<T> = (authority: CommonGitDirectoryAuthority) => Promise<{
   result: T;
-  // Prove original resource closure even when the requested operation failed.
-  quiescent: true;
-  outputClosed: false;
+  resourcesClosed: boolean;
 }>;
 
-export type WithCommonGitDirectory = <T>(operation: CommonGitDirectoryOperation<T>, signal?: AbortSignal) => Promise<T>;
+export type CommonGitClosure<T> = Readonly<{ result: T; cleanupStatus: "closed" | "retained" }>;
+
+type CommonGitSettlement = Readonly<{
+  signal: AbortSignal;
+  assertCurrent(): Promise<void>;
+  observeExecution(execution: NativeFilesystemExecution): void | Promise<void>;
+}>;
+
+export type WithCommonGitDirectory = <T>(
+  settlement: CommonGitSettlement,
+  operation: CommonGitDirectoryOperation<T>,
+  signal: AbortSignal,
+) => Promise<CommonGitClosure<T>>;
 
 function commonGitDirectoryIdentity(layout: NativeGitMetadataLayout): CommonGitDirectoryIdentity {
   // The validated v1 receipt ends with the ordinary .git directory, and v2
@@ -78,12 +90,16 @@ export class LocalWorkspaceRootPin {
     }
   }
 
-  async assertPathCurrent(): Promise<void> {
-    this.assertCurrent();
+  assertPathCurrent(): Promise<void> {
+    return this.assertPathIdentity(() => this.assertCurrent());
+  }
+
+  private async assertPathIdentity(assertCurrent: () => void): Promise<void> {
+    assertCurrent();
     const pathIdentity = await lstat(this.path, { bigint: true });
     const heldIdentity = await this.rootDirectory.stat({ bigint: true });
     const canonicalPath = await realpath(this.path);
-    this.assertCurrent();
+    assertCurrent();
     if (!pathIdentity.isDirectory() || pathIdentity.isSymbolicLink() ||
         pathIdentity.dev !== this.identity.dev || pathIdentity.ino !== this.identity.ino ||
         heldIdentity.dev !== this.identity.dev || heldIdentity.ino !== this.identity.ino ||
@@ -151,27 +167,31 @@ export class LocalWorkspaceRootPin {
 
   /** Keep the common FD under the original grant owner through release checks and close. */
   async withCommonGitDirectory<T>(
-    inspect: (signal: AbortSignal) => Promise<NativeGitMetadataLayout>,
+    inspectActive: (signal: AbortSignal) => Promise<NativeGitMetadataLayout>,
+    inspectSettlement: (signal: AbortSignal) => Promise<NativeGitMetadataLayout>,
+    settlement: CommonGitSettlement,
     retainDirectory: (directory: FileHandle) => void,
     operation: CommonGitDirectoryOperation<T>,
-    operationSignal?: AbortSignal,
-  ): Promise<T> {
+    operationSignal: AbortSignal,
+  ): Promise<CommonGitClosure<T>> {
     this.assertCurrent();
-    const signal = operationSignal ? AbortSignal.any([this.signal, operationSignal]) : this.signal;
+    const signal = AbortSignal.any([this.signal, operationSignal]);
     signal.throwIfAborted();
-    const loan = this.borrowCommonGitDirectory(inspect, retainDirectory, operation, signal);
+    const loan = this.borrowCommonGitDirectory(inspectActive, inspectSettlement, settlement, retainDirectory, operation, signal);
     this.loans.add(loan);
     try { return await loan; } finally { this.loans.delete(loan); }
   }
 
   private async borrowCommonGitDirectory<T>(
-    inspect: (signal: AbortSignal) => Promise<NativeGitMetadataLayout>,
+    inspectActive: (signal: AbortSignal) => Promise<NativeGitMetadataLayout>,
+    inspectSettlement: (signal: AbortSignal) => Promise<NativeGitMetadataLayout>,
+    settlement: CommonGitSettlement,
     retainDirectory: (directory: FileHandle) => void,
     operation: CommonGitDirectoryOperation<T>,
     signal: AbortSignal,
-  ): Promise<T> {
+  ): Promise<CommonGitClosure<T>> {
     await this.assertPathCurrent();
-    const original = await inspect(signal);
+    const original = await inspectActive(signal);
     const identity = commonGitDirectoryIdentity(original);
     const commonPath = original.commonDirectory;
     const assertCurrent = () => {
@@ -186,10 +206,15 @@ export class LocalWorkspaceRootPin {
       this.retainQuarantined(this);
     };
     let borrowerActive = false;
-    let closureUnknown = false;
-    const assertAssociation = async () => {
-      assertCurrent();
-      const current = await inspect(signal);
+    const assertSettlementCurrent = () => {
+      this.assertSettlementCurrent();
+      settlement.signal.throwIfAborted();
+    };
+    const assertAssociation = async (settling: boolean) => {
+      const checkPin = settling ? assertSettlementCurrent : assertCurrent;
+      checkPin();
+      if (settling) await settlement.assertCurrent();
+      const current = settling ? await inspectSettlement(settlement.signal) : await inspectActive(signal);
       if (current.kind !== original.kind || current.identity !== original.identity ||
           current.gitDirectory !== original.gitDirectory || current.commonDirectory !== commonPath ||
           current.backlinkPath !== original.backlinkPath) {
@@ -198,24 +223,29 @@ export class LocalWorkspaceRootPin {
       const pathStat = await lstat(commonPath, { bigint: true });
       const heldStat = await directory.stat({ bigint: true });
       const canonicalPath = await realpath(commonPath);
-      await this.assertPathCurrent();
-      assertCurrent();
+      await this.assertPathIdentity(checkPin);
+      if (settling) await settlement.assertCurrent();
+      checkPin();
       if (!matchesCommonGitDirectory(pathStat, identity) || !matchesCommonGitDirectory(heldStat, identity) ||
           canonicalPath !== commonPath) {
         throw new Error("Common Git directory changed during the operation");
       }
     };
-    let value: T;
+    let receipt: Awaited<ReturnType<CommonGitDirectoryOperation<T>>>;
+    let exposed = false;
     try {
-      await assertAssociation();
+      await assertAssociation(false);
       assertCurrent();
       borrowerActive = true;
-      closureUnknown = true;
-      const assertBorrowerCurrent = () => {
+      exposed = true;
+      const assertBorrower = () => {
         if (!borrowerActive) throw new Error("Common Git directory loan has ended");
+      };
+      const assertBorrowerCurrent = () => {
+        assertBorrower();
         assertCurrent();
       };
-      const receipt = await operation(Object.freeze({
+      receipt = await operation(Object.freeze({
         directoryFd: directory.fd,
         nativeDirectory: Object.freeze({
           get fd() { assertBorrowerCurrent(); return directory.fd; },
@@ -223,31 +253,38 @@ export class LocalWorkspaceRootPin {
         }),
         identity,
         signal,
+        settlementSignal: settlement.signal,
         assertCurrent: assertBorrowerCurrent,
         assertAssociationCurrent: async () => {
           assertBorrowerCurrent();
-          await assertAssociation();
+          await assertAssociation(false);
           assertBorrowerCurrent();
         },
+        assertAssociationSettlementCurrent: async () => {
+          assertBorrower();
+          await assertAssociation(true);
+          assertBorrower();
+        },
       }));
-      borrowerActive = false;
-      if (receipt?.quiescent !== true || receipt.outputClosed !== false) {
-        throw new Error("Common Git directory borrower did not prove physical closure");
+    } catch (error) {
+      if (exposed || this.quarantined) quarantine();
+      else {
+        try { await directory.close(); } catch { quarantine(); }
       }
-      closureUnknown = false;
-      await assertAssociation();
-      value = receipt.result;
+      throw error;
     } finally {
       borrowerActive = false;
-      if (closureUnknown || this.quarantined) {
-        quarantine();
-      } else {
-        try { await directory.close(); }
-        catch (error) { quarantine(); throw error; }
-      }
     }
-    assertCurrent();
-    return value;
+    try {
+      if (receipt.resourcesClosed !== true || this.quarantined)
+        throw new Error("Common Git directory borrower did not prove physical closure");
+      await assertAssociation(true);
+      await directory.close();
+      return { result: receipt.result, cleanupStatus: "closed" };
+    } catch {
+      quarantine();
+      return { result: receipt.result, cleanupStatus: "retained" };
+    }
   }
 
   close(): Promise<void> {

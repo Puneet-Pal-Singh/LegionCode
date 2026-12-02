@@ -63,7 +63,7 @@ export interface LocalWorkspaceExecutionBinding {
   }) => Promise<NativeGitMetadataLayout>;
   /** Same held-pin loan; pass the Turn signal as its third argument. */
   readonly withRootAuthority: LocalWorkspaceRootPin["withRootAuthority"];
-  /** Trusted Native association loan. A common-directory writer must supply its own mutation fence. */
+  /** Private loan admitted under the active grant, settled by its same original writer. */
   readonly withCommonGitDirectory?: WithCommonGitDirectory;
   /** Call only after all execution/capture children and pipes have quiesced. */
   close(): Promise<void>;
@@ -348,7 +348,7 @@ export class LocalWorkspaceService {
           throw new Error("Retained Git metadata identity changed");
         return layout;
       };
-      const withCommonGitDirectory: WithCommonGitDirectory = (operation, operationSignal) => pin.withCommonGitDirectory(
+      const withCommonGitDirectory: WithCommonGitDirectory = (settlement, operation, operationSignal) => pin.withCommonGitDirectory(
         async (loanSignal) => {
           await this.assertStoredGrantCurrent(stored, generation, loanSignal);
           const layout = await inspectMetadataLayout({
@@ -359,6 +359,12 @@ export class LocalWorkspaceService {
           await this.assertStoredGrantCurrent(stored, generation, loanSignal);
           return layout;
         },
+        (settlementSignal) => inspectMetadataLayout({
+          signal: settlementSignal,
+          observeExecution: settlement.observeExecution,
+          purpose: "association",
+        }),
+        settlement,
         (directory) => this.quarantinedHandles.add(directory),
         operation,
         operationSignal,
