@@ -130,6 +130,19 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
   if (!parsedCommand.success) throw new Error("Provider credential request was rejected");
   const command = parsedCommand.data;
   if (!providerCredentialStore) throw new Error("Protected provider credentials are unavailable");
+  if (command.operation === "legacy-import-status") {
+    return { legacyImport: providerCredentialStore.legacyImportAvailable() ? "available" : "not_available" } as const;
+  }
+  if (command.operation === "import-legacy") {
+    if (shutdownPromise || isQuitting) return { legacyImport: "failed" } as const;
+    try {
+      const count = providerCredentialStore.importLegacyCredentials();
+      return count === null ? { legacyImport: "not_available" } as const : { legacyImport: "imported", count } as const;
+    } catch {
+      // Avoid returning a decrypted value, OS error, path or diagnostic over IPC.
+      return { legacyImport: "failed" } as const;
+    }
+  }
   if (command.operation === "save") {
     const request = command.request;
     const provider = findBuiltinProvider(request.providerId);

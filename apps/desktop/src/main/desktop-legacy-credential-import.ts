@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
-import { ProviderIdSchema } from "@repo/shared-types";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type Stats } from "node:fs";
+import { ProviderIdSchema, type ProviderId } from "@repo/shared-types";
 import { z } from "zod";
 import {
   credentialStoreUnavailable,
@@ -27,6 +27,21 @@ const vaultSchema = z.discriminatedUnion("version", [
 
 export type LegacyCredentialDecrypt = (ciphertext: Buffer) => string;
 
+function isLegacyVaultFile(file: Stats): boolean {
+  const uid = process.getuid?.();
+  return file.isFile() && file.nlink === 1 && file.size > 0 && file.size <= MAX_VAULT_BYTES &&
+    (uid === undefined || file.uid === uid);
+}
+
+/** Settings can offer import without opening the file or contacting the key store. */
+export function hasLegacyCredentialFile(path: string): boolean {
+  try {
+    return isLegacyVaultFile(lstatSync(path));
+  } catch {
+    return false;
+  }
+}
+
 function readLegacyVault(path: string): Buffer | null {
   let descriptor: number;
   try {
@@ -36,11 +51,7 @@ function readLegacyVault(path: string): Buffer | null {
     throw error;
   }
   try {
-    const file = fstatSync(descriptor);
-    const uid = process.getuid?.();
-    if (!file.isFile() || file.size > MAX_VAULT_BYTES || (uid !== undefined && file.uid !== uid)) {
-      throw credentialStoreUnavailable();
-    }
+    if (!isLegacyVaultFile(fstatSync(descriptor))) throw credentialStoreUnavailable();
     const bytes = Buffer.alloc(MAX_VAULT_BYTES + 1);
     let offset = 0;
     while (offset < bytes.length) {
@@ -58,12 +69,17 @@ function fingerprint(contents: Buffer): string {
   return createHash("sha256").update(contents).digest("hex");
 }
 
-export function readLegacyCredentials(path: string, decrypt: LegacyCredentialDecrypt) {
+export function readLegacyCredentials(
+  path: string,
+  decrypt: LegacyCredentialDecrypt,
+  include: (providerId: ProviderId) => boolean,
+) {
   const contents = readLegacyVault(path);
   if (!contents) return { sourceHash: null, records: [] };
   const vault = vaultSchema.parse(JSON.parse(contents.toString("utf8")));
-  const records = Object.entries(vault.credentials).map(([rawProviderId, entry]) => {
+  const records = Object.entries(vault.credentials).flatMap(([rawProviderId, entry]) => {
     const providerId = parseCredentialProvider(rawProviderId);
+    if (!include(providerId)) return [];
     const reference = typeof entry === "string"
       ? newCredentialReference(providerId)
       : parseCredentialReference({
@@ -74,18 +90,7 @@ export function readLegacyCredentials(path: string, decrypt: LegacyCredentialDec
       });
     const ciphertext = typeof entry === "string" ? entry : entry.ciphertext;
     const value: unknown = JSON.parse(decrypt(Buffer.from(ciphertext, "base64")));
-    return { reference, credential: parseCredentialValue(providerId, value) };
+    return [{ reference, credential: parseCredentialValue(providerId, value) }];
   });
   return { sourceHash: fingerprint(contents), records };
-}
-
-export function retireLegacyCredentials(path: string, sourceHash: string | null): void {
-  if (sourceHash === null) return;
-  try {
-    // A restored or downgraded profile may have a different vault. Retire only the imported file.
-    const contents = readLegacyVault(path);
-    if (contents && fingerprint(contents) === sourceHash) unlinkSync(path);
-  } catch {
-    // SQLite already owns the saved connections. Retry cleanup the next time it opens.
-  }
 }
