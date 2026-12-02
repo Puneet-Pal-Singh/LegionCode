@@ -23,6 +23,13 @@ export interface HarnessLaunchPolicy {
   launch(request: ProcessLaunch): Promise<SupervisedProcess>;
 }
 
+interface HarnessProcessRequest {
+  readonly executable: string;
+  readonly args: readonly string[];
+  /** Omit host-only values from the subprocess environment. */
+  readonly omitEnvironment?: readonly string[];
+}
+
 /** Host-local paths and process services. Never serialized into product events or client metadata. */
 export interface HarnessHost {
   readonly workspaceRoot: string;
@@ -32,10 +39,7 @@ export interface HarnessHost {
   /** Fresh UUID per supervised host; runtime persists this learned identity before execute. */
   readonly processGeneration: string;
   readonly environment: Readonly<Record<string, string>>;
-  launch(request: {
-    readonly executable: string;
-    readonly args: readonly string[];
-  }): Promise<SupervisedProcess>;
+  launch(request: HarnessProcessRequest): Promise<SupervisedProcess>;
   fence(): void;
   terminateProcesses(input: {
     readonly graceMs: number;
@@ -136,15 +140,22 @@ export async function createHarnessHost(input: {
     journalDirectory,
     processGeneration,
     environment,
-    launch: (request: {
-      readonly executable: string;
-      readonly args: readonly string[];
-    }) => {
+    launch: (request: HarnessProcessRequest) => {
       if (fenced) return Promise.reject(new HarnessHostError("stale_session"));
       const launchRequest = {
         executable: request.executable,
         args: [...request.args],
       };
+      const omitted = request.omitEnvironment;
+      const env = omitted?.length
+        ? Object.freeze(
+            Object.fromEntries(
+              Object.entries(environment).filter(
+                ([name]) => !omitted.includes(name),
+              ),
+            ),
+          )
+        : environment;
       const pending = (async () => {
         const cwd = await resolveWorkspaceDirectory(
           workspaceRoot,
@@ -164,7 +175,7 @@ export async function createHarnessHost(input: {
           child = await launchPolicy.launch({
             ...launchRequest,
             cwd,
-            env: environment,
+            env,
             processGeneration,
           });
         } catch {

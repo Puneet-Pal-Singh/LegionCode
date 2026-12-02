@@ -121,6 +121,8 @@ export class CodexDriver implements HarnessDriver {
     const child = await host.launch({
       executable: this.executable,
       args: authentication.launchArgs(),
+      // API-key login sends the bound key over private stdio after initialization.
+      omitEnvironment: ["OPENAI_API_KEY"],
     });
     let stopped = false;
     let interruptRequested = false;
@@ -441,8 +443,8 @@ export class CodexDriver implements HarnessDriver {
       });
     };
     const transport = new CodexStdioTransport({
-      input: child.child.stdin,
-      output: child.child.stdout,
+      input: child.stdin,
+      output: child.stdout,
       onNotification: notification,
       onRequest: request,
       onClose: (error) => {
