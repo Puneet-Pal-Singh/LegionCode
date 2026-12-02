@@ -19,6 +19,7 @@ import {
 } from "@repo/platform-protocol";
 import { createStableEventFingerprint } from "@repo/event-store";
 import type { SqlClient, SqlRow } from "../sql.js";
+import { DIRECT_API_KEY_CONNECTION_PREDICATE } from "../providers/direct-api-key-connection.js";
 import type { HarnessAdmissionReceipt } from "../turn-admissions/types.js";
 import { ProviderIdSchema, type ProviderId, type CredentialSecret } from "@repo/shared-types";
 export interface HarnessControlPlaneScope {
@@ -587,13 +588,16 @@ async function activeConnection(
   harness: HarnessKind,
   expected?: { providerId: ProviderId; credentialKind: CredentialSecret["type"]; tokenMaterialVersion: number },
 ): Promise<void> {
-  const result = await tx.query<{ provider_id: unknown }>(
-    `SELECT provider_id FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2 AND auth_owner_generation=$3 AND status='connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL${expected ? " AND provider_id=$4 AND credential_kind=$5 AND token_material_version=$6" : ""} FOR SHARE`,
+  const eligibility = harness === "codex"
+    ? `provider_id = 'openai' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`
+    : "status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL";
+  const result = await tx.query(
+    `SELECT 1 FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2 AND auth_owner_generation=$3
+       AND ${eligibility}${expected ? " AND provider_id=$4 AND credential_kind=$5 AND token_material_version=$6" : ""} FOR SHARE`,
     expected ? [id, scope.userId, generation, expected.providerId, expected.credentialKind, expected.tokenMaterialVersion]
       : [id, scope.userId, generation],
   );
-  const credential = result.rows[0];
-  if (!credential || (harness === "codex" && credential.provider_id !== "openai"))
+  if (!result.rows[0])
     fail("connection_unavailable", "Selected connection is unavailable");
 }
 async function readInstance(
