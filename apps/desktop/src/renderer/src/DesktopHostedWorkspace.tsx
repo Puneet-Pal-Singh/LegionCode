@@ -156,7 +156,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const current = useRef({ active, accountKey, viewKey });
   current.current = { active, accountKey, viewKey };
   const selectedReview = review?.key === viewKey ? review.value : null;
-  const summaryReview = selectedReview ?? (latestSavedReview?.key === viewKey ? latestSavedReview.value : null);
+  const visibleSavedReview = selectedReview ?? (latestSavedReview?.key === viewKey ? latestSavedReview.value : null);
   const rememberLatestReview = useCallback((value: DesktopHostedReviewTurn | null) => {
     if (current.current.viewKey === viewKey) setLatestSavedReview(value ? { key: viewKey, value } : null);
   }, [viewKey]);
@@ -269,13 +269,13 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
           {active && session ? <EnvironmentSummaryMenu repo={branch ? { default_branch: branch } : null}
-            branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
-            onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
+            branch={branch} readOnlyBranch changedFileCount={visibleSavedReview?.files.length}
+            onOpenChanges={visibleSavedReview ? () => openSavedReview(visibleSavedReview) : undefined}
             pullRequestResult={pullRequestResult}
             onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
-        rightPanel={active && rightOpen ? <DesktopHostedRightPanel review={selectedReview}
+        rightPanel={active && rightOpen ? <DesktopHostedRightPanel review={visibleSavedReview}
           width={rightWidth} onClose={() => setRightOpen(false)}
           onResize={(delta) => setRightWidth((width) => clampRightSidebarWidth(width + delta))} /> : undefined}
         rightPanelWidth={rightWidth} rightPanelLabel="Saved cloud turn review">
