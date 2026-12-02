@@ -1,6 +1,6 @@
 import type { ReviewedCommitExportRequest } from "./local-reviewed-commit-export";
 import {
-  publishLocalReviewedCommit, reconcileLocalReviewedCommitPublish,
+  publishLocalReviewedCommit, readRecordedLocalPullRequest, reconcileLocalReviewedCommitPublish,
   type LocalGitHubPublishHost, type LocalGitHubPublishPlan, type LocalGitHubPublishResult,
   type LocalGitHubRepository,
 } from "./local-github-publish-operation";
@@ -14,7 +14,7 @@ export type LocalReviewedCommitPublicationInput = ReviewedCommitExportRequest & 
 };
 
 export type LocalReviewedCommitPublicationResult =
-  | { status: "published"; number: number; url: string }
+  | { status: "published"; number: number; url: string; commitSha: string }
   | { status: "pushed" | "indeterminate"; operationId: string }
   | { status: "cancelled" | "unavailable" | "collision" };
 
@@ -33,6 +33,25 @@ export function createLocalReviewedCommitPublication(options: {
   }>;
 }) {
   const journal = createLocalPublicationJournal(options.userData);
+  async function present(result: LocalGitHubPublishResult, operationId: string): Promise<LocalReviewedCommitPublicationResult> {
+    switch (result.status) {
+      case "published":
+        // Losing the local receipt must not hide the exact PR we just verified.
+        await journal.recordPublishedPullRequest(operationId, result.pullRequestNumber).catch(() => undefined);
+        return { status: "published", number: result.pullRequestNumber, url: result.pullRequestUrl, commitSha: result.commitSha };
+      case "pushed": return { status: "pushed", operationId };
+      case "indeterminate": return { status: "indeterminate", operationId };
+      case "collision": return { status: "collision" };
+      case "unavailable": return { status: "unavailable" };
+    }
+  }
+  async function reconcilePlan(operationId: string, plan: LocalGitHubPublishPlan, signal: AbortSignal) {
+    const number = await journal.readPublishedPullRequest(operationId);
+    const result = number === null
+      ? await reconcileLocalReviewedCommitPublish(plan, options.host, signal)
+      : await readRecordedLocalPullRequest(plan, number, options.host, signal);
+    return present(result, operationId);
+  }
   return {
     async publish(
       input: LocalReviewedCommitPublicationInput,
@@ -46,13 +65,17 @@ export function createLocalReviewedCommitPublication(options: {
         if (!owner || !name || extra !== undefined) return { status: "unavailable" };
         const { writable, ...target } = await options.host.inspectDestination({ owner, name }, signal);
         if (!writable) return { status: "unavailable" };
-        const baseSha = await options.host.readBranch(target, input.baseBranch, signal);
-        if (!baseSha || baseSha === input.commitSha || baseSha.length !== input.commitSha.length)
-          return { status: "unavailable" };
         const operationId = localPublicationId({
           repositoryId: target.repositoryId, baseBranch: input.baseBranch, commitSha: input.commitSha,
         });
-        if (await journal.read(operationId)) return { status: "indeterminate", operationId };
+        const previous = await journal.read(operationId);
+        if (previous) {
+          reservedId = operationId;
+          return await reconcilePlan(operationId, previous, signal);
+        }
+        const baseSha = await options.host.readBranch(target, input.baseBranch, signal);
+        if (!baseSha || baseSha === input.commitSha || baseSha.length !== input.commitSha.length)
+          return { status: "unavailable" };
         const plan: LocalGitHubPublishPlan = {
           target,
           base: { branch: input.baseBranch, sha: baseSha },
@@ -70,7 +93,7 @@ export function createLocalReviewedCommitPublication(options: {
         signal.throwIfAborted();
         if (!await journal.reserve(plan)) return { status: "indeterminate", operationId };
         reservedId = operationId;
-        return present(await publishLocalReviewedCommit({ ...plan, operationId, pack: reviewed.pack }, options.host, signal), operationId);
+        return await present(await publishLocalReviewedCommit({ ...plan, operationId, pack: reviewed.pack }, options.host, signal), operationId);
       } catch {
         return reservedId ? { status: "indeterminate", operationId: reservedId } : { status: "unavailable" };
       }
@@ -81,20 +104,10 @@ export function createLocalReviewedCommitPublication(options: {
         signal.throwIfAborted();
         const plan = await journal.read(operationId);
         if (!plan) return { status: "unavailable" };
-        return present(await reconcileLocalReviewedCommitPublish(plan, options.host, signal), operationId);
+        return await reconcilePlan(operationId, plan, signal);
       } catch {
         return { status: "indeterminate", operationId };
       }
     },
   };
-}
-
-function present(result: LocalGitHubPublishResult, operationId: string): LocalReviewedCommitPublicationResult {
-  switch (result.status) {
-    case "published": return { status: "published", number: result.pullRequestNumber, url: result.pullRequestUrl };
-    case "pushed": return { status: "pushed", operationId };
-    case "indeterminate": return { status: "indeterminate", operationId };
-    case "collision": return { status: "collision" };
-    case "unavailable": return { status: "unavailable" };
-  }
 }

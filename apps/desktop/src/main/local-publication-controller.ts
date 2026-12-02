@@ -32,14 +32,17 @@ export class LocalPublicationController {
       return { status: "unavailable" } as const;
     }
     const scope = this.credentials.currentScope();
-    if (!scope) return { status: "unavailable" } as const;
+    const sameAccount = (current: HostedRequestScope | null) => current?.target === command.scope.target &&
+      current.accountId === command.scope.accountId && current.generation === command.scope.generation;
+    if (!scope || !sameAccount(scope)) return { status: "unavailable" } as const;
     const abort = new AbortController();
     const abortWindow = () => abort.abort();
     window.once("closed", abortWindow);
     const settled = Promise.resolve().then(() => this.dispatch(command, scope, window, abort.signal, windowCurrent));
     this.active = { abort, settled, scope };
     try {
-      return await settled;
+      const result = await settled;
+      return windowCurrent() && sameAccount(this.credentials.currentScope()) ? result : { status: "unavailable" } as const;
     } finally {
       window.removeListener("closed", abortWindow);
       this.active = null;

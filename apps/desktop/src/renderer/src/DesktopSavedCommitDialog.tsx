@@ -33,10 +33,11 @@ export interface DesktopSavedCommitDialogProps {
   availability: { available: true } | { available: false; reason: string };
   onCommitted?: (receipt: CommitTurnArtifactResponse) => void;
   publication?: DesktopSavedPublication;
+  publicationScope?: string | null;
 }
 
 export type DesktopSavedPublicationResult =
-  | { status: "published"; number: number; url: string }
+  | { status: "published"; number: number; url: string; commitSha: string }
   | { status: "cancelled" }
   | { status: "unavailable" }
   | { status: "collision" }
@@ -66,7 +67,7 @@ type ConfirmedAttemptEvidence = {
   receipt: CommitTurnArtifactResponse;
   commitSummary: string;
   formKey: number;
-  publication?: PublicationEvidence;
+  publication?: { scope: string; value: PublicationEvidence };
 };
 
 type AttemptEvidence =
@@ -115,6 +116,8 @@ export function DesktopSavedCommitDialog(props: DesktopSavedCommitDialogProps) {
   );
   const formSequence = useRef(0);
   const [, refreshEvidence] = useState(0);
+  const currentPublicationScope = useRef(props.publicationScope);
+  useLayoutEffect(() => { currentPublicationScope.current = props.publicationScope; }, [props.publicationScope]);
   const { scope, selection, diff } = props;
   if (
     !scope ||
@@ -180,10 +183,13 @@ export function DesktopSavedCommitDialog(props: DesktopSavedCommitDialogProps) {
         return true;
       }}
       recordPublication={(receipt, previous, next) => {
+        const publicationScope = props.publicationScope;
+        if (!publicationScope || currentPublicationScope.current !== publicationScope) return false;
         const record = records.get(identity);
-        if (record?.status !== "confirmed" || record.receipt !== receipt ||
-            record.publication !== previous) return false;
-        records.set(identity, { ...record, publication: next });
+        if (record?.status !== "confirmed" || record.receipt !== receipt) return false;
+        const existing = record.publication?.scope === publicationScope ? record.publication.value : undefined;
+        if (existing !== previous) return false;
+        records.set(identity, { ...record, publication: { scope: publicationScope, value: next } });
         refreshEvidence((value) => value + 1);
         return true;
       }}
@@ -206,6 +212,7 @@ function SelectedSavedCommit({
   availability,
   onCommitted,
   publication,
+  publicationScope,
   identity,
   evidence,
   markUnconfirmed,
@@ -417,13 +424,15 @@ function SelectedSavedCommit({
   };
   if (!isOpen) return null;
 
-  if (publication && evidence?.status === "confirmed" && canPublish) {
+  if (publication && publicationScope && evidence?.status === "confirmed" && canPublish) {
+    const previous = evidence.publication?.scope === publicationScope ? evidence.publication.value : undefined;
     return (
       <PickerModal layer="dialog" backdrop={false}>
         <SavedCommitFocusFrame onClose={onClose} label="Publish saved commit">
           <SavedPublicationDialog
-            key={evidence.formKey}
+            key={`${evidence.formKey}:${publicationScope}`}
             evidence={evidence}
+            previous={previous}
             publication={publication}
             availability={availability}
             onClose={onClose}
@@ -548,15 +557,16 @@ function SelectedSavedCommit({
   );
 }
 
-function SavedPublicationDialog({ evidence, publication, availability, onClose, isCurrent, updateEvidence }: {
+function SavedPublicationDialog({ evidence, previous, publication, availability, onClose, isCurrent, updateEvidence }: {
   evidence: ConfirmedAttemptEvidence;
+  previous: PublicationEvidence | undefined;
   publication: DesktopSavedPublication;
   availability: DesktopSavedCommitDialogProps["availability"];
   onClose: () => void;
   isCurrent: () => boolean;
   updateEvidence: (previous: PublicationEvidence | undefined, next: PublicationEvidence) => boolean;
 }) {
-  const { receipt, publication: previous } = evidence;
+  const { receipt } = evidence;
   const [repository, setRepository] = useState("");
   const [baseBranch, setBaseBranch] = useState("main");
   const [title, setTitle] = useState(() => evidence.commitSummary.slice(0, 240));
@@ -577,7 +587,8 @@ function SavedPublicationDialog({ evidence, publication, availability, onClose, 
     if (!updateEvidence(previous, pending)) return;
     try {
       const result = await publication.publish(receipt, input);
-      updateEvidence(pending, result);
+      updateEvidence(pending, result.status === "published" && result.commitSha !== receipt.commitSha
+        ? { status: "unconfirmed" } : result);
     } catch {
       updateEvidence(pending, { status: "unconfirmed" });
     }
@@ -595,7 +606,8 @@ function SavedPublicationDialog({ evidence, publication, availability, onClose, 
       const stillReconcilable = (result.status === "pushed" || result.status === "indeterminate") &&
         result.operationId === target.operationId;
       // A failed read cannot make the original write safe to repeat.
-      const next = result.status === "published" || result.status === "collision" ||
+      const matchesReviewedCommit = result.status === "published" && result.commitSha === receipt.commitSha;
+      const next = matchesReviewedCommit || result.status === "collision" ||
         (stillReconcilable && (target.status === "indeterminate" || result.status === "pushed"))
         ? result : target;
       updateEvidence(pending, next);
@@ -671,6 +683,7 @@ function SavedPublicationStatus({ evidence }: { evidence: PublicationEvidence })
       <div role="status" className="ui-surface-section space-y-2 px-4 py-3 text-sm text-zinc-200">
         <p>Draft pull request #{evidence.number} created.</p>
         <input readOnly aria-label="Pull request URL" value={evidence.url} className="ui-input w-full px-3 py-2" />
+        <code className="block break-all">{evidence.commitSha}</code>
       </div>
     );
   }
