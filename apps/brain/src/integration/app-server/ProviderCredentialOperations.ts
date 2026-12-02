@@ -270,6 +270,7 @@ export async function connectProviderCredential(
       body: {
         providerId: request.providerId,
         apiKey: request.secret,
+        cloudStorageConsent: request.cloudStorageConsent,
         config: request.config,
       },
     },
