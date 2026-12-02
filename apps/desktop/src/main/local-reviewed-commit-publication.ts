@@ -29,7 +29,7 @@ export function createLocalReviewedCommitPublication(options: {
   exportReviewedCommit(request: ReviewedCommitExportRequest, signal: AbortSignal): Promise<{
     commitSha: string;
     parentSha: string;
-    pack: Uint8Array;
+    pack: Uint8Array<ArrayBuffer>;
   }>;
 }) {
   const journal = createLocalPublicationJournal(options.userData);

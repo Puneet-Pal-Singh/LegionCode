@@ -275,7 +275,7 @@ export class LocalAppServerSupervisor {
     const { port1, port2 } = new MessageChannelMain();
     let onAbort: (() => void) | undefined;
     try {
-      return await new Promise<{ commitSha: string; parentSha: string; pack: Uint8Array }>((resolve, reject) => {
+      return await new Promise<{ commitSha: string; parentSha: string; pack: Uint8Array<ArrayBuffer> }>((resolve, reject) => {
         const fail = () => reject(new Error("The local reviewed commit could not be exported"));
         onAbort = fail;
         deadline.addEventListener("abort", fail, { once: true });
