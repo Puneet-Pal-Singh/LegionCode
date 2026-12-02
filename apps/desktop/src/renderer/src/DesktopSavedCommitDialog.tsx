@@ -23,7 +23,7 @@ import type {
 export interface DesktopSavedCommitDialogProps {
   isOpen: boolean;
   onClose: () => void;
-  client: Pick<AppServerClient, "commitTurnArtifact" | "readTurnArtifactCommit">;
+  client: Pick<AppServerClient, "commitTurnArtifact"> & Partial<Pick<AppServerClient, "readTurnArtifactCommit">>;
   selection: DesktopSavedReviewTurn | null;
   diff: TurnDiffPayload | null;
   scope: Pick<
@@ -283,6 +283,10 @@ function SelectedSavedCommit({
   useLayoutEffect(() => {
     setReceiptRead(null);
     if (!isOpen || !availability.available || !grantedAt) return;
+    if (!client.readTurnArtifactCommit) {
+      setReceiptRead({ client, revision: readRevision, value: "error" });
+      return;
+    }
     let current = true;
     void client.readTurnArtifactCommit({ turnId: selection.turnId, grantedAt }).then((result) => {
       if (!current) return;
