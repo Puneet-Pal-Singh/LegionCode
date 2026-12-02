@@ -213,16 +213,6 @@ function ThreadComposer({
           actionLabel="Provider setup"
           onOpen={modelPicker.error ? onConnectProvider : undefined}
         />
-      ) : modelPicker.error && !isHidden ? (
-        <div className="flex justify-end py-1">
-          <button
-            type="button"
-            onClick={onConnectProvider}
-            className="rounded px-2.5 py-1 text-xs text-zinc-200 transition hover:bg-zinc-800"
-          >
-            Provider setup
-          </button>
-        </div>
       ) : null}
       <ChatInputBar
         workspaceBar={workspaceBar}

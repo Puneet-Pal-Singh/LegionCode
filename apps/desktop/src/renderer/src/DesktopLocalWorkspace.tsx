@@ -1027,7 +1027,6 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               onChoose={() => void chooseWorkspace(Boolean(projects.currentIntent.current))}
               onRetry={retryWorkspaceRead}
               onRetryRetainedSelection={retryRetainedSelection}
-              canChoose={sdkReady && !workspaceBusy && !workspacePickerOpen}
               canRetry={environment.status === "ready" && !workspaceBusy && !workspacePickerOpen}
             >
               <DesktopComposer

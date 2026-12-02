@@ -174,7 +174,6 @@ export function DesktopWorkspaceBootstrapHero({
   onChoose,
   onRetry,
   onRetryRetainedSelection,
-  canChoose,
   canRetry,
   showProjectChip = true,
   children,
@@ -187,7 +186,6 @@ export function DesktopWorkspaceBootstrapHero({
   onChoose: () => void;
   onRetry: () => void;
   onRetryRetainedSelection?: () => void;
-  canChoose: boolean;
   canRetry: boolean;
   showProjectChip?: boolean;
   children?: ReactNode;
@@ -210,18 +208,6 @@ export function DesktopWorkspaceBootstrapHero({
           actionLabel="Retry"
           onOpen={canRetry ? onRetryRetainedSelection : undefined}
         />
-      ) : workspace && workspace.readiness !== "ready" ? (
-        canChoose ? (
-          <div className="flex justify-end py-1">
-            <button
-              type="button"
-              onClick={onChoose}
-              className="rounded px-2.5 py-1 text-xs text-zinc-200 transition hover:bg-zinc-800"
-            >
-              Choose folder
-            </button>
-          </div>
-        ) : null
       ) : workspace?.readiness === "ready" && (threadError || threadLoadState === "error") ? (
         <ChatErrorNotice
           message={threadError ?? "The local task list could not be loaded."}

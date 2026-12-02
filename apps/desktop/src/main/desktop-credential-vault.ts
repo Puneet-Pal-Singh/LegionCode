@@ -22,6 +22,12 @@ type LegacyVaultFile = { version: 1; credentials: Record<string, string> };
 type VaultEntry = Omit<RuntimeCredentialReference, "providerId"> & { ciphertext: string };
 type VaultFile = { version: 2; credentials: Record<string, VaultEntry> };
 type StoredVaultFile = LegacyVaultFile | VaultFile;
+type LegacyVaultMigration = Readonly<{
+  source: LegacyVaultFile;
+  sourceRevision: number;
+  migrated: VaultFile;
+  completion: Promise<void>;
+}>;
 export type DesktopRuntimeCredential = {
   apiKey: string;
   connectionConfig?: ProviderConnectionConfig;
@@ -35,7 +41,7 @@ export class DesktopCredentialVault implements CredentialVault {
   readonly surface = "desktop" as const;
   private loaded: StoredVaultFile | null = null;
   private loadPromise: Promise<StoredVaultFile> | null = null;
-  private migration: Promise<void> | null = null;
+  private legacyMigration: LegacyVaultMigration | null = null;
   private writes: Promise<void> = Promise.resolve();
   private durabilityUncertain = false;
   // One bounded authority epoch; any admitted write invalidates all older leases.
@@ -197,12 +203,48 @@ export class DesktopCredentialVault implements CredentialVault {
   /** Admission metadata only. Legacy ciphertext is wrapped unchanged by the same writer. */
   async captureRuntimeCredentialReference(providerId: ProviderId, signal?: AbortSignal): Promise<RuntimeCredentialReference | null> {
     const parsedProviderId = ProviderIdSchema.safeParse(providerId);
-    if (!parsedProviderId.success || signal?.aborted || this.pendingMutations !== 0) throw unavailable();
-    const file = await this.ensureV2();
-    this.assertAvailable();
-    if (signal?.aborted || this.pendingMutations !== 0 || this.loaded !== file || this.mutationRevision >= Number.MAX_SAFE_INTEGER) throw unavailable();
+    let revision = this.mutationRevision;
+    if (!parsedProviderId.success || signal?.aborted || this.pendingMutations !== 0 || revision >= Number.MAX_SAFE_INTEGER) throw unavailable();
+    let file = await this.loadRaw();
+    const hasCredential = Object.hasOwn(file.credentials, providerId);
+    let migration = this.legacyMigration;
+    if (migration?.source === file && migration.sourceRevision === revision) {
+      // Only captures already admitted against this legacy state may join its write.
+      this.assertDurable();
+      if (signal?.aborted || this.mutationRevision !== revision + 1 || this.pendingMutations > 1 ||
+          (this.loaded !== file && this.loaded !== migration.migrated)) throw unavailable();
+    } else {
+      this.assertCurrentSnapshot(file, revision, signal);
+      migration = hasCredential && file.version === 1 ? this.migrateLegacyVault(file, revision) : null;
+    }
+
+    if (migration) {
+      await migration.completion;
+      revision += 1;
+      file = migration.migrated;
+      this.assertCurrentSnapshot(file, revision, signal);
+    }
+    if (!hasCredential) return null;
+    if (file.version !== 2) throw unavailable();
     const entry = Object.hasOwn(file.credentials, providerId) ? file.credentials[providerId] : undefined;
-    return entry ? referenceFor(providerId, entry) : null;
+    if (!entry) throw unavailable();
+    this.assertAvailable();
+    this.assertCurrentSnapshot(file, revision, signal);
+    return referenceFor(providerId, entry);
+  }
+
+  private migrateLegacyVault(source: LegacyVaultFile, sourceRevision: number): LegacyVaultMigration {
+    const migrated = upgrade(source);
+    const completion = this.write(async (current) => {
+      if (current !== source) throw unavailable();
+      return migrated;
+    });
+    const migration = { source, sourceRevision, migrated, completion };
+    this.legacyMigration = migration;
+    void completion.finally(() => {
+      if (this.legacyMigration === migration) this.legacyMigration = null;
+    }).catch(() => undefined);
+    return migration;
   }
 
   /** Admitted inference must supply its persisted exact reference. */
@@ -213,23 +255,19 @@ export class DesktopCredentialVault implements CredentialVault {
     const reference = typeof expected === "string" ? null : RuntimeCredentialReferenceSchema.parse(expected);
     const providerId = reference?.providerId ?? ProviderIdSchema.parse(expected);
     const revision = this.mutationRevision;
-    this.assertAvailable();
     if (signal?.aborted || this.pendingMutations !== 0 || revision >= Number.MAX_SAFE_INTEGER) throw unavailable();
     const file = await this.loadRaw();
+    this.assertCurrentSnapshot(file, revision, signal);
     const entry = file.version === 2 && Object.hasOwn(file.credentials, providerId) ? file.credentials[providerId] : undefined;
-    if (reference && (!entry || !sameRuntimeCredentialReference(referenceFor(providerId, entry), reference))) throw unavailable();
     const selectedReference = entry ? referenceFor(providerId, entry) : null;
+    if (reference && (!selectedReference || !sameRuntimeCredentialReference(selectedReference, reference))) throw unavailable();
     const encoded = ciphertextFor(file, providerId);
     const credential = encoded === undefined ? null : this.decryptCredential(encoded, providerId);
     const canDeliver = (): boolean => {
       try {
-        this.assertAvailable();
-        if (signal?.aborted || this.pendingMutations !== 0 || this.mutationRevision !== revision ||
-            this.mutationRevision >= Number.MAX_SAFE_INTEGER || this.loaded !== file) return false;
-        if (!reference) return true;
-        const current = this.loaded.version === 2 && Object.hasOwn(this.loaded.credentials, providerId)
-          ? this.loaded.credentials[providerId] : undefined;
-        return Boolean(current && sameRuntimeCredentialReference(referenceFor(providerId, current), reference));
+        if (encoded !== undefined) this.assertAvailable();
+        this.assertCurrentSnapshot(file, revision, signal);
+        return true;
       } catch {
         return false;
       }
@@ -238,6 +276,12 @@ export class DesktopCredentialVault implements CredentialVault {
     if (credential?.connectionConfig) Object.freeze(credential.connectionConfig);
     return Object.freeze({ credential: credential ? Object.freeze(credential) : null,
       ...(selectedReference ? { reference: selectedReference } : {}), canDeliver });
+  }
+
+  private assertCurrentSnapshot(file: StoredVaultFile, revision: number, signal?: AbortSignal): void {
+    this.assertDurable();
+    if (signal?.aborted || this.pendingMutations !== 0 || this.mutationRevision !== revision ||
+        revision >= Number.MAX_SAFE_INTEGER || this.loaded !== file) throw unavailable();
   }
 
   private assertAvailable(): void {
@@ -289,21 +333,6 @@ export class DesktopCredentialVault implements CredentialVault {
       }
     })();
     return await this.loadPromise;
-  }
-
-  private async ensureV2(): Promise<VaultFile> {
-    const file = await this.loadRaw();
-    if (file.version === 2) return file;
-    if (!this.migration) {
-      // This uses the existing writer directly, not mutate's plaintext validation.
-      const operation = this.write(async (current) => current.version === 2 ? null : upgrade(current));
-      this.migration = operation;
-      void operation.finally(() => { if (this.migration === operation) this.migration = null; }).catch(() => undefined);
-    }
-    await this.migration;
-    const migrated = await this.loadRaw();
-    if (migrated.version !== 2) throw unavailable();
-    return migrated;
   }
 
   private async commit(next: VaultFile): Promise<void> {
