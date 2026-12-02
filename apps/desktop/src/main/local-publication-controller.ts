@@ -1,6 +1,5 @@
 import { dialog, type BrowserWindow } from "electron";
 import { mkdir, realpath } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
 import type { DesktopLocalPublicationCommand } from "../shared/local-publication";
@@ -100,32 +99,26 @@ export class LocalPublicationController {
   }
 
   private async createService() {
-    const homeDirectory = await realpath(homedir());
     const userData = await realpath(this.userData);
     const scratchParent = join(userData, "local-github-publish-scratch-v1");
     await mkdir(scratchParent, { recursive: true, mode: 0o700 });
     const gitExecutable = resolveTrustedMacGitExecutable();
-    for (const candidate of [
-      "/opt/homebrew/bin/gh",
-      "/usr/local/bin/gh",
-      join(homeDirectory, ".local", "bin", "gh"),
-    ]) {
-      try {
-        const host = await createLocalGitHubPublishHost({
-          gitExecutable, githubCliExecutable: await realpath(candidate), scratchParent, homeDirectory,
-          withInstallationCredential: (operationId, target, signal, use) => {
-            const scope = this.active?.scope;
-            if (!scope) throw new Error("The GitHub publication account is unavailable");
-            return this.credentials.borrow(scope, operationId, target, signal, use);
-          },
-        });
-        this.host = host;
-        return createLocalReviewedCommitPublication({
-          userData, host,
-          exportReviewedCommit: (request, signal) => this.supervisor.exportReviewedCommit(request, signal),
-        });
-      } catch { /* Continue to the next supported GitHub CLI location. */ }
-    }
-    return null;
+    const scope = () => {
+      const current = this.active?.scope;
+      if (!current) throw new Error("The GitHub publication account is unavailable");
+      return current;
+    };
+    const host = await createLocalGitHubPublishHost({
+      gitExecutable,
+      scratchParent,
+      repositoryReads: this.credentials.repositoryReads(scope),
+      withInstallationCredential: (operationId, target, signal, use) =>
+        this.credentials.borrow(scope(), operationId, target, signal, use),
+    });
+    this.host = host;
+    return createLocalReviewedCommitPublication({
+      userData, host,
+      exportReviewedCommit: (request, signal) => this.supervisor.exportReviewedCommit(request, signal),
+    });
   }
 }

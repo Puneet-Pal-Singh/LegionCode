@@ -89,7 +89,7 @@ export interface LocalGitHubPublishHost {
     target: LocalGitHubPublishTarget,
     branches: { headBranch: string; baseBranch: string },
     signal: AbortSignal,
-  ): Promise<readonly LocalGitHubPullRequest[]>;
+  ): Promise<readonly Pick<LocalGitHubPullRequest, "number" | "state">[]>;
   readPullRequest(
     target: LocalGitHubPublishTarget,
     number: number,

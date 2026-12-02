@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { HostedRequestScope } from "../shared/hosted-request";
 import type { DesktopHostedAccount } from "./hosted-account";
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
+import type { DesktopLocalGitHubRepositoryReads } from "./local-github-publish-host";
 import {
   PublicationCredentialClosureUnconfirmed,
   type LocalGitHubPublishTarget,
@@ -12,10 +13,32 @@ import {
 const issuerUrl = `${DESKTOP_HOSTED_TARGET.brainOrigin}/desktop/local-publication/installation-token`;
 const revokeUrl = "https://api.github.com/installation/token";
 const maxResponseBytes = 8 * 1024;
+const maxRepositoryReadBytes = 256 * 1024;
 const requestDeadlineMs = 25_000;
 const handoffDeadlineMs = 10_000;
 const tokenSchema = z.string().regex(/^[A-Za-z0-9_.-]{8,1024}(?![\s\S])/u);
-const availabilitySchema = z.object({ available: z.literal(true) }).strict();
+const numericId = z.number().int().safe().positive();
+const ownerName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?![\s\S])/u);
+const repositoryName = z.string().regex(/^[A-Za-z0-9_.-]{1,100}(?![\s\S])/u)
+  .refine((name) => name !== "." && name !== "..");
+const gitSha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/u);
+const repositoryReadSchema = z.object({
+  accountId: numericId, repositoryId: numericId, owner: ownerName, name: repositoryName, writable: z.literal(true),
+}).strict();
+const branchReadSchema = z.object({ sha: gitSha.nullable() }).strict();
+const pullRequestSummarySchema = z.object({ number: numericId, state: z.enum(["open", "closed"]) }).strict();
+const pullRequestRefSchema = z.object({
+  repositoryId: numericId.nullable(), branch: z.string().min(1).max(240), sha: gitSha,
+}).strict();
+const pullRequestReadSchema = pullRequestSummarySchema.extend({
+  htmlUrl: z.string().max(512),
+  draft: z.boolean(),
+  title: z.string().min(1).max(256),
+  body: z.string().max(32_768),
+  base: pullRequestRefSchema,
+  head: pullRequestRefSchema,
+}).strict();
+const availabilitySchema = z.object({ available: z.literal(true), publicationProtocol: z.literal(2) }).strict();
 const timestamp = z.string().datetime({ offset: true });
 const offerSchema = z.object({
   offerChallenge: z.string().regex(/^[a-f0-9]{64}(?![\s\S])/u),
@@ -46,6 +69,33 @@ export class LocalPublicationCredentials {
     } catch {
       return false;
     }
+  }
+
+  repositoryReads(currentScope: () => HostedRequestScope): DesktopLocalGitHubRepositoryReads {
+    const read = <T>(payload: object, schema: z.ZodType<T>, signal: AbortSignal): Promise<T> => {
+      const scope = currentScope();
+      return this.account.run(scope, async (session) => schema.parse(
+        await requestIssuer(session, { ...payload, userId: scope.accountId },
+          AbortSignal.any([signal, AbortSignal.timeout(requestDeadlineMs)]), maxRepositoryReadBytes),
+      ));
+    };
+    return {
+      async inspectDestination(destination, signal) {
+        const repo = await read({ operation: "inspect-repository", ...destination }, repositoryReadSchema, signal);
+        if (repo.owner.toLowerCase() !== destination.owner.toLowerCase() ||
+            repo.name.toLowerCase() !== destination.name.toLowerCase()) throw unavailable();
+        return repo;
+      },
+      readRepository: (target, signal) =>
+        read({ operation: "read-repository", ...target }, repositoryReadSchema, signal),
+      readBranch: async (target, branch, signal) =>
+        (await read({ operation: "read-branch", ...target, branch }, branchReadSchema, signal)).sha,
+      findPullRequests: (target, branches, signal) =>
+        read({ operation: "find-pull-requests", ...target, ...branches },
+          z.array(pullRequestSummarySchema).max(2), signal),
+      readPullRequest: (target, number, signal) =>
+        read({ operation: "read-pull-request", ...target, number }, pullRequestReadSchema, signal),
+    };
   }
 
   borrow<T>(
@@ -109,7 +159,9 @@ export class LocalPublicationCredentials {
   }
 }
 
-function requestIssuer(session: Session, payload: object, signal: AbortSignal): Promise<unknown> {
+function requestIssuer(
+  session: Session, payload: object, signal: AbortSignal, responseLimit = maxResponseBytes,
+): Promise<unknown> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const request = net.request({
@@ -155,7 +207,7 @@ function requestIssuer(session: Session, payload: object, signal: AbortSignal): 
       response.on("error", fail);
       response.on("aborted", fail);
       response.on("data", (chunk: Buffer) => {
-        if (settled || total + chunk.length > maxResponseBytes) {
+        if (settled || total + chunk.length > responseLimit) {
           chunk.fill(0);
           fail();
           return;
