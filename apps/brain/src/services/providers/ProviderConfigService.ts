@@ -30,7 +30,12 @@ import type {
   ProviderId,
   ProviderRegistryEntry,
 } from "@repo/shared-types";
-import { ProviderIdSchema, BYOKConnectRequestSchema, BYOKDisconnectRequestSchema } from "@repo/shared-types";
+import {
+  BYOKConnectRequestSchema,
+  BYOKDisconnectRequestSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+  ProviderIdSchema,
+} from "@repo/shared-types";
 import type { CredentialStore } from "./stores/CredentialStore";
 import type { PreferenceStore } from "./stores/PreferenceStore";
 import type { ProviderAuditLog } from "./stores/ProviderAuditLog";
@@ -46,7 +51,7 @@ import {
   ProviderModelDiscoveryService,
   type ProviderModelCacheStore,
 } from "@repo/provider-core/discovery";
-import { isDomainError } from "../../domain/errors";
+import { isDomainError, ValidationError } from "../../domain/errors";
 import type { NativeProviderCredentialResolver } from "./NativeProviderCredentialResolver";
 import type { NativeAxisCredentialMaterial } from "./NativeAxisCredentialMaterial";
 
@@ -125,6 +130,12 @@ export class ProviderConfigService {
 
   async connect(request: BYOKConnectRequest): Promise<BYOKConnectResponse> {
     request = BYOKConnectRequestSchema.parse(request);
+    if (request.cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT) {
+      throw new ValidationError(
+        "Accept encrypted storage before saving a provider key for cloud runs.",
+        "VALIDATION_ERROR",
+      );
+    }
     await this.ensureStorageReady();
     try {
       const response = await this.credentialService.connect(request);
@@ -133,6 +144,9 @@ export class ProviderConfigService {
         status: response.status === "connected" ? "success" : "failure",
         providerId: request.providerId,
         message: response.errorMessage,
+        ...(response.status === "connected" && {
+          metadataJson: JSON.stringify({ cloudStorageConsent: request.cloudStorageConsent }),
+        }),
       });
       return response;
     } catch (error) {
