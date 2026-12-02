@@ -30,7 +30,10 @@ export class OpenCodeSession {
   private stopping = false;
   private root: SessionInfo | undefined;
 
-  private constructor(private readonly transport: OpenCodeClient) {
+  private constructor(
+    private readonly transport: OpenCodeClient,
+    private readonly rootModel: Readonly<NonNullable<SessionCreateInput["model"]>>,
+  ) {
     this.requests = new OpenCodePendingRequests(transport);
   }
 
@@ -51,8 +54,9 @@ export class OpenCodeSession {
         "OpenCode requires an explicit model, workspace and permission policy.",
       );
     }
-    const captured = structuredClone(input);
-    const session = new OpenCodeSession(transport);
+    const captured = structuredClone({ ...input, model: input.model });
+    const rootModel = Object.freeze(captured.model);
+    const session = new OpenCodeSession(transport, rootModel);
     // Know the native identity before dispatch: session.created can precede its HTTP receipt.
     const rootID = Session.ID.create();
     session.sessions.add(rootID);
@@ -79,6 +83,12 @@ export class OpenCodeSession {
           !sameNativePermissions(captured.permissions!, event.data.permissions))
       )
         return transport.invalidate("native child policy or workspace changed");
+      if (
+        event.type === "session.created" &&
+        sessionID === rootID &&
+        !session.matchesRootModel(event.data.model)
+      )
+        return transport.invalidate("native root model changed");
       if (!session.promptSent) {
         // Creation is metadata, not execution. Any other scoped activity before
         // admitted prompt dispatch is unsafe, even if session.create is in flight.
@@ -109,7 +119,8 @@ export class OpenCodeSession {
       session.root.id !== rootID ||
       session.root.parentID !== undefined ||
       session.root.location.directory !== captured.location!.directory ||
-      !sameNativePermissions(captured.permissions!, session.root.permissions)
+      !sameNativePermissions(captured.permissions!, session.root.permissions) ||
+      !session.matchesRootModel(session.root.model)
     )
       return transport.invalidate("session validation");
     return session;
@@ -133,7 +144,8 @@ export class OpenCodeSession {
       actual.id !== this.id ||
       actual.parentID !== undefined ||
       actual.location.directory !== this.root?.location.directory ||
-      !sameNativePermissions(expected, actual.permissions)
+      !sameNativePermissions(expected, actual.permissions) ||
+      !this.matchesRootModel(actual.model)
     ) {
       return this.transport.invalidate("native session policy changed");
     }
@@ -318,6 +330,15 @@ export class OpenCodeSession {
     if (!validSession(info) || info.id !== this.id)
       return this.transport.invalidate("session validation");
     return { tokens: info.tokens, cost: info.cost };
+  }
+
+  private matchesRootModel(actual: SessionCreateInput["model"]): boolean {
+    return (
+      actual !== undefined &&
+      actual.providerID === this.rootModel.providerID &&
+      actual.id === this.rootModel.id &&
+      actual.variant === this.rootModel.variant
+    );
   }
 
   private async discoverDescendants(): Promise<void> {
