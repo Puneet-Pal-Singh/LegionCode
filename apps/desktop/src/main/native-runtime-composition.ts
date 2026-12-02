@@ -54,7 +54,7 @@ export async function createDesktopNativeComposition(
   const hostBroker = leases ? await connectDesktopNativeHostBroker(config.nativeHostBroker) : undefined;
   return {
     ...discovery,
-    createWorkspaceGitReadsService: (workspaces) => new LocalWorkspaceGitReads(async (workspaceId) => {
+    createWorkspaceGitReadsService: (workspaces, grants) => new LocalWorkspaceGitReads(async (workspaceId) => {
       const binding = await workspaces.bindForExecution(workspaceId);
       const authorizeResult = async () => {
         const current = await workspaces.getAuthorized(binding.workspace.workspaceId);
@@ -67,6 +67,7 @@ export async function createDesktopNativeComposition(
       return {
         filesystemRoot: binding.filesystemRoot,
         signal: binding.signal,
+        worktreeBinding: binding,
         assertCurrent: async () => {
           binding.assertCurrent();
           await authorizeResult();
@@ -80,10 +81,11 @@ export async function createDesktopNativeComposition(
           gitExecutable,
           processHelperPath,
           turnSignal: signal,
+          worktreeBinding: binding,
         }),
         close: binding.close,
       };
-    }),
+    }, { workspaces, grants }),
     createArtifactCommitService: leases ? (input) => createLocalArtifactCommitComposition({
       ...input,
       leases,
