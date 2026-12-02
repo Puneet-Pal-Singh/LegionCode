@@ -1165,6 +1165,17 @@ const TurnInputLifecycleEventSchema = z.discriminatedUnion("type", [
   }).strict(),
 ]);
 
+export const RunExecutionCapabilitySchema = z.enum(["repository", "conversation", "folder_read_only"]);
+
+const RunAttemptStartedLifecycleEventSchema = z.object({
+  ...LifecycleEventEnvelopeShape,
+  itemId: ItemIdSchema.optional(),
+  type: z.literal("run_attempt.started"),
+  payload: JsonRecordSchema.and(z.object({
+    executionCapability: RunExecutionCapabilitySchema.optional(),
+  })),
+}).strict();
+
 const TurnLifecycleEventSchema = z
   .object({
     ...LifecycleEventEnvelopeShape,
@@ -1191,6 +1202,7 @@ const TurnLifecycleEventSchema = z
       "turn.interrupted",
       "turn.failed",
       "turn.started",
+      "run_attempt.started",
       "turn.input.accepted",
       "turn.input.applied",
       "context_budget.updated",
@@ -1213,6 +1225,7 @@ export const LifecycleEventSchema = z.union([
   ItemDeclinedEventSchema,
   ItemInterruptedEventSchema,
   TurnStartedLifecycleEventSchema,
+  RunAttemptStartedLifecycleEventSchema,
   TurnInputLifecycleEventSchema,
   ToolCallStartedLifecycleEventSchema,
   ToolCallLifecycleEventSchema,

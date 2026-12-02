@@ -98,6 +98,7 @@ export type AppServerComposition = {
   };
   threadService?: LocalThreadService;
   localTurnService?: {
+    supportsFolderPlan?(): boolean;
     getConfigurationOptions(): LocalTurnConfigurationOptions;
     startTurn(params: LocalTurnStartParams): Promise<TurnAdmission>;
     getTurn(turnId: TurnId): Promise<TurnAdmission>;
@@ -640,6 +641,7 @@ async function dispatch(
           localWorkspaceFilesAvailable: Boolean(composition.localWorkspaceFilesService),
           localWorkspaceGitReadsAvailable: Boolean(composition.localWorkspaceGitReadsService),
           localTurnExecutionAvailable: Boolean(composition.localTurnService),
+          localFolderPlanAvailable: composition.localTurnService?.supportsFolderPlan?.(),
           localTurnConfiguration: composition.localTurnService?.getConfigurationOptions(),
           localSavedReviewAvailable: Boolean(composition.localTurnArtifactReadsService),
           localSavedCommitAvailable: Boolean(composition.localTurnArtifactCommitService),

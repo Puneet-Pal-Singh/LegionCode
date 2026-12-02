@@ -10,7 +10,7 @@ import type {
 import type { WorkspaceManifest } from "@repo/workspace-core";
 import { ApprovalCoordinator } from "./ApprovalCoordinator.js";
 import { RuntimeKernelError, toProtocolError } from "./errors.js";
-import type { ToolAuthorizationPort, WorkerProtocolPort } from "./ports.js";
+import type { RuntimeFolderReadScope, ToolAuthorizationPort, WorkerProtocolPort } from "./ports.js";
 import { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
 import type {
   ApprovalResolution,
@@ -32,7 +32,7 @@ export class ToolExecutionCoordinator {
     run: Run,
     runAttemptId: RunAttemptId,
     turn: Turn,
-    workspace: WorkspaceManifest,
+    workspace: WorkspaceManifest | RuntimeFolderReadScope,
     itemId: ItemId,
     toolCall: ToolCallItemContent,
     signal?: AbortSignal,
@@ -105,7 +105,7 @@ export class ToolExecutionCoordinator {
     run: Run,
     runAttemptId: RunAttemptId,
     turn: Turn,
-    workspace: WorkspaceManifest,
+    workspace: WorkspaceManifest | RuntimeFolderReadScope,
     itemId: ItemId,
     toolCall: ToolCallItemContent,
     authorization: ToolAuthorizationResult,
@@ -180,7 +180,7 @@ export class ToolExecutionCoordinator {
     run: Run,
     runAttemptId: RunAttemptId,
     turn: Turn,
-    workspace: WorkspaceManifest,
+    workspace: WorkspaceManifest | RuntimeFolderReadScope,
     itemId: ItemId,
     toolCall: ToolCallItemContent,
     approval: ApprovalResolution | null,
@@ -236,7 +236,7 @@ export class ToolExecutionCoordinator {
     run: Run,
     runAttemptId: RunAttemptId,
     turn: Turn,
-    workspace: WorkspaceManifest,
+    workspace: WorkspaceManifest | RuntimeFolderReadScope,
     toolCall: ToolCallItemContent,
     approval: ApprovalResolution,
     liveOutput: LiveToolOutput,
@@ -271,7 +271,7 @@ export class ToolExecutionCoordinator {
     run: Run,
     runAttemptId: RunAttemptId,
     turn: Turn,
-    workspace: WorkspaceManifest,
+    workspace: WorkspaceManifest | RuntimeFolderReadScope,
     toolCall: ToolCallItemContent,
     approval: ApprovalResolution | null,
     liveOutput: LiveToolOutput,
@@ -280,6 +280,12 @@ export class ToolExecutionCoordinator {
     if (signal?.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped before worker dispatch");
     let dispatchOpen = true;
     try {
+      if (!("filesystemRoot" in workspace)) {
+        if (!this.worker.executeFolderTool ||
+            (toolCall.toolName !== "read_file" && toolCall.toolName !== "list_files"))
+          throw new RuntimeKernelError("tool_policy_denied", "Folder Plan allows only file reads and listings");
+        return await this.worker.executeFolderTool({ scope: workspace, toolCall, signal });
+      }
       return await this.worker.executeTool({
         runId: run.id, runAttemptId, turnId: turn.id, workspace, toolCall, approval, signal,
         onOutput: (delta) => dispatchOpen

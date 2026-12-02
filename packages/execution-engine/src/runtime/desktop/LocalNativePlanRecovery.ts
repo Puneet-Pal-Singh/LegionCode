@@ -46,6 +46,8 @@ export class LocalNativePlanRecoveryError extends Error {
  */
 export async function reconcileLocalNativePlanTurn(input: {
   readonly admission: TurnAdmission;
+  /** The exclusive Local admission owner verified the exact saved folder anchor. */
+  readonly verifiedFolderAdmission?: true;
   readonly lifecycleEvents: RecoveryStore;
   readonly workerId: WorkerId;
   readonly permissionProfileId: PermissionProfileId;
@@ -63,7 +65,8 @@ export async function reconcileLocalNativePlanTurn(input: {
   if (
     admission.run.workerId !== WorkerIdSchema.parse(input.workerId) ||
     admission.run.mode !== "plan" ||
-    admission.run.executionCapability !== "repository"
+    (admission.run.executionCapability !== "repository" &&
+      !(admission.run.executionCapability === "folder_read_only" && input.verifiedFolderAdmission))
   )
     return "unsupported";
   const before = await readHistory(

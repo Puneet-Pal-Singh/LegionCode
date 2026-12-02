@@ -253,6 +253,7 @@ export class LocalTurnExecutor<
               executionService!,
               admission.run.threadId,
               toolTracker,
+              ports.folderReadScope ? { scope: ports.folderReadScope, root: binding.filesystemRoot } : undefined,
             );
         const kernelSignal = ports.signal
           ? AbortSignal.any([executionSignal, ports.signal])

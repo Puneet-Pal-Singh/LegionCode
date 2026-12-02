@@ -1,6 +1,6 @@
 import { HarnessAdmissionSelectionSchema } from "./harness/selection.js";
 import { z } from "zod";
-import { LifecycleToolDisplaySchema } from "./lifecycle.js";
+import { LifecycleToolDisplaySchema, RunExecutionCapabilitySchema } from "./lifecycle.js";
 import {
   BranchIdSchema,
   EventSequenceSchema,
@@ -155,7 +155,7 @@ export const RunSchema = z
     modelId: ModelIdSchema,
     workerId: WorkerIdSchema,
     permissionProfileId: PermissionProfileIdSchema,
-    executionCapability: z.enum(["repository", "conversation"]).optional(),
+    executionCapability: RunExecutionCapabilitySchema.optional(),
     startedAt: ProtocolTimestampSchema.nullable(),
     completedAt: ProtocolTimestampSchema.nullable(),
     createdAt: ProtocolTimestampSchema,

@@ -3,6 +3,7 @@ import { createLocalThreadInputOperations, readQueuedInputMediaOwnership } from 
 import type { LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
+import { WorkspaceIdSchema } from "@repo/platform-protocol";
 import { LocalPersistence } from "@repo/event-store/local";
 import {
   AppServerRequestSchema,
@@ -13,7 +14,7 @@ import {
   isLocalAppServerImageRequest,
 } from "./protocol.js";
 import type { AppServerComposition } from "./server.js";
-import { handleAppServerHttpRequest, validateAppServerHttpBoundary } from "./server.js";
+import { AppServerOperationError, handleAppServerHttpRequest, validateAppServerHttpBoundary } from "./server.js";
 import { LocalWorkspaceService, type LocalWorkspaceServiceOptions } from "./local-workspace.js";
 import { DefaultGitService } from "@repo/git-service";
 import { createNodeGitExecutor } from "./local-node-git-executor.js";
@@ -285,7 +286,14 @@ async function handleRequest(
     localTurnArtifactReadsService: artifactReads,
     localChatMediaService: imageReads,
     localTurnArtifactCommitService: artifactCommits,
-    hostedThreadInputOperationsService: threadInputs,
+    hostedThreadInputOperationsService: threadInputs ? {
+      async execute(command: Parameters<typeof threadInputs.execute>[0]) {
+        const grant = await persistence.workspaceGrants.read(WorkspaceIdSchema.parse(command.workspaceId));
+        if (grant?.version === 3)
+          throw new AppServerOperationError(409, "conflict", "Filesystem-only workspaces support direct Native Plan only", "folder_queue_unavailable", false);
+        return threadInputs.execute(command);
+      },
+    } : undefined,
     threadService,
     localLifecycleReplayService: new LocalLifecycleReplay(persistence, threadService),
   };

@@ -12,6 +12,7 @@ import { basename, isAbsolute } from "node:path";
 
 import type {
   LocalPersistence,
+  LocalFolderAnchor,
   StoredLocalWorkspaceGrant,
 } from "@repo/event-store/local";
 import {
@@ -77,6 +78,13 @@ export type LocalWorkspaceFilesystemBinding = Pick<LocalWorkspaceExecutionBindin
 > & Pick<LocalWorkspaceRootPin, "observeNativeExecution">;
 
 class WorkspaceIdentityChanged extends Error {}
+
+export type LocalWorkspaceFolderPlanBinding = LocalWorkspaceFilesystemBinding & {
+  readonly folderAnchor: LocalFolderAnchor;
+  assertSettlementCurrent(): void;
+};
+
+export type LocalWorkspaceNativeTurnBinding = LocalWorkspaceExecutionBinding | LocalWorkspaceFolderPlanBinding;
 
 type WorkspaceGeneration = {
   readonly value: number;
@@ -367,7 +375,17 @@ export class LocalWorkspaceService {
   /** Native file readers only: Git-backed roots keep their complete existing
    * metadata verification; filesystem-only roots require their exact held inode.
    */
-  async bindForFilesystem(workspaceId: WorkspaceId): Promise<LocalWorkspaceFilesystemBinding> {
+  async bindForNativeTurn(workspaceId: WorkspaceId, allowFolder: boolean): Promise<LocalWorkspaceNativeTurnBinding> {
+    const stored = await this.workspaceGrants.read(workspaceId);
+    if (stored?.version !== 3) return this.bindForExecution(workspaceId);
+    if (!allowFolder) throw new Error("Filesystem-only workspaces support direct Native Plan only");
+    const binding = await this.bindForFilesystem(workspaceId, true);
+    return binding;
+  }
+
+  async bindForFilesystem(workspaceId: WorkspaceId, folderOnly: true): Promise<LocalWorkspaceFolderPlanBinding>;
+  async bindForFilesystem(workspaceId: WorkspaceId): Promise<LocalWorkspaceFilesystemBinding>;
+  async bindForFilesystem(workspaceId: WorkspaceId, folderOnly = false): Promise<LocalWorkspaceFilesystemBinding | LocalWorkspaceFolderPlanBinding> {
     this.assertProbingAvailable();
     workspaceId = WorkspaceIdSchema.parse(workspaceId);
     const generation = this.generationFor(workspaceId), signal = generation.controller.signal;
@@ -375,6 +393,7 @@ export class LocalWorkspaceService {
     this.assertGeneration(generation);
     if (!stored || stored.grant.workspaceId !== workspaceId) throw new Error("Workspace is not granted for file browsing");
     if (stored.version !== 3) {
+      if (folderOnly) throw new Error("Original filesystem grant is unavailable");
       const binding = await this.bindForExecution(workspaceId);
       if (!binding.observeNativeExecution) {
         await binding.close();
@@ -401,6 +420,12 @@ export class LocalWorkspaceService {
       return Object.freeze({
         workspace, filesystemRoot: stored.path, rootDirectory: bound.rootDirectory,
         observeNativeExecution: bound.observeNativeExecution,
+        ...(folderOnly ? {
+          folderAnchor: Object.freeze({
+            version: 1 as const, identity: Object.freeze({ ...stored.filesystemIdentity }), grantedAt: stored.grant.grantedAt,
+          }),
+          assertSettlementCurrent: () => bound.assertSettlementCurrent(),
+        } : {}),
         generation: generation.value, signal, close: () => bound.close(),
         assertCurrent: () => { bound.assertCurrent(); this.assertGeneration(generation); },
       });

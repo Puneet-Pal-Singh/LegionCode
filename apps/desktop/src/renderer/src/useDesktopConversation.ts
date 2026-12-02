@@ -295,6 +295,14 @@ export function useDesktopConversation(
           "operationCode" in error.serverError
             ? error.serverError.operationCode
             : null;
+        if (
+          operationCode === "local_folder_closure_unconfirmed" &&
+          !retryingUnconfirmedRequest &&
+          pendingRequest.current?.clientRequestId === request.clientRequestId
+        ) {
+          pendingRequest.current = null;
+          throw new Error("Cleanup for the earlier folder task could not be confirmed. Your draft is still here.");
+        }
         const freshInputRejection =
           !retryingUnconfirmedRequest &&
           (operationCode === "local_provider_selection_changed" ||
