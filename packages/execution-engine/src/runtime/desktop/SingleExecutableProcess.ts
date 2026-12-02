@@ -4,6 +4,7 @@ export {
   type SingleProcessMacSandbox,
 } from "./SingleProcessMacSandbox.js";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
+import type { NativeGitMetadataIdentity } from "./NativeFilesystemBridge.js";
 import { GuardianProcess } from "./GuardianProcess.js";
 export { SingleProcessMacLifetimeUncertainError } from "./GuardianProcess.js";
 
@@ -24,6 +25,7 @@ export type SingleExecutableProcessInput = {
     directoryFd: number;
     directoryIdentity: Readonly<{ device: bigint; inode: bigint; birthtimeNs?: bigint }>;
     writerLeaseFd: number;
+    metadataIdentity: NativeGitMetadataIdentity;
   }>;
   /** Same original private Git loan; rechecked at the native target's exec gate. */
   assertBeforeGitStart?: () => void;
