@@ -62,6 +62,22 @@ export class GuardianProcess {
           input.commonGitFence === undefined || input.trustedGitContext === undefined))
       throw new SingleProcessMacCapabilityError("A guarded Git start requires the original common writer loan");
     this.assertBeforeGitStart = input.assertBeforeGitStart;
+    const gitStartDeadlineNs = input.gitStartDeadlineNs;
+    if (gitStartDeadlineNs !== undefined) {
+      // The pinned Electron 40.10.2 runtime uses libuv 1.51.0. On supported
+      // macOS versions it and libuv 1.46.0 both read mach_continuous_time().
+      if (
+        (process.versions.uv !== "1.51.0" && process.versions.uv !== "1.46.0") ||
+        this.assertBeforeGitStart === undefined ||
+        typeof gitStartDeadlineNs !== "bigint" ||
+        gitStartDeadlineNs <= 0n ||
+        gitStartDeadlineNs > 0xffff_ffff_ffff_ffffn
+      ) {
+        throw new SingleProcessMacCapabilityError(
+          "The saved-commit native deadline is unavailable",
+        );
+      }
+    }
     if (input.exactGitStdout !== undefined &&
         (input.exactGitStdout !== true || input.readOnlyProbe !== true))
       throw new SingleProcessMacCapabilityError("Exact stdout requires the protected Git read profile");
@@ -349,6 +365,9 @@ export class GuardianProcess {
       [
         "--timeout-ms",
         String(deadlineMs),
+        ...(gitStartDeadlineNs === undefined
+          ? []
+          : ["--git-start-deadline-ns", gitStartDeadlineNs.toString()]),
         "--term-grace-ms",
         String(GRACE_MS),
         "--cwd-fd",

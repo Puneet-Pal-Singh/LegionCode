@@ -27,6 +27,8 @@ export type SingleExecutableProcessInput = {
   }>;
   /** Same original private Git loan; rechecked at the native target's exec gate. */
   assertBeforeGitStart?: () => void;
+  /** Absolute Darwin continuous-clock deadline for the saved-commit ref CAS. */
+  gitStartDeadlineNs?: bigint;
   /** The same held workspace directory descriptor supplied by the grant owner. */
   cwdFd: number;
   /** Canonical Git owner only; not run_executable/model/renderer inputs. */

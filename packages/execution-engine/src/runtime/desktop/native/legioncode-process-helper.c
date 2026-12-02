@@ -2,6 +2,7 @@
  *
  * CLI: --timeout-ms N [--term-grace-ms N] [--cwd-fd 5] [--cwd-relative PATH]
  *      [--lease-fd 6 [--common-dir-fd 7 --common-lease-fd 8]]
+ *      [--git-start-deadline-ns N] (paired writer fences only)
  *      --profile TRUSTED_SEATBELT_PROFILE -- /absolute/executable [argv...]
  * Lock-only CLI: --acquire-lease-fd 6 --root-fd 5 --namespace-fd 7
  *                --initialize-empty 1|0 (1 only for the owner's actual O_EXCL inode).
@@ -26,6 +27,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+#endif
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -78,6 +82,20 @@ static bool monotonic_ms(uint64_t *value) {
   *value = (uint64_t)now.tv_sec * UINT64_C(1000) +
            (uint64_t)now.tv_nsec / UINT64_C(1000000);
   return true;
+}
+
+static bool git_start_deadline_open(uint64_t deadline) {
+  if (deadline == 0) return true;
+#if defined(__APPLE__)
+  /* The packaged Node libuv converts this same suspend-inclusive clock to ns. */
+  mach_timebase_info_data_t scale;
+  if (mach_timebase_info(&scale) != KERN_SUCCESS || scale.numer == 0 || scale.denom == 0)
+    return false;
+  uint64_t ticks = mach_continuous_time();
+  return ticks <= UINT64_MAX / scale.numer && ticks * scale.numer / scale.denom < deadline;
+#else
+  return false;
+#endif
 }
 
 static bool configure_pipe(int descriptor, bool writer) {
@@ -242,7 +260,8 @@ static bool enter_root(const char *relative) {
 }
 
 static void child_exec(char **arguments, bool use_root, const char *relative,
-                       long descriptor_limit, int start_fd, int ready_fd) {
+                       long descriptor_limit, int start_fd, int ready_fd,
+                       uint64_t git_start_deadline) {
   sigset_t empty;
   if (!set_handler(SIGPIPE, SIG_DFL) || !set_handler(SIGTERM, SIG_DFL) ||
       !set_handler(SIGINT, SIG_DFL) || !set_handler(SIGHUP, SIG_DFL) ||
@@ -264,7 +283,8 @@ static void child_exec(char **arguments, bool use_root, const char *relative,
   if (count != 1) _exit(126);
   do { count = read(start_fd, &command, 1); } while (count < 0 && errno == EINTR);
   (void)close(start_fd);
-  if (count != 1 || command != 'G') _exit(126);
+  if (count != 1 || command != 'G' || !git_start_deadline_open(git_start_deadline))
+    _exit(126);
   execv("/usr/bin/sandbox-exec", arguments);
   _exit(127);
 }
@@ -300,6 +320,7 @@ static bool complete_reaped_child(const lc_child_intent *intent,
 
 int main(int argc, char **argv) {
   uint64_t timeout = 0, grace = 250, now = 0, deadline, kill_at = 0;
+  uint64_t git_start_deadline = 0;
   const char *profile = NULL, *reason = NULL, *cwd_relative = NULL;
   bool use_root = false, use_lease = false, grace_seen = false;
   bool use_common_directory = false, use_common_lease = false;
@@ -326,6 +347,8 @@ int main(int argc, char **argv) {
     if (index + 1 >= argc) return 64;
     if (strcmp(argv[index], "--timeout-ms") == 0 && timeout == 0) {
       if (!number(argv[++index], MAX_TIMEOUT_MS, &timeout)) return 64;
+    } else if (strcmp(argv[index], "--git-start-deadline-ns") == 0 && git_start_deadline == 0) {
+      if (!number(argv[++index], UINT64_MAX, &git_start_deadline)) return 64;
     } else if (strcmp(argv[index], "--term-grace-ms") == 0 && !grace_seen) {
       if (!number(argv[++index], MAX_GRACE_MS, &grace)) return 64;
       grace_seen = true;
@@ -351,6 +374,7 @@ int main(int argc, char **argv) {
       strlen(profile) > 65536 || target <= 0 || target >= argc ||
       argv[target][0] != '/' ||
       use_common_directory != use_common_lease || (use_common_lease && !use_lease) ||
+      (git_start_deadline != 0 && !use_common_lease) ||
       (cwd_relative != NULL && (!use_root || !valid_relative_directory(cwd_relative)))) return 64;
   if (!configure_pipe(CONTROL_FD, false) || !configure_pipe(STATUS_FD, true)) return 64;
   if (use_root) {
@@ -390,7 +414,8 @@ int main(int argc, char **argv) {
   }
   if (child == 0) {
     (void)close(start_pipe[1]); (void)close(ready_pipe[0]);
-    child_exec(arguments, use_root, cwd_relative, descriptor_limit, start_pipe[0], ready_pipe[1]);
+    child_exec(arguments, use_root, cwd_relative, descriptor_limit,
+               start_pipe[0], ready_pipe[1], git_start_deadline);
   }
   (void)close(start_pipe[0]); (void)close(ready_pipe[1]);
   free(arguments);
@@ -455,6 +480,8 @@ int main(int argc, char **argv) {
     if (!terminating) {
       if (reason == NULL && guardian_signal != 0) reason = "guardian_signal";
       if (reason == NULL && now >= deadline) reason = "deadline";
+      if (reason == NULL && !resumed && !git_start_deadline_open(git_start_deadline))
+        reason = "deadline";
       if (reason != NULL) {
         terminating = true;
         kill_at = now + grace;
