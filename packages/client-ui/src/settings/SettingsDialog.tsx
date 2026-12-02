@@ -30,7 +30,7 @@ export type SettingsSection =
   | "hooks";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
-import { LegacyProviderImport, SavedProviderAccess } from "../provider/ProviderDialog.js";
+import { SavedProviderAccess } from "../provider/ProviderDialog.js";
 import { SettingsSwitch as Switch } from "./Switch.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
 import type { ReactNode } from "react";
@@ -365,10 +365,10 @@ export function SharedSettingsDialog({
               {activeSection === "archived" ? archivedContent : null}
 
               {(activeSection === "connect" || activeSection === "models") && (
-                <>
-                  <SavedProviderAccess access={provider.savedProviderAccess} />
-                  <LegacyProviderImport action={provider.legacyCredentialImport} />
-                </>
+                <SavedProviderAccess
+                  access={provider.savedProviderAccess}
+                  legacyImport={provider.legacyCredentialImport}
+                />
               )}
 
               {activeSection === "connect" ? (
