@@ -15,6 +15,7 @@ import {
   type TurnDiffPayload,
 } from "@repo/platform-protocol";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { DesktopLocalPublicationPreflightRejection } from "../../shared/local-publication";
 import type {
   DesktopSavedReviewScope,
   DesktopSavedReviewTurn,
@@ -39,6 +40,7 @@ export interface DesktopSavedCommitDialogProps {
 export type DesktopSavedPublicationResult =
   | { status: "published"; number: number; url: string; commitSha: string }
   | { status: "cancelled" }
+  | DesktopLocalPublicationPreflightRejection
   | { status: "unavailable" }
   | { status: "collision" }
   | { status: "pushed"; operationId: string }
@@ -580,7 +582,8 @@ function SavedPublicationDialog({ evidence, previous, publication, availability,
     let current = true;
     void publication.readRecorded(receipt).then((result) => {
       if (!current || !publicationActions.current.isCurrent() || !result ||
-          result.status === "unavailable" || result.status === "cancelled") return;
+          result.status === "unavailable" || result.status === "cancelled" ||
+          result.status === "preflight-rejected") return;
       const evidence = result.status === "published" && result.commitSha !== receipt.commitSha
         ? { status: "unconfirmed" } as const : result;
       publicationActions.current.updateEvidence(undefined, evidence);
@@ -590,7 +593,8 @@ function SavedPublicationDialog({ evidence, previous, publication, availability,
     return () => { current = false; };
   }, [previous, publication, receipt]);
   const checkingReceipt = !previous && !lookupFinished;
-  const canEdit = !checkingReceipt && (!previous || previous.status === "cancelled");
+  const canEdit = !checkingReceipt &&
+    (!previous || previous.status === "cancelled" || previous.status === "preflight-rejected");
   const reconcileTarget = previous?.status === "pushed" || previous?.status === "indeterminate"
     ? previous : null;
   const input = {
@@ -705,6 +709,14 @@ function SavedPublicationStatus({ evidence }: { evidence: PublicationEvidence })
         <code className="block break-all">{evidence.commitSha}</code>
       </div>
     );
+  }
+  if (evidence.status === "preflight-rejected") {
+    const messages = {
+      "repository-unavailable": "Verify the GitHub repository and your push access, then try again.",
+      "base-unavailable": "Verify the base branch in that repository, then try again.",
+      "base-mismatch": "Choose a base branch whose latest commit is the parent of your saved commit.",
+    };
+    return <p role="status" className="text-sm text-zinc-300">{messages[evidence.reason]}</p>;
   }
   const messages = {
     publishing: "Publishing the reviewed commit to GitHub…",

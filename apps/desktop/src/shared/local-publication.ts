@@ -9,6 +9,11 @@ const repository = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_
 const scope = HostedRequestScopeSchema.pick({ target: true, accountId: true, generation: true });
 export type DesktopLocalPublicationScope = z.infer<typeof scope>;
 const reviewedCommit = { turnId: TurnIdSchema, artifactId: ArtifactIdSchema, commitSha: objectId };
+const preflightRejection = z.object({
+  status: z.literal("preflight-rejected"),
+  reason: z.enum(["repository-unavailable", "base-unavailable", "base-mismatch"]),
+}).strict();
+export type DesktopLocalPublicationPreflightRejection = z.infer<typeof preflightRejection>;
 
 /** Commands handled in Desktop Main before the ordinary loopback transport. */
 export const DesktopLocalPublicationCommandSchema = z.discriminatedUnion("type", [
@@ -39,6 +44,7 @@ export const DesktopLocalPublicationReplySchema = z.discriminatedUnion("status",
   z.object({ status: z.literal("pushed"), operationId }).strict(),
   z.object({ status: z.literal("indeterminate"), operationId }).strict(),
   z.object({ status: z.literal("cancelled") }).strict(),
+  preflightRejection,
   z.object({ status: z.literal("no-recorded-publication") }).strict(),
   z.object({ status: z.literal("unavailable") }).strict(),
   z.object({ status: z.literal("collision") }).strict(),
