@@ -7,7 +7,7 @@ import {
 import { createPortal } from "react-dom";
 import type { RunMode } from "@repo/shared-types";
 import { motion } from "framer-motion";
-import { FileCode2, ImagePlus, Plus, Sparkles } from "lucide-react";
+import { Check, FileCode2, ImagePlus, ListTodo, Plus } from "lucide-react";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 
 interface ChatComposerPlusMenuProps {
@@ -198,43 +198,26 @@ export function ChatComposerPlusMenu({
                 Add repository context
               </button>
 
-              <div className="my-2 h-px bg-zinc-800" />
+              <div role="separator" className="my-1.5 h-px bg-zinc-800" />
 
-              <div className="flex min-h-10 items-center justify-between gap-2 rounded-md px-3 py-2">
-                <div className="flex items-center gap-3 text-sm text-zinc-200">
-                  <Sparkles size={16} className="text-zinc-400" />
-                  <span>Plan mode</span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={isPlanMode}
-                  aria-label="Toggle plan mode"
-                  disabled={!canToggleMode}
-                  onClick={() => {
-                    if (!onModeChange || !canToggleMode) {
-                      return;
-                    }
-                    onModeChange(isPlanMode ? "build" : "plan");
-                  }}
-                  className={[
-                    "relative inline-flex h-7 w-12 items-center rounded-full border transition-colors",
-                    isPlanMode
-                      ? "border-emerald-500/70 bg-emerald-500/20"
-                      : "border-zinc-700 bg-zinc-800/80",
-                    !canToggleMode
-                      ? "cursor-not-allowed opacity-60"
-                      : "hover:border-zinc-500/90",
-                  ].join(" ")}
-                >
-                  <span
-                    className={[
-                      "inline-block h-5 w-5 transform rounded-full bg-zinc-100 transition",
-                      isPlanMode ? "translate-x-6" : "translate-x-1",
-                    ].join(" ")}
-                  />
-                </button>
-              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isPlanMode}
+                aria-label="Toggle plan mode"
+                disabled={!canToggleMode}
+                onClick={() => {
+                  if (!canToggleMode) return;
+                  onModeChange?.(isPlanMode ? "build" : "plan");
+                  setIsOpen(false);
+                  triggerRef.current?.focus();
+                }}
+                className="ui-popover-item gap-3 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-zinc-200"
+              >
+                <ListTodo size={16} aria-hidden="true" className="text-zinc-400" />
+                <span className="flex-1">Plan mode</span>
+                {isPlanMode ? <Check size={15} aria-hidden="true" className="text-zinc-400" /> : null}
+              </button>
             </div>,
             document.body,
           )
