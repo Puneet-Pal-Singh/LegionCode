@@ -43,6 +43,9 @@ const pullRequestSchema = z.object({
   number: numericId,
   html_url: z.string(),
   state: z.enum(["open", "closed"]),
+  draft: z.boolean(),
+  title: z.string(),
+  body: z.string().nullable(),
   head: pullRequestRefSchema,
   base: pullRequestRefSchema,
 });
@@ -440,6 +443,9 @@ function projectPullRequest(pr: z.infer<typeof pullRequestSchema>): LocalGitHubP
     number: pr.number,
     htmlUrl: pr.html_url,
     state: pr.state,
+    draft: pr.draft,
+    title: pr.title,
+    body: pr.body ?? "",
     base: { repositoryId: pr.base.repo?.id ?? null, branch: pr.base.ref, sha: pr.base.sha },
     head: { repositoryId: pr.head.repo?.id ?? null, branch: pr.head.ref, sha: pr.head.sha },
   };

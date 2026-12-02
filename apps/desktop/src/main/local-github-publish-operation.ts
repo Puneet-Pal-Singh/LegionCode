@@ -41,6 +41,9 @@ export type LocalGitHubPullRequest = {
   readonly number: number;
   readonly htmlUrl: string;
   readonly state: "open" | "closed";
+  readonly draft: boolean;
+  readonly title: string;
+  readonly body: string;
   readonly base: { readonly repositoryId: number | null; readonly branch: string; readonly sha: string };
   readonly head: { readonly repositoryId: number | null; readonly branch: string; readonly sha: string };
 };
@@ -238,7 +241,8 @@ async function verifyPullRequest(
   if (!numericId.safeParse(number).success) return { status: "indeterminate", stage: "pull_request" };
   const expectedUrl = ["https://github.com", plan.target.owner, plan.target.name, "pull", String(number)].join("/");
   const pr = await host.readPullRequest(plan.target, number, signal);
-  if (pr.number !== number || pr.htmlUrl !== expectedUrl || pr.state !== "open" ||
+  if (pr.number !== number || pr.htmlUrl !== expectedUrl || pr.state !== "open" || !pr.draft ||
+      pr.title !== plan.pullRequest.title || pr.body !== plan.pullRequest.body ||
       pr.base.repositoryId !== plan.target.repositoryId || pr.head.repositoryId !== plan.target.repositoryId ||
       pr.base.branch !== plan.base.branch || pr.base.sha !== plan.base.sha ||
       pr.head.branch !== plan.headBranch || pr.head.sha !== plan.commit.sha)
