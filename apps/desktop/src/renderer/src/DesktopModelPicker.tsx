@@ -392,6 +392,18 @@ export function DesktopModelPicker({
 }) {
   const { current } = controls;
   const selection = selectionOverride ?? controls.selection;
+  if (current && current.savedProviderIds.size > 0 && current.credentials.length === 0) {
+    return (
+      <button
+        type="button"
+        disabled={disabled || controls.saving}
+        onClick={onConnectProvider}
+        className="lc-composer-model-trigger inline-flex h-8 items-center rounded-lg px-2 text-sm font-medium text-neutral-400 hover:bg-neutral-800/70 hover:text-neutral-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-400"
+      >
+        Saved providers
+      </button>
+    );
+  }
   return (
     <ModelPickerPopover
       policy={DESKTOP_PROVIDER_POLICY}
