@@ -515,6 +515,27 @@ export class PostgresCredentialStore
       this.previousMasterKey,
     );
   }
+  /** The caller has already authorized the hosted workspace in this transaction.
+   * A direct saved API key is an inventory entry, never a custody or readiness proof.
+   */
+  static async listDirectApiKeyConnectionsWithin(client: SqlClient, userId: string, providerId: ProviderId) {
+    const result = await client.query<{ connection_id: string; label: string }>(
+      `SELECT id::text AS connection_id, LEFT(label, 160) AS label
+       FROM provider_credentials
+       WHERE user_id = $1 AND provider_id = $2 AND credential_kind = 'api_key'
+         AND status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL
+         AND connection_config_json IS NULL AND auth_owner_generation > 0 AND token_material_version > 0
+       ORDER BY created_at, id
+       LIMIT 201`,
+      [userId, providerId],
+    );
+    if (result.rows.length > 200) throw new Error("Saved harness connection limit exceeded");
+    return result.rows.map(({ connection_id, label }) => ({
+      connectionId: connection_id,
+      label: label.trim().slice(0, 160) || "Saved API key",
+    }));
+  }
+
   async listCredentialProviders(): Promise<ProviderId[]> {
     const result = await this.client.query<{ provider_id: string }>(
       "SELECT DISTINCT provider_id FROM provider_credentials WHERE user_id = $1 AND status = 'connected' AND deleted_at IS NULL ORDER BY provider_id",
