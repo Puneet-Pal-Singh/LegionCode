@@ -112,6 +112,7 @@ export function createLocalArtifactCommitComposition(
     let effect: NativeGitRefEffect | undefined;
     const original = own(() => commitOwned(command, {
       assertAdmissionOpen() {
+        if (stopping) throw unavailable();
         if (performance.now() >= deadline) throw deliveryUnconfirmed();
       },
       recordRefEffect(receipt) { effect = receipt; },
