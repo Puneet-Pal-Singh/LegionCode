@@ -1,7 +1,47 @@
-import type { NativeFilesystemExecution } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
-import { lstat, realpath, type FileHandle } from "node:fs/promises";
-import type { BigIntStats } from "node:fs";
+import type { NativeFilesystemExecution, NativeGitMetadataLayout } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import type { MacGitAuthority } from "./local-mac-git-execution.js";
+
+type CommonGitDirectoryIdentity = Readonly<{
+  device: bigint;
+  inode: bigint;
+  birthtimeNs?: bigint;
+}>;
+
+type CommonGitDirectoryAuthority = Readonly<{
+  directoryFd: number;
+  identity: CommonGitDirectoryIdentity;
+  signal: AbortSignal;
+  assertCurrent(): void;
+}>;
+
+type CommonGitDirectoryOperation<T> = (authority: CommonGitDirectoryAuthority) => Promise<{
+  result: T;
+  // Prove original resource closure even when the requested operation failed.
+  quiescent: true;
+  outputClosed: false;
+}>;
+
+export type WithCommonGitDirectory = <T>(operation: CommonGitDirectoryOperation<T>, signal?: AbortSignal) => Promise<T>;
+
+function commonGitDirectoryIdentity(layout: NativeGitMetadataLayout): CommonGitDirectoryIdentity {
+  // The validated v1 receipt ends with the ordinary .git directory, and v2
+  // ends with the linked worktree's common directory. Both use the same tuple.
+  const [device, inode, seconds, nanoseconds] = layout.identity.split(":").slice(-4);
+  if (!device || !inode || !seconds || !nanoseconds) throw new Error("Invalid common Git directory identity");
+  const birthtimeNs = BigInt(`0x${seconds}`) * 1_000_000_000n + BigInt(`0x${nanoseconds}`);
+  return Object.freeze({
+    device: BigInt(`0x${device}`),
+    inode: BigInt(`0x${inode}`),
+    ...(birthtimeNs !== 0n ? { birthtimeNs } : {}),
+  });
+}
+
+function matchesCommonGitDirectory(stat: BigIntStats, identity: CommonGitDirectoryIdentity): boolean {
+  return stat.isDirectory() && stat.dev === identity.device && stat.ino === identity.inode &&
+    (identity.birthtimeNs === undefined || stat.birthtimeNs === identity.birthtimeNs);
+}
 
 /** One grant-owner descriptor loan. Rejection is not proof of process closure. */
 export class LocalWorkspaceRootPin {
@@ -104,6 +144,97 @@ export class LocalWorkspaceRootPin {
     this.assertOwner();
     signal.throwIfAborted();
     return result;
+  }
+
+  /** Keep the common FD under the original grant owner through release checks and close. */
+  async withCommonGitDirectory<T>(
+    inspect: (signal: AbortSignal) => Promise<NativeGitMetadataLayout>,
+    retainDirectory: (directory: FileHandle) => void,
+    operation: CommonGitDirectoryOperation<T>,
+    operationSignal?: AbortSignal,
+  ): Promise<T> {
+    this.assertCurrent();
+    const signal = operationSignal ? AbortSignal.any([this.signal, operationSignal]) : this.signal;
+    signal.throwIfAborted();
+    const loan = this.borrowCommonGitDirectory(inspect, retainDirectory, operation, signal);
+    this.loans.add(loan);
+    try { return await loan; } finally { this.loans.delete(loan); }
+  }
+
+  private async borrowCommonGitDirectory<T>(
+    inspect: (signal: AbortSignal) => Promise<NativeGitMetadataLayout>,
+    retainDirectory: (directory: FileHandle) => void,
+    operation: CommonGitDirectoryOperation<T>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    await this.assertPathCurrent();
+    const original = await inspect(signal);
+    const identity = commonGitDirectoryIdentity(original);
+    const commonPath = original.commonDirectory;
+    const assertCurrent = () => {
+      this.assertCurrent();
+      signal.throwIfAborted();
+    };
+    assertCurrent();
+    const directory = await open(commonPath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const quarantine = () => {
+      this.state = "quarantined";
+      retainDirectory(directory);
+      this.retainQuarantined(this);
+    };
+    let borrowerActive = false;
+    let closureUnknown = false;
+    const assertAssociation = async () => {
+      assertCurrent();
+      const current = await inspect(signal);
+      if (current.kind !== original.kind || current.identity !== original.identity ||
+          current.gitDirectory !== original.gitDirectory || current.commonDirectory !== commonPath ||
+          current.backlinkPath !== original.backlinkPath) {
+        throw new Error("Common Git directory association changed");
+      }
+      const pathStat = await lstat(commonPath, { bigint: true });
+      const heldStat = await directory.stat({ bigint: true });
+      const canonicalPath = await realpath(commonPath);
+      await this.assertPathCurrent();
+      assertCurrent();
+      if (!matchesCommonGitDirectory(pathStat, identity) || !matchesCommonGitDirectory(heldStat, identity) ||
+          canonicalPath !== commonPath) {
+        throw new Error("Common Git directory changed during the operation");
+      }
+    };
+    let value: T;
+    try {
+      await assertAssociation();
+      assertCurrent();
+      borrowerActive = true;
+      closureUnknown = true;
+      const receipt = await operation(Object.freeze({
+        directoryFd: directory.fd,
+        identity,
+        signal,
+        assertCurrent: () => {
+          if (!borrowerActive) throw new Error("Common Git directory loan has ended");
+          assertCurrent();
+        },
+      }));
+      borrowerActive = false;
+      if (receipt?.quiescent !== true || receipt.outputClosed !== false) {
+        throw new Error("Common Git directory borrower did not prove physical closure");
+      }
+      closureUnknown = false;
+      await assertAssociation();
+      value = receipt.result;
+    } finally {
+      borrowerActive = false;
+      if (closureUnknown || this.quarantined) {
+        quarantine();
+      } else {
+        try { await directory.close(); }
+        catch (error) { quarantine(); throw error; }
+      }
+    }
+    assertCurrent();
+    return value;
   }
 
   close(): Promise<void> {

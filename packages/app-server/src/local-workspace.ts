@@ -27,7 +27,7 @@ import {
 } from "@repo/platform-protocol";
 import type { DefaultGitService } from "@repo/git-service";
 import type { VerifiedMacGitOptions } from "./local-mac-git-execution.js";
-import { LocalWorkspaceRootPin } from "./local-workspace-root-pin.js";
+import { LocalWorkspaceRootPin, type WithCommonGitDirectory } from "./local-workspace-root-pin.js";
 import { LocalWorkspaceMetadataResolver } from "./local-workspace-metadata-resolver.js";
 import { assertFilesystemWorkspaceIdentity, buildFilesystemWorkspaceGrant, readFilesystemWorkspaceIdentity } from "./local-filesystem-workspace.js";
 import { workspaceGrantFailure, type LocalWorkspaceGrantStage } from "./local-workspace-grant-error.js";
@@ -63,6 +63,8 @@ export interface LocalWorkspaceExecutionBinding {
   }) => Promise<NativeGitMetadataLayout>;
   /** Same held-pin loan; pass the Turn signal as its third argument. */
   readonly withRootAuthority: LocalWorkspaceRootPin["withRootAuthority"];
+  /** Trusted Native association loan. A common-directory writer must supply its own mutation fence. */
+  readonly withCommonGitDirectory?: WithCommonGitDirectory;
   /** Call only after all execution/capture children and pipes have quiesced. */
   close(): Promise<void>;
   readonly generation: number;
@@ -333,30 +335,43 @@ export class LocalWorkspaceService {
         );
       await this.assertStoredGrantCurrent(stored, generation, signal);
       const metadataIdentity = parseNativeGitMetadataIdentity(stored.gitMetadataIdentity);
+      const inspectMetadataLayout: LocalWorkspaceExecutionBinding["inspectMetadataLayout"] = async (input) => {
+        pin.assertSettlementCurrent();
+        const layout = await this.metadataResolver.inspect({
+          rootDirectory: pin.rootDirectory,
+          signal: input.signal,
+          observeExecution: input.observeExecution,
+          purpose: input.purpose,
+        });
+        pin.assertSettlementCurrent();
+        if (layout.identity !== metadataIdentity)
+          throw new Error("Retained Git metadata identity changed");
+        return layout;
+      };
+      const withCommonGitDirectory: WithCommonGitDirectory = (operation, operationSignal) => pin.withCommonGitDirectory(
+        async (loanSignal) => {
+          await this.assertStoredGrantCurrent(stored, generation, loanSignal);
+          const layout = await inspectMetadataLayout({
+            signal: loanSignal,
+            observeExecution: pin.observeNativeExecution,
+            purpose: "association",
+          });
+          await this.assertStoredGrantCurrent(stored, generation, loanSignal);
+          return layout;
+        },
+        (directory) => this.quarantinedHandles.add(directory),
+        operation,
+        operationSignal,
+      );
       return Object.freeze({
         workspace,
         filesystemRoot: stored.path,
         rootDirectory: pin.rootDirectory,
         observeNativeExecution: pin.observeNativeExecution,
         metadataIdentity,
-        inspectMetadataLayout: async (input: {
-          signal: AbortSignal;
-          observeExecution: (execution: NativeFilesystemExecution) => void;
-          purpose?: "association" | "mutation";
-        }) => {
-          pin.assertSettlementCurrent();
-          const layout = await this.metadataResolver.inspect({
-            rootDirectory: pin.rootDirectory,
-            signal: input.signal,
-            observeExecution: input.observeExecution,
-            purpose: input.purpose,
-          });
-          pin.assertSettlementCurrent();
-          if (layout.identity !== metadataIdentity)
-            throw new Error("Retained Git metadata identity changed");
-          return layout;
-        },
+        inspectMetadataLayout,
         withRootAuthority: pin.withRootAuthority,
+        ...(process.platform === "darwin" ? { withCommonGitDirectory } : {}),
         generation: generation.value,
         signal,
         close: () => pin.close(),
