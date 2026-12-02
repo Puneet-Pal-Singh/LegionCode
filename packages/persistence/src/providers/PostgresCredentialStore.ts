@@ -1,6 +1,8 @@
 import { PostgresPreferenceStore } from "./PostgresPreferenceStore.js";
 import { PostgresCredentialDefaultFence } from "./PostgresCredentialDefaultFence.js";
+import { PostgresProviderAuditLog } from "./PostgresProviderAuditLog.js";
 import {
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   CredentialAcquisitionSchema,
   CredentialSecretSchema,
   ProviderConnectionConfigSchema,
@@ -53,7 +55,13 @@ export class PostgresCredentialStore
   async reconnectCredential(
     input: SetCredentialInput,
     preferences: PreferenceStore,
+    cloudStorageConsent?: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ): Promise<ProviderCredentialRecord> {
+    if (
+      cloudStorageConsent !== undefined &&
+      cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT
+    )
+      throw new Error("Invalid Cloud credential storage consent");
     input = snapshotReconnectInput(input);
     this.authorize(input.userId);
     if (
@@ -149,6 +157,16 @@ export class PostgresCredentialStore
                   this.userId,
                   this.workspaceId,
                 ).bindCredentialSelection(selection, inserted.credentialId);
+              if (cloudStorageConsent !== undefined) {
+                const auditLog = new PostgresProviderAuditLog(client, this.userId, this.workspaceId);
+                await auditLog.appendAuditEvent({
+                  eventType: "connect",
+                  status: "success",
+                  providerId: inserted.providerId,
+                  credentialId: inserted.credentialId,
+                  metadataJson: JSON.stringify({ cloudStorageConsent }),
+                });
+              }
               return inserted;
             },
           );
