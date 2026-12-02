@@ -1,0 +1,122 @@
+import { dialog, type BrowserWindow } from "electron";
+import { mkdir, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
+import type { DesktopLocalPublicationCommand } from "../shared/local-publication";
+import type { LocalAppServerSupervisor } from "./local-app-server-supervisor";
+import {
+  createLocalGitHubPublishHost,
+  type DesktopLocalGitHubPublishHost,
+  type LocalGitHubPublishHostOptions,
+} from "./local-github-publish-host";
+import { createLocalReviewedCommitPublication } from "./local-reviewed-commit-publication";
+
+export class LocalPublicationController {
+  private active: { abort: AbortController; settled: Promise<unknown> } | null = null;
+  private host: DesktopLocalGitHubPublishHost | null = null;
+  private service: ReturnType<typeof createLocalReviewedCommitPublication> | null = null;
+  private closing = false;
+
+  constructor(
+    private readonly userData: string,
+    private readonly supervisor: LocalAppServerSupervisor,
+    private readonly withInstallationCredential?: LocalGitHubPublishHostOptions["withInstallationCredential"],
+  ) {}
+
+  async request(command: DesktopLocalPublicationCommand, window: BrowserWindow, windowCurrent: () => boolean) {
+    if (process.platform !== "darwin" || this.closing || this.active || !windowCurrent()) {
+      return { status: "unavailable" } as const;
+    }
+    if (command.type !== "reconcile-local-publication" && this.supervisor.getEnvironment().status !== "ready") {
+      return { status: "unavailable" } as const;
+    }
+    const abort = new AbortController();
+    const abortWindow = () => abort.abort();
+    window.once("closed", abortWindow);
+    const settled = this.dispatch(command, window, abort.signal, windowCurrent);
+    this.active = { abort, settled };
+    try {
+      return await settled;
+    } finally {
+      window.removeListener("closed", abortWindow);
+      this.active = null;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closing = true;
+    const active = this.active;
+    active?.abort.abort();
+    await active?.settled;
+    if (this.host && !await this.host.shutdown()) {
+      throw new Error("GitHub publishing resource closure is unconfirmed");
+    }
+  }
+
+  private async dispatch(
+    command: DesktopLocalPublicationCommand,
+    window: BrowserWindow,
+    signal: AbortSignal,
+    windowCurrent: () => boolean,
+  ) {
+    try {
+      const service = this.service ??= await this.createService();
+      signal.throwIfAborted();
+      if (!service || !windowCurrent()) return { status: "unavailable" } as const;
+      if (command.type === "local-publication-status") return { status: "available" } as const;
+      if (command.type === "reconcile-local-publication") return await service.reconcile(command.operationId, signal);
+      return await service.publish(command, async (plan, approvalSignal) => {
+        if (!windowCurrent() || approvalSignal.aborted) return false;
+        const choice = await dialog.showMessageBox(window, {
+          type: "question",
+          title: "Publish reviewed changes",
+          message: "Push this commit and open a draft pull request?",
+          detail: [
+            `GitHub repository: ${plan.target.owner}/${plan.target.name}`,
+            `GitHub account ID: ${plan.target.accountId}`,
+            `Base branch: ${plan.base.branch}`,
+            `New branch: ${plan.headBranch}`,
+            `Reviewed commit: ${plan.commit.sha}`,
+            `Pull request title: ${plan.pullRequest.title}`,
+          ].join("\n"),
+          buttons: ["Cancel", "Publish draft PR"],
+          defaultId: 0,
+          cancelId: 0,
+          signal: approvalSignal,
+        });
+        return choice.response === 1 && windowCurrent() && !approvalSignal.aborted;
+      }, signal);
+    } catch {
+      return { status: "unavailable" } as const;
+    }
+  }
+
+  private async createService() {
+    const withInstallationCredential = this.withInstallationCredential;
+    if (!withInstallationCredential) return null;
+    const homeDirectory = await realpath(homedir());
+    const userData = await realpath(this.userData);
+    const scratchParent = join(userData, "local-github-publish-scratch-v1");
+    await mkdir(scratchParent, { recursive: true, mode: 0o700 });
+    const gitExecutable = resolveTrustedMacGitExecutable();
+    for (const candidate of [
+      "/opt/homebrew/bin/gh",
+      "/usr/local/bin/gh",
+      join(homeDirectory, ".local", "bin", "gh"),
+    ]) {
+      try {
+        const host = await createLocalGitHubPublishHost({
+          gitExecutable, githubCliExecutable: await realpath(candidate), scratchParent, homeDirectory,
+          withInstallationCredential,
+        });
+        this.host = host;
+        return createLocalReviewedCommitPublication({
+          userData, host,
+          exportReviewedCommit: (request, signal) => this.supervisor.exportReviewedCommit(request, signal),
+        });
+      } catch { /* Continue to the next supported GitHub CLI location. */ }
+    }
+    return null;
+  }
+}

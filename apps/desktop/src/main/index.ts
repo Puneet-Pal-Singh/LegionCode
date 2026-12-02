@@ -28,6 +28,8 @@ import {
 import { createWindowOptions } from "./window-options";
 import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
+import { LocalPublicationController } from "./local-publication-controller";
+import { DesktopLocalPublicationCommandSchema } from "../shared/local-publication";
 import { DesktopCredentialVault } from "./desktop-credential-vault";
 import { DesktopHostedAccount } from "./hosted-account";
 import { resolveDesktopNativeHostBrokerConfiguration } from "./native-host-broker-composition";
@@ -65,6 +67,7 @@ let isQuitting = false;
 let shutdownPromise: Promise<void> | null = null;
 let desktopStartup: Promise<void> | null = null;
 let nativeHostSetup: DesktopNativeHostSetup | null = null;
+let localPublication: LocalPublicationController | null = null;
 let resolveLocalHostConfiguration: (() => Promise<LocalAppServerHostConfig>) | null = null;
 let localRuntimeRestart: Promise<void> | null = null;
 let environmentGeneration = 0;
@@ -241,6 +244,18 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
   throw new Error("Provider credential request was rejected");
 });
 handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
+  const publication = DesktopLocalPublicationCommandSchema.safeParse(value);
+  if (publication.success) {
+    const sender = event.sender;
+    const window = BrowserWindow.fromWebContents(sender);
+    const rendererUrl = expectedRendererUrls.get(sender.id);
+    if (!localPublication || !window || !rendererUrl || isQuitting || shutdownPromise) {
+      return { status: "unavailable" } as const;
+    }
+    return await localPublication.request(publication.data, window, () =>
+      !isQuitting && !shutdownPromise && !window.isDestroyed() &&
+      !sender.isDestroyed() && sender.getURL() === rendererUrl);
+  }
   let request: AppServerRequest;
   try {
     request = resolveDesktopAppServerRequest(
@@ -324,6 +339,7 @@ desktopStartup = app.whenReady().then(async () => {
   if (!isPrimaryInstance) return;
   hostedAccount = new DesktopHostedAccount();
   hostedAppServer = new DesktopHostedAppServer(hostedAccount);
+  localPublication = new LocalPublicationController(app.getPath("userData"), localAppServer);
   credentialVault = new DesktopCredentialVault(app.getPath("userData"), {
     isEncryptionAvailable: () =>
       safeStorage.isEncryptionAvailable() &&
@@ -430,7 +446,7 @@ app.on("before-quit", (event) => {
     pendingWorkspaceSelections.clear();
     const stopLocal = (desktopStartup ?? Promise.resolve()).catch(() => undefined).then(() =>
       Promise.all([nativeHostSetup?.close(), localAppServer.stop()]));
-    shutdownPromise = Promise.all([stopLocal, hostedAccount?.close()]).then(() => {
+    shutdownPromise = Promise.all([stopLocal, hostedAccount?.close(), localPublication?.close()]).then(() => {
       isQuitting = true;
       app.quit();
     }).catch(() => {

@@ -29,6 +29,7 @@ import {
   type DesktopApi,
   type DesktopBuildInfo,
 } from "../shared/desktop-api";
+import { DesktopLocalPublicationCommandSchema, DesktopLocalPublicationReplySchema } from "../shared/local-publication";
 
 const WorkspaceSelectionSchema = z
   .object({
@@ -84,6 +85,10 @@ const desktopApi: DesktopApi = {
     }
   },
   request: async (envelope) => {
+    const publication = DesktopLocalPublicationCommandSchema.safeParse(envelope);
+    if (publication.success) return DesktopLocalPublicationReplySchema.parse(
+      await ipcRenderer.invoke(APP_SERVER_REQUEST_CHANNEL, publication.data),
+    );
     const request = AppServerRequestSchema.parse(envelope);
     assertLocalAppServerRequestBudget(request);
     const response = AppServerResponseSchema.parse(
