@@ -13,7 +13,7 @@ import {
 import { collectLifecycleTurnDiffFiles, projectApprovalPresentation, type AppServerClient } from "@legioncode/sdk";
 import type { GetTurnDiffResponse, HostedSession } from "@repo/platform-protocol";
 import type { ApprovalDecisionKind, FileStatus } from "@repo/shared-types";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useDesktopHostedInputQueue, type DesktopHostedInputQueueControls, type DesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
 import { useDesktopHostedImagePreviews } from "./useDesktopHostedImagePreviews";
 
@@ -92,6 +92,28 @@ export function DesktopHostedConversation({
     },
   }), [scopeKey]);
   const { conversationTurns, projections, historyReady } = controller;
+  const committedArtifactLoader = useRef<((key: string, signal?: AbortSignal) => Promise<string>) | undefined>(undefined);
+  const loadArtifactContent = useMemo(() => {
+    if (!active || !enabled || !historyReady) return undefined;
+    async function load(key: string, signal?: AbortSignal): Promise<string> {
+      const assertCurrent = () => {
+        signal?.throwIfAborted();
+        if (committedArtifactLoader.current !== load) {
+          throw new DOMException("The cloud task changed before its saved file could load.", "AbortError");
+        }
+      };
+      assertCurrent();
+      // Main owns the original IPC read through settlement. An obsolete preview discards its result.
+      const result = await client.getCodeArtifactContent({ sessionId: session.id, key });
+      assertCurrent();
+      return result.content;
+    }
+    return load;
+  }, [active, client, enabled, historyReady, scopeKey, session.id]);
+  useLayoutEffect(() => {
+    committedArtifactLoader.current = loadArtifactContent;
+    return () => { committedArtifactLoader.current = undefined; };
+  }, [loadArtifactContent]);
   const latestSavedReview = useMemo(() => {
     if (!active || !historyReady) return null;
     for (let index = conversationTurns.length - 1; index >= 0; index--) {
@@ -228,7 +250,7 @@ export function DesktopHostedConversation({
         remediation="Load the saved image again from this hosted conversation."
         actionLabel="Retry image previews" onOpen={imagePreviews.retry} /> : null}</>}
     resolveHydratedImageSource={imagePreviews.resolveSource}
-    loadArtifactContent={undefined}
+    loadArtifactContent={loadArtifactContent}
     chatEntries={entries}
     hydrationStatus={controller.loading ? "loading" : controller.historyError ? "failed" : entries.length ? "readable" : "empty"}
     hydrationError={controller.historyError}
