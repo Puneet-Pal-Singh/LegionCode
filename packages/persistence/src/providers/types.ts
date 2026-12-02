@@ -7,6 +7,7 @@ import type {
   BYOKPreferences,
   BYOKPreferencesPatch,
   BYOKValidationMode,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ProviderConnectionConfig,
   ProviderId,
 } from "@repo/shared-types";
@@ -119,10 +120,13 @@ export interface CredentialSelectionSnapshot {
 }
 
 export interface CredentialStore extends CredentialConnectionStore {
-  /** Explicit Connect replaces a captured credential and its preference atomically. */
+  /** Explicit Connect replaces a captured credential and its preference atomically.
+   * When supplied, record Cloud storage consent in the same durable transaction.
+   */
   reconnectCredential(
     input: SetCredentialInput,
     preferences: PreferenceStore,
+    cloudStorageConsent?: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ): Promise<ProviderCredentialRecord>;
   getCredential(
     providerId: ProviderId,

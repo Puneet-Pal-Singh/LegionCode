@@ -19,6 +19,7 @@ import {
 import type {
   BYOKPreferences,
   BYOKPreferencesPatch,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ProviderId,
 } from "@repo/shared-types";
 import { CredentialEncryptionService } from "./credential-encryption.js";
@@ -61,7 +62,10 @@ export class MemoryCredentialStore
   async reconnectCredential(
     input: SetCredentialInput,
     preferences: PreferenceStore,
+    cloudStorageConsent?: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ): Promise<ProviderCredentialRecord> {
+    if (cloudStorageConsent !== undefined)
+      throw new Error("Durable Cloud credential storage consent audit is unavailable");
     input = snapshotReconnectInput(input);
     this.authorize(input.userId);
     if (
