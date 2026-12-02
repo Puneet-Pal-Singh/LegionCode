@@ -25,6 +25,7 @@ import { resolveWebProviderProductPolicy } from "../../lib/provider-product-poli
 import {
   HarnessConnectionSettings,
   ProviderIcon,
+  type HarnessConnectionLoader,
   type HarnessConnectionSettingsProps,
 } from "@legioncode/client-ui";
 import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
@@ -34,16 +35,19 @@ import { formatModelDisplayName } from "../provider/modelDisplayName.js";
 import { ArchivedChatsSettings } from "./ArchivedChatsSettings.js";
 import { HooksSettingsPanel } from "./HooksSettingsPanel.js";
 import type { ProviderModelOption } from "../../services/api/providerClient.js";
-import type { HookSettingsAuditReadModel } from "@legioncode/sdk";
+import type { AppServerClient, HookSettingsAuditReadModel } from "@legioncode/sdk";
 
 const WEB_PROVIDER_POLICY = resolveWebProviderProductPolicy();
 const DISCONNECT_TOAST_DURATION_MS = 4_000;
+
+type HarnessConnectionSettingsClientWithInventory =
+  NonNullable<HarnessConnectionSettingsProps["client"]> & Pick<AppServerClient, "listHarnessConnections">;
 
 interface SettingsDialogProps {
   isOpen: boolean;
   runId?: string;
   workspaceId?: string | null;
-  harnessClient?: HarnessConnectionSettingsProps["client"];
+  harnessClient?: HarnessConnectionSettingsClientWithInventory | null;
   harnessScope?: HarnessConnectionSettingsProps["scope"];
   harnessAccountId?: string | null;
   hookAudits?: readonly HookSettingsAuditReadModel[];
@@ -110,6 +114,44 @@ export function SettingsDialog({
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
   const [harnessAttached, setHarnessAttached] = useState(false);
+  const harnessWorkspaceId = harnessScope?.workspaceId;
+  const harnessEnvironmentId = harnessScope?.environmentId;
+  const loadHarnessConnections = useMemo((): HarnessConnectionLoader | undefined => {
+    const client = harnessClient;
+    const list = client?.listHarnessConnections;
+    if (!client || !list || !harnessAccountId || !harnessWorkspaceId || !harnessEnvironmentId) return undefined;
+    return async (scope) => {
+      if (scope.placement !== "cloud" || scope.workspaceId !== harnessWorkspaceId ||
+          scope.environmentId !== harnessEnvironmentId) {
+        throw new Error("Cloud connection inventory scope changed");
+      }
+      const result = await list.call(client, {
+        workspaceId: scope.workspaceId,
+        environmentId: scope.environmentId,
+        harness: scope.harness,
+      });
+      if (result.workspaceId !== scope.workspaceId || result.environmentId !== scope.environmentId ||
+          result.harness !== scope.harness) {
+        throw new Error("Cloud connection inventory scope changed");
+      }
+      if (result.availability === "unavailable") {
+        return {
+          scope,
+          availability: "unavailable",
+          reason: result.reason ?? "Cloud connections are unavailable for this harness.",
+        };
+      }
+      return {
+        scope,
+        connections: result.connections.filter((connection) => connection.status === "saved").map((connection) => ({
+          connectionId: connection.connectionId,
+          label: connection.label,
+          provider: connection.providerId,
+          authKind: connection.credentialKind,
+        })),
+      };
+    };
+  }, [harnessAccountId, harnessClient, harnessEnvironmentId, harnessWorkspaceId]);
   const mountHarnessSettings = useCallback(
     (slot: HTMLDivElement | null) => {
       if (slot) slot.appendChild(harnessContainer);
@@ -516,6 +558,7 @@ export function SettingsDialog({
           client={harnessClient}
           scope={harnessScope}
           placement="cloud"
+          loadConnections={loadHarnessConnections}
           active={
             isOpen && activeSection === "general" && harnessAttached &&
             Boolean(harnessClient && harnessScope)

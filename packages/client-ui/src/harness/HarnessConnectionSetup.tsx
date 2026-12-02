@@ -20,13 +20,18 @@ export type HarnessConnectionQuery = HarnessStatusRequest & {
   harness: HarnessKind;
 };
 
-/** Returns only eligible, display-safe connections for the exact requested scope. */
+type ConnectionInventory = { scope: HarnessConnectionQuery } & (
+  | {
+      availability?: "available";
+      connections: readonly HarnessConnectionOption[];
+    }
+  | { availability: "unavailable"; reason: string }
+);
+
+/** Returns display-safe connections or an availability reason for the requested scope. */
 export type HarnessConnectionLoader = (
   query: HarnessConnectionQuery,
-) => Promise<{
-  scope: HarnessConnectionQuery;
-  connections: readonly HarnessConnectionOption[];
-}>;
+) => Promise<ConnectionInventory>;
 
 export const harnessLabels: Record<HarnessKind, string> = {
   codex: "Codex",
@@ -44,6 +49,34 @@ export const harnessControlClass =
   "rounded-md border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface)] px-2 py-1 text-[var(--lc-color-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--lc-color-accent)] disabled:opacity-50";
 
 type ConnectionChoice = { harness: HarnessKind; connectionId: string };
+
+function matchesQuery(a: HarnessConnectionQuery, b: HarnessConnectionQuery) {
+  return (
+    a.workspaceId === b.workspaceId &&
+    a.environmentId === b.environmentId &&
+    a.placement === b.placement &&
+    a.harness === b.harness
+  );
+}
+
+function validConnections(connections: readonly HarnessConnectionOption[]) {
+  const ids = new Set<string>();
+  for (const option of connections) {
+    const id = HarnessSetupRequestSchema.shape.connectionId.safeParse(
+      option.connectionId,
+    );
+    if (
+      !id.success ||
+      id.data !== option.connectionId ||
+      ids.has(option.connectionId) ||
+      !option.label.trim() ||
+      !option.provider.trim() ||
+      !Object.hasOwn(authLabels, option.authKind)
+    ) return false;
+    ids.add(option.connectionId);
+  }
+  return true;
+}
 
 interface Props {
   scope: HarnessStatusRequest;
@@ -70,9 +103,9 @@ export function HarnessConnectionSetup({
   const [selected, setSelected] = useState<ConnectionChoice | null>(null);
   const [loaded, setLoaded] = useState<{
     loader: HarnessConnectionLoader;
-    harness: HarnessKind;
+    query: HarnessConnectionQuery;
     refresh: number;
-    connections: readonly HarnessConnectionOption[] | null;
+    inventory: ConnectionInventory | null;
   } | null>(null);
   const { workspaceId, environmentId } = scope;
 
@@ -86,41 +119,20 @@ export function HarnessConnectionSetup({
     const query = { workspaceId, environmentId, placement, harness };
 
     async function load() {
-      let connections: readonly HarnessConnectionOption[] | null = null;
+      let inventory: ConnectionInventory | null = null;
       try {
         const result = await loadConnections(query);
         if (
-          result.scope.workspaceId === workspaceId &&
-          result.scope.environmentId === environmentId &&
-          result.scope.placement === placement &&
-          result.scope.harness === harness
-        ) {
-          const ids = new Set<string>();
-          connections = result.connections;
-          for (const option of connections) {
-            const request =
-              HarnessSetupRequestSchema.shape.connectionId.safeParse(
-                option.connectionId,
-              );
-            if (
-              !request.success ||
-              request.data !== option.connectionId ||
-              ids.has(option.connectionId) ||
-              !option.label.trim() ||
-              !option.provider.trim() ||
-              !Object.hasOwn(authLabels, option.authKind)
-            ) {
-              connections = null;
-              break;
-            }
-            ids.add(option.connectionId);
-          }
-        }
+          matchesQuery(result.scope, query) &&
+          (result.availability === "unavailable"
+            ? Boolean(result.reason.trim())
+            : validConnections(result.connections))
+        ) inventory = result;
       } catch {
-        connections = null;
+        // A failed request is distinct from a scoped unavailable result.
       }
-      if (current && harness)
-        setLoaded({ loader: loadConnections, harness, refresh, connections });
+      if (current)
+        setLoaded({ loader: loadConnections, query, refresh, inventory });
     }
 
     void load();
@@ -138,12 +150,18 @@ export function HarnessConnectionSetup({
   ]);
 
   const result =
-    loaded?.harness === harness &&
+    harness &&
+    loaded &&
+    matchesQuery(loaded.query, { workspaceId, environmentId, placement, harness }) &&
     loaded.loader === loadConnections &&
     loaded.refresh === refresh
       ? loaded
       : null;
-  const choices = result?.connections ?? [];
+  const inventory = result?.inventory;
+  const choices =
+    inventory && inventory.availability !== "unavailable"
+      ? inventory.connections
+      : [];
   const selection =
     selected?.harness === harness &&
     choices.some((option) => option.connectionId === selected.connectionId)
@@ -176,12 +194,14 @@ export function HarnessConnectionSetup({
       {harness && !result ? (
         <p role="status">Loading saved connections…</p>
       ) : null}
-      {result?.connections === null ? (
+      {inventory === null ? (
         <p role="alert">
           Saved connections could not be loaded. Refresh to try again.
         </p>
       ) : null}
-      {result?.connections?.length === 0 ? (
+      {inventory?.availability === "unavailable" ? (
+        <p role="status">{inventory.reason}</p>
+      ) : inventory && choices.length === 0 ? (
         <p>No eligible saved connections for this harness.</p>
       ) : null}
       {choices.length > 0 ? (
