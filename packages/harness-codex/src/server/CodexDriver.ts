@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { isAbsolute } from "node:path";
-import type {
-  HarnessDriver,
-  HarnessLiveSession,
+import {
+  pinHarnessExecutable,
+  type HarnessDriver,
+  type HarnessLiveSession,
 } from "@repo/harness-core/server";
 import {
   HarnessSessionSchema,
@@ -112,14 +112,21 @@ export class CodexDriver implements HarnessDriver {
       host.environment,
       this.options.modelProvider ?? "openai",
     );
-    const digest = createHash("sha256")
-      .update(await readFile(this.executable))
-      .digest("hex");
-    if (digest !== runtimePin.binarySha256)
+    let binary: Awaited<ReturnType<typeof pinHarnessExecutable>>;
+    try {
+      binary = await pinHarnessExecutable(
+        this.executable,
+        { size: runtimePin.binarySize, sha256: runtimePin.binarySha256 },
+        signal,
+      );
+      await binary.assertCurrent();
+    } catch {
+      if (signal.aborted) throw new Error("Codex opening interrupted");
       throw new Error("Codex executable pin mismatch");
+    }
     if (signal.aborted) throw new Error("Codex opening interrupted");
     const child = await host.launch({
-      executable: this.executable,
+      executable: binary.path,
       args: authentication.launchArgs(),
       // API-key login sends the bound key over private stdio after initialization.
       omitEnvironment: ["OPENAI_API_KEY"],
