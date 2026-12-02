@@ -231,10 +231,10 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
   }
   if (command.operation === "import-legacy") {
     try {
-      const count = store.importLegacyCredentials();
-      return count === null
+      const result = store.importLegacyCredentials();
+      return result === null
         ? { legacyImport: "not_available" } as const
-        : { legacyImport: "imported", count } as const;
+        : { legacyImport: "import-result", ...result } as const;
     } catch {
       // An OS denial must not expose diagnostics or decrypted material to the renderer.
       return { legacyImport: "failed" } as const;
@@ -360,14 +360,14 @@ desktopStartup = app.whenReady().then(async () => {
   localPublication = new LocalPublicationController(
     app.getPath("userData"), localAppServer, new LocalPublicationCredentials(hostedAccount),
   );
-  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"), (ciphertext) => {
+  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"), () => {
     // Only the explicit legacy import invokes this callback.
     if (!safeStorage.isEncryptionAvailable() ||
         (process.platform === "linux" &&
           !["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(safeStorage.getSelectedStorageBackend()))) {
       throw new Error("Legacy provider credential decryption is unavailable");
     }
-    return safeStorage.decryptString(ciphertext);
+    return (ciphertext) => safeStorage.decryptString(ciphertext);
   });
   const appData = realpathSync(app.getPath("appData"));
   let nativeWriterFenceDirectory: string | undefined;

@@ -98,7 +98,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
   // The primary Electron instance owns mutations. Each admitted mutation fences older leases.
   private mutationRevision = 0;
 
-  constructor(userData: string, private readonly decryptLegacy: LegacyCredentialDecrypt) {
+  constructor(userData: string, private readonly openLegacyDecrypt: () => LegacyCredentialDecrypt) {
     this.directory = join(userData, "provider-credentials");
     this.legacyPath = join(this.directory, "credentials.enc.json");
   }
@@ -109,19 +109,25 @@ export class DesktopProviderCredentialStore implements CredentialVault {
   }
 
   /** Called only by the explicit Settings action. The original vault stays untouched. */
-  importLegacyCredentials(): number | null {
+  importLegacyCredentials(): { count: number; remaining: number } | null {
     if (!hasLegacyCredentialFile(this.legacyPath)) return null;
     this.assertCanDeliver();
-    const excluded = this.withDatabase((database) =>
-      legacyImportCompleted(database) ? null : legacyImportExcludedProviders(database));
-    if (!excluded) return null;
+    // The passive Settings status initialized this connection before offering
+    // import. An unsuccessful action must never create or upgrade a database.
+    const database = this.database;
+    if (!database) throw credentialStoreUnavailable();
+    if (legacyImportCompleted(database)) return null;
+    const excluded = legacyImportExcludedProviders(database);
 
-    // A denied OS prompt keeps the SQLite connection, rows and lease revision.
-    const { records, sourceHash } = readLegacyCredentials(
-      this.legacyPath, this.decryptLegacy, (providerId) => !excluded.has(providerId),
+    const batch = readLegacyCredentials(
+      this.legacyPath, this.openLegacyDecrypt, (providerId) => !excluded.has(providerId),
     );
-    if (!sourceHash) return null;
+    if (!batch) return null;
+    const { records, sourceHash, remaining } = batch;
+    if (!records.length) return { count: 0, remaining };
+
     this.assertCanDeliver();
+    if (this.database !== database) throw credentialStoreUnavailable();
     const count = this.withDatabase((database) => inTransaction(database, () => {
       if (legacyImportCompleted(database)) return null;
       const current = legacyImportExcludedProviders(database);
@@ -131,14 +137,17 @@ export class DesktopProviderCredentialStore implements CredentialVault {
         insertCredential(database, reference, credential);
         imported += 1;
       }
-      database.prepare(`
-        INSERT INTO legacy_import (id, source_hash) VALUES (1, ?)
-        ON CONFLICT (id) DO UPDATE SET source_hash = excluded.source_hash
-      `).run(sourceHash);
+      if (imported > 0 && remaining === 0) {
+        database.prepare(`
+          INSERT INTO legacy_import (id, source_hash) VALUES (1, ?)
+          ON CONFLICT (id) DO UPDATE SET source_hash = excluded.source_hash
+        `).run(sourceHash);
+      }
       return imported;
     }));
-    if (count) this.mutationRevision += 1;
-    return count;
+    if (count === null) return null;
+    if (count > 0) this.mutationRevision += 1;
+    return { count, remaining };
   }
 
   async status(providerId: ProviderId): Promise<"present" | "missing" | "unavailable"> {

@@ -5,25 +5,25 @@ import { z } from "zod";
 import {
   credentialStoreUnavailable,
   newCredentialReference,
-  parseCredentialProvider,
   parseCredentialReference,
   parseCredentialValue,
 } from "./desktop-provider-credential-record";
+import type { RuntimeCredentialReference, RuntimeProviderCredential } from "./runtime-credentials";
 
 const MAX_VAULT_BYTES = 128 * 1024;
 const ciphertextSchema = z.string().min(1).max(32_768).regex(/^[A-Za-z0-9+/]+=*$/);
-const vaultSchema = z.discriminatedUnion("version", [
-  z.object({ version: z.literal(1), credentials: z.record(ProviderIdSchema, ciphertextSchema) }).strict(),
-  z.object({
-    version: z.literal(2),
-    credentials: z.record(ProviderIdSchema, z.object({
-      ciphertext: ciphertextSchema,
-      connectionId: z.string(),
-      ownerGeneration: z.number(),
-      tokenMaterialVersion: z.number(),
-    }).strict()),
-  }).strict(),
-]);
+const v2EntrySchema = z.object({
+  ciphertext: ciphertextSchema,
+  connectionId: z.string(),
+  ownerGeneration: z.number(),
+  tokenMaterialVersion: z.number(),
+}).strict();
+const vaultSchema = z.object({
+  version: z.union([z.literal(1), z.literal(2)]),
+  credentials: z.custom<Record<string, unknown>>(
+    (value) => typeof value === "object" && value !== null && !Array.isArray(value),
+  ),
+}).strict();
 
 export type LegacyCredentialDecrypt = (ciphertext: Buffer) => string;
 
@@ -71,26 +71,58 @@ function fingerprint(contents: Buffer): string {
 
 export function readLegacyCredentials(
   path: string,
-  decrypt: LegacyCredentialDecrypt,
+  openDecrypt: () => LegacyCredentialDecrypt,
   include: (providerId: ProviderId) => boolean,
 ) {
   const contents = readLegacyVault(path);
-  if (!contents) return { sourceHash: null, records: [] };
+  if (!contents) return null;
   const vault = vaultSchema.parse(JSON.parse(contents.toString("utf8")));
-  const records = Object.entries(vault.credentials).flatMap(([rawProviderId, entry]) => {
-    const providerId = parseCredentialProvider(rawProviderId);
-    if (!include(providerId)) return [];
-    const reference = typeof entry === "string"
-      ? newCredentialReference(providerId)
-      : parseCredentialReference({
-        providerId,
-        connectionId: entry.connectionId,
-        ownerGeneration: entry.ownerGeneration,
-        tokenMaterialVersion: entry.tokenMaterialVersion,
-      });
-    const ciphertext = typeof entry === "string" ? entry : entry.ciphertext;
-    const value: unknown = JSON.parse(decrypt(Buffer.from(ciphertext, "base64")));
-    return [{ reference, credential: parseCredentialValue(providerId, value) }];
-  });
-  return { sourceHash: fingerprint(contents), records };
+  const candidates: { reference: RuntimeCredentialReference; ciphertext: string }[] = [];
+  let remaining = 0;
+  for (const [rawProviderId, entry] of Object.entries(vault.credentials)) {
+    const provider = ProviderIdSchema.safeParse(rawProviderId);
+    if (!provider.success) {
+      remaining += 1;
+      continue;
+    }
+    const providerId = provider.data;
+    if (!include(providerId)) continue;
+    try {
+      if (vault.version === 1) {
+        candidates.push({
+          reference: newCredentialReference(providerId),
+          ciphertext: ciphertextSchema.parse(entry),
+        });
+      } else {
+        const { ciphertext, ...identity } = v2EntrySchema.parse(entry);
+        candidates.push({ reference: parseCredentialReference({ providerId, ...identity }), ciphertext });
+      }
+    } catch {
+      remaining += 1;
+    }
+  }
+
+  const records: { reference: RuntimeCredentialReference; credential: RuntimeProviderCredential }[] = [];
+  const sourceHash = fingerprint(contents);
+  if (!candidates.length) return { sourceHash, records, remaining };
+
+  let decrypt: LegacyCredentialDecrypt;
+  try {
+    decrypt = openDecrypt();
+  } catch {
+    // An unavailable OS key store and a denied prompt can have the same shape.
+    // Do not attempt individual reads again until the user repeats the action.
+    return { sourceHash, records, remaining: remaining + candidates.length };
+  }
+  for (const { reference, ciphertext } of candidates) {
+    try {
+      const value: unknown = JSON.parse(decrypt(Buffer.from(ciphertext, "base64")));
+      records.push({ reference, credential: parseCredentialValue(reference.providerId, value) });
+    } catch {
+      // A corrupt ciphertext or an opaque decrypt error cannot invalidate an
+      // independently validated key from the same explicit import.
+      remaining += 1;
+    }
+  }
+  return { sourceHash, records, remaining };
 }
