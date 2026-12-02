@@ -110,56 +110,27 @@ static bool original_scope(int fence, int root, int directory,
 
 #include "legioncode-host-setup-writer.h"
 
-/* Resolve only an exact immutable U record. The canonical codec subsequently
- * revalidates it under its own byte1 serializer before asserting/completing it.
- * No newly read record supplies privileged cleanup authority. */
-static bool find_resource(int fence, const lc_host_writer_binding *binding,
-                          const lc_host_wal_scope *scope, lc_child_intent *intent) {
-  uint64_t now;
-  if (!lc_clock(&now)) return false;
-  uint64_t deadline = now + 4000;
-  if (!lc_journal_lock(fence, deadline, false)) return false;
-  lc_intent_log log; bool found = false, okay = false;
-  if (!lc_log_read(fence, &log, false)) goto unlock;
-  if (!lc_host_log_binding(fence, &scope->header, &log, binding->actor_uid)) goto out;
-  for (size_t i = 1; i < log.count; ++i) {
-    const lc_child_intent *record = &log.intents[i];
-    if (record->bytes[8] != 'U' || lc_get32(record->bytes + 112) != binding->actor_uid ||
-        lc_get32(record->bytes + 116) != binding->execution_uid ||
-        memcmp(record->bytes + 128, scope->binding, 32) ||
-        memcmp(record->bytes + 160, scope->reservation, 32) ||
-        memcmp(record->bytes + 192, binding->capability_sha256, 32)) continue;
-    if (found) goto out;
-    *intent = *record; found = true;
-  }
-  okay = found;
-out:
-  lc_log_free(&log);
-unlock:
-  if (!lc_journal_lock(fence, deadline, true)) okay = false;
-  return okay;
+static bool host_resource_action(int fence, int root, int directory,
+                                 const lc_host_writer_binding *binding, lc_host_wal_action action) {
+  lc_host_wal_scope scope;
+  return original_scope(fence, root, directory, binding, &scope) &&
+    lc_host_resource_action(fence, &scope.header, binding->actor_uid, binding->execution_uid,
+      scope.binding, scope.reservation, binding->capability_sha256, action);
 }
 
 bool lc_writer_host_resource_prepare(int fence, int root, int directory,
                                      const lc_host_writer_binding *binding) {
-  lc_host_wal_scope scope; lc_child_intent intent;
-  return original_scope(fence, root, directory, binding, &scope) &&
-    lc_host_resource_begin(fence, &scope.header, binding->actor_uid, binding->execution_uid,
-      scope.binding, scope.reservation, binding->capability_sha256, &intent);
+  return host_resource_action(fence, root, directory, binding, LC_HOST_WAL_PREPARE);
 }
 
 bool lc_writer_host_resource_assert(int fence, int root, int directory,
                                     const lc_host_writer_binding *binding) {
-  lc_host_wal_scope scope; lc_child_intent intent;
-  return original_scope(fence, root, directory, binding, &scope) &&
-    find_resource(fence, binding, &scope, &intent) && lc_host_resource_assert(fence, &scope.header, &intent);
+  return host_resource_action(fence, root, directory, binding, LC_HOST_WAL_ASSERT);
 }
 
 bool lc_writer_host_resource_complete(int fence, int root, int directory,
                                       const lc_host_writer_binding *binding) {
-  lc_host_wal_scope scope; lc_child_intent intent;
-  return original_scope(fence, root, directory, binding, &scope) &&
-    find_resource(fence, binding, &scope, &intent) && lc_host_resource_complete(fence, &scope.header, &intent);
+  return host_resource_action(fence, root, directory, binding, LC_HOST_WAL_COMPLETE);
 }
 #else
 bool lc_writer_host_resource_prepare(int fence, int root, int directory, const lc_host_writer_binding *binding) {
