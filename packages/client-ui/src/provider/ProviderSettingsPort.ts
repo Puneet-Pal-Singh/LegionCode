@@ -29,6 +29,12 @@ export interface ProviderSettingsPort {
     pending: boolean;
     unlock(): Promise<void>;
   };
+  legacyCredentialImport?: {
+    available: boolean;
+    pending: boolean;
+    notice: { message: string; failed: boolean } | null;
+    importExisting(): Promise<void>;
+  };
   providerModels: Record<string, ProviderSettingsModel[]>;
   manageProviderModels: Record<string, ProviderSettingsModel[]>;
   visibleModelIds: Record<string, Set<string>>;
