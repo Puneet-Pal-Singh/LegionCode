@@ -93,6 +93,7 @@ export async function issueGitHubInstallationCredential(input: {
   requireCurrentSession: () => Promise<void>;
   beforeMint: () => Promise<void>;
   retainMinted: (token: string, expiresAt: number) => Promise<void>;
+  retainForCleanup: (token: string, expiresAt: number) => Promise<void>;
 }): Promise<InstalledCredential> {
   const { configuration, target, oauthToken, sessionScopes, env, signal } = input;
   const repoPath = "/repos/" + target.owner + "/" + target.name;
@@ -132,14 +133,19 @@ export async function issueGitHubInstallationCredential(input: {
   const now = Date.now();
   const knownExpiry = expiresAt !== null && expiresAt > now &&
     expiresAt <= now + ONE_HOUR_MS + CLOCK_SKEW_MS ? expiresAt : null;
+  // Bound even a malformed expiry using the original receipt time and the
+  // installation credential's documented one-hour lifetime.
+  const reclaimExpiry = knownExpiry ?? now + ONE_HOUR_MS + CLOCK_SKEW_MS;
   try {
-    // Custody takes the original bearer before any further network or validation.
-    // A bearer was returned by the mint endpoint. Its documented one-hour
-    // lifetime is also bounded by this receipt time if expiry metadata is invalid.
-    await input.retainMinted(token, knownExpiry ?? now + ONE_HOUR_MS + CLOCK_SKEW_MS);
+    await input.retainMinted(token, reclaimExpiry);
   } catch (error) {
-    // A failed handoff can leave this as the last known bearer owner.
-    await revokeGitHubInstallationCredential(token);
+    // Custody may have failed before the bearer was written. Keep the original
+    // in memory through a direct revoke and one emergency custody attempt.
+    try {
+      await revokeGitHubInstallationCredential(token);
+    } catch {
+      await input.retainForCleanup(token, reclaimExpiry);
+    }
     throw error;
   }
   if (!metadata.success || knownExpiry === null || token.length > 1_024)

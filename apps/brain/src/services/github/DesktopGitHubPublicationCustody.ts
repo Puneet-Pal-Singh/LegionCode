@@ -57,7 +57,8 @@ type Binding = { identity: Identity; target: Target };
 type BearerState = Binding & Timed & Bearer & { phase: "held" | "offered" | "armed" | "revoking" };
 type RecordState =
   | (Binding & Timed & { phase: "reserved" | "minting" })
-  | (Binding & { phase: "closed" | "mint_unknown" })
+  | (Binding & { phase: "closed" })
+  | (Binding & { phase: "mint_unknown"; vendorExpiryUpperBound?: number })
   | BearerState;
 
 export function desktopGitHubCustodyReady(env: Env): boolean {
@@ -151,6 +152,7 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
             };
           })) throw new Error("Unable to retain the original GitHub credential");
         },
+        retainForCleanup: (token, expiresAt) => this.retainForCleanup(binding, key, token, expiresAt),
       });
       const offered = await this.change((old) => old?.phase === "held" && old.dueAt > Date.now() && !signal.aborted ? {
         ...old, phase: "offered",
@@ -165,6 +167,32 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
       });
     } catch (error) {
       await this.reclaim(true);
+      throw error;
+    }
+  }
+
+  private async retainForCleanup(binding: Binding, key: Buffer, token: string, expiresAt: number): Promise<void> {
+    try {
+      const sealed = sealToken(key, binding, token);
+      const retained = await this.change((old) => {
+        if (!old || !sameBinding(old, binding)) return null;
+        if (old.phase === "closed") return old;
+        if (old.phase === "held" || old.phase === "revoking") {
+          if (unsealToken(key, old, old.sealed) !== token) return null;
+          return { ...old, phase: "revoking", dueAt: Date.now() };
+        }
+        if (old.phase !== "minting" && old.phase !== "mint_unknown") return null;
+        return { ...binding, phase: "revoking", sealed, expiresAt, dueAt: Date.now() };
+      });
+      if (!retained) throw new Error("Unable to reclaim the original GitHub credential");
+    } catch (error) {
+      // If encrypted custody still fails, preserve any observed lifetime bound.
+      // A bound on its own never turns an unknown mint into a positive close.
+      await this.change((old) => {
+        if (!old || !sameBinding(old, binding) ||
+            (old.phase !== "minting" && old.phase !== "mint_unknown")) return null;
+        return { ...binding, phase: "mint_unknown", vendorExpiryUpperBound: expiresAt + expirySkewMs };
+      }).catch(() => undefined);
       throw error;
     }
   }
@@ -260,6 +288,12 @@ function sameIdentity(left: Identity, right: Identity): boolean {
   return left.userId === right.userId && left.operationId === right.operationId &&
     left.sessionHash === right.sessionHash && left.requestKeyHash === right.requestKeyHash &&
     left.grantHash === right.grantHash;
+}
+
+function sameBinding(left: Binding, right: Binding): boolean {
+  return sameIdentity(left.identity, right.identity) &&
+    left.target.accountId === right.target.accountId && left.target.repositoryId === right.target.repositoryId &&
+    left.target.owner === right.target.owner && left.target.name === right.target.name;
 }
 
 function custodyKey(env: Env): Buffer | null {
