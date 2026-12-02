@@ -4,16 +4,17 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
 import type { DesktopLocalPublicationCommand } from "../shared/local-publication";
+import type { HostedRequestScope } from "../shared/hosted-request";
 import type { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import {
   createLocalGitHubPublishHost,
   type DesktopLocalGitHubPublishHost,
-  type LocalGitHubPublishHostOptions,
 } from "./local-github-publish-host";
+import type { LocalPublicationCredentials } from "./local-publication-credentials";
 import { createLocalReviewedCommitPublication } from "./local-reviewed-commit-publication";
 
 export class LocalPublicationController {
-  private active: { abort: AbortController; settled: Promise<unknown> } | null = null;
+  private active: { abort: AbortController; settled: Promise<unknown>; scope: HostedRequestScope } | null = null;
   private host: DesktopLocalGitHubPublishHost | null = null;
   private service: ReturnType<typeof createLocalReviewedCommitPublication> | null = null;
   private closing = false;
@@ -21,7 +22,7 @@ export class LocalPublicationController {
   constructor(
     private readonly userData: string,
     private readonly supervisor: LocalAppServerSupervisor,
-    private readonly withInstallationCredential?: LocalGitHubPublishHostOptions["withInstallationCredential"],
+    private readonly credentials: LocalPublicationCredentials,
   ) {}
 
   async request(command: DesktopLocalPublicationCommand, window: BrowserWindow, windowCurrent: () => boolean) {
@@ -31,11 +32,13 @@ export class LocalPublicationController {
     if (command.type !== "reconcile-local-publication" && this.supervisor.getEnvironment().status !== "ready") {
       return { status: "unavailable" } as const;
     }
+    const scope = this.credentials.currentScope();
+    if (!scope) return { status: "unavailable" } as const;
     const abort = new AbortController();
     const abortWindow = () => abort.abort();
     window.once("closed", abortWindow);
-    const settled = this.dispatch(command, window, abort.signal, windowCurrent);
-    this.active = { abort, settled };
+    const settled = Promise.resolve().then(() => this.dispatch(command, scope, window, abort.signal, windowCurrent));
+    this.active = { abort, settled, scope };
     try {
       return await settled;
     } finally {
@@ -56,6 +59,7 @@ export class LocalPublicationController {
 
   private async dispatch(
     command: DesktopLocalPublicationCommand,
+    scope: HostedRequestScope,
     window: BrowserWindow,
     signal: AbortSignal,
     windowCurrent: () => boolean,
@@ -64,7 +68,10 @@ export class LocalPublicationController {
       const service = this.service ??= await this.createService();
       signal.throwIfAborted();
       if (!service || !windowCurrent()) return { status: "unavailable" } as const;
-      if (command.type === "local-publication-status") return { status: "available" } as const;
+      if (command.type === "local-publication-status") {
+        const available = await this.credentials.available(scope, signal);
+        return { status: available && windowCurrent() ? "available" : "unavailable" } as const;
+      }
       if (command.type === "reconcile-local-publication") return await service.reconcile(command.operationId, signal);
       return await service.publish(command, async (plan, approvalSignal) => {
         if (!windowCurrent() || approvalSignal.aborted) return false;
@@ -93,8 +100,6 @@ export class LocalPublicationController {
   }
 
   private async createService() {
-    const withInstallationCredential = this.withInstallationCredential;
-    if (!withInstallationCredential) return null;
     const homeDirectory = await realpath(homedir());
     const userData = await realpath(this.userData);
     const scratchParent = join(userData, "local-github-publish-scratch-v1");
@@ -108,7 +113,11 @@ export class LocalPublicationController {
       try {
         const host = await createLocalGitHubPublishHost({
           gitExecutable, githubCliExecutable: await realpath(candidate), scratchParent, homeDirectory,
-          withInstallationCredential,
+          withInstallationCredential: (target, signal, use) => {
+            const scope = this.active?.scope;
+            if (!scope) throw new Error("The GitHub publication account is unavailable");
+            return this.credentials.borrow(scope, target, signal, use);
+          },
         });
         this.host = host;
         return createLocalReviewedCommitPublication({

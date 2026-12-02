@@ -29,6 +29,7 @@ import { createWindowOptions } from "./window-options";
 import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { LocalPublicationController } from "./local-publication-controller";
+import { LocalPublicationCredentials } from "./local-publication-credentials";
 import { DesktopLocalPublicationCommandSchema } from "../shared/local-publication";
 import { DesktopCredentialVault } from "./desktop-credential-vault";
 import { DesktopHostedAccount } from "./hosted-account";
@@ -339,7 +340,9 @@ desktopStartup = app.whenReady().then(async () => {
   if (!isPrimaryInstance) return;
   hostedAccount = new DesktopHostedAccount();
   hostedAppServer = new DesktopHostedAppServer(hostedAccount);
-  localPublication = new LocalPublicationController(app.getPath("userData"), localAppServer);
+  localPublication = new LocalPublicationController(
+    app.getPath("userData"), localAppServer, new LocalPublicationCredentials(hostedAccount),
+  );
   credentialVault = new DesktopCredentialVault(app.getPath("userData"), {
     isEncryptionAvailable: () =>
       safeStorage.isEncryptionAvailable() &&
