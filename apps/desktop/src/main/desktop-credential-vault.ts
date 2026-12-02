@@ -22,6 +22,12 @@ type LegacyVaultFile = { version: 1; credentials: Record<string, string> };
 type VaultEntry = Omit<RuntimeCredentialReference, "providerId"> & { ciphertext: string };
 type VaultFile = { version: 2; credentials: Record<string, VaultEntry> };
 type StoredVaultFile = LegacyVaultFile | VaultFile;
+type LegacyVaultMigration = Readonly<{
+  source: LegacyVaultFile;
+  sourceRevision: number;
+  migrated: VaultFile;
+  completion: Promise<void>;
+}>;
 export type DesktopRuntimeCredential = {
   apiKey: string;
   connectionConfig?: ProviderConnectionConfig;
@@ -35,6 +41,7 @@ export class DesktopCredentialVault implements CredentialVault {
   readonly surface = "desktop" as const;
   private loaded: StoredVaultFile | null = null;
   private loadPromise: Promise<StoredVaultFile> | null = null;
+  private legacyMigration: LegacyVaultMigration | null = null;
   private writes: Promise<void> = Promise.resolve();
   private durabilityUncertain = false;
   // One bounded authority epoch; any admitted write invalidates all older leases.
@@ -199,25 +206,45 @@ export class DesktopCredentialVault implements CredentialVault {
     let revision = this.mutationRevision;
     if (!parsedProviderId.success || signal?.aborted || this.pendingMutations !== 0 || revision >= Number.MAX_SAFE_INTEGER) throw unavailable();
     let file = await this.loadRaw();
-    this.assertCurrentSnapshot(file, revision, signal);
-    if (!Object.hasOwn(file.credentials, providerId)) return null;
-
-    if (file.version === 1) {
-      const legacy = file;
-      await this.write(async (current) => {
-        if (signal?.aborted || current !== legacy) throw unavailable();
-        return upgrade(legacy);
-      });
-      revision += 1;
-      file = await this.loadRaw();
+    const hasCredential = Object.hasOwn(file.credentials, providerId);
+    let migration = this.legacyMigration;
+    if (migration?.source === file && migration.sourceRevision === revision) {
+      // Only captures already admitted against this legacy state may join its write.
+      this.assertDurable();
+      if (signal?.aborted || this.mutationRevision !== revision + 1 || this.pendingMutations > 1 ||
+          (this.loaded !== file && this.loaded !== migration.migrated)) throw unavailable();
+    } else {
       this.assertCurrentSnapshot(file, revision, signal);
-      if (file.version !== 2) throw unavailable();
+      migration = hasCredential && file.version === 1 ? this.migrateLegacyVault(file, revision, signal) : null;
     }
+
+    if (migration) {
+      await migration.completion;
+      revision += 1;
+      file = migration.migrated;
+      this.assertCurrentSnapshot(file, revision, signal);
+    }
+    if (!hasCredential) return null;
+    if (file.version !== 2) throw unavailable();
     const entry = Object.hasOwn(file.credentials, providerId) ? file.credentials[providerId] : undefined;
     if (!entry) throw unavailable();
     this.assertAvailable();
     this.assertCurrentSnapshot(file, revision, signal);
     return referenceFor(providerId, entry);
+  }
+
+  private migrateLegacyVault(source: LegacyVaultFile, sourceRevision: number, signal?: AbortSignal): LegacyVaultMigration {
+    const migrated = upgrade(source);
+    const completion = this.write(async (current) => {
+      if (signal?.aborted || current !== source) throw unavailable();
+      return migrated;
+    });
+    const migration = { source, sourceRevision, migrated, completion };
+    this.legacyMigration = migration;
+    void completion.finally(() => {
+      if (this.legacyMigration === migration) this.legacyMigration = null;
+    }).catch(() => undefined);
+    return migration;
   }
 
   /** Admitted inference must supply its persisted exact reference. */
