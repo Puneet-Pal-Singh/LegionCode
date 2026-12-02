@@ -8,6 +8,23 @@ import {
   verifyOpenCodeProbe,
 } from "./OpenCodeInstallation.js";
 
+// The version command initializes global configuration with instance-scoped paths.
+const versionProbeEnvironment = new Set([
+  "HOME",
+  "PATH",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
+  "XDG_DATA_HOME",
+  "OPENCODE_CONFIG_DIR",
+]);
+
 /** Native launch/readiness translation. Process tracking, OS policy and termination remain host-owned. */
 export class OpenCodeServerOwner {
   private constructor(
@@ -38,7 +55,13 @@ export class OpenCodeServerOwner {
     await claimFreshStore(host);
     let transport: OpenCodeClient | undefined;
     try {
-      const probe = await host.launch({ executable, args: ["--version"] });
+      const probe = await host.launch({
+        executable,
+        args: ["--version"],
+        omitEnvironment: Object.keys(host.environment).filter(
+          (name) => !versionProbeEnvironment.has(name),
+        ),
+      });
       await probe.ready;
       const version = await boundedOutput(probe, signal, false);
       verifyOpenCodeProbe(version);
