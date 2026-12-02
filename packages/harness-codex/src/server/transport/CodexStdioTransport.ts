@@ -70,7 +70,10 @@ export class CodexStdioTransport {
   private readonly maxPendingRequests: number;
   private readonly requestTimeoutMs: number;
   private readonly pending = new Map<string, Pending>();
-  private readonly replies = new Set<string>();
+  private readonly replies = new Map<
+    string,
+    { readonly threadId: string | null }
+  >();
   private frameBuffer: Buffer;
   private frameBytes = 0;
   private nextId = 0;
@@ -265,6 +268,20 @@ export class CodexStdioTransport {
       if (typeof value.method !== "string" || hasResult || hasError)
         throw new CodexTransportError("invalid_frame");
       if (!hasId) {
+        if (value.method === "serverRequest/resolved") {
+          const { threadId, requestId } = parseCodexRequestResolution(
+            value.params,
+          );
+          const key = idKey(requestId);
+          const reply = this.replies.get(key);
+          if (reply) {
+            if (reply.threadId !== threadId)
+              throw new CodexTransportError("invalid_frame");
+            // Revoke the native capability before handing off to the asynchronous
+            // canonical observation queue. A stale reply must never reach stdin.
+            this.replies.delete(key);
+          }
+        }
         this.options.onNotification(value.method, value.params);
         return;
       }
@@ -273,13 +290,13 @@ export class CodexStdioTransport {
       const key = idKey(id);
       if (this.replies.has(key) || this.replies.size >= this.maxPendingRequests)
         throw new CodexTransportError("overflow");
-      this.replies.add(key);
-      let used = false;
+      const threadId = isRecord(value.params) ? value.params.threadId : null;
+      const reply = { threadId: typeof threadId === "string" ? threadId : null };
+      this.replies.set(key, reply);
       const settle = (payload: Record<string, unknown>): void => {
-        if (used || this.closed || !this.replies.has(key))
+        if (this.closed || this.replies.get(key) !== reply)
           throw new CodexTransportError("closed", "rejected");
         const bytes = this.serialize({ id, ...payload });
-        used = true;
         this.replies.delete(key);
         this.write(bytes);
       };
@@ -407,6 +424,22 @@ function isId(value: unknown): value is RequestId {
     (typeof value === "number" && Number.isSafeInteger(value))
   );
 }
+
+/** Wire shape of ServerRequestResolvedNotification in the pinned app-server. */
+export function parseCodexRequestResolution(value: unknown): {
+  threadId: string;
+  requestId: RequestId;
+} {
+  if (
+    !isRecord(value) ||
+    typeof value.threadId !== "string" ||
+    value.threadId.length === 0 ||
+    !isId(value.requestId)
+  )
+    throw new CodexTransportError("invalid_frame");
+  return { threadId: value.threadId, requestId: value.requestId };
+}
+
 function idKey(id: RequestId): string {
   return `${typeof id}:${id}`;
 }
