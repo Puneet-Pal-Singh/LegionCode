@@ -119,7 +119,7 @@ export function createCaptureGitService(
       if (
         input.cwd !== driver.authority.filesystemRoot ||
         (input.runId !== undefined &&
-          input.runId !== driver.authority.attempt.runId) ||
+          input.runId !== lease.attempt.runId) ||
         input.indexTransaction !== undefined
       )
         throw unavailable(
