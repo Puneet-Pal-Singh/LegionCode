@@ -20,10 +20,11 @@ import type {
   ProviderSettingsModel,
   ProviderSettingsPort,
 } from "@legioncode/client-ui";
-import type { DesktopCredentialStatus } from "../../shared/desktop-api";
+import type { DesktopCredentialResult, DesktopCredentialStatus } from "../../shared/desktop-api";
 
 type CredentialScope = {
   credentialGeneration: Map<string, number>;
+  unlocking: boolean;
 };
 type Scope = {
   client: AppServerClient | null;
@@ -64,7 +65,7 @@ export function useDesktopProviderSettings(
   const active = useRef<Scope | null>(null);
   // Main owns the vault even when the Local runtime starts or restarts.
   const credentialScope = useMemo<CredentialScope | null>(() =>
-    enabled ? { credentialGeneration: new Map() } : null, [enabled]);
+    enabled ? { credentialGeneration: new Map(), unlocking: false } : null, [enabled]);
   const [credentials, setCredentials] = useState<ProviderSettingsCredential[]>(
     [],
   );
@@ -78,13 +79,37 @@ export function useDesktopProviderSettings(
   const [loading, setLoading] = useState<Record<string, boolean>>({});
   const [status, setStatus] = useState<ProviderSettingsPort["status"]>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [savedProviders, setSavedProviders] = useState<string[]>([]);
+  const [unlocking, setUnlocking] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const [visibilitySaveError, setVisibilitySaveError] = useState<string | undefined>();
   const [visibilityBusy, setVisibilityBusy] = useState(false);
   const [visibilityError, setVisibilityError] = useState<string | undefined>();
 
+  const applyCredentialStatuses = useCallback((
+    result: DesktopCredentialResult,
+    scope: CredentialScope,
+    generations: ReadonlyMap<string, number>,
+  ): DesktopCredentialStatus[] => {
+    if (!Array.isArray(result)) throw new Error("Saved provider status is unavailable.");
+    const unchanged = (id: string) => scope.credentialGeneration.get(id) === generations.get(id);
+    const statuses = result.filter((item) =>
+      localProviderCatalog.some((entry) => entry.providerId === item.providerId));
+    setCredentials((current) => [
+      ...current.filter((item) => !unchanged(item.providerId)),
+      ...statuses.filter((item) => item.status === "present" && unchanged(item.providerId)),
+    ]);
+    setSavedProviders((current) => [
+      ...current.filter((id) => !unchanged(id)),
+      ...statuses.filter((item) => item.status === "saved" && unchanged(item.providerId)).map((item) => item.providerId),
+    ]);
+    return statuses.filter((item) => unchanged(item.providerId));
+  }, []);
+
   useLayoutEffect(() => {
     setCredentials([]);
+    setSavedProviders([]);
+    setUnlocking(false);
     setError(null);
     if (!credentialScope) {
       setStatus("idle");
@@ -92,24 +117,21 @@ export function useDesktopProviderSettings(
     }
     let observing = true;
     setStatus("loading");
-    void Promise.all(localProviderCatalog.map(async (entry): Promise<DesktopCredentialStatus> => {
-      const providerId = ProviderIdSchema.parse(entry.providerId);
-      const result = await window.desktop.credential({ operation: "status", providerId }).catch(() => null);
-      if (result && !Array.isArray(result) && "status" in result && result.providerId === providerId) return result;
-      return { providerId, status: "unavailable" };
-    })).then((statuses) => {
+    const generations = new Map(credentialScope.credentialGeneration);
+    void window.desktop.credential({ operation: "list" }).then((result) => {
       if (!observing) return;
-      const { credentialGeneration } = credentialScope;
-      setCredentials((current) => [
-        ...current.filter((item) => credentialGeneration.has(item.providerId)),
-        ...statuses.filter((item) => item.status === "present" && !credentialGeneration.has(item.providerId)),
-      ]);
-      if (statuses.some((item) => item.status === "unavailable" && !credentialGeneration.has(item.providerId)))
-        setError("Protected OS credential storage is unavailable for one or more providers.");
+      const statuses = applyCredentialStatuses(result, credentialScope, generations);
+      if (statuses.some((item) => item.status === "unavailable"))
+        setError("Some saved provider connections could not be read.");
+      setStatus("ready");
+    }).catch(() => {
+      if (!observing) return;
+      if (credentialScope.credentialGeneration.size === generations.size)
+        setError("Saved provider connections could not be loaded.");
       setStatus("ready");
     });
     return () => { observing = false; };
-  }, [credentialScope]);
+  }, [applyCredentialStatuses, credentialScope]);
 
   useLayoutEffect(() => {
     setSelection(null);
@@ -183,6 +205,28 @@ export function useDesktopProviderSettings(
       current.credentials.credentialGeneration.get(providerId) !== generation) return null;
     return current;
   }, []);
+
+  const unlockSavedProviders = useCallback(async () => {
+    const scope = active.current?.credentials;
+    if (!scope || scope !== credentialScope || scope.unlocking) return;
+    scope.unlocking = true;
+    setUnlocking(true);
+    setError(null);
+    setModelError(null);
+    const generations = new Map(scope.credentialGeneration);
+    try {
+      const result = await window.desktop.credential({ operation: "unlock" });
+      if (active.current?.credentials !== scope) return;
+      const statuses = applyCredentialStatuses(result, scope, generations);
+      if (statuses.some((item) => item.status === "saved"))
+        setError("Some saved providers could not be unlocked. If macOS denied access, reopen Desktop before retrying.");
+    } catch {
+      if (active.current?.credentials === scope) setError("Saved providers could not be unlocked.");
+    } finally {
+      scope.unlocking = false;
+      if (active.current?.credentials === scope) setUnlocking(false);
+    }
+  }, [applyCredentialStatuses, credentialScope]);
 
   const loadInventory = useCallback(
     (providerId: string, surface: "picker" | "manage", limit = 150): Promise<ProviderSettingsModel[]> => {
@@ -299,6 +343,7 @@ export function useDesktopProviderSettings(
             "Protected credential storage did not confirm the save.",
           );
         confirmedStatus = receipt;
+        setSavedProviders((ids) => ids.filter((id) => id !== providerId));
         setCredentials((current) => [
           ...current.filter((item) => item.providerId !== providerId),
           { providerId, status: receipt.status },
@@ -368,6 +413,7 @@ export function useDesktopProviderSettings(
         setCredentials((current) =>
           current.filter((item) => item.providerId !== providerId),
         );
+        setSavedProviders((ids) => ids.filter((id) => id !== providerId));
         setModels((current) => {
           const next = { ...current };
           delete next[providerId];
@@ -485,6 +531,9 @@ export function useDesktopProviderSettings(
     error: modelError ?? error,
     catalog: localProviderCatalog,
     credentials,
+    savedProviderAccess: savedProviders.length > 0
+      ? { providerIds: savedProviders, pending: unlocking, unlock: unlockSavedProviders }
+      : undefined,
     providerModels: pickerModels,
     manageProviderModels: manageModels,
     visibleModelIds,

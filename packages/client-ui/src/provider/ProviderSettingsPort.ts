@@ -24,6 +24,11 @@ export interface ProviderSettingsPort {
   error: string | null;
   catalog: ProviderRegistryEntry[];
   credentials: ProviderSettingsCredential[];
+  savedProviderAccess?: {
+    providerIds: string[];
+    pending: boolean;
+    unlock(): Promise<void>;
+  };
   providerModels: Record<string, ProviderSettingsModel[]>;
   manageProviderModels: Record<string, ProviderSettingsModel[]>;
   visibleModelIds: Record<string, Set<string>>;
