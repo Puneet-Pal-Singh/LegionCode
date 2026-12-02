@@ -111,8 +111,8 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
       setSuccess("Provider credential saved and route selected.");
     } catch {
       setConnectError(credentialSaved
-        ? "Credential saved in protected storage, but provider selection could not be completed. Retry model selection."
-        : "Provider credential could not be saved. Check protected OS credential storage and retry.");
+        ? "Credential saved on this device. Retry model selection to finish connecting."
+        : "Provider credential could not be saved. Check access to your Desktop profile and retry.");
       throw new Error("Provider setup could not be completed");
     } finally {
       setConnecting(false);
@@ -188,11 +188,12 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
         <ConnectProviderChooser
           catalog={catalog}
           onConnect={connect}
+          credentialStorage="device"
           isConnecting={connecting}
           error={connectError}
           errorRecovery={connectError ? {
             message: connectError,
-            remediation: "Check that protected OS credential storage is available, then retry provider setup.",
+            remediation: "Check that LegionCode can access your Desktop profile, then retry provider setup.",
           } : null}
           success={success}
           onErrorClear={() => setConnectError(null)}

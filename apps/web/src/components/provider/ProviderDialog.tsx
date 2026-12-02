@@ -19,6 +19,7 @@ import {
   BYOKPreference as ProviderPreference,
   ProviderConnectionConfig,
   ProviderRegistryEntry,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
 } from "@repo/shared-types";
 import { type ProviderModelOption } from "../../services/api/providerClient.js";
 import { getProviderRecoveryAdvice } from "../../lib/provider-recovery.js";
@@ -168,6 +169,7 @@ export function ProviderDialog({
       await connectCredential({
         providerId,
         secret,
+        cloudStorageConsent: CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
         label: labelValue || undefined,
         config,
       });
