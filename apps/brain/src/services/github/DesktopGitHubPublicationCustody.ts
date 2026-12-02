@@ -43,7 +43,6 @@ export const desktopGitHubCustodyStatusSchema = z.object({
 export const desktopGitHubCustodyBodyLimit = inputLimit;
 
 type Target = z.infer<typeof DesktopGitHubPublicationTargetSchema>;
-type CustodyRequest = z.infer<typeof desktopGitHubCustodyRequestSchema>;
 type Identity = {
   userId: string;
   operationId: string;
@@ -158,7 +157,12 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
         dueAt: Math.min(old.expiresAt, Date.now() + acknowledgementMs),
       } : null);
       if (offered?.phase !== "offered" || offered.dueAt <= Date.now()) throw new GitHubPublicationAccessDenied();
-      return desktopGitHubPublicationResponse(200, { ...credential, ackBy: new Date(offered.dueAt).toISOString(), ...target });
+      return desktopGitHubPublicationResponse(200, {
+        ...target,
+        expiresAt: credential.expiresAt,
+        ackBy: new Date(offered.dueAt).toISOString(),
+        offerChallenge: offerChallenge(credential.token, input.operationId, input.requestKey),
+      });
     } catch (error) {
       await this.reclaim(true);
       throw error;
@@ -166,19 +170,20 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
   }
 
   private async acknowledge(original: RecordState, input: z.infer<typeof ackSchema>): Promise<Response> {
-    if (original.phase !== "offered" && original.phase !== "armed")
+    if (original.phase !== "offered")
       return desktopGitHubPublicationResponse(409, { error: "loan_unavailable" });
     const key = custodyKey(this.env);
     if (!key || original.dueAt <= Date.now()) return desktopGitHubPublicationResponse(409, { error: "loan_unavailable" });
     const token = unsealToken(key, original, original.sealed);
-    const proof = createHmac("sha256", token).update(
-      "legioncode:desktop-publish:ack:v1\n" + input.operationId + "\n" + input.requestKey,
+    const challenge = offerChallenge(token, input.operationId, input.requestKey);
+    const proof = createHmac("sha256", Buffer.from(input.requestKey, "hex")).update(
+      "legioncode:desktop-publish:ack:v2\n" + input.operationId + "\n" + challenge,
     ).digest();
     if (!timingSafeEqual(proof, Buffer.from(input.proof, "hex"))) return desktopGitHubPublicationResponse(403, { error: "access_denied" });
     const armed = await this.change((current) => {
-      if ((current?.phase !== "offered" && current?.phase !== "armed") || current.dueAt <= Date.now())
+      if (current?.phase !== "offered" || !sameIdentity(current.identity, original.identity) ||
+          current.dueAt <= Date.now())
         return null;
-      if (current.phase === "armed") return current;
       return {
         ...current, phase: "armed",
         dueAt: Math.min(current.expiresAt, Date.now() + armedMs),
@@ -186,7 +191,7 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
     });
     if (armed?.phase !== "armed" || armed.dueAt <= Date.now())
       return desktopGitHubPublicationResponse(409, { error: "loan_unavailable" });
-    return desktopGitHubPublicationResponse(200, { armed: true, useUntil: new Date(armed.dueAt).toISOString() });
+    return desktopGitHubPublicationResponse(200, { armed: true, useUntil: new Date(armed.dueAt).toISOString(), token });
   }
 
   private async reclaim(force: boolean): Promise<boolean> {
@@ -243,6 +248,12 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
       return next;
     });
   }
+}
+
+function offerChallenge(token: string, operationId: string, requestKey: string): string {
+  return createHmac("sha256", token).update(
+    "legioncode:desktop-publish:offer:v2\n" + operationId + "\n" + requestKey,
+  ).digest("hex");
 }
 
 function sameIdentity(left: Identity, right: Identity): boolean {
