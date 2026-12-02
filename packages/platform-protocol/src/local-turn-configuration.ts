@@ -66,7 +66,6 @@ export const LocalCommandExecutionProfileSchema = z.enum([
 export type LocalCommandExecutionProfile = z.infer<typeof LocalCommandExecutionProfileSchema>;
 
 export const LocalTurnConfigurationOptionsSchema = z.object({
-  folderPlan: z.literal(true).optional(),
   modes: z.array(ChatRunModeSchema).min(1).max(2),
   productModes: z.array(ProductModeSchema).min(1).max(4),
   productModesByMode: z.record(ChatRunModeSchema, z.array(ProductModeSchema).min(1).max(4)).optional(),

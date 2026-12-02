@@ -13,8 +13,8 @@ export function desktopWorkspaceAvailability(
   const supports = (capability: string) => Boolean(ready && environment.capabilities.includes(capability));
   const folderPlan = Boolean(ready && workspace.repositoryIdentity === null &&
     workspace.capabilities.length === 1 && workspace.capabilities[0] === "filesystem" &&
-    supports("turn-execution-v1") && configuration?.folderPlan === true &&
-    configuration.modes.includes("plan"));
+    supports("turn-execution-v1") && supports("folder-plan-v1") &&
+    configuration?.modes.includes("plan"));
   return {
     folderPlan,
     files: Boolean(ready && workspace.capabilities.includes("filesystem") && supports("workspace-files-v1")),

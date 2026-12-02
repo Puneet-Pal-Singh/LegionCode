@@ -27,6 +27,7 @@ export function initializeAppServer(
     localWorkspaceFilesAvailable?: boolean;
     localWorkspaceGitReadsAvailable?: boolean;
     localTurnExecutionAvailable?: boolean;
+    localFolderPlanAvailable?: boolean;
     localTurnConfiguration?: LocalTurnConfigurationOptions;
     localSavedReviewAvailable?: boolean;
     localSavedCommitAvailable?: boolean;
@@ -59,6 +60,7 @@ export function initializeAppServer(
           ...(options.localWorkspaceFilesAvailable ? ["workspace-files-v1" as const] : []),
           ...(options.localWorkspaceGitReadsAvailable ? ["workspace-git-reads-v1" as const] : []),
           ...(options.localTurnExecutionAvailable ? ["turn-execution-v1" as const] : []),
+          ...(options.localTurnExecutionAvailable && options.localFolderPlanAvailable ? ["folder-plan-v1" as const] : []),
           ...(options.localSavedReviewAvailable ? ["artifact-review-v1" as const] : []),
           ...(options.localSavedCommitAvailable ? ["artifact-commit-v1" as const] : []),
         ]

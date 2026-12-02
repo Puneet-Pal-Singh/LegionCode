@@ -85,6 +85,7 @@ export type LocalTurnServiceOptions = {
   onResourcesReleased?(admission: TurnAdmission): Promise<void>;
   runtime?: {
     readonly configurationOptions: LocalTurnConfigurationOptions;
+    readonly folderPlanAvailable?: true;
     /** Private metadata captured once and persisted by the sole admission owner. */
     captureRuntimeCredentialReference(providerId: ProviderId, signal?: AbortSignal): Promise<Readonly<RuntimeCredentialReference>>;
     /** Startup-only reconciliation before new commands can acquire ownership. */
@@ -181,6 +182,10 @@ export class LocalTurnService {
       if (runtime?.status === "rejected") throw runtime.reason;
     });
     return this.shutdownPromise;
+  }
+
+  supportsFolderPlan(): boolean {
+    return this.options.runtime?.folderPlanAvailable === true;
   }
 
   getConfigurationOptions(): LocalTurnConfigurationOptions {
@@ -321,7 +326,7 @@ export class LocalTurnService {
       this.resources.assertAcceptingAdmission();
       const binding = await this.options.workspaces.bindForNativeTurn(
         params.workspaceId,
-        !queued && configuration.mode === "plan" && runtime.configurationOptions.folderPlan === true,
+        !queued && configuration.mode === "plan" && runtime.folderPlanAvailable === true,
       );
       preparation.binding = binding;
       this.resources.assertAcceptingAdmission();

@@ -468,8 +468,8 @@ export function createLocalNativeRuntime(
         clock: { now: () => new Date().toISOString() },
       });
     },
+    folderPlanAvailable: true,
     configurationOptions: {
-      folderPlan: true,
       modes: availableCapability.artifactCapture === "required" ? ["plan", "build"] : ["plan"],
       productModes: Object.values(PRODUCT_MODES),
       productModesByMode: {
