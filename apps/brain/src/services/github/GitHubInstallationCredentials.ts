@@ -1,0 +1,245 @@
+import { Buffer } from "node:buffer";
+import { createPrivateKey, sign, type KeyObject } from "node:crypto";
+import { z } from "zod";
+import type { Env } from "../../types/ai";
+import { hasPrivateAlphaAccess } from "../auth/PrivateAlphaAccessPolicy";
+import { parseGitHubScopeList } from "./GitHubScopeMatrix";
+
+const API_ORIGIN = "https://api.github.com";
+const API_TIMEOUT_MS = 7_500;
+const API_BODY_LIMIT = 128 * 1024;
+const ONE_HOUR_MS = 60 * 60 * 1_000;
+const CLOCK_SKEW_MS = 60 * 1_000;
+
+const positiveId = z.number().int().safe().positive();
+export const DesktopGitHubPublicationTargetSchema = z.object({
+  accountId: positiveId,
+  repositoryId: positiveId,
+  owner: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?![\s\S])/u),
+  name: z.string().regex(/^[A-Za-z0-9_.-]{1,100}(?![\s\S])/u)
+    .refine((name) => name !== "." && name !== ".."),
+}).strict();
+type Target = z.infer<typeof DesktopGitHubPublicationTargetSchema>;
+
+const GitHubUserSchema = z.object({ id: positiveId, login: z.string().min(1) });
+const RepositoryIdentitySchema = z.object({
+  id: positiveId,
+  name: z.string(),
+  owner: z.object({ id: positiveId, login: z.string() }),
+  archived: z.boolean(),
+  disabled: z.boolean(),
+});
+const UserRepositorySchema = RepositoryIdentitySchema.extend({
+  visibility: z.enum(["public", "private", "internal"]),
+  permissions: z.object({ push: z.literal(true) }),
+});
+const WritePermissionsSchema = z.object({
+  contents: z.literal("write"),
+  pull_requests: z.literal("write"),
+});
+const InstallationSchema = z.object({
+  id: positiveId,
+  app_id: positiveId,
+  target_id: positiveId,
+  target_type: z.enum(["Organization", "User"]),
+  suspended_at: z.null(),
+  permissions: WritePermissionsSchema,
+});
+const InstallationRepositoriesSchema = z.object({
+  total_count: z.literal(1),
+  repositories: z.tuple([RepositoryIdentitySchema]),
+});
+const AccessTokenSchema = z.object({
+  token: z.string().max(1_024).regex(/^ghs_[A-Za-z0-9_.-]{36,}(?![\s\S])/u),
+});
+const AccessTokenMetadataSchema = z.object({
+  expires_at: z.string().datetime(),
+  permissions: WritePermissionsSchema.extend({ metadata: z.literal("read").optional() }).strict(),
+});
+
+type Configuration = Readonly<{ appId: number; key: KeyObject }>;
+type InstalledCredential = Readonly<{ token: string; expiresAt: string }>;
+
+export class GitHubPublicationAccessDenied extends Error {
+  constructor() {
+    super("GitHub publication access was denied");
+  }
+}
+
+export function readGitHubPublicationConfiguration(env: Env): Configuration | null {
+  const appId = env.DESKTOP_GITHUB_PUBLICATION_APP_ID;
+  const pem = env.DESKTOP_GITHUB_PUBLICATION_APP_PRIVATE_KEY?.trim();
+  if (!appId || !/^[1-9][0-9]{0,15}(?![\s\S])/u.test(appId) || !pem || pem.length > 8_192)
+    return null;
+  const id = positiveId.safeParse(Number(appId));
+  if (!id.success) return null;
+  try {
+    const key = createPrivateKey(pem);
+    return key.asymmetricKeyType === "rsa" ? { appId: id.data, key } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Use only the user OAuth grant for permission reads. The App credential is
+ * minted for the same numeric repository with the two required write grants. */
+export async function issueGitHubInstallationCredential(input: {
+  configuration: Configuration;
+  target: Target;
+  oauthToken: string;
+  sessionScopes: string[] | undefined;
+  env: Env;
+  signal: AbortSignal;
+  requireCurrentSession: () => Promise<void>;
+}): Promise<InstalledCredential> {
+  const { configuration, target, oauthToken, sessionScopes, env, signal } = input;
+  const repoPath = "/repos/" + target.owner + "/" + target.name;
+  const user = await githubJson("/user", oauthToken, signal);
+  const actor = GitHubUserSchema.parse(user.body);
+  if (actor.id !== target.accountId || !hasPrivateAlphaAccess(actor.login, env))
+    throw new GitHubPublicationAccessDenied();
+
+  const observed = await githubJson(repoPath, oauthToken, signal);
+  const parsedRepo = UserRepositorySchema.safeParse(observed.body);
+  if (!parsedRepo.success || !matchesRepository(parsedRepo.data, target))
+    throw new GitHubPublicationAccessDenied();
+  const repo = parsedRepo.data;
+  if (!canPublish(sessionScopes, repo.visibility) || !canPublish(observed.scopes, repo.visibility))
+    throw new GitHubPublicationAccessDenied();
+
+  const appJwt = createAppJwt(configuration);
+  const installationResult = await githubJson(repoPath + "/installation", appJwt, signal);
+  const installation = InstallationSchema.parse(installationResult.body);
+  if (installation.app_id !== configuration.appId || installation.target_id !== repo.owner.id)
+    throw new GitHubPublicationAccessDenied();
+
+  await input.requireCurrentSession();
+  signal.throwIfAborted();
+  // Once dispatched, retain the result even if the caller cancels. If GitHub
+  // returns a token, the issuer can revoke it before relinquishing custody.
+  const minted = await githubJson(
+    "/app/installations/" + installation.id + "/access_tokens",
+    appJwt,
+    AbortSignal.timeout(API_TIMEOUT_MS),
+    { repository_ids: [target.repositoryId], permissions: { contents: "write", pull_requests: "write" } },
+  );
+  const { token } = AccessTokenSchema.parse(minted.body);
+  try {
+    const metadata = AccessTokenMetadataSchema.parse(minted.body);
+    const expiresAt = Date.parse(metadata.expires_at);
+    const now = Date.now();
+    if (expiresAt <= now || expiresAt > now + ONE_HOUR_MS + CLOCK_SKEW_MS)
+      throw new GitHubPublicationAccessDenied();
+
+    const proof = await githubJson("/installation/repositories?per_page=2", token, signal);
+    const scope = InstallationRepositoriesSchema.parse(proof.body);
+    if (!matchesRepository(scope.repositories[0], target) || scope.repositories[0].owner.id !== repo.owner.id)
+      throw new GitHubPublicationAccessDenied();
+    await input.requireCurrentSession();
+    signal.throwIfAborted();
+    return { token, expiresAt: metadata.expires_at };
+  } catch (error) {
+    await revokeGitHubInstallationCredential(token);
+    throw error;
+  }
+}
+
+/** Revoke a received bearer we could not hand off to Desktop Main. */
+export async function revokeGitHubInstallationCredential(token: string): Promise<void> {
+  const response = await fetch(API_ORIGIN + "/installation/token", {
+    method: "DELETE",
+    headers: githubHeaders(token),
+    redirect: "error",
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  });
+  await response.body?.cancel();
+  if (response.status !== 204) throw new Error("GitHub installation credential revocation is unconfirmed");
+}
+
+function matchesRepository(
+  repository: z.infer<typeof RepositoryIdentitySchema>, target: Target,
+): boolean {
+  return repository.id === target.repositoryId && repository.name === target.name &&
+    repository.owner.login === target.owner && !repository.archived && !repository.disabled;
+}
+
+function canPublish(scopes: readonly string[] | null | undefined, visibility: "public" | "private" | "internal"): boolean {
+  return scopes?.includes("repo") === true ||
+    (visibility === "public" && scopes?.includes("public_repo") === true);
+}
+
+function createAppJwt({ appId, key }: Configuration): string {
+  const now = Math.floor(Date.now() / 1_000);
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const claims = Buffer.from(JSON.stringify({
+    iss: String(appId), iat: now - 30, exp: now + 5 * 60,
+  })).toString("base64url");
+  const input = header + "." + claims;
+  return input + "." + sign("RSA-SHA256", Buffer.from(input), key).toString("base64url");
+}
+
+function githubHeaders(token: string): Record<string, string> {
+  return {
+    Accept: "application/vnd.github+json",
+    Authorization: "Bearer " + token,
+    "User-Agent": "LegionCode-Desktop-Publication",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+}
+
+async function githubJson(path: string, token: string, signal: AbortSignal, payload?: object) {
+  const boundedSignal = AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)]);
+  const response = await fetch(API_ORIGIN + path, {
+    method: payload === undefined ? "GET" : "POST",
+    headers: {
+      ...githubHeaders(token),
+      ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    redirect: "error",
+    signal: boundedSignal,
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    if ([401, 403, 404].includes(response.status)) throw new GitHubPublicationAccessDenied();
+    throw new Error("GitHub publishing service is unavailable");
+  }
+  return {
+    body: await readBoundedGitHubPublicationJson(response.body, API_BODY_LIMIT, boundedSignal),
+    scopes: parseGitHubScopeList(response.headers.get("x-oauth-scopes")),
+  };
+}
+
+/** Shared by the credential endpoint and its upstream reads. */
+export async function readBoundedGitHubPublicationJson(
+  body: ReadableStream<Uint8Array> | null, limit: number, signal: AbortSignal,
+): Promise<unknown> {
+  if (!body) throw new Error("Missing publication body");
+  signal.throwIfAborted();
+  const reader = body.getReader();
+  const abort = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (;;) {
+      const next = await reader.read();
+      signal.throwIfAborted();
+      if (next.done) break;
+      length += next.value.byteLength;
+      if (length > limit) throw new Error("Publication body is too large");
+      chunks.push(next.value);
+    }
+    const bytes = Buffer.concat(chunks, length);
+    try {
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+    } finally {
+      bytes.fill(0);
+      for (const chunk of chunks) chunk.fill(0);
+    }
+  } finally {
+    signal.removeEventListener("abort", abort);
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
