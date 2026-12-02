@@ -43,7 +43,7 @@ type CommitResources = {
 };
 // Actual physical owners survive a rejected shutdown or a dropped caller facade.
 const retainedCommitOwners = new Set<CommitResources>();
-const SAVED_COMMIT_DELIVERY_MS = 60_000;
+export const LOCAL_SAVED_COMMIT_DELIVERY_MS = 60_000;
 
 /** Canonical Git owns policy; the existing lease proves physical resource closure. */
 export function createLocalArtifactCommitComposition(
@@ -76,12 +76,16 @@ export function createLocalArtifactCommitComposition(
   }
 
   const service = new LocalTurnArtifactCommitService({
-    reads: options.reads,
+    reads: options.requireCommonGitWriterFence ? {
+      // A timed-out preparation read can still be using the original persistence.
+      getTurnDiffArtifact: (request) => own(() => options.reads.getTurnDiffArtifact(request)),
+    } : options.reads,
+    ...(options.requireCommonGitWriterFence ? { deliveryTimeoutMs: LOCAL_SAVED_COMMIT_DELIVERY_MS } : {}),
     git: {
-      commit(command) {
-        return options.requireCommonGitWriterFence
-          ? commitWithBoundedDelivery(command)
-          : own(() => commitOwned(command));
+      commit(command, deadline) {
+        if (!options.requireCommonGitWriterFence) return own(() => commitOwned(command));
+        if (deadline === undefined) throw unavailable();
+        return commitWithBoundedDelivery(command, deadline);
       },
     },
   });
@@ -101,8 +105,10 @@ export function createLocalArtifactCommitComposition(
     },
   });
 
-  function commitWithBoundedDelivery(command: Parameters<LocalGitService["commit"]>[0]) {
-    const deadline = performance.now() + SAVED_COMMIT_DELIVERY_MS;
+  function commitWithBoundedDelivery(
+    command: Parameters<LocalGitService["commit"]>[0],
+    deadline: number,
+  ) {
     let effect: NativeGitRefEffect | undefined;
     const original = own(() => commitOwned(command, {
       assertAdmissionOpen() {
@@ -117,7 +123,7 @@ export function createLocalArtifactCommitComposition(
       timer = setTimeout(() => {
         if (effect) resolve({ ...effect, cleanupStatus: "retained" });
         else reject(deliveryUnconfirmed());
-      }, SAVED_COMMIT_DELIVERY_MS);
+      }, Math.max(0, Math.ceil(deadline - performance.now())));
     });
     return Promise.race([original, timeout]).finally(() => clearTimeout(timer));
   }
@@ -139,6 +145,7 @@ export function createLocalArtifactCommitComposition(
           source.admission.runAttemptId !== command.runAttemptId) {
         throw new LocalGitOperationError("identity_mismatch", "Saved commit scope could not be verified");
       }
+      delivery?.assertAdmissionOpen();
       binding = await options.workspaces.bindForExecution(command.workspaceId);
     } catch (error) {
       if (error instanceof LocalGitOperationError) throw error;

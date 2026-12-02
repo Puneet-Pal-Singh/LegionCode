@@ -21,8 +21,9 @@ export class LocalTurnArtifactCommitService {
   constructor(
     private readonly options: {
       readonly reads: Pick<LocalTurnArtifactReads, "getTurnDiffArtifact">;
+      readonly deliveryTimeoutMs?: number;
       readonly git: {
-        commit(command: Parameters<CommitOperation>[0]): Promise<CommitReceipt>;
+        commit(command: Parameters<CommitOperation>[0], deadline?: number): Promise<CommitReceipt>;
       };
     },
   ) {}
@@ -30,10 +31,11 @@ export class LocalTurnArtifactCommitService {
   async commitTurnArtifact(
     input: CommitTurnArtifactRequest,
   ): Promise<CommitTurnArtifactResponse> {
+    const deadline = this.options.deliveryTimeoutMs === undefined
+      ? undefined
+      : performance.now() + this.options.deliveryTimeoutMs;
     const request = CommitTurnArtifactRequestSchema.parse(input);
-    const source = await this.options.reads.getTurnDiffArtifact({
-      turnId: request.turnId,
-    });
+    const source = await this.readSource(request.turnId, deadline);
     if (!source) {
       throw new AppServerOperationError(
         409,
@@ -83,10 +85,13 @@ export class LocalTurnArtifactCommitService {
         "artifact_unavailable", false,
       );
     }
+    // A delayed source read must never open an already expired commit.
+    if (deadline !== undefined && performance.now() >= deadline)
+      throw preparationTimedOut();
     // The shared read just reauthorized this exact admission. No asynchronous
     // work intervenes before the Git owner's own grant/publication checks.
     try {
-      const committed = await this.options.git.commit({
+      const command: Parameters<CommitOperation>[0] = {
         workspaceId: source.admission.run.workspaceId,
         threadId: source.admission.run.threadId,
         runId: source.admission.run.id,
@@ -96,7 +101,10 @@ export class LocalTurnArtifactCommitService {
         paths,
         message: request.message,
         author: request.author,
-      });
+      };
+      const committed = await (deadline === undefined
+        ? this.options.git.commit(command)
+        : this.options.git.commit(command, deadline));
       // A grant change after an irreversible commit must not discard its actual
       // receipt. This adapter never manufactures a terminal event or retries Git.
       const result = CommitTurnArtifactResponseSchema.safeParse({
@@ -114,6 +122,27 @@ export class LocalTurnArtifactCommitService {
       throw transportFailure(error);
     }
   }
+
+  private readSource(turnId: CommitTurnArtifactRequest["turnId"], deadline?: number) {
+    const original = this.options.reads.getTurnDiffArtifact({ turnId });
+    if (deadline === undefined) return original;
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(preparationTimedOut()),
+        Math.max(0, Math.ceil(deadline - performance.now())));
+    });
+    return Promise.race([original, timeout]).finally(() => clearTimeout(timer));
+  }
+}
+
+function preparationTimedOut(): AppServerOperationError {
+  return new AppServerOperationError(
+    503,
+    "server_unavailable",
+    "Saved artifact commit preparation exceeded its deadline",
+    "git_commit_preparation_timeout",
+    false,
+  );
 }
 
 function transportFailure(error: unknown): AppServerOperationError {
