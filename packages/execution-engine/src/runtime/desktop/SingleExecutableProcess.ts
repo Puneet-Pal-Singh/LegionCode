@@ -25,6 +25,8 @@ export type SingleExecutableProcessInput = {
     directoryIdentity: Readonly<{ device: bigint; inode: bigint; birthtimeNs?: bigint }>;
     writerLeaseFd: number;
   }>;
+  /** Same original private Git loan; rechecked at the native target's exec gate. */
+  assertBeforeGitStart?: () => void;
   /** The same held workspace directory descriptor supplied by the grant owner. */
   cwdFd: number;
   /** Canonical Git owner only; not run_executable/model/renderer inputs. */

@@ -19,9 +19,15 @@ import type {
   LocalWorkspaceWriterLease,
 } from "./local-workspace-writer-lease.js";
 
+export type ArtifactGitCommitDelivery = Readonly<{
+  assertAdmissionOpen(): void;
+  recordRefEffect(effect: NativeGitRefEffect): void;
+}>;
+
 export type ArtifactGitCommonBorrow = Readonly<{
   fence: CommonGitWriterFence;
   authority: LocalWorkspaceWriterAuthority;
+  delivery: ArtifactGitCommitDelivery;
 }>;
 
 /** Darwin artifact executor using the original held-root metadata callback,
@@ -35,6 +41,13 @@ export function createArtifactGitExecutor(
   },
 ): GitCommandExecutor {
   const bind = createNativeGitBinding(options);
+  const guardedFence = common && {
+    ...common.fence,
+    assertActiveAdmission() {
+      common.fence.assertActiveAdmission();
+      common.delivery.assertAdmissionOpen();
+    },
+  };
   const withAuthority: LocalWorkspaceWriterLease["withMutationAuthority"] =
     (workspaceId, operation) => common
       ? operation(common.authority)
@@ -56,7 +69,7 @@ export function createArtifactGitExecutor(
               "git_process_containment_unavailable",
               "Artifact Git belongs to another authority or index selector",
             );
-          const driver = bind(authority, common?.fence);
+          const driver = bind(authority, guardedFence);
           if (!input.indexTransaction) return await driver.execute(input);
           const timeoutMs = input.timeoutMs ?? DEFAULT_GIT_COMMAND_TIMEOUT_MS;
           if (
@@ -79,7 +92,6 @@ export function createArtifactGitExecutor(
             return value;
           };
           let entered = false;
-          let finalization: "published" | "aborted" | "quarantined" | undefined;
           try {
             await assertGitObjectRetentionProfile(
               {
@@ -111,7 +123,7 @@ export function createArtifactGitExecutor(
             const layout = await driver.verifyMutationMetadata();
             remaining();
             await authority.assertCurrent();
-            const result = await driver.filesystem.withPrivateFileTransaction(
+            const { result, finalization } = await driver.filesystem.withPrivateFileTransaction(
               {
                 directory: ".git",
                 file: "index",
@@ -119,11 +131,11 @@ export function createArtifactGitExecutor(
                 expectedLayout: layout,
                 signal: authority.settlementSignal,
                 beforePublish: () => authority.assertSettlementCurrent(),
-                ...(common ? {
+                ...(guardedFence ? {
                   commonGitFence: {
-                    ...common.fence,
+                    ...guardedFence,
                     assertActiveAdmission: () => {
-                      common.fence.assertActiveAdmission();
+                      guardedFence.assertActiveAdmission();
                       entered = true; // The native helper may now inherit both descriptors.
                     },
                   },
@@ -141,7 +153,11 @@ export function createArtifactGitExecutor(
                     assertActive: () => authority.assertCurrent(),
                     ...(common ? {
                       publication: {
-                        beginSettlement: common.fence.beginSettlement,
+                        beginSettlement: async () => {
+                          common.delivery.assertAdmissionOpen();
+                          await common.fence.beginSettlement();
+                          common.delivery.assertAdmissionOpen();
+                        },
                         recordRefEffect: common.recordRefEffect,
                       },
                     } : {}),
@@ -152,19 +168,24 @@ export function createArtifactGitExecutor(
                         stdin,
                         timeoutMs,
                         settling,
+                        // The caller deadline gates the exact CAS, then leaves
+                        // previously admitted settlement and cleanup intact.
+                        ...(common && settling && args[0] === "update-ref" ? {
+                          assertBeforeDispatch: common.delivery.assertAdmissionOpen,
+                        } : {}),
                         signal: settling
                           ? authority.settlementSignal
                           : (common?.fence.activeLifetimeSignal ?? authority.signal),
                       }),
                   },
                 );
-                finalization = session.finalization;
                 if (result.indexPublication === "indeterminate")
                   authority.markUnknown();
-                return result;
+                return { result, finalization: session.finalization };
               },
             );
-            if (common && finalization !== "published" && finalization !== "aborted") {
+            const cleanFinalization = result.exitCode === 0 ? "published" : "aborted";
+            if (common && finalization !== cleanFinalization) {
               authority.markUnknown();
               return { ...result, indexPublication: "indeterminate" };
             }
@@ -205,7 +226,10 @@ export function createArtifactGitService(
   let effect: NativeGitRefEffect | undefined;
   const service = new DefaultGitService(createArtifactGitExecutor(lease, options, {
     ...common,
-    recordRefEffect: (receipt) => { effect = receipt; },
+    recordRefEffect: (receipt) => {
+      effect = receipt;
+      common.delivery.recordRefEffect(receipt);
+    },
   }));
   let started = false;
   return {
@@ -224,7 +248,11 @@ export function createArtifactGitService(
         // The canonical owner reread the new HEAD and exact branch before the
         // failed index/helper closure. This private result cannot authorize push.
         common.authority.markUnknown();
-        return effect;
+        return {
+          commitSha: effect.commitSha,
+          branchName: effect.branchName,
+          committedPaths: effect.committedPaths,
+        };
       }
     },
   };

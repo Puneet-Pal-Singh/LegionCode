@@ -37,6 +37,7 @@ export class GuardianProcess {
   readonly result: Promise<LocalProcessOutput>;
   private readonly guardian: ChildProcess;
   private readonly control: Writable;
+  private readonly assertBeforeGitStart: (() => void) | undefined;
   private receipt: Receipt | undefined;
   private targetPid: number | undefined;
   private closed = false;
@@ -56,6 +57,11 @@ export class GuardianProcess {
         "Single-executable no-fork commands require Darwin Seatbelt",
       );
     input.signal.throwIfAborted();
+    if (input.assertBeforeGitStart !== undefined &&
+        (typeof input.assertBeforeGitStart !== "function" ||
+          input.commonGitFence === undefined || input.trustedGitContext === undefined))
+      throw new SingleProcessMacCapabilityError("A guarded Git start requires the original common writer loan");
+    this.assertBeforeGitStart = input.assertBeforeGitStart;
     if (input.exactGitStdout !== undefined &&
         (input.exactGitStdout !== true || input.readOnlyProbe !== true))
       throw new SingleProcessMacCapabilityError("Exact stdout requires the protected Git read profile");
@@ -621,7 +627,17 @@ export class GuardianProcess {
       this.targetPid = record.pid;
       // Only the trusted, validated stopped-child receipt can release exec.
       // Never send a newline: every byte other than the first G cancels.
-      if (!this.stopped && !this.uncertain) this.control.write("G");
+      if (!this.stopped && !this.uncertain) {
+        try {
+          this.assertBeforeGitStart?.();
+        } catch {
+          // C keeps the native guardian responsible for reaping the stopped
+          // target. No permission to exec was sent for this original child.
+          this.stop();
+          return;
+        }
+        this.control.write("G");
+      }
       return;
     }
     const preStart = this.targetPid === undefined;

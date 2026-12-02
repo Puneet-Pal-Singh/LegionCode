@@ -1,5 +1,11 @@
 import type { LocalPersistence } from "@repo/event-store/local";
-import type { ArtifactGitCommonBorrow, createArtifactGitService } from "./local-artifact-git.js";
+import { GitServiceError } from "@repo/git-service/errors";
+import type { NativeGitRefEffect } from "@repo/git-service/executor";
+import type {
+  ArtifactGitCommonBorrow,
+  ArtifactGitCommitDelivery,
+  createArtifactGitService,
+} from "./local-artifact-git.js";
 import { LocalGitService, LocalGitOperationError } from "./local-git.js";
 import type { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
 import { LocalTurnArtifactCommitService } from "./local-turn-artifact-commit.js";
@@ -37,6 +43,7 @@ type CommitResources = {
 };
 // Actual physical owners survive a rejected shutdown or a dropped caller facade.
 const retainedCommitOwners = new Set<CommitResources>();
+const SAVED_COMMIT_DELIVERY_MS = 60_000;
 
 /** Canonical Git owns policy; the existing lease proves physical resource closure. */
 export function createLocalArtifactCommitComposition(
@@ -72,7 +79,9 @@ export function createLocalArtifactCommitComposition(
     reads: options.reads,
     git: {
       commit(command) {
-        return own(() => commitOwned(command));
+        return options.requireCommonGitWriterFence
+          ? commitWithBoundedDelivery(command)
+          : own(() => commitOwned(command));
       },
     },
   });
@@ -92,7 +101,31 @@ export function createLocalArtifactCommitComposition(
     },
   });
 
-  async function commitOwned(command: Parameters<LocalGitService["commit"]>[0]) {
+  function commitWithBoundedDelivery(command: Parameters<LocalGitService["commit"]>[0]) {
+    const deadline = performance.now() + SAVED_COMMIT_DELIVERY_MS;
+    let effect: NativeGitRefEffect | undefined;
+    const original = own(() => commitOwned(command, {
+      assertAdmissionOpen() {
+        if (performance.now() >= deadline) throw deliveryUnconfirmed();
+      },
+      recordRefEffect(receipt) { effect = receipt; },
+    }));
+    // Only the response races this timer. The registered operation still owns
+    // its original fences and can collect a real settlement after delivery.
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<Awaited<typeof original>>((resolve, reject) => {
+      timer = setTimeout(() => {
+        if (effect) resolve({ ...effect, cleanupStatus: "retained" });
+        else reject(deliveryUnconfirmed());
+      }, SAVED_COMMIT_DELIVERY_MS);
+    });
+    return Promise.race([original, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  async function commitOwned(
+    command: Parameters<LocalGitService["commit"]>[0],
+    delivery?: ArtifactGitCommitDelivery,
+  ) {
     if (retainedBindings.size) throw unavailable();
     let source: Awaited<ReturnType<LocalTurnArtifactReads["getTurnDiffArtifact"]>>;
     let binding: LocalWorkspaceExecutionBinding;
@@ -150,12 +183,13 @@ export function createLocalArtifactCommitComposition(
         },
       }).commit(command);
 
-      if (options.requireCommonGitWriterFence) {
+      if (delivery) {
         if (!heldLease.withCommonGitWriterFence) throw unavailable();
+        delivery.assertAdmissionOpen();
         type Outcome = { ok: true; value: CommitResult } | { ok: false; error: unknown };
         const receipt = await heldLease.withCommonGitWriterFence<Outcome>(async (fence, authority) => {
           try {
-            return { result: { ok: true, value: await commit({ fence, authority }) }, resourcesClosed: true };
+            return { result: { ok: true, value: await commit({ fence, authority, delivery }) }, resourcesClosed: true };
           } catch (error) {
             // A logical refusal can have clean physical resources. The lease
             // checks the original tracked completions and sticky uncertainty.
@@ -215,4 +249,11 @@ export function createLocalArtifactCommitComposition(
 
 function unavailable(): LocalGitOperationError {
   return new LocalGitOperationError("workspace_unavailable", "Saved commit resources are unavailable");
+}
+
+function deliveryUnconfirmed(): GitServiceError {
+  return new GitServiceError(
+    "git_commit_indeterminate",
+    "The original saved commit did not settle within the delivery deadline; do not retry automatically",
+  );
 }

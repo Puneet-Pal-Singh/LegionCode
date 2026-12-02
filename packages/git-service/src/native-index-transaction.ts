@@ -24,6 +24,7 @@ export interface NativeGitIndexSession {
  * were reread while the original publication guard was still held. */
 export interface NativeGitRefEffect {
   readonly commitSha: string;
+  readonly parentSha: string | null;
   readonly branchName: string;
   readonly committedPaths: readonly string[];
 }
@@ -475,6 +476,7 @@ export async function executeNativeIndexTransaction(
       );
     port.publication?.recordRefEffect({
       commitSha: sha,
+      parentSha: beforeHead ?? null,
       branchName: branchRef.slice(11),
       committedPaths: Object.freeze([...guard.paths]),
     });

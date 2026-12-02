@@ -124,6 +124,7 @@ export function createNativeGitBinding(
         readonly timeoutMs?: number;
         readonly signal?: AbortSignal;
         readonly settling?: boolean;
+        readonly assertBeforeDispatch?: () => void;
       }): Promise<GitCommandExecutionResult> {
         if (
           readOnly &&
@@ -188,11 +189,14 @@ export function createNativeGitBinding(
         let operation: SingleProcessMacExecution | undefined;
         // An already-cancelled query has not constructed a process. Keep this
         // outside the uncertainty catch and immediately before the sync spawn.
-        if (readOnly || commonGitFence) signal.throwIfAborted();
-        if (commonGitFence) {
+        if (readOnly) signal.throwIfAborted();
+        const assertBeforeGitStart = commonGitFence && (() => {
+          signal.throwIfAborted();
           if (settling) commonGitFence.assertSettlementAdmission();
           else commonGitFence.assertActiveAdmission();
-        }
+          input.assertBeforeDispatch?.();
+        });
+        assertBeforeGitStart?.();
         try {
           operation = executeSingleProcessMac({
             executable: options.gitExecutable,
@@ -213,6 +217,7 @@ export function createNativeGitBinding(
             cwdFd: authority.rootDirectory.fd,
             writerLease: authority.writerLease,
             commonGitFence,
+            assertBeforeGitStart,
             sandbox: {
               scope: "single_executable_nofork",
               filesystemRoot: authority.filesystemRoot,
