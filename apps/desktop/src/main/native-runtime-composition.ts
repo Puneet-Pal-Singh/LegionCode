@@ -90,13 +90,14 @@ export async function createDesktopNativeComposition(
       reviewedCommitExport: createLocalReviewedCommitExport({
         ...input, gitExecutable, processHelperPath,
       }),
-      createGitService: (lease, binding) => createArtifactGitService(lease, {
+      requireCommonGitWriterFence: true,
+      createGitService: (lease, binding, common) => createArtifactGitService(lease, {
         gitExecutable,
         processHelperPath,
         filesystemHelperPath,
         metadataIdentity: binding.metadataIdentity,
         inspectMetadataLayout: binding.inspectMetadataLayout,
-      }),
+      }, common),
     }) : undefined,
     createTurnRuntime: (persistence, media) => {
       const captured = leases ? (reservedLease?: LocalCapturedReservedLease) => createLocalCapturedExecutionCapability({

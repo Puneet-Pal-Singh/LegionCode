@@ -20,10 +20,23 @@ export interface NativeGitIndexSession {
   quarantine(): Promise<void>;
 }
 
+/** The compared old branch moved to this commit and exact HEAD and branch
+ * were reread while the original publication guard was still held. */
+export interface NativeGitRefEffect {
+  readonly commitSha: string;
+  readonly parentSha: string | null;
+  readonly branchName: string;
+  readonly committedPaths: readonly string[];
+}
+
 export interface NativeGitTransactionPort {
   readonly session: NativeGitIndexSession;
   readonly unknown: boolean;
   assertActive(): Promise<void> | void;
+  readonly publication?: {
+    beginSettlement(): Promise<void>;
+    recordRefEffect(effect: NativeGitRefEffect): void;
+  };
   execute(
     args: readonly string[],
     indexFile: string | undefined,
@@ -108,6 +121,7 @@ export async function executeNativeIndexTransaction(
   const session = port.session;
   let mayHaveAdvanced = false;
   let committed = false;
+  let publicationArmed = false;
   let beforeHead: string | undefined;
   let branchRef: string | undefined;
   const run = async (
@@ -122,7 +136,9 @@ export async function executeNativeIndexTransaction(
       );
     if (!mayHaveAdvanced) await port.assertActive();
     await session.verify();
-    return await port.execute(command, index, stdin, timeoutMs, committed);
+    return await port.execute(
+      command, index, stdin, timeoutMs, publicationArmed || committed,
+    );
   };
   const required = async (
     command: readonly string[],
@@ -421,6 +437,10 @@ export async function executeNativeIndexTransaction(
     await assertDirectBranch();
     await port.assertActive();
     await session.verify();
+    if (port.publication) {
+      await port.publication.beginSettlement();
+      publicationArmed = true;
+    }
     mayHaveAdvanced = true;
     const update = await run([
       "update-ref",
@@ -454,6 +474,12 @@ export async function executeNativeIndexTransaction(
       throw new NativeGitTransactionFailure(
         failure("HEAD or its branch changed during publication"),
       );
+    port.publication?.recordRefEffect({
+      commitSha: sha,
+      parentSha: beforeHead ?? null,
+      branchName: branchRef.slice(11),
+      committedPaths: Object.freeze([...guard.paths]),
+    });
     await session.publish("index");
     return {
       exitCode: 0,
