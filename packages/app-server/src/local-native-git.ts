@@ -125,6 +125,7 @@ export function createNativeGitBinding(
         readonly signal?: AbortSignal;
         readonly settling?: boolean;
         readonly assertBeforeDispatch?: () => void;
+        readonly gitStartDeadlineNs?: bigint;
       }): Promise<GitCommandExecutionResult> {
         if (
           readOnly &&
@@ -218,6 +219,7 @@ export function createNativeGitBinding(
             writerLease: authority.writerLease,
             commonGitFence,
             assertBeforeGitStart,
+            gitStartDeadlineNs: input.gitStartDeadlineNs,
             sandbox: {
               scope: "single_executable_nofork",
               filesystemRoot: authority.filesystemRoot,

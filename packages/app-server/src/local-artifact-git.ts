@@ -20,6 +20,7 @@ import type {
 } from "./local-workspace-writer-lease.js";
 
 export type ArtifactGitCommitDelivery = Readonly<{
+  deadlineNs: bigint;
   assertAdmissionOpen(): void;
   recordRefEffect(effect: NativeGitRefEffect): void;
 }>;
@@ -172,6 +173,7 @@ export function createArtifactGitExecutor(
                         // previously admitted settlement and cleanup intact.
                         ...(common && settling && args[0] === "update-ref" ? {
                           assertBeforeDispatch: common.delivery.assertAdmissionOpen,
+                          gitStartDeadlineNs: common.delivery.deadlineNs,
                         } : {}),
                         signal: settling
                           ? authority.settlementSignal

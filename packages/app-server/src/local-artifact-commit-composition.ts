@@ -8,7 +8,7 @@ import type {
 } from "./local-artifact-git.js";
 import { LocalGitService, LocalGitOperationError } from "./local-git.js";
 import type { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
-import { LocalTurnArtifactCommitService } from "./local-turn-artifact-commit.js";
+import { LocalTurnArtifactCommitService, savedCommitWaitMs } from "./local-turn-artifact-commit.js";
 import type { LocalWorkspaceService, LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { LocalWorkspaceWriterLeaseError, type LocalWorkspaceWriterLeaseOwner, type LocalWorkspaceWriterLease } from "./local-workspace-writer-lease.js";
 import type { LocalReviewedCommitExport } from "./local-reviewed-commit-export.js";
@@ -82,10 +82,10 @@ export function createLocalArtifactCommitComposition(
     } : options.reads,
     ...(options.requireCommonGitWriterFence ? { deliveryTimeoutMs: LOCAL_SAVED_COMMIT_DELIVERY_MS } : {}),
     git: {
-      commit(command, deadline) {
+      commit(command, deadlineNs) {
         if (!options.requireCommonGitWriterFence) return own(() => commitOwned(command));
-        if (deadline === undefined) throw unavailable();
-        return commitWithBoundedDelivery(command, deadline);
+        if (deadlineNs === undefined) throw unavailable();
+        return commitWithBoundedDelivery(command, deadlineNs);
       },
     },
   });
@@ -107,13 +107,14 @@ export function createLocalArtifactCommitComposition(
 
   function commitWithBoundedDelivery(
     command: Parameters<LocalGitService["commit"]>[0],
-    deadline: number,
+    deadlineNs: bigint,
   ) {
     let effect: NativeGitRefEffect | undefined;
     const original = own(() => commitOwned(command, {
+      deadlineNs,
       assertAdmissionOpen() {
         if (stopping) throw unavailable();
-        if (performance.now() >= deadline) throw deliveryUnconfirmed();
+        if (process.hrtime.bigint() >= deadlineNs) throw deliveryUnconfirmed();
       },
       recordRefEffect(receipt) { effect = receipt; },
     }));
@@ -124,7 +125,7 @@ export function createLocalArtifactCommitComposition(
       timer = setTimeout(() => {
         if (effect) resolve({ ...effect, cleanupStatus: "retained" });
         else reject(deliveryUnconfirmed());
-      }, Math.max(0, Math.ceil(deadline - performance.now())));
+      }, savedCommitWaitMs(deadlineNs));
     });
     return Promise.race([original, timeout]).finally(() => clearTimeout(timer));
   }
