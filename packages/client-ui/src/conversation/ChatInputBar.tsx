@@ -6,6 +6,7 @@ import {
   Folder,
   FileCode2,
   Info,
+  ListTodo,
   TerminalSquare,
 } from "lucide-react";
 import {
@@ -91,6 +92,7 @@ export interface ChatInputBarProps {
   placeholder?: string;
   sessionId: string;
   mode?: RunMode;
+  compactPlanMode?: boolean;
   availableModes?: readonly RunMode[];
   onModeChange?: (mode: RunMode) => void;
   repoTree?: Array<{ path: string; type: string; sha?: string }>;
@@ -155,6 +157,7 @@ function ChatInputBarView({
   placeholder,
   sessionId,
   mode = DEFAULT_RUN_MODE,
+  compactPlanMode = false,
   onModeChange,
   availableModes,
   repoTree = [],
@@ -219,8 +222,12 @@ function ChatInputBarView({
     /Mac|iPhone|iPad/.test(navigator.platform)
       ? "⌘+Enter"
       : "Ctrl+Enter";
+  const isPlanMode = mode === "plan";
+  const canSwitchToBuild = Boolean(onModeChange) &&
+    (!availableModes || availableModes.includes("build"));
+  const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
   const effectivePlaceholder =
-    placeholder ?? (mode === "plan" ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
+    placeholder ?? (isPlanMode && !compactPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
   const suggestionEntries = useMemo(
     () =>
       repoTree.map((entry) => ({
@@ -816,7 +823,7 @@ function ChatInputBarView({
             </details>
           ) : null}
 
-          {mode === "plan" ? (
+          {isPlanMode && !compactPlanMode ? (
             <div className="mt-3 rounded-xl border border-cyan-900/60 bg-cyan-950/20 px-3 py-2 text-xs text-cyan-100">
               <div className="font-semibold uppercase tracking-[0.18em] text-cyan-300">
                 Plan Mode
@@ -826,7 +833,7 @@ function ChatInputBarView({
                   Plan mode inspects and outlines steps without running normal
                   mutating execution.
                 </span>
-                {onModeChange && (!availableModes || availableModes.includes("build")) ? (
+                {canSwitchToBuild ? (
                   <button
                     type="button"
                     onClick={() => handleModeChange("build")}
@@ -882,6 +889,22 @@ function ChatInputBarView({
                 disabled={isComposerActiveRun || isHidden}
               />
             }
+            planControl={isPlanMode && compactPlanMode ? (
+              <button
+                type="button"
+                disabled={planControlDisabled}
+                onClick={() => {
+                  handleModeChange("build");
+                  textareaRef.current?.focus();
+                }}
+                title={planControlDisabled ? "Plan mode" : "Switch to Build"}
+                aria-label={planControlDisabled ? "Plan mode active" : "Plan mode active. Switch to Build"}
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-zinc-300 transition-colors enabled:hover:bg-zinc-800/70 enabled:hover:text-zinc-100 disabled:cursor-default"
+              >
+                <ListTodo size={14} aria-hidden="true" />
+                Plan
+              </button>
+            ) : undefined}
             providerQuota={providerQuota}
             actions={
               <>
