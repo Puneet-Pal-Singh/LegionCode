@@ -781,8 +781,9 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       : undefined;
 
   const renderedThreadScope = threadScope.current;
-  const canBrowseWorktrees = active && !selectedThread && !projects.intent && !workspaceBusy &&
-    !workspacePickerOpen && initialization?.client === appServerClient && workspaceAvailability.worktrees;
+  const canBrowseWorktrees = active && sdkReady && !projects.intent && !workspaceBusy &&
+    !workspacePickerOpen && pendingThreadSelections === 0 &&
+    initialization?.client === appServerClient && workspaceAvailability.worktrees;
   useEffect(() => {
     if (!canBrowseWorktrees) setWorktreePickerScope(null);
   }, [canBrowseWorktrees]);
@@ -820,6 +821,15 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       workspaceBootstrapState.status === "connecting" || workspaceBootstrapState.status === "loading"
       ? "Wait for project access to finish before changing projects."
       : undefined;
+
+  const openComposerProjectPicker = () => {
+    if (!active || projectChangeUnavailableReason || workspaceCommand.current || workspacePickerActive.current) return;
+    if (canBrowseWorktrees && !projects.currentIntent.current) {
+      setWorktreePickerScope(threadScope.current);
+    } else {
+      void chooseWorkspace(Boolean(projects.currentIntent.current));
+    }
+  };
 
   const environmentSummary = (onOpenChanges: () => void) => {
     if (!active) return null;
@@ -1042,7 +1052,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               fileAvailability={workspaceAvailability.files ? { available: true } : { available: false, reason: "Workspace file suggestions are unavailable in this environment." }}
               projectName={workspace.displayName}
               projectChangeUnavailableReason={projectChangeUnavailableReason}
-              onProjectClick={() => void chooseWorkspace()}
+              onProjectClick={openComposerProjectPicker}
               execution={workspaceAvailability.execution}
               onConnectProvider={() => setSettingsTarget("connect-only")}
               onManageModels={() => setSettingsTarget("manage-models-only")}
@@ -1083,11 +1093,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                     onPlacementChange={onPlacementChange}
                     scopeKey={`unbound:${workspace?.workspaceId ?? "none"}:${workspace?.grantedAt ?? "none"}:${projects.intent?.workspaceId ?? "none"}`}
                     projectName={!projects.intent ? workspace?.displayName : undefined}
-                    onChooseProject={() => {
-                      if (workspaceCommand.current || workspacePickerActive.current) return;
-                      if (canBrowseWorktrees) setWorktreePickerScope(threadScope.current);
-                      else void chooseWorkspace(Boolean(projects.currentIntent.current));
-                    }}
+                    onChooseProject={openComposerProjectPicker}
                     disabledReason={projectChangeUnavailableReason}
                   />
                 }
