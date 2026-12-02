@@ -45,7 +45,7 @@ export const DesktopGitHubPublicationController = {
 
       if (input.operation === "status") {
         return desktopGitHubCustodyReady(env)
-          ? json(200, { available: true })
+          ? json(200, { available: true, publicationProtocol: 2 })
           : json(503, { error: "issuer_unavailable" });
       }
 
