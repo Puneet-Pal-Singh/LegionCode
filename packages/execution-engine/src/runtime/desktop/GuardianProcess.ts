@@ -98,6 +98,7 @@ export class GuardianProcess {
         "--no-replace-objects", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
         "-c", "core.fsmonitor=false", `--git-dir=${gitDirectory}`,
         "pack-objects", "--stdout", "--revs", "--threads=1", "--window=0",
+        "--no-sparse", "--no-use-bitmap-index", "--no-reuse-delta",
       ];
       gitStdin = `${commitSha}\n^${parentSha}\n`;
     }
