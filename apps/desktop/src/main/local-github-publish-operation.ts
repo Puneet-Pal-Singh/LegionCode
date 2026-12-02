@@ -27,13 +27,13 @@ const matchesApprovedBase = (plan: z.infer<typeof planShape>) =>
   plan.commit.sha.length === plan.base.sha.length &&
   plan.commit.sha !== plan.commit.parentSha &&
   plan.headBranch !== plan.base.branch;
-const planSchema = planShape.refine(matchesApprovedBase);
+export const LocalGitHubPublishPlanSchema = planShape.refine(matchesApprovedBase);
 const requestSchema = planShape.extend({
   pack: z.instanceof(Uint8Array).refine(isBoundedGitPack),
 }).refine(matchesApprovedBase);
 
 export type LocalGitHubPublishTarget = Readonly<z.infer<typeof targetSchema>>;
-export type LocalGitHubPublishPlan = Readonly<z.infer<typeof planSchema>>;
+export type LocalGitHubPublishPlan = Readonly<z.infer<typeof LocalGitHubPublishPlanSchema>>;
 export type LocalGitHubPublishRequest = Readonly<z.infer<typeof requestSchema>>;
 
 export type LocalGitHubRepository = LocalGitHubPublishTarget & { readonly writable: boolean };
@@ -178,7 +178,7 @@ export async function reconcileLocalReviewedCommitPublish(
   host: LocalGitHubPublishHost,
   signal: AbortSignal,
 ): Promise<LocalGitHubPublishResult> {
-  const parsed = planSchema.safeParse(input);
+  const parsed = LocalGitHubPublishPlanSchema.safeParse(input);
   if (!parsed.success) return { status: "unavailable", reason: "invalid_request" };
   const plan = parsed.data;
   let headConfirmed = false;
