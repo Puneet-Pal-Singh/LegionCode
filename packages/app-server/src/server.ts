@@ -371,6 +371,12 @@ async function dispatch(
   composition: AppServerComposition,
 ): Promise<unknown> {
   switch (request.method) {
+    case "harness/connections/list": {
+      if (!composition.harnessOperations?.listConnections) {
+        throw new AppServerOperationError(503, "server_unavailable", "Harness connection inventory is unavailable", undefined, false);
+      }
+      return composition.harnessOperations.listConnections(request.params);
+    }
     case "harness/setup": {
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.setup(request.params);

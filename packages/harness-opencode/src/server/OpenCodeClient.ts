@@ -38,6 +38,8 @@ export class OpenCodeClient {
   private observationSealed = false;
   private observationLost = false;
   private processingObservation = false;
+  private mutationRevision = 0;
+  private activeMutations = 0;
   private disconnectedResolve!: (reason: "gap" | "closed") => void;
   readonly disconnected = new Promise<"gap" | "closed">((resolve) => {
     this.disconnectedResolve = resolve;
@@ -159,8 +161,12 @@ export class OpenCodeClient {
     operation: string,
     action: (api: NativeClient, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    if (this.state !== "ready")
+    if (this.state !== "ready" || this.observationSealed)
       throw new OpenCodeTransportError(operation, true);
+    if (this.mutationRevision >= Number.MAX_SAFE_INTEGER)
+      return this.invalidate("native mutation bound");
+    this.mutationRevision++;
+    this.activeMutations++;
     try {
       const result = await action(
         this.native,
@@ -172,6 +178,8 @@ export class OpenCodeClient {
     } catch {
       this.fail();
       throw new OpenCodeTransportError(operation, true);
+    } finally {
+      this.activeMutations--;
     }
   }
 
@@ -193,14 +201,23 @@ export class OpenCodeClient {
     return this.observationLost;
   }
 
-  /** Only after the host supplies an actual ordered stream/drain barrier. */
-  sealObservationStream(): boolean {
+  /** Bind host drain proof to a period without native mutation dispatch. */
+  observationBarrierRevision(): number | undefined {
     if (
       this.state !== "ready" ||
+      this.observationSealed ||
       this.processingObservation ||
-      this.observationLost
+      this.observationLost ||
+      this.activeMutations !== 0
     )
-      return false;
+      return undefined;
+    return this.mutationRevision;
+  }
+
+  /** Only after the host supplies an actual ordered stream/drain barrier. */
+  sealObservationStream(expectedRevision: number): boolean {
+    const revision = this.observationBarrierRevision();
+    if (revision === undefined || revision !== expectedRevision) return false;
     this.observationSealed = true;
     return true;
   }
