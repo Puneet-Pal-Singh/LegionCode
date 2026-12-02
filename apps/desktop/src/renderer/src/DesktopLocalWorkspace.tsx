@@ -29,6 +29,7 @@ import { DesktopWorkspaceFilesMount } from "./DesktopWorkspaceFilesMount";
 import { DesktopConversation } from "./DesktopConversation";
 import { DesktopComposer } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
+import { DesktopLinkedWorktreePicker } from "./DesktopLinkedWorktreePicker";
 import { useDesktopProjectNavigation, type DesktopProjectIntent } from "./useDesktopProjectNavigation";
 import { useDesktopComposerDraft } from "./useDesktopComposerDraft";
 import { useDesktopPendingTitleProjectionRefresh } from "./useDesktopPendingTitleProjectionRefresh";
@@ -54,6 +55,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [environment, setEnvironment] =
     useState<AppServerEnvironmentSnapshot | null>(null);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+  const [worktreePickerScope, setWorktreePickerScope] = useState<number | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [threadLoadState, setThreadLoadState] =
@@ -587,7 +589,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     await changeWorkspace({ kind: "folder", selection });
   }
 
-  async function changeWorkspace(source: DesktopWorkspaceAccessSource): Promise<void> {
+  async function changeWorkspace(source: DesktopWorkspaceAccessSource, promptForMissingGrant = true): Promise<void> {
     if (!active || !sdkReady || !appServerClient || workspaceCommand.current) return;
     const client = appServerClient;
     const retainedSource = source.kind === "retained" ? Object.freeze({ ...source }) : null;
@@ -631,7 +633,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
 
     if (!isCurrent() || result.status === "superseded") return;
     if (result.status === "grant-required") {
-      await chooseWorkspace(true);
+      if (promptForMissingGrant) await chooseWorkspace(true);
+      else setThreadError("This worktree no longer has saved access. Use Choose folder to restore it.");
       return;
     }
     const granted = result.grant;
@@ -739,6 +742,11 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       : undefined;
 
   const renderedThreadScope = threadScope.current;
+  const canBrowseWorktrees = active && !selectedThread && !projects.intent && !workspaceBusy &&
+    !workspacePickerOpen && initialization?.client === appServerClient && workspaceAvailability.worktrees;
+  useEffect(() => {
+    if (!canBrowseWorktrees) setWorktreePickerScope(null);
+  }, [canBrowseWorktrees]);
   const canShowUnboundSummary = active && !selectedThread &&
     Boolean(commandExecution?.plan || commandExecution?.build);
   const summaryRead = useMemo(() => canShowUnboundSummary && appServerClient && workspace
@@ -1036,7 +1044,11 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                     onPlacementChange={onPlacementChange}
                     scopeKey={`unbound:${workspace?.workspaceId ?? "none"}:${workspace?.grantedAt ?? "none"}:${projects.intent?.workspaceId ?? "none"}`}
                     projectName={!projects.intent ? workspace?.displayName : undefined}
-                    onChooseProject={() => void chooseWorkspace(Boolean(projects.currentIntent.current))}
+                    onChooseProject={() => {
+                      if (workspaceCommand.current || workspacePickerActive.current) return;
+                      if (canBrowseWorktrees) setWorktreePickerScope(threadScope.current);
+                      else void chooseWorkspace(Boolean(projects.currentIntent.current));
+                    }}
                     disabledReason={projectChangeUnavailableReason}
                   />
                 }
@@ -1069,6 +1081,23 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           </WorkspaceSummaryLayout>
         </WorkspaceFrame>
       </ClientShell>
+      {canBrowseWorktrees && worktreePickerScope === renderedThreadScope && workspace && appServerClient ? (
+        <DesktopLinkedWorktreePicker
+          key={`${workspace.workspaceId}:${workspace.grantedAt}`}
+          client={appServerClient}
+          workspace={workspace}
+          onClose={() => setWorktreePickerScope(null)}
+          onChooseFolder={() => {
+            setWorktreePickerScope(null);
+            if (worktreePickerScope === threadScope.current) void chooseWorkspace();
+          }}
+          onSelect={(workspaceId) => {
+            setWorktreePickerScope(null);
+            if (worktreePickerScope === threadScope.current)
+              void changeWorkspace({ kind: "retained", workspaceId }, false);
+          }}
+        />
+      ) : null}
       {appServerClient ? (
         <DesktopSavedCommitDialog
           isOpen={active && commitOpen && activeReviewSource === "turn-diff"}
