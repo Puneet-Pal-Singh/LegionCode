@@ -6,7 +6,7 @@ import {
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft,
 } from "@legioncode/client-ui";
 import { projectThreadSidebar, RunIdSchema } from "@legioncode/sdk";
-import { ThreadIdSchema } from "@repo/platform-protocol";
+import { ThreadIdSchema, type HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
@@ -114,6 +114,32 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const workspaceClient = useMemo(() => binding && workspaceId
     ? createHostedDesktopClient({ ...binding, expectedWorkspaceId: workspaceId }, { clientVersion: build.version }) : null,
   [binding, workspaceId, build.version]);
+  const selectedSessionId = session?.id ?? null;
+  const [pullRequestRevision, setPullRequestRevision] = useState(0);
+  const [pullRequestRead, setPullRequestRead] = useState<{
+    key: string;
+    result: HostedSessionPullRequestsResponse;
+  } | null>(null);
+  const pullRequestKey = active && workspaceClient && session?.workspaceId
+    ? JSON.stringify([accountKey, session.workspaceId, session.id, runId,
+      actualSession?.lastTerminalTurnId, actualSession?.updatedAt, pullRequestRevision])
+    : null;
+  const pullRequestResult = !pullRequestKey ? null
+    : pullRequestRead?.key === pullRequestKey ? pullRequestRead.result : undefined;
+  useEffect(() => {
+    if (!pullRequestKey || !workspaceClient || !selectedSessionId) return;
+    let current = true;
+    const unavailable = { status: "unavailable", sessionId: selectedSessionId } as const;
+    void workspaceClient.getSessionPullRequests(selectedSessionId).then((result) => {
+      if (current) setPullRequestRead({
+        key: pullRequestKey,
+        result: result.sessionId === selectedSessionId ? result : unavailable,
+      });
+    }).catch(() => {
+      if (current) setPullRequestRead({ key: pullRequestKey, result: unavailable });
+    });
+    return () => { current = false; };
+  }, [pullRequestKey, selectedSessionId, workspaceClient]);
   const provider = useDesktopHostedProviderSettings({ client: workspaceClient,
     binding: binding && workspaceId ? { ...binding, workspaceId,
       ...(runId ? { runId } : {}), ...(session ? { sessionId: session.id } : {}) } : null,
@@ -238,14 +264,24 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           onUnarchive={(id) => perform(() => sessions.unarchiveSession(id))}
           threadMutationUnavailableReason={() => !binding ? "Connect your hosted account first."
             : sessions.mutating ? "Wait for the current task change to finish." : undefined}
-          pullRequestUnavailableReason="Pull request status has not been loaded."
+          pullRequestUnavailableReason="Open the task to see its pull requests."
           onOpenSettings={() => { closeCompactSidebar(); setSettings("general"); }}
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
           {active && session ? <EnvironmentSummaryMenu repo={branch ? { default_branch: branch } : null}
             branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
-            pullRequestResult={{ status: "unavailable", sessionId: session.id }} /> : null}
+            pullRequestResult={pullRequestResult}
+            onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)}
+            onOpenPullRequest={(url) => {
+              if (!current.current.active || current.current.viewKey !== viewKey ||
+                pullRequestResult?.status !== "available" ||
+                !pullRequestResult.pullRequests.some((pullRequest) => pullRequest.url === url)) return;
+              void window.desktop.openGitHubPullRequest(url).catch(() => {
+                if (current.current.active && current.current.viewKey === viewKey)
+                  setActionError("Could not open the pull request in your browser.");
+              });
+            }} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
         rightPanel={active && rightOpen ? <DesktopHostedRightPanel review={selectedReview}

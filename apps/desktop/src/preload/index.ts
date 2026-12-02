@@ -24,6 +24,8 @@ import {
   WORKSPACE_PICK_CHANNEL,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
+  OPEN_GITHUB_PULL_REQUEST_CHANNEL,
+  DesktopGitHubPullRequestUrlSchema,
   DesktopCredentialCommandSchema,
   DesktopCredentialResultSchema,
   type DesktopApi,
@@ -50,6 +52,9 @@ const BuildInfoSchema = z
   .strict();
 
 const desktopApi: DesktopApi = {
+  openGitHubPullRequest: async (url) => {
+    await ipcRenderer.invoke(OPEN_GITHUB_PULL_REQUEST_CHANNEL, DesktopGitHubPullRequestUrlSchema.parse(url));
+  },
   hostedAccount: async (command) => HostedAccountSnapshotSchema.parse(
     await ipcRenderer.invoke(HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema.parse(command)),
   ),

@@ -15,6 +15,11 @@ export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const WORKSPACE_OPEN_REQUESTED_CHANNEL = "desktop:open-workspace-requested";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
+export const OPEN_GITHUB_PULL_REQUEST_CHANNEL = "desktop:open-github-pull-request";
+
+export const DesktopGitHubPullRequestUrlSchema = z.string().max(512).regex(
+  /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*(?![\s\S])/,
+);
 
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
@@ -63,6 +68,7 @@ export type DesktopApi = {
   onOpenWorkspaceRequested(listener: () => void): () => void;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
+  openGitHubPullRequest(url: string): Promise<void>;
   hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;
   hostedRequest(request: HostedRequest, onResponse?: (metadata: HostedResponseMetadata) => void): Promise<HostedRequestResult>;
 };
