@@ -131,8 +131,15 @@ export function SettingsDialog({
         harness: scope.harness,
       });
       if (result.workspaceId !== scope.workspaceId || result.environmentId !== scope.environmentId ||
-          result.harness !== scope.harness || result.availability !== "available") {
-        throw new Error("Cloud connection inventory is unavailable for the selected harness");
+          result.harness !== scope.harness) {
+        throw new Error("Cloud connection inventory scope changed");
+      }
+      if (result.availability === "unavailable") {
+        return {
+          scope,
+          availability: "unavailable",
+          reason: result.reason ?? "Cloud connections are unavailable for this harness.",
+        };
       }
       return {
         scope,
