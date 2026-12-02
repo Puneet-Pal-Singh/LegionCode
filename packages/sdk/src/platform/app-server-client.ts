@@ -19,6 +19,8 @@ import {
   type LocalWorkspaceListFilesParams,
   type LocalWorkspaceListFilesResult,
   type LocalWorkspaceReadFileParams,
+  type LocalWorkspaceWorktreesParams,
+  type LocalWorkspaceWorktreesResult,
   LocalTurnStartParamsSchema,
   LocalTurnInterruptParamsSchema,
   LocalThreadHistoryParamsSchema,
@@ -271,6 +273,7 @@ export type AppServerClient = {
   readWorkspaceFile(params: LocalWorkspaceReadFileParams): Promise<CheckoutReadFileResult>;
   getWorkspaceGrant(): Promise<LocalWorkspaceGrant | null>;
   listLocalWorkspaceProjects(): Promise<LocalWorkspaceProjectsResponse>;
+  listLocalWorkspaceWorktrees(params: LocalWorkspaceWorktreesParams): Promise<LocalWorkspaceWorktreesResult>;
   forgetLocalWorkspaceProject(workspaceId: WorkspaceId): Promise<void>;
   grantWorkspace(source: WorkspaceGrantSource): Promise<LocalWorkspaceGrant>;
   listWorkspaceGrants(): Promise<LocalWorkspaceGrant[]>;
@@ -578,6 +581,9 @@ export function createAppServerClient(
     listLocalWorkspaceProjects: async () => request(options, {
       method: "workspace/localProjects", params: {},
     }, AppServerResultSchemas["workspace/localProjects"]),
+    listLocalWorkspaceWorktrees: async (params) => request(options, {
+      method: "workspace/localWorktrees", params,
+    }, AppServerResultSchemas["workspace/localWorktrees"]),
     forgetLocalWorkspaceProject: async (workspaceId) => {
       await request(options, { method: "workspace/forgetLocalProject", params: { workspaceId } }, AppServerResultSchemas["workspace/forgetLocalProject"]);
     },

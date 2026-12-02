@@ -79,6 +79,9 @@ export type LocalWorkspaceFilesystemBinding = Pick<LocalWorkspaceExecutionBindin
 
 class WorkspaceIdentityChanged extends Error {}
 
+/** A missing grant or one already confirmed to require explicit regrant. */
+export class LocalWorkspaceGrantUnavailableError extends Error {}
+
 export type LocalWorkspaceFolderPlanBinding = LocalWorkspaceFilesystemBinding & {
   readonly folderAnchor: LocalFolderAnchor;
   assertSettlementCurrent(): void;
@@ -299,7 +302,11 @@ export class LocalWorkspaceService {
     const signal = generation.controller.signal;
     const stored = await this.workspaceGrants.read(workspaceId);
     this.assertGeneration(generation);
-    if (!stored || stored.grant.workspaceId !== workspaceId) {
+    this.assertProbingAvailable();
+    if (!stored) {
+      throw new LocalWorkspaceGrantUnavailableError("Workspace is not granted for local execution");
+    }
+    if (stored.grant.workspaceId !== workspaceId) {
       throw new Error("Workspace is not granted for local execution");
     }
     if (stored.version === 3) {
@@ -307,6 +314,9 @@ export class LocalWorkspaceService {
     }
     if (stored.version !== 2 || stored.grant.readiness !== "ready") {
       generation.controller.abort("Explicit workspace regrant is required");
+      if (stored.version === 2) {
+        throw new LocalWorkspaceGrantUnavailableError("Explicit workspace regrant is required");
+      }
       throw new Error("Explicit workspace regrant is required");
     }
     let pin: LocalWorkspaceRootPin;
@@ -315,8 +325,11 @@ export class LocalWorkspaceService {
       await this.assertOutsideProtectedRoots(path);
       pin = await this.openRootPin(path, generation, signal);
     } catch (error) {
-      if (error instanceof WorkspaceIdentityChanged)
+      if (error instanceof WorkspaceIdentityChanged) {
         await this.requireRegrant(stored, generation, error.message);
+        this.assertProbingAvailable();
+        throw new LocalWorkspaceGrantUnavailableError(error.message);
+      }
       throw error;
     }
     try {
@@ -326,11 +339,13 @@ export class LocalWorkspaceService {
         signal,
         pin,
       );
-      await pin.assertPathCurrent();
-      if (workspace.readiness !== "ready")
-        throw new Error(
-          "Workspace is not ready for local execution; regrant may be required",
+      // Positive regrant invalidates the generation, so check it before calling the pin.
+      if (workspace.readiness !== "ready") {
+        throw new LocalWorkspaceGrantUnavailableError(
+          workspace.reason ?? "Workspace is not ready for local execution; regrant may be required",
         );
+      }
+      await pin.assertPathCurrent();
       await this.assertStoredGrantCurrent(stored, generation, signal);
       const metadataIdentity = parseNativeGitMetadataIdentity(stored.gitMetadataIdentity);
       return Object.freeze({
@@ -368,6 +383,10 @@ export class LocalWorkspaceService {
       });
     } catch (error) {
       if (!pin.quarantined) await pin.close();
+      if (error instanceof LocalWorkspaceGrantUnavailableError) {
+        this.assertProbingAvailable();
+        this.assertGeneration(generation);
+      }
       throw error;
     }
   }

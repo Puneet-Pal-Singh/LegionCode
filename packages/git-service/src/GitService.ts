@@ -2,6 +2,7 @@ import { RunIdSchema } from "@repo/platform-protocol";
 
 import type { GitCommandExecutor } from "./executor.js";
 import { readGitRepositoryHead } from "./repository-head.js";
+import { listGitWorktrees } from "./worktrees.js";
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS } from "./executor.js";
 import { createGitCommandFailedError, GitServiceError } from "./errors.js";
 import {
@@ -55,6 +56,9 @@ import type {
   GitStatusResult,
   GitUntrackedFileDiffResult,
   GitUntrackedFileInput,
+  GitWorktreeListInput,
+  GitWorktreeEntry,
+  GitWorktreeExecutionOwner,
 } from "./types.js";
 import {
   validateExplicitRepoPaths,
@@ -74,7 +78,14 @@ const BRANCH_PATHSPEC_MISSING_PATTERN =
 const GIT_OBJECT_ID_PATTERN = /^[a-f0-9]{40,64}$/u;
 
 export class DefaultGitService {
-  constructor(private readonly executor: GitCommandExecutor) {}
+  constructor(
+    private readonly executor: GitCommandExecutor,
+    private readonly worktreeOwner?: GitWorktreeExecutionOwner,
+  ) {}
+
+  listWorktrees(input: GitWorktreeListInput): Promise<readonly GitWorktreeEntry[]> {
+    return listGitWorktrees(this.worktreeOwner, input);
+  }
 
   readRepositoryHead(input: GitStatusInput): Promise<GitRepositoryHead> {
     return readGitRepositoryHead(this.executor, input);
