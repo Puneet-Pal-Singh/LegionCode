@@ -14,7 +14,7 @@ import {
 } from "@legioncode/execution-engine/runtime/desktop/SingleExecutableProcess";
 import type {
   CommonGitWriterFence,
-  LocalWorkspaceWriterAuthority,
+  LocalPhysicalWriterAuthority,
 } from "./local-workspace-writer-lease.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { trustedLocalGitContext } from "./local-git-context.js";
@@ -59,7 +59,7 @@ export function createNativeGitBinding(
     );
   const trustedGitContext = trustedLocalGitContext();
   return (
-    authority: LocalWorkspaceWriterAuthority,
+    authority: LocalPhysicalWriterAuthority,
     commonGitFence?: CommonGitWriterFence,
   ) => {
     const filesystem = new NativeFilesystemBridge({
