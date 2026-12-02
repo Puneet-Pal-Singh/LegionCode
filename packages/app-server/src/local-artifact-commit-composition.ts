@@ -1,5 +1,11 @@
 import type { LocalPersistence } from "@repo/event-store/local";
-import type { createArtifactGitService } from "./local-artifact-git.js";
+import { GitServiceError } from "@repo/git-service/errors";
+import type { NativeGitRefEffect } from "@repo/git-service/executor";
+import type {
+  ArtifactGitCommonBorrow,
+  ArtifactGitCommitDelivery,
+  createArtifactGitService,
+} from "./local-artifact-git.js";
 import { LocalGitService, LocalGitOperationError } from "./local-git.js";
 import type { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
 import { LocalTurnArtifactCommitService } from "./local-turn-artifact-commit.js";
@@ -14,7 +20,12 @@ export type LocalArtifactCommitCompositionOptions = {
   readonly workspaces: Pick<LocalWorkspaceService, "bindForExecution">;
   readonly reads: LocalTurnArtifactReads;
   readonly leases: LocalWorkspaceWriterLeaseOwner;
-  readonly createGitService: (lease: LocalWorkspaceWriterLease, binding: LocalWorkspaceExecutionBinding) => ReturnType<typeof createArtifactGitService>;
+  readonly createGitService: (
+    lease: LocalWorkspaceWriterLease,
+    binding: LocalWorkspaceExecutionBinding,
+    common?: ArtifactGitCommonBorrow,
+  ) => ReturnType<typeof createArtifactGitService>;
+  readonly requireCommonGitWriterFence?: true;
   readonly reviewedCommitExport?: LocalReviewedCommitExport;
 };
 
@@ -32,6 +43,7 @@ type CommitResources = {
 };
 // Actual physical owners survive a rejected shutdown or a dropped caller facade.
 const retainedCommitOwners = new Set<CommitResources>();
+export const LOCAL_SAVED_COMMIT_DELIVERY_MS = 60_000;
 
 /** Canonical Git owns policy; the existing lease proves physical resource closure. */
 export function createLocalArtifactCommitComposition(
@@ -64,10 +76,16 @@ export function createLocalArtifactCommitComposition(
   }
 
   const service = new LocalTurnArtifactCommitService({
-    reads: options.reads,
+    reads: options.requireCommonGitWriterFence ? {
+      // A timed-out preparation read can still be using the original persistence.
+      getTurnDiffArtifact: (request) => own(() => options.reads.getTurnDiffArtifact(request)),
+    } : options.reads,
+    ...(options.requireCommonGitWriterFence ? { deliveryTimeoutMs: LOCAL_SAVED_COMMIT_DELIVERY_MS } : {}),
     git: {
-      commit(command) {
-        return own(() => commitOwned(command));
+      commit(command, deadline) {
+        if (!options.requireCommonGitWriterFence) return own(() => commitOwned(command));
+        if (deadline === undefined) throw unavailable();
+        return commitWithBoundedDelivery(command, deadline);
       },
     },
   });
@@ -87,7 +105,33 @@ export function createLocalArtifactCommitComposition(
     },
   });
 
-  async function commitOwned(command: Parameters<LocalGitService["commit"]>[0]) {
+  function commitWithBoundedDelivery(
+    command: Parameters<LocalGitService["commit"]>[0],
+    deadline: number,
+  ) {
+    let effect: NativeGitRefEffect | undefined;
+    const original = own(() => commitOwned(command, {
+      assertAdmissionOpen() {
+        if (performance.now() >= deadline) throw deliveryUnconfirmed();
+      },
+      recordRefEffect(receipt) { effect = receipt; },
+    }));
+    // Only the response races this timer. The registered operation still owns
+    // its original fences and can collect a real settlement after delivery.
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<Awaited<typeof original>>((resolve, reject) => {
+      timer = setTimeout(() => {
+        if (effect) resolve({ ...effect, cleanupStatus: "retained" });
+        else reject(deliveryUnconfirmed());
+      }, Math.max(0, Math.ceil(deadline - performance.now())));
+    });
+    return Promise.race([original, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  async function commitOwned(
+    command: Parameters<LocalGitService["commit"]>[0],
+    delivery?: ArtifactGitCommitDelivery,
+  ) {
     if (retainedBindings.size) throw unavailable();
     let source: Awaited<ReturnType<LocalTurnArtifactReads["getTurnDiffArtifact"]>>;
     let binding: LocalWorkspaceExecutionBinding;
@@ -101,6 +145,7 @@ export function createLocalArtifactCommitComposition(
           source.admission.runAttemptId !== command.runAttemptId) {
         throw new LocalGitOperationError("identity_mismatch", "Saved commit scope could not be verified");
       }
+      delivery?.assertAdmissionOpen();
       binding = await options.workspaces.bindForExecution(command.workspaceId);
     } catch (error) {
       if (error instanceof LocalGitOperationError) throw error;
@@ -118,7 +163,9 @@ export function createLocalArtifactCommitComposition(
     let acquisitionQuiescent = false;
     let operationSettled = false;
     let cleanupConfirmed = false;
-    let committed: Awaited<ReturnType<LocalGitService["commit"]>>;
+    let commonClosed = !options.requireCommonGitWriterFence;
+    type CommitResult = Awaited<ReturnType<LocalGitService["commit"]>>;
+    let committed: CommitResult;
     try {
       try {
         lease = await options.leases.acquire({ binding, attempt });
@@ -129,19 +176,39 @@ export function createLocalArtifactCommitComposition(
         }
         throw unavailable(); // The canonical Git commit owner was never invoked.
       }
-      const git = new LocalGitService({
+      const heldLease = lease;
+      const commit = (common?: ArtifactGitCommonBorrow) => new LocalGitService({
         workspaceGrants: options.persistence.workspaceGrants,
         getAdmission: (turnId) => options.persistence.turnAdmissions.getByTurn(turnId),
         lifecycleEvents: options.persistence.lifecycleEvents,
         artifactForAttempt: (scope) => options.persistence.turnArtifacts.forAttempt(scope),
-        gitService: options.createGitService(lease, binding),
+        gitService: options.createGitService(heldLease, binding, common),
         async withWorkspaceGrant(workspaceId, operation) {
           if (workspaceId !== attempt.workspaceId) throw unavailable();
           binding.assertCurrent();
           return operation(binding);
         },
-      });
-      committed = await git.commit(command);
+      }).commit(command);
+
+      if (delivery) {
+        if (!heldLease.withCommonGitWriterFence) throw unavailable();
+        delivery.assertAdmissionOpen();
+        type Outcome = { ok: true; value: CommitResult } | { ok: false; error: unknown };
+        const receipt = await heldLease.withCommonGitWriterFence<Outcome>(async (fence, authority) => {
+          try {
+            return { result: { ok: true, value: await commit({ fence, authority, delivery }) }, resourcesClosed: true };
+          } catch (error) {
+            // A logical refusal can have clean physical resources. The lease
+            // checks the original tracked completions and sticky uncertainty.
+            return { result: { ok: false, error }, resourcesClosed: true };
+          }
+        });
+        commonClosed = receipt.cleanupStatus === "closed";
+        if (!receipt.result.ok) throw receipt.result.error;
+        committed = receipt.result.value;
+      } else {
+        committed = await commit();
+      }
     } finally {
       operationSettled = true;
       // The read owner proved this exact immutable publication terminal.
@@ -165,7 +232,7 @@ export function createLocalArtifactCommitComposition(
     }
     // An irreversible commit keeps its SHA even when the original owner
     // cannot confirm closure.
-    const cleanupStatus: "closed" | "retained" = cleanupConfirmed ? "closed" : "retained";
+    const cleanupStatus: "closed" | "retained" = cleanupConfirmed && commonClosed ? "closed" : "retained";
     if (cleanupStatus === "closed" && repositoryIdentity) {
       try {
         await options.persistence.turnArtifacts.forAttempt({
@@ -189,4 +256,11 @@ export function createLocalArtifactCommitComposition(
 
 function unavailable(): LocalGitOperationError {
   return new LocalGitOperationError("workspace_unavailable", "Saved commit resources are unavailable");
+}
+
+function deliveryUnconfirmed(): GitServiceError {
+  return new GitServiceError(
+    "git_commit_indeterminate",
+    "The original saved commit did not settle within the delivery deadline; do not retry automatically",
+  );
 }

@@ -18,6 +18,15 @@ export type SingleExecutableProcessInput = {
   processHelperPath: string;
   /** Optional private writer-fence open description; never model or renderer input. */
   writerLease?: { readonly fd: number };
+  /** Trusted common-Git-directory loan. The guardian retains this second fence
+   * and journals the same target on it. No descriptor goes to the executable. */
+  commonGitFence?: Readonly<{
+    directoryFd: number;
+    directoryIdentity: Readonly<{ device: bigint; inode: bigint; birthtimeNs?: bigint }>;
+    writerLeaseFd: number;
+  }>;
+  /** Same original private Git loan; rechecked at the native target's exec gate. */
+  assertBeforeGitStart?: () => void;
   /** The same held workspace directory descriptor supplied by the grant owner. */
   cwdFd: number;
   /** Canonical Git owner only; not run_executable/model/renderer inputs. */

@@ -37,6 +37,7 @@ export class GuardianProcess {
   readonly result: Promise<LocalProcessOutput>;
   private readonly guardian: ChildProcess;
   private readonly control: Writable;
+  private readonly assertBeforeGitStart: (() => void) | undefined;
   private receipt: Receipt | undefined;
   private targetPid: number | undefined;
   private closed = false;
@@ -56,6 +57,11 @@ export class GuardianProcess {
         "Single-executable no-fork commands require Darwin Seatbelt",
       );
     input.signal.throwIfAborted();
+    if (input.assertBeforeGitStart !== undefined &&
+        (typeof input.assertBeforeGitStart !== "function" ||
+          input.commonGitFence === undefined || input.trustedGitContext === undefined))
+      throw new SingleProcessMacCapabilityError("A guarded Git start requires the original common writer loan");
+    this.assertBeforeGitStart = input.assertBeforeGitStart;
     if (input.exactGitStdout !== undefined &&
         (input.exactGitStdout !== true || input.readOnlyProbe !== true))
       throw new SingleProcessMacCapabilityError("Exact stdout requires the protected Git read profile");
@@ -310,6 +316,33 @@ export class GuardianProcess {
         );
       }
     }
+    let commonFds: readonly [number, number] | undefined;
+    if (input.commonGitFence !== undefined) {
+      try {
+        const { directoryFd, directoryIdentity, writerLeaseFd: commonLeaseFd } = input.commonGitFence;
+        const descriptors = [input.cwdFd, writerLeaseFd, directoryFd, commonLeaseFd];
+        if (typeof writerLeaseFd !== "number" ||
+            !Number.isSafeInteger(directoryFd) || directoryFd < 3 ||
+            !Number.isSafeInteger(commonLeaseFd) || commonLeaseFd < 3 ||
+            new Set(descriptors).size !== descriptors.length) {
+          throw new Error("Both independent writer-fence descriptor pairs are required");
+        }
+        const root = fstatSync(input.cwdFd, { bigint: true });
+        const rootLease = fstatSync(writerLeaseFd, { bigint: true });
+        const common = fstatSync(directoryFd, { bigint: true });
+        const commonLease = fstatSync(commonLeaseFd, { bigint: true });
+        if (!common.isDirectory() || !commonLease.isFile() ||
+            common.dev !== directoryIdentity.device || common.ino !== directoryIdentity.inode ||
+            (directoryIdentity.birthtimeNs !== undefined && common.birthtimeNs !== directoryIdentity.birthtimeNs) ||
+            (common.dev === root.dev && common.ino === root.ino) ||
+            (commonLease.dev === rootLease.dev && commonLease.ino === rootLease.ino)) {
+          throw new Error("The held common directory or writer fence changed");
+        }
+        commonFds = [directoryFd, commonLeaseFd];
+      } catch (error) {
+        throw new SingleProcessMacCapabilityError("The common Git writer-fence loan is unavailable", error);
+      }
+    }
     input.signal.throwIfAborted();
     this.guardian = spawn(
       input.processHelperPath,
@@ -322,6 +355,7 @@ export class GuardianProcess {
         "5",
         ...(cwdRelative === "" ? [] : ["--cwd-relative", cwdRelative]),
         ...(writerLeaseFd === undefined ? [] : ["--lease-fd", "6"]),
+        ...(commonFds ? ["--common-dir-fd", "7", "--common-lease-fd", "8"] : []),
         "--profile",
         sandbox.profile,
         "--",
@@ -337,8 +371,8 @@ export class GuardianProcess {
           LANG: "C.UTF-8",
           ...gitEnvironment,
         },
-        // The guardian retains this same open description through waitpid;
-        // its target closes FD6 before exec. Never reopen/unlock the fence here.
+        // The guardian retains the original fence open descriptions through
+        // waitpid. Its target closes them before exec.
         stdio: [
           gitStdin === undefined ? "ignore" : "pipe",
           "pipe",
@@ -347,6 +381,7 @@ export class GuardianProcess {
           "pipe",
           input.cwdFd,
           ...(writerLeaseFd === undefined ? [] : [writerLeaseFd]),
+          ...(commonFds ?? []),
         ],
       },
     );
@@ -593,7 +628,17 @@ export class GuardianProcess {
       this.targetPid = record.pid;
       // Only the trusted, validated stopped-child receipt can release exec.
       // Never send a newline: every byte other than the first G cancels.
-      if (!this.stopped && !this.uncertain) this.control.write("G");
+      if (!this.stopped && !this.uncertain) {
+        try {
+          this.assertBeforeGitStart?.();
+        } catch {
+          // C keeps the native guardian responsible for reaping the stopped
+          // target. No permission to exec was sent for this original child.
+          this.stop();
+          return;
+        }
+        this.control.write("G");
+      }
       return;
     }
     const preStart = this.targetPid === undefined;

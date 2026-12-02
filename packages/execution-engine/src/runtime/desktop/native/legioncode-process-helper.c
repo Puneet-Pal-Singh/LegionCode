@@ -1,14 +1,16 @@
 /* Trusted POSIX lifetime guardian. Not a lifecycle/event producer.
  *
  * CLI: --timeout-ms N [--term-grace-ms N] [--cwd-fd 5] [--cwd-relative PATH]
- *      [--lease-fd 6] --profile TRUSTED_SEATBELT_PROFILE -- /absolute/executable [argv...]
+ *      [--lease-fd 6 [--common-dir-fd 7 --common-lease-fd 8]]
+ *      --profile TRUSTED_SEATBELT_PROFILE -- /absolute/executable [argv...]
  * Lock-only CLI: --acquire-lease-fd 6 --root-fd 5 --namespace-fd 7
  *                --initialize-empty 1|0 (1 only for the owner's actual O_EXCL inode).
  * --probe-writer-intent validates the actual Darwin identity/signaling ABI.
  * FD3: G releases the pipe-gated child after its started receipt; C/other bytes
  *      cancel; EOF means owner loss. FD4: trusted NDJSON v1 receipts only.
  * FD5: optional granted directory. FD6: shared writer-fence open description.
- * The child closes control/status/root/lease descriptors before policy exec.
+ * FD7/8 optionally carry the common Git directory and its independent fence.
+ * The child closes all authority descriptors before policy exec.
  * Lease ownership ends only by close, never LOCK_UN or unlink.
  *
  * Only a terminal receipt following exact-child waitpid proves reaping. Missing
@@ -45,6 +47,8 @@
 #define ROOT_FD 5
 #define LEASE_FD 6
 #define NAMESPACE_FD 7
+#define COMMON_DIR_FD 7 /* In execution mode, not lock-only acquisition. */
+#define COMMON_LEASE_FD 8
 #define MAX_TIMEOUT_MS UINT64_C(86400000)
 #define MAX_GRACE_MS UINT64_C(5000)
 
@@ -265,14 +269,44 @@ static void child_exec(char **arguments, bool use_root, const char *relative,
   _exit(127);
 }
 
+static bool bind_common_fence(const lc_child_intent *root_header) {
+  lc_child_intent common_header;
+  struct stat lease;
+  if (fstat(COMMON_LEASE_FD, &lease) || !S_ISREG(lease.st_mode) ||
+      lease.st_nlink != 1 || lease.st_uid != geteuid() || (lease.st_mode & 0777) != 0600 ||
+      !lc_borrowed_header(COMMON_LEASE_FD, COMMON_DIR_FD, &common_header))
+    return false;
+  /* H binds directory, namespace and lease to their device/inode pairs. */
+  if (memcmp(root_header->bytes + 40, common_header.bytes + 40, 16) ||
+      !memcmp(root_header->bytes + 24, common_header.bytes + 24, 16) ||
+      !memcmp(root_header->bytes + 56, common_header.bytes + 56, 16))
+    return false;
+  return fcntl(COMMON_DIR_FD, F_SETFD, FD_CLOEXEC) == 0 &&
+         fcntl(COMMON_LEASE_FD, F_SETFD, FD_CLOEXEC) == 0;
+}
+
+static bool same_child(const lc_child_intent *root, const lc_child_intent *common) {
+  /* Compare boot, PID, unique lifetime and exec version, excluding log ordinals. */
+  return !memcmp(root->bytes + 72, common->bytes + 72, 56) &&
+         !memcmp(root->bytes + 136, common->bytes + 136, 8);
+}
+
+static bool complete_reaped_child(const lc_child_intent *intent,
+                                 const lc_child_intent *common_intent) {
+  bool root_closed = intent == NULL || lc_intent_complete(LEASE_FD, intent);
+  bool common_closed = common_intent == NULL || lc_intent_complete(COMMON_LEASE_FD, common_intent);
+  return root_closed && common_closed;
+}
+
 int main(int argc, char **argv) {
   uint64_t timeout = 0, grace = 250, now = 0, deadline, kill_at = 0;
   const char *profile = NULL, *reason = NULL, *cwd_relative = NULL;
   bool use_root = false, use_lease = false, grace_seen = false;
+  bool use_common_directory = false, use_common_lease = false;
   bool stopped = false, announced = false, go = false, resumed = false;
   bool terminating = false, killed = false, status_ok = true;
-  bool intent_written = false;
-  lc_child_intent intent;
+  bool intent_written = false, common_intent_written = false;
+  lc_child_intent intent, common_intent;
   int start_pipe[2] = {-1, -1}, ready_pipe[2] = {-1, -1};
   int target = 0, status = 0;
   pid_t child;
@@ -303,6 +337,12 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[index], "--lease-fd") == 0 && !use_lease) {
       if (strcmp(argv[++index], "6") != 0) return 64;
       use_lease = true;
+    } else if (strcmp(argv[index], "--common-dir-fd") == 0 && !use_common_directory) {
+      if (strcmp(argv[++index], "7") != 0) return 64;
+      use_common_directory = true;
+    } else if (strcmp(argv[index], "--common-lease-fd") == 0 && !use_common_lease) {
+      if (strcmp(argv[++index], "8") != 0) return 64;
+      use_common_lease = true;
     } else if (strcmp(argv[index], "--profile") == 0 && profile == NULL) {
       profile = argv[++index];
     } else return 64;
@@ -310,6 +350,7 @@ int main(int argc, char **argv) {
   if (timeout == 0 || profile == NULL || profile[0] == '\0' ||
       strlen(profile) > 65536 || target <= 0 || target >= argc ||
       argv[target][0] != '/' ||
+      use_common_directory != use_common_lease || (use_common_lease && !use_lease) ||
       (cwd_relative != NULL && (!use_root || !valid_relative_directory(cwd_relative)))) return 64;
   if (!configure_pipe(CONTROL_FD, false) || !configure_pipe(STATUS_FD, true)) return 64;
   if (use_root) {
@@ -321,9 +362,11 @@ int main(int argc, char **argv) {
     if (!use_root || !lc_borrowed_header(LEASE_FD, ROOT_FD, &header)) return 70;
     int outcome = acquire_lease();
     if (outcome != 0) return outcome;
+    if (use_common_lease && !bind_common_fence(&header)) return 70;
   }
   descriptor_limit = sysconf(_SC_OPEN_MAX);
-  if (descriptor_limit < ROOT_FD + 1 || descriptor_limit > INT_MAX) return 70;
+  if (descriptor_limit < ROOT_FD + 1 || descriptor_limit > INT_MAX ||
+      (use_common_lease && descriptor_limit <= COMMON_LEASE_FD)) return 70;
   if (!set_handler(SIGPIPE, SIG_IGN) || !set_handler(SIGCHLD, SIG_DFL) ||
       !set_handler(SIGTERM, request_shutdown) || !set_handler(SIGINT, request_shutdown) ||
       !set_handler(SIGHUP, request_shutdown) || sigemptyset(&empty) != 0 ||
@@ -362,7 +405,8 @@ int main(int argc, char **argv) {
         signal_child(child, SIGKILL);
         do { observed = waitpid(child, &status, 0); } while (observed < 0 && errno == EINTR);
         if (observed == child && (WIFEXITED(status) || WIFSIGNALED(status))) {
-          if (!intent_written || lc_intent_complete(LEASE_FD, &intent))
+          if (complete_reaped_child(intent_written ? &intent : NULL,
+                                    common_intent_written ? &common_intent : NULL))
             (void)terminal(child, status, "guardian_error", !announced);
         }
       }
@@ -377,6 +421,14 @@ int main(int argc, char **argv) {
       if (use_lease) {
         if (lc_intent_begin(LEASE_FD, ROOT_FD, child, &intent)) intent_written = true;
         else { status_ok = false; reason = "guardian_error"; }
+      }
+      if (reason == NULL && use_common_lease) {
+        /* Both original intents must be durable before START lets the host send
+         * G. Failed/partial appends get no G and remain recoverable in their WAL. */
+        common_intent_written = lc_intent_begin(COMMON_LEASE_FD, COMMON_DIR_FD, child, &common_intent);
+        if (!intent_written || !common_intent_written || !same_child(&intent, &common_intent)) {
+          status_ok = false; reason = "guardian_error";
+        }
       }
       if (reason == NULL) {
         if (started(child)) announced = true;
@@ -431,12 +483,17 @@ int main(int argc, char **argv) {
   /* waitpid has reaped the exact direct child. Output never comes from it. */
   if (start_pipe[1] >= 0) (void)close(start_pipe[1]);
   (void)close(ready_pipe[0]);
-  if (intent_written && !lc_intent_complete(LEASE_FD, &intent)) return 74;
+  if (!complete_reaped_child(intent_written ? &intent : NULL,
+                             common_intent_written ? &common_intent : NULL)) return 74;
   if (!terminal(child, status, reason == NULL ? "exited" : reason, !announced)) status_ok = false;
   (void)close(CONTROL_FD);
   (void)close(STATUS_FD);
-  (void)close(ROOT_FD);
+  if (close(ROOT_FD) && use_common_lease) status_ok = false;
+  if (use_common_lease) {
+    if (close(COMMON_DIR_FD)) status_ok = false;
+    if (close(COMMON_LEASE_FD)) status_ok = false;
+  }
   /* Reaping precedes the guardian's final fence close; never call LOCK_UN. */
-  (void)close(LEASE_FD);
+  if (close(LEASE_FD) && use_common_lease) status_ok = false;
   return status_ok ? 0 : 74;
 }
