@@ -6,6 +6,7 @@ import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import type { HostedAccountCommand, HostedAccountSnapshot } from "./hosted-account";
 import type { HostedRequest, HostedRequestResult, HostedResponseMetadata } from "./hosted-request";
 import type { NativeHostBrokerConfiguration } from "./native-host-broker-config";
+import type { DesktopLocalPublicationCommand } from "./local-publication";
 
 export const APP_SERVER_REQUEST_CHANNEL = "desktop:app-server-request";
 export const BUILD_INFO_CHANNEL = "desktop:get-build-info";
@@ -56,7 +57,7 @@ export type WorkspaceSelection = {
 };
 
 export type DesktopApi = {
-  request(envelope: AppServerRequest): Promise<unknown>;
+  request(envelope: AppServerRequest | DesktopLocalPublicationCommand): Promise<unknown>;
   getBuildInfo(): Promise<DesktopBuildInfo>;
   getEnvironment(): Promise<AppServerEnvironmentSnapshot>;
   onEnvironmentStatus(
