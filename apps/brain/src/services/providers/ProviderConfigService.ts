@@ -91,7 +91,12 @@ export class ProviderConfigService {
           : undefined;
       },
       async (input) => {
-        await options.credentialStore.reconnectCredential(input, options.preferenceStore);
+        // This write path is entered only after connect verifies this consent version.
+        await options.credentialStore.reconnectCredential(
+          input,
+          options.preferenceStore,
+          CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+        );
       },
     );
     this.credentialService = new ProviderCredentialService(
@@ -136,28 +141,16 @@ export class ProviderConfigService {
       );
     }
     await this.ensureStorageReady();
+    let response: BYOKConnectResponse;
     try {
-      const response = await this.credentialService.connect(request);
-      await this.options.auditLog.appendAuditEvent({
-        eventType: "connect",
-        status: response.status === "connected" ? "success" : "failure",
-        providerId: request.providerId,
-        message: response.errorMessage,
-        ...(response.status === "connected" && {
-          metadataJson: JSON.stringify({ cloudStorageConsent: request.cloudStorageConsent }),
-        }),
-      });
-      return response;
+      response = await this.credentialService.connect(request);
     } catch (error) {
-      await this.options.auditLog.appendAuditEvent({
-        eventType: "connect",
-        status: "failure",
-        providerId: request.providerId,
-        errorCode: toErrorCode(error),
-        message: toErrorMessage(error),
-      });
+      await this.recordConnectFailure(request.providerId, toErrorCode(error));
       throw error;
     }
+    if (response.status !== "connected")
+      await this.recordConnectFailure(request.providerId);
+    return response;
   }
 
   async validate(request: BYOKValidateRequest): Promise<BYOKValidateResponse> {
@@ -376,6 +369,19 @@ export class ProviderConfigService {
       );
     }
     return this.catalogService;
+  }
+
+  private async recordConnectFailure(providerId: ProviderId, errorCode?: string): Promise<void> {
+    try {
+      await this.options.auditLog.appendAuditEvent({
+        eventType: "connect",
+        status: "failure",
+        providerId,
+        errorCode,
+      });
+    } catch {
+      console.warn("[provider/credential] Could not audit failed Cloud credential connection");
+    }
   }
 
   private getModelDiscoveryService() {
