@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
   MAX_LOCAL_REVIEWED_COMMIT_PACK_BYTES,
@@ -75,6 +76,8 @@ export type LocalGitHubPublishHostOptions = Readonly<{
 type GitHubDestination = Readonly<Pick<LocalGitHubPublishTarget, "owner" | "name">>;
 export type DesktopLocalGitHubPublishHost = LocalGitHubPublishHost & {
   inspectDestination(destination: GitHubDestination, signal: AbortSignal): Promise<LocalGitHubRepository>;
+  /** Stop accepting operations and drain the original resources; false retains custody. */
+  shutdown(): Promise<boolean>;
 };
 
 type Env = Readonly<Record<string, string>>;
@@ -85,6 +88,7 @@ type Command = Readonly<{
   signal: AbortSignal;
   outputBytes?: number;
   timeoutMs?: number;
+  requiresConfirmedCustody?: boolean;
 }>;
 type CommandResult = { code: number; stdout: Buffer };
 type GitHubResponse = { status: number; body: unknown };
@@ -96,7 +100,13 @@ class LocalGitHubProcessClosureUnconfirmed extends Error {
   }
 }
 
-const originalProcesses = new Set<ChildProcess>();
+type DirectoryIdentity = Readonly<{ dev: bigint; ino: bigint }>;
+type OriginalProcess = {
+  child: ChildProcess;
+  cwd: string;
+  pipesClosed: boolean;
+  closureUnconfirmed: boolean;
+};
 
 /** Fixed host commands for the Desktop publication operation, with no workspace paths. */
 export async function createLocalGitHubPublishHost(
@@ -135,8 +145,65 @@ export async function createLocalGitHubPublishHost(
     "-c", "gc.auto=0",
   ];
 
+  const lifetime = new AbortController();
+  const originalProcesses = new Set<OriginalProcess>();
+  const retainedScratch = new Map<string, DirectoryIdentity | null>();
+  let publicationActive = false;
+  let shutdownActive: Promise<boolean> | undefined;
+
+  function reapClosedProcesses() {
+    for (const original of originalProcesses) {
+      if (original.pipesClosed && processGroupClosed(original.child.pid))
+        originalProcesses.delete(original);
+    }
+  }
+
+  function requireConfirmedCustody() {
+    reapClosedProcesses();
+    if (retainedScratch.size > 0 || [...originalProcesses].some((original) => original.closureUnconfirmed))
+      throw new LocalGitHubProcessClosureUnconfirmed();
+  }
+
+  async function retireScratch(path: string, identity: DirectoryIdentity | null): Promise<void> {
+    if (!identity || [...originalProcesses].some((original) => original.cwd === path)) return;
+    await assertSameDirectory(path, identity);
+    await rm(path, { recursive: true });
+    retainedScratch.delete(path);
+  }
+
+  async function shutdown(): Promise<boolean> {
+    if (shutdownActive) return shutdownActive;
+    lifetime.abort();
+    shutdownActive = (async () => {
+      const deadline = performance.now() + CLOSE_GRACE_MS;
+      do {
+        reapClosedProcesses();
+        if (!publicationActive) {
+          for (const [path, identity] of retainedScratch) {
+            try { await retireScratch(path, identity); } catch { /* Keep the original custody record. */ }
+          }
+          if (originalProcesses.size === 0 && retainedScratch.size === 0) return true;
+        }
+        await delay(50);
+      } while (performance.now() < deadline);
+      return false;
+    })();
+    try {
+      return await shutdownActive;
+    } finally {
+      shutdownActive = undefined;
+    }
+  }
+
+  function runOwned(executable: string, args: readonly string[], command: Command): Promise<CommandResult> {
+    return runProcess(executable, args, {
+      ...command,
+      signal: AbortSignal.any([command.signal, lifetime.signal]),
+    }, originalProcesses, requireConfirmedCustody);
+  }
+
   async function githubRead(endpoint: string, env: Env, signal: AbortSignal): Promise<GitHubResponse> {
-    const result = await runProcess(githubCliExecutable, [
+    const result = await runOwned(githubCliExecutable, [
       "api", "--include", "--hostname", GITHUB, "--method", "GET",
       "--header", "Accept: application/vnd.github+json", endpoint,
     ], { cwd: scratchParent, env, signal, outputBytes: API_OUTPUT_BYTES });
@@ -147,7 +214,7 @@ export async function createLocalGitHubPublishHost(
     signal: AbortSignal, operation: (env: Env, accountId: number) => Promise<T>,
   ): Promise<T> {
     await assertPrivateDirectory(scratchParent);
-    const result = await runProcess(githubCliExecutable, ["auth", "token", "--hostname", GITHUB], {
+    const result = await runOwned(githubCliExecutable, ["auth", "token", "--hostname", GITHUB], {
       cwd: scratchParent, env: environment, signal, outputBytes: 2_048,
     });
     let token: string;
@@ -193,51 +260,64 @@ export async function createLocalGitHubPublishHost(
     return ref.object.sha;
   }
 
-  function withPublication<T>(
+  async function withPublication<T>(
     target: LocalGitHubPublishTarget,
     signal: AbortSignal,
     publish: (publication: LocalGitHubPublication, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    return withAccount(target, signal, async (env) => {
-      if (!isWritable(await readApprovedRepository(target, env, signal))) throw unavailable();
-      const session = new AbortController();
-      const publicationSignal = AbortSignal.any([signal, session.signal]);
-      let used = false;
-      try {
-        return await options.withInstallationCredential(Object.freeze({ ...target }), signal, async (token) => {
-          if (used || !/^[A-Za-z0-9_.-]{8,1024}(?![\s\S])/u.test(token)) throw unavailable();
-          used = true;
-          const scoped = installationRepositoriesSchema.parse(await installationApi(
-            "installation/repositories?per_page=2", token, publicationSignal,
-          ));
-          const repository = scoped.repositories[0];
-          if (repository.id !== target.repositoryId || repository.name !== target.name ||
-              repository.owner.login !== target.owner || repository.archived || repository.disabled)
-            throw unavailable();
+    const ownerSignal = AbortSignal.any([signal, lifetime.signal]);
+    ownerSignal.throwIfAborted();
+    if (publicationActive) throw unavailable();
+    publicationActive = true;
+    try {
+      reapClosedProcesses();
+      for (const [path, identity] of retainedScratch) await retireScratch(path, identity);
+      requireConfirmedCustody();
+      return await withAccount(target, ownerSignal, async (env) => {
+        if (!isWritable(await readApprovedRepository(target, env, ownerSignal))) throw unavailable();
+        requireConfirmedCustody();
+        const session = new AbortController();
+        const publicationSignal = AbortSignal.any([ownerSignal, session.signal]);
+        let used = false;
+        try {
+          return await options.withInstallationCredential(Object.freeze({ ...target }), ownerSignal, async (token) => {
+            if (used || !/^[A-Za-z0-9_.-]{8,1024}(?![\s\S])/u.test(token)) throw unavailable();
+            used = true;
+            const scoped = installationRepositoriesSchema.parse(await installationApi(
+              "installation/repositories?per_page=2", token, publicationSignal,
+            ));
+            const repository = scoped.repositories[0];
+            if (repository.id !== target.repositoryId || repository.name !== target.name ||
+                repository.owner.login !== target.owner || repository.archived || repository.disabled)
+              throw unavailable();
 
-          try {
-            return await publish({
-              withScratch: (operation) => insideScratch(target, token, publicationSignal, operation),
-              async createDraftPullRequest(input) {
-                return pullRequestSchema.parse(await installationApi(
-                  repoEndpoint(target) + "/pulls", token, publicationSignal, {
-                    title: input.title,
-                    body: input.body,
-                    head: validateBranch(input.headBranch),
-                    base: validateBranch(input.baseBranch),
-                    draft: true,
-                  },
-                )).number;
-              },
-            }, publicationSignal);
-          } finally {
-            session.abort();
-          }
-        });
-      } finally {
-        session.abort();
-      }
-    });
+            try {
+              return await publish({
+                withScratch: (operation) => insideScratch(target, token, publicationSignal, operation),
+                async createDraftPullRequest(input) {
+                  requireConfirmedCustody();
+                  return pullRequestSchema.parse(await installationApi(
+                    repoEndpoint(target) + "/pulls", token, publicationSignal, {
+                      title: input.title,
+                      body: input.body,
+                      head: validateBranch(input.headBranch),
+                      base: validateBranch(input.baseBranch),
+                      draft: true,
+                    },
+                  )).number;
+                },
+              }, publicationSignal);
+            } finally {
+              session.abort();
+            }
+          });
+        } finally {
+          session.abort();
+        }
+      });
+    } finally {
+      publicationActive = false;
+    }
   }
 
   async function insideScratch(
@@ -246,8 +326,13 @@ export async function createLocalGitHubPublishHost(
   ): Promise<void> {
     signal.throwIfAborted();
     const scratch = await mkdtemp(join(scratchParent, "reviewed-publish-"));
-    const identity = await assertPrivateDirectory(scratch);
-    let retain = false;
+    let identity: DirectoryIdentity;
+    try {
+      identity = await assertPrivateDirectory(scratch);
+    } catch (error) {
+      retainedScratch.set(scratch, null);
+      throw error;
+    }
     let baseSha: string | undefined;
     let objectSha: string | undefined;
     const remote = ["https://" + GITHUB, target.owner, target.name + ".git"].join("/");
@@ -272,10 +357,10 @@ export async function createLocalGitHubPublishHost(
     });
     const gitBytes = async (args: readonly string[], input?: Uint8Array, network = false) => {
       await assertSameDirectory(scratch, identity);
-      return requireCommandSuccess(await runProcess(gitExecutable, [...gitFlags, ...args], {
+      return requireCommandSuccess(await runOwned(gitExecutable, [...gitFlags, ...args], {
         cwd: scratch, env: network ? networkEnv : scratchEnv, signal, outputBytes: GIT_OUTPUT_BYTES,
         ...(input === undefined ? {} : { input }),
-        ...(network ? { timeoutMs: GIT_NETWORK_TIMEOUT_MS } : {}),
+        ...(network ? { timeoutMs: GIT_NETWORK_TIMEOUT_MS, requiresConfirmedCustody: true } : {}),
       }));
     };
     const git = async (args: readonly string[], input?: Uint8Array, network = false) =>
@@ -322,18 +407,15 @@ export async function createLocalGitHubPublishHost(
           ], undefined, true);
         },
       });
-    } catch (error) {
-      retain = error instanceof LocalGitHubProcessClosureUnconfirmed;
-      throw error;
     } finally {
-      if (!retain) {
-        await assertSameDirectory(scratch, identity);
-        await rm(scratch, { recursive: true });
-      }
+      reapClosedProcesses();
+      retainedScratch.set(scratch, identity);
+      await retireScratch(scratch, identity);
     }
   }
 
   return {
+    shutdown,
     inspectDestination: (destination, signal) => withCurrentAccount(signal, async (env, accountId) => {
       const repository = repositorySchema.parse(requireGitHubSuccess(await githubRead(repoEndpoint(destination), env, signal)));
       if (repository.name.toLowerCase() !== destination.name.toLowerCase() ||
@@ -374,18 +456,23 @@ export async function createLocalGitHubPublishHost(
   };
 }
 
-function runProcess(executable: string, args: readonly string[], command: Command): Promise<CommandResult> {
+function runProcess(
+  executable: string, args: readonly string[], command: Command,
+  originalProcesses: Set<OriginalProcess>, requireConfirmedCustody: () => void,
+): Promise<CommandResult> {
   const { cwd, env, input, signal, outputBytes = GIT_OUTPUT_BYTES, timeoutMs = COMMAND_TIMEOUT_MS } = command;
   const inputBytes = typeof input === "string" ? Buffer.byteLength(input) : input?.byteLength ?? 0;
   if (inputBytes > MAX_LOCAL_REVIEWED_COMMIT_PACK_BYTES) return Promise.reject(unavailable());
   return assertExecutable(executable).then(() => {
     signal.throwIfAborted();
+    if (command.requiresConfirmedCustody) requireConfirmedCustody();
     return new Promise((resolveCommand, rejectCommand) => {
       const child = spawn(executable, [...args], {
         cwd, env, shell: false, detached: true, windowsHide: true,
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       });
-      originalProcesses.add(child);
+      const original: OriginalProcess = { child, cwd, pipesClosed: false, closureUnconfirmed: false };
+      originalProcesses.add(original);
       const chunks: Buffer[] = [];
       let stdoutBytes = 0;
       let stderrBytes = 0;
@@ -399,22 +486,24 @@ function runProcess(executable: string, args: readonly string[], command: Comman
         clearTimeout(deadline);
         if (closeTimer) clearTimeout(closeTimer);
         signal.removeEventListener("abort", stop);
-        if (error) {
-          chunks.length = 0;
-          rejectCommand(error);
-        } else {
-          resolveCommand({ code, stdout: Buffer.concat(chunks, stdoutBytes) });
-          chunks.length = 0;
-        }
+        if (error) rejectCommand(error);
+        else resolveCommand({ code, stdout: Buffer.concat(chunks, stdoutBytes) });
+        for (const chunk of chunks) chunk.fill(0);
+        chunks.length = 0;
+      }
+      function retainUnconfirmed() {
+        original.closureUnconfirmed = true;
+        settle(new LocalGitHubProcessClosureUnconfirmed());
       }
       function stop() {
         if (failed || delivered) return;
         failed = true;
+        original.closureUnconfirmed = true;
         // Do not signal a process-group ID after its original leader exited.
         if (child.pid && child.exitCode === null && child.signalCode === null) {
           try { process.kill(-child.pid, "SIGKILL"); } catch { /* Await the actual close below. */ }
         }
-        closeTimer = setTimeout(() => settle(new LocalGitHubProcessClosureUnconfirmed()), CLOSE_GRACE_MS);
+        closeTimer = setTimeout(retainUnconfirmed, CLOSE_GRACE_MS);
       }
       child.once("error", stop);
       child.stdout?.on("error", stop);
@@ -429,10 +518,17 @@ function runProcess(executable: string, args: readonly string[], command: Comman
         stderrBytes += chunk.length;
         if (stderrBytes > outputBytes) stop();
       });
+      child.once("exit", () => {
+        if (!processGroupClosed(child.pid)) original.closureUnconfirmed = true;
+      });
       child.once("close", (code, terminationSignal) => {
-        originalProcesses.delete(child);
-        if (!processGroupClosed(child.pid)) settle(new LocalGitHubProcessClosureUnconfirmed());
-        else if (failed || terminationSignal !== null || code === null) settle(unavailable());
+        original.pipesClosed = true;
+        if (!processGroupClosed(child.pid)) {
+          retainUnconfirmed();
+          return;
+        }
+        originalProcesses.delete(original);
+        if (failed || terminationSignal !== null || code === null) settle(unavailable());
         else settle(null, code);
       });
       if (!child.stdout || !child.stderr || (input !== undefined && !child.stdin)) stop();
@@ -583,7 +679,7 @@ async function assertPrivateDirectory(path: string) {
   return stat;
 }
 
-async function assertSameDirectory(path: string, original: { dev: bigint; ino: bigint }): Promise<void> {
+async function assertSameDirectory(path: string, original: DirectoryIdentity): Promise<void> {
   const current = await assertPrivateDirectory(path);
   if (original.dev !== current.dev || original.ino !== current.ino) throw unavailable();
 }
