@@ -82,6 +82,10 @@ export async function createHarnessHost(input: {
     input.selectedEnvironment,
   );
   const children = new Set<SupervisedProcess>();
+  const activeStops = new WeakMap<
+    SupervisedProcess,
+    Promise<ProcessGroupSettlement>
+  >();
   const lateStops = new WeakMap<
     SupervisedProcess,
     Promise<ProcessGroupSettlement>
@@ -94,22 +98,29 @@ export async function createHarnessHost(input: {
     processGeneration,
     reason: "inspection_failed",
   });
-  const terminateChild = async (
+  const terminateChild = (
     child: SupervisedProcess,
     options: Parameters<SupervisedProcess["terminate"]>[0],
   ): Promise<ProcessGroupSettlement> => {
-    try {
-      if (child.processGeneration !== processGeneration)
+    const existing = activeStops.get(child);
+    if (existing) return existing;
+    const stopping = Promise.resolve().then(async () => {
+      try {
+        if (child.processGeneration !== processGeneration)
+          return inspectionFailed();
+        const receipt = await child.terminate(options);
+        return receipt.processGeneration === processGeneration &&
+          (receipt.kind === "process_group_quiesced" ||
+            receipt.kind === "unknown")
+          ? receipt
+          : inspectionFailed();
+      } catch {
         return inspectionFailed();
-      const receipt = await child.terminate(options);
-      return receipt.processGeneration === processGeneration &&
-        (receipt.kind === "process_group_quiesced" ||
-          receipt.kind === "unknown")
-        ? receipt
-        : inspectionFailed();
-    } catch {
-      return inspectionFailed();
-    }
+      }
+    });
+    activeStops.set(child, stopping);
+    void stopping.then(() => activeStops.delete(child));
+    return stopping;
   };
   const terminate = async (options: {
     readonly graceMs: number;
