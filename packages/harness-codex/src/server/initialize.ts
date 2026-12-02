@@ -5,7 +5,7 @@ import {
   CodexTransportError,
 } from "./transport/CodexStdioTransport.js";
 
-/** Call once on a new private process connection, before any session operations. */
+/** Validate the first response before the original owner acknowledges initialization. */
 export async function initializeCodex(
   transport: CodexStdioTransport,
   clientVersion: string,
@@ -35,7 +35,6 @@ export async function initializeCodex(
     transport.close();
     throw new CodexTransportError("invalid_frame");
   }
-  transport.notify("initialized");
   return {
     userAgent: result.userAgent,
     codexHome: result.codexHome,
