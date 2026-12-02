@@ -335,6 +335,7 @@ export class OpenCodeSession {
   private matchesRootModel(actual: SessionCreateInput["model"]): boolean {
     return (
       actual !== undefined &&
+      actual !== null &&
       actual.providerID === this.rootModel.providerID &&
       actual.id === this.rootModel.id &&
       actual.variant === this.rootModel.variant
