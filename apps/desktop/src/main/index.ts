@@ -21,7 +21,6 @@ import {
   WORKSPACE_PICK_CHANNEL,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
-  OPEN_GITHUB_PULL_REQUEST_CHANNEL,
   DesktopGitHubPullRequestUrlSchema,
   DesktopCredentialCommandSchema,
   type LocalAppServerHostConfig,
@@ -34,7 +33,7 @@ import { DesktopHostedAccount } from "./hosted-account";
 import { resolveDesktopNativeHostBrokerConfiguration } from "./native-host-broker-composition";
 import { DesktopNativeHostSetup } from "./native-host-setup";
 import { DesktopHostedAppServer } from "./hosted-app-server";
-import { HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL } from "../shared/hosted-request";
+import { HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, type HostedRequestScope } from "../shared/hosted-request";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema } from "../shared/hosted-account";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
@@ -60,6 +59,8 @@ const localAppServer = new LocalAppServerSupervisor(
 );
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
+const verifiedPullRequestLinks = new Map<number, Map<string, HostedRequestScope>>();
+const MAX_VERIFIED_PULL_REQUEST_LINKS = 200;
 let isQuitting = false;
 let shutdownPromise: Promise<void> | null = null;
 let desktopStartup: Promise<void> | null = null;
@@ -152,17 +153,30 @@ function handleNativeInvoke<T>(
 handleNativeInvoke(ENVIRONMENT_SNAPSHOT_CHANNEL, () =>
   localAppServer.getEnvironment(),
 );
-handleNativeInvoke(OPEN_GITHUB_PULL_REQUEST_CHANNEL, async (_event, value) => {
-  const url = DesktopGitHubPullRequestUrlSchema.parse(value);
-  await shell.openExternal(url);
-});
 handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
   if (!hostedAppServer || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
   try {
-    return await hostedAppServer.request(value, (metadata) => {
+    const response = await hostedAppServer.request(value, (metadata) => {
       assertTrustedDesktopFrame(event);
       event.sender.send(HOSTED_RESPONSE_CHANNEL, metadata);
     });
+    if (response.ok && response.payload.ok && response.payload.method === "session/pullRequests" &&
+        response.payload.result.status === "available") {
+      assertTrustedDesktopFrame(event);
+      const links = verifiedPullRequestLinks.get(event.sender.id) ?? new Map<string, HostedRequestScope>();
+      for (const pullRequest of response.payload.result.pullRequests) {
+        const url = DesktopGitHubPullRequestUrlSchema.safeParse(pullRequest.url);
+        if (!url.success) continue;
+        links.delete(url.data);
+        links.set(url.data, response.scope);
+        if (links.size > MAX_VERIFIED_PULL_REQUEST_LINKS) {
+          const oldest = links.keys().next().value;
+          if (oldest !== undefined) links.delete(oldest);
+        }
+      }
+      verifiedPullRequestLinks.set(event.sender.id, links);
+    }
+    return response;
   } catch {
     throw new Error("Desktop hosted request was rejected");
   }
@@ -273,12 +287,26 @@ function createWindow(): void {
   }
 
   expectedRendererUrls.set(webContents.id, rendererUrl);
-  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  webContents.setWindowOpenHandler(({ url, postBody }) => {
+    const scope = verifiedPullRequestLinks.get(webContents.id)?.get(url);
+    const account = hostedAccount;
+    if (scope && account && !postBody && !isQuitting && !shutdownPromise &&
+        webContents.getURL() === rendererUrl) {
+      // Only a previously verified PR from the same signed-in account can leave this window.
+      void Promise.resolve().then(() => account.run(scope, async () => {
+        if (webContents.isDestroyed() || webContents.getURL() !== rendererUrl || isQuitting || shutdownPromise ||
+            verifiedPullRequestLinks.get(webContents.id)?.get(url) !== scope) return;
+        await shell.openExternal(url);
+      })).catch(() => undefined);
+    }
+    return { action: "deny" };
+  });
   webContents.on("will-navigate", (event, targetUrl) => {
     if (targetUrl !== rendererUrl) event.preventDefault();
   });
   window.once("closed", () => {
     expectedRendererUrls.delete(webContents.id);
+    verifiedPullRequestLinks.delete(webContents.id);
     pendingWorkspaceSelections.clearForSender(webContents.id);
   });
   window.once("ready-to-show", () => window.show());

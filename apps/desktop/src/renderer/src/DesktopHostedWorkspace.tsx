@@ -272,16 +272,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
             branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}
-            onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)}
-            onOpenPullRequest={(url) => {
-              if (!current.current.active || current.current.viewKey !== viewKey ||
-                pullRequestResult?.status !== "available" ||
-                !pullRequestResult.pullRequests.some((pullRequest) => pullRequest.url === url)) return;
-              void window.desktop.openGitHubPullRequest(url).catch(() => {
-                if (current.current.active && current.current.viewKey === viewKey)
-                  setActionError("Could not open the pull request in your browser.");
-              });
-            }} /> : null}
+            onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
         rightPanel={active && rightOpen ? <DesktopHostedRightPanel review={selectedReview}

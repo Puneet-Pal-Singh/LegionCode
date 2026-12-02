@@ -59,6 +59,9 @@ export class DesktopHostedAppServer {
         if (invalidMetadata) throw new Error("Hosted response metadata was invalid");
         const response = AppServerResponseSchema.parse(result.payload);
         if (response.method !== request.method) throw new Error("Hosted response method mismatch");
+        if (request.method === "session/pullRequests" && response.ok && response.method === "session/pullRequests" &&
+            response.result.sessionId !== request.params.sessionId)
+          throw new Error("Hosted pull request response session mismatch");
         return response;
       });
       return HostedRequestResultSchema.parse({ requestId: input.requestId, scope: input.scope, ok: true, payload, metadata });

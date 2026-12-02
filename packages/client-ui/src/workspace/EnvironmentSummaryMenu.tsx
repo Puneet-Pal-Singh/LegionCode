@@ -56,7 +56,6 @@ export interface EnvironmentSummaryMenuProps {
   readOnlyBranch?: boolean;
   /** Null omits the section. Undefined means a session lookup is pending. */
   pullRequestResult?: HostedSessionPullRequestsResponse | null;
-  onOpenPullRequest?: (url: string) => void;
   onRetryPullRequests?: () => void;
   savedSources?: EnvironmentSavedSources;
   commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
@@ -293,7 +292,6 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
           <PullRequestStatus
             loading={pullRequestLoading}
             result={props.pullRequestResult ?? undefined}
-            onOpenPullRequest={props.onOpenPullRequest}
             onRetry={props.onRetryPullRequests}
           />
         </section>
@@ -527,12 +525,10 @@ function CommitAction({
 function PullRequestStatus({
   loading,
   result,
-  onOpenPullRequest,
   onRetry,
 }: {
   loading: boolean;
   result?: HostedSessionPullRequestsResponse;
-  onOpenPullRequest?: (url: string) => void;
   onRetry?: () => void;
 }) {
   if (loading)
@@ -573,10 +569,6 @@ function PullRequestStatus({
           href={pullRequest.url}
           target="_blank"
           rel="noreferrer"
-          onClick={onOpenPullRequest ? (event) => {
-            event.preventDefault();
-            onOpenPullRequest(pullRequest.url);
-          } : undefined}
           className="flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-zinc-200 hover:bg-zinc-700/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
         >
           {pullRequest.state === "merged" ? (
