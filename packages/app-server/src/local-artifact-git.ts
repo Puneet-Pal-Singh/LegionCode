@@ -29,6 +29,7 @@ export type ArtifactGitCommonBorrow = Readonly<{
   fence: CommonGitWriterFence;
   authority: LocalWorkspaceWriterAuthority;
   delivery: ArtifactGitCommitDelivery;
+  reserveRefPublication(): void;
 }>;
 
 /** Darwin artifact executor using the original held-root metadata callback,
@@ -172,7 +173,11 @@ export function createArtifactGitExecutor(
                         // The caller deadline gates the exact CAS, then leaves
                         // previously admitted settlement and cleanup intact.
                         ...(common && settling && args[0] === "update-ref" ? {
-                          assertBeforeDispatch: common.delivery.assertAdmissionOpen,
+                          assertBeforeDispatch() {
+                            common.delivery.assertAdmissionOpen();
+                            common.reserveRefPublication();
+                            common.delivery.assertAdmissionOpen();
+                          },
                           gitStartDeadlineNs: common.delivery.deadlineNs,
                         } : {}),
                         signal: settling
