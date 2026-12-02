@@ -11,7 +11,13 @@ import {
   type ProviderSelectionSnapshot,
 } from "@legioncode/sdk";
 import { HostedSessionParamsSchema, RunIdSchema } from "@repo/platform-protocol";
-import type { BYOKCredential, BYOKPreference, BYOKResolution, ProviderRegistryEntry } from "@repo/shared-types";
+import {
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+  type BYOKCredential,
+  type BYOKPreference,
+  type BYOKResolution,
+  type ProviderRegistryEntry,
+} from "@repo/shared-types";
 import type { ProviderSettingsCredential, ProviderSettingsModel, ProviderSettingsPort } from "@legioncode/client-ui";
 import { HostedRequestScopeSchema, type HostedRequestScope } from "../../shared/hosted-request";
 
@@ -316,8 +322,13 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     persistVisibility(providerId, () => [...ids]), [persistVisibility]);
   const current = read?.scope === scope ? read.value : null;
   const snapshot = current ?? emptySnapshot();
+  const credentialScopeKey = scope ? JSON.stringify([
+    scope.binding.target, scope.binding.accountId, scope.binding.generation,
+    scope.binding.workspaceId, scope.binding.runId, scope.binding.sessionId,
+  ]) : "cloud-unavailable";
   const provider: ProviderSettingsPort = {
     status: scope ? snapshot.status : "idle", error: snapshot.error,
+    credentialStorage: "cloud", credentialScopeKey,
     catalog: snapshot.catalog,
     credentials: snapshot.credentials.map(({ providerId, credentialId, label, keyFingerprint, status }) =>
       ({ providerId, credentialId, label, keyFingerprint, status })),
@@ -327,12 +338,18 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     loadingModelsForProviderId: Object.keys(snapshot.loadingModels).find((id) => snapshot.loadingModels[id]) ?? null,
     loadingManageModelsForProviderIds: snapshot.loadingManageModels,
     preferences: snapshot.preferences, ...snapshot.selected,
-    connectCredential: (request) => write(async (expected) => {
-      const credential = await expected.client.connectProviderCredential(expected.binding.runId, request);
-      requireCurrent(expected);
-      verifyOwner(expected, credential);
-      await reload();
-    }),
+    connectCredential: async (request) => {
+      if (request.cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT)
+        throw new Error("Accept encrypted storage before saving a provider key for cloud runs.");
+      await write(async (expected) => {
+        const credential = await expected.client.connectProviderCredential(expected.binding.runId, request);
+        requireCurrent(expected);
+        verifyOwner(expected, credential);
+        if (credential.providerId !== request.providerId)
+          throw new Error("Hosted credential response belongs to a different provider.");
+        await reload();
+      });
+    },
     disconnectCredential: (credential) => write(async (expected) => {
       await expected.client.disconnectProviderCredential(expected.binding.runId, requireCredential(expected, credential));
       requireCurrent(expected);
