@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   canShowProviderInPrimaryUi,
   isLaunchSupportedProvider,
@@ -21,7 +22,11 @@ import {
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import type { SettingsSection } from "../../lib/settings-dialog-events.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
-import { ProviderIcon } from "@legioncode/client-ui";
+import {
+  HarnessConnectionSettings,
+  ProviderIcon,
+  type HarnessConnectionSettingsProps,
+} from "@legioncode/client-ui";
 import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
 import { Switch } from "../ui/Switch.js";
 import { ComposerSettingsSection } from "./ComposerSettingsSection.js";
@@ -38,6 +43,9 @@ interface SettingsDialogProps {
   isOpen: boolean;
   runId?: string;
   workspaceId?: string | null;
+  harnessClient?: HarnessConnectionSettingsProps["client"];
+  harnessScope?: HarnessConnectionSettingsProps["scope"];
+  harnessAccountId?: string | null;
   hookAudits?: readonly HookSettingsAuditReadModel[];
   initialSection?: SettingsSection;
   onUnarchiveSession?: (sessionId: string) => Promise<void>;
@@ -61,6 +69,9 @@ export function SettingsDialog({
   isOpen,
   runId,
   workspaceId = null,
+  harnessClient = null,
+  harnessScope = null,
+  harnessAccountId = null,
   hookAudits = [],
   initialSection = "general",
   onUnarchiveSession = async () => undefined,
@@ -96,6 +107,19 @@ export function SettingsDialog({
     [],
   );
   const modalRef = useRef<HTMLDivElement>(null);
+  const [harnessContainer] = useState(() => document.createElement("div"));
+  const harnessSlot = useRef<HTMLDivElement | null>(null);
+  const [harnessAttached, setHarnessAttached] = useState(false);
+  const mountHarnessSettings = useCallback(
+    (slot: HTMLDivElement | null) => {
+      if (slot) slot.appendChild(harnessContainer);
+      else if (harnessContainer.parentNode === harnessSlot.current)
+        harnessContainer.remove();
+      harnessSlot.current = slot;
+      setHarnessAttached(Boolean(slot?.isConnected));
+    },
+    [harnessContainer],
+  );
 
   useEffect(() => {
     if (!isOpen) {
@@ -287,11 +311,7 @@ export function SettingsDialog({
     );
   };
 
-  if (!isOpen) {
-    return null;
-  }
-
-  return (
+  const dialog = isOpen ? (
     <>
       <div
         className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-3"
@@ -393,7 +413,10 @@ export function SettingsDialog({
                 </div>
               ) : null}
 
-              {activeSection === "general" ? <SettingsGeneralPanel /> : null}
+              {activeSection === "general" ? <>
+                <div ref={mountHarnessSettings} />
+                <SettingsGeneralPanel />
+              </> : null}
 
               {activeSection === "archived" ? (
                 <ArchivedChatsSettings
@@ -478,6 +501,29 @@ export function SettingsDialog({
           ))}
         </div>
       ) : null}
+    </>
+  ) : null;
+
+  return (
+    <>
+      {createPortal(
+        <HarnessConnectionSettings
+          key={JSON.stringify([
+            harnessAccountId,
+            harnessScope?.workspaceId,
+            harnessScope?.environmentId,
+          ])}
+          client={harnessClient}
+          scope={harnessScope}
+          placement="cloud"
+          active={
+            isOpen && activeSection === "general" && harnessAttached &&
+            Boolean(harnessClient && harnessScope)
+          }
+        />,
+        harnessContainer,
+      )}
+      {dialog}
     </>
   );
 }
