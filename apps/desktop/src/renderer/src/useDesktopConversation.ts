@@ -320,7 +320,7 @@ export function useDesktopConversation(
             throw new Error("The selected model no longer supports this reasoning effort. Choose Default or another model, then retry your draft.");
           }
           if (operationCode === "local_credential_binding_unavailable") {
-            throw new Error("Open provider setup to unlock or reconnect the selected provider, then retry your draft.");
+            throw new Error("Open provider setup to import an existing key or reconnect the selected provider, then retry your draft.");
           }
           throw new Error(
             operationCode === "local_provider_selection_changed"
