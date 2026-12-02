@@ -111,7 +111,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const {
     sdkReady,
     initialization,
-    configurationOptions: turnConfigurationOptions,
+    configurationOptions: serverTurnConfiguration,
     workspace,
     state: workspaceBootstrapState,
     retry: retryWorkspaceRead,
@@ -150,7 +150,11 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     onInitializeError: () => setThreadLoadState("error"),
   });
 
-  const workspaceAvailability = desktopWorkspaceAvailability(environment, workspace, sdkReady);
+  const workspaceAvailability = desktopWorkspaceAvailability(environment, workspace, sdkReady, serverTurnConfiguration);
+  const turnConfigurationOptions = workspaceAvailability.folderPlan && serverTurnConfiguration
+    ? { ...serverTurnConfiguration, modes: ["plan" as const],
+        commandExecution: { plan: "unavailable" as const } }
+    : serverTurnConfiguration;
 
   // An admitted Local metadata selection keeps its original custody when the
   // view is hidden. Placement changes cannot discard its server-side result.
@@ -791,7 +795,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         branch={workspace.branch ?? ""}
         readOnlyBranch={Boolean(workspace.branch)}
         changedFileCount={activeReviewSource === "turn-diff" && savedReview.read.status === "ready" ? savedReview.read.diff?.files.length : undefined}
-        onOpenChanges={savedReview.selection || workspaceAvailability.gitReads ? onOpenChanges : undefined}
+        onOpenChanges={(workspace.capabilities.includes("git") && savedReview.selection) || workspaceAvailability.gitReads ? onOpenChanges : undefined}
         onOpenCommit={
           activeReviewSource === "turn-diff" &&
           sdkReady && environment.status === "ready" &&
@@ -881,7 +885,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                 threadId={selectedThread?.id ?? null}
                 review={
                   appServerClient && sdkReady && environment.status === "ready" &&
-                  environment.kind === "local" && workspace?.readiness === "ready"
+                  environment.kind === "local" && workspace?.readiness === "ready" && workspace.capabilities.includes("git")
                     ? {
                         scope: {
                           workspaceId: workspace.workspaceId,
@@ -1003,14 +1007,14 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                     admission.turn.threadId !== selectedThread.id) return;
                 void refreshThreads();
               }}
-              onReviewTurn={(turn) => {
+              onReviewTurn={workspace.capabilities.includes("git") ? (turn) => {
                 if (renderedThreadScope !== threadScope.current ||
                     turn.workspaceId !== workspace.workspaceId ||
                     turn.threadId !== selectedThread.id) return;
                 savedReview.select(turn);
                 setReviewSource({ key: reviewSourceKey, value: "turn-diff" });
                 setRightPanelOpen(true);
-              }}
+              } : undefined}
             />
           ) : (
             <DesktopWorkspaceBootstrapHero
@@ -1096,7 +1100,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         harnessScope={
           sdkReady && initialization?.client === appServerClient &&
           environment?.status === "ready" && environment.kind === "local" &&
-          workspace?.readiness === "ready"
+          workspace?.readiness === "ready" && workspace.capabilities.includes("git")
             ? {
                 client: initialization.client,
                 environmentId: initialization.environmentId,
