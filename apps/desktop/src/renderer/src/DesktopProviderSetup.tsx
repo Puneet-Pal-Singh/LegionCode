@@ -8,7 +8,7 @@ import {
   type ProviderId,
   type ProviderRegistryEntry,
 } from "@repo/shared-types";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk/platform/app-server-client";
 
 import type { DesktopCredentialStatus } from "../../shared/desktop-api";
@@ -28,10 +28,26 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
   const [connectError, setConnectError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [credentialRevision, setCredentialRevision] = useState(0);
+  const [legacyImportAvailable, setLegacyImportAvailable] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importNotice, setImportNotice] = useState<{ message: string; failed: boolean } | null>(null);
+  const importPending = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void window.desktop.credential({ operation: "legacy-import-status" }).then((result) => {
+      if (active && !Array.isArray(result) && "legacyImport" in result) {
+        setLegacyImportAvailable(result.legacyImport === "available");
+      }
+    }).catch(() => { /* Import is unavailable. Provider setup remains usable. */ });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (!client || !ready) return;
     let active = true;
+    setLoadError(null);
     void Promise.all([client.getProviderCatalog(), client.getProviderSelection()])
       .then(async ([entries, selection]) => {
         const supported = getLaunchSupportedProviders(entries)
@@ -68,7 +84,39 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
         if (active) setLoadError("Provider catalog or selection could not be loaded.");
       });
     return () => { active = false; };
-  }, [client, ready]);
+  }, [client, ready, credentialRevision]);
+
+  async function importExistingKeys(): Promise<void> {
+    if (importPending.current || connecting) return;
+    importPending.current = true;
+    setImporting(true);
+    setImportNotice(null);
+    try {
+      const result = await window.desktop.credential({ operation: "import-legacy" });
+      if (!Array.isArray(result) && "legacyImport" in result) {
+        if (result.legacyImport === "imported") {
+          setLegacyImportAvailable(false);
+          setCredentialRevision((value) => value + 1);
+          setImportNotice({
+            message: result.count ? `Imported ${result.count} provider ${result.count === 1 ? "key" : "keys"}.` : "No keys needed importing.",
+            failed: false,
+          });
+          return;
+        }
+        if (result.legacyImport === "not_available") {
+          setLegacyImportAvailable(false);
+          setImportNotice({ message: "There are no existing keys to import.", failed: false });
+          return;
+        }
+      }
+      throw new Error("Import failed");
+    } catch {
+      setImportNotice({ message: "Could not import keys. Check access to the previous key store and try again.", failed: true });
+    } finally {
+      importPending.current = false;
+      setImporting(false);
+    }
+  }
 
   async function refreshStatus(providerId: ProviderId): Promise<void> {
     const result = await window.desktop.credential({ operation: "status", providerId });
@@ -78,6 +126,34 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
         result,
       ]);
       if (selected?.providerId === providerId) setSelectedCredentialStatus(result.status);
+    }
+  }
+
+  async function activateProvider(appServer: AppServerClient, providerId: ProviderId): Promise<boolean> {
+    const discovered = await appServer.getProviderModels(providerId);
+    const availableModels = toOptions(discovered.models);
+    const firstModel = availableModels[0];
+    if (!firstModel) return false;
+    const selection = await appServer.selectProvider(providerId, firstModel.id);
+    setSelected(selection);
+    setSelectedCredentialStatus("present");
+    setModels(availableModels);
+    return true;
+  }
+
+  async function useSavedProvider(providerId: ProviderId): Promise<void> {
+    if (!client || !ready || connecting || importing) return;
+    setConnecting(true);
+    setConnectError(null);
+    setSuccess(null);
+    try {
+      if (await activateProvider(client, providerId)) {
+        setSuccess("Provider model selection saved.");
+      } else setConnectError("No models are available for this provider.");
+    } catch {
+      setConnectError("Could not load models for this provider. Try again.");
+    } finally {
+      setConnecting(false);
     }
   }
 
@@ -98,16 +174,10 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
       credentialSaved = true;
       await refreshStatus(providerId);
       if (!client) throw new Error("Provider selection is not ready.");
-      const discovered = await client.getProviderModels(providerId);
-      const availableModels = toOptions(discovered.models);
-      if (availableModels.length === 0) {
+      if (!(await activateProvider(client, providerId))) {
         setSuccess("Credential saved. No registry-declared models are available for this provider yet.");
         return;
       }
-      const nextSelection = await client.selectProvider(providerId, availableModels[0]!.id);
-      setSelected(nextSelection);
-      setSelectedCredentialStatus("present");
-      setModels(availableModels);
       setSuccess("Provider credential saved and route selected.");
     } catch {
       setConnectError(credentialSaved
@@ -153,6 +223,12 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
       <p className="eyebrow">Inference provider</p>
       <h2 id="provider-heading">Provider setup</h2>
       {loadError ? <p role="alert">{loadError}</p> : null}
+      {legacyImportAvailable ? (
+        <button type="button" disabled={importing || connecting} onClick={() => void importExistingKeys()}>
+          {importing ? "Importing keys…" : "Import existing keys"}
+        </button>
+      ) : null}
+      {importNotice ? <p role={importNotice.failed ? "alert" : "status"}>{importNotice.message}</p> : null}
       {selected ? (
         <div className="desktop-provider-selection" aria-label="Selected provider route">
           <p>
@@ -165,7 +241,7 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
           {models.length > 0 ? (
             <label>
               Model
-              <select value={selected.modelId} onChange={(event) => void chooseModel(event.currentTarget.value)}>
+              <select value={selected.modelId} disabled={connecting || importing} onChange={(event) => void chooseModel(event.currentTarget.value)}>
                 {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
               </select>
             </label>
@@ -177,9 +253,16 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
           <div key={credential.providerId}>
             <span>{catalog.find((item) => item.providerId === credential.providerId)?.displayName ?? credential.providerId}: {credential.status === "present" ? "Saved" : credential.status === "missing" ? "Missing" : "Unavailable"}</span>
             {credential.status === "present" ? (
-              <button type="button" onClick={() => void removeCredential(credential.providerId)}>
-                Delete key
-              </button>
+              <>
+                {credential.providerId !== selected?.providerId ? (
+                  <button type="button" disabled={!ready || connecting || importing} onClick={() => void useSavedProvider(credential.providerId)}>
+                    Use provider
+                  </button>
+                ) : null}
+                <button type="button" disabled={connecting || importing} onClick={() => void removeCredential(credential.providerId)}>
+                  Delete key
+                </button>
+              </>
             ) : null}
           </div>
         ))}
@@ -189,7 +272,7 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
           catalog={catalog}
           onConnect={connect}
           credentialStorage="device"
-          isConnecting={connecting}
+          isConnecting={connecting || importing}
           error={connectError}
           errorRecovery={connectError ? {
             message: connectError,
