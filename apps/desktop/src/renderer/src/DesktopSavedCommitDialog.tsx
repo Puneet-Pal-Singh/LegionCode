@@ -191,6 +191,7 @@ function SelectedSavedCommit({
   }, []);
   const request = CommitTurnArtifactRequestSchema.safeParse({
     turnId: selection.turnId,
+    includeCleanupStatus: true,
     selection: includeAll
       ? { kind: "all" }
       : { kind: "paths", paths: [...paths] },
@@ -363,12 +364,14 @@ function SelectedSavedCommit({
               : null
           }
           errorMessage={
-            !availability.available
-              ? availability.reason
-              : (error ??
-                (uncertain && !busy
-                  ? "The earlier commit outcome is unconfirmed. Automatic retry is disabled. Inspect the repository before another commit."
-                  : null))
+            confirmedReceipt && confirmedReceipt.cleanupStatus !== "closed"
+              ? "Workspace cleanup is unconfirmed."
+              : !availability.available
+                ? availability.reason
+                : (error ??
+                  (uncertain && !busy
+                    ? "The earlier commit outcome is unconfirmed. Automatic retry is disabled. Inspect the repository before another commit."
+                    : null))
           }
           handleContinue={commit}
           canContinue={
