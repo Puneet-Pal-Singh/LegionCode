@@ -406,6 +406,7 @@ export class LocalWorkspaceWriterLeaseOwner {
           leaseFile: heldLease,
           rootDirectory: common.nativeDirectory,
           fenceDirectory: namespace.handle,
+          purpose: "git-common",
           initializeEmpty,
           signal: common.signal,
         });

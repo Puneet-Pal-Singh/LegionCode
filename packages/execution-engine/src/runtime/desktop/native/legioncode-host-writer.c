@@ -78,23 +78,14 @@ static bool digest_scope(const unsigned char bytes[272], lc_host_wal_scope *scop
 
 static bool original_scope(int fence, int root, int directory,
                            const lc_host_writer_binding *binding, lc_host_wal_scope *scope) {
-  unsigned char bytes[272]; struct stat workspace, namespace, file, named;
+  unsigned char bytes[272]; struct stat workspace, namespace, file;
   if (getuid() != 0 || geteuid() != 0 || !encode_binding(binding, bytes) ||
       fstat(root, &workspace) || !S_ISDIR(workspace.st_mode) || workspace.st_uid != binding->actor_uid ||
       !same_file(&workspace, binding->root) ||
       fstat(directory, &namespace) || !S_ISDIR(namespace.st_mode) || namespace.st_uid != binding->actor_uid ||
       (namespace.st_mode & 0777) != 0700 || !same_file(&namespace, binding->namespace) ||
-      fstat(fence, &file) || !S_ISREG(file.st_mode) || file.st_uid != binding->actor_uid ||
-      (file.st_mode & 0777) != 0600 || file.st_nlink != 1 || !same_file(&file, binding->fence)) return false;
-  int flags = fcntl(fence, F_GETFL);
-  if (flags < 0 || (flags & O_ACCMODE) != O_RDWR || (flags & O_APPEND)) return false;
-  char name[64];
-  int length = snprintf(name, sizeof(name), "%" PRIx64 "-%" PRIx64 ".lease",
-    binding->root.device, binding->root.inode);
-  if (length <= 0 || length >= (int)sizeof(name) ||
-      fstatat(directory, name, &named, AT_SYMLINK_NOFOLLOW) || !S_ISREG(named.st_mode) ||
-      !same_file(&named, binding->fence) || named.st_nlink != 1 ||
-      named.st_uid != binding->actor_uid || (named.st_mode & 0777) != 0600) return false;
+      fstat(fence, &file) || !same_file(&file, binding->fence) ||
+      !lc_writer_named_fence(fence, directory, &workspace, &file, binding->actor_uid, LC_WRITER_WORKSPACE)) return false;
   /* Do not use lc_borrowed_header: its ordinary actor path acquires byte0.
    * The root broker only borrows the already-owned original description. */
   if (!lc_io(fence, scope->header.bytes, sizeof(scope->header.bytes), 0, false) ||

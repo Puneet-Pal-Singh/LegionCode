@@ -21,15 +21,18 @@
 #define LC_INTENT_MAX_BYTES (4U * 1024U * 1024U)
 #define LC_INTENT_MAX_RECORDS (LC_INTENT_MAX_BYTES / LC_INTENT_RECORD_BYTES)
 typedef struct { unsigned char bytes[LC_INTENT_RECORD_BYTES]; } lc_child_intent;
+typedef enum { LC_WRITER_WORKSPACE, LC_WRITER_GIT_COMMON } lc_writer_fence_kind;
 
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <libproc.h>
 #include <limits.h>
 #include <mach/message.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/file.h>
 #include <sys/proc_info.h>
@@ -278,6 +281,32 @@ static inline bool lc_borrowed_header(int fd, int root_fd, lc_child_intent *head
     lc_get64(header->bytes + 56) == (uint64_t)lease.st_dev && lc_get64(header->bytes + 64) == (uint64_t)lease.st_ino &&
     lc_writer_lock(fd) == 0;
 }
+/* Check an original named fence without acquiring/recreating any OFD lock.
+ * The signing/authentication boundary separately establishes loan provenance. */
+static inline bool lc_writer_named_fence(int fd, int namespace_fd, const struct stat *root,
+    const struct stat *file, uid_t actor, lc_writer_fence_kind kind) {
+  struct stat named;
+  if ((kind != LC_WRITER_WORKSPACE && kind != LC_WRITER_GIT_COMMON) ||
+      !S_ISREG(file->st_mode) || file->st_nlink != 1 || file->st_uid != actor ||
+      (file->st_mode & 0777) != 0600) return false;
+  int flags = fcntl(fd, F_GETFL);
+  if (flags < 0 || (flags & O_ACCMODE) != O_RDWR || (flags & O_APPEND)) return false;
+  char name[64];
+  int length = snprintf(name, sizeof(name), "%s%" PRIx64 "-%" PRIx64 ".lease",
+    kind == LC_WRITER_GIT_COMMON ? "git-common-" : "", (uint64_t)root->st_dev, (uint64_t)root->st_ino);
+  return length > 0 && length < (int)sizeof(name) &&
+    !fstatat(namespace_fd, name, &named, AT_SYMLINK_NOFOLLOW) && S_ISREG(named.st_mode) &&
+    named.st_dev == file->st_dev && named.st_ino == file->st_ino && named.st_nlink == 1 &&
+    named.st_uid == actor && (named.st_mode & 0777) == 0600;
+}
+static inline bool lc_named_common_writer_fence(int fd, int root_fd, int namespace_fd, const struct stat *lease) {
+  const uid_t actor = geteuid();
+  struct stat common, directory;
+  return !fstat(root_fd, &common) && S_ISDIR(common.st_mode) && common.st_uid == actor &&
+    !fstat(namespace_fd, &directory) && S_ISDIR(directory.st_mode) && directory.st_uid == actor &&
+    (directory.st_mode & 0777) == 0700 &&
+    lc_writer_named_fence(fd, namespace_fd, &common, lease, actor, LC_WRITER_GIT_COMMON);
+}
 static inline bool lc_exclude(const lc_child_intent *intent, uint64_t deadline) {
   unsigned char boot[40]; if (!lc_boot(boot)) return false;
   if (memcmp(boot, intent->bytes + 72, sizeof(boot))) return true;
@@ -294,7 +323,7 @@ static inline bool lc_exclude(const lc_child_intent *intent, uint64_t deadline) 
     if (!lc_pause(deadline)) return false;
   }
 }
-static inline bool lc_intent_acquire(int fd, int root_fd, int namespace_fd, bool initialize_empty) {
+static inline bool lc_intent_acquire(int fd, int root_fd, int namespace_fd, bool initialize_empty, lc_writer_fence_kind kind) {
   struct stat root, lease, directory; uint64_t now;
   if (!lc_supported() || !lc_clock(&now) || fstat(root_fd, &root) || !S_ISDIR(root.st_mode) ||
       fstat(fd, &lease) || !S_ISREG(lease.st_mode) || lease.st_uid != geteuid() || (lease.st_mode & 0777) != 0600 ||
@@ -302,6 +331,7 @@ static inline bool lc_intent_acquire(int fd, int root_fd, int namespace_fd, bool
       (directory.st_mode & 0777) != 0700) return false;
   uint64_t deadline = now + 4000; if (!lc_journal_lock(fd, deadline, false)) return false;
   bool okay = false; lc_intent_log log; memset(&log, 0, sizeof(log));
+  if (kind == LC_WRITER_GIT_COMMON && !lc_named_common_writer_fence(fd, root_fd, namespace_fd, &lease)) goto out;
   if (lease.st_size == 0) {
     if (!initialize_empty) goto out;
     lc_child_intent header; memset(&header, 0, sizeof(header)); memcpy(header.bytes, "LCNFI001H", 9);
@@ -455,7 +485,12 @@ unlock:
 /* No guessed PID-only or timestamp fallback on unsupported native APIs. */
 static inline int lc_writer_lock(int fd) { (void)fd; return 70; }
 static inline bool lc_intent_probe(void) { return false; }
-static inline bool lc_intent_acquire(int fd, int root, int directory, bool initialize_empty) { (void)fd; (void)root; (void)directory; (void)initialize_empty; return false; }
+static inline bool lc_named_common_writer_fence(int fd, int root, int directory, const struct stat *lease) {
+  (void)fd; (void)root; (void)directory; (void)lease; return false;
+}
+static inline bool lc_intent_acquire(int fd, int root, int directory, bool initialize_empty, lc_writer_fence_kind kind) {
+  (void)fd; (void)root; (void)directory; (void)initialize_empty; (void)kind; return false;
+}
 static inline bool lc_borrowed_header(int fd, int root, lc_child_intent *header) { (void)fd; (void)root; (void)header; return false; }
 static inline bool lc_intent_begin(int fd, int root, pid_t child, lc_child_intent *intent) { (void)fd; (void)root; (void)child; (void)intent; return false; }
 static inline bool lc_intent_complete(int fd, const lc_child_intent *intent) { (void)fd; (void)intent; return false; }
