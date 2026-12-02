@@ -39,7 +39,11 @@ export const DesktopCredentialResultSchema = z.union([
   DesktopCredentialStatusSchema,
   z.array(DesktopCredentialStatusSchema),
   z.object({ legacyImport: z.enum(["available", "not_available", "failed"]) }).strict(),
-  z.object({ legacyImport: z.literal("imported"), count: z.number().int().nonnegative() }).strict(),
+  z.object({
+    legacyImport: z.literal("import-result"),
+    count: z.number().int().nonnegative(),
+    remaining: z.number().int().nonnegative(),
+  }).strict(),
 ]);
 
 export type DesktopCredentialStatus = z.infer<typeof DesktopCredentialStatusSchema>;

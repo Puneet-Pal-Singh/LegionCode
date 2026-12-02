@@ -40,6 +40,8 @@ type Scope = {
 type Selection = Awaited<ReturnType<AppServerClient["getProviderSelection"]>>;
 const unsupportedValidation =
   "Protected credentials can be replaced or disconnected here; saved keys are never read into this UI.";
+const legacyKeyRecovery =
+  "If macOS denied access, quit and reopen Desktop before retrying.";
 const localProviderCatalog = getLaunchSupportedProviders().filter((provider) =>
   provider.authModes.includes("api_key"),
 );
@@ -232,14 +234,18 @@ export function useDesktopProviderSettings(
         return;
       }
       if (!("count" in result)) throw new Error("Legacy credential import was not confirmed");
-      const { count } = result;
+      const { count, remaining } = result;
       if (count > 0) onCredentialsChanged();
       if (!isCurrent()) return;
-      setLegacyImportAvailable(false);
+      setLegacyImportAvailable(remaining > 0);
+      const imported = count === 1 ? "Imported 1 provider key." : `Imported ${count} provider keys.`;
+      const incomplete =
+        `${remaining} provider ${remaining === 1 ? "key" : "keys"} could not be imported.`;
       setImportNotice({
-        message: count === 0 ? "No keys needed importing."
-          : count === 1 ? "Imported 1 provider key." : `Imported ${count} provider keys.`,
-        failed: false,
+        message: remaining > 0
+          ? `${count > 0 ? imported + " " : ""}${incomplete} ${legacyKeyRecovery}`
+          : count > 0 ? imported : "No keys needed importing.",
+        failed: remaining > 0,
       });
       if (count === 0) return;
 
@@ -262,7 +268,7 @@ export function useDesktopProviderSettings(
       }
     } catch {
       if (isCurrent()) setImportNotice({
-        message: "Could not import keys. Check access to the previous key store and try again.",
+        message: `Could not import keys. Check access to the previous key store. ${legacyKeyRecovery}`,
         failed: true,
       });
     } finally {
