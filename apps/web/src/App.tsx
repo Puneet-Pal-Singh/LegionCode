@@ -1059,6 +1059,9 @@ function AppContent() {
                       <Workspace
                         sessionId={activeSessionId}
                         chat={chat}
+                        savedReviewAccountId={isAuthenticated && hasVerifiedSession && !isLoading && !sessionCheckError && user
+                          ? String(user.id)
+                          : null}
                         productMode={productMode}
                         setProductMode={setProductMode}
                         registerFileCreatedRefresh={registerFileCreatedRefresh}

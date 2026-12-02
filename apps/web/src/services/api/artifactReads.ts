@@ -6,6 +6,8 @@ import type {
 import {
   AppServerClientError,
   AppServerTransportError,
+  buildDiffContentFromTurnDiff,
+  TurnIdSchema,
   type ArtifactReviewLookupResult,
 } from "@legioncode/sdk";
 import { createHostedAppServerClient } from "./appServerClient.js";
@@ -70,6 +72,15 @@ export async function getEditArtifactDiff(input: {
 }): Promise<EditArtifactDiffResponse> {
   return createHostedAppServerClient({ timeoutMs: null, maxResponseBytes: null })
     .getEditArtifactDiff(input);
+}
+
+export async function readHostedSavedTurnFileDiff(turnId: string, signal: AbortSignal) {
+  const { diff } = await createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null })
+    .getTurnDiff({ turnId: TurnIdSchema.parse(turnId) });
+  if (!diff || diff.turnId !== turnId) {
+    throw new Error("Saved changes are unavailable for this turn.");
+  }
+  return (path: string) => buildDiffContentFromTurnDiff(diff, path);
 }
 
 async function readNullableLookup(
