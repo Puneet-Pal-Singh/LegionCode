@@ -7,10 +7,18 @@ import {
   desktopGitHubCustodyStatusSchema,
   desktopGitHubPublicationResponse as json,
 } from "../services/github/DesktopGitHubPublicationCustody";
-import { readBoundedGitHubPublicationJson } from "../services/github/GitHubInstallationCredentials";
+import {
+  GitHubPublicationAccessDenied,
+  readBoundedGitHubPublicationJson,
+} from "../services/github/GitHubInstallationCredentials";
+import {
+  desktopGitHubPublicationReadSchema,
+  readDesktopGitHubPublication,
+} from "../services/github/DesktopGitHubPublicationReads";
 import type { Env } from "../types/ai";
 
-const requestSchema = desktopGitHubCustodyStatusSchema.or(desktopGitHubCustodyRequestSchema);
+const requestSchema = desktopGitHubCustodyStatusSchema
+  .or(desktopGitHubCustodyRequestSchema).or(desktopGitHubPublicationReadSchema);
 
 export const DesktopGitHubPublicationController = {
   async request(request: Request, env: Env, context?: ExecutionContext): Promise<Response> {
@@ -41,6 +49,10 @@ export const DesktopGitHubPublicationController = {
           : json(503, { error: "issuer_unavailable" });
       }
 
+      if (input.operation !== "mint" && input.operation !== "ack" && input.operation !== "close") {
+        return json(200, await readDesktopGitHubPublication(input, request, auth.session, env));
+      }
+
       const custody = env.DESKTOP_GITHUB_PUBLICATION_CUSTODY;
       if (!custody) return json(503, { error: "issuer_unavailable" });
       // One canonical account and operation ID retain the same tombstone across login changes.
@@ -56,7 +68,8 @@ export const DesktopGitHubPublicationController = {
       // The namespace returns a Workers Response. Relay its controlled JSON
       // bytes through the router's Response while keeping the private headers.
       return json(issued.status, await issued.arrayBuffer());
-    } catch {
+    } catch (error) {
+      if (error instanceof GitHubPublicationAccessDenied) return json(403, { error: "access_denied" });
       return json(503, { error: "issuer_unavailable" });
     }
   },
