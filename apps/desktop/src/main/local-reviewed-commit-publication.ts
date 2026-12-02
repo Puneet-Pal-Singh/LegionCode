@@ -36,7 +36,7 @@ export function createLocalReviewedCommitPublication(options: {
   return {
     async publish(
       input: LocalReviewedCommitPublicationInput,
-      confirm: (approvedPlan: LocalGitHubPublishPlan) => Promise<boolean>,
+      confirm: (approvedPlan: LocalGitHubPublishPlan, signal: AbortSignal) => Promise<boolean>,
       callerSignal: AbortSignal,
     ): Promise<LocalReviewedCommitPublicationResult> {
       const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(180_000)]);
@@ -61,7 +61,7 @@ export function createLocalReviewedCommitPublication(options: {
           pullRequest: { title: input.title, body: input.body },
         };
         signal.throwIfAborted();
-        if (!await confirm(plan)) return { status: "cancelled" };
+        if (!await confirm(plan, signal)) return { status: "cancelled" };
         signal.throwIfAborted();
         const { turnId, artifactId, commitSha } = input;
         const reviewed = await options.exportReviewedCommit({ turnId, artifactId, commitSha }, signal);
