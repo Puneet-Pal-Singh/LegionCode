@@ -14,6 +14,7 @@ import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
 import { LocalTurnArtifactScopeSchema as ScopeSchema } from "./local-turn-artifact-scope.js";
 import { createLocalNativeSettlementAccess, LOCAL_NATIVE_SETTLEMENT_PREFIX, validateLocalNativeSettlementRecord } from "./local-native-settlement-record.js";
+import { createLocalReviewedCommitAccess } from "./local-reviewed-commit.js";
 
 const PREFIX = "turn_artifact_v1:";
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
@@ -149,6 +150,7 @@ export function createLocalTurnArtifactStore(
       };
       return {
         ...createLocalNativeSettlementAccess(database, guard, scope),
+        ...createLocalReviewedCommitAccess(database, guard, scope),
         async putSnapshot(input: {
           snapshot: TurnWorkspaceSnapshot;
           ownership: Ownership;

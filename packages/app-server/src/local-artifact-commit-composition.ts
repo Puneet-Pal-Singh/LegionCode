@@ -99,6 +99,7 @@ export function createLocalArtifactCommitComposition(
       turnId: command.turnId,
       runAttemptId: command.runAttemptId,
     };
+    const { repositoryIdentity, grantedAt } = binding.workspace;
     let lease: LocalWorkspaceWriterLease | undefined;
     let acquisitionQuiescent = false;
     let operationSettled = false;
@@ -151,6 +152,23 @@ export function createLocalArtifactCommitComposition(
     // An irreversible commit keeps its SHA even when the original owner
     // cannot confirm closure.
     const cleanupStatus: "closed" | "retained" = cleanupConfirmed ? "closed" : "retained";
+    if (cleanupStatus === "closed" && repositoryIdentity) {
+      try {
+        await options.persistence.turnArtifacts.forAttempt({
+          ...attempt, userId: source.admission.run.userId,
+        }).putReviewedCommit({
+          artifactId: command.artifactId,
+          commitSha: committed.commitSha,
+          parentSha: committed.parentSha,
+          branchName: committed.branchName,
+          repositoryIdentity,
+          grantedAt,
+          cleanupStatus,
+        });
+      } catch {
+        // Preserve the known Git result. Publishing requires the durable receipt.
+      }
+    }
     return { ...committed, cleanupStatus };
   }
 }
