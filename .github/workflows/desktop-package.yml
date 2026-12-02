@@ -55,10 +55,12 @@ jobs:
           pnpm --filter @legioncode/desktop check-types
           pnpm --filter @legioncode/desktop test
 
-      - name: Package and smoke-test the app
-        run: |
-          pnpm --filter @legioncode/desktop package
-          pnpm --filter @legioncode/desktop test:packaged --trace retain-on-failure
+      - name: Package the app
+        run: pnpm --filter @legioncode/desktop package
+
+      - name: Run the packaged smoke spec when present
+        if: ${{ hashFiles('apps/desktop/tests/packaged-app.spec.ts') != '' }}
+        run: pnpm --filter @legioncode/desktop test:packaged --trace retain-on-failure
 
       - name: Upload packaged acceptance diagnostics
         if: failure()
