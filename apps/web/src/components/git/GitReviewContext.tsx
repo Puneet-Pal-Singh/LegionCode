@@ -258,7 +258,7 @@ export function GitReviewProvider({
       }
       fileSelection.setSelectedFilePath(null);
     },
-    [fileSelection, reviewSource, reviewTargetKey, selectReviewScope],
+    [fileSelection, reviewSource, reviewTargetKey, selectReviewScope, setSelectedCanonicalTurnReview],
   );
   const openReview = useCallback(
     (path?: string): void => {
@@ -314,6 +314,7 @@ export function GitReviewProvider({
       fileSelection,
       refetch,
       reviewSource.kind,
+      setCommitMessage,
       stagedFiles,
       stageActions,
       status?.files,

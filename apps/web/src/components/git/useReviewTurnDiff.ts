@@ -1,10 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { buildDiffContentFromTurnDiff, TurnIdSchema, type PlatformClient } from "@legioncode/sdk";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
-import { createWebPlatformClient } from "../../services/api/platformClient";
+import { readHostedSavedTurnFileDiff } from "../../services/api/artifactReads";
 import type { CanonicalTurnReviewSource } from "../../services/review/ReviewSourceResolver";
-
-type SavedTurnDiff = NonNullable<Awaited<ReturnType<PlatformClient["getTurnDiff"]>>>;
 
 export function useReviewTurnDiff({
   targetKey,
@@ -22,11 +19,10 @@ export function useReviewTurnDiff({
   files: FileStatus[];
 }) {
   const selection = useMemo(() => ({ targetKey, turnId, enabled }), [targetKey, turnId, enabled]);
-  const client = useMemo(() => hostedKey ? createWebPlatformClient() : null, [hostedKey]);
   const active = useRef<{
     selection: typeof selection;
     controller: AbortController;
-    savedDiff?: Promise<SavedTurnDiff>;
+    savedDiff?: ReturnType<typeof readHostedSavedTurnFileDiff>;
     fileRequest?: symbol;
   } | null>(null);
   const [result, setResult] = useState<{
@@ -61,16 +57,11 @@ export function useReviewTurnDiff({
       if (hostedKey === undefined) {
         diff = await source.loadFileDiff(file);
       } else {
-        if (!client) throw new Error("Saved review requires an active workspace and account.");
-        const savedDiff = owner.savedDiff ??= client.getTurnDiff(
-          { turnId: TurnIdSchema.parse(turnId) },
-          { signal: owner.controller.signal },
-        ).then((saved) => {
-          if (!saved || saved.turnId !== turnId) throw new Error("Saved changes are unavailable for this turn.");
-          return saved;
-        });
+        if (!hostedKey || !turnId) throw new Error("Saved review requires an active workspace and account.");
+        const savedDiff = owner.savedDiff ??= readHostedSavedTurnFileDiff(turnId, owner.controller.signal);
         try {
-          const savedFile = buildDiffContentFromTurnDiff(await savedDiff, path);
+          const readFile = await savedDiff;
+          const savedFile = readFile(path);
           if (!savedFile) throw new Error("Saved changes are unavailable for this file.");
           diff = savedFile;
         } catch (error) {
@@ -84,7 +75,7 @@ export function useReviewTurnDiff({
         selection, path, diff: null, loading: false, error: "Saved changes are unavailable. Select the file to try again.",
       });
     }
-  }, [client, enabled, files, hostedKey, selection, source, turnId]);
+  }, [enabled, files, hostedKey, selection, source, turnId]);
 
   return { fetchTurnDiff, result: result?.selection === selection ? result : null };
 }
