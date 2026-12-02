@@ -25,6 +25,7 @@ interface TaskActionMapping {
 type TerminationReason = "cancelled" | "timeout";
 
 const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
+const DEFAULT_TASK_TIMEOUT_MS = 30_000;
 
 interface ActiveTaskExecution {
   leaseId: string;
@@ -67,7 +68,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
   private readonly leases = new Map<string, SandboxExecutionLease>();
   // Revocation is sticky on this existing owner; it is not release evidence.
   private readonly fencedMarkedLeases = new Set<string>();
-  private readonly mutationTails = new Map<string, Promise<void>>();
+  private readonly mutationQueues = new Map<string, Set<() => void>>();
 
   constructor(
     private readonly sandbox: Sandbox,
@@ -111,9 +112,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
       return this.leaseFailure(input);
     }
     return input.lease.mutationMode === "serialized"
-      ? this.withWorkspaceMutationLock(input.lease, (retainUntil) =>
-          this.executeTaskWithLease(input, hooks, retainUntil),
-        )
+      ? this.executeSerializedTask(input, hooks)
       : this.executeTaskWithLease(input, hooks);
   }
 
@@ -187,7 +186,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     };
     const key = this.executionKey(lease.leaseId, input.taskId);
     this.activeExecutions.set(key, active);
-    const timeoutMs = input.timeout ?? 30_000;
+    const timeoutMs = input.timeout ?? DEFAULT_TASK_TIMEOUT_MS;
     this.taskTimeouts.set(
       key,
       setTimeout(() => {
@@ -337,34 +336,74 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     return `${leaseId}:${taskId}`;
   }
 
-  private async withWorkspaceMutationLock<T>(
-    lease: SandboxExecutionLease,
-    execute: (retainUntil: (pluginSettlement: Promise<void>) => void) => Promise<T>,
-  ): Promise<T> {
-    const workspaceKey = workspaceLeaseKey(lease);
-    const prior = this.mutationTails.get(workspaceKey) ?? Promise.resolve();
-    let release: (() => void) | undefined;
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = prior.catch(() => undefined).then(() => current);
-    this.mutationTails.set(workspaceKey, tail);
-    await prior.catch(() => undefined);
+  private async executeSerializedTask(
+    input: TaskExecutionInput,
+    hooks?: TaskExecutionHooks,
+  ): Promise<TaskExecutionResult> {
+    const workspaceKey = workspaceLeaseKey(input.lease);
+    const queued = this.mutationQueues.get(workspaceKey);
+    const waiters = queued ?? new Set<() => void>();
+    const waitMs = Math.min(
+      input.timeout ?? DEFAULT_TASK_TIMEOUT_MS,
+      input.lease.expiresAt - Date.now(),
+    );
+    const waitDeadline = performance.now() + waitMs;
+    if (queued) {
+      if (waitMs <= 0 || !(await waitForMutationSlot(waiters, waitMs))) {
+        return this.mutationWaitFailure(input);
+      }
+    } else {
+      this.mutationQueues.set(workspaceKey, waiters);
+      await Promise.resolve();
+    }
+
     let pluginSettlement = Promise.resolve();
     try {
-      return await execute((settlement) => {
+      if (queued && (performance.now() >= waitDeadline || !this.isActiveLease(input.lease))) {
+        return this.mutationWaitFailure(input);
+      }
+      return await this.executeTaskWithLease(input, hooks, (settlement) => {
         pluginSettlement = settlement;
       });
     } finally {
-      // Cancellation can finish the observer first. Keep the queue ordered
-      // until the original plugin settles, without delaying that response.
+      // The original plugin alone controls handoff. Expired waiters only
+      // remove their own pending slot.
       void pluginSettlement.then(() => {
-        release?.();
-        if (this.mutationTails.get(workspaceKey) === tail) {
-          this.mutationTails.delete(workspaceKey);
+        const next = waiters.values().next();
+        if (next.done) {
+          this.mutationQueues.delete(workspaceKey);
+        } else {
+          waiters.delete(next.value);
+          next.value();
         }
       });
     }
+  }
+
+  private mutationWaitFailure(input: TaskExecutionInput): TaskExecutionResult {
+    const error = isLeaseExpired(input.lease)
+      ? {
+          code: "SANDBOX_LEASE_EXPIRED",
+          message: "The sandbox lease expired before the task could start",
+        }
+      : this.isActiveLease(input.lease)
+        ? {
+            code: "SANDBOX_MUTATION_BUSY",
+            message: "The workspace is still busy with an earlier mutation",
+          }
+        : {
+            code: "SANDBOX_LEASE_REQUIRED",
+            message: "The sandbox lease closed before the task could start",
+          };
+    // An unstarted task never signals that the sandbox should be replaced.
+    return {
+      taskId: input.taskId,
+      leaseId: input.lease.leaseId,
+      correlationId: input.lease.correlationId,
+      status: "timeout",
+      retryable: true,
+      error,
+    };
   }
 
   private async invokePlugin(
@@ -417,6 +456,20 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
       { signal },
     );
   }
+}
+
+function waitForMutationSlot(waiters: Set<() => void>, waitMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const admit = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      waiters.delete(admit);
+      resolve(false);
+    }, waitMs);
+    waiters.add(admit);
+  });
 }
 
 function raceWithAbort<T>(
