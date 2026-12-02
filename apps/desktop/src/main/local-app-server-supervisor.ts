@@ -6,6 +6,7 @@ import {
   LOCAL_APP_SERVER_UNAVAILABLE_CAPABILITIES,
   type AppServerEnvironmentSnapshot,
 } from "@repo/platform-protocol";
+import { LOCAL_SAVED_COMMIT_DELIVERY_MS } from "@legioncode/app-server/local-artifact-commit-composition";
 import {
   AppServerRequestSchema,
   assertLocalAppServerRequestBudget,
@@ -62,6 +63,9 @@ export interface RuntimeCredentialReferencePort {
 }
 
 const STARTUP_TIMEOUT_MS = 5_000;
+// The server races delivery against its own earlier deadline. Loopback transit,
+// serialization and response reading get their own bounded margin.
+const SAVED_COMMIT_HTTP_TIMEOUT_MS = LOCAL_SAVED_COMMIT_DELIVERY_MS + 15_000;
 const LIVENESS_CHECK_MS = 250;
 type SupervisedEnvironment = DesktopEnvironmentConfig & {
   connection: DesktopEnvironmentConnection | null;
@@ -475,11 +479,8 @@ export class LocalAppServerSupervisor {
       return;
     }
 
-    const transport = createAppServerHttpTransport({
-      baseUrl,
-      credential,
-      requestHeaders: this.requestHeaders,
-    });
+    const httpOptions = { baseUrl, credential, requestHeaders: this.requestHeaders };
+    const transport = createAppServerHttpTransport(httpOptions);
     const client = createAppServerClient({
       clientId: "legioncode-desktop",
       clientVersion: serverVersion,
@@ -499,8 +500,16 @@ export class LocalAppServerSupervisor {
         unavailableCapabilities: handshake.unavailableCapabilities,
         reason: null,
       });
+      const savedCommitTransport = createAppServerHttpTransport({
+        ...httpOptions,
+        timeoutMs: SAVED_COMMIT_HTTP_TIMEOUT_MS,
+      });
       this.clearStartupTimer();
-      this.transport = transport;
+      this.transport = {
+        request: (request) => (request.method === "git/commitTurnArtifact"
+          ? savedCommitTransport
+          : transport).request(request),
+      };
       this.update({ ...snapshot, connection: { baseUrl, credential } });
     } catch (error) {
       if (child !== this.child || generation !== this.generation || !this.startupTimer) return;
