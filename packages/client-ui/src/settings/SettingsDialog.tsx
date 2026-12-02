@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   isLaunchSupportedProvider,
-  type ProviderConnectionConfig,
   type ProviderRegistryEntry,
 } from "@repo/shared-types";
 import {
@@ -29,7 +28,7 @@ export type SettingsSection =
   | "archived"
   | "hooks";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
-import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
+import { ConnectProviderChooser, type ConnectProviderChooserProps } from "../provider/ConnectProviderChooser.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
 import { SettingsSwitch as Switch } from "./Switch.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
@@ -205,13 +204,8 @@ export function SharedSettingsDialog({
     [disconnectCredential, showDisconnectToast],
   );
 
-  const handleConnect = useCallback(
-    async (
-      providerId: string,
-      secret: string,
-      label?: string,
-      config?: ProviderConnectionConfig,
-    ): Promise<void> => {
+  const handleConnect = useCallback<ConnectProviderChooserProps["onConnect"]>(
+    async (providerId, secret, label, config, cloudStorageConsent) => {
       setConnectError(null);
       setConnectSuccess(null);
       setIsConnecting(true);
@@ -221,6 +215,7 @@ export function SharedSettingsDialog({
           secret,
           label,
           config,
+          ...(cloudStorageConsent === undefined ? {} : { cloudStorageConsent }),
         });
         setConnectSuccess("API key saved and provider connected.");
         setConnectView("overview");
@@ -370,6 +365,8 @@ export function SharedSettingsDialog({
 
               {activeSection === "connect" ? (
                 <SettingsConnectPanel
+                  credentialStorage={provider.credentialStorage}
+                  credentialScopeKey={provider.credentialScopeKey}
                   connectView={connectView}
                   connectError={connectError}
                   connectSuccess={connectSuccess}
@@ -537,6 +534,8 @@ function SettingCard({
 }
 
 function SettingsConnectPanel({
+  credentialStorage,
+  credentialScopeKey,
   connectView,
   connectError,
   connectSuccess,
@@ -552,6 +551,8 @@ function SettingsConnectPanel({
   onDisconnect,
   onClearConnectError,
 }: {
+  credentialStorage?: ConnectProviderChooserProps["credentialStorage"];
+  credentialScopeKey?: string;
   connectView: ConnectView;
   connectError: string | null;
   connectSuccess: string | null;
@@ -563,11 +564,7 @@ function SettingsConnectPanel({
   selectedProviderIdForConnect: string | null;
   onOpenConnectView: (providerId?: string) => void;
   onBackToOverview: () => void;
-  onConnect: (
-    providerId: string,
-    secret: string,
-    label?: string,
-  ) => Promise<void>;
+  onConnect: ConnectProviderChooserProps["onConnect"];
   onDisconnect: (
     credential: BYOKCredential,
     providerName: string,
@@ -590,7 +587,8 @@ function SettingsConnectPanel({
           </button>
         </div>
         <ConnectProviderChooser
-          key={selectedProviderIdForConnect ?? "provider-list"}
+          key={JSON.stringify([credentialScopeKey, selectedProviderIdForConnect])}
+          credentialStorage={credentialStorage}
           catalog={catalog}
           error={connectError}
           success={connectSuccess}
