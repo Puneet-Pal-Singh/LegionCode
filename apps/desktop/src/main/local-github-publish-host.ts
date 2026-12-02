@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import {
   MAX_LOCAL_REVIEWED_COMMIT_PACK_BYTES,
+  type LocalGitHubPublication,
   type LocalGitHubPublishHost,
   type LocalGitHubPublishTarget,
   type LocalGitHubPullRequest,
@@ -11,6 +12,7 @@ import {
 } from "./local-github-publish-operation";
 
 const GITHUB = "github.com";
+const GITHUB_API = "https://api.github.com/";
 const API_OUTPUT_BYTES = 512 * 1024;
 const GIT_OUTPUT_BYTES = 64 * 1024;
 const COMMAND_TIMEOUT_MS = 30_000;
@@ -29,6 +31,10 @@ const repositorySchema = z.object({
   archived: z.boolean(),
   disabled: z.boolean(),
   permissions: z.object({ push: z.boolean() }).optional(),
+});
+const installationRepositoriesSchema = z.object({
+  total_count: z.literal(1),
+  repositories: z.tuple([repositorySchema]),
 });
 const refSchema = z.object({
   ref: z.string(),
@@ -56,6 +62,14 @@ export type LocalGitHubPublishHostOptions = Readonly<{
   scratchParent: string;
   homeDirectory: string;
   githubConfigDirectory?: string;
+  /** Trusted issuer only. Mint one short-lived installation credential for the
+   * approved numeric repository with Contents and Pull requests write. The
+   * issuer owns revocation and must never lend a user or multi-repository token. */
+  withInstallationCredential<T>(
+    target: LocalGitHubPublishTarget,
+    signal: AbortSignal,
+    borrow: (token: string) => Promise<T>,
+  ): Promise<T>;
 }>;
 
 type GitHubDestination = Readonly<Pick<LocalGitHubPublishTarget, "owner" | "name">>;
@@ -108,21 +122,9 @@ export async function createLocalGitHubPublishHost(
     GH_NO_UPDATE_NOTIFIER: "1",
     GH_NO_EXTENSION_UPDATE_NOTIFIER: "1",
     ...(githubConfigDirectory === undefined ? {} : { GH_CONFIG_DIR: githubConfigDirectory }),
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CEILING_DIRECTORIES: scratchParent,
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_NO_REPLACE_OBJECTS: "1",
-    GIT_NO_LAZY_FETCH: "1",
   });
-  // Git runs helpers through a shell. This fixed snippet only passes a Git
-  // credential get request to the pinned gh binary. Store/erase do nothing.
-  const helper = "!f() { if [ \"$1\" = get ]; then exec " +
-    quoteShellArgument(githubCliExecutable) + " auth git-credential get; fi; }; f";
   const gitFlags = [
     "-c", "credential.helper=",
-    "-c", "credential.https://github.com.helper=" + helper,
-    "-c", "credential.useHttpPath=true",
     "-c", "core.hooksPath=/dev/null",
     "-c", "protocol.allow=never",
     "-c", "protocol.https.allow=always",
@@ -133,19 +135,11 @@ export async function createLocalGitHubPublishHost(
     "-c", "gc.auto=0",
   ];
 
-  async function github(
-    endpoint: string, env: Env, signal: AbortSignal, payload?: object,
-  ): Promise<GitHubResponse> {
+  async function githubRead(endpoint: string, env: Env, signal: AbortSignal): Promise<GitHubResponse> {
     const result = await runProcess(githubCliExecutable, [
-      "api", "--include", "--hostname", GITHUB,
-      "--method", payload === undefined ? "GET" : "POST",
-      "--header", "Accept: application/vnd.github+json",
-      ...(payload === undefined ? [] : ["--input", "-"]),
-      endpoint,
-    ], {
-      cwd: scratchParent, env, signal, outputBytes: API_OUTPUT_BYTES,
-      ...(payload === undefined ? {} : { input: JSON.stringify(payload) }),
-    });
+      "api", "--include", "--hostname", GITHUB, "--method", "GET",
+      "--header", "Accept: application/vnd.github+json", endpoint,
+    ], { cwd: scratchParent, env, signal, outputBytes: API_OUTPUT_BYTES });
     return parseGitHubResponse(result);
   }
 
@@ -163,10 +157,9 @@ export async function createLocalGitHubPublishHost(
     } finally {
       result.stdout.fill(0);
     }
-    // Force that same token for identity verification and the scoped commands.
-    // It travels only in trusted child environments, never argv or responses.
+    // Pin the current account for these read-only requests.
     const env = Object.freeze({ ...environment, GH_TOKEN: token });
-    const actor = actorSchema.parse(requireGitHubSuccess(await github("user", env, signal)));
+    const actor = actorSchema.parse(requireGitHubSuccess(await githubRead("user", env, signal)));
     signal.throwIfAborted();
     return operation(env, actor.id);
   }
@@ -182,7 +175,7 @@ export async function createLocalGitHubPublishHost(
   }
 
   async function readApprovedRepository(target: LocalGitHubPublishTarget, env: Env, signal: AbortSignal) {
-    const repository = repositorySchema.parse(requireGitHubSuccess(await github(repoEndpoint(target), env, signal)));
+    const repository = repositorySchema.parse(requireGitHubSuccess(await githubRead(repoEndpoint(target), env, signal)));
     if (repository.id !== target.repositoryId || repository.name !== target.name ||
         repository.owner.login !== target.owner) throw unavailable();
     return repository;
@@ -191,7 +184,7 @@ export async function createLocalGitHubPublishHost(
   async function readRemoteRef(
     target: LocalGitHubPublishTarget, branch: string, env: Env, signal: AbortSignal,
   ): Promise<GitHubResponse> {
-    return github(repoEndpoint(target) + "/git/ref/heads/" + encodeURIComponent(validateBranch(branch)), env, signal);
+    return githubRead(repoEndpoint(target) + "/git/ref/heads/" + encodeURIComponent(validateBranch(branch)), env, signal);
   }
 
   function observedRef(value: unknown, branch: string): string {
@@ -200,24 +193,87 @@ export async function createLocalGitHubPublishHost(
     return ref.object.sha;
   }
 
+  function withPublication<T>(
+    target: LocalGitHubPublishTarget,
+    signal: AbortSignal,
+    publish: (publication: LocalGitHubPublication, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    return withAccount(target, signal, async (env) => {
+      if (!isWritable(await readApprovedRepository(target, env, signal))) throw unavailable();
+      const session = new AbortController();
+      const publicationSignal = AbortSignal.any([signal, session.signal]);
+      let used = false;
+      try {
+        return await options.withInstallationCredential(Object.freeze({ ...target }), signal, async (token) => {
+          if (used || !/^[A-Za-z0-9_.-]{8,1024}(?![\s\S])/u.test(token)) throw unavailable();
+          used = true;
+          const scoped = installationRepositoriesSchema.parse(await installationApi(
+            "installation/repositories?per_page=2", token, publicationSignal,
+          ));
+          const repository = scoped.repositories[0];
+          if (repository.id !== target.repositoryId || repository.name !== target.name ||
+              repository.owner.login !== target.owner || repository.archived || repository.disabled)
+            throw unavailable();
+
+          try {
+            return await publish({
+              withScratch: (operation) => insideScratch(target, token, publicationSignal, operation),
+              async createDraftPullRequest(input) {
+                return pullRequestSchema.parse(await installationApi(
+                  repoEndpoint(target) + "/pulls", token, publicationSignal, {
+                    title: input.title,
+                    body: input.body,
+                    head: validateBranch(input.headBranch),
+                    base: validateBranch(input.baseBranch),
+                    draft: true,
+                  },
+                )).number;
+              },
+            }, publicationSignal);
+          } finally {
+            session.abort();
+          }
+        });
+      } finally {
+        session.abort();
+      }
+    });
+  }
+
   async function insideScratch(
-    target: LocalGitHubPublishTarget, env: Env, signal: AbortSignal,
-    operation: Parameters<LocalGitHubPublishHost["withScratch"]>[2],
+    target: LocalGitHubPublishTarget, token: string, signal: AbortSignal,
+    operation: Parameters<LocalGitHubPublication["withScratch"]>[0],
   ): Promise<void> {
     signal.throwIfAborted();
-    const repository = await readApprovedRepository(target, env, signal);
-    if (!isWritable(repository)) throw unavailable();
     const scratch = await mkdtemp(join(scratchParent, "reviewed-publish-"));
     const identity = await assertPrivateDirectory(scratch);
     let retain = false;
     let baseSha: string | undefined;
     let objectSha: string | undefined;
     const remote = ["https://" + GITHUB, target.owner, target.name + ".git"].join("/");
-    const scratchEnv = Object.freeze({ ...env, TMPDIR: scratch });
+    const scratchEnv = Object.freeze({
+      PATH: programPaths,
+      HOME: scratch,
+      TMPDIR: scratch,
+      LANG: "C",
+      LC_ALL: "C",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CEILING_DIRECTORIES: scratchParent,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_NO_REPLACE_OBJECTS: "1",
+      GIT_NO_LAZY_FETCH: "1",
+    });
+    const networkEnv = Object.freeze({
+      ...scratchEnv,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http." + remote + ".extraHeader",
+      GIT_CONFIG_VALUE_0: "Authorization: Basic " + Buffer.from("x-access-token:" + token).toString("base64"),
+    });
     const gitBytes = async (args: readonly string[], input?: Uint8Array, network = false) => {
       await assertSameDirectory(scratch, identity);
       return requireCommandSuccess(await runProcess(gitExecutable, [...gitFlags, ...args], {
-        cwd: scratch, env: scratchEnv, signal, outputBytes: GIT_OUTPUT_BYTES,
+        cwd: scratch, env: network ? networkEnv : scratchEnv, signal, outputBytes: GIT_OUTPUT_BYTES,
         ...(input === undefined ? {} : { input }),
         ...(network ? { timeoutMs: GIT_NETWORK_TIMEOUT_MS } : {}),
       }));
@@ -259,7 +315,6 @@ export async function createLocalGitHubPublishHost(
           if (!objectSha || objectSha !== commitSha ||
               !/^legioncode\/[a-z0-9][a-z0-9-]{0,62}(?![\s\S])/u.test(headBranch))
             throw unavailable();
-          if (!isWritable(await readApprovedRepository(target, env, signal))) throw unavailable();
           const ref = "refs/heads/" + headBranch;
           await git([
             "push", "--porcelain", "--no-verify", "--no-follow-tags",
@@ -280,7 +335,7 @@ export async function createLocalGitHubPublishHost(
 
   return {
     inspectDestination: (destination, signal) => withCurrentAccount(signal, async (env, accountId) => {
-      const repository = repositorySchema.parse(requireGitHubSuccess(await github(repoEndpoint(destination), env, signal)));
+      const repository = repositorySchema.parse(requireGitHubSuccess(await githubRead(repoEndpoint(destination), env, signal)));
       if (repository.name.toLowerCase() !== destination.name.toLowerCase() ||
           repository.owner.login.toLowerCase() !== destination.owner.toLowerCase()) throw unavailable();
       const target = { accountId, repositoryId: repository.id, owner: repository.owner.login, name: repository.name };
@@ -301,8 +356,7 @@ export async function createLocalGitHubPublishHost(
       observedRef(requireGitHubSuccess(known), repository.default_branch);
       return null;
     }),
-    withScratch: (target, signal, operation) =>
-      withAccount(target, signal, (env) => insideScratch(target, env, signal, operation)),
+    withPublication,
     findPullRequests: (target, branches, signal) => withAccount(target, signal, async (env) => {
       const query = new URLSearchParams({
         state: "all",
@@ -310,22 +364,11 @@ export async function createLocalGitHubPublishHost(
         base: validateBranch(branches.baseBranch),
         per_page: "2",
       });
-      const response = await github(repoEndpoint(target) + "/pulls?" + query, env, signal);
+      const response = await githubRead(repoEndpoint(target) + "/pulls?" + query, env, signal);
       return z.array(pullRequestSchema).max(2).parse(requireGitHubSuccess(response)).map(projectPullRequest);
     }),
-    createDraftPullRequest: (target, input, signal) => withAccount(target, signal, async (env) => {
-      const repository = await readApprovedRepository(target, env, signal);
-      if (!isWritable(repository)) throw unavailable();
-      return pullRequestSchema.parse(requireGitHubSuccess(await github(repoEndpoint(target) + "/pulls", env, signal, {
-        title: input.title,
-        body: input.body,
-        head: validateBranch(input.headBranch),
-        base: validateBranch(input.baseBranch),
-        draft: true,
-      }))).number;
-    }),
     readPullRequest: (target, number, signal) => withAccount(target, signal, async (env) => {
-      const response = await github(repoEndpoint(target) + "/pulls/" + numericId.parse(number), env, signal);
+      const response = await githubRead(repoEndpoint(target) + "/pulls/" + numericId.parse(number), env, signal);
       return projectPullRequest(pullRequestSchema.parse(requireGitHubSuccess(response)));
     }),
   };
@@ -410,6 +453,44 @@ function processGroupClosed(pid: number | undefined): boolean {
   }
 }
 
+async function installationApi(
+  endpoint: string, token: string, signal: AbortSignal, payload?: object,
+): Promise<unknown> {
+  signal.throwIfAborted();
+  const body = payload === undefined ? undefined : JSON.stringify(payload);
+  const response = await fetch(GITHUB_API + endpoint, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: "Bearer " + token,
+      "Content-Type": "application/json",
+      "User-Agent": "LegionCode-Desktop",
+    },
+    ...(body === undefined ? {} : { body }),
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(COMMAND_TIMEOUT_MS)]),
+  });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw unavailable();
+  }
+  const reader = response.body.getReader();
+  try {
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (;;) {
+      const result = await reader.read();
+      if (result.done) break;
+      length += result.value.byteLength;
+      if (length > API_OUTPUT_BYTES) throw unavailable();
+      chunks.push(result.value);
+    }
+    return JSON.parse(decode(Buffer.concat(chunks, length))) as unknown;
+  } finally {
+    await reader.cancel();
+  }
+}
+
 function parseGitHubResponse(result: CommandResult): GitHubResponse {
   const raw = decode(result.stdout);
   const headers = /^HTTP\/\d+(?:\.\d+)? (\d{3})[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n/u.exec(raw);
@@ -479,10 +560,6 @@ function validateBranch(branch: string): string {
       branch.split("/").some((part) => !part || part.startsWith(".") || part.endsWith(".lock")))
     throw unavailable();
   return branch;
-}
-
-function quoteShellArgument(value: string): string {
-  return "'" + value.replace(/'/gu, "'\\''") + "'";
 }
 
 async function assertExecutable(path: string): Promise<void> {

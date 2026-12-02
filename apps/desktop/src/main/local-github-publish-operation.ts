@@ -60,29 +60,33 @@ export interface LocalGitHubPublishScratch {
   compareCreatePush(input: { headBranch: string; commitSha: string }): Promise<void>;
 }
 
-/** Private Main dependencies. Hosts must use the approved account at dispatch and
- * retain any original subprocess with unconfirmed closure. No renderer-supplied ports. */
+/** Writes are exposed only within the trusted installation credential borrow. */
+export interface LocalGitHubPublication {
+  withScratch(operation: (scratch: LocalGitHubPublishScratch) => Promise<void>): Promise<void>;
+  createDraftPullRequest(input: {
+    headBranch: string;
+    baseBranch: string;
+    title: string;
+    body: string;
+  }): Promise<number>;
+}
+
+/** Private Main dependencies. No renderer-supplied ports. */
 export interface LocalGitHubPublishHost {
   readRepository(target: LocalGitHubPublishTarget, signal: AbortSignal): Promise<LocalGitHubRepository>;
   /** Null only for a confirmed absent ref in the authorized repository. */
   readBranch(target: LocalGitHubPublishTarget, branch: string, signal: AbortSignal): Promise<string | null>;
-  /** One fresh private bare repository, no inherited Git configuration, and one callback. */
-  withScratch(
+  withPublication<T>(
     target: LocalGitHubPublishTarget,
     signal: AbortSignal,
-    operation: (scratch: LocalGitHubPublishScratch) => Promise<void>,
-  ): Promise<void>;
+    publish: (publication: LocalGitHubPublication, signal: AbortSignal) => Promise<T>,
+  ): Promise<T>;
   /** Include open and closed requests for the exact same-repository head/base pair. */
   findPullRequests(
     target: LocalGitHubPublishTarget,
     branches: { headBranch: string; baseBranch: string },
     signal: AbortSignal,
   ): Promise<readonly LocalGitHubPullRequest[]>;
-  createDraftPullRequest(
-    target: LocalGitHubPublishTarget,
-    input: { headBranch: string; baseBranch: string; title: string; body: string },
-    signal: AbortSignal,
-  ): Promise<number>;
   readPullRequest(
     target: LocalGitHubPublishTarget,
     number: number,
@@ -128,44 +132,46 @@ export async function publishLocalReviewedCommit(
     if ((await findPullRequests(plan, host, signal)).length > 0)
       return { status: "collision", stage: "pull_request" };
 
-    await host.withScratch(plan.target, signal, async (scratch) => {
-      if (await scratch.fetchBase(plan.base) !== plan.base.sha)
-        throw new PublicationRefused({ status: "unavailable", reason: "base_changed" });
-      const object = await scratch.materializeCommit({ pack: packBytes, commitSha: plan.commit.sha });
-      if (object.sha !== plan.commit.sha ||
-          object.parentShas.length !== 1 ||
-          object.parentShas[0] !== plan.commit.parentSha)
-        throw new PublicationRefused({ status: "unavailable", reason: "commit_unavailable" });
+    return await host.withPublication<LocalGitHubPublishResult>(plan.target, signal, async (publication, publicationSignal) => {
+      await publication.withScratch(async (scratch) => {
+        if (await scratch.fetchBase(plan.base) !== plan.base.sha)
+          throw new PublicationRefused({ status: "unavailable", reason: "base_changed" });
+        const object = await scratch.materializeCommit({ pack: packBytes, commitSha: plan.commit.sha });
+        if (object.sha !== plan.commit.sha ||
+            object.parentShas.length !== 1 ||
+            object.parentShas[0] !== plan.commit.parentSha)
+          throw new PublicationRefused({ status: "unavailable", reason: "commit_unavailable" });
 
-      await requireApprovedTarget(plan, host, signal);
-      signal.throwIfAborted();
-      if (dispatched) throw new Error("Local GitHub push already dispatched");
-      dispatched = "push";
-      await scratch.compareCreatePush({ headBranch: plan.headBranch, commitSha: plan.commit.sha });
+        await requireApprovedTarget(plan, host, publicationSignal);
+        publicationSignal.throwIfAborted();
+        if (dispatched) throw new Error("Local GitHub push already dispatched");
+        dispatched = "push";
+        await scratch.compareCreatePush({ headBranch: plan.headBranch, commitSha: plan.commit.sha });
+      });
+      if (!dispatched) return { status: "unavailable", reason: "commit_unavailable" };
+      const head = await readHead(plan, host, publicationSignal);
+      if (head !== plan.commit.sha) return head === null
+        ? { status: "indeterminate", stage: "push" }
+        : { status: "collision", stage: "push" };
+
+      const existing = await readExistingPullRequest(plan, host, publicationSignal);
+      if (existing) return existing;
+      // GitHub accepts ref names for PR creation. Check the ref immediately
+      // before dispatch and verify the actual SHA again after creation.
+      await requireApprovedTarget(plan, host, publicationSignal);
+      if (await readHead(plan, host, publicationSignal) !== plan.commit.sha)
+        return { status: "collision", stage: "push" };
+      publicationSignal.throwIfAborted();
+      dispatched = "pull_request";
+      const number = await publication.createDraftPullRequest({
+        headBranch: plan.headBranch,
+        baseBranch: plan.base.branch,
+        title: plan.pullRequest.title,
+        body: plan.pullRequest.body,
+      });
+      const result = await verifyPullRequest(plan, host, number, publicationSignal);
+      return result.status === "collision" ? { status: "indeterminate", stage: "pull_request" } : result;
     });
-    if (!dispatched) return { status: "unavailable", reason: "commit_unavailable" };
-    const head = await readHead(plan, host, signal);
-    if (head !== plan.commit.sha) return head === null
-      ? { status: "indeterminate", stage: "push" }
-      : { status: "collision", stage: "push" };
-
-    const existing = await readExistingPullRequest(plan, host, signal);
-    if (existing) return existing;
-    // GitHub accepts ref names for PR creation. Check the ref immediately
-    // before dispatch and verify the actual SHA again after creation.
-    await requireApprovedTarget(plan, host, signal);
-    if (await readHead(plan, host, signal) !== plan.commit.sha)
-      return { status: "collision", stage: "push" };
-    signal.throwIfAborted();
-    dispatched = "pull_request";
-    const number = await host.createDraftPullRequest(plan.target, {
-      headBranch: plan.headBranch,
-      baseBranch: plan.base.branch,
-      title: plan.pullRequest.title,
-      body: plan.pullRequest.body,
-    }, signal);
-    const result = await verifyPullRequest(plan, host, number, signal);
-    return result.status === "collision" ? { status: "indeterminate", stage: "pull_request" } : result;
   } catch (error) {
     if (!dispatched && error instanceof PublicationRefused) return error.result;
     // A timeout, cancellation, or failed read after dispatch is not proof of no effect.
