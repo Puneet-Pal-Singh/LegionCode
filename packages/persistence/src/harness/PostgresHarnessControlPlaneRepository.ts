@@ -436,7 +436,7 @@ export class PostgresHarnessControlPlaneRepository {
     const result = await tx.query<SqlRow>(
       `SELECT id::text AS connection_id,provider_id,credential_kind,auth_owner_generation,token_material_version
        FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2
-       AND auth_owner_generation=$3 AND status='connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL FOR UPDATE`,
+       AND auth_owner_generation=$3 AND ${activeConnectionPredicate(stored.harness)} FOR UPDATE`,
       [selection.connectionId, scope.userId, stored.authOwnerGeneration],
     );
     const credential = result.rows[0];
@@ -580,6 +580,11 @@ async function ownedConversation(
   if (!r.rows[0])
     fail("not_found", "Owned canonical conversation was not found");
 }
+function activeConnectionPredicate(harness: HarnessKind): string {
+  return harness === "codex" || harness === "opencode"
+    ? `provider_id = 'openai' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`
+    : "status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL";
+}
 async function activeConnection(
   tx: SqlClient,
   scope: HarnessControlPlaneScope,
@@ -588,12 +593,9 @@ async function activeConnection(
   harness: HarnessKind,
   expected?: { providerId: ProviderId; credentialKind: CredentialSecret["type"]; tokenMaterialVersion: number },
 ): Promise<void> {
-  const eligibility = harness === "codex"
-    ? `provider_id = 'openai' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`
-    : "status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL";
   const result = await tx.query(
     `SELECT 1 FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2 AND auth_owner_generation=$3
-       AND ${eligibility}${expected ? " AND provider_id=$4 AND credential_kind=$5 AND token_material_version=$6" : ""} FOR SHARE`,
+       AND ${activeConnectionPredicate(harness)}${expected ? " AND provider_id=$4 AND credential_kind=$5 AND token_material_version=$6" : ""} FOR SHARE`,
     expected ? [id, scope.userId, generation, expected.providerId, expected.credentialKind, expected.tokenMaterialVersion]
       : [id, scope.userId, generation],
   );
