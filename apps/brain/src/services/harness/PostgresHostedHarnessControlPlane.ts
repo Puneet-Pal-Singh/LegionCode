@@ -14,7 +14,7 @@ export interface HostedHarnessMetadataTransaction {
   readonly repository: PostgresHarnessControlPlaneRepository;
   setup(params: HarnessSetupRequest): Promise<StoredHarnessInstance>;
   connection(connectionId: string): Promise<HarnessConnectionMetadata | null>;
-  listCodexConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
+  listOpenAiApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
 }
 export interface HostedHarnessControlPlane {
   within<T>(context: HostedHarnessOperationContext, operation: (ports: HostedHarnessMetadataTransaction) => Promise<T>): Promise<T>;
@@ -56,7 +56,7 @@ export function createPostgresHostedHarnessControlPlane(
             const result = await operation({ repository,
               setup: (params) => repository.setupInstance(scope, params, expectedEnvironmentId, connection),
               connection: (connectionId) => connection(tx, connectionId),
-              listCodexConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "openai"),
+              listOpenAiApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "openai"),
             });
             context.signal.throwIfAborted();
             return result;

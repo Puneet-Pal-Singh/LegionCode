@@ -42,13 +42,16 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         harness: params.harness ?? null,
         observedAt: new Date().toISOString(),
       };
-      if (params.harness !== "codex" || !ports.listCodexConnections) {
+      if (
+        (params.harness !== "codex" && params.harness !== "opencode") ||
+        !ports.listOpenAiApiKeyConnections
+      ) {
         return HarnessConnectionsListResponseSchema.parse({
           ...resultScope, connections: [], availability: "unavailable",
           reason: "This harness does not have an eligible saved connection route in Cloud",
         });
       }
-      const saved = await ports.listCodexConnections();
+      const saved = await ports.listOpenAiApiKeyConnections();
       return HarnessConnectionsListResponseSchema.parse({
         ...resultScope, availability: "available", reason: null,
         connections: saved.map(({ connectionId, label }) => ({

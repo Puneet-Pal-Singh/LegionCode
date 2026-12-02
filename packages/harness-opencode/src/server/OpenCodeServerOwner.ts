@@ -2,11 +2,29 @@ import { open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { HarnessHost, SupervisedProcess } from "@repo/harness-core/server";
 import { OpenCodeClient, OpenCodeTransportError } from "./OpenCodeClient.js";
+import { pinOpenCodeExecutable } from "./OpenCodeExecutable.js";
 import {
   OPENCODE_SERVER_ARGUMENTS,
   readOpenCodeServerUrl,
   verifyOpenCodeProbe,
 } from "./OpenCodeInstallation.js";
+
+// The version command initializes global configuration with instance-scoped paths.
+const versionProbeEnvironment = new Set([
+  "HOME",
+  "PATH",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
+  "XDG_DATA_HOME",
+  "OPENCODE_CONFIG_DIR",
+]);
 
 /** Native launch/readiness translation. Process tracking, OS policy and termination remain host-owned. */
 export class OpenCodeServerOwner {
@@ -35,16 +53,24 @@ export class OpenCodeServerOwner {
       throw new OpenCodeTransportError("private server configuration", false);
     }
     await assertPrivateConfiguration(host);
+    const binary = await pinOpenCodeExecutable(executable, signal);
     await claimFreshStore(host);
     let transport: OpenCodeClient | undefined;
     try {
-      const probe = await host.launch({ executable, args: ["--version"] });
+      await binary.assertCurrent();
+      const probe = await host.launch({
+        executable: binary.path,
+        args: ["--version"],
+        omitEnvironment: Object.keys(host.environment).filter(
+          (name) => !versionProbeEnvironment.has(name),
+        ),
+      });
       await probe.ready;
       const version = await boundedOutput(probe, signal, false);
       verifyOpenCodeProbe(version);
-      signal.throwIfAborted();
+      await binary.assertCurrent();
       const process = await host.launch({
-        executable,
+        executable: binary.path,
         args: OPENCODE_SERVER_ARGUMENTS,
       });
       await process.ready;
