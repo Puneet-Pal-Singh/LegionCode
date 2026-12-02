@@ -282,7 +282,11 @@ export class OpenCodeV2Driver implements HarnessDriver {
           timeoutMs > 60_000
         )
           throw new OpenCodeTransportError("quiescence deadline", false);
-        if (!stopping) {
+        const barrierRevision = owner.transport.observationBarrierRevision();
+        if (barrierRevision === undefined)
+          return { status: "unknown", session, reason: "work_still_running" };
+        const interrupted = stopping;
+        if (!interrupted) {
           if (owner.transport.continuity !== "ready")
             return { status: "unknown", session, reason: "transport_lost" };
           const recovery = await capturedNative.reconcile();
@@ -298,14 +302,18 @@ export class OpenCodeV2Driver implements HarnessDriver {
             };
           }
         }
-        if (capturedNative.pendingNativeWork > 0)
+        if (
+          stopping !== interrupted ||
+          capturedNative.pendingNativeWork > 0 ||
+          owner.transport.observationBarrierRevision() !== barrierRevision
+        )
           return { status: "unknown", session, reason: "work_still_running" };
         const evidence = HarnessQuiescenceSchema.parse(
           await this.options.proveQuiescence({
             host,
             session,
             timeoutMs,
-            interrupted: stopping,
+            interrupted,
           }),
         );
         if (!sameSession(session, evidence.session))
@@ -326,13 +334,15 @@ export class OpenCodeV2Driver implements HarnessDriver {
         }
         if (
           evidence.status === "quiescent" &&
-          (pendingObservations > 0 || capturedNative.pendingNativeWork > 0)
+          (stopping !== interrupted ||
+            pendingObservations > 0 ||
+            capturedNative.pendingNativeWork > 0)
         )
           return { status: "unknown", session, reason: "work_still_running" };
         if (evidence.status === "quiescent" && !terminalPublished) {
           // The real proof must include an ordered stream/drain barrier, not just process exit.
           // Never manufacture observationIntegrity from a zero exit code or foreground completion.
-          if (!owner.transport.sealObservationStream())
+          if (!owner.transport.sealObservationStream(barrierRevision))
             return { status: "unknown", session, reason: "work_still_running" };
           observationIntegritySealed = true;
           host.fence();
