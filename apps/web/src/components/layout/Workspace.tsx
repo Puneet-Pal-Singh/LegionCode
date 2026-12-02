@@ -51,6 +51,7 @@ import type { TopEnvironmentSummaryProps } from "../navigation/TopEnvironmentSum
 interface WorkspaceProps {
   sessionId: string;
   chat: UseChatResult;
+  savedReviewAccountId?: string | null;
   productMode: ProductMode;
   setProductMode: (mode: ProductMode) => void;
   registerFileCreatedRefresh: (callback: (() => void) | null) => void;
@@ -94,6 +95,7 @@ interface WorkspaceProps {
 export function Workspace({
   sessionId,
   chat,
+  savedReviewAccountId,
   productMode,
   setProductMode,
   registerFileCreatedRefresh,
@@ -240,6 +242,13 @@ export function Workspace({
     serverTurnId,
     activeTurnProjection: activeTurn,
   } = chat;
+  const ownedSavedReview = savedReviewAccountId && isWorkspaceContextReady &&
+    conversationScope?.sessionId === sessionId && conversationScope.runId === activeRunId;
+  const hostedSavedReviewKey = savedReviewAccountId === undefined ? undefined
+    : ownedSavedReview && conversationScope
+      ? JSON.stringify([savedReviewAccountId, sessionId, conversationScope.workspaceId,
+          conversationScope.threadId, conversationScope.turnId, conversationScope.runAttemptId])
+      : null;
   useEffect(() => {
     if (
       !initialPromptSubmission ||
@@ -597,6 +606,8 @@ export function Workspace({
         onReviewOpenChange={onGitReviewOpenChange ?? (() => undefined)}
         isGitWorkspaceRecovering={false}
         artifactIdentity={conversationScope}
+        hostedSavedReviewKey={hostedSavedReviewKey}
+        isSavedReviewSidebarVisible={isRightSidebarOpen && (activeTab === "review" || activeTab === "changes")}
         canonicalTurnReview={
           completedTurnReview.turnId
             ? {
