@@ -9,6 +9,7 @@ export class CodexTransportError extends Error {
       | "overflow"
       | "timeout"
       | "io"
+      | "input_io"
       | "remote_error",
     /** Once written, a lost response cannot establish whether an operation ran. */
     readonly outcome: "unknown" | "rejected" = "unknown",
@@ -30,6 +31,7 @@ export type CodexOutputClosure =
         | "timeout"
         | "local_close"
         | "io"
+        | "framed_eof_after_input_error"
         | "incomplete_frame"
         | "output_closed_early"
         | "unresolved_requests"
@@ -103,9 +105,12 @@ export class CodexStdioTransport {
     options.input.on("close", this.onInputClose);
   }
 
+  get inputFailed(): boolean {
+    return this.inputDrainDeadline !== undefined;
+  }
+
   request(method: string, params: unknown): Promise<unknown> {
-    if (this.writingClosed)
-      return Promise.reject(new CodexTransportError("closed", "rejected"));
+    if (this.writingClosed) return Promise.reject(this.closedWriteError());
     if (this.pending.size >= this.maxPendingRequests) {
       return Promise.reject(new CodexTransportError("overflow", "rejected"));
     }
@@ -127,7 +132,7 @@ export class CodexStdioTransport {
         this.write(bytes);
       } catch (error) {
         // An attempted write can still have a response on the independent read pipe.
-        if (error instanceof CodexTransportError && error.reason === "io")
+        if (error instanceof CodexTransportError && error.reason === "input_io")
           return;
         this.fail(
           error instanceof CodexTransportError
@@ -186,8 +191,15 @@ export class CodexStdioTransport {
     );
   }
 
+  private closedWriteError(): CodexTransportError {
+    return new CodexTransportError(
+      this.inputFailed ? "input_io" : "closed",
+      "rejected",
+    );
+  }
+
   private send(message: unknown): void {
-    if (this.writingClosed) throw new CodexTransportError("closed", "rejected");
+    if (this.writingClosed) throw this.closedWriteError();
     this.write(this.serialize(message));
   }
 
@@ -214,7 +226,7 @@ export class CodexStdioTransport {
   }
 
   private write(bytes: Buffer): void {
-    if (this.writingClosed) throw new CodexTransportError("closed", "rejected");
+    if (this.writingClosed) throw this.closedWriteError();
     if (this.options.input.writableLength + bytes.length > this.maxFrameBytes) {
       const error = new CodexTransportError("overflow");
       this.fail(error);
@@ -229,7 +241,7 @@ export class CodexStdioTransport {
     } catch {
       this.pendingWrites--;
       this.onInputError();
-      throw new CodexTransportError("io");
+      throw new CodexTransportError("input_io");
     }
   }
 
@@ -301,8 +313,9 @@ export class CodexStdioTransport {
       const reply = { threadId: typeof threadId === "string" ? threadId : null };
       this.replies.set(key, reply);
       const settle = (payload: Record<string, unknown>): void => {
-        if (this.writingClosed || this.replies.get(key) !== reply)
+        if (this.replies.get(key) !== reply)
           throw new CodexTransportError("closed", "rejected");
+        if (this.writingClosed) throw this.closedWriteError();
         const bytes = this.serialize({ id, ...payload });
         this.replies.delete(key);
         this.write(bytes);
@@ -327,7 +340,7 @@ export class CodexStdioTransport {
         if (
           !this.writingClosed ||
           !(error instanceof CodexTransportError) ||
-          (error.reason !== "closed" && error.reason !== "io")
+          (error.reason !== "closed" && error.reason !== "input_io")
         )
           throw error;
       }
@@ -371,28 +384,32 @@ export class CodexStdioTransport {
     // A write failure fences the outbound half permanently. Keep parsing stdout
     // within the existing RPC budget, even when there are no pending RPC timers.
     this.inputDrainDeadline = setTimeout(
-      () => this.fail(new CodexTransportError("io")),
+      () => this.fail(new CodexTransportError("input_io")),
       this.requestTimeoutMs,
     );
     this.inputDrainDeadline.unref();
   };
 
   private readonly onOutputEnd = (): void => {
-    const inputFailed = this.inputDrainDeadline !== undefined;
+    const inputFailed = this.inputFailed;
     const unresolved =
       this.pending.size > 0 || this.replies.size > 0 || this.pendingWrites > 0;
     this.recordOutputClosure(
       this.frameBytes > 0
         ? { kind: "unknown", reason: "incomplete_frame" }
         : inputFailed
-          ? { kind: "unknown", reason: "io" }
+          ? { kind: "unknown", reason: "framed_eof_after_input_error" }
           : unresolved
             ? { kind: "unknown", reason: "unresolved_requests" }
             : { kind: "natural_eof", frameComplete: true },
     );
     this.fail(
       new CodexTransportError(
-        this.frameBytes > 0 ? "invalid_frame" : inputFailed ? "io" : "closed",
+        this.frameBytes > 0
+          ? "invalid_frame"
+          : inputFailed
+            ? "input_io"
+            : "closed",
       ),
     );
   };
