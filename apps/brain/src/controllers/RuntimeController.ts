@@ -8,6 +8,7 @@ export class RuntimeController {
     const runId = url.searchParams.get("runId")?.trim();
     const payload: Record<string, unknown> = {
       worker: buildBrainRuntimeDebugPayload(env),
+      requiresCloudProviderKeyStorageConsent: true,
     };
 
     if (runId) {
