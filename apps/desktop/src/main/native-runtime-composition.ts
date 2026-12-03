@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
 import { createLocalNativeRuntime } from "@legioncode/app-server/local-native-runtime";
 import { createLocalProviderModelDiscovery } from "@legioncode/app-server/local-provider-model-discovery";
@@ -14,7 +16,7 @@ import { NativePermissionPolicyResolver } from "@legioncode/execution-engine/run
 import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime/desktop/NativeWriterFence";
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
-import type { LocalAppServerStartMessage } from "../shared/desktop-api";
+import { DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY, type LocalAppServerStartMessage } from "../shared/desktop-api";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 import { createWorkspaceFileComposition } from "./workspace-file-composition";
 
@@ -101,6 +103,7 @@ export async function createDesktopNativeComposition(
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,
         processHelperPath,
+        protectedCredentialDirectory: join(realpathSync(config.storageDirectory), DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY),
         createCaptureGitService: (lease, binding) => createCaptureGitService(lease, {
           gitExecutable,
           processHelperPath,
