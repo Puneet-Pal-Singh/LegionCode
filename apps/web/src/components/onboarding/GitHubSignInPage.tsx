@@ -38,6 +38,8 @@ export function GitHubSignInPage({ onLogin }: GitHubSignInPageProps) {
               <a
                 className="sign-in__policy"
                 href="https://legioncode.dev/terms/"
+                target="_blank"
+                rel="noopener noreferrer"
               >
                 Terms of Service
               </a>{" "}
@@ -45,6 +47,8 @@ export function GitHubSignInPage({ onLogin }: GitHubSignInPageProps) {
               <a
                 className="sign-in__policy"
                 href="https://legioncode.dev/privacy/"
+                target="_blank"
+                rel="noopener noreferrer"
               >
                 Privacy Policy
               </a>

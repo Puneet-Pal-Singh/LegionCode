@@ -29,6 +29,7 @@ export function hostedAgentExternalLink(rawUrl: string): string | undefined {
   const url = parseNavigationUrl(rawUrl);
   if (url?.origin === GITHUB_ORIGIN && /^\/[^/]+\/[^/]+\/(?:pull|issues)\/\d+\/?$/u.test(url.pathname)) return url.href;
   if (url?.origin === PRODUCT_ORIGIN && /^\/(?:docs|cloud)(?:\/|$)/u.test(url.pathname)) return url.href;
+  if (url?.origin === PRODUCT_ORIGIN && /^\/(?:terms|privacy)\/?$/u.test(url.pathname)) return url.href;
   return undefined;
 }
 
