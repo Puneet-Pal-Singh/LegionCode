@@ -25,7 +25,8 @@ export async function createDesktopNativeComposition(
   config: LocalAppServerStartMessage,
   credentials: RuntimeCredentialClient,
 ): Promise<LocalAppServerCompositionOptions | undefined> {
-  const files = createWorkspaceFileComposition(config);
+  const protectedCredentialDirectory = join(realpathSync(config.storageDirectory), DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY);
+  const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
   const discovery = {
     ...files,
     providerModelCatalog: createLocalProviderModelDiscovery({
@@ -79,6 +80,7 @@ export async function createDesktopNativeComposition(
           withRootAuthority: binding.withRootAuthority,
           gitExecutable,
           processHelperPath,
+          protectedCredentialDirectory,
           turnSignal: signal,
         }),
         close: binding.close,
@@ -90,6 +92,7 @@ export async function createDesktopNativeComposition(
       createGitService: (lease, binding) => createArtifactGitService(lease, {
         gitExecutable,
         processHelperPath,
+        protectedCredentialDirectory,
         filesystemHelperPath,
         metadataIdentity: binding.metadataIdentity,
         inspectMetadataLayout: binding.inspectMetadataLayout,
@@ -103,10 +106,11 @@ export async function createDesktopNativeComposition(
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,
         processHelperPath,
-        protectedCredentialDirectory: join(realpathSync(config.storageDirectory), DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY),
+        protectedCredentialDirectory,
         createCaptureGitService: (lease, binding) => createCaptureGitService(lease, {
           gitExecutable,
           processHelperPath,
+          protectedCredentialDirectory,
           filesystemHelperPath,
           metadataIdentity: binding.metadataIdentity,
           inspectMetadataLayout: binding.inspectMetadataLayout,
@@ -132,6 +136,7 @@ export async function createDesktopNativeComposition(
           withRootAuthority: binding.withRootAuthority,
           gitExecutable,
           processHelperPath,
+          protectedCredentialDirectory,
           turnSignal,
         }),
       });
