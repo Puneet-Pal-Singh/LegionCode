@@ -136,26 +136,27 @@ export class ProviderConfigService {
       );
     }
     await this.ensureStorageReady();
+    let response: BYOKConnectResponse;
     try {
-      const response = await this.credentialService.connect(request, request.cloudStorageConsent);
-      if (response.status === "failed") {
-        await this.options.auditLog.appendAuditEvent({
-          eventType: "connect",
-          status: "failure",
-          providerId: request.providerId,
-          message: response.errorMessage,
-        });
-      }
-      return response;
+      response = await this.credentialService.connect(request, request.cloudStorageConsent);
     } catch (error) {
+      await this.reportConnectFailure(request.providerId, toErrorCode(error));
+      throw error;
+    }
+    if (response.status === "failed") await this.reportConnectFailure(request.providerId);
+    return response;
+  }
+
+  private async reportConnectFailure(providerId: ProviderId, errorCode?: string): Promise<void> {
+    try {
       await this.options.auditLog.appendAuditEvent({
         eventType: "connect",
         status: "failure",
-        providerId: request.providerId,
-        errorCode: toErrorCode(error),
-        message: toErrorMessage(error),
+        providerId,
+        errorCode,
       });
-      throw error;
+    } catch {
+      console.warn("[provider/credential] Could not record failed Connect audit", { providerId });
     }
   }
 
