@@ -2,11 +2,29 @@ import { open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { HarnessHost, SupervisedProcess } from "@repo/harness-core/server";
 import { OpenCodeClient, OpenCodeTransportError } from "./OpenCodeClient.js";
+import { pinOpenCodeExecutable } from "./OpenCodeExecutable.js";
 import {
   OPENCODE_SERVER_ARGUMENTS,
   readOpenCodeServerUrl,
   verifyOpenCodeProbe,
 } from "./OpenCodeInstallation.js";
+
+// The version command initializes global configuration with instance-scoped paths.
+const versionProbeEnvironment = new Set([
+  "HOME",
+  "PATH",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
+  "XDG_DATA_HOME",
+  "OPENCODE_CONFIG_DIR",
+]);
 
 /** Native launch/readiness translation. Process tracking, OS policy and termination remain host-owned. */
 export class OpenCodeServerOwner {
@@ -35,16 +53,24 @@ export class OpenCodeServerOwner {
       throw new OpenCodeTransportError("private server configuration", false);
     }
     await assertPrivateConfiguration(host);
+    const binary = await pinOpenCodeExecutable(executable, signal);
     await claimFreshStore(host);
     let transport: OpenCodeClient | undefined;
     try {
-      const probe = await host.launch({ executable, args: ["--version"] });
+      await binary.assertCurrent();
+      const probe = await host.launch({
+        executable: binary.path,
+        args: ["--version"],
+        omitEnvironment: Object.keys(host.environment).filter(
+          (name) => !versionProbeEnvironment.has(name),
+        ),
+      });
       await probe.ready;
       const version = await boundedOutput(probe, signal, false);
       verifyOpenCodeProbe(version);
-      signal.throwIfAborted();
+      await binary.assertCurrent();
       const process = await host.launch({
-        executable,
+        executable: binary.path,
         args: OPENCODE_SERVER_ARGUMENTS,
       });
       await process.ready;
@@ -52,9 +78,10 @@ export class OpenCodeServerOwner {
         await boundedOutput(process, signal, true),
       );
       transport = new OpenCodeClient(url, password);
-      if (!process.child.pid)
+      const nativePid = process.nativePid;
+      if (!nativePid)
         throw new OpenCodeTransportError("process identity", false);
-      await transport.verify(process.child.pid);
+      await transport.verify(nativePid);
       signal.throwIfAborted();
       return new OpenCodeServerOwner(transport, process);
     } catch {
@@ -163,7 +190,7 @@ function boundedOutput(
     const abort = () => finish();
     const timeout = setTimeout(abort, announcement ? 15000 : 5000);
     signal.addEventListener("abort", abort, { once: true });
-    process.child.stdout.on("data", (chunk: Buffer) => {
+    process.stdout.on("data", (chunk: Buffer) => {
       if (settled) return;
       buffer += chunk.toString("utf8");
       if (buffer.length > 4096) {
@@ -190,7 +217,7 @@ function boundedOutput(
       // cancellation active until both natural EOF and a successful exit.
       if (outputEnded && cleanExit) finish(buffer);
     };
-    process.child.stdout.once("end", () => {
+    process.stdout.once("end", () => {
       if (announcement) {
         finish();
         return;
@@ -198,7 +225,7 @@ function boundedOutput(
       outputEnded = true;
       finishProbe();
     });
-    process.child.stdout.once("error", abort);
+    process.stdout.once("error", abort);
     void process.exited.then((exit) => {
       if (
         announcement ||
