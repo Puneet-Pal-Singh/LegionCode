@@ -11,7 +11,7 @@ import {
 import { useEffect, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk/platform/app-server-client";
 
-import type { DesktopCredentialStatus } from "../../shared/desktop-api";
+import type { DesktopCredentialMigration, DesktopCredentialStatus } from "../../shared/desktop-api";
 
 type Selection = { providerId: ProviderId; modelId: string };
 type ModelOption = { id: string; name: string; deprecated?: boolean; availability?: string };
@@ -28,6 +28,10 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
   const [connectError, setConnectError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [migration, setMigration] = useState<DesktopCredentialMigration>("ready");
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryError, setRecoveryError] = useState(false);
+  const [credentialRefresh, setCredentialRefresh] = useState(0);
 
   useEffect(() => {
     if (!client || !ready) return;
@@ -36,6 +40,9 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
       .then(async ([entries, selection]) => {
         const supported = getLaunchSupportedProviders(entries)
           .filter((entry) => entry.authModes.includes("api_key"));
+        const migrationResult = await window.desktop.credential({ operation: "migration-status" });
+        if (!active) return;
+        if (!Array.isArray(migrationResult) && "migration" in migrationResult) setMigration(migrationResult.migration);
         const statuses = await Promise.all(
           supported.map((provider) => window.desktop.credential({
             operation: "status",
@@ -68,7 +75,21 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
         if (active) setLoadError("Provider catalog or selection could not be loaded.");
       });
     return () => { active = false; };
-  }, [client, ready]);
+  }, [client, ready, credentialRefresh]);
+
+  async function recoverMigration(operation: "retry-migration" | "keep-legacy-vault"): Promise<void> {
+    setRecovering(true);
+    setRecoveryError(false);
+    try {
+      const result = await window.desktop.credential({ operation });
+      if (!Array.isArray(result) && "migration" in result) setMigration(result.migration);
+      setCredentialRefresh((current) => current + 1);
+    } catch {
+      setRecoveryError(true);
+    } finally {
+      setRecovering(false);
+    }
+  }
 
   async function refreshStatus(providerId: ProviderId): Promise<void> {
     const result = await window.desktop.credential({ operation: "status", providerId });
@@ -153,6 +174,22 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
       <p className="eyebrow">Inference provider</p>
       <h2 id="provider-heading">Provider setup</h2>
       {loadError ? <p role="alert">{loadError}</p> : null}
+      {migration !== "ready" && (
+        <div className="desktop-provider-selection" aria-label="Credential migration">
+          <p role="status">
+            {migration === "needs-retry"
+              ? "Some saved keys could not be imported. Imported keys are available. Unlock your system credential store and retry, or re-enter the unavailable keys below."
+              : "The old credential vault could not be read. Retry the import or keep the encrypted vault and enter fresh keys."}
+          </p>
+          <button type="button" disabled={recovering} onClick={() => void recoverMigration("retry-migration")}>
+            Retry import
+          </button>
+          <button type="button" disabled={recovering} onClick={() => void recoverMigration("keep-legacy-vault")}>
+            Keep old vault and stop importing
+          </button>
+          {recoveryError && <p role="alert">Recovery could not finish. The old vault was preserved.</p>}
+        </div>
+      )}
       {selected ? (
         <div className="desktop-provider-selection" aria-label="Selected provider route">
           <p>
@@ -177,14 +214,14 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
           <div key={credential.providerId}>
             <span>{catalog.find((item) => item.providerId === credential.providerId)?.displayName ?? credential.providerId}: {credential.status === "present" ? "Saved" : credential.status === "missing" ? "Missing" : "Unavailable"}</span>
             {credential.status === "present" ? (
-              <button type="button" onClick={() => void removeCredential(credential.providerId)}>
+              <button type="button" disabled={migration === "unreadable" || recovering} onClick={() => void removeCredential(credential.providerId)}>
                 Delete key
               </button>
             ) : null}
           </div>
         ))}
       </div>
-      {catalog.length > 0 ? (
+      {catalog.length > 0 && migration !== "unreadable" ? (
         <ConnectProviderChooser
           catalog={catalog}
           onConnect={connect}
