@@ -75,6 +75,10 @@ export class CodexDriver implements HarnessDriver {
   ): Promise<HarnessLiveSession> {
     const { command, host, signal, observe } = input;
     const { selection } = command;
+    const assertHostDispatch = () => {
+      if (host.mutationsFenced)
+        throw new Error("Codex host has fenced native writes");
+    };
     const runtimePin = codexRuntimePin(process.platform, process.arch);
     if (
       !this.options.accountBinding ||
@@ -542,6 +546,7 @@ export class CodexDriver implements HarnessDriver {
     try {
       await child.ready;
       if (stopped) throw new Error("Codex opening interrupted");
+      assertHostDispatch();
       const initialized = await initializeCodex(
         transport,
         "0.0.0",
@@ -549,6 +554,8 @@ export class CodexDriver implements HarnessDriver {
       );
       if (initialized.codexHome !== host.instanceDirectory)
         throw new Error("Codex instance home mismatch");
+      assertHostDispatch();
+      transport.notify("initialized");
       await authentication.establish(transport);
       await verifyPayer();
       if (stopped || signal.aborted)
@@ -569,6 +576,7 @@ export class CodexDriver implements HarnessDriver {
         approvalPolicy: "untrusted" as const,
         approvalsReviewer: "user" as const,
       };
+      assertHostDispatch();
       const threadId = command.resumeSession
         ? await native.resume({
             ...common,
@@ -602,6 +610,7 @@ export class CodexDriver implements HarnessDriver {
             await verifyPayer();
             if (stopped || execution.signal.aborted)
               throw new Error("Codex payer binding fenced");
+            assertHostDispatch();
             startIssued = true;
             externalTurnId = await native.start({
               threadId,
@@ -681,6 +690,7 @@ export class CodexDriver implements HarnessDriver {
               else fail();
               return { accepted: true };
             }
+            assertHostDispatch();
             if (!externalTurnId || (terminal && control.kind === "steer"))
               throw new Error("Codex turn unavailable");
             if (control.kind === "steer") {
