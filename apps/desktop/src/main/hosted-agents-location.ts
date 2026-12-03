@@ -4,10 +4,10 @@ const GITHUB_AUTH_PATH = /^\/(?:login|session|sessions)(?:\/|$)/u;
 const BRAIN_AUTH_PATH = /^\/auth\/github\/(?:login|reauthorize|callback)\/?$/u;
 
 export function getHostedAgentsLocation(localPreview: boolean) {
-  const webOrigin = localPreview ? "http://localhost:5173" : PRODUCT_ORIGIN;
+  const webOrigin = localPreview ? "http://localhost:5174" : PRODUCT_ORIGIN;
   const brainOrigin = localPreview ? "http://localhost:8788" : "https://brain.legioncode.dev";
   return {
-    startUrl: `${webOrigin}/agents`,
+    startUrl: `${webOrigin}/agents/`,
     sessionDirectory: localPreview ? "hosted-preview-session" : "hosted-session",
     title: localPreview ? "LegionCode Cloud Preview" : "LegionCode Cloud",
     allowsNavigation(rawUrl: string): boolean {
