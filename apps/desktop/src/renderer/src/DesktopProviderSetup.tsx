@@ -50,11 +50,14 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
           })),
         );
         if (!active) return;
+        setLoadError(null);
         setCatalog(supported);
         setCredentials(statuses.filter((item): item is DesktopCredentialStatus =>
           !Array.isArray(item) && "status" in item,
         ));
         setSelected(selection);
+        setSelectedCredentialStatus(null);
+        setModels([]);
         if (selection) {
           const credentialStatus = await window.desktop.credential({
             operation: "status",
@@ -92,7 +95,13 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
   }
 
   async function refreshStatus(providerId: ProviderId): Promise<void> {
-    const result = await window.desktop.credential({ operation: "status", providerId });
+    const [result, migrationResult] = await Promise.all([
+      window.desktop.credential({ operation: "status", providerId }),
+      window.desktop.credential({ operation: "migration-status" }),
+    ]);
+    if (!Array.isArray(migrationResult) && "migration" in migrationResult) {
+      setMigration(migrationResult.migration);
+    }
     if (!Array.isArray(result) && "status" in result) {
       setCredentials((current) => [
         ...current.filter((item) => item.providerId !== providerId),
@@ -181,10 +190,10 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
               ? "Some saved keys could not be imported. Imported keys are available. Unlock your system credential store and retry, or re-enter the unavailable keys below."
               : "The old credential vault could not be read. Retry the import or keep the encrypted vault and enter fresh keys."}
           </p>
-          <button type="button" disabled={recovering} onClick={() => void recoverMigration("retry-migration")}>
+          <button type="button" disabled={recovering || connecting} onClick={() => void recoverMigration("retry-migration")}>
             Retry import
           </button>
-          <button type="button" disabled={recovering} onClick={() => void recoverMigration("keep-legacy-vault")}>
+          <button type="button" disabled={recovering || connecting} onClick={() => void recoverMigration("keep-legacy-vault")}>
             Keep old vault and stop importing
           </button>
           {recoveryError && <p role="alert">Recovery could not finish. The old vault was preserved.</p>}
