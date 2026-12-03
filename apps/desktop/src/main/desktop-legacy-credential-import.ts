@@ -12,18 +12,16 @@ import {
 
 const MAX_VAULT_BYTES = 128 * 1024;
 const ciphertextSchema = z.string().min(1).max(32_768).regex(/^[A-Za-z0-9+/]+=*$/);
-const vaultSchema = z.discriminatedUnion("version", [
-  z.object({ version: z.literal(1), credentials: z.record(ProviderIdSchema, ciphertextSchema) }).strict(),
-  z.object({
-    version: z.literal(2),
-    credentials: z.record(ProviderIdSchema, z.object({
-      ciphertext: ciphertextSchema,
-      connectionId: z.string(),
-      ownerGeneration: z.number(),
-      tokenMaterialVersion: z.number(),
-    }).strict()),
-  }).strict(),
-]);
+const vaultSchema = z.object({
+  version: z.union([z.literal(1), z.literal(2)]),
+  credentials: z.record(ProviderIdSchema, z.unknown()),
+}).strict();
+const v2EntrySchema = z.object({
+  ciphertext: ciphertextSchema,
+  connectionId: z.string(),
+  ownerGeneration: z.number(),
+  tokenMaterialVersion: z.number(),
+}).strict();
 
 export type LegacyCredentialDecrypt = (ciphertext: Buffer) => string;
 
@@ -58,25 +56,39 @@ function fingerprint(contents: Buffer): string {
   return createHash("sha256").update(contents).digest("hex");
 }
 
-export function readLegacyCredentials(path: string, decrypt: LegacyCredentialDecrypt) {
+export function readLegacyCredentials(
+  path: string,
+  decrypt: LegacyCredentialDecrypt,
+  settled: ReadonlySet<string>,
+  expectedHash?: string,
+) {
   const contents = readLegacyVault(path);
-  if (!contents) return { sourceHash: null, records: [] };
-  const vault = vaultSchema.parse(JSON.parse(contents.toString("utf8")));
-  const records = Object.entries(vault.credentials).map(([rawProviderId, entry]) => {
+  const sourceHash = contents ? fingerprint(contents) : null;
+  if (expectedHash !== undefined && sourceHash !== expectedHash) throw credentialStoreUnavailable();
+  const vault = contents ? vaultSchema.parse(JSON.parse(contents.toString("utf8"))) : null;
+  const records = [];
+  const pending = [];
+  for (const [rawProviderId, rawEntry] of Object.entries(vault?.credentials ?? {})) {
+    if (settled.has(rawProviderId)) continue;
     const providerId = parseCredentialProvider(rawProviderId);
-    const reference = typeof entry === "string"
-      ? newCredentialReference(providerId)
-      : parseCredentialReference({
-        providerId,
-        connectionId: entry.connectionId,
-        ownerGeneration: entry.ownerGeneration,
-        tokenMaterialVersion: entry.tokenMaterialVersion,
-      });
-    const ciphertext = typeof entry === "string" ? entry : entry.ciphertext;
-    const value: unknown = JSON.parse(decrypt(Buffer.from(ciphertext, "base64")));
-    return { reference, credential: parseCredentialValue(providerId, value) };
-  });
-  return { sourceHash: fingerprint(contents), records };
+    try {
+      const entry = vault?.version === 1 ? ciphertextSchema.parse(rawEntry) : v2EntrySchema.parse(rawEntry);
+      const reference = typeof entry === "string"
+        ? newCredentialReference(providerId)
+        : parseCredentialReference({
+          providerId,
+          connectionId: entry.connectionId,
+          ownerGeneration: entry.ownerGeneration,
+          tokenMaterialVersion: entry.tokenMaterialVersion,
+        });
+      const ciphertext = typeof entry === "string" ? entry : entry.ciphertext;
+      const value: unknown = JSON.parse(decrypt(Buffer.from(ciphertext, "base64")));
+      records.push({ reference, credential: parseCredentialValue(providerId, value) });
+    } catch {
+      pending.push(providerId);
+    }
+  }
+  return { sourceHash, records, pending };
 }
 
 export function retireLegacyCredentials(path: string, sourceHash: string | null): void {

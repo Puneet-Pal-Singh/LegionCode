@@ -12,6 +12,13 @@ export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
 
+export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
+
+const DesktopCredentialMigrationSchema = z.object({
+  migration: z.enum(["ready", "needs-retry", "unreadable"]),
+}).strict();
+export type DesktopCredentialMigration = z.infer<typeof DesktopCredentialMigrationSchema>["migration"];
+
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
   status: z.enum(["present", "missing", "unavailable"]),
@@ -21,11 +28,15 @@ export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", 
   z.object({ operation: z.literal("save"), request: BYOKConnectRequestSchema }).strict(),
   z.object({ operation: z.literal("delete"), providerId: ProviderIdSchema }).strict(),
   z.object({ operation: z.literal("list") }).strict(),
+  z.object({ operation: z.literal("migration-status") }).strict(),
+  z.object({ operation: z.literal("retry-migration") }).strict(),
+  z.object({ operation: z.literal("keep-legacy-vault") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),
 ]);
 
 export const DesktopCredentialResultSchema = z.union([
   z.object({ ok: z.literal(true) }).strict(),
+  DesktopCredentialMigrationSchema,
   DesktopCredentialStatusSchema,
   z.array(DesktopCredentialStatusSchema),
 ]);

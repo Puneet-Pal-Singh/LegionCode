@@ -21,6 +21,8 @@ import {
   type RuntimeProviderCredential,
 } from "./runtime-credentials";
 
+import { DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY, type DesktopCredentialMigration } from "../shared/desktop-api";
+
 const REFERENCE_COLUMNS = "connection_id AS connectionId, owner_generation AS ownerGeneration, token_material_version AS tokenMaterialVersion";
 
 function preparePrivateDatabase(directory: string, databasePath: string): void {
@@ -79,6 +81,7 @@ function inTransaction<T>(database: DatabaseSync, operation: () => T): T {
 
 /** Sole credential store for the Desktop main process and its private runtime broker. */
 export class DesktopProviderCredentialStore implements CredentialVault {
+  private migrationStatus: DesktopCredentialMigration = "ready";
   readonly surface = "desktop" as const;
   private database: DatabaseSync | undefined;
   private readonly directory: string;
@@ -86,7 +89,27 @@ export class DesktopProviderCredentialStore implements CredentialVault {
   private mutationRevision = 0;
 
   constructor(userData: string, private readonly decryptLegacy: LegacyCredentialDecrypt) {
-    this.directory = join(userData, "provider-credentials");
+    this.directory = join(userData, DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY);
+  }
+
+  getMigrationStatus(): DesktopCredentialMigration {
+    this.withDatabase(() => undefined);
+    return this.migrationStatus;
+  }
+
+  retryMigration(): void {
+    this.assertCanDeliver();
+    this.mutationRevision += 1;
+    if (this.database) this.withDatabase((database) => this.migrateLegacy(database));
+    else this.withDatabase(() => undefined);
+  }
+
+  keepLegacyVault(): void {
+    this.withDatabase((database) => {
+      if (this.migrationStatus === "ready") return;
+      inTransaction(database, () => this.markImportFinished(database, null));
+      this.migrationStatus = "ready";
+    });
   }
 
   async status(providerId: ProviderId): Promise<"present" | "missing" | "unavailable"> {
@@ -111,7 +134,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
   async setCredential(providerId: ProviderId, apiKey: string, connectionConfig?: ProviderConnectionConfig): Promise<void> {
     parseCredentialProvider(providerId);
     const value = parseCredentialValue(providerId, { apiKey, connectionConfig });
-    this.mutate((database) => {
+    this.mutate(providerId, (database) => {
       const record = readRecord(database, providerId);
       if (!record) {
         insertCredential(database, newCredentialReference(providerId), value);
@@ -126,7 +149,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
 
   async deleteCredential(providerId: ProviderId): Promise<void> {
     parseCredentialProvider(providerId);
-    this.mutate((database) => {
+    this.mutate(providerId, (database) => {
       if (readRecord(database, providerId)) database.prepare("DELETE FROM credential WHERE provider_id = ?").run(providerId);
     });
   }
@@ -150,7 +173,9 @@ export class DesktopProviderCredentialStore implements CredentialVault {
       SELECT ${REFERENCE_COLUMNS} FROM credential WHERE provider_id = ?
     `).get(providerId));
     this.assertCanDeliver(signal);
-    return identity ? Object.freeze(parseCredentialReference({ providerId, ...identity })) : null;
+    if (identity) return Object.freeze(parseCredentialReference({ providerId, ...identity }));
+    this.assertLegacyEntryAvailable(providerId);
+    return null;
   }
 
   /** Discovery uses a provider id. Admitted inference supplies its captured reference. */
@@ -182,13 +207,35 @@ export class DesktopProviderCredentialStore implements CredentialVault {
 
   private getRecord(providerId: ProviderId) {
     parseCredentialProvider(providerId);
-    return this.withDatabase((database) => readRecord(database, providerId));
+    const record = this.withDatabase((database) => readRecord(database, providerId));
+    if (!record) this.assertLegacyEntryAvailable(providerId);
+    return record;
   }
 
-  private mutate(operation: (database: DatabaseSync) => void): void {
+  private assertLegacyEntryAvailable(providerId: ProviderId): void {
+    if (
+      this.migrationStatus === "unreadable" ||
+      (this.migrationStatus === "needs-retry" && this.withDatabase((database) => database.prepare(
+        "SELECT 1 FROM legacy_import_progress WHERE provider_id = ? AND state = 'pending'",
+      ).get(providerId)))
+    ) throw credentialStoreUnavailable();
+  }
+
+  private mutate(providerId: ProviderId, operation: (database: DatabaseSync) => void): void {
     this.assertCanDeliver();
+    this.withDatabase(() => undefined);
+    if (this.migrationStatus === "unreadable") throw credentialStoreUnavailable();
     this.mutationRevision += 1;
-    this.withDatabase((database) => inTransaction(database, () => operation(database)));
+    const finished = this.withDatabase((database) => inTransaction(database, () => {
+      operation(database);
+      if (this.migrationStatus !== "needs-retry") return false;
+      database.prepare("UPDATE legacy_import_progress SET state = 'superseded' WHERE provider_id = ? AND state = 'pending'").run(providerId);
+      if (database.prepare("SELECT 1 FROM legacy_import_progress WHERE state = 'pending' LIMIT 1").get()) return false;
+      // Explicit replacements and disconnects preserve the old encrypted file.
+      this.markImportFinished(database, null);
+      return true;
+    }));
+    if (finished) this.migrationStatus = "ready";
   }
 
   private withDatabase<T>(operation: (database: DatabaseSync) => T): T {
@@ -211,7 +258,6 @@ export class DesktopProviderCredentialStore implements CredentialVault {
 
   private openDatabase(): DatabaseSync {
     const databasePath = join(this.directory, "credentials.sqlite");
-    const legacyPath = join(this.directory, "credentials.enc.json");
     preparePrivateDatabase(this.directory, databasePath);
     const database = new DatabaseSync(databasePath, { timeout: 0 });
     try {
@@ -225,8 +271,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
         PRAGMA trusted_schema = OFF;
       `);
 
-      const sourceHash = inTransaction(database, () => {
-        database.exec(`
+      inTransaction(database, () => database.exec(`
           CREATE TABLE IF NOT EXISTS credential (
             provider_id TEXT PRIMARY KEY NOT NULL,
             connection_id TEXT NOT NULL,
@@ -238,28 +283,71 @@ export class DesktopProviderCredentialStore implements CredentialVault {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             source_hash TEXT
           ) STRICT;
-        `);
+          CREATE TABLE IF NOT EXISTS legacy_import_progress (
+            provider_id TEXT PRIMARY KEY NOT NULL,
+            source_hash TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('pending', 'imported', 'superseded'))
+          ) STRICT;
+        `));
 
-        const imported = database.prepare(
-          "SELECT source_hash AS sourceHash FROM legacy_import WHERE id = 1",
-        ).get();
-        if (imported) {
-          const { sourceHash } = imported;
-          if (sourceHash !== null && typeof sourceHash !== "string") throw credentialStoreUnavailable();
-          return sourceHash;
-        }
-
-        const { records, sourceHash } = readLegacyCredentials(legacyPath, this.decryptLegacy);
-        for (const { reference, credential } of records) insertCredential(database, reference, credential);
-        database.prepare("INSERT INTO legacy_import (id, source_hash) VALUES (1, ?)").run(sourceHash);
-        return sourceHash;
-      });
-
-      retireLegacyCredentials(legacyPath, sourceHash);
+      this.migrateLegacy(database);
       return database;
     } catch (error) {
       database.close();
       throw error;
     }
   }
+
+  private markImportFinished(database: DatabaseSync, sourceHash: string | null): void {
+    database.prepare("INSERT INTO legacy_import (id, source_hash) VALUES (1, ?)").run(sourceHash);
+    database.exec("DELETE FROM legacy_import_progress");
+  }
+
+  private migrateLegacy(database: DatabaseSync): void {
+    const legacyPath = join(this.directory, "credentials.enc.json");
+    const imported = database.prepare("SELECT source_hash AS sourceHash FROM legacy_import WHERE id = 1").get();
+    if (imported) {
+      const { sourceHash } = imported;
+      if (sourceHash !== null && typeof sourceHash !== "string") throw credentialStoreUnavailable();
+      this.migrationStatus = "ready";
+      retireLegacyCredentials(legacyPath, sourceHash);
+      return;
+    }
+
+    const progress = database.prepare("SELECT provider_id, source_hash, state FROM legacy_import_progress").all();
+    const firstHash = progress[0]?.source_hash;
+    const settled = new Set(progress.filter((row) => row.state !== "pending").map((row) => parseCredentialProvider(row.provider_id)));
+    let incoming: ReturnType<typeof readLegacyCredentials>;
+    try {
+      incoming = readLegacyCredentials(legacyPath, this.decryptLegacy, settled, typeof firstHash === "string" ? firstHash : undefined);
+    } catch {
+      this.migrationStatus = "unreadable";
+      return;
+    }
+    const { sourceHash, records, pending } = incoming;
+    const keepSource = progress.some((row) => row.state === "superseded");
+    const retirementHash = inTransaction(database, () => {
+      const track = database.prepare(`
+        INSERT INTO legacy_import_progress (provider_id, source_hash, state) VALUES (?, ?, ?)
+        ON CONFLICT(provider_id) DO UPDATE SET state = excluded.state
+      `);
+      for (const { reference, credential } of records) {
+        insertCredential(database, reference, credential);
+        const saved = readRecord(database, reference.providerId);
+        if (!saved || !sameRuntimeCredentialReference(saved.reference, reference) ||
+            JSON.stringify(saved.credential) !== JSON.stringify(credential)) throw credentialStoreUnavailable();
+        if (pending.length) track.run(reference.providerId, sourceHash, "imported");
+      }
+      if (pending.length) {
+        for (const providerId of pending) track.run(providerId, sourceHash, "pending");
+        return null;
+      }
+      const hash = keepSource ? null : sourceHash;
+      this.markImportFinished(database, hash);
+      return hash;
+    });
+    this.migrationStatus = pending.length ? "needs-retry" : "ready";
+    retireLegacyCredentials(legacyPath, retirementHash);
+  }
+
 }

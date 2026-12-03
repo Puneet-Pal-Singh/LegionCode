@@ -130,6 +130,14 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
   if (!parsedCommand.success) throw new Error("Provider credential request was rejected");
   const command = parsedCommand.data;
   if (!providerCredentialStore) throw new Error("Protected provider credentials are unavailable");
+  if (command.operation === "migration-status") {
+    return { migration: providerCredentialStore.getMigrationStatus() };
+  }
+  if (command.operation === "retry-migration" || command.operation === "keep-legacy-vault") {
+    if (command.operation === "retry-migration") providerCredentialStore.retryMigration();
+    else providerCredentialStore.keepLegacyVault();
+    return { migration: providerCredentialStore.getMigrationStatus() };
+  }
   if (command.operation === "save") {
     const request = command.request;
     const provider = findBuiltinProvider(request.providerId);
