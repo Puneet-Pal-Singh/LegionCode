@@ -39,6 +39,8 @@ export interface HarnessHost {
   /** Fresh UUID per supervised host; runtime persists this learned identity before execute. */
   readonly processGeneration: string;
   readonly environment: Readonly<Record<string, string>>;
+  /** The original owner's synchronous mutation fence leaves observation and Stop available. */
+  readonly mutationsFenced: boolean;
   launch(request: HarnessProcessRequest): Promise<SupervisedProcess>;
   fence(): void;
   terminateProcesses(input: {
@@ -180,6 +182,9 @@ export async function createHarnessHost(input: {
     journalDirectory,
     processGeneration,
     environment,
+    get mutationsFenced() {
+      return fenced;
+    },
     launch: (request: HarnessProcessRequest) => {
       if (fenced) return Promise.reject(new HarnessHostError("stale_session"));
       const launchRequest = {
