@@ -1,5 +1,6 @@
 import type { CoreTool } from "ai";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
+import type { ChatRunMode, LocalTurnConfigurationOptions } from "@repo/platform-protocol";
 import type {
   RuntimeGitSnapshotPort,
   RuntimeTurnArtifactPort,
@@ -28,6 +29,11 @@ export type LocalQuiescentWorker = WorkerProtocolPort &
 
 export interface LocalCapturedExecutionPorts {
   readonly worker: LocalQuiescentWorker;
+  /** Prove the original producers are pristine for the fresh baseline and
+   * return the active authority signal to check at invocation. */
+  readonly proveStartCapture?: (
+    attempt: LocalTurnAttemptIdentity,
+  ) => Promise<AbortSignal | null>;
   readonly gitSnapshots: RuntimeGitSnapshotPort;
   readonly turnArtifacts: RuntimeTurnArtifactPort;
   readonly mutationLease: LocalMutationLease;
@@ -43,6 +49,10 @@ export type LocalTurnExecutionCapability<
   | { readonly artifactCapture: "omitted_read_only" }
   | {
       readonly artifactCapture: "required";
+      /** Description from the concrete backend, never inferred from artifact capture. */
+      readonly commandExecution?: NonNullable<LocalTurnConfigurationOptions["commandExecution"]>[ChatRunMode];
+      /** Present on a reserved capability only. Check its original unused writer. */
+      readonly proveUnusedReservation?: (admission: TurnAdmission, binding: TBinding) => Promise<boolean>;
       readonly createExecutionPorts: (
         admission: TurnAdmission,
         binding: TBinding,

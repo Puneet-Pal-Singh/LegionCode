@@ -4,6 +4,7 @@ import {
   ClientShellLoading,
   ChatErrorNotice,
   WorkspaceFrame,
+  getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
   type AppServerEnvironmentSnapshot,
 } from "@legioncode/client-ui";
 import { motion, AnimatePresence } from "framer-motion";
@@ -66,8 +67,6 @@ import {
 import { isSessionPersistenceReady } from "./lib/session-persistence";
 
 const DEFAULT_LEFT_SIDEBAR_WIDTH = 320;
-const MIN_RIGHT_SIDEBAR_WIDTH = 420;
-const MAX_RIGHT_SIDEBAR_WIDTH = 720;
 
 const HOSTED_ENVIRONMENT: AppServerEnvironmentSnapshot = {
   kind: "hosted",
@@ -80,11 +79,7 @@ const HOSTED_ENVIRONMENT: AppServerEnvironmentSnapshot = {
 };
 
 function getInitialRightSidebarWidth(): number {
-  const availableWidth = window.innerWidth - DEFAULT_LEFT_SIDEBAR_WIDTH;
-  return Math.max(
-    MIN_RIGHT_SIDEBAR_WIDTH,
-    Math.min(MAX_RIGHT_SIDEBAR_WIDTH, Math.round(availableWidth * 0.42)),
-  );
+  return getInitialSharedRightSidebarWidth(window.innerWidth);
 }
 
 /**
@@ -749,6 +744,7 @@ function AppContent() {
           : { status: "unavailable" as const, sessionId: activeSession.id },
         savedSources: activeSavedSources,
         onOpen: () => prioritizeSession(activeSession.id, true),
+        onOpenChanges: () => handleOpenReviewSidebar(),
         onOpenSources:
           isSessionPersistenceReady(activeSession.persistenceStatus) &&
           (activeSavedSources.images.length > 0 ||
@@ -774,14 +770,11 @@ function AppContent() {
   };
 
   const handleOpenReviewSidebar = () => {
-    if (isRightSidebarOpen && activeTab === "review") {
-      setIsRightSidebarOpen(false);
-    } else {
-      setIsGitReviewOpen(false);
-      setGitReviewSessionId(null);
-      setIsRightSidebarOpen(true);
-      focusReviewSidebar();
-    }
+    setIsGitReviewOpen(false);
+    setGitReviewSessionId(null);
+    setIsRightSidebarOpen(true);
+    focusReviewSidebar();
+    setSummaryActionRequest({ id: Date.now(), action: "changes" });
   };
 
   const handleToggleRightSidebar = () => {
@@ -979,7 +972,6 @@ function AppContent() {
               </div>
             ) : null}
             <TopNavBar
-              onReview={activeSession ? handleOpenReviewSidebar : undefined}
               isRightSidebarOpen={Boolean(activeSession) && isRightSidebarOpen}
               onToggleRightSidebar={handleToggleRightSidebar}
               threadTitle={threadTitle}
@@ -1122,7 +1114,6 @@ function AppContent() {
                         onTabChange={setActiveTab}
                         summaryActionRequest={summaryActionRequest}
                         savedSources={savedSources}
-                        environmentSummary={environmentSummary}
                         onOpenRepositoryPicker={handleOpenRepositoryPicker}
                       />
                     </motion.div>

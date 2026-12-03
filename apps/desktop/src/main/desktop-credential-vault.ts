@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { DesktopCredentialStatus } from "../shared/desktop-api";
 import { RuntimeCredentialReferenceSchema, sameRuntimeCredentialReference, type RuntimeCredentialLease, type RuntimeCredentialReference } from "./runtime-credentials";
 
 import {
@@ -21,6 +22,12 @@ type LegacyVaultFile = { version: 1; credentials: Record<string, string> };
 type VaultEntry = Omit<RuntimeCredentialReference, "providerId"> & { ciphertext: string };
 type VaultFile = { version: 2; credentials: Record<string, VaultEntry> };
 type StoredVaultFile = LegacyVaultFile | VaultFile;
+type LegacyVaultMigration = Readonly<{
+  source: LegacyVaultFile;
+  sourceRevision: number;
+  migrated: VaultFile;
+  completion: Promise<void>;
+}>;
 export type DesktopRuntimeCredential = {
   apiKey: string;
   connectionConfig?: ProviderConnectionConfig;
@@ -34,12 +41,13 @@ export class DesktopCredentialVault implements CredentialVault {
   readonly surface = "desktop" as const;
   private loaded: StoredVaultFile | null = null;
   private loadPromise: Promise<StoredVaultFile> | null = null;
-  private migration: Promise<void> | null = null;
+  private legacyMigration: LegacyVaultMigration | null = null;
   private writes: Promise<void> = Promise.resolve();
   private durabilityUncertain = false;
   // One bounded authority epoch; any admitted write invalidates all older leases.
   private mutationRevision = 0;
   private pendingMutations = 0;
+  private readonly verifiedCiphertexts = new Map<ProviderId, string>();
   private readonly filePath: string;
 
   constructor(
@@ -51,8 +59,9 @@ export class DesktopCredentialVault implements CredentialVault {
 
   async status(providerId: ProviderId): Promise<"present" | "missing" | "unavailable"> {
     try {
-      await this.getApiKey(providerId);
-      return (await this.hasCredential(providerId)) ? "present" : "missing";
+      // A settings panel reopened during a save should see the settled write.
+      await this.writes;
+      return (await this.isConnected(providerId)) ? "present" : "missing";
     } catch {
       return "unavailable";
     }
@@ -70,6 +79,57 @@ export class DesktopCredentialVault implements CredentialVault {
     return providers;
   }
 
+  /** macOS inventory only reads metadata; other platforms keep per-provider validation. */
+  async listProviderStatuses(verify: boolean): Promise<DesktopCredentialStatus[]> {
+    await this.writes;
+    const file = await this.loadRaw();
+    const statuses = this.savedProviderStatuses(file);
+    if (!verify) return statuses;
+    return statuses.map(({ providerId }) => {
+      try {
+        this.decryptCredential(ciphertextFor(file, providerId)!, providerId);
+        return { providerId, status: "present" };
+      } catch {
+        return { providerId, status: "unavailable" };
+      }
+    });
+  }
+
+  /** An explicit UI action for reusing the keys already in this profile. */
+  async unlockSavedProviders(): Promise<DesktopCredentialStatus[]> {
+    await this.writes;
+    const file = await this.loadRaw();
+    const statuses = this.savedProviderStatuses(file);
+    const locked = statuses.filter(({ status }) => status === "saved");
+    if (locked.length === 0) return statuses;
+    try {
+      this.assertAvailable();
+    } catch {
+      return statuses;
+    }
+    // Electron's macOS backend caches the Keychain key after availability succeeds.
+    for (const { providerId } of locked) {
+      const encoded = ciphertextFor(file, providerId);
+      if (encoded === undefined) continue;
+      try {
+        this.decryptCredential(encoded, providerId);
+      } catch {
+        // An invalid entry must not hide other keys that the same Keychain key can open.
+      }
+    }
+    return this.savedProviderStatuses(file);
+  }
+
+  private savedProviderStatuses(file: StoredVaultFile): DesktopCredentialStatus[] {
+    return Object.keys(file.credentials).map((id) => {
+      const providerId = ProviderIdSchema.parse(id);
+      return {
+        providerId,
+        status: this.verifiedCiphertexts.get(providerId) === ciphertextFor(file, providerId) ? "present" : "saved",
+      };
+    });
+  }
+
   async setCredential(
     providerId: ProviderId,
     apiKey: string,
@@ -85,7 +145,7 @@ export class DesktopCredentialVault implements CredentialVault {
     if (parsedConfig && (!parsedConfig.success || parsedConfig.data.providerId !== providerId)) {
       throw unavailable();
     }
-    await this.mutate(async (current) => {
+    await this.mutate(providerId, async (current) => {
       const value: DesktopRuntimeCredential = {
         apiKey,
         ...(parsedConfig ? { connectionConfig: parsedConfig.data } : {}),
@@ -118,7 +178,7 @@ export class DesktopCredentialVault implements CredentialVault {
   }
 
   async deleteCredential(providerId: ProviderId): Promise<void> {
-    await this.mutate(async (current) => {
+    await this.mutate(providerId, async (current) => {
       const credentials = { ...current.credentials };
       delete credentials[providerId];
       return { version: 2, credentials };
@@ -127,11 +187,6 @@ export class DesktopCredentialVault implements CredentialVault {
 
   async isConnected(providerId: ProviderId): Promise<boolean> {
     return (await this.getApiKey(providerId)) !== null;
-  }
-
-  private async hasCredential(providerId: ProviderId): Promise<boolean> {
-    const file = await this.loadRaw();
-    return Object.hasOwn(file.credentials, providerId);
   }
 
   /** Trusted main-process read: key and endpoint configuration come from one encrypted value.
@@ -148,12 +203,48 @@ export class DesktopCredentialVault implements CredentialVault {
   /** Admission metadata only. Legacy ciphertext is wrapped unchanged by the same writer. */
   async captureRuntimeCredentialReference(providerId: ProviderId, signal?: AbortSignal): Promise<RuntimeCredentialReference | null> {
     const parsedProviderId = ProviderIdSchema.safeParse(providerId);
-    if (!parsedProviderId.success || signal?.aborted || this.pendingMutations !== 0) throw unavailable();
-    const file = await this.ensureV2();
-    this.assertAvailable();
-    if (signal?.aborted || this.pendingMutations !== 0 || this.loaded !== file || this.mutationRevision >= Number.MAX_SAFE_INTEGER) throw unavailable();
+    let revision = this.mutationRevision;
+    if (!parsedProviderId.success || signal?.aborted || this.pendingMutations !== 0 || revision >= Number.MAX_SAFE_INTEGER) throw unavailable();
+    let file = await this.loadRaw();
+    const hasCredential = Object.hasOwn(file.credentials, providerId);
+    let migration = this.legacyMigration;
+    if (migration?.source === file && migration.sourceRevision === revision) {
+      // Only captures already admitted against this legacy state may join its write.
+      this.assertDurable();
+      if (signal?.aborted || this.mutationRevision !== revision + 1 || this.pendingMutations > 1 ||
+          (this.loaded !== file && this.loaded !== migration.migrated)) throw unavailable();
+    } else {
+      this.assertCurrentSnapshot(file, revision, signal);
+      migration = hasCredential && file.version === 1 ? this.migrateLegacyVault(file, revision) : null;
+    }
+
+    if (migration) {
+      await migration.completion;
+      revision += 1;
+      file = migration.migrated;
+      this.assertCurrentSnapshot(file, revision, signal);
+    }
+    if (!hasCredential) return null;
+    if (file.version !== 2) throw unavailable();
     const entry = Object.hasOwn(file.credentials, providerId) ? file.credentials[providerId] : undefined;
-    return entry ? referenceFor(providerId, entry) : null;
+    if (!entry) throw unavailable();
+    this.assertAvailable();
+    this.assertCurrentSnapshot(file, revision, signal);
+    return referenceFor(providerId, entry);
+  }
+
+  private migrateLegacyVault(source: LegacyVaultFile, sourceRevision: number): LegacyVaultMigration {
+    const migrated = upgrade(source);
+    const completion = this.write(async (current) => {
+      if (current !== source) throw unavailable();
+      return migrated;
+    });
+    const migration = { source, sourceRevision, migrated, completion };
+    this.legacyMigration = migration;
+    void completion.finally(() => {
+      if (this.legacyMigration === migration) this.legacyMigration = null;
+    }).catch(() => undefined);
+    return migration;
   }
 
   /** Admitted inference must supply its persisted exact reference. */
@@ -164,23 +255,19 @@ export class DesktopCredentialVault implements CredentialVault {
     const reference = typeof expected === "string" ? null : RuntimeCredentialReferenceSchema.parse(expected);
     const providerId = reference?.providerId ?? ProviderIdSchema.parse(expected);
     const revision = this.mutationRevision;
-    this.assertAvailable();
     if (signal?.aborted || this.pendingMutations !== 0 || revision >= Number.MAX_SAFE_INTEGER) throw unavailable();
     const file = await this.loadRaw();
+    this.assertCurrentSnapshot(file, revision, signal);
     const entry = file.version === 2 && Object.hasOwn(file.credentials, providerId) ? file.credentials[providerId] : undefined;
-    if (reference && (!entry || !sameRuntimeCredentialReference(referenceFor(providerId, entry), reference))) throw unavailable();
     const selectedReference = entry ? referenceFor(providerId, entry) : null;
+    if (reference && (!selectedReference || !sameRuntimeCredentialReference(selectedReference, reference))) throw unavailable();
     const encoded = ciphertextFor(file, providerId);
     const credential = encoded === undefined ? null : this.decryptCredential(encoded, providerId);
     const canDeliver = (): boolean => {
       try {
-        this.assertAvailable();
-        if (signal?.aborted || this.pendingMutations !== 0 || this.mutationRevision !== revision ||
-            this.mutationRevision >= Number.MAX_SAFE_INTEGER || this.loaded !== file) return false;
-        if (!reference) return true;
-        const current = this.loaded.version === 2 && Object.hasOwn(this.loaded.credentials, providerId)
-          ? this.loaded.credentials[providerId] : undefined;
-        return Boolean(current && sameRuntimeCredentialReference(referenceFor(providerId, current), reference));
+        if (encoded !== undefined) this.assertAvailable();
+        this.assertCurrentSnapshot(file, revision, signal);
+        return true;
       } catch {
         return false;
       }
@@ -189,6 +276,12 @@ export class DesktopCredentialVault implements CredentialVault {
     if (credential?.connectionConfig) Object.freeze(credential.connectionConfig);
     return Object.freeze({ credential: credential ? Object.freeze(credential) : null,
       ...(selectedReference ? { reference: selectedReference } : {}), canDeliver });
+  }
+
+  private assertCurrentSnapshot(file: StoredVaultFile, revision: number, signal?: AbortSignal): void {
+    this.assertDurable();
+    if (signal?.aborted || this.pendingMutations !== 0 || this.mutationRevision !== revision ||
+        revision >= Number.MAX_SAFE_INTEGER || this.loaded !== file) throw unavailable();
   }
 
   private assertAvailable(): void {
@@ -205,6 +298,7 @@ export class DesktopCredentialVault implements CredentialVault {
       this.assertAvailable();
       const value: unknown = JSON.parse(this.safeStorage.decryptString(Buffer.from(encoded, "base64")));
       if (!isDesktopRuntimeCredential(value, providerId)) throw unavailable();
+      this.verifiedCiphertexts.set(providerId, encoded);
       return value;
     } catch { throw unavailable(); }
   }
@@ -239,21 +333,6 @@ export class DesktopCredentialVault implements CredentialVault {
       }
     })();
     return await this.loadPromise;
-  }
-
-  private async ensureV2(): Promise<VaultFile> {
-    const file = await this.loadRaw();
-    if (file.version === 2) return file;
-    if (!this.migration) {
-      // This uses the existing writer directly, not mutate's plaintext validation.
-      const operation = this.write(async (current) => current.version === 2 ? null : upgrade(current));
-      this.migration = operation;
-      void operation.finally(() => { if (this.migration === operation) this.migration = null; }).catch(() => undefined);
-    }
-    await this.migration;
-    const migrated = await this.loadRaw();
-    if (migrated.version !== 2) throw unavailable();
-    return migrated;
   }
 
   private async commit(next: VaultFile): Promise<void> {
@@ -292,14 +371,13 @@ export class DesktopCredentialVault implements CredentialVault {
   }
 
   private async mutate(
+    providerId: ProviderId,
     makeNext: (current: VaultFile) => Promise<VaultFile>,
   ): Promise<void> {
     return this.write(async (current) => {
-      // Preserve ordinary corruption protection before replacing/deleting values.
-      for (const rawProviderId of Object.keys(current.credentials)) {
-        const providerId = ProviderIdSchema.parse(rawProviderId);
-        this.decryptCredential(ciphertextFor(current, providerId)!, providerId);
-      }
+      // Validate the affected entry and carry unrelated ciphertext forward unchanged.
+      const encoded = ciphertextFor(current, providerId);
+      if (encoded !== undefined) this.decryptCredential(encoded, providerId);
       return makeNext(current.version === 2 ? current : upgrade(current));
     });
   }

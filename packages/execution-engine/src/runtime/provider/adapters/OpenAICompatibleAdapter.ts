@@ -18,6 +18,7 @@ export interface OpenAICompatibleConfig {
   apiKey: string;
   baseURL?: string;
   headers?: Record<string, string>;
+  fetch?: typeof globalThis.fetch;
   defaultModel: string;
   supportedModels: string[];
 }
@@ -118,6 +119,7 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
           baseURL: config.baseURL,
           apiKey: config.apiKey,
           headers: config.headers,
+          fetch: config.fetch,
         })
       : createOpenAI({
           apiKey: config.apiKey,

@@ -1,29 +1,30 @@
 import type { TurnAdmission, TurnId } from "@repo/platform-protocol";
 import type { LocalNativeFileIdentity } from "@repo/event-store";
 import type { LocalTurnExecutor } from "./local-turns.js";
-import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+import type { LocalWorkspaceExecutionBinding, LocalWorkspaceNativeTurnBinding, LocalWorkspaceFolderPlanBinding } from "./local-workspace.js";
 import { AppServerOperationError } from "./server.js";
 
 export interface LocalTurnPreparation {
   readonly operation: Promise<unknown>;
-  binding?: LocalWorkspaceExecutionBinding;
+  binding?: LocalWorkspaceNativeTurnBinding;
   /** Original opaque acquisition, registered before its first await. */
   releaseUnadmitted?: () => Promise<boolean>;
 }
 
 /** Constructed by this original binding owner only after successful close. */
-export interface LocalTurnBindingClosure {
-  readonly binding: LocalWorkspaceExecutionBinding;
+export type LocalTurnBindingClosure = {
   readonly root: LocalNativeFileIdentity;
-  readonly gitMetadataIdentity: string;
   readonly grantedAt: string;
   readonly generation: number;
-}
+} & (
+  | { readonly binding: LocalWorkspaceExecutionBinding; readonly gitMetadataIdentity: string }
+  | { readonly binding: LocalWorkspaceFolderPlanBinding; readonly birthtimeNs: string }
+);
 
 interface OwnedTurnExecution {
   readonly admission: TurnAdmission;
   readonly executor: LocalTurnExecutor;
-  readonly binding: LocalWorkspaceExecutionBinding;
+  readonly binding: LocalWorkspaceNativeTurnBinding;
   readonly started: Promise<void>;
   readonly execution: Promise<unknown>;
   readonly cleanup: Promise<void>;
@@ -136,9 +137,10 @@ export class LocalTurnResources {
         if (root && !root.isDirectory()) throw retained();
         await binding.close();
         if (recordSettlement && root) await recordSettlement(Object.freeze({
-          binding,
+          ...("folderAnchor" in binding
+            ? { binding, birthtimeNs: root.birthtimeNs.toString(16) }
+            : { binding, gitMetadataIdentity: binding.metadataIdentity }),
           root: Object.freeze({ device: root.dev.toString(16), inode: root.ino.toString(16) }),
-          gitMetadataIdentity: binding.metadataIdentity,
           grantedAt: binding.workspace.grantedAt,
           generation: binding.generation,
         }));
@@ -146,7 +148,7 @@ export class LocalTurnResources {
           this.executors.delete(admission.turn.id);
         // This callback is part of the original tracked cleanup operation. The
         // shutdown fence is synchronous and prevents a late callback admitting.
-        if (recordSettlement && root && !this.stopping && this.options.onResourcesReleased) {
+        if (!("folderAnchor" in binding) && recordSettlement && root && !this.stopping && this.options.onResourcesReleased) {
           // Register before the first callback await. The released executor was
           // removed above, so its map entry alone cannot drain this operation.
           await this.prepare(() => this.options.onResourcesReleased!(admission)).catch(() => {

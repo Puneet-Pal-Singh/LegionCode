@@ -6,13 +6,18 @@ import {
   type LocalAppServerProcessControl,
 } from "@legioncode/app-server/local-process";
 import type { LocalAppServerShutdownMessage, LocalAppServerStartMessage } from "../shared/desktop-api";
+import { NativeHostBrokerConfigurationSchema } from "../shared/native-host-broker-config";
+import type { MessagePortMain } from "electron";
+import {
+  ReviewedCommitExportRequestSchema, type ReviewedCommitExportReply, type ReviewedCommitExportRequest,
+} from "./local-reviewed-commit-export";
 
 const parentPort = (
   process as NodeJS.Process & {
     parentPort?: {
       on(
         event: "message",
-        listener: (event: { data: unknown }) => void,
+        listener: (event: { data: unknown; ports?: MessagePortMain[] }) => void,
       ): void;
       postMessage(message: LocalAppServerMessage | RuntimeCredentialRequest | RuntimeCredentialCancel): void;
     };
@@ -23,6 +28,7 @@ let processControl: LocalAppServerProcessControl | undefined;
 let shutdownRequested = false;
 let shutdownStarted = false;
 let retainedKeepAlive: ReturnType<typeof setInterval> | undefined;
+let activeExport: AbortController | undefined;
 
 if (!parentPort) {
   throw new Error("Local App Server requires an Electron utility process");
@@ -34,10 +40,15 @@ process.once("exit", () => runtimeCredentials.close());
 // SIGTERM handler before returning the actual resource-owning control.
 process.on("SIGTERM", requestShutdown);
 
-parentPort.on("message", async ({ data }) => {
+parentPort.on("message", async ({ data, ports }) => {
   if (runtimeCredentials.handleMessage(data)) return;
   if (isShutdownMessage(data)) {
     requestShutdown();
+    return;
+  }
+  const exportRequest = ReviewedCommitExportRequestSchema.safeParse(data);
+  if (exportRequest.success && ports?.length === 1) {
+    void exportReviewedCommit(exportRequest.data, ports[0]!);
     return;
   }
   if (!isStartMessage(data)) {
@@ -50,8 +61,12 @@ parentPort.on("message", async ({ data }) => {
   }
   started = true;
   try {
-    const composition = await createDesktopNativeComposition(data, runtimeCredentials);
-    processControl = await runLocalAppServerProcess(parentPort, data, composition);
+    const config = data.nativeHostBroker === undefined ? data : Object.freeze({
+      ...data,
+      nativeHostBroker: NativeHostBrokerConfigurationSchema.parse(data.nativeHostBroker),
+    });
+    const composition = await createDesktopNativeComposition(config, runtimeCredentials);
+    processControl = await runLocalAppServerProcess(parentPort, config, composition);
     if (!processControl) {
       retainUnknownClosure();
       return;
@@ -71,6 +86,7 @@ process.on("uncaughtException", () => {
 
 function requestShutdown(): void {
   shutdownRequested = true;
+  activeExport?.abort();
   if (!processControl || shutdownStarted) return;
   shutdownStarted = true;
   try {
@@ -84,6 +100,34 @@ function requestShutdown(): void {
     });
   } catch {
     retainUnknownClosure();
+  }
+}
+
+async function exportReviewedCommit(request: ReviewedCommitExportRequest, port: MessagePortMain): Promise<void> {
+  const reply = (message: ReviewedCommitExportReply) => {
+    try { port.postMessage(message); } catch { /* The main-process caller disappeared. */ }
+  };
+  const exportCommit = processControl?.exportReviewedCommit;
+  if (shutdownRequested || !exportCommit || activeExport) {
+    reply({ ok: false });
+    port.close();
+    return;
+  }
+  const owner = new AbortController();
+  activeExport = owner;
+  try {
+    port.once("close", () => owner.abort());
+    port.start();
+    const result = await exportCommit(request, owner.signal);
+    if (!owner.signal.aborted) {
+      // Send an owned ArrayBuffer across the utility process port.
+      reply({ ok: true, ...result, pack: new Uint8Array(result.pack) });
+    }
+  } catch {
+    if (!owner.signal.aborted) reply({ ok: false });
+  } finally {
+    activeExport = undefined;
+    port.close();
   }
 }
 
@@ -119,6 +163,7 @@ function isStartMessage(message: unknown): message is LocalAppServerStartMessage
       Array.isArray(value.protectedHostRoots) && value.protectedHostRoots.length <= 32 &&
       value.protectedHostRoots.every((path: unknown) => typeof path === "string" && path.startsWith("/") && !path.includes("\0"))
     )) &&
+    (value.nativeHostBroker === undefined || NativeHostBrokerConfigurationSchema.safeParse(value.nativeHostBroker).success) &&
     [value.nativeFilesystemHelperPath, value.nativeProcessHelperPath, value.nativeWriterFenceDirectory].every((path) =>
       path === undefined || (typeof path === "string" && path.startsWith("/") && !path.includes("\0")),
     )

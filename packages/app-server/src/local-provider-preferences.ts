@@ -11,6 +11,7 @@ import {
 } from "@repo/shared-types";
 import { ProviderIdSchema, type LocalWorkspaceGrant, type WorkspaceId } from "@repo/platform-protocol";
 import type { LocalProviderService } from "./local-providers.js";
+import { LOCAL_PROVIDER_MODEL_INVENTORY_MAX_MODELS } from "./local-provider-model-catalog.js";
 
 export interface LocalProviderPreferencesOptions {
   getWorkspace(workspaceId?: WorkspaceId): Promise<LocalWorkspaceGrant | null>;
@@ -129,7 +130,7 @@ export class LocalProviderPreferences {
     )) {
       if (
         !providers.has(providerId) ||
-        models.length > 512 ||
+        models.length > LOCAL_PROVIDER_MODEL_INVENTORY_MAX_MODELS ||
         new Set(models).size !== models.length
       )
         throw new Error("Provider model visibility is invalid");
