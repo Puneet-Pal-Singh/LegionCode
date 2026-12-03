@@ -18,6 +18,7 @@ import type {
   WorkspaceSelection,
 } from "../../shared/desktop-api";
 import { DesktopWorkspaceControls } from "./DesktopWorkspaceControls";
+import { DesktopCloudAgentsAction } from "./DesktopCloudAgentsAction";
 import { DesktopSettingsDialog } from "./DesktopSettingsDialog";
 import { DesktopRightPanel } from "./DesktopRightPanel";
 import { DesktopWorkspaceFilesMount } from "./DesktopWorkspaceFilesMount";
@@ -428,9 +429,12 @@ function DesktopApp(): React.JSX.Element {
               title={selectedThread?.title ?? "LegionCode Desktop"}
               leading={workspace ? <span className="desktop-topbar-workspace">{workspace.displayName}</span> : undefined}
               actions={(
-                <button ref={rightPanelButton} type="button" aria-expanded={rightPanelOpen} aria-label="Toggle files and review" onClick={() => setRightPanelOpen((open) => !open)}>
-                  Files and review
-                </button>
+                <>
+                  <DesktopCloudAgentsAction />
+                  <button ref={rightPanelButton} type="button" aria-expanded={rightPanelOpen} aria-label="Toggle files and review" onClick={() => setRightPanelOpen((open) => !open)}>
+                    Files and review
+                  </button>
+                </>
               )}
             />
           )}
