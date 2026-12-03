@@ -106,7 +106,7 @@ handleNativeInvoke(ENVIRONMENT_SNAPSHOT_CHANNEL, () =>
 handleNativeInvoke(HOSTED_AGENTS_OPEN_CHANNEL, async (event) => {
   const owner = BrowserWindow.fromWebContents(event.sender);
   if (!owner || shutdownPromise || isQuitting) throw new Error("Desktop is closing");
-  await hostedAgentsWindow.open(owner);
+  return hostedAgentsWindow.open(owner);
 });
 handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
   if (shutdownPromise || isQuitting) throw new Error("Local runtime shutdown is pending");

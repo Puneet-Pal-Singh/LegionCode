@@ -2,15 +2,17 @@ import { useState } from "react";
 
 export function DesktopCloudAgentsAction(): React.JSX.Element {
   const [opening, setOpening] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function openCloudAgents(): Promise<void> {
     setOpening(true);
-    setLoadFailed(false);
+    setError(null);
     try {
-      await window.desktop.openCloudAgents();
+      if (await window.desktop.openCloudAgents() === "update-required") {
+        setError("Cloud agents requires an update to the hosted service.");
+      }
     } catch {
-      setLoadFailed(true);
+      setError("Could not open Cloud agents. Try again.");
     } finally {
       setOpening(false);
     }
@@ -18,7 +20,7 @@ export function DesktopCloudAgentsAction(): React.JSX.Element {
 
   return (
     <>
-      {loadFailed && <span className="desktop-cloud-error" role="alert">Could not open Cloud agents. Try again.</span>}
+      {error && <span className="desktop-cloud-error" role="alert">{error}</span>}
       <button type="button" disabled={opening} onClick={() => void openCloudAgents()}>
         {opening ? "Opening Cloud agents…" : "Cloud agents"}
       </button>

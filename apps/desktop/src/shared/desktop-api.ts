@@ -14,6 +14,8 @@ export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
 
 export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
+export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]);
+export type HostedAgentsOpenResult = z.infer<typeof HostedAgentsOpenResultSchema>;
 
 const DesktopCredentialMigrationSchema = z.object({
   migration: z.enum(["ready", "needs-retry", "unreadable"]),
@@ -68,7 +70,7 @@ export type DesktopApi = {
   ): () => void;
   restartEnvironment(): Promise<void>;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
-  openCloudAgents(): Promise<void>;
+  openCloudAgents(): Promise<HostedAgentsOpenResult>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
 };
 

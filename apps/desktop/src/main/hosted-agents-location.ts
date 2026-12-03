@@ -8,6 +8,7 @@ export function getHostedAgentsLocation(localPreview: boolean) {
   const brainOrigin = localPreview ? "http://localhost:8788" : "https://brain.legioncode.dev";
   return {
     startUrl: `${webOrigin}/agents/`,
+    brainCapabilitiesUrl: `${brainOrigin}/api/debug/runtime`,
     sessionDirectory: localPreview ? "hosted-preview-session" : "hosted-session",
     title: localPreview ? "LegionCode Cloud Preview" : "LegionCode Cloud",
     allowsNavigation(rawUrl: string): boolean {

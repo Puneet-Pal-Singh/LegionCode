@@ -1,24 +1,33 @@
-import { app, BrowserWindow, session, shell } from "electron";
+import { app, BrowserWindow, net, session, shell } from "electron";
 import { join } from "node:path";
 import { getDesktopProtectedProfilePath, prepareDesktopPrivateDirectory } from "./desktop-private-profile";
 import { getHostedAgentsLocation, hostedAgentExternalLink } from "./hosted-agents-location";
+import { supportsHostedCredentialConsent } from "./hosted-agents-readiness";
+import type { HostedAgentsOpenResult } from "../shared/desktop-api";
 
 /** Hosts the canonical Web client in a session without any Desktop preload. */
 export class HostedAgentsWindow {
-  private active: { window: BrowserWindow; loaded: Promise<void> } | undefined;
+  private window: BrowserWindow | undefined;
+  private opening: Promise<HostedAgentsOpenResult> | undefined;
 
   constructor(private readonly localPreview: boolean) {}
 
-  async open(owner: BrowserWindow): Promise<void> {
-    if (this.active && !this.active.window.isDestroyed()) {
-      const { window, loaded } = this.active;
-      await loaded;
+  async open(owner: BrowserWindow): Promise<HostedAgentsOpenResult> {
+    if (this.opening) return this.opening;
+    const window = this.window;
+    if (window && !window.isDestroyed()) {
       if (window.isMinimized()) window.restore();
       window.focus();
-      return;
+      return "opened";
     }
+    this.opening = this.create(owner).finally(() => { this.opening = undefined; });
+    return this.opening;
+  }
 
+  private async create(owner: BrowserWindow): Promise<HostedAgentsOpenResult> {
     const location = getHostedAgentsLocation(this.localPreview);
+    if (!(await supportsHostedCredentialConsent(location, net.fetch))) return "update-required";
+    if (owner.isDestroyed()) throw new Error("Desktop is closing");
     const protectedProfile = getDesktopProtectedProfilePath(app.getPath("userData"));
     prepareDesktopPrivateDirectory(protectedProfile);
     const sessionPath = join(protectedProfile, location.sessionDirectory);
@@ -62,14 +71,16 @@ export class HostedAgentsWindow {
     owner.once("closed", closeWithOwner);
     window.once("closed", () => {
       owner.off("closed", closeWithOwner);
-      if (this.active?.window === window) this.active = undefined;
+      if (this.window === window) this.window = undefined;
     });
 
-    const loaded = window.loadURL(location.startUrl).catch(() => {
+    this.window = window;
+    try {
+      await window.loadURL(location.startUrl);
+    } catch {
       if (!window.isDestroyed()) window.destroy();
       throw new Error("The Cloud agents page could not load");
-    });
-    this.active = { window, loaded };
-    await loaded;
+    }
+    return "opened";
   }
 }
