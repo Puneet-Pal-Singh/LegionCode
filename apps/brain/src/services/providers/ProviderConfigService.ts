@@ -90,8 +90,8 @@ export class ProviderConfigService {
           ? preferences.defaultCredentialId
           : undefined;
       },
-      async (input) => {
-        await options.credentialStore.reconnectCredential(input, options.preferenceStore);
+      async (input, consent) => {
+        await options.credentialStore.reconnectCredential(input, options.preferenceStore, consent);
       },
     );
     this.credentialService = new ProviderCredentialService(
@@ -137,16 +137,15 @@ export class ProviderConfigService {
     }
     await this.ensureStorageReady();
     try {
-      const response = await this.credentialService.connect(request);
-      await this.options.auditLog.appendAuditEvent({
-        eventType: "connect",
-        status: response.status === "connected" ? "success" : "failure",
-        providerId: request.providerId,
-        message: response.errorMessage,
-        ...(response.status === "connected" && {
-          metadataJson: JSON.stringify({ cloudStorageConsent: request.cloudStorageConsent }),
-        }),
-      });
+      const response = await this.credentialService.connect(request, request.cloudStorageConsent);
+      if (response.status === "failed") {
+        await this.options.auditLog.appendAuditEvent({
+          eventType: "connect",
+          status: "failure",
+          providerId: request.providerId,
+          message: response.errorMessage,
+        });
+      }
       return response;
     } catch (error) {
       await this.options.auditLog.appendAuditEvent({
