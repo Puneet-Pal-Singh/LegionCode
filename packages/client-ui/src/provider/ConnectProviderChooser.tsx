@@ -504,7 +504,7 @@ export function ConnectProviderChooser({
           )}
           {credentialStorage === "device" && (
             <p className="text-sm text-neutral-400">
-              Legion saves this key on this device for local runs.
+              Legion saves this key in an unencrypted local database for local runs. Your OS account controls file access.
             </p>
           )}
 
