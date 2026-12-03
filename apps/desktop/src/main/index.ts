@@ -19,10 +19,12 @@ import {
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
+  HOSTED_AGENTS_OPEN_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
 } from "../shared/desktop-api";
 import { createWindowOptions } from "./window-options";
+import { HostedAgentsWindow } from "./hosted-agents-window";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
 import {
@@ -47,6 +49,9 @@ const localAppServer = new LocalAppServerSupervisor(
 );
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
+const hostedAgentsWindow = new HostedAgentsWindow(
+  !app.isPackaged && process.env.LEGIONCODE_DESKTOP_CLOUD_PREVIEW === "local",
+);
 let isQuitting = false;
 let shutdownPromise: Promise<void> | null = null;
 let environmentGeneration = 0;
@@ -98,6 +103,11 @@ function handleNativeInvoke<T>(
 handleNativeInvoke(ENVIRONMENT_SNAPSHOT_CHANNEL, () =>
   localAppServer.getEnvironment(),
 );
+handleNativeInvoke(HOSTED_AGENTS_OPEN_CHANNEL, async (event) => {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  if (!owner || shutdownPromise || isQuitting) throw new Error("Desktop is closing");
+  await hostedAgentsWindow.open(owner);
+});
 handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
   if (shutdownPromise || isQuitting) throw new Error("Local runtime shutdown is pending");
   environmentGeneration += 1;
