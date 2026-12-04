@@ -466,6 +466,10 @@ export class DelegatedTurnCoordinator {
   }
 
   private reserveWithdrawal(request: Extract<import("@repo/worker-protocol").HarnessObservationPayload, { kind: "request_withdrawn" }>) {
+    // Ingress has verified the exact committed origin. During Stop, the native
+    // cancellation drains the provider request; canonical settlement already
+    // owns any existing reply and the cancellation of unresolved requests.
+    if (this.stopRequested && request.reason === "native_cancelled") return null;
     const key = JSON.stringify(request.replyTo);
     const pending = request.requestType === "approval"
       ? this.approvalRequests.get(key) : this.userInputs.get(request.requestId);

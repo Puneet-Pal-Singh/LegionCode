@@ -62,10 +62,11 @@ export class HarnessObservationIngestor {
       readonly persistence: HarnessObservationCommitPort;
       readonly onApproval: (approval: Approval) => void;
       readonly onUserInput: (request: UserInput) => void;
+      // Null records a verified native closure without a canonical transition.
       readonly onWithdrawal: (request: Extract<HarnessObservation["payload"], { kind: "request_withdrawn" }>) => {
         committed(): void;
         failed(error: unknown): void;
-      };
+      } | null;
     },
   ) {}
 
@@ -316,7 +317,7 @@ export class HarnessObservationIngestor {
             break;
           }
           case "request_withdrawn":
-            await draft.withdrawHarnessRequest(payload);
+            if (withdrawal) await draft.withdrawHarnessRequest(payload);
             break;
           case "user_input_requested":
             await draft.requestUserInput(
