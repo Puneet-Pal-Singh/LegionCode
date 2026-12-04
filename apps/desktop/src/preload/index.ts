@@ -16,8 +16,6 @@ import {
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
-  CODEX_SIGN_IN_STATUS_CHANNEL,
-  DesktopCodexSignInStatusSchema,
   DesktopCredentialCommandSchema,
   DesktopCredentialResultSchema,
   type DesktopApi,
@@ -81,9 +79,6 @@ const desktopApi: DesktopApi = {
     const result: unknown = await ipcRenderer.invoke(CREDENTIAL_COMMAND_CHANNEL, parsedCommand);
     return DesktopCredentialResultSchema.parse(result);
   },
-  getCodexSignInStatus: async () => DesktopCodexSignInStatusSchema.parse(
-    await ipcRenderer.invoke(CODEX_SIGN_IN_STATUS_CHANNEL),
-  ),
 };
 
 contextBridge.exposeInMainWorld("desktop", Object.freeze(desktopApi));

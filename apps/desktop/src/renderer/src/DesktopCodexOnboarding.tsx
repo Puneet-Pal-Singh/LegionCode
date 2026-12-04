@@ -37,7 +37,8 @@ export function DesktopCodexOnboarding() {
   async function checkSignIn() {
     setStatus({ state: "checking" });
     try {
-      setStatus(await window.desktop.getCodexSignInStatus());
+      const result = await window.desktop.credential({ operation: "codex-sign-in-status" });
+      setStatus("codexSignIn" in result ? result.codexSignIn : { state: "unavailable" });
     } catch {
       setStatus({ state: "unavailable" });
     }

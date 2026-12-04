@@ -20,7 +20,6 @@ import {
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
-  CODEX_SIGN_IN_STATUS_CHANNEL,
   DesktopCredentialCommandSchema,
 } from "../shared/desktop-api";
 import { createWindowOptions } from "./window-options";
@@ -39,6 +38,7 @@ const preloadPath = fileURLToPath(
 const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
 let credentialVault: DesktopCredentialVault | null = null;
+let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
   async (providerId, signal) => credentialVault?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
@@ -100,17 +100,6 @@ function handleNativeInvoke<T>(
 handleNativeInvoke(ENVIRONMENT_SNAPSHOT_CHANNEL, () =>
   localAppServer.getEnvironment(),
 );
-let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
-handleNativeInvoke(CODEX_SIGN_IN_STATUS_CHANNEL, (event, ...args) => {
-  if (args.length > 0 || isQuitting) throw new Error("Cannot check Codex sign-in");
-  codexSignInRead ??= readLocalCodexSignIn(app.getPath("home"), app.getPath("userData")).finally(() => {
-    codexSignInRead = null;
-  });
-  return codexSignInRead.then((result) => {
-    assertTrustedDesktopFrame(event);
-    return result;
-  });
-});
 handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
   if (shutdownPromise || isQuitting) throw new Error("Local runtime shutdown is pending");
   environmentGeneration += 1;
@@ -138,10 +127,21 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   );
   return { selectionToken, displayName: basename(path) };
 });
-handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
+handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   const parsedCommand = DesktopCredentialCommandSchema.safeParse(value);
   if (!parsedCommand.success) throw new Error("Provider credential request was rejected");
   const command = parsedCommand.data;
+  if (command.operation === "codex-sign-in-status") {
+    if (isQuitting) throw new Error("Cannot check Codex sign-in during shutdown");
+    codexSignInRead ??= readLocalCodexSignIn(
+      app.getPath("home"), app.getPath("userData"),
+    ).finally(() => {
+      codexSignInRead = null;
+    });
+    const codexSignIn = await codexSignInRead;
+    assertTrustedDesktopFrame(event);
+    return { codexSignIn };
+  }
   if (!credentialVault) throw new Error("Protected provider credentials are unavailable");
   if (command.operation === "save") {
     const request = command.request;
