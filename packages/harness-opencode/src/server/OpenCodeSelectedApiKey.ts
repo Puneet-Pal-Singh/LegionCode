@@ -39,6 +39,8 @@ export interface OpenCodeSelectedApiKeyLease {
   readonly reference: Readonly<RuntimeCredentialReference>;
   readonly keyMaterialSha256: string;
   readonly connectionConfigFingerprint: string;
+  /** The custody owner aborts this lease on revocation or replacement. */
+  readonly revocationSignal: AbortSignal;
   readonly assertCurrent: (signal: AbortSignal) => Promise<() => boolean>;
   readonly withKey: (
     dispatch: (apiKey: string) => Promise<void>,
@@ -46,6 +48,7 @@ export interface OpenCodeSelectedApiKeyLease {
 }
 
 export class OpenCodeSelectedApiKey {
+  readonly revocationSignal: AbortSignal;
   private readonly label = `LegionCode ${randomUUID()}`;
   private attempted = false;
   private submitted = false;
@@ -68,7 +71,9 @@ export class OpenCodeSelectedApiKey {
       lease.reference,
     );
     this.fingerprint = lease.keyMaterialSha256;
+    this.revocationSignal = lease.revocationSignal;
     if (
+      !(this.revocationSignal instanceof AbortSignal) ||
       selection.billingSource !== "api_key" ||
       model.providerID !== openAI ||
       (model.id !== selection.modelId &&
@@ -88,7 +93,7 @@ export class OpenCodeSelectedApiKey {
     const canDeliver = await this.lease.assertCurrent(signal);
     const check = () => {
       signal.throwIfAborted();
-      if (!canDeliver())
+      if (this.revocationSignal.aborted || !canDeliver())
         throw new OpenCodeTransportError("selected credential lease", true);
     };
     check();

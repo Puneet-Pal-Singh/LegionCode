@@ -92,7 +92,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
     input: Parameters<HarnessDriver["open"]>[0],
   ): Promise<HarnessLiveSession> {
     const command = HarnessStartCommandSchema.parse(input.command);
-    const { host, signal, observe } = input;
+    const { host, signal: attemptSignal, observe } = input;
     if (command.resumeSession !== null || command.mode !== "start")
       throw new OpenCodeTransportError("resume capability unavailable", false);
     if (
@@ -107,7 +107,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
       throw new OpenCodeTransportError("admission binding", false);
     }
     requireOpenCodeVersion(command.selection.runtimeVersion);
-    signal.throwIfAborted();
+    attemptSignal.throwIfAborted();
     const configuration = structuredClone(
       await this.options.resolveConfiguration(command),
     );
@@ -141,26 +141,49 @@ export class OpenCodeV2Driver implements HarnessDriver {
     let payer: OpenCodeSelectedApiKey;
     try {
       await assertNativeProfile(null, null);
-      signal.throwIfAborted();
+      attemptSignal.throwIfAborted();
       payer = new OpenCodeSelectedApiKey(
         await this.options.acquireSelectedApiKey({
           command,
           processGeneration: host.processGeneration,
-          signal,
+          signal: attemptSignal,
         }),
         command.selection,
         host.workspaceRoot,
         configuration.model,
       );
-      await payer.authorize(signal);
+      await payer.authorize(attemptSignal);
     } catch {
       throw new OpenCodeTransportError("selected credential authority", false);
     }
-    const owner = await OpenCodeServerOwner.start({
-      host,
-      executable: this.options.executable,
-      signal,
+    const signal = AbortSignal.any([attemptSignal, payer.revocationSignal]);
+    let profileCleanup: Promise<unknown> | undefined;
+    const stopProfile = () => {
+      host.fence();
+      profileCleanup ??= host
+        .terminateProcesses({ graceMs: 100, killWaitMs: 1000 })
+        .catch(() => undefined);
+      return profileCleanup;
+    };
+    const onRevocation = () => {
+      void stopProfile();
+    };
+    payer.revocationSignal.addEventListener("abort", onRevocation, {
+      once: true,
     });
+    let owner: OpenCodeServerOwner;
+    try {
+      owner = await OpenCodeServerOwner.start({
+        host,
+        executable: this.options.executable,
+        signal,
+      });
+    } catch (error) {
+      payer.revocationSignal.removeEventListener("abort", onRevocation);
+      if (payer.revocationSignal.aborted)
+        throw new OpenCodeTransportError("selected credential revoked", true);
+      throw error;
+    }
     let mapper: OpenCodeEventMapper | undefined;
     let native: OpenCodeSession | undefined;
     let executing = false;
@@ -192,14 +215,6 @@ export class OpenCodeV2Driver implements HarnessDriver {
       rejectForeground = reject;
     });
     void foreground.catch(() => undefined);
-    let profileCleanup: Promise<unknown> | undefined;
-    const stopProfile = () => {
-      host.fence();
-      profileCleanup ??= host
-        .terminateProcesses({ graceMs: 100, killWaitMs: 1000 })
-        .catch(() => undefined);
-      return profileCleanup;
-    };
     const fencePolicy = () => {
       stopping = true;
       native?.fence();
@@ -572,6 +587,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
           await host.terminateProcesses({ graceMs: 1000, killWaitMs: 1000 });
           await owner.transport.close();
           signal.removeEventListener("abort", abort);
+          payer.revocationSignal.removeEventListener("abort", onRevocation);
           return { accepted: true };
         },
         awaitQuiescence: (request) => {
@@ -610,8 +626,12 @@ export class OpenCodeV2Driver implements HarnessDriver {
       };
       return live;
     } catch {
-      await stopProfile();
-      await owner.transport.close();
+      try {
+        await stopProfile();
+        await owner.transport.close();
+      } finally {
+        payer.revocationSignal.removeEventListener("abort", onRevocation);
+      }
       throw new OpenCodeTransportError("session initialization", true);
     }
   }
