@@ -192,11 +192,11 @@ export async function revokeGitHubInstallationCredential(token: string): Promise
   const response = await fetch(API_ORIGIN + "/installation/token", {
     method: "DELETE",
     headers: githubHeaders(token),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
   await response.body?.cancel();
-  if (response.status !== 204) throw new Error("GitHub installation credential revocation is unconfirmed");
+  if (response.redirected || response.status !== 204) throw new Error("GitHub installation credential revocation is unconfirmed");
 }
 
 function matchesRepository(
@@ -250,12 +250,12 @@ async function githubJson(
       ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-    redirect: "error",
+    redirect: "manual",
     signal: boundedSignal,
   });
-  if (!response.ok) {
+  if (response.redirected || !response.ok) {
     await response.body?.cancel();
-    if (response.status === 404 && payload === undefined && options?.allowNotFound)
+    if (!response.redirected && response.status === 404 && payload === undefined && options?.allowNotFound)
       return { status: 404, body: null, scopes: null };
     if ([401, 403, 404].includes(response.status)) throw new GitHubPublicationAccessDenied();
     throw new Error("GitHub publishing service is unavailable");
