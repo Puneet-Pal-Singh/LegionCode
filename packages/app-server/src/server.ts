@@ -367,10 +367,17 @@ async function dispatch(
 ): Promise<unknown> {
   switch (request.method) {
     case "harness/connections/list": {
-      if (!composition.harnessOperations?.listConnections) {
+      if (!composition.harnessOperations?.listConnections ||
+          (request.params.providerId !== undefined && composition.environment !== "hosted")) {
         throw new AppServerOperationError(503, "server_unavailable", "Harness connection inventory is unavailable", undefined, false);
       }
       return composition.harnessOperations.listConnections(request.params);
+    }
+    case "harness/opencode-go/quota": {
+      if (composition.environment !== "hosted" || !composition.harnessOperations?.checkOpenCodeGoQuota) {
+        throw new AppServerOperationError(503, "server_unavailable", "OpenCode Go allowance is unavailable", undefined, false);
+      }
+      return composition.harnessOperations.checkOpenCodeGoQuota(request.params);
     }
     case "harness/setup": {
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);

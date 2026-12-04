@@ -1,6 +1,7 @@
 import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse, type HarnessModelsRequest, type HarnessModelsResponse, type HarnessSelectionReadRequest, type HarnessSelectionResponse, type HarnessSelectRequest } from "@repo/platform-protocol";
+import { HarnessOpenCodeGoQuotaRequestSchema, type HarnessOpenCodeGoQuotaRequest, type HarnessOpenCodeGoQuotaResponse } from "@repo/platform-protocol";
 import { CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
 import type { CheckoutListFilesResult, CheckoutReadFileResult } from "@legioncode/app-server/protocol";
 import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOKResolveRequest } from "@repo/shared-types";
@@ -107,7 +108,7 @@ import { LifecycleEventBytesError, readLifecycleEventBytes } from "./lifecycle-e
 export type { AppServerRequest } from "@legioncode/app-server/protocol";
 
 export type AppServerTransport = {
-  request(envelope: AppServerRequest, serializedEnvelope?: string): Promise<unknown>;
+  request(envelope: AppServerRequest, serializedEnvelope?: string, signal?: AbortSignal): Promise<unknown>;
   requestWithMetadata?(
     envelope: AppServerRequest,
     serializedEnvelope?: string,
@@ -197,6 +198,7 @@ const GitMutationMetadataSchema = z.object({
 
 export type AppServerClient = {
   listHarnessConnections?(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse>;
+  checkOpenCodeGoQuota?(params: HarnessOpenCodeGoQuotaRequest, signal?: AbortSignal): Promise<HarnessOpenCodeGoQuotaResponse>;
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   getHarnessStatus(params: HarnessStatusRequest): Promise<HarnessStatusResponse>;
   getHarnessModels(params: HarnessModelsRequest): Promise<HarnessModelsResponse>;
@@ -306,6 +308,19 @@ export function createAppServerClient(
 ): AppServerClient {
   return {
     listHarnessConnections: (params) => request(options, { method: "harness/connections/list", params: HarnessConnectionsListRequestSchema.parse(params) }, AppServerResultSchemas["harness/connections/list"]),
+    checkOpenCodeGoQuota: async (params, signal) => {
+      signal?.throwIfAborted();
+      const selected = HarnessOpenCodeGoQuotaRequestSchema.parse(params);
+      const result = await request(options, {
+        method: "harness/opencode-go/quota", params: selected,
+      }, AppServerResultSchemas["harness/opencode-go/quota"], signal);
+      signal?.throwIfAborted();
+      if (result.workspaceId !== selected.workspaceId || result.environmentId !== selected.environmentId ||
+          result.connectionId !== selected.connectionId) {
+        throw invalidResponse("harness/opencode-go/quota", "OpenCode Go allowance does not match the selected connection");
+      }
+      return result;
+    },
     setupHarness: (params) => request(options, { method: "harness/setup", params: HarnessSetupRequestSchema.parse(params) }, AppServerResultSchemas["harness/setup"]),
     getHarnessStatus: (params) => request(options, { method: "harness/status", params: HarnessStatusRequestSchema.parse(params) }, AppServerResultSchemas["harness/status"]),
     getHarnessModels: (params) => request(options, { method: "harness/models", params: HarnessModelsRequestSchema.parse(params) }, AppServerResultSchemas["harness/models"]),
@@ -784,6 +799,7 @@ async function request<Schema extends z.ZodTypeAny>(
   options: AppServerClientOptions,
   requestInput: Omit<AppServerRequest, "protocolVersion">,
   resultSchema: Schema,
+  signal?: AbortSignal,
 ): Promise<z.output<Schema>> {
   const envelope = AppServerRequestSchema.parse({
     protocolVersion: APP_SERVER_PROTOCOL_VERSION,
@@ -792,7 +808,9 @@ async function request<Schema extends z.ZodTypeAny>(
 
   let payload: unknown;
   try {
-    payload = await options.transport.request(envelope);
+    payload = signal
+      ? await options.transport.request(envelope, undefined, signal)
+      : await options.transport.request(envelope);
   } catch (error) {
     throw new AppServerClientError("transport", "App Server request failed", envelope.method, undefined, undefined, error);
   }
