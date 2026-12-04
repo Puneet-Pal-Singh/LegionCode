@@ -16,6 +16,7 @@ import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
+import { DesktopCodexOnboarding } from "./DesktopCodexOnboarding";
 import { DesktopProviderSetup } from "./DesktopProviderSetup";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
@@ -44,6 +45,7 @@ export function DesktopSettingsDialog({
   client,
   ready,
   harnessScope,
+  build,
   initialSection = "general",
   providerDialogVariant,
   onUnarchiveThread,
@@ -110,6 +112,7 @@ export function DesktopSettingsDialog({
           composerSettings={
             <>
               <DesktopHostedAccount controls={hostedAccount} />
+              {open && build.platform === "darwin" ? <DesktopCodexOnboarding /> : null}
               <div ref={mountHarnessSettings} />
               <ComposerSettingsSection
                 preferences={preferences}

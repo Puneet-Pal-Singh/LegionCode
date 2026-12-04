@@ -38,6 +38,7 @@ import { DesktopNativeHostSetup } from "./native-host-setup";
 import { DesktopHostedAppServer } from "./hosted-app-server";
 import { HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, type HostedRequestScope } from "../shared/hosted-request";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema } from "../shared/hosted-account";
+import { readLocalCodexSignIn } from "./local-codex-sign-in";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
   resolveDesktopAppServerRequest,
@@ -52,6 +53,7 @@ if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
 let hostedAccount: DesktopHostedAccount | null = null;
 let hostedAppServer: DesktopHostedAppServer | null = null;
+let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
   async (providerId, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
@@ -219,10 +221,21 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   );
   return { selectionToken, displayName: basename(path) };
 });
-handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
+handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   const parsedCommand = DesktopCredentialCommandSchema.safeParse(value);
   if (!parsedCommand.success) throw new Error("Provider credential request was rejected");
   const command = parsedCommand.data;
+  if (command.operation === "codex-sign-in-status") {
+    if (shutdownPromise || isQuitting) throw new Error("Cannot check Codex sign-in during shutdown");
+    codexSignInRead ??= readLocalCodexSignIn(
+      app.getPath("home"), app.getPath("userData"),
+    ).finally(() => {
+      codexSignInRead = null;
+    });
+    const codexSignIn = await codexSignInRead;
+    assertTrustedDesktopFrame(event);
+    return { codexSignIn };
+  }
   const store = providerCredentialStore;
   if (!store || shutdownPromise || isQuitting)
     throw new Error("Provider credentials are unavailable");
