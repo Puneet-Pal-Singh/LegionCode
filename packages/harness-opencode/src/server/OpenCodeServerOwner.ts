@@ -77,7 +77,7 @@ export class OpenCodeServerOwner {
       const url = readOpenCodeServerUrl(
         await boundedOutput(process, signal, true),
       );
-      transport = new OpenCodeClient(url, password);
+      transport = new OpenCodeClient(url, password, () => host.mutationsFenced);
       const nativePid = process.nativePid;
       if (!nativePid)
         throw new OpenCodeTransportError("process identity", false);
