@@ -166,11 +166,22 @@ export class OpenCodeV2Driver implements HarnessDriver {
       return profileCleanup;
     };
     const onRevocation = () => {
+      detachCredentialObservers();
       void stopProfile();
+    };
+    const detachCredentialObservers = () => {
+      payer.revocationSignal.removeEventListener("abort", onRevocation);
+      attemptSignal.removeEventListener("abort", detachCredentialObservers);
     };
     payer.revocationSignal.addEventListener("abort", onRevocation, {
       once: true,
     });
+    // Canonical settlement can retire the attachment without calling dispose.
+    // Once the owner aborts the attempt, it takes over original host cleanup.
+    attemptSignal.addEventListener("abort", detachCredentialObservers, {
+      once: true,
+    });
+    if (attemptSignal.aborted) detachCredentialObservers();
     let owner: OpenCodeServerOwner;
     try {
       owner = await OpenCodeServerOwner.start({
@@ -179,7 +190,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
         signal,
       });
     } catch (error) {
-      payer.revocationSignal.removeEventListener("abort", onRevocation);
+      detachCredentialObservers();
       if (payer.revocationSignal.aborted)
         throw new OpenCodeTransportError("selected credential revoked", true);
       throw error;
@@ -346,8 +357,8 @@ export class OpenCodeV2Driver implements HarnessDriver {
         host.fence();
         rejectForeground(new OpenCodeTransportError("attempt aborted", true));
       };
-      signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
       const checkQuiescence: HarnessLiveSession["awaitQuiescence"] = async ({
         timeoutMs,
       }) => {
@@ -584,10 +595,13 @@ export class OpenCodeV2Driver implements HarnessDriver {
             await capturedNative.interrupt();
             return { accepted: true };
           }
-          await host.terminateProcesses({ graceMs: 1000, killWaitMs: 1000 });
-          await owner.transport.close();
-          signal.removeEventListener("abort", abort);
-          payer.revocationSignal.removeEventListener("abort", onRevocation);
+          try {
+            await host.terminateProcesses({ graceMs: 1000, killWaitMs: 1000 });
+            await owner.transport.close();
+          } finally {
+            signal.removeEventListener("abort", abort);
+            detachCredentialObservers();
+          }
           return { accepted: true };
         },
         awaitQuiescence: (request) => {
@@ -630,7 +644,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
         await stopProfile();
         await owner.transport.close();
       } finally {
-        payer.revocationSignal.removeEventListener("abort", onRevocation);
+        detachCredentialObservers();
       }
       throw new OpenCodeTransportError("session initialization", true);
     }
