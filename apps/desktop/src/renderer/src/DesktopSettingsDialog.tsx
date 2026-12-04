@@ -31,7 +31,7 @@ export function DesktopSettingsDialog({ open, onClose, client, ready, build }: P
       <div className="desktop-settings-body">
         {open ? (
           <>
-            {build.platform === "darwin" ? <DesktopCodexOnboarding /> : null}
+            {build.platform === "darwin" ? <DesktopCodexOnboarding arch={build.arch} /> : null}
             <DesktopProviderSetup client={client} ready={ready} />
           </>
         ) : null}

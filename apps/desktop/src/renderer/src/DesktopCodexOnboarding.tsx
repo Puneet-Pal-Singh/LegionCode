@@ -1,3 +1,7 @@
+import {
+  codexPinnedRuntimePlatforms,
+  codexPinnedRuntimeVersion,
+} from "@repo/harness-codex/settings";
 import { useId, useState } from "react";
 import type { DesktopCodexSignInStatus } from "../../shared/desktop-api";
 
@@ -27,12 +31,14 @@ function signInMessage(status: SignInCheck): string {
   }
 }
 
-export function DesktopCodexOnboarding() {
+export function DesktopCodexOnboarding({ arch }: { arch: string }) {
   const title = useId();
   const routeGroup = useId();
   const [route, setRoute] = useState<(typeof routes)[number]["id"]>("existing");
   const [status, setStatus] = useState<SignInCheck>({ state: "idle" });
   const checking = status.state === "checking";
+  const hasRuntimePin = codexPinnedRuntimePlatforms.some((platform) => platform === `darwin-${arch}`);
+  const versionMismatch = "version" in status && status.version !== codexPinnedRuntimeVersion;
 
   async function checkSignIn() {
     setStatus({ state: "checking" });
@@ -88,7 +94,20 @@ export function DesktopCodexOnboarding() {
       >
         Check Codex sign-in
       </button>
-      <p role="status" aria-live="polite">{signInMessage(status)}</p>
+      <div role="status" aria-live="polite" className="grid gap-1">
+        <p>{signInMessage(status)}</p>
+        {hasRuntimePin ? (
+          <p className="text-xs text-[var(--lc-color-text-secondary)]">
+            {versionMismatch
+              ? `The detected CLI version differs from this build’s Codex CLI ${codexPinnedRuntimeVersion} pin.`
+              : `This build uses the Codex CLI ${codexPinnedRuntimeVersion} runtime pin.`}
+          </p>
+        ) : (
+          <p className="text-xs text-[var(--lc-color-text-secondary)]">
+            This build has no verified Codex CLI version for this app’s architecture.
+          </p>
+        )}
+      </div>
       <p className="text-xs text-[var(--lc-color-text-secondary)]">
         Codex execution in LegionCode is unavailable in this build.
       </p>
