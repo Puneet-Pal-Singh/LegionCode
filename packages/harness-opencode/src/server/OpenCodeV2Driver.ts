@@ -592,7 +592,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
           capturedNative.fence();
           host.fence();
           if (control.kind === "interrupt") {
-            await capturedNative.interrupt();
+            await capturedNative.interrupt(attemptSignal);
             return { accepted: true };
           }
           try {
