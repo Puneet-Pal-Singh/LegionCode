@@ -59,6 +59,7 @@ export type {
 export { PostgresRuntimeEventInboxRepository } from "./runtime-events/PostgresRuntimeEventInboxRepository.js";
 export { MemoryRuntimeEventInboxRepository } from "./runtime-events/MemoryRuntimeEventInboxRepository.js";
 export { MemoryIdentitySessionRepository } from "./identity/MemoryIdentitySessionRepository.js";
+export { PostgresDesktopBrowserHandoffRepository } from "./identity/PostgresDesktopBrowserHandoffRepository.js";
 export { PostgresIdentitySessionRepository } from "./identity/PostgresIdentitySessionRepository.js";
 export { MemoryWorkspaceRepository } from "./workspaces/MemoryWorkspaceRepository.js";
 export { PostgresWorkspaceRepository } from "./workspaces/PostgresWorkspaceRepository.js";
