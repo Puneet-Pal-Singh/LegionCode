@@ -4,7 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 const LOOPBACK_HOST = "127.0.0.1";
 const CALLBACK_PATH = "/legioncode-auth";
 const CALLBACK_QUERY_PREFIX = `${CALLBACK_PATH}?`;
-const HANDOFF_CODE = /^[A-Za-z0-9_-]{43}$/u;
+const HANDOFF_CODE = /^[A-Za-z0-9_-]{43,1024}$/u;
 
 type CallbackResult = "signed-in" | "cancelled" | "failed";
 

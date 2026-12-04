@@ -4,7 +4,7 @@ import {
 } from "../services/AuthService";
 import {
   finishDesktopBrowserHandoff,
-  isDesktopBrowserHandoffPending,
+  hasValidDesktopBrowserRequest,
   redeemDesktopBrowserHandoff,
   startDesktopBrowserHandoff,
 } from "../services/auth/DesktopBrowserHandoff";
@@ -51,7 +51,7 @@ export class DesktopBrowserController {
     try {
       const requestId = new URL(request.url).searchParams.get("requestId");
       const binding = readDesktopBrowserBinding(request);
-      if (!requestId || !binding || !await isDesktopBrowserHandoffPending(env, requestId, binding)) {
+      if (!requestId || !binding || !await hasValidDesktopBrowserRequest(env, requestId, binding)) {
         return renderDesktopBrowserError(400);
       }
       const authenticated = await getAuthenticatedUserSession(request, env, {
@@ -77,7 +77,7 @@ export class DesktopBrowserController {
       const form = await readDesktopForm(request);
       const requestId = form?.get("requestId");
       const binding = readDesktopBrowserBinding(request);
-      if (typeof requestId !== "string" || !binding || !await isDesktopBrowserHandoffPending(env, requestId, binding)) {
+      if (typeof requestId !== "string" || !binding || !await hasValidDesktopBrowserRequest(env, requestId, binding)) {
         return renderDesktopBrowserError(400);
       }
       return await beginGitHubOAuth(request, env, { desktopRequestId: requestId, selectAccount: true });
@@ -105,7 +105,7 @@ export class DesktopBrowserController {
         return renderDesktopBrowserError(403);
       }
 
-      const callback = await finishDesktopBrowserHandoff(env, request, requestId, binding, expectedUserId);
+      const callback = await finishDesktopBrowserHandoff(env, request, requestId, binding);
       return callback ? desktopBrowserRedirect(callback.toString()) : renderDesktopBrowserError(400);
     } catch {
       return renderDesktopBrowserError(503);

@@ -39,7 +39,6 @@ import { taskCheckoutIssuanceMigration } from "./0043-task-checkout-issuance.js"
 import { harnessBindingsMigration } from "./0045-harness-bindings.js";
 import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
 import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
-import { desktopBrowserHandoffsMigration } from "./0047-desktop-browser-handoffs.js";
 import type { SqlMigration } from "./types.js";
 import { projectlessSessionRepositoryMigration } from "./0034-projectless-session-repository.js";
 import { providerConnectionCustodyMigration } from "./0037-provider-connection-custody.js";
@@ -127,5 +126,4 @@ export const persistenceMigrations = [
   taskCheckoutIssuanceMigration,
   harnessBindingsMigration,
   harnessControlPlaneMigration,
-  desktopBrowserHandoffsMigration,
 ] as const;

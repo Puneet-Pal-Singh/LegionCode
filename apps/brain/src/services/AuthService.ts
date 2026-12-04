@@ -238,6 +238,24 @@ async function findSessionByToken(
   );
 }
 
+export async function redeemBrowserApprovedSession(
+  env: Env,
+  sourceSessionHash: string,
+  desktopSessionToken: string,
+  approvalExpiresAt: string,
+): Promise<string | null> {
+  const credentials = await createOpaqueSessionCredentials(new Date(), desktopSessionToken);
+  const created = await withAuthPostgresClient(env, async (client) =>
+    new PostgresIdentitySessionRepository(client).createDesktopSession({
+      sourceSessionHash,
+      sessionHash: credentials.sessionHash,
+      sessionExpiresAt: credentials.expiresAt,
+      approvalExpiresAt,
+    }),
+  );
+  return created ? credentials.token : null;
+}
+
 async function readSessionRecord(
   env: Env,
   read: (
@@ -272,7 +290,7 @@ async function withIdentitySessionRepository<T>(
   );
 }
 
-export async function withAuthPostgresClient<T>(
+async function withAuthPostgresClient<T>(
   env: Env,
   callback: (client: SqlClient) => Promise<T>,
 ): Promise<T> {
@@ -286,12 +304,10 @@ export async function withAuthPostgresClient<T>(
   );
 }
 
-export async function createOpaqueSessionCredentials(now: Date): Promise<{
-  token: string;
-  sessionHash: string;
-  expiresAt: string;
-}> {
-  const token = generateOpaqueSessionToken();
+async function createOpaqueSessionCredentials(
+  now: Date,
+  token = generateOpaqueSessionToken(),
+): Promise<{ token: string; sessionHash: string; expiresAt: string }> {
   return {
     token,
     sessionHash: await hashSessionToken(token),

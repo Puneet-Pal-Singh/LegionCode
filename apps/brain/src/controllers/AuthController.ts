@@ -39,7 +39,7 @@ import {
   githubOAuthVerifierCookie,
   readGitHubOAuthVerifier,
 } from "../services/auth/GitHubOAuthBrowserBinding";
-import { isDesktopBrowserHandoffPending } from "../services/auth/DesktopBrowserHandoff";
+import { hasValidDesktopBrowserRequest } from "../services/auth/DesktopBrowserHandoff";
 import {
   desktopBrowserConfirmationUrl,
   readDesktopBrowserBinding,
@@ -132,7 +132,7 @@ export class AuthController {
         const binding = readDesktopBrowserBinding(request);
         if (
           typeof desktopRequestId !== "string" || !binding ||
-          !await isDesktopBrowserHandoffPending(env, desktopRequestId, binding)
+          !await hasValidDesktopBrowserRequest(env, desktopRequestId, binding)
         ) {
           return renderDesktopBrowserError(400);
         }
