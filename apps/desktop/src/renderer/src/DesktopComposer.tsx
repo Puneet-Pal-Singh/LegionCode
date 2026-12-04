@@ -13,6 +13,7 @@ interface Props {
   threadId: ThreadId;
   busy: boolean;
   isHidden?: boolean;
+  showNativeRoute?: boolean;
   submissionUnavailableReason?: string;
   onSubmit: (prompt: string) => Promise<boolean>;
   onStop?: () => Promise<void>;
@@ -34,6 +35,7 @@ function ThreadComposer({
   threadId,
   busy,
   isHidden = false,
+  showNativeRoute = true,
   submissionUnavailableReason,
   onSubmit,
   onStop,
@@ -105,7 +107,7 @@ function ThreadComposer({
         showContextWindowUsage={false}
         submissionUnavailableReason={unavailable}
         attachmentsAvailable={false}
-        renderModelPicker={() => (
+        renderModelPicker={() => showNativeRoute ? (
           <button
             type="button"
             onClick={onOpenSettings}
@@ -121,7 +123,7 @@ function ThreadComposer({
               ? `${selection.providerId} / ${selection.modelId}`
               : "Select model"}
           </button>
-        )}
+        ) : null}
         providerNotice={
           unavailable ? undefined : (
             <p className="text-xs text-zinc-500">

@@ -36,6 +36,7 @@ function DesktopApp(): React.JSX.Element {
   const [environment, setEnvironment] =
     useState<AppServerEnvironmentSnapshot | null>(null);
   const [sdkReady, setSdkReady] = useState(false);
+  const [localEnvironmentId, setLocalEnvironmentId] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<LocalWorkspaceGrant | null>(null);
   const [selection, setSelection] = useState<WorkspaceSelection | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -93,14 +94,18 @@ function DesktopApp(): React.JSX.Element {
 
   useEffect(() => {
     setSdkReady(false);
+    setLocalEnvironmentId(null);
     threadScope.current += 1;
     selectionRequest.current += 1;
     threadListRequest.current += 1;
     setSelectedThread(null);
     if (!appServerClient || environment?.status !== "ready") return;
     let active = true;
-    void appServerClient.initialize().then(() => {
-      if (active) setSdkReady(true);
+    void appServerClient.initialize().then((handshake) => {
+      if (active) {
+        setLocalEnvironmentId(handshake.environment === "local" ? handshake.environmentId : null);
+        setSdkReady(true);
+      }
     }).catch(() => {
       if (active) setThreadLoadState("error");
     });
@@ -478,6 +483,7 @@ function DesktopApp(): React.JSX.Element {
               key={`${workspace.workspaceId}:${workspace.grantedAt}:${workspace.readiness}`}
               client={appServerClient}
               thread={selectedThread}
+              environmentId={localEnvironmentId}
               execution={environment.status === "ready" && environment.capabilities.includes("turn-execution-v1") ? { available: true } : {
                 available: false,
                 reason: "Local execution is unavailable in this environment.",
