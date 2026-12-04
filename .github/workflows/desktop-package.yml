@@ -12,7 +12,7 @@ on:
       - "pnpm-lock.yaml"
       - ".github/workflows/desktop-package.yml"
   push:
-    branches: [dev]
+    branches: [dev, codex/desktop-careercrew-integration]
     tags: ["v*-preview.*"]
     paths:
       - "apps/desktop/**"
@@ -60,10 +60,17 @@ jobs:
           pnpm --filter @legioncode/desktop check-types
           pnpm --filter @legioncode/desktop test
 
-      - name: Package and smoke-test the app
-        run: |
-          pnpm --filter @legioncode/desktop package
-          pnpm --filter @legioncode/desktop test:packaged --trace retain-on-failure
+      - name: Package the unsigned app
+        run: pnpm --filter @legioncode/desktop package
+
+      - name: Upload unsigned Desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: legioncode-desktop-macos-unsigned
+          path: |
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+          if-no-files-found: error
 
       - name: Build native setup candidate without installing it
         working-directory: apps/desktop
@@ -89,6 +96,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Smoke-test the packaged app
+        run: pnpm --filter @legioncode/desktop test:packaged --trace retain-on-failure
+
       - name: Upload packaged acceptance diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -97,15 +107,6 @@ jobs:
           path: apps/desktop/test-results/
           if-no-files-found: ignore
           retention-days: 7
-
-      - name: Upload unsigned Desktop artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: legioncode-desktop-macos-unsigned
-          path: |
-            apps/desktop/release/*.dmg
-            apps/desktop/release/*.zip
-          if-no-files-found: error
 
       - name: Prepare complete preview release
         env:
