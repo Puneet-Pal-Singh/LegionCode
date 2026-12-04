@@ -7,13 +7,11 @@ import type { HarnessSetupRequest } from "@repo/platform-protocol";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
-import { createPostgresHarnessConnectionMetadataService } from "../providers/stores/PostgresStoreFactory";
-import type { HarnessConnectionMetadata } from "./HarnessConnectionService";
 
 export interface HostedHarnessMetadataTransaction {
   readonly repository: PostgresHarnessControlPlaneRepository;
   setup(params: HarnessSetupRequest): Promise<StoredHarnessInstance>;
-  connection(connectionId: string): Promise<HarnessConnectionMetadata | null>;
+  connection(connectionId: string): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
   listOpenAiApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
 }
 export interface HostedHarnessControlPlane {
@@ -40,15 +38,12 @@ export function createPostgresHostedHarnessControlPlane(
           client.transaction(async (tx: SqlClient) => {
             const repository = new PostgresHarnessControlPlaneRepository(tx);
             await repository.authorizeMetadataScopeWithin(tx, { scope, expectedEnvironmentId });
-            let connections: ReturnType<typeof createPostgresHarnessConnectionMetadataService> | undefined;
             const connection = async (connectionTx: SqlClient, connectionId: string) => {
               context.signal.throwIfAborted();
-              // Exact setup receipts do not depend on current encryption config
-              // or metadata. The canonical repository invokes this only for NEW commands.
-              connections ??= createPostgresHarnessConnectionMetadataService(
-                env, scope.userId, scope.workspaceId, repository, expectedEnvironmentId,
+              // The repository invokes this only for new setup commands.
+              const metadata = await repository.readConnectionMetadataWithin(
+                connectionTx, { scope, expectedEnvironmentId, connectionId },
               );
-              const metadata = await connections.assertUsableConnectionWithin(connectionTx, { scope, connectionId });
               context.signal.throwIfAborted();
               return metadata;
             };

@@ -21,7 +21,7 @@ import { createStableEventFingerprint } from "@repo/event-store";
 import type { SqlClient, SqlRow } from "../sql.js";
 import { DIRECT_API_KEY_CONNECTION_PREDICATE } from "../providers/direct-api-key-connection.js";
 import type { HarnessAdmissionReceipt } from "../turn-admissions/types.js";
-import { ProviderIdSchema, type ProviderId, type CredentialSecret } from "@repo/shared-types";
+import { CredentialAcquisitionSchema, ProviderIdSchema, type ProviderId, type CredentialSecret } from "@repo/shared-types";
 export interface HarnessControlPlaneScope {
   userId: string;
   workspaceId: string;
@@ -148,6 +148,40 @@ export class PostgresHarnessControlPlaneRepository {
       fail("admission_conflict", "Metadata environment mismatch");
     assertScope(scope, params);
     await ownedWorkspace(tx, scope, true);
+  }
+  /** Observe only the selected credential's metadata. Setup locks and rechecks
+   * the same tuple independently before binding a configured instance. */
+  async readConnectionMetadataWithin(
+    tx: SqlClient,
+    input: {
+      readonly scope: Readonly<HarnessControlPlaneScope>;
+      readonly expectedEnvironmentId: string;
+      readonly connectionId: string;
+    },
+  ): Promise<SetupConnectionMetadata | null> {
+    const { scope, expectedEnvironmentId, connectionId } = structuredClone(input);
+    await this.authorizeMetadataScopeWithin(tx, { scope, expectedEnvironmentId });
+    if (!CredentialAcquisitionSchema.shape.connectionId.safeParse(connectionId).success)
+      return null;
+    const result = await tx.query<SqlRow>(
+      `SELECT id::text AS connection_id, provider_id, credential_kind,
+              auth_owner_generation, token_material_version
+       FROM provider_credentials
+       WHERE user_id = $1 AND id = $2 AND ${CONNECTED_CREDENTIAL_PREDICATE}`,
+      [scope.userId, connectionId],
+    );
+    const credential = result.rows[0];
+    if (!credential) return null;
+    const metadata = SetupConnectionMetadataSchema.safeParse({
+      connectionId: credential.connection_id,
+      providerId: credential.provider_id,
+      credentialKind: credential.credential_kind,
+      ownerGeneration: databaseVersion(credential.auth_owner_generation, 1),
+      tokenMaterialVersion: databaseVersion(credential.token_material_version, 1),
+    });
+    if (!metadata.success || metadata.data.connectionId !== connectionId)
+      fail("connection_unavailable", "Selected connection metadata is unavailable");
+    return Object.freeze(metadata.data);
   }
   /** Read-only Native gate; the session lock serializes selection publication. */
   async assertNativeRootSelectionWithin(
@@ -580,10 +614,12 @@ async function ownedConversation(
   if (!r.rows[0])
     fail("not_found", "Owned canonical conversation was not found");
 }
+const CONNECTED_CREDENTIAL_PREDICATE =
+  "status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL";
 function activeConnectionPredicate(harness: HarnessKind): string {
   return harness === "codex" || harness === "opencode"
     ? `provider_id = 'openai' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`
-    : "status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL";
+    : CONNECTED_CREDENTIAL_PREDICATE;
 }
 async function activeConnection(
   tx: SqlClient,
