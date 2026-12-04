@@ -11,7 +11,7 @@ type Answer = SessionFormReplyInput["answer"];
 type Pending = {
   readonly sessionID: string;
   readonly committed: Promise<void>;
-  claimed: boolean;
+  claimed?: "canonical_reply" | "local_cancel" | "native_rejection";
 };
 
 type Dispatched = Readonly<
@@ -136,7 +136,9 @@ export class OpenCodePendingRequests {
         return this.transport.invalidate(
           "permission settled outside canonical reply",
         );
-      if (nativeClosure) {
+      // Stop can consume a native request whose canonical reply was already
+      // claimed but never sent. Drain it without appending a second decision.
+      if (nativeClosure && closure.pending.claimed !== "canonical_reply") {
         withdrawal = {
           requestType: "approval",
           sessionID: event.data.sessionID,
@@ -171,7 +173,7 @@ export class OpenCodePendingRequests {
         return this.transport.invalidate(
           "question settled outside canonical reply",
         );
-      if (!matches && stopClosure) {
+      if (stopClosure && closure.pending.claimed !== "canonical_reply") {
         withdrawal = {
           requestType: "user_input",
           sessionID: event.data.sessionID,
@@ -201,7 +203,6 @@ export class OpenCodePendingRequests {
       const pending = {
         sessionID: event.data.sessionID,
         committed,
-        claimed: false,
       };
       this.knownPermissions.set(
         event.data.id,
@@ -218,7 +219,6 @@ export class OpenCodePendingRequests {
       const pending = {
         sessionID: event.data.form.sessionID,
         committed,
-        claimed: false,
         form: structuredClone(event.data.form),
       };
       this.knownForms.set(
@@ -258,13 +258,17 @@ export class OpenCodePendingRequests {
   async replyPermission(
     requestID: string,
     decision: "once" | "reject",
+    authorizeDispatch: () => void,
   ): Promise<void> {
     if (decision !== "once" && decision !== "reject")
       throw new OpenCodeTransportError(
         "unsupported permission decision",
         false,
       );
-    const pending = await this.claim(this.permissions.get(requestID));
+    const pending = await this.claim(
+      this.permissions.get(requestID),
+      "canonical_reply",
+    );
     // OpenCode rejects the pending permissions in this native session. Capture
     // the exact currently observed set; neither descendants nor later requests
     // gain closure authority from this dispatch.
@@ -278,50 +282,61 @@ export class OpenCodePendingRequests {
     if (cascade.some(([, value]) => value.claimed))
       return this.transport.invalidate("reject cascade races a claimed reply");
     await Promise.all(cascade.map(([, value]) => value.committed));
-    await this.transport.mutate("permission.reply", (api, signal) => {
-      this.assertNotStopping();
-      if (decision === "reject") {
-        const current = [...this.permissions.entries()].filter(
-          ([id, value]) =>
-            id !== requestID && value.sessionID === pending.sessionID,
-        );
-        if (
-          current.length !== cascade.length ||
-          current.some(
-            ([id, value]) =>
-              value.claimed ||
-              !cascade.some(
-                ([capturedId, captured]) =>
-                  capturedId === id && captured === value,
-              ),
-          )
-        )
-          return this.transport.invalidate(
-            "reject cascade scope changed before dispatch",
-          );
-      }
-      this.remember(`permission:${requestID}`, {
-        kind: "permission",
-        sessionID: pending.sessionID,
-        requestID,
-        decision,
-      });
-      for (const [id, value] of cascade) {
-        const known = this.knownPermissions.get(id);
-        if (
-          !known ||
-          known.pending !== value ||
-          known.generation !== this.transport
-        )
-          return this.transport.invalidate("reject cascade generation changed");
-        this.armPermissionClosure(known, "native_rejected", requestID);
-        value.claimed = true;
-      }
-      return api.permission.reply(
-        { sessionID: pending.sessionID, requestID, decision },
-        { signal },
-      );
-    });
+    await this.transport.mutate(
+      "permission.reply",
+      (api, signal) =>
+        api.permission.reply(
+          { sessionID: pending.sessionID, requestID, decision },
+          { signal },
+        ),
+      {
+        authorize: () => {
+          this.assertNotStopping();
+          authorizeDispatch();
+        },
+        record: () => {
+          if (decision === "reject") {
+            const current = [...this.permissions.entries()].filter(
+              ([id, value]) =>
+                id !== requestID && value.sessionID === pending.sessionID,
+            );
+            if (
+              current.length !== cascade.length ||
+              current.some(
+                ([id, value]) =>
+                  value.claimed ||
+                  !cascade.some(
+                    ([capturedId, captured]) =>
+                      capturedId === id && captured === value,
+                  ),
+              )
+            )
+              return this.transport.invalidate(
+                "reject cascade scope changed before dispatch",
+              );
+          }
+          this.remember(`permission:${requestID}`, {
+            kind: "permission",
+            sessionID: pending.sessionID,
+            requestID,
+            decision,
+          });
+          for (const [id, value] of cascade) {
+            const known = this.knownPermissions.get(id);
+            if (
+              !known ||
+              known.pending !== value ||
+              known.generation !== this.transport
+            )
+              return this.transport.invalidate(
+                "reject cascade generation changed",
+              );
+            this.armPermissionClosure(known, "native_rejected", requestID);
+            value.claimed = "native_rejection";
+          }
+        },
+      },
+    );
   }
 
   pendingForm(formID: string): Form | undefined {
@@ -331,38 +346,55 @@ export class OpenCodePendingRequests {
       : undefined;
   }
 
-  async replyForm(formID: string, answer: Answer): Promise<void> {
+  async replyForm(
+    formID: string,
+    answer: Answer,
+    authorizeDispatch: () => void,
+  ): Promise<void> {
     const captured = structuredClone(answer);
-    const pending = await this.claim(this.forms.get(formID));
-    await this.transport.mutate("form.reply", (api, signal) => {
-      this.assertNotStopping();
-      this.remember(`form:${formID}`, {
-        kind: "form_reply",
-        sessionID: pending.sessionID,
-        requestID: formID,
-        answerFingerprint: answerFingerprint(captured),
-      });
-      return api.session.form.reply(
-        { sessionID: pending.sessionID, formID, answer: captured },
-        { signal },
-      );
-    });
+    const pending = await this.claim(this.forms.get(formID), "canonical_reply");
+    await this.transport.mutate(
+      "form.reply",
+      (api, signal) =>
+        api.session.form.reply(
+          { sessionID: pending.sessionID, formID, answer: captured },
+          { signal },
+        ),
+      {
+        authorize: () => {
+          this.assertNotStopping();
+          authorizeDispatch();
+        },
+        record: () =>
+          this.remember(`form:${formID}`, {
+            kind: "form_reply",
+            sessionID: pending.sessionID,
+            requestID: formID,
+            answerFingerprint: answerFingerprint(captured),
+          }),
+      },
+    );
   }
 
   async cancelForm(formID: string): Promise<void> {
-    const pending = await this.claim(this.forms.get(formID));
-    await this.transport.mutate("form.cancel", (api, signal) => {
-      this.assertNotStopping();
-      this.remember(`form:${formID}`, {
-        kind: "form_cancel",
-        sessionID: pending.sessionID,
-        requestID: formID,
-      });
-      return api.session.form.cancel(
-        { sessionID: pending.sessionID, formID },
-        { signal },
-      );
-    });
+    const pending = await this.claim(this.forms.get(formID), "local_cancel");
+    await this.transport.mutate(
+      "form.cancel",
+      (api, signal) =>
+        api.session.form.cancel(
+          { sessionID: pending.sessionID, formID },
+          { signal },
+        ),
+      {
+        authorize: () => this.assertNotStopping(),
+        record: () =>
+          this.remember(`form:${formID}`, {
+            kind: "form_cancel",
+            sessionID: pending.sessionID,
+            requestID: formID,
+          }),
+      },
+    );
   }
 
   fence(): void {
@@ -388,21 +420,15 @@ export class OpenCodePendingRequests {
         this.confirmed.has(`permission:${id}`)
       )
         continue;
-      // A dispatched reply retains its exact receipt, even during Stop. A claim
-      // without dispatch is ambiguous, so native cancellation cannot replace it.
+      // A sent reply retains its exact receipt. Any other reply lost at the
+      // final HTTP fence and cannot start after the host is fenced.
       if (this.dispatched.has(`permission:${id}`)) continue;
-      if (permission.pending.claimed && !this.permissionClosures.has(id))
-        return this.transport.invalidate(
-          "Stop closure races a claimed permission",
-        );
       if (!this.permissionClosures.has(id))
         this.armPermissionClosure(permission, "native_cancelled");
     }
     for (const [id, form] of this.knownForms) {
       if (form.sessionID !== sessionID) continue;
       if (this.dispatched.has(`form:${id}`)) continue;
-      if (form.pending.claimed)
-        return this.transport.invalidate("Stop closure races a claimed form");
       if (!this.stopFormClosures.has(id) && this.stopFormClosures.size >= 1000)
         return this.transport.invalidate("Stop form closure receipt bound");
       this.stopFormClosures.set(id, form);
@@ -442,10 +468,13 @@ export class OpenCodePendingRequests {
     this.dispatched.set(id, Object.freeze(receipt));
   }
 
-  private async claim<T extends Pending>(pending: T | undefined): Promise<T> {
+  private async claim<T extends Pending>(
+    pending: T | undefined,
+    claim: "canonical_reply" | "local_cancel",
+  ): Promise<T> {
     if (!pending || pending.claimed || this.stopping)
       throw new OpenCodeTransportError("stale native reply", true);
-    pending.claimed = true;
+    pending.claimed = claim;
     await pending.committed;
     this.assertNotStopping();
     return pending;

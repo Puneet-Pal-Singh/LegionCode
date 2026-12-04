@@ -26,6 +26,7 @@ export class OpenCodeSession {
   private readonly work = new OpenCodeWorkTracker();
   private readonly requests: OpenCodePendingRequests;
   private readonly promptId = SessionMessage.ID.create();
+  private promptAttempted = false;
   private promptSent = false;
   private stopping = false;
   private root: SessionInfo | undefined;
@@ -40,7 +41,14 @@ export class OpenCodeSession {
   static async create(
     transport: OpenCodeClient,
     input: SessionCreateInput,
-    commit: (event: OpenCodeEvent, withdrawal?: OpenCodeNativeRequestWithdrawal) => Promise<void>,
+    commit: (
+      event: OpenCodeEvent,
+      withdrawal?: OpenCodeNativeRequestWithdrawal,
+    ) => Promise<void>,
+    account: {
+      readonly observe: (event: OpenCodeEvent) => void;
+      readonly beforeCreate: () => Promise<() => void>;
+    },
   ): Promise<OpenCodeSession> {
     if (
       !input.model?.id ||
@@ -61,6 +69,7 @@ export class OpenCodeSession {
     const rootID = Session.ID.create();
     session.sessions.add(rootID);
     await transport.subscribe(async (event) => {
+      account.observe(event);
       session.work.observe(event);
       if (!session.promptSent && session.work.pending > 0)
         return transport.invalidate("background work before admitted prompt");
@@ -111,8 +120,11 @@ export class OpenCodeSession {
         return transport.invalidate("input outside admitted prompt binding");
       await session.requests.observe(event, (withdrawal) => commit(event, withdrawal));
     });
-    session.root = await transport.mutate("session.create", (api, signal) =>
-      api.session.create({ ...captured, id: rootID }, { signal }),
+    const authorizeCreate = await account.beforeCreate();
+    session.root = await transport.mutate(
+      "session.create",
+      (api, signal) => api.session.create({ ...captured, id: rootID }, { signal }),
+      { authorize: authorizeCreate },
     );
     if (
       !validSession(session.root) ||
@@ -160,11 +172,14 @@ export class OpenCodeSession {
   }
 
   /** Caller must hold canonical admission, checkout lease and persisted start evidence first. */
-  async prompt(text: string): Promise<SessionInboxUser> {
-    if (this.promptSent || this.stopping)
+  async prompt(
+    text: string,
+    authorizeDispatch: () => void,
+  ): Promise<SessionInboxUser> {
+    if (this.promptAttempted || this.stopping)
       throw new OpenCodeTransportError("prompt already attempted", true);
     // Consume before dispatch, including network errors. An ambiguous prompt is never resent.
-    this.promptSent = true;
+    this.promptAttempted = true;
     const result = await this.transport.mutate(
       "session.prompt",
       (api, signal) =>
@@ -172,6 +187,12 @@ export class OpenCodeSession {
           { sessionID: this.id, id: this.promptId, text },
           { signal },
         ),
+      {
+        authorize: authorizeDispatch,
+        record: () => {
+          this.promptSent = true;
+        },
+      },
     );
     if (
       !validInboxUser(result) ||
@@ -189,8 +210,13 @@ export class OpenCodeSession {
   replyPermission(
     requestID: string,
     decision: "once" | "reject",
+    authorizeDispatch: () => void,
   ): Promise<void> {
-    return this.requests.replyPermission(requestID, decision);
+    return this.requests.replyPermission(
+      requestID,
+      decision,
+      authorizeDispatch,
+    );
   }
 
   pendingForm(formID: string): FormCreated["data"]["form"] | undefined {
@@ -200,8 +226,9 @@ export class OpenCodeSession {
   replyForm(
     formID: string,
     answer: SessionFormReplyInput["answer"],
+    authorizeDispatch: () => void,
   ): Promise<void> {
-    return this.requests.replyForm(formID, answer);
+    return this.requests.replyForm(formID, answer, authorizeDispatch);
   }
 
   cancelForm(formID: string): Promise<void> {
@@ -223,13 +250,12 @@ export class OpenCodeSession {
     this.fence();
     const parent = await this.transport.mutate(
       "session.interrupt",
-      (api, signal) => {
-        this.requests.interruptDispatched(this.id);
-        return api.session.interrupt(
+      (api, signal) =>
+        api.session.interrupt(
           { sessionID: this.id, resume: false },
           { signal },
-        );
-      },
+        ),
+      { record: () => this.requests.interruptDispatched(this.id) },
     );
     if (typeof parent.interrupted !== "boolean")
       return this.transport.invalidate("interrupt receipt validation");
@@ -255,13 +281,12 @@ export class OpenCodeSession {
       if (sessionID === this.id) continue;
       const result = await this.transport.mutate(
         "session.interrupt",
-        (api, signal) => {
-          this.requests.interruptDispatched(sessionID);
-          return api.session.interrupt(
+        (api, signal) =>
+          api.session.interrupt(
             { sessionID, resume: false },
             { signal },
-          );
-        },
+          ),
+        { record: () => this.requests.interruptDispatched(sessionID) },
       );
       if (typeof result.interrupted !== "boolean")
         return this.transport.invalidate("interrupt receipt validation");
