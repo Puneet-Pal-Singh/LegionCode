@@ -258,6 +258,7 @@ export class OpenCodePendingRequests {
   async replyPermission(
     requestID: string,
     decision: "once" | "reject",
+    authorizeDispatch: () => void,
   ): Promise<void> {
     if (decision !== "once" && decision !== "reject")
       throw new OpenCodeTransportError(
@@ -280,6 +281,7 @@ export class OpenCodePendingRequests {
     await Promise.all(cascade.map(([, value]) => value.committed));
     await this.transport.mutate("permission.reply", (api, signal) => {
       this.assertNotStopping();
+      authorizeDispatch();
       if (decision === "reject") {
         const current = [...this.permissions.entries()].filter(
           ([id, value]) =>
@@ -331,11 +333,16 @@ export class OpenCodePendingRequests {
       : undefined;
   }
 
-  async replyForm(formID: string, answer: Answer): Promise<void> {
+  async replyForm(
+    formID: string,
+    answer: Answer,
+    authorizeDispatch: () => void,
+  ): Promise<void> {
     const captured = structuredClone(answer);
     const pending = await this.claim(this.forms.get(formID));
     await this.transport.mutate("form.reply", (api, signal) => {
       this.assertNotStopping();
+      authorizeDispatch();
       this.remember(`form:${formID}`, {
         kind: "form_reply",
         sessionID: pending.sessionID,

@@ -40,7 +40,14 @@ export class OpenCodeSession {
   static async create(
     transport: OpenCodeClient,
     input: SessionCreateInput,
-    commit: (event: OpenCodeEvent, withdrawal?: OpenCodeNativeRequestWithdrawal) => Promise<void>,
+    commit: (
+      event: OpenCodeEvent,
+      withdrawal?: OpenCodeNativeRequestWithdrawal,
+    ) => Promise<void>,
+    account: {
+      readonly observe: (event: OpenCodeEvent) => void;
+      readonly beforeCreate: () => Promise<() => void>;
+    },
   ): Promise<OpenCodeSession> {
     if (
       !input.model?.id ||
@@ -61,6 +68,7 @@ export class OpenCodeSession {
     const rootID = Session.ID.create();
     session.sessions.add(rootID);
     await transport.subscribe(async (event) => {
+      account.observe(event);
       session.work.observe(event);
       if (!session.promptSent && session.work.pending > 0)
         return transport.invalidate("background work before admitted prompt");
@@ -111,9 +119,11 @@ export class OpenCodeSession {
         return transport.invalidate("input outside admitted prompt binding");
       await session.requests.observe(event, (withdrawal) => commit(event, withdrawal));
     });
-    session.root = await transport.mutate("session.create", (api, signal) =>
-      api.session.create({ ...captured, id: rootID }, { signal }),
-    );
+    const authorizeCreate = await account.beforeCreate();
+    session.root = await transport.mutate("session.create", (api, signal) => {
+      authorizeCreate();
+      return api.session.create({ ...captured, id: rootID }, { signal });
+    });
     if (
       !validSession(session.root) ||
       session.root.id !== rootID ||
@@ -160,18 +170,23 @@ export class OpenCodeSession {
   }
 
   /** Caller must hold canonical admission, checkout lease and persisted start evidence first. */
-  async prompt(text: string): Promise<SessionInboxUser> {
+  async prompt(
+    text: string,
+    authorizeDispatch: () => void,
+  ): Promise<SessionInboxUser> {
     if (this.promptSent || this.stopping)
       throw new OpenCodeTransportError("prompt already attempted", true);
     // Consume before dispatch, including network errors. An ambiguous prompt is never resent.
     this.promptSent = true;
     const result = await this.transport.mutate(
       "session.prompt",
-      (api, signal) =>
-        api.session.prompt(
+      (api, signal) => {
+        authorizeDispatch();
+        return api.session.prompt(
           { sessionID: this.id, id: this.promptId, text },
           { signal },
-        ),
+        );
+      },
     );
     if (
       !validInboxUser(result) ||
@@ -189,8 +204,13 @@ export class OpenCodeSession {
   replyPermission(
     requestID: string,
     decision: "once" | "reject",
+    authorizeDispatch: () => void,
   ): Promise<void> {
-    return this.requests.replyPermission(requestID, decision);
+    return this.requests.replyPermission(
+      requestID,
+      decision,
+      authorizeDispatch,
+    );
   }
 
   pendingForm(formID: string): FormCreated["data"]["form"] | undefined {
@@ -200,8 +220,9 @@ export class OpenCodeSession {
   replyForm(
     formID: string,
     answer: SessionFormReplyInput["answer"],
+    authorizeDispatch: () => void,
   ): Promise<void> {
-    return this.requests.replyForm(formID, answer);
+    return this.requests.replyForm(formID, answer, authorizeDispatch);
   }
 
   cancelForm(formID: string): Promise<void> {
