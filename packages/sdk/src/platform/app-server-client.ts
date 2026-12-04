@@ -108,7 +108,7 @@ import { LifecycleEventBytesError, readLifecycleEventBytes } from "./lifecycle-e
 export type { AppServerRequest } from "@legioncode/app-server/protocol";
 
 export type AppServerTransport = {
-  request(envelope: AppServerRequest, serializedEnvelope?: string): Promise<unknown>;
+  request(envelope: AppServerRequest, serializedEnvelope?: string, signal?: AbortSignal): Promise<unknown>;
   requestWithMetadata?(
     envelope: AppServerRequest,
     serializedEnvelope?: string,
@@ -313,7 +313,7 @@ export function createAppServerClient(
       const selected = HarnessOpenCodeGoQuotaRequestSchema.parse(params);
       const result = await request(options, {
         method: "harness/opencode-go/quota", params: selected,
-      }, AppServerResultSchemas["harness/opencode-go/quota"]);
+      }, AppServerResultSchemas["harness/opencode-go/quota"], signal);
       signal?.throwIfAborted();
       if (result.workspaceId !== selected.workspaceId || result.environmentId !== selected.environmentId ||
           result.connectionId !== selected.connectionId) {
@@ -799,6 +799,7 @@ async function request<Schema extends z.ZodTypeAny>(
   options: AppServerClientOptions,
   requestInput: Omit<AppServerRequest, "protocolVersion">,
   resultSchema: Schema,
+  signal?: AbortSignal,
 ): Promise<z.output<Schema>> {
   const envelope = AppServerRequestSchema.parse({
     protocolVersion: APP_SERVER_PROTOCOL_VERSION,
@@ -807,7 +808,9 @@ async function request<Schema extends z.ZodTypeAny>(
 
   let payload: unknown;
   try {
-    payload = await options.transport.request(envelope);
+    payload = signal
+      ? await options.transport.request(envelope, undefined, signal)
+      : await options.transport.request(envelope);
   } catch (error) {
     throw new AppServerClientError("transport", "App Server request failed", envelope.method, undefined, undefined, error);
   }
