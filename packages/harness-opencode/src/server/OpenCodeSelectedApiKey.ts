@@ -143,7 +143,7 @@ export class OpenCodeSelectedApiKey {
         this.submitted ||
         !key ||
         key.length > 65_536 ||
-        /[\s\0{}\[\]"]/u.test(key) ||
+        /[\s\0{}[\]"]/u.test(key) ||
         sha256(key) !== this.fingerprint
       )
         throw new OpenCodeTransportError("selected key material", true);
