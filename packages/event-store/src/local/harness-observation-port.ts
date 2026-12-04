@@ -342,7 +342,9 @@ export class LocalHarnessObservationCommitPort {
           const refs = JSON.parse(row.event_ids_json) as unknown;
           if (!Array.isArray(refs) || !refs.every((x) => typeof x === "string"))
             reject("Reply references malformed");
-          const found = refs.some((id) => {
+          const itemId = p.kind === "approval_requested" ? p.request.itemId : p.itemId;
+          let requested: LifecycleEvent | undefined;
+          for (const id of refs) {
             const e = this.database
               .prepare(
                 "SELECT event_json FROM events WHERE family='lifecycle' AND stream_id=? AND event_id=?",
@@ -350,15 +352,50 @@ export class LocalHarnessObservationCommitPort {
               .get(this.selection.turnId, id) as
               | { event_json: string }
               | undefined;
-            return (
-              e &&
-              requestMatches(
-                p,
-                LifecycleEventSchema.parse(JSON.parse(e.event_json)),
+            if (!e) continue;
+            const event = LifecycleEventSchema.parse(JSON.parse(e.event_json));
+            if (
+              "itemId" in event &&
+              event.itemId === itemId &&
+              event.runAttemptId === origin.session.runAttemptId &&
+              requestMatches(p, event)
+            ) {
+              requested = event;
+              break;
+            }
+          }
+          if (!requested) reject("Reply canonical request missing");
+          // Only a cancellation committed through later ingress on this same
+          // process withdraws the native reply. Ordinary approval decisions
+          // commit before their outbound reply is claimed.
+          const approval = p.kind === "approval_requested";
+          const withdrawn = this.database.prepare(`
+            SELECT 1 FROM events e
+            WHERE e.family='lifecycle' AND e.stream_type='turn'
+              AND e.stream_id=? AND e.sequence>?
+              AND json_extract(e.event_json, '$.runAttemptId')=?
+              AND json_extract(e.event_json, '$.itemId')=?
+              AND json_extract(e.event_json, '$.type')=?
+              AND json_extract(e.event_json, ?)=?
+              AND json_extract(e.event_json, '$.payload.status')='cancelled'
+              AND EXISTS (
+                SELECT 1 FROM harness_observation_receipts r, json_each(r.event_ids_json) ref
+                WHERE r.turn_id=e.stream_id AND r.process_generation=?
+                  AND r.sequence>? AND ref.value=e.event_id
               )
-            );
-          });
-          if (!found) reject("Reply canonical request missing");
+            LIMIT 1
+          `).get(
+            this.selection.turnId,
+            requested.sequence,
+            origin.session.runAttemptId,
+            itemId,
+            approval ? "approval.decided" : "request.resolved",
+            approval ? "$.approvalId" : "$.requestId",
+            approval ? p.request.approvalId : p.requestId,
+            origin.session.processGeneration,
+            row.sequence,
+          );
+          if (withdrawn) return "already_consumed";
           const result = this.database
             .prepare(
               "INSERT INTO harness_reply_claims(turn_id,process_generation,request_sequence,origin_json) VALUES(?,?,?,?) ON CONFLICT(turn_id,process_generation,request_sequence) DO NOTHING",
