@@ -3,69 +3,127 @@ import {
   HarnessControlPlaneConflictError, PostgresCredentialStore, PostgresHarnessControlPlaneRepository,
   type SqlClient, type StoredHarnessInstance,
 } from "@repo/persistence";
-import type { HarnessSetupRequest } from "@repo/platform-protocol";
+import type {
+  HarnessOpenCodeGoQuotaRequest, HarnessOpenCodeGoQuotaResponse, HarnessSetupRequest,
+} from "@repo/platform-protocol";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
+import { getProviderEncryptionConfig } from "../providers/stores/ProviderEncryptionConfig";
+import { readOpenCodeGoUsage } from "./OpenCodeGoUsage";
 
 export interface HostedHarnessMetadataTransaction {
   readonly repository: PostgresHarnessControlPlaneRepository;
   setup(params: HarnessSetupRequest): Promise<StoredHarnessInstance>;
   connection(connectionId: string): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
   listOpenAiApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
+  listOpenCodeGoApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
 }
 export interface HostedHarnessControlPlane {
   within<T>(context: HostedHarnessOperationContext, operation: (ports: HostedHarnessMetadataTransaction) => Promise<T>): Promise<T>;
+  readOpenCodeGoQuota?(
+    context: HostedHarnessOperationContext,
+    params: HarnessOpenCodeGoQuotaRequest,
+  ): Promise<HarnessOpenCodeGoQuotaResponse>;
 }
 
-/** Each operation leases one client and one transaction. Repository transactions
- * use savepoints on that same pinned client; no repository or custody reader
- * escapes the lease callback. No credential SQL or decryption lives here. */
+type MetadataScope = Readonly<Omit<HostedHarnessOperationContext, "signal">>;
+
+/** Each metadata transaction owns one lease. Credential custody uses the
+ * canonical encrypted store and releases the lease before contacting Go. */
 export function createPostgresHostedHarnessControlPlane(
   env: Env,
   expectedEnvironmentId: string | null,
 ): HostedHarnessControlPlane {
-  return {
-    async within(context, operation) {
-      const scope = Object.freeze({ userId: context.userId, workspaceId: context.workspaceId, environmentId: context.environmentId });
-      if (expectedEnvironmentId === null)
-        throw new AppServerOperationError(503, "server_unavailable", "Hosted harness placement is unavailable");
-      if (scope.environmentId !== expectedEnvironmentId)
-        throw new AppServerOperationError(403, "unauthorized", "Hosted harness placement does not match");
-      context.signal.throwIfAborted();
-      try {
-        return await withBrainPersistenceRepository(env, undefined, (client) => client, (client) =>
-          client.transaction(async (tx: SqlClient) => {
-            const repository = new PostgresHarnessControlPlaneRepository(tx);
-            await repository.authorizeMetadataScopeWithin(tx, { scope, expectedEnvironmentId });
-            const connection = async (connectionTx: SqlClient, connectionId: string) => {
-              context.signal.throwIfAborted();
-              // The repository invokes this only for new setup commands.
-              const metadata = await repository.readConnectionMetadataWithin(
-                connectionTx, { scope, expectedEnvironmentId, connectionId },
-              );
-              context.signal.throwIfAborted();
-              return metadata;
-            };
-            context.signal.throwIfAborted();
-            const result = await operation({ repository,
-              setup: (params) => repository.setupInstance(scope, params, expectedEnvironmentId, connection),
-              connection: (connectionId) => connection(tx, connectionId),
-              listOpenAiApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "openai"),
-            });
-            context.signal.throwIfAborted();
-            return result;
-          }),
-        );
-      } catch (error) {
-        if (error instanceof AppServerOperationError) throw error;
-        if (error instanceof HarnessControlPlaneConflictError) {
-          if (error.code === "not_found") throw new AppServerOperationError(404, "not_found", "Owned harness configuration was not found");
-          if (error.code === "connection_unavailable") throw new AppServerOperationError(503, "server_unavailable", "Selected harness connection is unavailable");
-          throw new AppServerOperationError(409, "invalid_request", "Harness command conflicts with canonical configuration");
-        }
-        throw new AppServerOperationError(503, "server_unavailable", "Hosted harness metadata is unavailable");
+  async function withinAuthorizedTransaction<T>(
+    context: HostedHarnessOperationContext,
+    operation: (tx: SqlClient, repository: PostgresHarnessControlPlaneRepository, scope: MetadataScope) => Promise<T>,
+  ): Promise<T> {
+    const scope = Object.freeze({ userId: context.userId, workspaceId: context.workspaceId, environmentId: context.environmentId });
+    if (expectedEnvironmentId === null)
+      throw new AppServerOperationError(503, "server_unavailable", "Hosted harness placement is unavailable");
+    if (scope.environmentId !== expectedEnvironmentId)
+      throw new AppServerOperationError(403, "unauthorized", "Hosted harness placement does not match");
+    context.signal.throwIfAborted();
+    try {
+      return await withBrainPersistenceRepository(env, undefined, (client) => client, (client) =>
+        client.transaction(async (tx: SqlClient) => {
+          const repository = new PostgresHarnessControlPlaneRepository(tx);
+          await repository.authorizeMetadataScopeWithin(tx, { scope, expectedEnvironmentId });
+          context.signal.throwIfAborted();
+          const result = await operation(tx, repository, scope);
+          context.signal.throwIfAborted();
+          return result;
+        }),
+      );
+    } catch (error) {
+      if (error instanceof AppServerOperationError) throw error;
+      if (error instanceof HarnessControlPlaneConflictError) {
+        if (error.code === "not_found") throw new AppServerOperationError(404, "not_found", "Owned harness configuration was not found");
+        if (error.code === "connection_unavailable") throw new AppServerOperationError(503, "server_unavailable", "Selected harness connection is unavailable");
+        throw new AppServerOperationError(409, "invalid_request", "Harness command conflicts with canonical configuration");
       }
+      throw new AppServerOperationError(503, "server_unavailable", "Hosted harness metadata is unavailable");
+    }
+  }
+
+  return {
+    within(context, operation) {
+      return withinAuthorizedTransaction(context, async (tx, repository, scope) => {
+        const connection = async (connectionTx: SqlClient, connectionId: string) => {
+          context.signal.throwIfAborted();
+          const metadata = await repository.readConnectionMetadataWithin(
+            connectionTx,
+            { scope, expectedEnvironmentId: scope.environmentId, connectionId },
+          );
+          context.signal.throwIfAborted();
+          return metadata;
+        };
+        return operation({
+          repository,
+          setup: (params) => repository.setupInstance(scope, params, scope.environmentId, connection),
+          connection: (connectionId) => connection(tx, connectionId),
+          listOpenAiApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "openai"),
+          listOpenCodeGoApiKeyConnections: () => PostgresCredentialStore.listOpenCodeGoApiKeyConnectionsWithin(tx, scope),
+        });
+      });
+    },
+    async readOpenCodeGoQuota(context, params) {
+      const originalContext = Object.freeze({ ...context });
+      const { workspaceId, environmentId, connectionId } = params;
+      if (workspaceId !== originalContext.workspaceId || environmentId !== originalContext.environmentId)
+        throw new AppServerOperationError(403, "unauthorized", "Hosted harness placement does not match");
+      const { selected, apiKey } = await withinAuthorizedTransaction(originalContext, async (tx, _, scope) => {
+        const selected = await PostgresCredentialStore.readOpenCodeGoApiKeyReferenceWithin(tx, scope, connectionId);
+        if (!selected)
+          throw new AppServerOperationError(404, "not_found", "Saved OpenCode Go key was not found");
+        const encryption = getProviderEncryptionConfig(env as unknown as Record<string, unknown>);
+        const credentials = new PostgresCredentialStore(
+          tx, scope.userId, scope.workspaceId, encryption.masterKey, encryption.keyVersion, encryption.previousMasterKey,
+        );
+        const acquired = await credentials.acquireConnection(selected.acquisition);
+        if (
+          !acquired || acquired.record.workspaceId !== scope.workspaceId ||
+          acquired.record.credentialKind !== "api_key" ||
+          (acquired.record.connectionConfig !== undefined) !== selected.hasConnectionConfig ||
+          (acquired.record.connectionConfig && acquired.record.connectionConfig.providerId !== "opencode-go") ||
+          acquired.secret.type !== "api_key"
+        )
+          throw new AppServerOperationError(503, "server_unavailable", "Selected OpenCode Go key is unavailable");
+        return { selected, apiKey: acquired.secret.apiKey };
+      });
+
+      const result = await readOpenCodeGoUsage(apiKey, originalContext.signal);
+      await withinAuthorizedTransaction(originalContext, async (tx, _, scope) => {
+        const current = await PostgresCredentialStore.readOpenCodeGoApiKeyReferenceWithin(tx, scope, connectionId);
+        if (
+          !current || current.hasConnectionConfig !== selected.hasConnectionConfig ||
+          current.acquisition.ownerGeneration !== selected.acquisition.ownerGeneration ||
+          current.acquisition.tokenMaterialVersion !== selected.acquisition.tokenMaterialVersion
+        )
+          throw new AppServerOperationError(503, "server_unavailable", "Selected OpenCode Go key changed during the check");
+      });
+      return { workspaceId, environmentId, connectionId, ...result };
     },
   };
 }

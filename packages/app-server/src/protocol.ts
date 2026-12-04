@@ -1,4 +1,5 @@
 import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
+import { HarnessOpenCodeGoQuotaRequestSchema, HarnessOpenCodeGoQuotaResponseSchema } from "@repo/platform-protocol";
 import { BYOKPreferenceSchema, BYOKPreferencesUpdateRequestSchema, BYOKResolutionSchema, BYOKResolveRequestSchema } from "@repo/shared-types";
 import { BYOKCredentialSchema, BYOKCredentialConnectRequestSchema, BYOKCredentialUpdateRequestSchema, BYOKCredentialValidateRequestSchema, BYOKCredentialValidateResponseSchema } from "@repo/shared-types";
 import {
@@ -499,6 +500,7 @@ const GitPullRequestParamsSchema = GitRequestContextSchema.extend({
 
 export const AppServerMethodSchema = z.enum([
   "harness/connections/list",
+  "harness/opencode-go/quota",
   "harness/setup",
   "harness/status",
   "harness/models",
@@ -604,6 +606,7 @@ const AppServerRequestShape = {
 
 export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("harness/connections/list"), params: HarnessConnectionsListRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("harness/opencode-go/quota"), params: HarnessOpenCodeGoQuotaRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/setup"), params: HarnessSetupRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/status"), params: HarnessStatusRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/models"), params: HarnessModelsRequestSchema }).strict(),
@@ -705,6 +708,7 @@ export type AppServerMethod = z.infer<typeof AppServerMethodSchema>;
 
 export const AppServerResultSchemas = {
   "harness/connections/list": HarnessConnectionsListResponseSchema,
+  "harness/opencode-go/quota": HarnessOpenCodeGoQuotaResponseSchema,
   "harness/setup": HarnessSetupResponseSchema,
   "harness/status": HarnessStatusResponseSchema,
   "harness/models": HarnessModelsResponseSchema,
@@ -806,6 +810,7 @@ export const AppServerResultSchemas = {
 
 export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("harness/connections/list", AppServerResultSchemas["harness/connections/list"]),
+  success("harness/opencode-go/quota", AppServerResultSchemas["harness/opencode-go/quota"]),
   success("harness/setup", AppServerResultSchemas["harness/setup"]),
   success("harness/status", AppServerResultSchemas["harness/status"]),
   success("harness/models", AppServerResultSchemas["harness/models"]),

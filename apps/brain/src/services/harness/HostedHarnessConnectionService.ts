@@ -2,6 +2,7 @@ import type { HarnessOperations } from "@legioncode/app-server/server";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
   HarnessConnectionsListResponseSchema, HarnessInstanceStatusSchema, HarnessModelsResponseSchema,
+  HarnessOpenCodeGoQuotaResponseSchema,
   HarnessSelectionResponseSchema, HarnessSetupResponseSchema, HarnessStatusResponseSchema,
   type HarnessInstanceStatus,
 } from "@repo/platform-protocol";
@@ -14,8 +15,8 @@ type ContextualOperations = {
   [Method in keyof HostedOperations]: (context: HostedHarnessOperationContext, input: Parameters<HostedOperations[Method]>[0]) => ReturnType<HostedOperations[Method]>;
 };
 
-/** Configured metadata only. Account, model catalog and host observations have
- * not been supplied, so this consumer cannot attest readiness or launch work. */
+/** Configuration and explicit allowance reads. Execution readiness requires
+ * independent host and model evidence. */
 export function createHostedHarnessConnectionService(controlPlane: HostedHarnessControlPlane): ContextualOperations {
   const scope = (context: HostedHarnessOperationContext) => ({
     userId: context.userId, workspaceId: context.workspaceId, environmentId: context.environmentId,
@@ -40,25 +41,38 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         workspaceId: context.workspaceId,
         environmentId: context.environmentId,
         harness: params.harness ?? null,
+        ...(params.providerId === undefined ? {} : { providerId: params.providerId }),
         observedAt: new Date().toISOString(),
       };
+      const providerId = params.providerId ?? "openai";
+      const list = params.providerId === "opencode-go"
+        ? ports.listOpenCodeGoApiKeyConnections
+        : ports.listOpenAiApiKeyConnections;
       if (
         (params.harness !== "codex" && params.harness !== "opencode") ||
-        !ports.listOpenAiApiKeyConnections
+        !list
       ) {
         return HarnessConnectionsListResponseSchema.parse({
           ...resultScope, connections: [], availability: "unavailable",
           reason: "This harness does not have an eligible saved connection route in Cloud",
         });
       }
-      const saved = await ports.listOpenAiApiKeyConnections();
+      const saved = await list.call(ports);
       return HarnessConnectionsListResponseSchema.parse({
         ...resultScope, availability: "available", reason: null,
         connections: saved.map(({ connectionId, label }) => ({
-          connectionId, label, providerId: "openai", credentialKind: "api_key", status: "saved",
+          connectionId, label, providerId, credentialKind: "api_key", status: "saved",
         })),
       });
     }),
+    checkOpenCodeGoQuota: async (context, params) => {
+      if (!controlPlane.readOpenCodeGoQuota) {
+        throw new AppServerOperationError(503, "server_unavailable", "OpenCode Go allowance is unavailable");
+      }
+      return HarnessOpenCodeGoQuotaResponseSchema.parse(
+        await controlPlane.readOpenCodeGoQuota(context, params),
+      );
+    },
     setup: (context, params) => controlPlane.within(context, async (ports) => {
       // The canonical command receipt wins before any current credential observation.
       const stored = await ports.setup(params);
