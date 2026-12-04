@@ -5,7 +5,7 @@ import {
   type ThreadId,
   type WorkspaceId,
 } from "@repo/platform-protocol";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 interface Props {
   client: Pick<AppServerClient, "getProviderSelection">;
@@ -13,8 +13,10 @@ interface Props {
   threadId: ThreadId;
   busy: boolean;
   isHidden?: boolean;
+  showNativeRoute?: boolean;
+  recoveredPrompt?: { clientRequestId: string; prompt: string } | null;
   submissionUnavailableReason?: string;
-  onSubmit: (prompt: string) => Promise<boolean>;
+  onSubmit: (prompt: string, provider: NonNullable<Selection>) => Promise<boolean>;
   onStop?: () => Promise<void>;
   onOpenSettings: () => void;
   providerRevision: number;
@@ -34,6 +36,8 @@ function ThreadComposer({
   threadId,
   busy,
   isHidden = false,
+  showNativeRoute = true,
+  recoveredPrompt,
   submissionUnavailableReason,
   onSubmit,
   onStop,
@@ -51,6 +55,12 @@ function ThreadComposer({
   } | null>(null);
   const submittingRequest = useRef(false);
   const stoppingRequest = useRef(false);
+
+  useLayoutEffect(() => {
+    if (recoveredPrompt) {
+      setInput((current) => current === recoveredPrompt.prompt ? "" : current);
+    }
+  }, [recoveredPrompt]);
 
   useEffect(() => {
     let active = true;
@@ -105,7 +115,7 @@ function ThreadComposer({
         showContextWindowUsage={false}
         submissionUnavailableReason={unavailable}
         attachmentsAvailable={false}
-        renderModelPicker={() => (
+        renderModelPicker={() => showNativeRoute ? (
           <button
             type="button"
             onClick={onOpenSettings}
@@ -121,7 +131,7 @@ function ThreadComposer({
               ? `${selection.providerId} / ${selection.modelId}`
               : "Select model"}
           </button>
-        )}
+        ) : null}
         providerNotice={
           unavailable ? undefined : (
             <p className="text-xs text-zinc-500">
@@ -137,6 +147,7 @@ function ThreadComposer({
             isHidden ||
             attachments?.imageAttachments.length ||
             unavailable ||
+            !selection ||
             busy ||
             submittingRequest.current ||
             !input.trim()
@@ -147,7 +158,7 @@ function ThreadComposer({
           setSubmitting(true);
           setError(null);
           try {
-            const accepted = await onSubmit(prompt);
+            const accepted = await onSubmit(prompt, selection);
             if (accepted)
               setInput((current) => (current === prompt ? "" : current));
             return accepted;
