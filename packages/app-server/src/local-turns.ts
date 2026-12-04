@@ -322,13 +322,13 @@ export class LocalTurnService {
       preparation.binding = binding;
       this.resources.assertAcceptingAdmission();
       const selection = await this.options.providers.getSelection();
+      assertProviderSelection(selection, params.expectedSelection);
       if (!selection)
         throw new AppServerOperationError(
           409,
           "conflict",
           "Select a protected provider and model before starting a turn",
         );
-      assertProviderSelection(selection, params.expectedSelection);
       const model = captureLocalTurnModel(
         await this.options.providers.getModel(selection.providerId, selection.modelId),
         selection,
