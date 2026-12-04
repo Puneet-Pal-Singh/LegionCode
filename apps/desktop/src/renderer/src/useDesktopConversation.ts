@@ -14,7 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 const HISTORY_PAGE_SIZE = 25;
 const REPLAY_CONCURRENCY = 2;
-type ProviderSelection = NonNullable<LocalTurnStartParams["expectedSelection"]>;
+type ProviderSelection = NonNullable<Awaited<ReturnType<AppServerClient["getProviderSelection"]>>>;
 type PendingRequest = Pick<LocalTurnStartParams, "prompt" | "clientRequestId"> & {
   expectedSelection: ProviderSelection;
 };
@@ -114,8 +114,15 @@ export function useDesktopConversation(
       if (controller.signal.aborted) return;
       setProjections(saved);
       setNextCursor(followingCursor);
-      if (history.some((item) => item.clientRequestId === pendingRequest.current?.clientRequestId)) {
-        pendingRequest.current = null;
+      const pending = pendingRequest.current;
+      if (pending) {
+        const receipt = history.find((item) => item.clientRequestId === pending.clientRequestId);
+        if (receipt) {
+          assertReceiptMatchesPrompt(receipt, pending);
+          pendingRequest.current = null;
+        } else {
+          setError("Prompt delivery is still unconfirmed. Reload saved history to check its receipt.");
+        }
       }
       setAdmissions(history);
       commandPending.current = history.some((item) => !saved[item.turn.id]?.terminal);
@@ -161,24 +168,23 @@ export function useDesktopConversation(
   async function submit(prompt: string, provider: ProviderSelection): Promise<boolean> {
     const controller = scope.current;
     if (!enabled || !scopeMatches || !controller || controller.signal.aborted || commandPending.current || !historyReady || loading || nextCursor !== null || unsettled) return false;
-    const retryingUnconfirmedRequest = pendingRequest.current !== null;
-    const expectedSelection = pendingRequest.current?.expectedSelection ?? {
+    if (pendingRequest.current) {
+      setError("Prompt delivery is unconfirmed. Reload saved history to check the earlier prompt.");
+      return false;
+    }
+    const expectedSelection = {
       providerId: provider.providerId, modelId: provider.modelId,
     };
     // Local contract rejection must never claim a delivery identity or alter
     // conversation errors. Post-dispatch failures below remain unconfirmed.
     const params = LocalTurnStartParamsSchema.safeParse({
       workspaceId: thread.workspaceId, threadId: thread.id,
-      prompt, expectedSelection, clientRequestId: pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
+      prompt, expectedSelection, clientRequestId: crypto.randomUUID(),
     });
     if (!params.success) {
       throw new Error(params.error.issues[0]?.message ?? "Update the prompt before sending.");
     }
-    if (pendingRequest.current && pendingRequest.current.prompt !== params.data.prompt) {
-      setError("The previous prompt is unconfirmed. Retry its unchanged draft or reload saved history first.");
-      return false;
-    }
-    const request = pendingRequest.current ?? {
+    const request = {
       prompt: params.data.prompt, clientRequestId: params.data.clientRequestId, expectedSelection,
     };
     pendingRequest.current = request;
@@ -190,7 +196,7 @@ export function useDesktopConversation(
       const admission = await client.startTurn(params.data);
       if (controller.signal.aborted || scope.current !== controller) return false;
       assertScope(admission, thread);
-      if (admission.clientRequestId !== request.clientRequestId) throw new Error("Admission request changed");
+      assertReceiptMatchesPrompt(admission, request);
       const visible = admissions.some((item) => item.turn.id === admission.turn.id) ? admissions : [...admissions, admission].slice(-HISTORY_PAGE_SIZE);
       const visibleIds = new Set<string>(visible.map((item) => item.turn.id));
       setAdmissions(visible);
@@ -200,32 +206,31 @@ export function useDesktopConversation(
       return true;
     } catch (error) {
       if (!controller.signal.aborted && scope.current === controller) {
-        // This boundary rejection proves only the current attempt was not dispatched.
-        // An earlier uncertain attempt can still have admitted the same identity.
+        // These fresh rejections occur before dispatch. Any uncertain outcome
+        // retains the original identity for saved history reconciliation.
         const operationCode = error instanceof AppServerClientError &&
           error.code === "server_error" && error.serverError &&
           "operationCode" in error.serverError
           ? error.serverError.operationCode : null;
         if (operationCode === "local_harness_execution_unavailable") {
           onHarnessUnavailable?.();
-          if (!retryingUnconfirmedRequest &&
-              pendingRequest.current?.clientRequestId === request.clientRequestId) {
+          if (pendingRequest.current?.clientRequestId === request.clientRequestId) {
             pendingRequest.current = null;
             throw new Error("The saved agent is unavailable on This Mac. Your draft is still here.");
           }
         }
-        if (operationCode === "local_provider_selection_changed" && !retryingUnconfirmedRequest &&
+        if (operationCode === "local_provider_selection_changed" &&
             pendingRequest.current?.clientRequestId === request.clientRequestId) {
           pendingRequest.current = null;
           throw new Error("The selected model changed before delivery. Open Settings to refresh the model and retry your draft.");
         }
-        if (!retryingUnconfirmedRequest && error instanceof AppServerClientError && error.code === "server_error" && error.serverCode === "protocol_incompatible") {
+        if (error instanceof AppServerClientError && error.code === "server_error" && error.serverCode === "protocol_incompatible") {
           if (pendingRequest.current?.clientRequestId === request.clientRequestId) {
             pendingRequest.current = null;
             throw new Error("The local runtime needs a compatible Desktop connection. Copy your draft and restart Desktop before retrying.");
           }
         }
-        setError("Prompt delivery is unconfirmed. Retry the unchanged draft using the same request identity, or reload saved history.");
+        setError("Prompt delivery is unconfirmed. Reload saved history to check the earlier prompt.");
       }
       return false;
     } finally {
@@ -272,7 +277,7 @@ export function useDesktopConversation(
     projections: enabled && scopeMatches ? projections : {},
     loading: enabled && (loading || !scopeMatches), error: enabled && scopeMatches ? error ?? liveError : null, continuation: enabled && scopeMatches ? continuation : null,
     busy: enabled && (!scopeMatches || !historyReady || loading || nextCursor !== null || delivering || unsettled),
-    hasUnconfirmedRequest: scopeMatches && pendingRequest.current !== null,
+    hasUnconfirmedRequest: scopeMatches && !delivering && pendingRequest.current !== null,
     nextPage: enabled && nextCursor && historyReady && !loading ? () => setAfterCursor(nextCursor) : null,
     firstPage: enabled && afterCursor !== null ? () => setAfterCursor(null) : null,
     hasNewerPages: enabled && nextCursor !== null,
@@ -286,5 +291,15 @@ export function useDesktopConversation(
 function assertScope(admission: TurnAdmission, thread: Thread): void {
   if (admission.run.workspaceId !== thread.workspaceId || admission.run.threadId !== thread.id || admission.turn.threadId !== thread.id || admission.turn.runId !== admission.run.id) {
     throw new Error("Local admission does not belong to the selected thread");
+  }
+}
+
+function assertReceiptMatchesPrompt(admission: TurnAdmission, request: PendingRequest): void {
+  if (admission.clientRequestId !== request.clientRequestId ||
+      admission.userMessage.type !== "user_message" ||
+      admission.userMessage.content.text !== request.prompt ||
+      admission.run.providerId !== request.expectedSelection.providerId ||
+      admission.run.modelId !== request.expectedSelection.modelId) {
+    throw new Error("Saved admission does not match the submitted prompt and route");
   }
 }

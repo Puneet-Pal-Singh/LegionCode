@@ -14,7 +14,6 @@ interface Props {
   busy: boolean;
   isHidden?: boolean;
   showNativeRoute?: boolean;
-  hasUnconfirmedRequest?: boolean;
   submissionUnavailableReason?: string;
   onSubmit: (prompt: string, provider: NonNullable<Selection>) => Promise<boolean>;
   onStop?: () => Promise<void>;
@@ -37,7 +36,6 @@ function ThreadComposer({
   busy,
   isHidden = false,
   showNativeRoute = true,
-  hasUnconfirmedRequest = false,
   submissionUnavailableReason,
   onSubmit,
   onStop,
@@ -82,9 +80,6 @@ function ThreadComposer({
   const unavailable =
     submissionUnavailableReason ??
     (submitting ? "Confirming message delivery…" : undefined) ??
-    (hasUnconfirmedRequest && route?.client === client && !selection
-      ? "Reload saved history to check the earlier prompt."
-      : undefined) ??
     (route?.client !== client
       ? "Loading the selected provider and model…"
       : route.error) ??

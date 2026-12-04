@@ -74,21 +74,14 @@ function SelectedConversation({
     execution.available && admission && projection && pendingApproval,
   );
   const unavailableReason =
-    thread.status === "archived"
-      ? "Unarchive this task before sending a message."
-      : !execution.available
-        ? execution.reason
-        : conversation.loading
-          ? "Loading saved conversation before sending."
-          : conversation.error && !conversation.hasUnconfirmedRequest
-            ? "Reload saved history before sending another message."
-            : conversation.hasNewerPages
-              ? "Load newer turns before sending another message."
-              : agent.changing
-                ? "Saving the agent selection…"
-                : !conversation.hasUnconfirmedRequest
-                  ? routeUnavailable ?? undefined
-                  : undefined;
+    (thread.status === "archived" ? "Unarchive this task before sending a message." : undefined) ??
+    (!execution.available ? execution.reason : undefined) ??
+    (conversation.loading ? "Loading saved conversation before sending." : undefined) ??
+    (conversation.hasUnconfirmedRequest ? "Reload saved history to check the earlier prompt." : undefined) ??
+    (conversation.error ? "Reload saved history before sending another message." : undefined) ??
+    (conversation.hasNewerPages ? "Load newer turns before sending another message." : undefined) ??
+    (agent.changing ? "Saving the agent selection…" : undefined) ??
+    routeUnavailable ?? undefined;
 
   return (
     <section
@@ -220,7 +213,6 @@ function SelectedConversation({
             <DesktopComposer
               isHidden={isApprovalVisible}
               showNativeRoute={agent.state === "ready" && !selectedHarness && !conversation.hasUnconfirmedRequest}
-              hasUnconfirmedRequest={conversation.hasUnconfirmedRequest}
               client={client}
               workspaceId={thread.workspaceId}
               threadId={thread.id}
