@@ -12,6 +12,16 @@ export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
 
+export const DesktopCodexSignInStatusSchema = z.union([
+  z.object({ state: z.enum(["not_found", "unavailable"]) }).strict(),
+  z.object({
+    state: z.enum(["chatgpt", "api_key", "signed_out"]),
+    version: z.string().max(48).regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u),
+  }).strict(),
+]);
+
+export type DesktopCodexSignInStatus = z.infer<typeof DesktopCodexSignInStatusSchema>;
+
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
   status: z.enum(["present", "missing", "unavailable"]),
@@ -21,6 +31,7 @@ export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", 
   z.object({ operation: z.literal("save"), request: BYOKConnectRequestSchema }).strict(),
   z.object({ operation: z.literal("delete"), providerId: ProviderIdSchema }).strict(),
   z.object({ operation: z.literal("list") }).strict(),
+  z.object({ operation: z.literal("codex-sign-in-status") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),
 ]);
 
@@ -28,6 +39,7 @@ export const DesktopCredentialResultSchema = z.union([
   z.object({ ok: z.literal(true) }).strict(),
   DesktopCredentialStatusSchema,
   z.array(DesktopCredentialStatusSchema),
+  z.object({ codexSignIn: DesktopCodexSignInStatusSchema }).strict(),
 ]);
 
 export type DesktopCredentialStatus = z.infer<typeof DesktopCredentialStatusSchema>;
