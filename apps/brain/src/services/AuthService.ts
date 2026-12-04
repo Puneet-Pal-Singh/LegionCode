@@ -117,14 +117,12 @@ export async function createGitHubOAuthSession(
   input: CreateGitHubOAuthSessionInput,
 ): Promise<CreatedGitHubOAuthSession> {
   const now = new Date();
-  const token = generateOpaqueSessionToken();
-  const sessionHash = await hashSessionToken(token);
+  const { token, sessionHash, expiresAt } = await createOpaqueSessionCredentials(now);
   const tokenFingerprint = await hashSecret(input.accessToken);
   const tokenExpiresAt = resolveTokenExpiresAt(
     input.tokenExpiresInSeconds,
     now,
   );
-  const sessionExpiresAt = new Date(now.getTime() + AUTH_SESSION_TTL_MS);
 
   const record = await withIdentitySessionRepository(env, (repository) =>
     repository.createGitHubSession({
@@ -138,7 +136,7 @@ export async function createGitHubOAuthSession(
       scopes: input.scopes,
       tokenExpiresAt: tokenExpiresAt?.toISOString() ?? null,
       sessionHash,
-      sessionExpiresAt: sessionExpiresAt.toISOString(),
+      sessionExpiresAt: expiresAt,
       now: now.toISOString(),
     }),
   );
@@ -269,14 +267,36 @@ async function withIdentitySessionRepository<T>(
     return await callback(env.AUTH_IDENTITY_REPOSITORY);
   }
 
+  return await withAuthPostgresClient(env, (client) =>
+    callback(new PostgresIdentitySessionRepository(client)),
+  );
+}
+
+export async function withAuthPostgresClient<T>(
+  env: Env,
+  callback: (client: SqlClient) => Promise<T>,
+): Promise<T> {
   const databaseConfig = readBrainDatabaseConfig(env);
   return await withPostgresSqlClient(
     databaseConfig.connectionString,
     async (client) => {
       await runAutomaticMigrations(databaseConfig.migrationsMode, client);
-      return await callback(new PostgresIdentitySessionRepository(client));
+      return await callback(client);
     },
   );
+}
+
+export async function createOpaqueSessionCredentials(now: Date): Promise<{
+  token: string;
+  sessionHash: string;
+  expiresAt: string;
+}> {
+  const token = generateOpaqueSessionToken();
+  return {
+    token,
+    sessionHash: await hashSessionToken(token),
+    expiresAt: new Date(now.getTime() + AUTH_SESSION_TTL_MS).toISOString(),
+  };
 }
 
 function readBrainDatabaseConfig(env: Env): WorkerDatabaseConfig {
