@@ -370,6 +370,9 @@ export class LocalTurnService {
         // Candidate preparation has not called the sole atomic admission owner.
         throw new AppServerOperationError(503, "server_unavailable", "Image attachments are unavailable", "local_image_unavailable", false);
       }
+      if (params.harnessSelection && !isDeepStrictEqual(candidate.run.harnessSelection, params.harnessSelection)) {
+        throw localHarnessExecutionUnavailable();
+      }
       this.resources.assertAcceptingAdmission();
       // Construct ports before admission; providers execute only through execute().
       let predecessorTurnId: TurnId | null = null;
