@@ -350,17 +350,21 @@ export class LocalTurnAdmissions {
   }
 }
 
-function requestFingerprint({ run, turn, userMessage }: TurnAdmission): string {
+function requestFingerprint(admission: TurnAdmission): string {
+  const { run, turn, userMessage } = admission;
+  const nativeCapture = run.harnessSelection?.selection === null && !isDelegated(admission)
+    ? { harnessSelection: run.harnessSelection } : {};
   return createHash("sha256").update(createStableEventFingerprint({
     workspaceId: run.workspaceId, threadId: run.threadId, userId: run.userId,
     mode: run.mode, providerId: run.providerId, modelId: run.modelId,
     permissionProfileId: run.permissionProfileId, executionCapability: run.executionCapability ?? "repository",
     parentTurnId: turn.parentTurnId, parentItemId: userMessage.parentItemId, branchId: userMessage.branchId,
     content: userMessage.content,
+    ...nativeCapture,
   })).digest("hex");
 }
 function corrupt(message: string): LocalPersistenceError { return new LocalPersistenceError("corrupt", message); }
 function isDelegated(admission: TurnAdmission): boolean {
-  return ("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) ||
+  return admission.run.harnessSelection?.selection != null ||
     (admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection !== undefined);
 }
