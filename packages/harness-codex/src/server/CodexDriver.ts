@@ -141,7 +141,7 @@ export class CodexDriver implements HarnessDriver {
     let startIssued = false;
     let terminal = false;
     let terminalPayloadFingerprint: string | null = null;
-    let accountVerified = false;
+    let accountVerificationStarted = false;
     let finalOutput = "";
     let executing = false;
     let pendingBytes = 0;
@@ -238,7 +238,7 @@ export class CodexDriver implements HarnessDriver {
       }
       if (
         method === "model/rerouted" ||
-        (accountVerified &&
+        (accountVerificationStarted &&
           (method === "account/updated" ||
             method === "account/gatewayOAuth/changed"))
       ) {
@@ -470,16 +470,18 @@ export class CodexDriver implements HarnessDriver {
     });
     const native = new CodexNativeSession(transport);
     const accountReader = new CodexUsageReader(transport);
-    const verifyPayer = async () => {
-      await authentication.verify(accountReader);
-      accountVerified = true;
+    const verifyPayer = () => {
+      // The transport can deliver an account update in the same stdout chunk
+      // as the read response, before the response promise resumes.
+      accountVerificationStarted = true;
+      return authentication.verify(accountReader);
     };
     // Process exit can precede buffered stdout and its final queued terminal.
     // Only a natural frame-complete EOF followed by the ordered ACK drain may
     // decide that the terminal was absent. Neither exit nor local close proves it.
     let closureInspection: Promise<void> | undefined;
     function canDrainInputFailure(): boolean {
-      return !stopped && !signal.aborted && accountVerified && startIssued;
+      return !stopped && !signal.aborted && startIssued;
     }
     function inspectClosedOutput(): Promise<void> {
       if (!closureInspection) {
