@@ -44,6 +44,7 @@ export {
   type HarnessConnectionSettingsClient,
   type HarnessConnectionSettingsProps,
 } from "./harness/HarnessConnectionSettings.js";
+export { OpenCodeGoAllowance } from "./harness/OpenCodeGoAllowance.js";
 export type {
   HarnessConnectionLoader,
   HarnessConnectionOption,

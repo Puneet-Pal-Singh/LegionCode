@@ -118,7 +118,8 @@ export class ProviderConfigService {
       return getAxisDiscoveredModels().find(model => model.id === modelId) ?? null;
     const cached = await this.options.modelCacheStore.getModelCache(selected);
     if (!cached || cached.providerId !== selected || Date.parse(cached.expiresAt) <= Date.now() || !Number.isFinite(Date.parse(cached.expiresAt))) return null;
-    return cached.models.find(model => model.id === modelId) ?? null;
+    const model = cached.models.find(model => model.id === modelId);
+    return model ? this.projectReasoningOptions(model) : null;
   }
 
   async getConnections(): Promise<ProviderConnectionsResponse> {
@@ -275,7 +276,24 @@ export class ProviderConfigService {
     query: BYOKDiscoveredProviderModelsQuery,
   ): Promise<BYOKDiscoveredProviderModelsResponse> {
     await this.ensureStorageReady();
-    return this.getCatalogService().getDiscoveredModels(providerId, query);
+    const response = await this.getCatalogService().getDiscoveredModels(providerId, query);
+    return { ...response, models: response.models.map((model) => this.projectReasoningOptions(model)) };
+  }
+
+  private projectReasoningOptions(model: BYOKDiscoveredProviderModel): BYOKDiscoveredProviderModel {
+    const { capabilities } = model;
+    if (!capabilities?.reasoningEfforts) return model;
+
+    const transport = model.runtimeRoute?.transport;
+    const adapterFamily = transport === undefined
+      ? this.registryService.getProvider(model.providerId)?.adapterFamily
+      : undefined;
+    const supportsEffort = transport === undefined
+      ? adapterFamily !== "anthropic-native" && adapterFamily !== "google-native"
+      : transport === "openai-responses" || transport === "openai-chat-completions";
+    if (supportsEffort) return model;
+
+    return { ...model, capabilities: { ...capabilities, reasoningEfforts: undefined } };
   }
 
   async refreshDiscoveredModels(

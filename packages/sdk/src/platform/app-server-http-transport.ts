@@ -55,17 +55,26 @@ export function createAppServerHttpTransport(
   const baseUrl = normalizeBaseUrl(options.baseUrl);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
 
-  const requestWithMetadata = async (
+  const performRequest = async (
       envelope: AppServerRequest,
-      serializedEnvelope?: string,
-      onResponse?: (metadata: AppServerHttpResponseMetadata) => void,
-      beforeSend?: (serializedEnvelope: string) => string,
+      {
+        serializedEnvelope,
+        onResponse,
+        beforeSend,
+        signal,
+      }: {
+        serializedEnvelope?: string;
+        onResponse?: (metadata: AppServerHttpResponseMetadata) => void;
+        beforeSend?: (serializedEnvelope: string) => string;
+        signal?: AbortSignal;
+      } = {},
     ): Promise<{ payload: unknown; metadata: AppServerHttpResponseMetadata }> => {
       const controller = new AbortController();
       let timedOut = false;
       const abort = () => controller.abort();
       options.signal?.addEventListener("abort", abort, { once: true });
-      if (options.signal?.aborted) controller.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      if (options.signal?.aborted || signal?.aborted) controller.abort();
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
@@ -182,20 +191,22 @@ export function createAppServerHttpTransport(
         if (timedOut) {
           throw new AppServerTransportError("timeout", "App Server request timed out");
         }
-        if (options.signal?.aborted) {
+        if (options.signal?.aborted || signal?.aborted) {
           throw new AppServerTransportError("aborted", "App Server request was aborted");
         }
         throw new AppServerTransportError("transport", "App Server is unreachable", undefined, undefined, error);
       } finally {
         if (timeout !== null) clearTimeout(timeout);
         options.signal?.removeEventListener("abort", abort);
+        signal?.removeEventListener("abort", abort);
       }
     };
 
   return {
-    request: async (envelope: AppServerRequest): Promise<unknown> =>
-      (await requestWithMetadata(envelope)).payload,
-    requestWithMetadata,
+    request: async (envelope, _serializedEnvelope, signal): Promise<unknown> =>
+      (await performRequest(envelope, { signal })).payload,
+    requestWithMetadata: (envelope, serializedEnvelope, onResponse, beforeSend) =>
+      performRequest(envelope, { serializedEnvelope, onResponse, beforeSend }),
   };
 }
 

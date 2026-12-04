@@ -1,6 +1,7 @@
 import { AppServerOperationError, type HarnessOperations } from "@legioncode/app-server/server";
 import {
   HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema,
+  HarnessOpenCodeGoQuotaRequestSchema,
   HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema, WorkspaceScopeIdSchema,
 } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
@@ -35,6 +36,10 @@ export function composeHostedHarnessOperations(
         throw new AppServerOperationError(400, "invalid_request", "Cloud connection inventory requires a workspace and harness");
       }
       return service.listConnections(context({ workspaceId: workspace.data, environmentId: params.environmentId }), params);
+    },
+    checkOpenCodeGoQuota: (input) => {
+      const params = HarnessOpenCodeGoQuotaRequestSchema.parse(input);
+      return service.checkOpenCodeGoQuota(context(params), params);
     },
     setup: (input) => { const params = HarnessSetupRequestSchema.parse(input); return service.setup(context(params), params); },
     status: (input) => { const params = HarnessStatusRequestSchema.parse(input); return service.status(context(params), params); },

@@ -25,6 +25,7 @@ import type { SettingsSection } from "../../lib/settings-dialog-events.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
 import {
   HarnessConnectionSettings,
+  OpenCodeGoAllowance,
   ProviderIcon,
   type HarnessConnectionLoader,
   type HarnessConnectionSettingsProps,
@@ -42,7 +43,7 @@ const WEB_PROVIDER_POLICY = resolveWebProviderProductPolicy();
 const DISCONNECT_TOAST_DURATION_MS = 4_000;
 
 type HarnessConnectionSettingsClientWithInventory =
-  NonNullable<HarnessConnectionSettingsProps["client"]> & Pick<AppServerClient, "listHarnessConnections">;
+  NonNullable<HarnessConnectionSettingsProps["client"]> & Pick<AppServerClient, "listHarnessConnections" | "checkOpenCodeGoQuota">;
 
 interface SettingsDialogProps {
   isOpen: boolean;
@@ -459,6 +460,17 @@ export function SettingsDialog({
 
               {activeSection === "general" ? <>
                 <div ref={mountHarnessSettings} />
+                {harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota &&
+                  harnessAccountId && harnessScope ? (
+                    <OpenCodeGoAllowance
+                      key={JSON.stringify([harnessAccountId, harnessScope.workspaceId, harnessScope.environmentId])}
+                      client={harnessClient}
+                      scope={harnessScope}
+                      onOpenProviders={workspaceId === harnessScope.workspaceId
+                        ? () => handleSectionSelect("connect")
+                        : undefined}
+                    />
+                  ) : null}
                 <SettingsGeneralPanel />
               </> : null}
 

@@ -8,8 +8,10 @@ import {
   ItemIdSchema,
   LocalTurnConfigurationSchema,
   ContentDigestSchema,
+  HarnessAdmissionSelectionSchema,
   createTurnId,
   createRunAttemptId,
+  type HarnessAdmissionSelection,
   type Run,
   type Thread,
   type WorkspaceId,
@@ -29,6 +31,7 @@ export interface LocalTurnAdmissionInput {
   readonly permissionProfileId: Run["permissionProfileId"];
   readonly configuration?: LocalTurnConfiguration;
   readonly imageFingerprint?: string;
+  readonly harnessSelection?: HarnessAdmissionSelection;
 }
 
 /** Runtime creates initial product records; callers supply trusted selection and identities. */
@@ -39,6 +42,11 @@ export function createLocalTurnAdmission(
   const thread = ThreadSchema.parse(input.thread);
   const imageFingerprint = input.imageFingerprint === undefined
     ? undefined : ContentDigestSchema.parse(input.imageFingerprint);
+  const harnessSelection = input.harnessSelection === undefined
+    ? undefined : HarnessAdmissionSelectionSchema.parse(input.harnessSelection);
+  if (harnessSelection && harnessSelection.selection !== null) {
+    throw new Error("Local Native admission requires an explicit Native selection");
+  }
   if (thread.workspaceId !== input.workspaceId || thread.status !== "active") {
     throw new Error(
       "Local turn requires an active thread in the granted workspace",
@@ -65,6 +73,7 @@ export function createLocalTurnAdmission(
     workerId: input.workerId,
     permissionProfileId: input.permissionProfileId,
     executionCapability: "repository",
+    ...(harnessSelection ? { harnessSelection } : {}),
     startedAt: null,
     completedAt: null,
     createdAt: now,

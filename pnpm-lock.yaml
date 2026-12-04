@@ -147,6 +147,9 @@ importers:
       '@legioncode/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
+      '@repo/harness-codex':
+        specifier: workspace:*
+        version: link:../../packages/harness-codex
       '@repo/platform-protocol':
         specifier: workspace:*
         version: link:../../packages/platform-protocol

@@ -21,6 +21,7 @@
     "@legioncode/execution-engine": "workspace:*",
     "@legioncode/client-ui": "workspace:*",
     "@legioncode/sdk": "workspace:*",
+    "@repo/harness-codex": "workspace:*",
     "@repo/platform-protocol": "workspace:*",
     "@repo/shared-types": "workspace:*",
     "better-sqlite3": "12.8.0",

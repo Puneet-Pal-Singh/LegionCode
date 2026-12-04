@@ -469,6 +469,6 @@ function isTerminal(event: LifecycleEvent): event is Extract<LifecycleEvent, { t
 function corrupt(message: string): LocalPersistenceError { return new LocalPersistenceError("corrupt", message); }
 
 function isDelegated(admission: TurnAdmission): boolean {
-  return ("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) ||
+  return admission.run.harnessSelection?.selection != null ||
     (admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection !== undefined);
 }

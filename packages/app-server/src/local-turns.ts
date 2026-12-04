@@ -23,6 +23,7 @@ import type { LocalPersistence } from "@repo/event-store/local";
 import { EventStoreError } from "@repo/event-store/errors";
 import type {
   TurnAdmission,
+  HarnessAdmissionSelection,
   Thread,
   ProviderId,
   ModelId,
@@ -96,6 +97,7 @@ export type LocalTurnServiceOptions = {
       providerId: ProviderId;
       modelId: ModelId;
       configuration: LocalTurnConfiguration;
+      harnessSelection?: HarnessAdmissionSelection;
       media?: { preparation: LocalTurnPreparedMedia; imageCount: number };
     }): Promise<TurnAdmission>;
     createExecutor(binding: LocalWorkspaceExecutionBinding, admission: TurnAdmission, model: BYOKDiscoveredProviderModel): LocalTurnExecutor;
@@ -283,9 +285,15 @@ export class LocalTurnService {
         published();
         return this.startPreparedTurn(params, preparation, queued);
       }
+      const intent = params.harnessSelection;
+      if (intent && (intent.environmentId !== saved.environmentId ||
+          intent.selectionRevision !== saved.revision || !isDeepStrictEqual(intent.selection, saved.selection))) {
+        throw localHarnessSelectionChanged();
+      }
       if (saved.selection !== null) throw localHarnessExecutionUnavailable();
       return this.startNativePreparedTurn(params, preparation, thread, published, queued);
     });
+    if (params.harnessSelection) throw localHarnessExecutionUnavailable();
     return this.startNativePreparedTurn(params, preparation, thread, () => {}, queued);
   }
 
@@ -322,13 +330,13 @@ export class LocalTurnService {
       preparation.binding = binding;
       this.resources.assertAcceptingAdmission();
       const selection = await this.options.providers.getSelection();
+      assertProviderSelection(selection, params.expectedSelection);
       if (!selection)
         throw new AppServerOperationError(
           409,
           "conflict",
           "Select a protected provider and model before starting a turn",
         );
-      assertProviderSelection(selection, params.expectedSelection);
       const model = captureLocalTurnModel(
         await this.options.providers.getModel(selection.providerId, selection.modelId),
         selection,
@@ -354,12 +362,16 @@ export class LocalTurnService {
           providerId: selection.providerId,
           modelId: ModelIdSchema.parse(selection.modelId),
           configuration,
+          ...(params.harnessSelection ? { harnessSelection: params.harnessSelection } : {}),
           ...(preparedMedia ? { media: { preparation: preparedMedia, imageCount } } : {}),
         });
       } catch (error) {
         if (!preparedMedia) throw error;
         // Candidate preparation has not called the sole atomic admission owner.
         throw new AppServerOperationError(503, "server_unavailable", "Image attachments are unavailable", "local_image_unavailable", false);
+      }
+      if (params.harnessSelection && !isDeepStrictEqual(candidate.run.harnessSelection, params.harnessSelection)) {
+        throw localHarnessExecutionUnavailable();
       }
       this.resources.assertAcceptingAdmission();
       // Construct ports before admission; providers execute only through execute().
@@ -434,8 +446,10 @@ export class LocalTurnService {
         published();
         return await this.confirmAdmission(validated);
       }
-      if (error instanceof LocalHarnessControlPlaneError && error.code === "execution_unavailable")
-        throw localHarnessExecutionUnavailable();
+      if (error instanceof LocalHarnessControlPlaneError) {
+        if (error.code === "revision_conflict") throw localHarnessSelectionChanged();
+        if (error.code === "execution_unavailable") throw localHarnessExecutionUnavailable();
+      }
       if (error instanceof EventStoreError && error.code === "idempotency_conflict") {
         throw new AppServerOperationError(409, "conflict", "Local Turn admission conflicts with its current thread state or request content", "local_admission_conflict", false);
       }
@@ -606,6 +620,8 @@ function validateSavedAdmission(
     admission.userMessage.type !== "user_message" ||
     admission.userMessage.content.text !== params.prompt ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
+    (params.harnessSelection !== undefined &&
+      !isDeepStrictEqual(admission.run.harnessSelection, params.harnessSelection)) ||
     (params.expectedSelection !== undefined && (
       admission.run.providerId !== params.expectedSelection.providerId ||
       admission.run.modelId !== params.expectedSelection.modelId
@@ -636,6 +652,12 @@ function assertProviderSelection(
       false,
     );
   }
+}
+
+function localHarnessSelectionChanged(): AppServerOperationError {
+  return new AppServerOperationError(
+    409, "conflict", "The saved agent changed before this message was admitted", "local_harness_selection_changed", false,
+  );
 }
 
 function localHarnessExecutionUnavailable(): AppServerOperationError {

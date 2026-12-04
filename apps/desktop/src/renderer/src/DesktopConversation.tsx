@@ -1,10 +1,11 @@
 import { ChatErrorNotice } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
-import type { Thread } from "@repo/platform-protocol";
+import type { HarnessKind, Thread } from "@repo/platform-protocol";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer } from "./DesktopComposer";
 import { DesktopTurnTranscript } from "./DesktopTurnTranscript";
 import { useDesktopConversation } from "./useDesktopConversation";
+import { useDesktopHarnessSelection } from "./useDesktopHarnessSelection";
 import type { DesktopSavedReviewTurn } from "./useDesktopSavedReviewSelection";
 
 export type DesktopExecutionAvailability =
@@ -14,11 +15,18 @@ export type DesktopExecutionAvailability =
 interface Props {
   client: AppServerClient;
   thread: Thread;
+  environmentId: string | null;
   execution: DesktopExecutionAvailability;
   onOpenSettings: () => void;
   providerRevision: number;
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
 }
+
+const harnessNames: Record<HarnessKind, string> = {
+  codex: "Codex",
+  opencode: "OpenCode",
+  claude: "Claude Code",
+};
 
 export function DesktopConversation(props: Props) {
   return (
@@ -32,17 +40,27 @@ export function DesktopConversation(props: Props) {
 function SelectedConversation({
   client,
   thread,
+  environmentId,
   execution,
   onOpenSettings,
   providerRevision,
   onReviewTurn,
 }: Props) {
+  const showAgentSelection = execution.available && thread.status === "active";
+  const agent = useDesktopHarnessSelection(client, thread, environmentId, showAgentSelection);
+  const selectedHarness = agent.selection?.selection;
+  const routeUnavailable = agent.state === "ready"
+    ? selectedHarness && `${harnessNames[selectedHarness.harness]} is unavailable for Local execution.`
+    : agent.state === "loading"
+      ? "Loading the saved agent selection…"
+      : "The saved agent selection is unavailable.";
   // The current local history owner is composed with turn execution. Do not issue
   // unsupported history requests or fabricate an empty saved transcript.
   const conversation = useDesktopConversation(
     client,
     thread,
     execution.available,
+    agent.refresh,
   );
   const admission = conversation.admissions.at(-1);
   const projection = admission
@@ -56,17 +74,14 @@ function SelectedConversation({
     execution.available && admission && projection && pendingApproval,
   );
   const unavailableReason =
-    thread.status === "archived"
-      ? "Unarchive this task before sending a message."
-      : !execution.available
-        ? execution.reason
-        : conversation.loading
-          ? "Loading saved conversation before sending."
-          : conversation.error
-            ? "Reload saved history before sending another message."
-            : conversation.hasNewerPages
-              ? "Load newer turns before sending another message."
-              : undefined;
+    (thread.status === "archived" ? "Unarchive this task before sending a message." : undefined) ??
+    (!execution.available ? execution.reason : undefined) ??
+    (conversation.loading ? "Loading saved conversation before sending." : undefined) ??
+    (conversation.hasUnconfirmedRequest ? "Reload saved history to check the earlier prompt." : undefined) ??
+    (conversation.error ? "Reload saved history before sending another message." : undefined) ??
+    (conversation.hasNewerPages ? "Load newer turns before sending another message." : undefined) ??
+    (agent.changing ? "Saving the agent selection…" : undefined) ??
+    routeUnavailable ?? undefined;
 
   return (
     <section
@@ -172,14 +187,46 @@ function SelectedConversation({
             />
           ) : null}
           <div hidden={isApprovalVisible}>
+            {showAgentSelection ? (
+              <section aria-label="Agent for the next run" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                <span role="status">
+                  {agent.state === "ready"
+                    ? selectedHarness
+                      ? `${harnessNames[selectedHarness.harness]} · ${selectedHarness.modelId}`
+                      : "LegionCode Native"
+                    : routeUnavailable}
+                </span>
+                {agent.state === "ready" && selectedHarness ? (
+                  <button type="button" className="rounded border border-zinc-700 px-2 py-1"
+                    disabled={agent.changing || conversation.busy}
+                    onClick={() => void agent.selectNative()}>
+                    {agent.changing ? "Saving selection…" : "Use LegionCode Native"}
+                  </button>
+                ) : agent.state === "unavailable" && environmentId !== null ? (
+                  <button type="button" className="rounded border border-zinc-700 px-2 py-1" onClick={agent.refresh}>
+                    Refresh agent selection
+                  </button>
+                ) : null}
+                {agent.changeError ? <span role="alert">{agent.changeError}</span> : null}
+              </section>
+            ) : null}
             <DesktopComposer
               isHidden={isApprovalVisible}
+              showNativeRoute={agent.state === "ready" && !selectedHarness && !conversation.hasUnconfirmedRequest}
+              recoveredPrompt={conversation.recoveredPrompt}
               client={client}
               workspaceId={thread.workspaceId}
               threadId={thread.id}
               busy={execution.available && conversation.busy}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={conversation.submit}
+              onSubmit={async (prompt, provider) => {
+                if (unavailableReason || agent.state !== "ready") return false;
+                return conversation.submit(prompt, provider, {
+                  environmentId: agent.selection.environmentId,
+                  selectionRevision: agent.selection.revision,
+                  selection: agent.selection.selection,
+                });
+              }}
               onStop={
                 !isApprovalVisible && conversation.canStop
                   ? conversation.stop
