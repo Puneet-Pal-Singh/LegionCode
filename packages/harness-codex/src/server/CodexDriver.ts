@@ -567,7 +567,9 @@ export class CodexDriver implements HarnessDriver {
       const initialized = await initializeCodex(
         transport,
         "0.0.0",
-        this.options.experimentalQuestions === true,
+        // The pinned account/read workspace evidence is marked experimental.
+        this.options.experimentalQuestions === true ||
+          selection.billingSource === "subscription",
       );
       if (initialized.codexHome !== host.instanceDirectory)
         throw new Error("Codex instance home mismatch");
