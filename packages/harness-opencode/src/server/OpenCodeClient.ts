@@ -29,11 +29,16 @@ export class OpenCodeTransportError extends Error {
 
 const fencedBeforeDispatch = new Error("OpenCode host dispatch fenced");
 
+type MutationDispatch = {
+  readonly authorize?: () => void;
+  readonly record?: () => void;
+};
+
 /** Native transport only. Canonical observation persistence and acknowledgements belong to the host. */
 export class OpenCodeClient {
   private readonly native: NativeClient;
   private readonly nativeWithDispatchFence: (
-    authorizeDispatch?: () => void,
+    dispatch?: MutationDispatch,
   ) => NativeClient;
   private readonly events: (
     activity: () => void,
@@ -70,7 +75,7 @@ export class OpenCodeClient {
         signal: this.stream.signal,
         activity,
       });
-    this.nativeWithDispatchFence = (authorizeDispatch) =>
+    this.nativeWithDispatchFence = (dispatch) =>
       OpenCode.make({
         baseUrl: origin,
         headers: {
@@ -78,13 +83,17 @@ export class OpenCodeClient {
         },
         fetch: async (input, init) => {
           // Native request preparation can outlast its host or credential lease.
-          if (mutationsFenced() && !allowsFencedRequest(input, init))
+          if (
+            (dispatch && (this.state !== "ready" || this.observationSealed)) ||
+            (mutationsFenced() && !allowsFencedRequest(input, init))
+          )
             throw fencedBeforeDispatch;
           try {
-            authorizeDispatch?.();
+            dispatch?.authorize?.();
           } catch {
             throw fencedBeforeDispatch;
           }
+          dispatch?.record?.();
           return boundedNativeFetch(input, init);
         },
       });
@@ -180,7 +189,7 @@ export class OpenCodeClient {
   async mutate<T>(
     operation: string,
     action: (api: NativeClient, signal: AbortSignal) => Promise<T>,
-    authorizeDispatch?: () => void,
+    dispatch?: MutationDispatch,
   ): Promise<T> {
     if (this.state !== "ready" || this.observationSealed)
       throw new OpenCodeTransportError(operation, true);
@@ -188,17 +197,23 @@ export class OpenCodeClient {
       return this.invalidate("native mutation bound");
     // Reject before recording dispatch intent when the lease is already fenced.
     // A refusal here has no HTTP outcome to reconcile and leaves SSE intact.
-    authorizeDispatch?.();
+    dispatch?.authorize?.();
     this.mutationRevision++;
     this.activeMutations++;
+    let dispatched = false;
     try {
       const result = await action(
-        authorizeDispatch
-          ? this.nativeWithDispatchFence(authorizeDispatch)
-          : this.native,
+        this.nativeWithDispatchFence({
+          authorize: () => dispatch?.authorize?.(),
+          record: () => {
+            if (dispatched) this.invalidate("duplicate native dispatch");
+            dispatch?.record?.();
+            dispatched = true;
+          },
+        }),
         AbortSignal.any([this.stream.signal, AbortSignal.timeout(10000)]),
       );
-      if (this.state !== "ready")
+      if (!dispatched || this.state !== "ready")
         throw new OpenCodeTransportError(operation, true);
       return result;
     } catch (error) {

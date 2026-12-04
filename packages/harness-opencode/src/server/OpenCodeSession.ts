@@ -26,6 +26,7 @@ export class OpenCodeSession {
   private readonly work = new OpenCodeWorkTracker();
   private readonly requests: OpenCodePendingRequests;
   private readonly promptId = SessionMessage.ID.create();
+  private promptAttempted = false;
   private promptSent = false;
   private stopping = false;
   private root: SessionInfo | undefined;
@@ -123,7 +124,7 @@ export class OpenCodeSession {
     session.root = await transport.mutate(
       "session.create",
       (api, signal) => api.session.create({ ...captured, id: rootID }, { signal }),
-      authorizeCreate,
+      { authorize: authorizeCreate },
     );
     if (
       !validSession(session.root) ||
@@ -175,19 +176,23 @@ export class OpenCodeSession {
     text: string,
     authorizeDispatch: () => void,
   ): Promise<SessionInboxUser> {
-    if (this.promptSent || this.stopping)
+    if (this.promptAttempted || this.stopping)
       throw new OpenCodeTransportError("prompt already attempted", true);
     // Consume before dispatch, including network errors. An ambiguous prompt is never resent.
+    this.promptAttempted = true;
     const result = await this.transport.mutate(
       "session.prompt",
-      (api, signal) => {
-        this.promptSent = true;
-        return api.session.prompt(
+      (api, signal) =>
+        api.session.prompt(
           { sessionID: this.id, id: this.promptId, text },
           { signal },
-        );
+        ),
+      {
+        authorize: authorizeDispatch,
+        record: () => {
+          this.promptSent = true;
+        },
       },
-      authorizeDispatch,
     );
     if (
       !validInboxUser(result) ||
@@ -245,13 +250,12 @@ export class OpenCodeSession {
     this.fence();
     const parent = await this.transport.mutate(
       "session.interrupt",
-      (api, signal) => {
-        this.requests.interruptDispatched(this.id);
-        return api.session.interrupt(
+      (api, signal) =>
+        api.session.interrupt(
           { sessionID: this.id, resume: false },
           { signal },
-        );
-      },
+        ),
+      { record: () => this.requests.interruptDispatched(this.id) },
     );
     if (typeof parent.interrupted !== "boolean")
       return this.transport.invalidate("interrupt receipt validation");
@@ -277,13 +281,12 @@ export class OpenCodeSession {
       if (sessionID === this.id) continue;
       const result = await this.transport.mutate(
         "session.interrupt",
-        (api, signal) => {
-          this.requests.interruptDispatched(sessionID);
-          return api.session.interrupt(
+        (api, signal) =>
+          api.session.interrupt(
             { sessionID, resume: false },
             { signal },
-          );
-        },
+          ),
+        { record: () => this.requests.interruptDispatched(sessionID) },
       );
       if (typeof result.interrupted !== "boolean")
         return this.transport.invalidate("interrupt receipt validation");

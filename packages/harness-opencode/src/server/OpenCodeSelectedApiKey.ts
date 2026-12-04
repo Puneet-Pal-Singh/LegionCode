@@ -149,24 +149,28 @@ export class OpenCodeSelectedApiKey {
         throw new OpenCodeTransportError("selected key material", true);
       login = transport.mutate(
         "integration.connect.key",
-        (api, requestSignal) => {
-          this.submitted = true;
-          return api.integration.connect.key(
+        (api, requestSignal) =>
+          api.integration.connect.key(
             { integrationID: openAI, location, key, label: this.label },
             { signal: AbortSignal.any([signal, requestSignal]) },
-          );
-        },
-        () => {
-          assertOpening();
-          check();
+          ),
+        {
+          authorize: () => {
+            assertOpening();
+            check();
+          },
+          record: () => {
+            this.submitted = true;
+          },
         },
       );
       void login.catch(() => undefined);
       // Wait for the native receipt outside the vault borrow so revocation can run.
       return Promise.resolve();
     });
-    if (!login || !this.submitted) this.changed();
+    if (!login) this.changed();
     await login;
+    if (!this.submitted) this.changed();
     const timer = new AbortController();
     try {
       // The HTTP receipt and SSE update travel on independent channels.
