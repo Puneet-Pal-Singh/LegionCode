@@ -10,7 +10,12 @@ export const ENVIRONMENT_SNAPSHOT_CHANNEL = "desktop:get-environment";
 export const ENVIRONMENT_STATUS_CHANNEL = "desktop:environment-status";
 export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
+export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
+
+export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
+export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]);
+export type HostedAgentsOpenResult = z.infer<typeof HostedAgentsOpenResultSchema>;
 
 export const DesktopCodexSignInStatusSchema = z.union([
   z.object({ state: z.enum(["not_found", "unavailable"]) }).strict(),
@@ -68,6 +73,7 @@ export type DesktopApi = {
   ): () => void;
   restartEnvironment(): Promise<void>;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
+  openCloudAgents(): Promise<HostedAgentsOpenResult>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
 };
 

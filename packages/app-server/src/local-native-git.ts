@@ -19,6 +19,7 @@ import { trustedLocalGitContext } from "./local-git-context.js";
 export interface LocalNativeGitOptions {
   readonly gitExecutable: string;
   readonly processHelperPath: string;
+  readonly protectedCredentialDirectory?: string;
   readonly filesystemHelperPath: string;
   /** Captured by the trusted grant owner before its original Git probe. */
   readonly metadataIdentity: NativeGitMetadataIdentity;
@@ -30,6 +31,7 @@ const unavailable = (message: string) =>
 
 /** One OS binding shared by canonical capture and commit policies. */
 export function createNativeGitBinding(options: LocalNativeGitOptions) {
+  const { protectedCredentialDirectory } = options;
   if (process.platform !== "darwin")
     throw unavailable("Native Git requires Darwin");
   for (const path of [
@@ -150,6 +152,7 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
             sandbox: {
               scope: "single_executable_nofork",
               filesystemRoot: authority.filesystemRoot,
+              ...(protectedCredentialDirectory === undefined ? {} : { protectedCredentialDirectory }),
             },
             processHelperPath: options.processHelperPath,
             trustedGitContext,

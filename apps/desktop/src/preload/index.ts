@@ -15,6 +15,8 @@ import {
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
+  HOSTED_AGENTS_OPEN_CHANNEL,
+  HostedAgentsOpenResultSchema,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
   DesktopCredentialResultSchema,
@@ -73,6 +75,9 @@ const desktopApi: DesktopApi = {
   pickWorkspace: async () => {
     const selection: unknown = await ipcRenderer.invoke(WORKSPACE_PICK_CHANNEL);
     return selection === null ? null : WorkspaceSelectionSchema.parse(selection);
+  },
+  openCloudAgents: async () => {
+    return HostedAgentsOpenResultSchema.parse(await ipcRenderer.invoke(HOSTED_AGENTS_OPEN_CHANNEL));
   },
   credential: async (command) => {
     const parsedCommand = DesktopCredentialCommandSchema.parse(command);

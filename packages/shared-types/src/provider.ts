@@ -177,6 +177,8 @@ export type ProviderConnectionsResponse = z.infer<
   typeof ProviderConnectionsResponseSchema
 >;
 
+export const CLOUD_PROVIDER_KEY_STORAGE_CONSENT = "v1" as const;
+
 export const BYOKConnectRequestSchema = z
   .object({
     providerId: ProviderIdSchema,

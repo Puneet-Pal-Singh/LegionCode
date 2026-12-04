@@ -60,6 +60,7 @@ export interface LocalCapturedExecutionOptions {
   readonly storageDirectory: string;
   readonly filesystemHelperPath: string;
   readonly processHelperPath: string;
+  readonly protectedCredentialDirectory: string;
   /** Real Git owner, using this lease's settlement authority and physical tracking.
    * The read-only Mac readiness adapter is insufficient for private-index capture.
    */
@@ -244,6 +245,7 @@ export function createLocalCapturedExecutionCapability(
         });
         const executable = new LocalSingleExecutableWorker({
           admission,
+          protectedCredentialDirectory: options.protectedCredentialDirectory,
           lease,
           processHelperPath: options.processHelperPath,
           lifecycleEvents: options.persistence.lifecycleEvents,
