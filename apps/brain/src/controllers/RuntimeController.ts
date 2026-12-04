@@ -9,6 +9,7 @@ export class RuntimeController {
     const payload: Record<string, unknown> = {
       worker: buildBrainRuntimeDebugPayload(env),
       requiresCloudProviderKeyStorageConsent: true,
+      supportsDesktopBrowserSignIn: true,
     };
 
     if (runId) {

@@ -9,7 +9,7 @@ export function DesktopCloudAgentsAction(): React.JSX.Element {
     setError(null);
     try {
       if (await window.desktop.openCloudAgents() === "update-required") {
-        setError("Cloud agents requires an update to the hosted service.");
+        setError("Cloud agents is waiting for a hosted service update that enables browser sign-in and credential consent. Try again later.");
       }
     } catch {
       setError("Could not open Cloud agents. Try again.");
