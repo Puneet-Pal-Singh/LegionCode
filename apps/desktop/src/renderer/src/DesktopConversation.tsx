@@ -219,7 +219,14 @@ function SelectedConversation({
               threadId={thread.id}
               busy={execution.available && conversation.busy}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={(prompt, provider) => unavailableReason ? Promise.resolve(false) : conversation.submit(prompt, provider)}
+              onSubmit={async (prompt, provider) => {
+                if (unavailableReason || agent.state !== "ready") return false;
+                return conversation.submit(prompt, provider, {
+                  environmentId: agent.selection.environmentId,
+                  selectionRevision: agent.selection.revision,
+                  selection: agent.selection.selection,
+                });
+              }}
               onStop={
                 !isApprovalVisible && conversation.canStop
                   ? conversation.stop

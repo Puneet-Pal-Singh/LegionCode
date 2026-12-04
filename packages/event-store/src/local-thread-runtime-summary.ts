@@ -57,7 +57,7 @@ export function readLocalThreadRuntimeSummary(
     // All local runtimes bind canonical lifecycle to the admitted worker. This
     // read projection does not interpret driver selection or infer producer
     // ownership from the first event. Historical mismatches remain corrupt.
-    const nativeInputOwner = !("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) &&
+    const nativeInputOwner = admission.run.harnessSelection?.selection == null &&
       admission.userMessage.content.harnessSelection === undefined;
     let sequence = 0;
     let settled = false;

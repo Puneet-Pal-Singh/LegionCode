@@ -116,8 +116,14 @@ async function readCanonicalFacts(persistence: Persistence, input: TurnAdmission
       artifacts.push({ role, artifactId: saved.artifact.artifactId, sha256 });
     }
   }
+  // The selection receipt enriches current admission reads. Settlement still
+  // hashes the stored admission shape that earlier Desktop builds can read.
+  const persistedRun = { ...admission.run };
+  if (persistedRun.harnessSelection?.selection === null && admission.userMessage.content.harnessSelection === undefined) {
+    delete persistedRun.harnessSelection;
+  }
   return {
-    scope, admissionSha256: fingerprint(admission),
+    scope, admissionSha256: fingerprint({ ...admission, run: persistedRun }),
     terminal: { eventId: publication.terminal.eventId, sequence: publication.terminal.sequence,
       sha256: fingerprint(publication.terminal), status: publication.terminal.payload.outcome.status },
     artifactCapture, artifacts,

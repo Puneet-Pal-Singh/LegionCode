@@ -9,7 +9,7 @@ import {
   type LifecycleProjection,
   type LocalTurnStartParams,
 } from "@legioncode/sdk";
-import type { EventCursor, Thread, TurnAdmission } from "@repo/platform-protocol";
+import type { EventCursor, HarnessAdmissionSelection, Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 const HISTORY_PAGE_SIZE = 25;
@@ -17,6 +17,7 @@ const REPLAY_CONCURRENCY = 2;
 type ProviderSelection = NonNullable<Awaited<ReturnType<AppServerClient["getProviderSelection"]>>>;
 type PendingRequest = Pick<LocalTurnStartParams, "prompt" | "clientRequestId"> & {
   expectedSelection: ProviderSelection;
+  harnessSelection: HarnessAdmissionSelection;
 };
 
 /** Scoped SDK reads and command delivery; lifecycle truth stays in SDK replay. */
@@ -24,7 +25,7 @@ export function useDesktopConversation(
   client: AppServerClient,
   thread: Thread,
   enabled: boolean,
-  onHarnessUnavailable?: () => void,
+  refreshHarnessSelection?: () => void,
 ) {
   const lifecycleClient = useMemo(() => createAppServerLifecycleClient(client), [client]);
   const [admissions, setAdmissions] = useState<TurnAdmission[]>([]);
@@ -168,7 +169,7 @@ export function useDesktopConversation(
 
   const unsettled = admissions.some((admission) => !projections[admission.turn.id]?.terminal);
 
-  async function submit(prompt: string, provider: ProviderSelection): Promise<boolean> {
+  async function submit(prompt: string, provider: ProviderSelection, harnessSelection: HarnessAdmissionSelection): Promise<boolean> {
     const controller = scope.current;
     if (!enabled || !scopeMatches || !controller || controller.signal.aborted || commandPending.current || !historyReady || loading || nextCursor !== null || unsettled) return false;
     if (pendingRequest.current) {
@@ -182,13 +183,13 @@ export function useDesktopConversation(
     // conversation errors. Post-dispatch failures below remain unconfirmed.
     const params = LocalTurnStartParamsSchema.safeParse({
       workspaceId: thread.workspaceId, threadId: thread.id,
-      prompt, expectedSelection, clientRequestId: crypto.randomUUID(),
+      prompt, expectedSelection, harnessSelection, clientRequestId: crypto.randomUUID(),
     });
     if (!params.success) {
       throw new Error(params.error.issues[0]?.message ?? "Update the prompt before sending.");
     }
     const request = {
-      prompt: params.data.prompt, clientRequestId: params.data.clientRequestId, expectedSelection,
+      prompt: params.data.prompt, clientRequestId: params.data.clientRequestId, expectedSelection, harnessSelection,
     };
     pendingRequest.current = request;
     commandPending.current = true;
@@ -215,12 +216,14 @@ export function useDesktopConversation(
           error.code === "server_error" && error.serverError &&
           "operationCode" in error.serverError
           ? error.serverError.operationCode : null;
-        if (operationCode === "local_harness_execution_unavailable") {
-          onHarnessUnavailable?.();
-          if (pendingRequest.current?.clientRequestId === request.clientRequestId) {
-            pendingRequest.current = null;
-            throw new Error("The saved agent is unavailable on This Mac. Your draft is still here.");
-          }
+        if ((operationCode === "local_harness_execution_unavailable" ||
+            operationCode === "local_harness_selection_changed") &&
+            pendingRequest.current?.clientRequestId === request.clientRequestId) {
+          pendingRequest.current = null;
+          refreshHarnessSelection?.();
+          throw new Error(operationCode === "local_harness_selection_changed"
+            ? "The saved agent changed before delivery. Review the agent selection and retry your draft."
+            : "The saved agent is unavailable on This Mac. Your draft is still here.");
         }
         if (operationCode === "local_provider_selection_changed" &&
             pendingRequest.current?.clientRequestId === request.clientRequestId) {
@@ -299,7 +302,13 @@ function assertScope(admission: TurnAdmission, thread: Thread): void {
 }
 
 function assertReceiptMatchesPrompt(admission: TurnAdmission, request: PendingRequest): void {
-  if (admission.clientRequestId !== request.clientRequestId ||
+  const saved = admission.run.harnessSelection;
+  const requested = request.harnessSelection;
+  if (!saved ||
+      saved.environmentId !== requested.environmentId ||
+      saved.selectionRevision !== requested.selectionRevision ||
+      JSON.stringify(saved.selection) !== JSON.stringify(requested.selection) ||
+      admission.clientRequestId !== request.clientRequestId ||
       admission.userMessage.type !== "user_message" ||
       admission.userMessage.content.text !== request.prompt ||
       admission.run.providerId !== request.expectedSelection.providerId ||

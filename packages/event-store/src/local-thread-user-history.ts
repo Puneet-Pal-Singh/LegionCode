@@ -76,7 +76,7 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
           item.threadId !== input.threadId || item.runId !== admission.run.id || item.turnId !== admission.turn.id ||
           item.eventSequence !== event.sequence || typeof item.content.text !== "string") throw corrupt();
       const initial = item.id === admission.userMessage.id;
-      const native = !("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) &&
+      const native = admission.run.harnessSelection?.selection == null &&
         admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
       if (initial) {
         if (event.producer.id !== "local-admission" || createStableEventFingerprint(item) !== createStableEventFingerprint(admission.userMessage)) throw corrupt();

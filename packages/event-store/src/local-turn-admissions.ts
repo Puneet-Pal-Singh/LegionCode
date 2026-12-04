@@ -1,6 +1,8 @@
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { createHash } from "node:crypto";
-import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength } from "@repo/platform-protocol";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
 import type Database from "better-sqlite3";
 import { EVENT_SCHEMA_VERSION, EventCursorSchema, type EventCursor, PlatformEventSchema, ThreadIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, type PlatformEvent } from "@repo/platform-protocol";
 import { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
@@ -23,6 +25,11 @@ export type LocalTurnCredentialScope = {
   readonly userId: string; readonly workspaceId: string; readonly threadId: string;
   readonly runId: string; readonly turnId: string; readonly runAttemptId: string;
 };
+
+const NativeSelectionReceiptSchema = z.object({
+  selection: HarnessAdmissionSelectionSchema.refine((intent) => intent.selection === null),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
 
 /** Identity and references only: all product records remain in canonical events. */
 export class LocalTurnAdmissions {
@@ -84,10 +91,15 @@ export class LocalTurnAdmissions {
       throw new LocalPersistenceError("unavailable", "Atomic local admission requires the existing SQLite writer transaction");
     const candidate = TurnAdmissionSchema.parse(input);
     const fingerprint = requestFingerprint(candidate);
+    const nativeSelection = candidate.run.harnessSelection?.selection === null && !isDelegated(candidate)
+      ? candidate.run.harnessSelection : undefined;
     const existing = this.findRow(candidate.run.threadId, candidate.clientRequestId);
     if (existing) {
       if (existing.fingerprint !== fingerprint) throw new EventStoreError("idempotency_conflict", "Admission request key has different content or configuration");
-      return { admission: this.reconstruct(existing), newlyAdmitted: false };
+      const admission = this.reconstruct(existing);
+      if (nativeSelection && !isDeepStrictEqual(admission.run.harnessSelection, nativeSelection))
+        throw new EventStoreError("idempotency_conflict", "Admission request key has a different saved agent selection");
+      return { admission, newlyAdmitted: false };
     }
     this.assertActiveOwnedThread(candidate);
     if (!isDelegated(candidate)) this.assertNativeSelection?.(candidate);
@@ -123,7 +135,11 @@ export class LocalTurnAdmissions {
       producer: { kind: "runtime_kernel" as const, id: "local-admission" }, schemaVersion: EVENT_SCHEMA_VERSION as 1,
     };
     // These are envelopes for runtime-supplied canonical records, never lifecycle decisions.
-    const run = this.append({ ...base, type: "run.created", payload: { run: candidate.run }, idempotencyKey: `admission:${candidate.run.id}:run` });
+    // Older Desktop readers interpret any Run selection as delegated. Keep the
+    // existing Native event and admission index readable by those versions.
+    const persistedRun = { ...candidate.run };
+    if (nativeSelection) delete persistedRun.harnessSelection;
+    const run = this.append({ ...base, type: "run.created", payload: { run: persistedRun }, idempotencyKey: `admission:${candidate.run.id}:run` });
     const turn = this.append({ ...base, type: "turn.started", payload: { turn: candidate.turn }, idempotencyKey: `admission:${candidate.run.id}:turn` });
     const prompt = this.append({ ...base, type: "item.completed", payload: { item: candidate.userMessage }, idempotencyKey: `admission:${candidate.run.id}:prompt` });
     this.database.prepare(`INSERT INTO turn_admissions(thread_id,request_id,workspace_id,run_id,turn_id,run_attempt_id,item_id,fingerprint,run_event_id,turn_event_id,prompt_event_id,credential_acquisition_json)
@@ -132,6 +148,12 @@ export class LocalTurnAdmissions {
         credential === null ? null : JSON.stringify(credential));
     const saved = this.findRow(candidate.run.threadId, candidate.clientRequestId);
     if (!saved) throw corrupt("Admission receipt was not stored");
+    if (nativeSelection) {
+      this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(nativeSelectionReceiptKey(saved), JSON.stringify({
+        selection: nativeSelection,
+        fingerprint: nativeSelectionFingerprint(saved, nativeSelection),
+      }));
+    }
     const admission = this.reconstruct(saved);
     this.onAdmitted?.(admission);
     return { admission, newlyAdmitted: true };
@@ -334,7 +356,15 @@ export class LocalTurnAdmissions {
       for (const saved of lifecycleRows) this.assertLifecycleIdentity(LifecycleEventSchema.parse(JSON.parse(saved.event_json)));
       if (admission.run.id !== row.run_id || admission.turn.id !== row.turn_id || admission.userMessage.id !== row.item_id || requestFingerprint(admission) !== row.fingerprint) throw corrupt("Admission fingerprint is inconsistent");
       this.parseCredentialAcquisition(row, admission);
-      return admission;
+      const receipt = this.database.prepare("SELECT value FROM metadata WHERE key = ?")
+        .get(nativeSelectionReceiptKey(row)) as { value: string } | undefined;
+      if (!receipt) return admission;
+      const { selection, fingerprint } = NativeSelectionReceiptSchema.parse(JSON.parse(receipt.value));
+      if (admission.run.harnessSelection !== undefined || isDelegated(admission) ||
+          fingerprint !== nativeSelectionFingerprint(row, selection)) {
+        throw corrupt("Saved Native agent selection does not match the admission");
+      }
+      return { ...admission, run: { ...admission.run, harnessSelection: selection } };
     } catch { throw corrupt("Admission index does not match canonical history"); }
   }
 
@@ -350,6 +380,17 @@ export class LocalTurnAdmissions {
   }
 }
 
+function nativeSelectionReceiptKey(row: AdmissionRow): string {
+  return `local_native_admission_selection_v1:${row.run_event_id}`;
+}
+
+function nativeSelectionFingerprint(row: AdmissionRow, selection: HarnessAdmissionSelection): string {
+  return createHash("sha256").update(createStableEventFingerprint({
+    runEventId: row.run_event_id, attemptId: row.run_attempt_id, requestId: row.request_id,
+    admissionFingerprint: row.fingerprint, selection,
+  })).digest("hex");
+}
+
 function requestFingerprint({ run, turn, userMessage }: TurnAdmission): string {
   return createHash("sha256").update(createStableEventFingerprint({
     workspaceId: run.workspaceId, threadId: run.threadId, userId: run.userId,
@@ -361,6 +402,6 @@ function requestFingerprint({ run, turn, userMessage }: TurnAdmission): string {
 }
 function corrupt(message: string): LocalPersistenceError { return new LocalPersistenceError("corrupt", message); }
 function isDelegated(admission: TurnAdmission): boolean {
-  return ("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) ||
+  return admission.run.harnessSelection?.selection != null ||
     (admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection !== undefined);
 }
