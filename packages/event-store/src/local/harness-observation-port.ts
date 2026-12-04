@@ -371,7 +371,8 @@ export class LocalHarnessObservationCommitPort {
           const approval = p.kind === "approval_requested";
           const withdrawn = this.database.prepare(`
             SELECT 1 FROM events e
-            WHERE e.family='lifecycle' AND e.stream_id=? AND e.sequence>?
+            WHERE e.family='lifecycle' AND e.stream_type='turn'
+              AND e.stream_id=? AND e.sequence>?
               AND json_extract(e.event_json, '$.runAttemptId')=?
               AND json_extract(e.event_json, '$.itemId')=?
               AND json_extract(e.event_json, '$.type')=?
