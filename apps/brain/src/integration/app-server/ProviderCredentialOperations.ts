@@ -2,12 +2,13 @@ import {
   BYOKConnectResponseSchema,
   BYOKDisconnectResponseSchema,
   BYOKValidateResponseSchema,
+  type BYOKConnectResponse,
   type BYOKValidateResponse,
   type BYOKCredentialConnectRequest,
   type BYOKCredentialUpdateRequest,
   type BYOKCredentialValidateRequest,
 } from "@repo/shared-types";
-import { NotFoundError, ValidationError } from "../../domain/errors";
+import { NotFoundError, ProviderError, ValidationError } from "../../domain/errors";
 import { resolveBrainProviderProductPolicy } from "../../lib/provider-product-policy";
 import { readProxyResponseJson } from "./ProviderRuntimeProxy";
 import type { Env } from "../../types/ai";
@@ -278,11 +279,20 @@ export async function connectProviderCredential(
     correlationId,
   );
 
-  await readProxyResponseJson(
+  const result = await readProxyResponseJson<BYOKConnectResponse>(
     response,
     BYOKConnectResponseSchema,
     correlationId,
   );
+  if (result.status === "failed") {
+    throw new ProviderError(
+      "Could not confirm that the provider key was saved. Check the current connection before retrying.",
+      "INTERNAL_ERROR",
+      502,
+      false,
+      correlationId,
+    );
+  }
   await configureDefaultPreferenceWhenAvailable(
     req,
     env,
