@@ -14,8 +14,9 @@ interface Props {
   busy: boolean;
   isHidden?: boolean;
   showNativeRoute?: boolean;
+  hasUnconfirmedRequest?: boolean;
   submissionUnavailableReason?: string;
-  onSubmit: (prompt: string) => Promise<boolean>;
+  onSubmit: (prompt: string, provider: NonNullable<Selection>) => Promise<boolean>;
   onStop?: () => Promise<void>;
   onOpenSettings: () => void;
   providerRevision: number;
@@ -36,6 +37,7 @@ function ThreadComposer({
   busy,
   isHidden = false,
   showNativeRoute = true,
+  hasUnconfirmedRequest = false,
   submissionUnavailableReason,
   onSubmit,
   onStop,
@@ -80,6 +82,9 @@ function ThreadComposer({
   const unavailable =
     submissionUnavailableReason ??
     (submitting ? "Confirming message delivery…" : undefined) ??
+    (hasUnconfirmedRequest && route?.client === client && !selection
+      ? "Reload saved history to check the earlier prompt."
+      : undefined) ??
     (route?.client !== client
       ? "Loading the selected provider and model…"
       : route.error) ??
@@ -139,6 +144,7 @@ function ThreadComposer({
             isHidden ||
             attachments?.imageAttachments.length ||
             unavailable ||
+            !selection ||
             busy ||
             submittingRequest.current ||
             !input.trim()
@@ -149,7 +155,7 @@ function ThreadComposer({
           setSubmitting(true);
           setError(null);
           try {
-            const accepted = await onSubmit(prompt);
+            const accepted = await onSubmit(prompt, selection);
             if (accepted)
               setInput((current) => (current === prompt ? "" : current));
             return accepted;

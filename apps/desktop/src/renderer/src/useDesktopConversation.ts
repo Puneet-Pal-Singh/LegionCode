@@ -14,6 +14,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 const HISTORY_PAGE_SIZE = 25;
 const REPLAY_CONCURRENCY = 2;
+type ProviderSelection = NonNullable<LocalTurnStartParams["expectedSelection"]>;
+type PendingRequest = Pick<LocalTurnStartParams, "prompt" | "clientRequestId"> & {
+  expectedSelection: ProviderSelection;
+};
 
 /** Scoped SDK reads and command delivery; lifecycle truth stays in SDK replay. */
 export function useDesktopConversation(
@@ -40,7 +44,7 @@ export function useDesktopConversation(
   const scope = useRef<AbortController | null>(null);
   const loadedScope = useRef({ client, workspaceId: thread.workspaceId, threadId: thread.id });
   const scopeMatches = loadedScope.current.client === client && loadedScope.current.workspaceId === thread.workspaceId && loadedScope.current.threadId === thread.id;
-  const pendingRequest = useRef<Pick<LocalTurnStartParams, "prompt" | "clientRequestId"> | null>(null);
+  const pendingRequest = useRef<PendingRequest | null>(null);
   const commandPending = useRef(false);
 
   useEffect(() => {
@@ -154,15 +158,18 @@ export function useDesktopConversation(
 
   const unsettled = admissions.some((admission) => !projections[admission.turn.id]?.terminal);
 
-  async function submit(prompt: string): Promise<boolean> {
+  async function submit(prompt: string, provider: ProviderSelection): Promise<boolean> {
     const controller = scope.current;
     if (!enabled || !scopeMatches || !controller || controller.signal.aborted || commandPending.current || !historyReady || loading || nextCursor !== null || unsettled) return false;
     const retryingUnconfirmedRequest = pendingRequest.current !== null;
+    const expectedSelection = pendingRequest.current?.expectedSelection ?? {
+      providerId: provider.providerId, modelId: provider.modelId,
+    };
     // Local contract rejection must never claim a delivery identity or alter
     // conversation errors. Post-dispatch failures below remain unconfirmed.
     const params = LocalTurnStartParamsSchema.safeParse({
       workspaceId: thread.workspaceId, threadId: thread.id,
-      prompt, clientRequestId: pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
+      prompt, expectedSelection, clientRequestId: pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
     });
     if (!params.success) {
       throw new Error(params.error.issues[0]?.message ?? "Update the prompt before sending.");
@@ -172,7 +179,7 @@ export function useDesktopConversation(
       return false;
     }
     const request = pendingRequest.current ?? {
-      prompt: params.data.prompt, clientRequestId: params.data.clientRequestId,
+      prompt: params.data.prompt, clientRequestId: params.data.clientRequestId, expectedSelection,
     };
     pendingRequest.current = request;
     commandPending.current = true;
@@ -206,6 +213,11 @@ export function useDesktopConversation(
             pendingRequest.current = null;
             throw new Error("The saved agent is unavailable on This Mac. Your draft is still here.");
           }
+        }
+        if (operationCode === "local_provider_selection_changed" && !retryingUnconfirmedRequest &&
+            pendingRequest.current?.clientRequestId === request.clientRequestId) {
+          pendingRequest.current = null;
+          throw new Error("The selected model changed before delivery. Open Settings to refresh the model and retry your draft.");
         }
         if (!retryingUnconfirmedRequest && error instanceof AppServerClientError && error.code === "server_error" && error.serverCode === "protocol_incompatible") {
           if (pendingRequest.current?.clientRequestId === request.clientRequestId) {

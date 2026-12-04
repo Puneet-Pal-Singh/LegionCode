@@ -219,13 +219,14 @@ function SelectedConversation({
             ) : null}
             <DesktopComposer
               isHidden={isApprovalVisible}
-              showNativeRoute={agent.state === "ready" && !selectedHarness}
+              showNativeRoute={agent.state === "ready" && !selectedHarness && !conversation.hasUnconfirmedRequest}
+              hasUnconfirmedRequest={conversation.hasUnconfirmedRequest}
               client={client}
               workspaceId={thread.workspaceId}
               threadId={thread.id}
               busy={execution.available && conversation.busy}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={(prompt) => unavailableReason ? Promise.resolve(false) : conversation.submit(prompt)}
+              onSubmit={(prompt, provider) => unavailableReason ? Promise.resolve(false) : conversation.submit(prompt, provider)}
               onStop={
                 !isApprovalVisible && conversation.canStop
                   ? conversation.stop
