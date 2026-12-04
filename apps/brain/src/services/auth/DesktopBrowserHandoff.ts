@@ -80,6 +80,21 @@ export async function hasValidDesktopBrowserRequest(
   return (await readPendingTicket(env, requestId, browserBinding)) !== null;
 }
 
+export async function desktopBrowserFailureCallback(
+  env: Env,
+  requestId: string,
+  browserBinding: string,
+  error: "access_denied" | "sign_in_failed",
+): Promise<URL | null> {
+  const pending = await readPendingTicket(env, requestId, browserBinding);
+  if (!pending) return null;
+  const callback = parseLoopbackCallback(pending.callbackUrl);
+  if (!callback) return null;
+  callback.searchParams.set("state", pending.state);
+  callback.searchParams.set("error", error);
+  return callback;
+}
+
 export async function finishDesktopBrowserHandoff(
   env: Env,
   request: Request,

@@ -29,9 +29,10 @@ export async function listenForHostedAuth(
     const [state, ...extraStates] = params.getAll("state");
     const [code, ...extraCodes] = params.getAll("code");
     const [error, ...extraErrors] = params.getAll("error");
-    const cancelled = error === "access_denied" && extraErrors.length === 0 && code === undefined;
+    const validFailure = (error === "access_denied" || error === "sign_in_failed")
+      && extraErrors.length === 0 && code === undefined;
     if (accepted || state !== expectedState || extraStates.length > 0
-      || (!cancelled && (!code || !HANDOFF_CODE.test(code) || extraCodes.length > 0 || error !== undefined))) {
+      || (!validFailure && (!code || !HANDOFF_CODE.test(code) || extraCodes.length > 0 || error !== undefined))) {
       send(response, 400, "Invalid or expired Desktop sign-in request.");
       return;
     }
@@ -39,8 +40,13 @@ export async function listenForHostedAuth(
     accepted = true;
     server.close();
     if (!code) {
-      send(response, 200, "Desktop sign-in was cancelled.");
-      settle("cancelled");
+      if (error === "access_denied") {
+        send(response, 200, "Desktop sign-in was cancelled.");
+        settle("cancelled");
+      } else {
+        send(response, 400, "Desktop sign-in could not be completed. Return to LegionCode to try again.");
+        settle("failed");
+      }
       return;
     }
     void redeem(code).then(

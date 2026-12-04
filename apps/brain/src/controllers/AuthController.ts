@@ -39,9 +39,10 @@ import {
   githubOAuthVerifierCookie,
   readGitHubOAuthVerifier,
 } from "../services/auth/GitHubOAuthBrowserBinding";
-import { hasValidDesktopBrowserRequest } from "../services/auth/DesktopBrowserHandoff";
+import { desktopBrowserFailureCallback, hasValidDesktopBrowserRequest } from "../services/auth/DesktopBrowserHandoff";
 import {
   desktopBrowserConfirmationUrl,
+  desktopBrowserRedirect,
   readDesktopBrowserBinding,
   renderDesktopBrowserError,
 } from "../services/auth/DesktopBrowserPage";
@@ -73,18 +74,7 @@ export class AuthController {
       const verifier = readGitHubOAuthVerifier(request);
       const oauthError = url.searchParams.get("error");
 
-      // Handle OAuth errors from GitHub
-      if (oauthError) {
-        console.error("[auth/callback] GitHub OAuth declined or failed");
-        return errorResponse(
-          request,
-          env,
-          "GitHub authentication failed",
-          400,
-        );
-      }
-
-      if (!code || !state) {
+      if ((!code && !oauthError) || !state) {
         return errorResponse(
           request,
           env,
@@ -128,18 +118,30 @@ export class AuthController {
       }
 
       const desktopRequestId = session.desktopRequestId;
-      if (desktopRequestId !== undefined) {
-        const binding = readDesktopBrowserBinding(request);
-        if (
-          typeof desktopRequestId !== "string" || !binding ||
-          !await hasValidDesktopBrowserRequest(env, desktopRequestId, binding)
-        ) {
-          return renderDesktopBrowserError(400);
-        }
+      const binding = desktopRequestId === undefined ? null : readDesktopBrowserBinding(request);
+      if (desktopRequestId !== undefined && (
+        typeof desktopRequestId !== "string" || !binding ||
+        !await hasValidDesktopBrowserRequest(env, desktopRequestId, binding)
+      )) {
+        return renderDesktopBrowserError(400);
       }
 
-      // Clean up state
       await env.SESSIONS.delete(`oauth_state:${state}`);
+
+      if (oauthError || !code) {
+        console.warn("[auth/callback] GitHub OAuth declined or failed");
+        const callback = desktopRequestId && binding
+          ? await desktopBrowserFailureCallback(
+            env, desktopRequestId, binding,
+            oauthError === "access_denied" ? "access_denied" : "sign_in_failed",
+          )
+          : null;
+        const response = callback
+          ? desktopBrowserRedirect(callback.toString())
+          : errorResponse(request, env, "GitHub authentication failed", 400);
+        response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
+        return response;
+      }
 
       // Check required environment variables
       if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
