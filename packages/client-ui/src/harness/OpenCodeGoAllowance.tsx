@@ -21,7 +21,7 @@ interface Props {
     ): Promise<HarnessOpenCodeGoQuotaResponse>;
   };
   scope: HarnessStatusRequest;
-  onOpenProviders: () => void;
+  onOpenProviders?: () => void;
 }
 
 type Inventory =
@@ -191,7 +191,7 @@ export function OpenCodeGoAllowance({ client, scope, onOpenProviders }: Props) {
             Refresh connections
           </button>
         )}
-        {inventory.state === "available" && connections.length === 0 && (
+        {inventory.state === "available" && connections.length === 0 && onOpenProviders && (
           <button type="button" className={harnessControlClass} onClick={onOpenProviders}>
             Open Providers
           </button>

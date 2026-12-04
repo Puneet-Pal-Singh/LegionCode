@@ -464,7 +464,9 @@ export function SettingsDialog({
                       key={JSON.stringify([harnessAccountId, harnessScope.workspaceId, harnessScope.environmentId])}
                       client={harnessClient}
                       scope={harnessScope}
-                      onOpenProviders={() => handleSectionSelect("connect")}
+                      onOpenProviders={workspaceId === harnessScope.workspaceId
+                        ? () => handleSectionSelect("connect")
+                        : undefined}
                     />
                   ) : null}
                 <SettingsGeneralPanel />
