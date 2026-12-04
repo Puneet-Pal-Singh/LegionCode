@@ -22,6 +22,16 @@ const DesktopCredentialMigrationSchema = z.object({
 }).strict();
 export type DesktopCredentialMigration = z.infer<typeof DesktopCredentialMigrationSchema>["migration"];
 
+export const DesktopCodexSignInStatusSchema = z.union([
+  z.object({ state: z.enum(["not_found", "unavailable"]) }).strict(),
+  z.object({
+    state: z.enum(["chatgpt", "api_key", "signed_out"]),
+    version: z.string().max(48).regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u),
+  }).strict(),
+]);
+
+export type DesktopCodexSignInStatus = z.infer<typeof DesktopCodexSignInStatusSchema>;
+
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
   status: z.enum(["present", "missing", "unavailable"]),
@@ -34,6 +44,7 @@ export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", 
   z.object({ operation: z.literal("migration-status") }).strict(),
   z.object({ operation: z.literal("retry-migration") }).strict(),
   z.object({ operation: z.literal("keep-legacy-vault") }).strict(),
+  z.object({ operation: z.literal("codex-sign-in-status") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),
 ]);
 
@@ -42,6 +53,7 @@ export const DesktopCredentialResultSchema = z.union([
   DesktopCredentialMigrationSchema,
   DesktopCredentialStatusSchema,
   z.array(DesktopCredentialStatusSchema),
+  z.object({ codexSignIn: DesktopCodexSignInStatusSchema }).strict(),
 ]);
 
 export type DesktopCredentialStatus = z.infer<typeof DesktopCredentialStatusSchema>;

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import { DesktopCodexOnboarding } from "./DesktopCodexOnboarding";
 import { DesktopProviderSetup } from "./DesktopProviderSetup";
 
 interface Props {
@@ -28,7 +29,12 @@ export function DesktopSettingsDialog({ open, onClose, client, ready, build }: P
         <button type="button" autoFocus onClick={() => dialog.current?.close()}>Close settings</button>
       </header>
       <div className="desktop-settings-body">
-        {open ? <DesktopProviderSetup client={client} ready={ready} /> : null}
+        {open ? (
+          <>
+            {build.platform === "darwin" ? <DesktopCodexOnboarding /> : null}
+            <DesktopProviderSetup client={client} ready={ready} />
+          </>
+        ) : null}
         <details className="desktop-about">
           <summary>About LegionCode Desktop</summary>
           <dl><div><dt>Version</dt><dd>{build.version}</dd></div><div><dt>Platform</dt><dd>{build.platform} · {build.arch}</dd></div></dl>
