@@ -137,6 +137,13 @@ export class OpenCodeSelectedApiKey {
       login = transport.mutate(
         "integration.connect.key",
         (api, requestSignal) => {
+          this.submitted = true;
+          return api.integration.connect.key(
+            { integrationID: openAI, location, key, label: this.label },
+            { signal: AbortSignal.any([signal, requestSignal]) },
+          );
+        },
+        () => {
           assertOpening();
           check();
           if (
@@ -147,11 +154,6 @@ export class OpenCodeSelectedApiKey {
             sha256(key) !== this.fingerprint
           )
             throw new OpenCodeTransportError("selected key material", true);
-          this.submitted = true;
-          return api.integration.connect.key(
-            { integrationID: openAI, location, key, label: this.label },
-            { signal: AbortSignal.any([signal, requestSignal]) },
-          );
         },
       );
       void login.catch(() => undefined);

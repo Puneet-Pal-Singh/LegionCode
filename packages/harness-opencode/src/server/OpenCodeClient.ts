@@ -170,11 +170,15 @@ export class OpenCodeClient {
   async mutate<T>(
     operation: string,
     action: (api: NativeClient, signal: AbortSignal) => Promise<T>,
+    authorizeDispatch?: () => void,
   ): Promise<T> {
     if (this.state !== "ready" || this.observationSealed)
       throw new OpenCodeTransportError(operation, true);
     if (this.mutationRevision >= Number.MAX_SAFE_INTEGER)
       return this.invalidate("native mutation bound");
+    // Check the last local gate before the mutation can affect native state.
+    // A refusal here has no HTTP outcome to reconcile and leaves SSE intact.
+    authorizeDispatch?.();
     this.mutationRevision++;
     this.activeMutations++;
     try {

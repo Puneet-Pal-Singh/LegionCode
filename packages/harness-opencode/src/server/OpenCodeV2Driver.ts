@@ -281,7 +281,12 @@ export class OpenCodeV2Driver implements HarnessDriver {
         priorThreadTokens: configuration.priorThreadTokens,
       });
       const capturedNative = native;
+      const assertDispatchOpen = () => {
+        if (stopping)
+          throw new OpenCodeTransportError("dispatch fenced by Stop", false);
+      };
       const assertPolicy = async (effectSignal: AbortSignal = signal) => {
+        assertDispatchOpen();
         const dispatchSignal = AbortSignal.any([signal, effectSignal]);
         try {
           await capturedNative.assertPermissions(nativePermissions);
@@ -289,18 +294,15 @@ export class OpenCodeV2Driver implements HarnessDriver {
           await payer.verify(owner.transport, dispatchSignal);
           const authorize = await payer.authorize(dispatchSignal);
           return () => {
+            assertDispatchOpen();
             try {
-              if (stopping)
-                throw new OpenCodeTransportError(
-                  "policy recheck after Stop",
-                  true,
-                );
               authorize();
             } catch {
               throw fencePolicy();
             }
           };
         } catch {
+          assertDispatchOpen();
           throw fencePolicy();
         }
       };

@@ -120,10 +120,11 @@ export class OpenCodeSession {
       await session.requests.observe(event, (withdrawal) => commit(event, withdrawal));
     });
     const authorizeCreate = await account.beforeCreate();
-    session.root = await transport.mutate("session.create", (api, signal) => {
-      authorizeCreate();
-      return api.session.create({ ...captured, id: rootID }, { signal });
-    });
+    session.root = await transport.mutate(
+      "session.create",
+      (api, signal) => api.session.create({ ...captured, id: rootID }, { signal }),
+      authorizeCreate,
+    );
     if (
       !validSession(session.root) ||
       session.root.id !== rootID ||
@@ -177,16 +178,16 @@ export class OpenCodeSession {
     if (this.promptSent || this.stopping)
       throw new OpenCodeTransportError("prompt already attempted", true);
     // Consume before dispatch, including network errors. An ambiguous prompt is never resent.
-    this.promptSent = true;
     const result = await this.transport.mutate(
       "session.prompt",
       (api, signal) => {
-        authorizeDispatch();
+        this.promptSent = true;
         return api.session.prompt(
           { sessionID: this.id, id: this.promptId, text },
           { signal },
         );
       },
+      authorizeDispatch,
     );
     if (
       !validInboxUser(result) ||
