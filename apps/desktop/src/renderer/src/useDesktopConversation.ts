@@ -16,7 +16,12 @@ const HISTORY_PAGE_SIZE = 25;
 const REPLAY_CONCURRENCY = 2;
 
 /** Scoped SDK reads and command delivery; lifecycle truth stays in SDK replay. */
-export function useDesktopConversation(client: AppServerClient, thread: Thread, enabled: boolean) {
+export function useDesktopConversation(
+  client: AppServerClient,
+  thread: Thread,
+  enabled: boolean,
+  onHarnessUnavailable?: () => void,
+) {
   const lifecycleClient = useMemo(() => createAppServerLifecycleClient(client), [client]);
   const [admissions, setAdmissions] = useState<TurnAdmission[]>([]);
   const [projections, setProjections] = useState<Record<string, LifecycleProjection>>({});
@@ -190,6 +195,18 @@ export function useDesktopConversation(client: AppServerClient, thread: Thread, 
       if (!controller.signal.aborted && scope.current === controller) {
         // This boundary rejection proves only the current attempt was not dispatched.
         // An earlier uncertain attempt can still have admitted the same identity.
+        const operationCode = error instanceof AppServerClientError &&
+          error.code === "server_error" && error.serverError &&
+          "operationCode" in error.serverError
+          ? error.serverError.operationCode : null;
+        if (operationCode === "local_harness_execution_unavailable") {
+          onHarnessUnavailable?.();
+          if (!retryingUnconfirmedRequest &&
+              pendingRequest.current?.clientRequestId === request.clientRequestId) {
+            pendingRequest.current = null;
+            throw new Error("The saved agent is unavailable on This Mac. Your draft is still here.");
+          }
+        }
         if (!retryingUnconfirmedRequest && error instanceof AppServerClientError && error.code === "server_error" && error.serverCode === "protocol_incompatible") {
           if (pendingRequest.current?.clientRequestId === request.clientRequestId) {
             pendingRequest.current = null;
@@ -243,6 +260,7 @@ export function useDesktopConversation(client: AppServerClient, thread: Thread, 
     projections: enabled && scopeMatches ? projections : {},
     loading: enabled && (loading || !scopeMatches), error: enabled && scopeMatches ? error ?? liveError : null, continuation: enabled && scopeMatches ? continuation : null,
     busy: enabled && (!scopeMatches || !historyReady || loading || nextCursor !== null || delivering || unsettled),
+    hasUnconfirmedRequest: scopeMatches && pendingRequest.current !== null,
     nextPage: enabled && nextCursor && historyReady && !loading ? () => setAfterCursor(nextCursor) : null,
     firstPage: enabled && afterCursor !== null ? () => setAfterCursor(null) : null,
     hasNewerPages: enabled && nextCursor !== null,
