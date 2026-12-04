@@ -41,31 +41,28 @@ export class CodexAuthentication {
     environment: Readonly<Record<string, string>>,
     modelProvider: string,
   ) {
+    if (
+      modelProvider !== "openai" ||
+      [
+        "CODEX_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_BASE_URL",
+        "OPENAI_ORGANIZATION",
+        "OPENAI_PROJECT",
+      ].some((name) => Boolean(environment[name]))
+    )
+      throw new Error("Codex selected OpenAI provider binding unavailable");
+
     this.apiKey =
       billingSource === "api_key" ? (environment.OPENAI_API_KEY ?? null) : null;
     if (billingSource === "api_key") {
       if (
-        modelProvider !== "openai" ||
         !this.apiKey ||
-        codexApiKeyIdentityFingerprint(this.apiKey) !== identityFingerprint ||
-        [
-          "CODEX_API_KEY",
-          "AZURE_OPENAI_API_KEY",
-          "CODEX_ACCESS_TOKEN",
-          "OPENAI_BASE_URL",
-          "OPENAI_ORGANIZATION",
-          "OPENAI_PROJECT",
-        ].some((name) => Boolean(environment[name]))
+        codexApiKeyIdentityFingerprint(this.apiKey) !== identityFingerprint
       )
         throw new Error("Codex selected API-key binding unavailable");
-    } else if (
-      [
-        "OPENAI_API_KEY",
-        "CODEX_API_KEY",
-        "AZURE_OPENAI_API_KEY",
-        "CODEX_ACCESS_TOKEN",
-      ].some((name) => Boolean(environment[name]))
-    ) {
+    } else if (environment.OPENAI_API_KEY) {
       throw new Error(
         "Codex subscription binding contains alternate credentials",
       );
@@ -73,7 +70,16 @@ export class CodexAuthentication {
   }
 
   launchArgs(): readonly string[] {
-    if (this.apiKey === null) return ["app-server"];
+    // The process provider used by account/read must match the thread provider.
+    // The empty override restores Codex's built-in ChatGPT backend selection.
+    if (this.apiKey === null)
+      return [
+        "app-server",
+        "-c",
+        'model_provider="openai"',
+        "-c",
+        'openai_base_url=""',
+      ];
     // 0.167 app-server deliberately disables ambient CODEX_API_KEY auth.
     // Its supported API-key login stores only in this process, never auth.json.
     // All overrides are non-secret and precede initialize/account/model startup.
