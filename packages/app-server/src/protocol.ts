@@ -17,6 +17,7 @@ import {
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
   ChatImageAttachmentRefSchema,
+  HarnessAdmissionSelectionSchema,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -216,6 +217,7 @@ export const LocalTurnStartParamsSchema = z.object({
   images: z.array(ThreadInputImageSchema).max(MAX_LOCAL_APP_SERVER_IMAGES).optional(),
   mode: LocalTurnConfigurationSchema.shape.mode.optional(),
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
+  harnessSelection: HarnessAdmissionSelectionSchema.optional(),
   expectedSelection: z.object({
     providerId: ProviderIdSchema,
     modelId: ModelIdSchema,

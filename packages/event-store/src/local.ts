@@ -207,7 +207,7 @@ export class LocalPersistence {
         (admission) => this.inputQueue?.onAdmissionWithin(admission),
         (admission) => new LocalHarnessControlPlane(this.database, { environmentId: this.environmentId, userId: admission.run.userId })
           .assertNativeAdmissionWithin({ workspaceId: admission.run.workspaceId, environmentId: this.environmentId,
-            threadId: admission.run.threadId, sessionId: admission.run.threadId }));
+            threadId: admission.run.threadId, sessionId: admission.run.threadId }, admission.run.harnessSelection));
       this.environmentId = this.database.transaction(() => {
         admissions.initialize();
         initializeLocalHarnessBindings(this.database);
