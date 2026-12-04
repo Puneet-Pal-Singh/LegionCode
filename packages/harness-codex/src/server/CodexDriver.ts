@@ -704,6 +704,14 @@ export class CodexDriver implements HarnessDriver {
             scope: "process_tree_and_background_work",
             observationIntegrity: "complete",
           });
+          // Persist the final observation on the same ordered path as native output.
+          try {
+            await emit({ kind: "quiescence", evidence });
+          } catch {
+            return unproven("observation_integrity_lost");
+          }
+          if (stopped || signal.aborted)
+            return unproven("observation_integrity_lost");
           signal.removeEventListener("abort", fail);
           host.fence();
           transport.close();
