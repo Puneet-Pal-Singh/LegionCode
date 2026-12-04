@@ -17,11 +17,6 @@ export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
 export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]);
 export type HostedAgentsOpenResult = z.infer<typeof HostedAgentsOpenResultSchema>;
 
-const DesktopCredentialMigrationSchema = z.object({
-  migration: z.enum(["ready", "awaiting-approval", "needs-retry", "unreadable"]),
-}).strict();
-export type DesktopCredentialMigration = z.infer<typeof DesktopCredentialMigrationSchema>["migration"];
-
 export const DesktopCodexSignInStatusSchema = z.union([
   z.object({ state: z.enum(["not_found", "unavailable"]) }).strict(),
   z.object({
@@ -41,16 +36,12 @@ export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", 
   z.object({ operation: z.literal("save"), request: BYOKConnectRequestSchema }).strict(),
   z.object({ operation: z.literal("delete"), providerId: ProviderIdSchema }).strict(),
   z.object({ operation: z.literal("list") }).strict(),
-  z.object({ operation: z.literal("migration-status") }).strict(),
-  z.object({ operation: z.literal("import-legacy-vault") }).strict(),
-  z.object({ operation: z.literal("keep-legacy-vault") }).strict(),
   z.object({ operation: z.literal("codex-sign-in-status") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),
 ]);
 
 export const DesktopCredentialResultSchema = z.union([
   z.object({ ok: z.literal(true) }).strict(),
-  DesktopCredentialMigrationSchema,
   DesktopCredentialStatusSchema,
   z.array(DesktopCredentialStatusSchema),
   z.object({ codexSignIn: DesktopCodexSignInStatusSchema }).strict(),

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -153,14 +153,6 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
     return { codexSignIn };
   }
   if (!providerCredentialStore) throw new Error("Protected provider credentials are unavailable");
-  if (command.operation === "migration-status") {
-    return { migration: providerCredentialStore.getMigrationStatus() };
-  }
-  if (command.operation === "import-legacy-vault" || command.operation === "keep-legacy-vault") {
-    if (command.operation === "import-legacy-vault") providerCredentialStore.importLegacyVault();
-    else providerCredentialStore.keepLegacyVault();
-    return { migration: providerCredentialStore.getMigrationStatus() };
-  }
   if (command.operation === "save") {
     const request = command.request;
     const provider = findBuiltinProvider(request.providerId);
@@ -280,14 +272,7 @@ void app.whenReady().then(() => {
   };
   const nativeFilesystemHelperPath = resolveHelper("legioncode-fs-helper");
   const nativeProcessHelperPath = resolveHelper("legioncode-process-helper");
-  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"), (ciphertext) => {
-    if (!safeStorage.isEncryptionAvailable() ||
-        (process.platform === "linux" &&
-          !["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(safeStorage.getSelectedStorageBackend()))) {
-      throw new Error("Legacy provider credential decryption is unavailable");
-    }
-    return safeStorage.decryptString(ciphertext);
-  });
+  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"));
   void localAppServer.start(app.getVersion(), app.getPath("userData"), {
     protectedHostRoots: [...new Set(protectedHostRoots)],
     nativeWriterFenceDirectory,
