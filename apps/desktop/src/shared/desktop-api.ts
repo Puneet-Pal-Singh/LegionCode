@@ -11,6 +11,17 @@ export const ENVIRONMENT_STATUS_CHANNEL = "desktop:environment-status";
 export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
+export const CODEX_SIGN_IN_STATUS_CHANNEL = "desktop:codex-sign-in-status";
+
+export const DesktopCodexSignInStatusSchema = z.union([
+  z.object({ state: z.enum(["not_found", "unavailable"]) }).strict(),
+  z.object({
+    state: z.enum(["chatgpt", "api_key", "signed_out"]),
+    version: z.string().max(48).regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u),
+  }).strict(),
+]);
+
+export type DesktopCodexSignInStatus = z.infer<typeof DesktopCodexSignInStatusSchema>;
 
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
@@ -57,6 +68,7 @@ export type DesktopApi = {
   restartEnvironment(): Promise<void>;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
+  getCodexSignInStatus(): Promise<DesktopCodexSignInStatus>;
 };
 
 export type DesktopEnvironmentConfig = AppServerEnvironmentSnapshot;

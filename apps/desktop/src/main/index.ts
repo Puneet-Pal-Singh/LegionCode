@@ -20,11 +20,13 @@ import {
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
+  CODEX_SIGN_IN_STATUS_CHANNEL,
   DesktopCredentialCommandSchema,
 } from "../shared/desktop-api";
 import { createWindowOptions } from "./window-options";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopCredentialVault } from "./desktop-credential-vault";
+import { readLocalCodexSignIn } from "./local-codex-sign-in";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
   resolveDesktopAppServerRequest,
@@ -98,6 +100,17 @@ function handleNativeInvoke<T>(
 handleNativeInvoke(ENVIRONMENT_SNAPSHOT_CHANNEL, () =>
   localAppServer.getEnvironment(),
 );
+let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
+handleNativeInvoke(CODEX_SIGN_IN_STATUS_CHANNEL, (event, ...args) => {
+  if (args.length > 0 || isQuitting) throw new Error("Cannot check Codex sign-in");
+  codexSignInRead ??= readLocalCodexSignIn(app.getPath("home"), app.getPath("userData")).finally(() => {
+    codexSignInRead = null;
+  });
+  return codexSignInRead.then((result) => {
+    assertTrustedDesktopFrame(event);
+    return result;
+  });
+});
 handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
   if (shutdownPromise || isQuitting) throw new Error("Local runtime shutdown is pending");
   environmentGeneration += 1;
