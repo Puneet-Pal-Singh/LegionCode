@@ -1,6 +1,6 @@
 const WEB_CONSENT_MARKER = /<meta\s+name="legioncode-cloud-key-consent"\s+content="required"\s*\/?>/iu;
 
-export async function supportsHostedCredentialConsent(
+export async function supportsHostedAgents(
   location: { startUrl: string; brainCapabilitiesUrl: string },
   request: (url: string, options: RequestInit) => Promise<Response>,
 ): Promise<boolean> {
@@ -19,5 +19,7 @@ export async function supportsHostedCredentialConsent(
   return capabilities !== null && typeof capabilities === "object"
     && "requiresCloudProviderKeyStorageConsent" in capabilities
     && capabilities.requiresCloudProviderKeyStorageConsent === true
+    && "supportsDesktopBrowserSignIn" in capabilities
+    && capabilities.supportsDesktopBrowserSignIn === true
     && WEB_CONSENT_MARKER.test(await web.text());
 }
