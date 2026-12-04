@@ -93,6 +93,18 @@ function DesktopApp(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    void window.desktop.credential({ operation: "migration-status" }).then((result) => {
+      if (active && !Array.isArray(result) && "migration" in result && result.migration === "awaiting-approval") {
+        setSettingsOpen(true);
+      }
+    }).catch(() => {
+      // Provider setup reports storage errors when opened.
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
     setSdkReady(false);
     threadScope.current += 1;
     selectionRequest.current += 1;

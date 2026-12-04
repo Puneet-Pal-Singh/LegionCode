@@ -28,10 +28,23 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
   const [connectError, setConnectError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
-  const [migration, setMigration] = useState<DesktopCredentialMigration>("ready");
+  const [migration, setMigration] = useState<DesktopCredentialMigration | null>(null);
   const [recovering, setRecovering] = useState(false);
   const [recoveryError, setRecoveryError] = useState(false);
   const [credentialRefresh, setCredentialRefresh] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    void window.desktop.credential({ operation: "migration-status" }).then((result) => {
+      if (active && !Array.isArray(result) && "migration" in result) {
+        setMigration(result.migration);
+        setRecoveryError(false);
+      }
+    }).catch(() => {
+      if (active) setRecoveryError(true);
+    });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (!client || !ready) return;
@@ -40,9 +53,6 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
       .then(async ([entries, selection]) => {
         const supported = getLaunchSupportedProviders(entries)
           .filter((entry) => entry.authModes.includes("api_key"));
-        const migrationResult = await window.desktop.credential({ operation: "migration-status" });
-        if (!active) return;
-        if (!Array.isArray(migrationResult) && "migration" in migrationResult) setMigration(migrationResult.migration);
         const statuses = await Promise.all(
           supported.map((provider) => window.desktop.credential({
             operation: "status",
@@ -80,7 +90,7 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
     return () => { active = false; };
   }, [client, ready, credentialRefresh]);
 
-  async function recoverMigration(operation: "retry-migration" | "keep-legacy-vault"): Promise<void> {
+  async function recoverMigration(operation: "import-legacy-vault" | "keep-legacy-vault"): Promise<void> {
     setRecovering(true);
     setRecoveryError(false);
     try {
@@ -178,27 +188,37 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
     }
   }
 
+  const awaitingApproval = migration === "awaiting-approval";
+  const canChangeCredentials = !recovering && (migration === "ready" || migration === "needs-retry");
+
   return (
     <section className="desktop-provider-setup" aria-labelledby="provider-heading">
       <p className="eyebrow">Inference provider</p>
       <h2 id="provider-heading">Provider setup</h2>
       {loadError ? <p role="alert">{loadError}</p> : null}
-      {migration !== "ready" && (
+      {migration && migration !== "ready" && (
         <div className="desktop-provider-selection" aria-label="Credential migration">
-          <p role="status">
-            {migration === "needs-retry"
-              ? "Some saved keys could not be imported. Imported keys are available. Unlock your system credential store and retry, or re-enter the unavailable keys below."
-              : "The old credential vault could not be read. Retry the import or keep the encrypted vault and enter fresh keys."}
-          </p>
-          <button type="button" disabled={recovering || connecting} onClick={() => void recoverMigration("retry-migration")}>
-            Retry import
+          {awaitingApproval ? (
+            <>
+              <h3>Import your saved provider keys</h3>
+              <p>Importing moves your keys from the encrypted vault to an unencrypted SQLite database on this device. Your OS account controls file access.</p>
+            </>
+          ) : (
+            <p role="status">
+              {migration === "needs-retry"
+                ? "Some saved keys could not be imported. Imported keys are available. Unlock your system credential store and retry, or re-enter the unavailable keys below."
+                : "The old credential vault could not be read. Retry the import or keep the encrypted vault and enter fresh keys."}
+            </p>
+          )}
+          <button type="button" disabled={recovering || connecting} onClick={() => void recoverMigration("import-legacy-vault")}>
+            {awaitingApproval ? "Import saved keys" : "Retry import"}
           </button>
           <button type="button" disabled={recovering || connecting} onClick={() => void recoverMigration("keep-legacy-vault")}>
-            Keep old vault and stop importing
+            {awaitingApproval ? "Keep old vault and enter new keys" : "Keep old vault and stop importing"}
           </button>
-          {recoveryError && <p role="alert">Recovery could not finish. The old vault was preserved.</p>}
         </div>
       )}
+      {recoveryError && <p role="alert">Credential migration could not finish. The old vault was preserved.</p>}
       {selected ? (
         <div className="desktop-provider-selection" aria-label="Selected provider route">
           <p>
@@ -223,14 +243,14 @@ export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Elemen
           <div key={credential.providerId}>
             <span>{catalog.find((item) => item.providerId === credential.providerId)?.displayName ?? credential.providerId}: {credential.status === "present" ? "Saved" : credential.status === "missing" ? "Missing" : "Unavailable"}</span>
             {credential.status === "present" ? (
-              <button type="button" disabled={migration === "unreadable" || recovering} onClick={() => void removeCredential(credential.providerId)}>
+              <button type="button" disabled={!canChangeCredentials} onClick={() => void removeCredential(credential.providerId)}>
                 Delete key
               </button>
             ) : null}
           </div>
         ))}
       </div>
-      {catalog.length > 0 && migration !== "unreadable" ? (
+      {catalog.length > 0 && canChangeCredentials ? (
         <ConnectProviderChooser
           catalog={catalog}
           onConnect={connect}

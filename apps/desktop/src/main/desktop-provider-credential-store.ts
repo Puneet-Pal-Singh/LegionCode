@@ -94,11 +94,14 @@ export class DesktopProviderCredentialStore implements CredentialVault {
     return this.migrationStatus;
   }
 
-  retryMigration(): void {
+  importLegacyVault(): void {
     this.assertCanDeliver();
-    this.mutationRevision += 1;
-    if (this.database) this.withDatabase((database) => this.migrateLegacy(database));
-    else this.withDatabase(() => undefined);
+    this.withDatabase((database) => {
+      if (this.migrationStatus === "ready") return;
+      this.mutationRevision += 1;
+      database.prepare("INSERT OR IGNORE INTO legacy_import_approval (id) VALUES (1)").run();
+      this.migrateLegacy(database);
+    });
   }
 
   keepLegacyVault(): void {
@@ -211,7 +214,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
 
   private assertLegacyEntryAvailable(providerId: ProviderId): void {
     if (
-      this.migrationStatus === "unreadable" ||
+      this.migrationStatus === "unreadable" || this.migrationStatus === "awaiting-approval" ||
       (this.migrationStatus === "needs-retry" && this.withDatabase((database) => database.prepare(
         "SELECT 1 FROM legacy_import_progress WHERE provider_id = ? AND state = 'pending'",
       ).get(providerId)))
@@ -221,7 +224,9 @@ export class DesktopProviderCredentialStore implements CredentialVault {
   private mutate(providerId: ProviderId, operation: (database: DatabaseSync) => void): void {
     this.assertCanDeliver();
     this.withDatabase(() => undefined);
-    if (this.migrationStatus === "unreadable") throw credentialStoreUnavailable();
+    if (this.migrationStatus === "unreadable" || this.migrationStatus === "awaiting-approval") {
+      throw credentialStoreUnavailable();
+    }
     this.mutationRevision += 1;
     const finished = this.withDatabase((database) => inTransaction(database, () => {
       operation(database);
@@ -280,6 +285,9 @@ export class DesktopProviderCredentialStore implements CredentialVault {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             source_hash TEXT
           ) STRICT;
+          CREATE TABLE IF NOT EXISTS legacy_import_approval (
+            id INTEGER PRIMARY KEY CHECK (id = 1)
+          ) STRICT;
           CREATE TABLE IF NOT EXISTS legacy_import_progress (
             provider_id TEXT PRIMARY KEY NOT NULL,
             source_hash TEXT NOT NULL,
@@ -297,7 +305,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
 
   private markImportFinished(database: DatabaseSync, sourceHash: string | null): void {
     database.prepare("INSERT INTO legacy_import (id, source_hash) VALUES (1, ?)").run(sourceHash);
-    database.exec("DELETE FROM legacy_import_progress");
+    database.exec("DELETE FROM legacy_import_progress; DELETE FROM legacy_import_approval");
   }
 
   private migrateLegacy(database: DatabaseSync): void {
@@ -312,6 +320,16 @@ export class DesktopProviderCredentialStore implements CredentialVault {
     }
 
     const progress = database.prepare("SELECT provider_id, source_hash, state FROM legacy_import_progress").all();
+    if (!database.prepare("SELECT 1 FROM legacy_import_approval WHERE id = 1").get()) {
+      if (progress.length || lstatSync(legacyPath, { throwIfNoEntry: false })) {
+        this.migrationStatus = "awaiting-approval";
+        return;
+      }
+      inTransaction(database, () => this.markImportFinished(database, null));
+      this.migrationStatus = "ready";
+      return;
+    }
+
     const firstHash = progress[0]?.source_hash;
     const settled = new Set(progress.filter((row) => row.state !== "pending").map((row) => parseCredentialProvider(row.provider_id)));
     let incoming: ReturnType<typeof readLegacyCredentials>;

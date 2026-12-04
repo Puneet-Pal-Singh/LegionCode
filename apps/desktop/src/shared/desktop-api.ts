@@ -18,7 +18,7 @@ export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]
 export type HostedAgentsOpenResult = z.infer<typeof HostedAgentsOpenResultSchema>;
 
 const DesktopCredentialMigrationSchema = z.object({
-  migration: z.enum(["ready", "needs-retry", "unreadable"]),
+  migration: z.enum(["ready", "awaiting-approval", "needs-retry", "unreadable"]),
 }).strict();
 export type DesktopCredentialMigration = z.infer<typeof DesktopCredentialMigrationSchema>["migration"];
 
@@ -42,7 +42,7 @@ export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", 
   z.object({ operation: z.literal("delete"), providerId: ProviderIdSchema }).strict(),
   z.object({ operation: z.literal("list") }).strict(),
   z.object({ operation: z.literal("migration-status") }).strict(),
-  z.object({ operation: z.literal("retry-migration") }).strict(),
+  z.object({ operation: z.literal("import-legacy-vault") }).strict(),
   z.object({ operation: z.literal("keep-legacy-vault") }).strict(),
   z.object({ operation: z.literal("codex-sign-in-status") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),

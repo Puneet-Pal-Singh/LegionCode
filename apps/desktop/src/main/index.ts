@@ -156,8 +156,8 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   if (command.operation === "migration-status") {
     return { migration: providerCredentialStore.getMigrationStatus() };
   }
-  if (command.operation === "retry-migration" || command.operation === "keep-legacy-vault") {
-    if (command.operation === "retry-migration") providerCredentialStore.retryMigration();
+  if (command.operation === "import-legacy-vault" || command.operation === "keep-legacy-vault") {
+    if (command.operation === "import-legacy-vault") providerCredentialStore.importLegacyVault();
     else providerCredentialStore.keepLegacyVault();
     return { migration: providerCredentialStore.getMigrationStatus() };
   }
