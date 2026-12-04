@@ -465,11 +465,8 @@ export class DelegatedTurnCoordinator {
     });
   }
 
-  private reserveWithdrawal(request: Extract<import("@repo/worker-protocol").HarnessObservationPayload, { kind: "request_withdrawn" }>) {
-    // Ingress has verified the exact committed origin. During Stop, the native
-    // cancellation drains the provider request; canonical settlement already
-    // owns any existing reply and the cancellation of unresolved requests.
-    if (this.stopRequested && request.reason === "native_cancelled") return null;
+  private async reserveWithdrawal(request: Extract<import("@repo/worker-protocol").HarnessObservationPayload, { kind: "request_withdrawn" }>) {
+    const stoppedCancellation = this.stopRequested && request.reason === "native_cancelled";
     const key = JSON.stringify(request.replyTo);
     const pending = request.requestType === "approval"
       ? this.approvalRequests.get(key) : this.userInputs.get(request.requestId);
@@ -477,14 +474,21 @@ export class DelegatedTurnCoordinator {
       (pending.kind === "approval_requested"
         ? pending.request.approvalId === request.requestId && pending.request.itemId === request.itemId
         : pending.requestId === request.requestId && pending.itemId === request.itemId);
-    if (!matches || this.replies.has(key) || this.withdrawnRequests.has(key))
+    // Ingress already checked the exact committed origin. A reply may have
+    // removed this request from the coordinator before Stop reached the host.
+    if (this.withdrawnRequests.has(key) || (!stoppedCancellation && (!matches || this.replies.has(key))))
       throw new RuntimeKernelError("approval_resolution_conflict", "Native withdrawal conflicts with a claimed or unknown request");
-    const reservation = request.requestType === "approval"
-      ? this.options.approvals.reserveNativeWithdrawal(request.requestId as import("@repo/platform-protocol").ApprovalId,
+    const approvalId = request.requestType === "approval"
+      ? request.requestId as import("@repo/platform-protocol").ApprovalId : null;
+    if (approvalId && stoppedCancellation)
+      await this.options.approvals.waitForReservedSettlement(approvalId);
+    const reservation = approvalId && !stoppedCancellation
+      ? this.options.approvals.reserveNativeWithdrawal(approvalId,
           this.stopRequested || this.options.signal.aborted)
       : undefined;
     this.withdrawnRequests.add(key);
     return {
+      preserveSettled: stoppedCancellation,
       committed: () => {
         reservation?.committed();
         if (request.requestType === "approval") this.approvalRequests.delete(key);
