@@ -32,6 +32,9 @@ const fencedBeforeDispatch = new Error("OpenCode host dispatch fenced");
 /** Native transport only. Canonical observation persistence and acknowledgements belong to the host. */
 export class OpenCodeClient {
   private readonly native: NativeClient;
+  private readonly nativeWithDispatchFence: (
+    authorizeDispatch?: () => void,
+  ) => NativeClient;
   private readonly events: (
     activity: () => void,
   ) => AsyncIterable<OpenCodeEvent>;
@@ -67,18 +70,25 @@ export class OpenCodeClient {
         signal: this.stream.signal,
         activity,
       });
-    this.native = OpenCode.make({
-      baseUrl: origin,
-      headers: {
-        Authorization: authorization,
-      },
-      fetch: async (input, init) => {
-        // The original owner can fence while a native request is being prepared.
-        if (mutationsFenced() && !allowsFencedRequest(input, init))
-          throw fencedBeforeDispatch;
-        return boundedNativeFetch(input, init);
-      },
-    });
+    this.nativeWithDispatchFence = (authorizeDispatch) =>
+      OpenCode.make({
+        baseUrl: origin,
+        headers: {
+          Authorization: authorization,
+        },
+        fetch: async (input, init) => {
+          // Native request preparation can outlast its host or credential lease.
+          if (mutationsFenced() && !allowsFencedRequest(input, init))
+            throw fencedBeforeDispatch;
+          try {
+            authorizeDispatch?.();
+          } catch {
+            throw fencedBeforeDispatch;
+          }
+          return boundedNativeFetch(input, init);
+        },
+      });
+    this.native = this.nativeWithDispatchFence();
   }
 
   async verify(expectedPid: number): Promise<void> {
@@ -176,14 +186,16 @@ export class OpenCodeClient {
       throw new OpenCodeTransportError(operation, true);
     if (this.mutationRevision >= Number.MAX_SAFE_INTEGER)
       return this.invalidate("native mutation bound");
-    // Check the last local gate before the mutation can affect native state.
+    // Reject before recording dispatch intent when the lease is already fenced.
     // A refusal here has no HTTP outcome to reconcile and leaves SSE intact.
     authorizeDispatch?.();
     this.mutationRevision++;
     this.activeMutations++;
     try {
       const result = await action(
-        this.native,
+        authorizeDispatch
+          ? this.nativeWithDispatchFence(authorizeDispatch)
+          : this.native,
         AbortSignal.any([this.stream.signal, AbortSignal.timeout(10000)]),
       );
       if (this.state !== "ready")

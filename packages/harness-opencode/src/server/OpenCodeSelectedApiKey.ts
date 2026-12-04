@@ -134,6 +134,14 @@ export class OpenCodeSelectedApiKey {
     await this.lease.withKey((key) => {
       if (login)
         throw new OpenCodeTransportError("duplicate key delivery", true);
+      if (
+        this.submitted ||
+        !key ||
+        key.length > 65_536 ||
+        /[\s\0{}\[\]"]/u.test(key) ||
+        sha256(key) !== this.fingerprint
+      )
+        throw new OpenCodeTransportError("selected key material", true);
       login = transport.mutate(
         "integration.connect.key",
         (api, requestSignal) => {
@@ -146,14 +154,6 @@ export class OpenCodeSelectedApiKey {
         () => {
           assertOpening();
           check();
-          if (
-            this.submitted ||
-            !key ||
-            key.length > 65_536 ||
-            /[\s\0{}\[\]"]/u.test(key) ||
-            sha256(key) !== this.fingerprint
-          )
-            throw new OpenCodeTransportError("selected key material", true);
         },
       );
       void login.catch(() => undefined);
