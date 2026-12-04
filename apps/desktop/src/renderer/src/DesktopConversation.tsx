@@ -213,6 +213,7 @@ function SelectedConversation({
             <DesktopComposer
               isHidden={isApprovalVisible}
               showNativeRoute={agent.state === "ready" && !selectedHarness && !conversation.hasUnconfirmedRequest}
+              recoveredPrompt={conversation.recoveredPrompt}
               client={client}
               workspaceId={thread.workspaceId}
               threadId={thread.id}

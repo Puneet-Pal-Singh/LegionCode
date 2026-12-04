@@ -40,6 +40,7 @@ export function useDesktopConversation(
   const [retry, setRetry] = useState(0);
   const [delivering, setDelivering] = useState(false);
   const [interrupting, setInterrupting] = useState(false);
+  const [recoveredPrompt, setRecoveredPrompt] = useState<Pick<PendingRequest, "clientRequestId" | "prompt"> | null>(null);
   const stopCommand = useRef<Promise<void> | null>(null);
   const scope = useRef<AbortController | null>(null);
   const loadedScope = useRef({ client, workspaceId: thread.workspaceId, threadId: thread.id });
@@ -60,6 +61,7 @@ export function useDesktopConversation(
     setLiveError(null);
     if (!scopeMatches) {
       pendingRequest.current = null;
+      setRecoveredPrompt(null);
       setAdmissions([]);
       setProjections({});
       setAfterCursor(null);
@@ -120,6 +122,7 @@ export function useDesktopConversation(
         if (receipt) {
           assertReceiptMatchesPrompt(receipt, pending);
           pendingRequest.current = null;
+          setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt });
         } else {
           setError("Prompt delivery is still unconfirmed. Reload saved history to check its receipt.");
         }
@@ -278,6 +281,7 @@ export function useDesktopConversation(
     loading: enabled && (loading || !scopeMatches), error: enabled && scopeMatches ? error ?? liveError : null, continuation: enabled && scopeMatches ? continuation : null,
     busy: enabled && (!scopeMatches || !historyReady || loading || nextCursor !== null || delivering || unsettled),
     hasUnconfirmedRequest: scopeMatches && !delivering && pendingRequest.current !== null,
+    recoveredPrompt: scopeMatches ? recoveredPrompt : null,
     nextPage: enabled && nextCursor && historyReady && !loading ? () => setAfterCursor(nextCursor) : null,
     firstPage: enabled && afterCursor !== null ? () => setAfterCursor(null) : null,
     hasNewerPages: enabled && nextCursor !== null,

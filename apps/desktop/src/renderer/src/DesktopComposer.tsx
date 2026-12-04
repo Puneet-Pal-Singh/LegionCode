@@ -5,7 +5,7 @@ import {
   type ThreadId,
   type WorkspaceId,
 } from "@repo/platform-protocol";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 interface Props {
   client: Pick<AppServerClient, "getProviderSelection">;
@@ -14,6 +14,7 @@ interface Props {
   busy: boolean;
   isHidden?: boolean;
   showNativeRoute?: boolean;
+  recoveredPrompt?: { clientRequestId: string; prompt: string } | null;
   submissionUnavailableReason?: string;
   onSubmit: (prompt: string, provider: NonNullable<Selection>) => Promise<boolean>;
   onStop?: () => Promise<void>;
@@ -36,6 +37,7 @@ function ThreadComposer({
   busy,
   isHidden = false,
   showNativeRoute = true,
+  recoveredPrompt,
   submissionUnavailableReason,
   onSubmit,
   onStop,
@@ -53,6 +55,12 @@ function ThreadComposer({
   } | null>(null);
   const submittingRequest = useRef(false);
   const stoppingRequest = useRef(false);
+
+  useLayoutEffect(() => {
+    if (recoveredPrompt) {
+      setInput((current) => current === recoveredPrompt.prompt ? "" : current);
+    }
+  }, [recoveredPrompt]);
 
   useEffect(() => {
     let active = true;
