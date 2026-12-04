@@ -835,9 +835,14 @@ export class CodexDriver implements HarnessDriver {
             if (control.kind === "interrupt") {
               if (settled) return { accepted: true };
               stopRequest.abort();
-              // Keep the observed request identities for ordered native withdrawals.
-              if (!externalTurnId) fail();
-              else if (!terminal) await native.interrupt();
+              if (!startIssued) {
+                fail();
+                return { accepted: true };
+              }
+              // The original start response alone binds the native Turn. Keep
+              // observing it while Stop fences further mutations.
+              await turnReady;
+              if (!stopped && !terminal) await native.interrupt();
               return { accepted: true };
             }
             assertHostDispatch();
