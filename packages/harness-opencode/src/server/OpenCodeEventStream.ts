@@ -77,7 +77,15 @@ export async function* readOpenCodeEvents(input: {
   try {
     while (true) {
       const chunk = await reader.read();
-      if (chunk.done) throw new OpenCodeStreamEnded();
+      if (chunk.done) {
+        // Finalize UTF-8 and a trailing CR before classifying the stream boundary.
+        decoder.decode();
+        const event = pendingCR ? finishLine(1) : undefined;
+        if (lineBytes !== 0 || frameBytes !== 0)
+          throw new Error("Incomplete OpenCode event frame.");
+        if (event) yield event;
+        throw new OpenCodeStreamEnded();
+      }
       input.activity();
       // HTTP chunks are not SSE frames. Decode bounded slices, then enforce the
       // limit on each frame and its unfinished line, including split UTF-8/CRLF.

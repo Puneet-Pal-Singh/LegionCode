@@ -75,6 +75,10 @@ export class CodexDriver implements HarnessDriver {
   ): Promise<HarnessLiveSession> {
     const { command, host, signal, observe } = input;
     const { selection } = command;
+    const assertHostDispatch = () => {
+      if (host.mutationsFenced)
+        throw new Error("Codex host has fenced native writes");
+    };
     const runtimePin = codexRuntimePin(process.platform, process.arch);
     if (
       !this.options.accountBinding ||
@@ -134,9 +138,12 @@ export class CodexDriver implements HarnessDriver {
     let stopped = false;
     let interruptRequested = false;
     let externalTurnId: string | null = null;
+    let startIssued = false;
     let terminal = false;
     let terminalPayloadFingerprint: string | null = null;
-    let accountVerified = false;
+    let fenceAccountUpdates = selection.billingSource === "api_key";
+    let initialSubscriptionRead = false;
+    let subscriptionReadInvalidated = false;
     let finalOutput = "";
     let executing = false;
     let pendingBytes = 0;
@@ -232,8 +239,19 @@ export class CodexDriver implements HarnessDriver {
         return;
       }
       if (
+        method === "account/updated" &&
+        initialSubscriptionRead &&
+        !subscriptionReadInvalidated &&
+        z.object({ authMode: z.literal("chatgpt") }).safeParse(raw).success
+      ) {
+        // Codex can publish its initial workspace routing while the first
+        // account read is in flight. The notification carries no identity.
+        subscriptionReadInvalidated = true;
+        return;
+      }
+      if (
         method === "model/rerouted" ||
-        (accountVerified &&
+        (fenceAccountUpdates &&
           (method === "account/updated" ||
             method === "account/gatewayOAuth/changed"))
       ) {
@@ -455,38 +473,73 @@ export class CodexDriver implements HarnessDriver {
       onNotification: notification,
       onRequest: request,
       onClose: (error) => {
-        if (error.reason !== "closed") fail();
-        else inspectClosedOutput();
+        if (
+          error.reason === "closed" ||
+          (error.reason === "input_io" && canDrainInputFailure())
+        ) {
+          void inspectClosedOutput();
+        } else fail();
       },
     });
     const native = new CodexNativeSession(transport);
     const accountReader = new CodexUsageReader(transport);
-    const verifyPayer = async () => {
-      await authentication.verify(accountReader);
-      accountVerified = true;
+    const verifyPayer = () => {
+      if (stopped || signal.aborted)
+        throw new Error("Codex account binding fenced");
+      // The transport can deliver an account update in the same stdout chunk
+      // as the read response, before the response promise resumes.
+      fenceAccountUpdates = true;
+      return authentication.verify(accountReader);
     };
     // Process exit can precede buffered stdout and its final queued terminal.
     // Only a natural frame-complete EOF followed by the ordered ACK drain may
     // decide that the terminal was absent. Neither exit nor local close proves it.
     let closureInspection: Promise<void> | undefined;
-    function inspectClosedOutput(): void {
+    function canDrainInputFailure(): boolean {
+      return !stopped && !signal.aborted && startIssued;
+    }
+    function inspectClosedOutput(): Promise<void> {
       if (!closureInspection) {
         closureInspection = (async () => {
           if (!(await drainClosedOutput(30_000)) || !terminal) fail();
         })().catch(() => fail());
       }
+      return closureInspection;
+    }
+    function inputFailureInspection(error: unknown): Promise<void> | undefined {
+      if (
+        canDrainInputFailure() &&
+        error instanceof CodexTransportError &&
+        (error.reason === "input_io" ||
+          (error.reason === "remote_error" && transport.inputFailed))
+      )
+        return inspectClosedOutput();
     }
     async function drainClosedOutput(timeoutMs: number): Promise<boolean> {
       const deadline = performance.now() + timeoutMs;
       const closure = await transport.awaitOutputClosure({ timeoutMs });
-      if (closure.kind !== "natural_eof") return false;
-      // At natural EOF every complete frame has synchronously entered this queue.
-      // Each action awaits the canonical observation ACK before this tail settles.
+      if (
+        closure.kind !== "natural_eof" &&
+        (closure.reason !== "framed_eof_after_input_error" ||
+          !canDrainInputFailure())
+      )
+        return false;
+      // Complete frames have entered this queue. Retain their commit ACKs when
+      // only stdin failed, but never accept that closure as clean settlement.
       const orderedTail = queue;
+      // A valid start response can share this read with terminal and EOF. Only
+      // the existing response path may bind the Turn before any frame commits.
+      const boundTail =
+        closure.kind === "natural_eof"
+          ? orderedTail
+          : turnReady.then(() => orderedTail);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const drained = await Promise.race([
-          orderedTail.then(() => true),
+          boundTail.then(
+            () => true,
+            () => false,
+          ),
           new Promise<boolean>((resolve) => {
             timer = setTimeout(
               () => resolve(false),
@@ -499,7 +552,8 @@ export class CodexDriver implements HarnessDriver {
           !stopped &&
           orderedTail === queue &&
           pendingCount === 0 &&
-          pendingBytes === 0
+          pendingBytes === 0 &&
+          closure.kind === "natural_eof"
         );
       } finally {
         if (timer) clearTimeout(timer);
@@ -509,6 +563,7 @@ export class CodexDriver implements HarnessDriver {
     try {
       await child.ready;
       if (stopped) throw new Error("Codex opening interrupted");
+      assertHostDispatch();
       const initialized = await initializeCodex(
         transport,
         "0.0.0",
@@ -516,8 +571,16 @@ export class CodexDriver implements HarnessDriver {
       );
       if (initialized.codexHome !== host.instanceDirectory)
         throw new Error("Codex instance home mismatch");
+      assertHostDispatch();
+      transport.notify("initialized");
       await authentication.establish(transport);
-      await verifyPayer();
+      initialSubscriptionRead = selection.billingSource === "subscription";
+      try {
+        await verifyPayer();
+      } finally {
+        initialSubscriptionRead = false;
+      }
+      if (subscriptionReadInvalidated) await verifyPayer();
       if (stopped || signal.aborted)
         throw new Error("Codex account binding fenced");
       const common = {
@@ -536,6 +599,7 @@ export class CodexDriver implements HarnessDriver {
         approvalPolicy: "untrusted" as const,
         approvalsReviewer: "user" as const,
       };
+      assertHostDispatch();
       const threadId = command.resumeSession
         ? await native.resume({
             ...common,
@@ -569,6 +633,8 @@ export class CodexDriver implements HarnessDriver {
             await verifyPayer();
             if (stopped || execution.signal.aborted)
               throw new Error("Codex payer binding fenced");
+            assertHostDispatch();
+            startIssued = true;
             externalTurnId = await native.start({
               threadId,
               model: selection.modelId,
@@ -614,7 +680,9 @@ export class CodexDriver implements HarnessDriver {
             await done;
             await queue;
           } catch (error) {
-            fail();
+            const inspection = inputFailureInspection(error);
+            if (inspection) await inspection;
+            else fail();
             throw error;
           } finally {
             observationSignal.removeEventListener("abort", fail);
@@ -645,6 +713,7 @@ export class CodexDriver implements HarnessDriver {
               else fail();
               return { accepted: true };
             }
+            assertHostDispatch();
             if (!externalTurnId || (terminal && control.kind === "steer"))
               throw new Error("Codex turn unavailable");
             if (control.kind === "steer") {
@@ -675,7 +744,9 @@ export class CodexDriver implements HarnessDriver {
           } catch (error) {
             // Lost start/steer/reply/interrupt outcomes cannot leave this owner
             // available for another command. Canonical recovery decides next steps.
-            if (
+            const inspection = inputFailureInspection(error);
+            if (inspection) await inspection;
+            else if (
               error instanceof CodexTransportError &&
               error.outcome === "unknown"
             ) {

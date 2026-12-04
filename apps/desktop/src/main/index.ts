@@ -25,6 +25,7 @@ import {
 import { createWindowOptions } from "./window-options";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopCredentialVault } from "./desktop-credential-vault";
+import { readLocalCodexSignIn } from "./local-codex-sign-in";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
   resolveDesktopAppServerRequest,
@@ -37,6 +38,7 @@ const preloadPath = fileURLToPath(
 const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
 let credentialVault: DesktopCredentialVault | null = null;
+let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
   async (providerId, signal) => credentialVault?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
@@ -125,10 +127,21 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   );
   return { selectionToken, displayName: basename(path) };
 });
-handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
+handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   const parsedCommand = DesktopCredentialCommandSchema.safeParse(value);
   if (!parsedCommand.success) throw new Error("Provider credential request was rejected");
   const command = parsedCommand.data;
+  if (command.operation === "codex-sign-in-status") {
+    if (isQuitting) throw new Error("Cannot check Codex sign-in during shutdown");
+    codexSignInRead ??= readLocalCodexSignIn(
+      app.getPath("home"), app.getPath("userData"),
+    ).finally(() => {
+      codexSignInRead = null;
+    });
+    const codexSignIn = await codexSignInRead;
+    assertTrustedDesktopFrame(event);
+    return { codexSignIn };
+  }
   if (!credentialVault) throw new Error("Protected provider credentials are unavailable");
   if (command.operation === "save") {
     const request = command.request;
