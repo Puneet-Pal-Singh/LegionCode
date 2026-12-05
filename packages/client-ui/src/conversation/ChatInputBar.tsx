@@ -919,6 +919,7 @@ function ChatInputBarView({
                   onResume={onResume}
                   canSubmit={canSubmit}
                   canSendMessage={canSendMessage}
+                  unavailableReason={hasInput && !showSubmissionUnavailableNotice ? unavailableReason : undefined}
                   canStop={shouldShowStop}
                   followUpAvailable={
                     submissionAvailable && onFollowUpSubmit !== undefined && !hasReviewComments
