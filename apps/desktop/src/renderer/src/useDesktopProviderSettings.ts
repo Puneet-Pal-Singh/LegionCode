@@ -4,6 +4,7 @@ import {
   assertProviderModelDiscoveryAvailable,
   ProviderClientOperationError,
   loadManageProviderModelInventory,
+  includeManagedPickerModels,
   type AppServerClient,
 } from "@legioncode/sdk";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
@@ -231,18 +232,15 @@ export function useDesktopProviderSettings(
       const request = (async () => {
         const response = surface === "manage"
           ? await loadManageProviderModelInventory({ providerId, limit, loadPage })
-          : await loadCompletePickerInventory({ providerId, loadPage });
+          : await loadCompletePickerInventory({ providerId, limit: 200, loadPage });
         assertReadCurrent();
-        const inventory = response.models.map((model) => providerId === "openrouter" && model.outputModalities?.text === false
-          ? { ...model, availability: "unsupported_transport" as const, unavailableReason: "This model does not return text." }
-          : model);
-        if (surface === "manage") setManageModels((current) => ({ ...current, [providerId]: inventory }));
+        if (surface === "manage") setManageModels((current) => ({ ...current, [providerId]: response.models }));
         else setModels((current) => ({
           ...current,
-          [providerId]: inventory,
+          [providerId]: response.models,
         }));
         setModelError(null);
-        return inventory;
+        return response.models;
       })().catch((error: unknown) => {
         if (isReadCurrent()) setModelError(error instanceof ProviderClientOperationError
           ? error.message : "Provider models could not be loaded. Retry model discovery.");
@@ -497,12 +495,24 @@ export function useDesktopProviderSettings(
     [visibility],
   );
 
+  const pickerModels = useMemo(() => Object.fromEntries(
+    [...new Set([...Object.keys(models), ...Object.keys(manageModels)])].map((providerId) => [
+      providerId,
+      includeManagedPickerModels(
+        models[providerId] ?? [],
+        (manageModels[providerId] ?? []).filter((model) => (model.availability ?? "available") === "available"),
+        visibleModelIds[providerId],
+        selection?.providerId === providerId ? selection.modelId : undefined,
+      ),
+    ]),
+  ), [models, manageModels, visibleModelIds, selection]);
+
   return {
     status: error || modelError ? "error" : status,
     error: modelError ?? error,
     catalog: localProviderCatalog,
     credentials,
-    providerModels: models,
+    providerModels: pickerModels,
     manageProviderModels: manageModels,
     visibleModelIds,
     loadingModelsForProviderId:
