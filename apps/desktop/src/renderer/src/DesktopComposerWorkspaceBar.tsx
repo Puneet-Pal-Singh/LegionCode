@@ -1,5 +1,4 @@
-import { ComposerWorkspaceBar } from "@legioncode/client-ui";
-import { RotateCw } from "lucide-react";
+import { ComposerWorkspaceBar, RetryIcon } from "@legioncode/client-ui";
 
 /** Native selection stays with Main's existing picker/token/grant owner. */
 export function DesktopComposerWorkspaceBar({
@@ -50,7 +49,7 @@ export function DesktopComposerWorkspaceBar({
         onClick={recovery.retry}
         className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
       >
-        <RotateCw size={15} aria-hidden="true" />
+        <RetryIcon size={15} aria-hidden="true" />
       </button>
     </div>
   );
