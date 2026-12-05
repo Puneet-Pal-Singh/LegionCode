@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { chmodSync, closeSync, lstatSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { CredentialVault, ProviderConnectionConfig, ProviderId } from "@repo/shared-types";
@@ -16,15 +16,13 @@ import {
   type RuntimeProviderCredential,
 } from "./runtime-credentials";
 
+import { getDesktopProtectedProfilePath, prepareDesktopPrivateDirectory } from "./desktop-private-profile";
+
 const REFERENCE_COLUMNS = "connection_id AS connectionId, owner_generation AS ownerGeneration, token_material_version AS tokenMaterialVersion";
 
 function preparePrivateDatabase(directory: string, databasePath: string): void {
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const location = lstatSync(directory);
+  prepareDesktopPrivateDirectory(directory);
   const uid = process.getuid?.();
-  if (!location.isDirectory() || (uid !== undefined && location.uid !== uid)) throw credentialStoreUnavailable();
-  // On Windows the Electron profile directory supplies the inherited ACL.
-  if (uid !== undefined && (location.mode & 0o7777) !== 0o700) chmodSync(directory, 0o700);
 
   if (!lstatSync(databasePath, { throwIfNoEntry: false })) {
     closeSync(openSync(databasePath, "wx", 0o600));
@@ -81,7 +79,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
   private mutationRevision = 0;
 
   constructor(userData: string) {
-    this.directory = join(userData, "provider-credentials");
+    this.directory = getDesktopProtectedProfilePath(userData);
   }
 
   async status(providerId: ProviderId): Promise<"present" | "missing" | "unavailable"> {
