@@ -1,4 +1,5 @@
 import { ComposerWorkspaceBar } from "@legioncode/client-ui";
+import { RotateCw } from "lucide-react";
 
 /** Native selection stays with Main's existing picker/token/grant owner. */
 export function DesktopComposerWorkspaceBar({
@@ -9,6 +10,7 @@ export function DesktopComposerWorkspaceBar({
   disabledReason,
   active = true,
   onPlacementChange,
+  recovery,
 }: {
   scopeKey: string;
   projectName?: string;
@@ -18,8 +20,9 @@ export function DesktopComposerWorkspaceBar({
   disabledReason?: string;
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
+  recovery?: { label: string; retry: () => void };
 }) {
-  return (
+  const bar = (
     <ComposerWorkspaceBar
       scopeKey={scopeKey}
       project={{
@@ -35,5 +38,20 @@ export function DesktopComposerWorkspaceBar({
       ]}
       disabledReason={!active ? "This view is inactive." : undefined}
     />
+  );
+  if (!active || !recovery) return bar;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {bar}
+      <button
+        type="button"
+        aria-label={recovery.label}
+        title={recovery.label}
+        onClick={recovery.retry}
+        className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+      >
+        <RotateCw size={15} aria-hidden="true" />
+      </button>
+    </div>
   );
 }
