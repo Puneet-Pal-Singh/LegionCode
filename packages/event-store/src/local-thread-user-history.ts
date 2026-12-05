@@ -74,8 +74,11 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
       const item = event.payload.item;
       if (item.type !== "user_message" || item.role !== "user" || item.status !== "completed" ||
           item.threadId !== input.threadId || item.runId !== admission.run.id || item.turnId !== admission.turn.id ||
-          item.eventSequence !== event.sequence || typeof item.content.text !== "string") throw corrupt();
+          typeof item.content.text !== "string") throw corrupt();
       const initial = item.id === admission.userMessage.id;
+      // Admission freezes the initial item before the append assigns its event
+      // ordinal. Later steering items already carry that canonical ordinal.
+      if (item.eventSequence !== event.sequence && !(initial && item.eventSequence === 0)) throw corrupt();
       const native = !("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) &&
         admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
       if (initial) {
