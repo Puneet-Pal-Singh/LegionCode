@@ -16,6 +16,7 @@ import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
+import { DesktopCodexOnboarding } from "./DesktopCodexOnboarding";
 import { DesktopProviderSetup } from "./DesktopProviderSetup";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
@@ -35,6 +36,7 @@ interface Props {
   initialSection?: SettingsSection;
   providerDialogVariant?: "connect-only" | "manage-models-only" | null;
   onUnarchiveThread?: (threadId: Thread["id"]) => Promise<void>;
+  onProviderCredentialsChanged: () => void;
 }
 
 export function DesktopSettingsDialog({
@@ -43,12 +45,14 @@ export function DesktopSettingsDialog({
   client,
   ready,
   harnessScope,
+  build,
   initialSection = "general",
   providerDialogVariant,
   onUnarchiveThread,
+  onProviderCredentialsChanged,
   hostedAccount,
 }: Props) {
-  const provider = useDesktopProviderSettings(ready ? client : null, open);
+  const provider = useDesktopProviderSettings(ready ? client : null, open, onProviderCredentialsChanged);
   const preferences = useComposerPreferences();
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
@@ -104,10 +108,11 @@ export function DesktopSettingsDialog({
           onClose={onClose}
           initialSection={initialSection}
           provider={provider}
-          generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and protected credentials stay in OS-backed storage."
+          generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and provider keys stay in your Desktop profile."
           composerSettings={
             <>
               <DesktopHostedAccount controls={hostedAccount} />
+              {open && build.platform === "darwin" ? <DesktopCodexOnboarding /> : null}
               <div ref={mountHarnessSettings} />
               <ComposerSettingsSection
                 preferences={preferences}

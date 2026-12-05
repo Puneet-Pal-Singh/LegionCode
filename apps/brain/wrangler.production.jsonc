@@ -43,6 +43,10 @@
         "name": "RUN_ADMISSION_LIMITER",
         "class_name": "RunAdmissionLimiter",
       },
+      {
+        "name": "DESKTOP_GITHUB_PUBLICATION_CUSTODY",
+        "class_name": "DesktopGitHubPublicationCustody",
+      },
     ],
   },
   "migrations": [
@@ -69,6 +73,10 @@
     {
       "tag": "v6-quarantine-run-engine-agent",
       "deleted_classes": ["RunEngineAgent"],
+    },
+    {
+      "tag": "v7-desktop-github-publication-custody",
+      "new_sqlite_classes": ["DesktopGitHubPublicationCustody"],
     },
   ],
   "vars": {

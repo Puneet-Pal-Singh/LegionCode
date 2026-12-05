@@ -16,6 +16,7 @@ export function providerSettingsAdapter(
 ): ProviderSettingsPort {
   return {
     ...store,
+    credentialStorage: "cloud",
     disconnectCredential: (credential) =>
       store.disconnectCredential(credentialId(credential)),
     validateCredential: (credential, mode) =>

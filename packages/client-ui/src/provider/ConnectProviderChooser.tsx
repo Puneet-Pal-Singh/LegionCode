@@ -8,6 +8,8 @@
 import React, { useMemo, useState, useRef, useEffect } from "react";
 import { Search, AlertCircle, CheckCircle, ArrowLeft } from "lucide-react";
 import {
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+  type BYOKCredentialConnectRequest,
   type CloudflareAIGatewayConnectionConfig,
   type CloudflareAIConnectionConfig,
   type CloudflareWorkersAIConnectionConfig,
@@ -27,6 +29,7 @@ export interface ConnectProviderChooserProps {
     secret: string,
     label?: string,
     config?: ProviderConnectionConfig,
+    cloudStorageConsent?: BYOKCredentialConnectRequest["cloudStorageConsent"],
   ) => Promise<void>;
   isConnecting?: boolean;
   error?: string | null;
@@ -36,6 +39,7 @@ export interface ConnectProviderChooserProps {
   presentation?: "card" | "plain";
   showTitle?: boolean;
   initialSelectedProviderId?: string;
+  credentialStorage?: "device" | "cloud";
 }
 
 /**
@@ -72,6 +76,7 @@ export function ConnectProviderChooser({
   presentation = "card",
   showTitle = true,
   initialSelectedProviderId,
+  credentialStorage,
 }: ConnectProviderChooserProps): React.ReactElement {
   const providerOptions = useMemo((): ProviderOption[] => {
     return catalog.map((entry) => ({ entry, displayName: entry.displayName }));
@@ -91,6 +96,7 @@ export function ConnectProviderChooser({
     initialProviderId,
   );
   const [apiSecret, setApiSecret] = useState("");
+  const [acceptCloudStorage, setAcceptCloudStorage] = useState(false);
   const [cloudflareRouteMode, setCloudflareRouteMode] =
     useState<CloudflareAIConnectionConfig["routeMode"]>("workers-ai-direct");
   const [cloudflareAccountId, setCloudflareAccountId] = useState("");
@@ -126,6 +132,7 @@ export function ConnectProviderChooser({
       setSelectedProviderId(providerId);
       setView("credentials");
       setApiSecret("");
+      setAcceptCloudStorage(false);
       resetCloudflareFields();
       if (onErrorClear) {
         onErrorClear();
@@ -137,6 +144,7 @@ export function ConnectProviderChooser({
   const handleBackToProviders = (): void => {
     setView("providers");
     setApiSecret("");
+    setAcceptCloudStorage(false);
     resetCloudflareFields();
     if (onErrorClear) {
       onErrorClear();
@@ -155,6 +163,13 @@ export function ConnectProviderChooser({
     !isCloudflareSelected ||
     (cloudflareAccountId.trim().length > 0 &&
       (!isGatewayRoute || cloudflareGatewayId.trim().length > 0));
+
+  const savesToCloud = credentialStorage === "cloud";
+  const canSubmit =
+    !isConnecting &&
+    apiSecret.trim().length > 0 &&
+    isCredentialFormComplete &&
+    (!savesToCloud || acceptCloudStorage);
 
   const buildConnectionConfig = ():
     | CloudflareAIConnectionConfig
@@ -189,13 +204,17 @@ export function ConnectProviderChooser({
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
 
-    if (!selectedProviderId || !apiSecret.trim() || !isCredentialFormComplete) {
+    if (!selectedProviderId || !canSubmit) {
       return;
     }
 
     try {
       const config = buildConnectionConfig();
-      if (config) {
+      if (savesToCloud && acceptCloudStorage) {
+        await onConnect(
+          selectedProviderId, apiSecret, undefined, config, CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+        );
+      } else if (config) {
         await onConnect(selectedProviderId, apiSecret, undefined, config);
       } else {
         await onConnect(selectedProviderId, apiSecret);
@@ -205,6 +224,7 @@ export function ConnectProviderChooser({
       // Error handled by parent and displayed
     } finally {
       setApiSecret("");
+      setAcceptCloudStorage(false);
     }
   };
 
@@ -224,6 +244,9 @@ export function ConnectProviderChooser({
     presentation === "plain"
       ? "space-y-5 text-neutral-100"
       : "space-y-5 rounded-xl border border-neutral-700 bg-neutral-900 p-4 text-neutral-100";
+  const saveLabel = credentialStorage === "device" ? "Save on this device" : "Submit";
+  const submitLabel = savesToCloud ? "Save for cloud runs" : saveLabel;
+  const pendingLabel = credentialStorage ? "Saving…" : "Submitting...";
   const keyInputId = selectedProvider
     ? `${selectedProvider.providerId}-api-key`
     : "api-key";
@@ -452,6 +475,7 @@ export function ConnectProviderChooser({
               value={apiSecret}
               onChange={(e) => {
                 setApiSecret(e.target.value);
+                setAcceptCloudStorage(false);
                 if (onErrorClear) {
                   onErrorClear();
                 }
@@ -468,23 +492,44 @@ export function ConnectProviderChooser({
             />
           </div>
 
+          {savesToCloud && (
+            <label className="flex items-start gap-3 rounded-lg border border-neutral-700 bg-neutral-900/50 px-3 py-3 text-sm">
+              <input
+                type="checkbox"
+                checked={acceptCloudStorage}
+                onChange={(event) => setAcceptCloudStorage(event.target.checked)}
+                required
+                disabled={isConnecting}
+                className="mt-0.5 size-4 shrink-0 accent-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+              />
+              <span>
+                <span className="block font-medium text-neutral-100">
+                  I agree to store this key for cloud runs
+                </span>
+                <span className="mt-1 block text-neutral-400">
+                  Legion stores the key encrypted and uses it to call {selectedProvider.displayName} during cloud runs.
+                  Usage is billed by your provider. Disconnect here to remove the cloud connection.
+                </span>
+              </span>
+            </label>
+          )}
+          {credentialStorage === "device" && (
+            <p className="text-sm text-neutral-400">
+              Legion saves this key on this device for local runs.
+            </p>
+          )}
+
           <div className="flex gap-2 pt-2">
             <button
               type="submit"
-              disabled={
-                isConnecting || !apiSecret.trim() || !isCredentialFormComplete
-              }
+              disabled={!canSubmit}
               className={`
                 inline-flex px-4 py-2 rounded-lg font-medium text-sm
                 transition-colors disabled:opacity-50 disabled:cursor-not-allowed
-                ${
-                  isConnecting || !apiSecret.trim() || !isCredentialFormComplete
-                    ? "bg-neutral-700 text-neutral-400"
-                    : "bg-blue-600 text-white hover:bg-blue-700"
-                }
+                ${canSubmit ? "bg-blue-600 text-white hover:bg-blue-700" : "bg-neutral-700 text-neutral-400"}
               `}
             >
-              {isConnecting ? "Submitting..." : "Submit"}
+              {isConnecting ? pendingLabel : submitLabel}
             </button>
           </div>
         </form>

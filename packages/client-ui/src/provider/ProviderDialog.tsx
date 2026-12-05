@@ -21,10 +21,9 @@ import {
 } from "./ProviderSettingsPort.js";
 import {
   BYOKPreference as ProviderPreference,
-  ProviderConnectionConfig,
   ProviderRegistryEntry,
 } from "@repo/shared-types";
-import { ConnectProviderChooser } from "./ConnectProviderChooser.js";
+import { ConnectProviderChooser, type ConnectProviderChooserProps } from "./ConnectProviderChooser.js";
 import { ManageModelsDialog } from "./ManageModelsDialog.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 
@@ -187,12 +186,9 @@ export function SharedProviderDialog({
   /**
    * Core credential connection logic (extracted for reuse)
    */
-  const doConnect = async (
-    providerId: string,
-    secret: string,
-    labelValue: string,
-    config?: ProviderConnectionConfig,
-  ): Promise<void> => {
+  const doConnect: ConnectProviderChooserProps["onConnect"] = async (
+    providerId, secret, label, config, cloudStorageConsent,
+  ) => {
     setConnectError(null);
     setConnectSuccess(null);
 
@@ -206,8 +202,9 @@ export function SharedProviderDialog({
       await connectCredential({
         providerId,
         secret,
-        label: labelValue || undefined,
+        label: label || undefined,
         config,
+        ...(cloudStorageConsent === undefined ? {} : { cloudStorageConsent }),
       });
 
       const providerName =
@@ -349,15 +346,15 @@ export function SharedProviderDialog({
             </div>
           )}
           <ConnectProviderChooser
+            key={provider.credentialScopeKey}
+            credentialStorage={provider.credentialStorage}
             catalog={catalog}
             error={connectError}
             success={connectSuccess}
             isConnecting={isConnecting}
             presentation="plain"
             showTitle={false}
-            onConnect={async (providerId, secret, label, config) => {
-              await doConnect(providerId, secret, label || "", config);
-            }}
+            onConnect={doConnect}
             onErrorClear={() => setConnectError(null)}
           />
         </div>
@@ -536,13 +533,13 @@ export function SharedProviderDialog({
           {activeTab === "available" && (
             <div className="p-6">
               <ConnectProviderChooser
+                key={provider.credentialScopeKey}
+                credentialStorage={provider.credentialStorage}
                 catalog={catalog}
                 error={connectError}
                 success={connectSuccess}
                 isConnecting={isConnecting}
-                onConnect={async (providerId, secret, label, config) => {
-                  await doConnect(providerId, secret, label || "", config);
-                }}
+                onConnect={doConnect}
                 onErrorClear={() => setConnectError(null)}
               />
             </div>

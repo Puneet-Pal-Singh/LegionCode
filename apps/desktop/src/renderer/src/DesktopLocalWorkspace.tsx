@@ -10,7 +10,7 @@ import {
   WorkspaceTopBar,
 } from "@legioncode/client-ui";
 import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import type { Thread } from "@repo/platform-protocol";
 
@@ -18,7 +18,7 @@ import type {
   DesktopBuildInfo,
   WorkspaceSelection,
 } from "../../shared/desktop-api";
-import { DesktopLocalPublicationReplySchema } from "../../shared/local-publication";
+import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
 import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
@@ -30,6 +30,7 @@ import { DesktopWorkspaceFilesMount } from "./DesktopWorkspaceFilesMount";
 import { DesktopConversation } from "./DesktopConversation";
 import { DesktopComposer } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
+import { DesktopLinkedWorktreePicker } from "./DesktopLinkedWorktreePicker";
 import { useDesktopProjectNavigation, type DesktopProjectIntent } from "./useDesktopProjectNavigation";
 import { useDesktopComposerDraft } from "./useDesktopComposerDraft";
 import { useDesktopPendingTitleProjectionRefresh } from "./useDesktopPendingTitleProjectionRefresh";
@@ -41,26 +42,43 @@ import { DesktopWorkspaceBootstrapHero, useDesktopWorkspaceBootstrap } from "./D
 
 type ThreadLoadState = "loading" | "ready" | "error";
 
-const localPublication: DesktopSavedPublication = {
-  async publish(receipt, input) {
-    const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
-      type: "publish-reviewed-commit",
-      turnId: receipt.turnId,
-      artifactId: receipt.artifactId,
-      commitSha: receipt.commitSha,
-      ...input,
-    }));
-    if (result.status === "available") throw new Error("The publish result was not recognized");
-    return result;
-  },
-  async reconcile(operationId) {
-    const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
-      type: "reconcile-local-publication", operationId,
-    }));
-    if (result.status === "available") throw new Error("The publication check result was not recognized");
-    return result;
-  },
-};
+function createLocalPublication(scope: DesktopLocalPublicationScope): DesktopSavedPublication {
+  return {
+    async readRecorded(receipt) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "read-reviewed-publication",
+        scope,
+        turnId: receipt.turnId,
+        artifactId: receipt.artifactId,
+        commitSha: receipt.commitSha,
+      }));
+      if (result.status === "no-recorded-publication") return null;
+      if (result.status === "available") throw new Error("The saved publication was not recognized");
+      return result;
+    },
+    async publish(receipt, input) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "publish-reviewed-commit",
+        scope,
+        turnId: receipt.turnId,
+        artifactId: receipt.artifactId,
+        commitSha: receipt.commitSha,
+        ...input,
+      }));
+      if (result.status === "available" || result.status === "no-recorded-publication")
+        throw new Error("The publish result was not recognized");
+      return result;
+    },
+    async reconcile(operationId) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "reconcile-local-publication", scope, operationId,
+      }));
+      if (result.status === "available" || result.status === "no-recorded-publication")
+        throw new Error("The publication check result was not recognized");
+      return result;
+    },
+  };
+}
 
 export function DesktopLocalWorkspace({ active = true, onPlacementChange, hostedAccount, nativeOpenRequestId = 0 }: {
   active?: boolean;
@@ -76,6 +94,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [environment, setEnvironment] =
     useState<AppServerEnvironmentSnapshot | null>(null);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+  const [worktreePickerScope, setWorktreePickerScope] = useState<number | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [threadLoadState, setThreadLoadState] =
@@ -83,23 +102,34 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
   const [settingsTarget, setSettingsTarget] = useState<"general" | "connect-only" | "manage-models-only" | null>(null);
   const [providerRevision, setProviderRevision] = useState(0);
+  const refreshProviderCredentials = useCallback(() => setProviderRevision((value) => value + 1), []);
   const [commitOpen, setCommitOpen] = useState(false);
-  const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
+  const account = hostedAccount?.snapshot;
+  const publicationAccountId = account?.state === "signed_in" ? account.account?.id : undefined;
+  const publicationTarget = account?.target;
+  const publicationGeneration = account?.generation;
+  const publicationScope = useMemo(() => publicationTarget && publicationAccountId && publicationGeneration !== undefined
+    ? { target: publicationTarget, accountId: publicationAccountId, generation: publicationGeneration } : null,
+  [publicationTarget, publicationAccountId, publicationGeneration]);
+  const publicationScopeKey = publicationScope === null ? null : JSON.stringify(publicationScope);
+  const publication = useMemo(() => publicationScope ? createLocalPublication(publicationScope) : undefined, [publicationScope]);
+  const [availablePublicationScope, setAvailablePublicationScope] = useState<string | null>(null);
+  const accountBusy = hostedAccount?.busy === true;
   useEffect(() => {
-    if (!active || !commitOpen) {
-      setLocalPublicationAvailable(false);
+    if (!active || !commitOpen || accountBusy || publicationScope === null) {
+      setAvailablePublicationScope(null);
       return;
     }
     let current = true;
-    void window.desktop.request({ type: "local-publication-status" })
+    void window.desktop.request({ type: "local-publication-status", scope: publicationScope })
       .then((response) => {
         const status = DesktopLocalPublicationReplySchema.safeParse(response);
-        if (current) setLocalPublicationAvailable(status.success && status.data.status === "available");
+        if (current) setAvailablePublicationScope(status.success && status.data.status === "available" ? publicationScopeKey : null);
       }).catch(() => {
-        if (current) setLocalPublicationAvailable(false);
+        if (current) setAvailablePublicationScope(null);
       });
     return () => { current = false; };
-  }, [active, commitOpen]);
+  }, [active, commitOpen, accountBusy, publicationScope, publicationScopeKey]);
   const [reviewSource, setReviewSource] = useState<{ key: string; value: DesktopReviewSource } | null>(null);
   const [rightPanelOpen, setRightPanelOpen] = useState(
     () => window.matchMedia("(min-width: 1280px)").matches,
@@ -625,7 +655,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     await changeWorkspace({ kind: "folder", selection });
   }
 
-  async function changeWorkspace(source: DesktopWorkspaceAccessSource): Promise<void> {
+  async function changeWorkspace(source: DesktopWorkspaceAccessSource, promptForMissingGrant = true): Promise<void> {
     if (!active || !sdkReady || !appServerClient || workspaceCommand.current) return;
     const client = appServerClient;
     const retainedSource = source.kind === "retained" ? Object.freeze({ ...source }) : null;
@@ -669,7 +699,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
 
     if (!isCurrent() || result.status === "superseded") return;
     if (result.status === "grant-required") {
-      await chooseWorkspace(true);
+      if (promptForMissingGrant) await chooseWorkspace(true);
+      else setThreadError("This worktree no longer has saved access. Use Choose folder to restore it.");
       return;
     }
     const granted = result.grant;
@@ -777,6 +808,12 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       : undefined;
 
   const renderedThreadScope = threadScope.current;
+  const canBrowseWorktrees = active && sdkReady && !projects.intent && !workspaceBusy &&
+    !workspacePickerOpen && pendingThreadSelections === 0 &&
+    initialization?.client === appServerClient && workspaceAvailability.worktrees;
+  useEffect(() => {
+    if (!canBrowseWorktrees) setWorktreePickerScope(null);
+  }, [canBrowseWorktrees]);
   const canShowUnboundSummary = active && !selectedThread &&
     Boolean(commandExecution?.plan || commandExecution?.build);
   const summaryRead = useMemo(() => canShowUnboundSummary && appServerClient && workspace
@@ -811,6 +848,15 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       workspaceBootstrapState.status === "connecting" || workspaceBootstrapState.status === "loading"
       ? "Wait for project access to finish before changing projects."
       : undefined;
+
+  const openComposerProjectPicker = () => {
+    if (!active || projectChangeUnavailableReason || workspaceCommand.current || workspacePickerActive.current) return;
+    if (canBrowseWorktrees && !projects.currentIntent.current) {
+      setWorktreePickerScope(threadScope.current);
+    } else {
+      void chooseWorkspace(Boolean(projects.currentIntent.current));
+    }
+  };
 
   const environmentSummary = (onOpenChanges: () => void) => {
     if (!active) return null;
@@ -1033,7 +1079,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               fileAvailability={workspaceAvailability.files ? { available: true } : { available: false, reason: "Workspace file suggestions are unavailable in this environment." }}
               projectName={workspace.displayName}
               projectChangeUnavailableReason={projectChangeUnavailableReason}
-              onProjectClick={() => void chooseWorkspace()}
+              onProjectClick={openComposerProjectPicker}
               execution={workspaceAvailability.execution}
               onConnectProvider={() => setSettingsTarget("connect-only")}
               onManageModels={() => setSettingsTarget("manage-models-only")}
@@ -1074,7 +1120,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                     onPlacementChange={onPlacementChange}
                     scopeKey={`unbound:${workspace?.workspaceId ?? "none"}:${workspace?.grantedAt ?? "none"}:${projects.intent?.workspaceId ?? "none"}`}
                     projectName={!projects.intent ? workspace?.displayName : undefined}
-                    onChooseProject={() => void chooseWorkspace(Boolean(projects.currentIntent.current))}
+                    onChooseProject={openComposerProjectPicker}
                     disabledReason={projectChangeUnavailableReason}
                   />
                 }
@@ -1107,6 +1153,23 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           </WorkspaceSummaryLayout>
         </WorkspaceFrame>
       </ClientShell>
+      {canBrowseWorktrees && worktreePickerScope === renderedThreadScope && workspace && appServerClient ? (
+        <DesktopLinkedWorktreePicker
+          key={`${workspace.workspaceId}:${workspace.grantedAt}`}
+          client={appServerClient}
+          workspace={workspace}
+          onClose={() => setWorktreePickerScope(null)}
+          onChooseFolder={() => {
+            setWorktreePickerScope(null);
+            if (worktreePickerScope === threadScope.current) void chooseWorkspace();
+          }}
+          onSelect={(workspaceId) => {
+            setWorktreePickerScope(null);
+            if (worktreePickerScope === threadScope.current)
+              void changeWorkspace({ kind: "retained", workspaceId }, false);
+          }}
+        />
+      ) : null}
       {appServerClient ? (
         <DesktopSavedCommitDialog
           isOpen={active && commitOpen && activeReviewSource === "turn-diff"}
@@ -1115,7 +1178,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           selection={savedReview.selection}
           diff={savedReview.read.status === "ready" ? savedReview.read.diff : null}
           scope={reviewScope}
-          publication={localPublicationAvailable ? localPublication : undefined}
+          publicationScope={publicationScopeKey}
+          publication={!accountBusy && availablePublicationScope === publicationScopeKey ? publication : undefined}
           availability={
             sdkReady && environment.status === "ready" &&
             workspaceAvailability.commit
@@ -1131,8 +1195,9 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         onUnarchiveThread={unarchiveThread}
         onClose={() => {
           setSettingsTarget(null);
-          setProviderRevision((value) => value + 1);
+          refreshProviderCredentials();
         }}
+        onProviderCredentialsChanged={refreshProviderCredentials}
         client={appServerClient}
         ready={sdkReady}
         harnessScope={

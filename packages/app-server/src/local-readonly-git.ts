@@ -1,4 +1,4 @@
-import { DefaultGitService } from "@repo/git-service";
+import { DefaultGitService, isGitWorktreeInventoryCommand, type GitWorktreeExecutionOwner } from "@repo/git-service";
 import { createGitCommandFailedError, GitServiceError } from "@repo/git-service/errors";
 import type { GitCommandExecutor } from "@repo/git-service/executor";
 import {
@@ -6,13 +6,17 @@ import {
   type VerifiedMacGitOptions,
 } from "./local-mac-git-execution.js";
 import { createNodeGitExecutor } from "./local-node-git-executor.js";
+import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 
 /** Read-only Git algorithms through the existing held-root lender and guardian. */
 export async function createLocalReadOnlyGitService(
-  options: VerifiedMacGitOptions & { turnSignal?: AbortSignal },
+  options: VerifiedMacGitOptions & {
+    turnSignal?: AbortSignal;
+    worktreeBinding?: LocalWorkspaceExecutionBinding;
+  },
 ): Promise<Pick<DefaultGitService,
   "probeRepository" | "getStatus" | "readRepositoryHead" |
-  "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff"
+  "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff" | "listWorktrees"
 >> {
   const turnSignal = options.turnSignal;
   const macExecution = await createVerifiedMacGitExecution({
@@ -63,7 +67,9 @@ export async function createLocalReadOnlyGitService(
       return result;
     },
   };
-  const git = new DefaultGitService(executor);
+  const git = new DefaultGitService(executor, options.worktreeBinding && turnSignal
+    ? createWorktreeInventoryOwner(options.worktreeBinding, options.probeRoot, executor, turnSignal)
+    : undefined);
   return {
     probeRepository: (input) => git.probeRepository(input),
     getStatus: (input) => git.getStatus(input),
@@ -71,5 +77,52 @@ export async function createLocalReadOnlyGitService(
     getDiff: (input) => git.getDiff(input),
     getFileLineCounts: (input) => git.getFileLineCounts(input),
     getUntrackedFileDiff: (input) => git.getUntrackedFileDiff(input),
+    listWorktrees: (input) => git.listWorktrees(input),
   };
+}
+
+function createWorktreeInventoryOwner(
+  binding: LocalWorkspaceExecutionBinding,
+  workspaceRoot: string,
+  executor: GitCommandExecutor,
+  signal: AbortSignal,
+): GitWorktreeExecutionOwner {
+  const observeExecution = binding.observeNativeExecution;
+  return {
+    async withOperation(operation, consume) {
+      if (operation.kind !== "list" || operation.workspaceRoot !== workspaceRoot ||
+          binding.filesystemRoot !== workspaceRoot || !observeExecution) throw inventoryUnavailable();
+      const assertCurrent = async () => {
+        signal.throwIfAborted();
+        binding.assertCurrent();
+      };
+      await assertCurrent();
+      return consume({
+        assertCurrent,
+        executor: {
+          async execute(input) {
+            await assertCurrent();
+            if (input.cwd !== workspaceRoot || input.readOnlyProbe !== true ||
+                input.runId !== undefined || input.environment !== undefined || input.stdin !== undefined ||
+                input.indexTransaction !== undefined || !isGitWorktreeInventoryCommand(input.args, workspaceRoot)) {
+              throw inventoryUnavailable();
+            }
+            return executor.execute(input);
+          },
+        },
+        async verifyRepositoryMetadata(paths) {
+          await assertCurrent();
+          const layout = await binding.inspectMetadataLayout({ signal, observeExecution });
+          if (paths.workspaceRoot !== workspaceRoot || paths.gitDirectory !== layout.gitDirectory ||
+              paths.commonDirectory !== layout.commonDirectory || paths.backlinkPath !== layout.backlinkPath)
+            throw inventoryUnavailable();
+          await assertCurrent();
+        },
+      });
+    },
+  };
+}
+
+function inventoryUnavailable(): GitServiceError {
+  return new GitServiceError("git_process_containment_unavailable", "Linked worktree inventory requires the current read-only Git binding");
 }

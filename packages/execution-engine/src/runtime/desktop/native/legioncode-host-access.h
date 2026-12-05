@@ -12,8 +12,11 @@
 #define LC_HOST_ACCESS_ACL_BYTES (16U * 1024U)
 #define LC_HOST_ACCESS_JOURNAL_BYTES (64U * 1024U * 1024U)
 #define LC_HOST_ACCESS_FRAME_MAGIC 0x4c43414aU
+#define LC_HOST_ACCESS_LEGACY_VERSION 2U
+#define LC_HOST_ACCESS_VERSION 3U
 #define LC_HOST_ACCESS_PIN 1U
 #define LC_HOST_ACCESS_CLOSED 2U
+#define LC_HOST_ACCESS_REGISTERED 3U
 /* Private Mac journal ABI, not a product log or permission/recovery issuer.
  * Native padding is zeroed and hashed; header_bytes rejects another layout. */
 typedef struct {
@@ -28,10 +31,10 @@ typedef struct {
   unsigned char command_id[32], command_sha256[32], previous[32];
 } lc_host_access_frame;
 typedef struct {
-  int fd; bool close_attempted;
+  int fd; bool grant_attempted, close_attempted;
   lc_host_access_frame frame;
   unsigned char digest[32], path_sha256[32];
-  acl_t baseline;
+  acl_t baseline, granted;
   unsigned char *baseline_bytes, *granted_bytes;
   size_t granted_size;
 } lc_host_access_pin;
@@ -47,7 +50,8 @@ typedef struct {
   unsigned char command_sha256[32], tail[32];
   struct stat journal_identity, validation_identity;
   uint64_t validation_offset, validation_sequence, validation_command, validation_pins;
-  bool validation_closed;
+  uint32_t validation_version;
+  bool registered, validation_closed, validation_registered;
   unsigned char validation_previous[32], validation_command_sha256[32];
   const lc_host_metadata *metadata; const lc_host_metadata_pins *metadata_pins;
   lc_host_access_pin pins[LC_HOST_MAX_ACCESS_PINS];
@@ -184,7 +188,7 @@ static inline bool lc_host_access_journal_current(lc_host_access *access, struct
     lc_host_access_same_journal(st, &access->journal_identity);
 }
 static inline void lc_host_access_frame_begin(lc_host_access *access, lc_host_access_frame *frame, uint32_t kind) {
-  memset(frame, 0, sizeof(*frame)); frame->magic = LC_HOST_ACCESS_FRAME_MAGIC; frame->version = 2;
+  memset(frame, 0, sizeof(*frame)); frame->magic = LC_HOST_ACCESS_FRAME_MAGIC; frame->version = LC_HOST_ACCESS_VERSION;
   frame->kind = kind; frame->header_bytes = sizeof(*frame); frame->sequence = access->journal_frames + 1;
   frame->command_ordinal = access->command_ordinal; frame->binding = *access->binding;
   memcpy(frame->boot, access->boot, sizeof(frame->boot)); memcpy(frame->generation, access->generation, sizeof(frame->generation));
@@ -228,8 +232,29 @@ static inline bool lc_host_access_pin_identity(const lc_host_access_pin *pin) {
 static inline bool lc_host_access_pin_acl(const lc_host_access_pin *pin) {
   acl_t current = lc_host_access_acl(pin->fd); if (!current) return false;
   bool okay = lc_host_access_acl_matches(current, pin->baseline_bytes, pin->frame.acl_bytes) ||
-    lc_host_access_acl_matches(current, pin->granted_bytes, pin->granted_size);
+    (pin->grant_attempted && lc_host_access_acl_matches(current, pin->granted_bytes, pin->granted_size));
   acl_free(current); return okay;
+}
+static inline bool lc_host_access_pin_named(const lc_host_access *access, const lc_host_access_pin *pin) {
+  char absolute[PATH_MAX], relative[PATH_MAX]; const char *path = absolute;
+  struct stat named;
+  if (fcntl(pin->fd, F_GETPATH, absolute) || lstat(absolute, &named) ||
+      (uint64_t)named.st_dev != pin->frame.device || (uint64_t)named.st_ino != pin->frame.inode ||
+      named.st_birthtimespec.tv_sec != pin->frame.birth_seconds ||
+      named.st_birthtimespec.tv_nsec != pin->frame.birth_nanoseconds) return false;
+  if (!pin->frame.flags) {
+    const char *root = access->root_path;
+    if (!lc_host_beneath(root, absolute) ||
+        snprintf(relative, sizeof(relative), ".%s", absolute + strlen(root)) >= (int)sizeof(relative)) return false;
+    path = relative;
+  }
+  unsigned char digest[32]; CC_SHA256(path, (CC_LONG)strlen(path), digest);
+  return !memcmp(digest, pin->path_sha256, 32);
+}
+static inline void lc_host_access_free_acl(lc_host_access_pin *pin) {
+  if (pin->baseline) acl_free(pin->baseline);
+  if (pin->granted) acl_free(pin->granted);
+  free(pin->baseline_bytes); free(pin->granted_bytes);
 }
 static inline bool lc_host_access_pin_node(lc_host_access *access, int fd, const char *relative, bool ancestor) {
   struct stat st; lc_host_file_identity identity;
@@ -240,26 +265,25 @@ static inline bool lc_host_access_pin_node(lc_host_access *access, int fd, const
       (S_ISREG(st.st_mode) && st.st_nlink != 1) ||
       !lc_host_identity(fd, S_ISDIR(st.st_mode), &identity)) return false;
   lc_host_access_pin candidate; memset(&candidate, 0, sizeof(candidate)); candidate.fd = -1;
-  candidate.baseline = lc_host_access_acl(fd); acl_t granted = candidate.baseline ? acl_dup(candidate.baseline) : NULL;
+  candidate.baseline = lc_host_access_acl(fd);
+  candidate.granted = candidate.baseline ? acl_dup(candidate.baseline) : NULL;
   size_t baseline_size = 0;
-  bool okay = granted && (ancestor ? lc_host_ancestor_acl_safe(candidate.baseline) : lc_host_acl_empty(candidate.baseline)) &&
-    lc_host_acl_add_entry(&granted, &access->principal, st.st_mode, S_ISDIR(st.st_mode), ancestor) &&
+  bool okay = candidate.granted && (ancestor ? lc_host_ancestor_acl_safe(candidate.baseline) : lc_host_acl_empty(candidate.baseline)) &&
+    lc_host_acl_add_entry(&candidate.granted, &access->principal, st.st_mode, S_ISDIR(st.st_mode), ancestor) &&
     lc_host_access_acl_bytes(candidate.baseline, &candidate.baseline_bytes, &baseline_size) &&
-    lc_host_access_acl_bytes(granted, &candidate.granted_bytes, &candidate.granted_size);
+    lc_host_access_acl_bytes(candidate.granted, &candidate.granted_bytes, &candidate.granted_size);
   if (!okay) {
-    if (candidate.baseline) acl_free(candidate.baseline); if (granted) acl_free(granted);
-    free(candidate.baseline_bytes); free(candidate.granted_bytes); return false;
+    lc_host_access_free_acl(&candidate); return false;
   }
-  /* Reject a resource-budget overflow before this node changes, retaining room
-   * for the current epoch's positive-close footer after all committed pins. */
+  /* Reserve both registration and closure footers while collecting pins. */
   size_t path_bytes = strlen(relative);
-  uint64_t needed = sizeof(lc_host_access_frame) * 2U + path_bytes + baseline_size + 64U;
+  uint64_t needed = (sizeof(lc_host_access_frame) + 32U) * 3U + path_bytes + baseline_size;
   if (!path_bytes || path_bytes >= PATH_MAX || access->journal_bytes > LC_HOST_ACCESS_JOURNAL_BYTES ||
       needed > LC_HOST_ACCESS_JOURNAL_BYTES - access->journal_bytes) {
-    acl_free(candidate.baseline); acl_free(granted); free(candidate.baseline_bytes); free(candidate.granted_bytes); return false;
+    lc_host_access_free_acl(&candidate); return false;
   }
   candidate.fd = fcntl(fd, F_DUPFD_CLOEXEC, 11);
-  if (candidate.fd < 0) { acl_free(candidate.baseline); acl_free(granted); free(candidate.baseline_bytes); free(candidate.granted_bytes); return false; }
+  if (candidate.fd < 0) { lc_host_access_free_acl(&candidate); return false; }
   lc_host_access_frame_begin(access, &candidate.frame, LC_HOST_ACCESS_PIN);
   candidate.frame.path_bytes = (uint32_t)path_bytes; candidate.frame.acl_bytes = (uint32_t)baseline_size;
   candidate.frame.pin_ordinal = access->count + 1; candidate.frame.flags = ancestor ? 1 : 0;
@@ -268,18 +292,10 @@ static inline bool lc_host_access_pin_node(lc_host_access *access, int fd, const
   candidate.frame.type = st.st_mode & S_IFMT; candidate.frame.birth_seconds = st.st_birthtimespec.tv_sec;
   candidate.frame.birth_nanoseconds = (uint32_t)st.st_birthtimespec.tv_nsec;
   CC_SHA256(relative, (CC_LONG)strlen(relative), candidate.path_sha256);
-  /* Retain the original pin even on a partial/uncertain append. No ACE changes
-   * before the complete frame and fsync; no retry closes an uncertain fd number. */
+  /* Retain the original pin even on an uncertain append. Activation follows
+   * only after the entire set and its registration footer are durable. */
   lc_host_access_pin *pin = &access->pins[access->count++]; *pin = candidate;
-  okay = candidate.frame.path_bytes && candidate.frame.path_bytes < PATH_MAX &&
-    lc_host_access_append(access, &pin->frame, relative, pin->baseline_bytes, pin->digest);
-  if (okay) {
-    acl_t current = lc_host_access_acl(fd);
-    okay = current && lc_host_access_acl_matches(current, pin->baseline_bytes, pin->frame.acl_bytes) && lc_host_access_pin_identity(pin);
-    if (current) acl_free(current);
-    if (okay) okay = !acl_set_fd_np(fd, granted, ACL_TYPE_EXTENDED);
-  }
-  acl_free(granted); return okay;
+  return lc_host_access_append(access, &pin->frame, relative, pin->baseline_bytes, pin->digest);
 }
 static inline bool lc_host_access_walk(lc_host_access *access, int directory, const char *prefix, unsigned depth) {
   if (depth > 64) return false;
@@ -340,12 +356,32 @@ static inline bool lc_host_access_begin(lc_host_access *access, uint64_t command
   struct stat st;
   if (!lc_host_access_journal_current(access, &st)) { access->unknown = true; return false; }
   access->command_ordinal = command_ordinal; memcpy(access->command_sha256, command_sha256, 32);
-  access->validating = access->validated = access->cleanup_started = false; return true;
+  access->registered = access->validating = access->validated = access->cleanup_started = false; return true;
+}
+static inline bool lc_host_access_activate(lc_host_access *access) {
+  if (access->unknown || access->registered || !access->count) return false;
+  lc_host_access_frame registered; unsigned char digest[32];
+  lc_host_access_frame_begin(access, &registered, LC_HOST_ACCESS_REGISTERED); registered.pin_ordinal = access->count;
+  if (!lc_host_access_append(access, &registered, NULL, NULL, digest)) return false;
+  access->registered = true;
+  for (size_t i = 0; i < access->count; i++) {
+    lc_host_access_pin *pin = &access->pins[i];
+    acl_t current = lc_host_access_acl(pin->fd);
+    bool baseline = current && lc_host_access_acl_matches(current, pin->baseline_bytes, pin->frame.acl_bytes);
+    if (current) acl_free(current);
+    if (!baseline || !lc_host_access_pin_identity(pin) || !lc_host_access_pin_named(access, pin)) return false;
+    /* A failed setter may have taken effect. An unattempted pin can never
+     * claim an ACL that happens to equal the grant we would have installed. */
+    pin->grant_attempted = true;
+    if (acl_set_fd_np(pin->fd, pin->granted, ACL_TYPE_EXTENDED)) return false;
+  }
+  return true;
 }
 static inline bool lc_host_access_prepare(lc_host_access *access, int root, const char *root_path,
     uint64_t command_ordinal, const unsigned char command_sha256[32]) {
   return lc_host_access_begin(access, command_ordinal, command_sha256) && lc_host_access_ancestors(access, root_path) &&
-    lc_host_access_pin_node(access, root, ".", false) && lc_host_access_walk(access, root, ".", 0);
+    lc_host_access_pin_node(access, root, ".", false) && lc_host_access_walk(access, root, ".", 0) &&
+    lc_host_access_activate(access);
 }
 static inline bool lc_host_access_journal_unchanged(lc_host_access *access) {
   struct stat st;
@@ -360,7 +396,9 @@ static inline bool lc_host_access_validate_frame(lc_host_access *access) {
   uint64_t remaining = access->journal_bytes - access->validation_offset;
   if (remaining < sizeof(frame) + 32 || !lc_host_access_io(access->journal, &frame, sizeof(frame), access->validation_offset, false)) return false;
   uint64_t bytes = sizeof(frame) + (uint64_t)frame.path_bytes + frame.acl_bytes + 32;
-  if (frame.magic != LC_HOST_ACCESS_FRAME_MAGIC || frame.version != 2 || frame.header_bytes != sizeof(frame) ||
+  if (frame.magic != LC_HOST_ACCESS_FRAME_MAGIC ||
+      (frame.version != LC_HOST_ACCESS_LEGACY_VERSION && frame.version != LC_HOST_ACCESS_VERSION) ||
+      frame.header_bytes != sizeof(frame) ||
       frame.frame_bytes != bytes || bytes > remaining || frame.path_bytes >= PATH_MAX || frame.acl_bytes > LC_HOST_ACCESS_ACL_BYTES ||
       frame.reserved || frame.sequence != access->validation_sequence + 1 ||
       memcmp(&frame.binding, access->binding, sizeof(frame.binding)) || memcmp(frame.boot, access->boot, sizeof(frame.boot)) ||
@@ -381,10 +419,12 @@ static inline bool lc_host_access_validate_frame(lc_host_access *access) {
         frame.birth_seconds < 0 || frame.birth_nanoseconds >= 1000000000) return false;
     if (access->validation_closed) {
       if (frame.command_ordinal <= access->validation_command) return false;
-      access->validation_command = frame.command_ordinal; access->validation_pins = 0; access->validation_closed = false;
+      access->validation_command = frame.command_ordinal; access->validation_version = frame.version;
+      access->validation_pins = 0; access->validation_closed = access->validation_registered = false;
       memcpy(access->validation_command_sha256, frame.command_sha256, 32);
     }
-    if (frame.command_ordinal != access->validation_command || frame.pin_ordinal != ++access->validation_pins ||
+    if (access->validation_registered || frame.version != access->validation_version ||
+        frame.command_ordinal != access->validation_command || frame.pin_ordinal != ++access->validation_pins ||
         access->validation_pins > LC_HOST_MAX_ACCESS_PINS || memcmp(frame.command_sha256, access->validation_command_sha256, 32)) return false;
     if (frame.command_ordinal == access->command_ordinal && memcmp(frame.command_sha256, access->command_sha256, 32)) return false;
     /* Closed epochs retain their complete frame/footer proof, not live pins.
@@ -397,12 +437,18 @@ static inline bool lc_host_access_validate_frame(lc_host_access *access) {
           memcmp(path_sha256, pin->path_sha256, 32) || memcmp(payload + frame.path_bytes, pin->baseline_bytes, frame.acl_bytes) ||
           !lc_host_access_pin_identity(pin) || !lc_host_access_pin_acl(pin)) return false;
     }
-  } else if (frame.kind == LC_HOST_ACCESS_CLOSED) {
-    if (access->validation_closed || frame.command_ordinal != access->validation_command || (access->count && frame.command_ordinal >= access->command_ordinal) ||
+  } else if (frame.kind == LC_HOST_ACCESS_REGISTERED || frame.kind == LC_HOST_ACCESS_CLOSED) {
+    if (access->validation_closed || frame.version != access->validation_version || frame.command_ordinal != access->validation_command ||
         frame.pin_ordinal != access->validation_pins || frame.path_bytes || frame.acl_bytes || frame.flags || frame.uid || frame.gid ||
         frame.mode || frame.type || frame.device || frame.inode || frame.birth_seconds || frame.birth_nanoseconds ||
         memcmp(frame.command_sha256, access->validation_command_sha256, 32)) return false;
-    access->validation_closed = true; access->validation_pins = 0;
+    if (frame.kind == LC_HOST_ACCESS_REGISTERED) {
+      if (frame.version != LC_HOST_ACCESS_VERSION || access->validation_registered) return false;
+      access->validation_registered = true;
+    } else {
+      if (access->count && frame.command_ordinal >= access->command_ordinal) return false;
+      access->validation_closed = true; access->validation_pins = 0;
+    }
   } else return false;
   access->validation_sequence = frame.sequence; access->validation_offset += bytes;
   memcpy(access->validation_previous, digest, 32); return true;
@@ -423,7 +469,8 @@ static inline lc_host_access_validation lc_host_access_validate(lc_host_access *
     if (!lc_host_access_journal_current(access, &access->validation_identity)) goto invalid;
     access->cleanup_started = true;
     access->validation_offset = access->validation_sequence = access->validation_command = access->validation_pins = 0;
-    access->validation_closed = true; memset(access->validation_previous, 0, 32); access->validating = true;
+    access->validation_closed = true; access->validation_registered = false; access->validation_version = 0;
+    memset(access->validation_previous, 0, 32); access->validating = true;
   }
   uint64_t start, now; if (!lc_host_monotonic(&start)) goto invalid;
   for (size_t i = 0; i < 64 && access->validation_offset < access->journal_bytes; i++) {
@@ -433,7 +480,9 @@ static inline lc_host_access_validation lc_host_access_validate(lc_host_access *
   }
   if (access->validation_offset < access->journal_bytes) return LC_HOST_ACCESS_PENDING;
   if (access->validation_sequence != access->journal_frames ||
-      (access->count ? access->validation_closed || access->validation_command != access->command_ordinal || access->validation_pins != access->count :
+      (access->count ? access->validation_closed || access->validation_command != access->command_ordinal ||
+        access->validation_version != LC_HOST_ACCESS_VERSION || access->validation_registered != access->registered ||
+        access->validation_pins != access->count :
         !access->validation_closed || access->validation_command != access->closed_command_ordinal || access->validation_pins) ||
       memcmp(access->validation_previous, access->tail, 32) || !lc_host_access_journal_unchanged(access)) goto invalid;
   access->validating = false; access->validated = true; return LC_HOST_ACCESS_VALID;
@@ -467,18 +516,18 @@ static inline bool lc_host_restore_created(lc_host_access *access, int directory
   }
   if (closedir(entries)) { access->unknown = true; okay = false; } return okay;
 }
-static inline bool lc_host_access_restore(lc_host_access *access, int root) {
+static inline bool lc_host_access_restore(lc_host_access *access, int root, bool creator_exposed) {
   /* Whole journal AND every original pin passed preflight before ANY restore. */
   if (access->unknown || !access->validated || !lc_host_access_journal_unchanged(access)) { access->unknown = true; return false; }
   bool okay = true; size_t count = 0;
   /* Call only with an irreversibly closed command creator gate and UID zero. */
-  if (!lc_host_restore_created(access, root, 0, &count)) okay = false;
+  if (creator_exposed && !lc_host_restore_created(access, root, 0, &count)) okay = false;
   for (size_t i = access->count; i > 0; i--) {
     lc_host_access_pin *pin = &access->pins[i - 1];
     if (!lc_host_access_pin_identity(pin)) { okay = false; break; }
     acl_t current = lc_host_access_acl(pin->fd);
     bool baseline = current && lc_host_access_acl_matches(current, pin->baseline_bytes, pin->frame.acl_bytes);
-    bool granted = current && lc_host_access_acl_matches(current, pin->granted_bytes, pin->granted_size);
+    bool granted = current && pin->grant_attempted && lc_host_access_acl_matches(current, pin->granted_bytes, pin->granted_size);
     if (current) acl_free(current);
     if ((!baseline && !granted) || !lc_host_access_pin_identity(pin) ||
         (!baseline && acl_set_fd_np(pin->fd, pin->baseline, ACL_TYPE_EXTENDED))) { okay = false; break; }
@@ -498,10 +547,10 @@ static inline bool lc_host_access_restore(lc_host_access *access, int root) {
   lc_host_access_frame_begin(access, &closed, LC_HOST_ACCESS_CLOSED); closed.pin_ordinal = access->count;
   if (!lc_host_access_append(access, &closed, NULL, NULL, digest)) return false;
   for (size_t i = 0; i < access->count; i++) {
-    acl_free(access->pins[i].baseline); free(access->pins[i].baseline_bytes); free(access->pins[i].granted_bytes);
+    lc_host_access_free_acl(&access->pins[i]);
     memset(&access->pins[i], 0, sizeof(access->pins[i])); access->pins[i].fd = -1;
   }
   access->closed_command_ordinal = access->command_ordinal;
-  access->count = 0; access->validated = access->validating = false; return true;
+  access->count = 0; access->registered = access->validated = access->validating = false; return true;
 }
 #endif

@@ -111,7 +111,8 @@ bool lc_writer_setup_qualification_acquire(int fence, int root, int directory, u
     long maximum = sysconf(_SC_OPEN_MAX);
     if (maximum < 4 || maximum > INT_MAX) _exit(126);
     for (int fd = 0; fd < maximum; fd++) if (fd != root && fd != fence && fd != directory && fd != gate[1]) close(fd);
-    bool okay = lc_host_drop_actor(actor, account.pw_gid) && lc_intent_acquire(fence, root, directory, original.st_size == 0);
+    bool okay = lc_host_drop_actor(actor, account.pw_gid) &&
+      lc_intent_acquire(fence, root, directory, original.st_size == 0, LC_WRITER_WORKSPACE);
     unsigned char result[8] = { 'L','C','Q','A',1,0,0,okay ? 1 : 0 };
     ssize_t written; do { written = write(gate[1], result, sizeof(result)); } while (written < 0 && errno == EINTR);
     bool closed = close(gate[1]) == 0;

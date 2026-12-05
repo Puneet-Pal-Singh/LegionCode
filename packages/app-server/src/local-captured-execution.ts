@@ -67,6 +67,7 @@ export interface LocalCapturedExecutionOptions {
   readonly storageDirectory: string;
   readonly filesystemHelperPath: string;
   readonly processHelperPath: string;
+  readonly protectedCredentialDirectory: string;
   /** Qualified authenticated service client from trusted host composition only. */
   readonly hostBroker?: MacHostBrokerClient;
   /** Real Git owner, using this lease's settlement authority and physical tracking.
@@ -273,6 +274,7 @@ export function createLocalCapturedExecutionCapability(
           admission,
           lease,
           processHelperPath: options.processHelperPath,
+          protectedCredentialDirectory: options.protectedCredentialDirectory,
           lifecycleEvents: options.persistence.lifecycleEvents,
           assertMutationReady,
         });

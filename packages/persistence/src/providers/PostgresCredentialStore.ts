@@ -1,6 +1,9 @@
 import { PostgresPreferenceStore } from "./PostgresPreferenceStore.js";
 import { PostgresCredentialDefaultFence } from "./PostgresCredentialDefaultFence.js";
+import { PostgresProviderAuditLog } from "./PostgresProviderAuditLog.js";
+import { DIRECT_API_KEY_CONNECTION_PREDICATE } from "./direct-api-key-connection.js";
 import {
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   CredentialAcquisitionSchema,
   CredentialSecretSchema,
   ProviderConnectionConfigSchema,
@@ -53,7 +56,13 @@ export class PostgresCredentialStore
   async reconnectCredential(
     input: SetCredentialInput,
     preferences: PreferenceStore,
+    cloudStorageConsent?: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ): Promise<ProviderCredentialRecord> {
+    if (
+      cloudStorageConsent !== undefined &&
+      cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT
+    )
+      throw new Error("Invalid Cloud credential storage consent");
     input = snapshotReconnectInput(input);
     this.authorize(input.userId);
     if (
@@ -149,6 +158,16 @@ export class PostgresCredentialStore
                   this.userId,
                   this.workspaceId,
                 ).bindCredentialSelection(selection, inserted.credentialId);
+              if (cloudStorageConsent !== undefined) {
+                const auditLog = new PostgresProviderAuditLog(client, this.userId, this.workspaceId);
+                await auditLog.appendAuditEvent({
+                  eventType: "connect",
+                  status: "success",
+                  providerId: inserted.providerId,
+                  credentialId: inserted.credentialId,
+                  metadataJson: JSON.stringify({ cloudStorageConsent }),
+                });
+              }
               return inserted;
             },
           );
@@ -522,9 +541,8 @@ export class PostgresCredentialStore
     const result = await client.query<{ connection_id: string; label: string }>(
       `SELECT id::text AS connection_id, LEFT(label, 160) AS label
        FROM provider_credentials
-       WHERE user_id = $1 AND provider_id = $2 AND credential_kind = 'api_key'
-         AND status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL
-         AND connection_config_json IS NULL AND auth_owner_generation > 0 AND token_material_version > 0
+       WHERE user_id = $1 AND provider_id = $2
+         AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}
        ORDER BY created_at, id
        LIMIT 201`,
       [userId, providerId],

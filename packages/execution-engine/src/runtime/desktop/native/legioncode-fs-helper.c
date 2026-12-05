@@ -16,8 +16,11 @@
 #include <strings.h>
 #include <errno.h>
 #include "legioncode-child-intent.h"
+#include "legioncode-git-metadata-layout.h"
 
 /* LCFM/1, no arguments: trusted root directory object is inherited at FD 3.
+ * LCFM/2 is private T only: FD7 is the held common Git directory and FD8
+ * its original fence. Both fences remain open until this process exits.
  * OPEN: "LCFM", byte 1, byte 'R' (read), 'M' (mutate), or 'D' (directory), u32be path length, path.
  * INSPECTED: 'I', byte exists, u32be source length, source bytes. R then exits.
  * M continues: STAGE 'S', u32be next length, next bytes; STAGED response 'S'.
@@ -36,6 +39,8 @@
  */
 #define MAX_CONTENT (4U * 1024U * 1024U)
 #define MAX_PATH_BYTES 500U
+#define COMMON_GIT_DIRECTORY_FD 7
+#define COMMON_GIT_LEASE_FD 8
 static volatile sig_atomic_t stopped = 0;
 static int parent_fd = -1, staged_fd = -1;
 static char requested_path[MAX_PATH_BYTES + 1], temporary[96] = {0};
@@ -45,15 +50,7 @@ static struct stat staged_stat;
 
 static void on_stop(int sig) { (void)sig; stopped = 1; }
 static int read_exact(int fd, void *buf, size_t length) {
-  unsigned char *cursor = buf;
-  while (length) {
-    if (stopped) return -1;
-    ssize_t got = read(fd, cursor, length);
-    if (got < 0 && errno == EINTR) continue;
-    if (got <= 0) return -1;
-    cursor += got; length -= (size_t)got;
-  }
-  return 0;
+  return read_exact_until_stopped(fd, buf, length, &stopped);
 }
 static int write_exact(int fd, const void *buf, size_t length) {
   const unsigned char *cursor = buf;
@@ -84,19 +81,6 @@ static int fail(unsigned char code, const char *message) {
   (void)write_exact(1, message, size); return 1;
 }
 static int cancelled(void) { return fail(4, "Native filesystem operation cancelled before commit"); }
-static int same_stat(const struct stat *a, const struct stat *b) {
-#if defined(__APPLE__)
-  return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
-    a->st_mode == b->st_mode && a->st_nlink == b->st_nlink &&
-    a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec && a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec &&
-    a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec && a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
-#else
-  return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
-    a->st_mode == b->st_mode && a->st_nlink == b->st_nlink &&
-    a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-    a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
-#endif
-}
 static int open_parent(const char *path, char *name) {
   struct stat root; char copy[MAX_PATH_BYTES + 1];
   if (fstat(3, &root) || !S_ISDIR(root.st_mode)) return -1;
@@ -329,9 +313,24 @@ static int inspect_git_entry(void) {
   return write_exact(1, receipt, sizeof(receipt)) ? 1 : 0;
 }
 
+static bool borrowed_common_git_fence(const lc_child_intent *root_header) {
+  lc_child_intent common_header;
+  struct stat lease;
+  if (fstat(COMMON_GIT_LEASE_FD, &lease) || !S_ISREG(lease.st_mode) ||
+      lease.st_nlink != 1 || lease.st_uid != geteuid() || (lease.st_mode & 0777) != 0600 ||
+      !lc_borrowed_header(COMMON_GIT_LEASE_FD, COMMON_GIT_DIRECTORY_FD, &common_header))
+    return false;
+  /* H binds separate directory/fence pairs to the same protected namespace. */
+  return !memcmp(root_header->bytes + 40, common_header.bytes + 40, 16) &&
+         memcmp(root_header->bytes + 24, common_header.bytes + 24, 16) &&
+         memcmp(root_header->bytes + 56, common_header.bytes + 56, 16);
+}
+
 static int run(void) {
   unsigned char header[6]; uint32_t path_length; char name[MAX_PATH_BYTES + 1];
-  if (read_exact(0, header, 6) || memcmp(header, "LCFM\1", 5) || (header[5] != 'R' && header[5] != 'M' && header[5] != 'D' && header[5] != 'T' && header[5] != 'I' && header[5] != 'G' && header[5] != 'K') ||
+  if (read_exact(0, header, 6) || memcmp(header, "LCFM", 4) ||
+      (header[4] != 1 && (header[4] != 2 || header[5] != 'T')) ||
+      (header[5] != 'R' && header[5] != 'M' && header[5] != 'D' && header[5] != 'T' && header[5] != 'I' && header[5] != 'G' && header[5] != 'K') ||
       read_u32(&path_length) || !path_length || path_length > MAX_PATH_BYTES ||
       read_exact(0, requested_path, path_length)) return stopped ? cancelled() : fail(1, "Invalid native filesystem protocol");
   if (memchr(requested_path, 0, path_length)) return fail(1, "NUL is not allowed in a workspace path");
@@ -341,7 +340,10 @@ static int run(void) {
   if (header[5] == 'T') {
     lc_child_intent writer_header;
     if (!lc_borrowed_header(6, 3, &writer_header)) return fail(5, "Writer intent authority is unavailable");
-    return run_private_transaction(requested_path);
+    bool with_common_fence = header[4] == 2;
+    if (with_common_fence && !borrowed_common_git_fence(&writer_header))
+      return fail(5, "Common Git writer fence is unavailable");
+    return run_private_transaction(requested_path, with_common_fence ? COMMON_GIT_DIRECTORY_FD : -1);
   }
   if (header[5] == 'D') return list_directory();
   parent_fd = open_parent(requested_path, name);

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -31,13 +31,14 @@ import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { LocalPublicationController } from "./local-publication-controller";
 import { LocalPublicationCredentials } from "./local-publication-credentials";
 import { DesktopLocalPublicationCommandSchema } from "../shared/local-publication";
-import { DesktopCredentialVault } from "./desktop-credential-vault";
+import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
 import { DesktopHostedAccount } from "./hosted-account";
 import { resolveDesktopNativeHostBrokerConfiguration } from "./native-host-broker-composition";
 import { DesktopNativeHostSetup } from "./native-host-setup";
 import { DesktopHostedAppServer } from "./hosted-app-server";
 import { HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, type HostedRequestScope } from "../shared/hosted-request";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema } from "../shared/hosted-account";
+import { readLocalCodexSignIn } from "./local-codex-sign-in";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
   resolveDesktopAppServerRequest,
@@ -49,15 +50,16 @@ const preloadPath = fileURLToPath(
 );
 const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
-let credentialVault: DesktopCredentialVault | null = null;
+let providerCredentialStore: DesktopProviderCredentialStore | null = null;
 let hostedAccount: DesktopHostedAccount | null = null;
 let hostedAppServer: DesktopHostedAppServer | null = null;
+let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
-  async (providerId, signal) => credentialVault?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
+  async (providerId, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
   {
-    captureRuntimeCredentialReference: async (providerId, signal) => credentialVault?.captureRuntimeCredentialReference(providerId, signal) ?? null,
-    acquireRuntimeCredential: async (reference, signal) => credentialVault?.acquireRuntimeCredentialLease(reference, signal) ?? null,
+    captureRuntimeCredentialReference: async (providerId, signal) => providerCredentialStore?.captureRuntimeCredentialReference(providerId, signal) ?? null,
+    acquireRuntimeCredential: async (reference, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(reference, signal) ?? null,
   },
 );
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
@@ -115,10 +117,10 @@ async function providerRequestHeaders(
 ): Promise<Record<string, string>> {
   if (request.method !== "provider/select") return {};
   const providerId = ProviderIdSchema.parse(request.params.providerId);
-  const vault = credentialVault;
-  if (!vault) throw new Error("Protected provider credentials are unavailable");
+  const store = providerCredentialStore;
+  if (!store) throw new Error("Protected provider credentials are unavailable");
   try {
-    if (!(await vault.isConnected(providerId))) {
+    if (!(await store.isConnected(providerId))) {
       throw new Error("Provider credential is missing");
     }
   } catch {
@@ -219,29 +221,43 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   );
   return { selectionToken, displayName: basename(path) };
 });
-handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
+handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   const parsedCommand = DesktopCredentialCommandSchema.safeParse(value);
   if (!parsedCommand.success) throw new Error("Provider credential request was rejected");
   const command = parsedCommand.data;
-  if (!credentialVault) throw new Error("Protected provider credentials are unavailable");
+  if (command.operation === "codex-sign-in-status") {
+    if (shutdownPromise || isQuitting) throw new Error("Cannot check Codex sign-in during shutdown");
+    codexSignInRead ??= readLocalCodexSignIn(
+      app.getPath("home"), app.getPath("userData"),
+    ).finally(() => {
+      codexSignInRead = null;
+    });
+    const codexSignIn = await codexSignInRead;
+    assertTrustedDesktopFrame(event);
+    return { codexSignIn };
+  }
+  const store = providerCredentialStore;
+  if (!store || shutdownPromise || isQuitting)
+    throw new Error("Provider credentials are unavailable");
   if (command.operation === "save") {
     const request = command.request;
     const provider = findBuiltinProvider(request.providerId);
     if (!provider || !isLaunchSupportedProvider(provider) || !provider.authModes.includes("api_key")) {
       throw new Error("Provider is not available in this Desktop build");
     }
-    await credentialVault.setCredential(request.providerId, request.apiKey, request.config);
+    await store.setCredential(request.providerId, request.apiKey, request.config);
     return { ok: true } as const;
   }
   if (command.operation === "delete" || command.operation === "status") {
     if (command.operation === "delete") {
-      await credentialVault.deleteCredential(command.providerId);
+      await store.deleteCredential(command.providerId);
       return { ok: true } as const;
     }
-    return { providerId: command.providerId, status: await credentialVault.status(command.providerId) };
+    return { providerId: command.providerId, status: await store.status(command.providerId) };
   }
-  if (command.operation === "list") return credentialVault.listProviderStatuses(process.platform !== "darwin");
-  if (command.operation === "unlock") return credentialVault.unlockSavedProviders();
+  if (command.operation === "list") {
+    return (await store.listConnectedProviders()).map((providerId) => ({ providerId, status: "present" as const }));
+  }
   throw new Error("Provider credential request was rejected");
 });
 handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
@@ -343,16 +359,7 @@ desktopStartup = app.whenReady().then(async () => {
   localPublication = new LocalPublicationController(
     app.getPath("userData"), localAppServer, new LocalPublicationCredentials(hostedAccount),
   );
-  credentialVault = new DesktopCredentialVault(app.getPath("userData"), {
-    isEncryptionAvailable: () =>
-      safeStorage.isEncryptionAvailable() &&
-      (process.platform !== "linux" ||
-        ["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(
-          safeStorage.getSelectedStorageBackend(),
-        )),
-    encryptString: (value) => safeStorage.encryptString(value),
-    decryptString: (value) => safeStorage.decryptString(value),
-  });
+  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"));
   const appData = realpathSync(app.getPath("appData"));
   let nativeWriterFenceDirectory: string | undefined;
   if (process.platform === "darwin") {

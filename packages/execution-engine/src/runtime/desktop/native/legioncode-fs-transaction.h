@@ -102,7 +102,7 @@ static int tx_identity(int directory, const char *name, const struct stat *expec
 static int tx_owned(struct tx_state *state, const char *path) {
   (void)path;
   struct git_metadata current;
-  if (resolve_git_metadata(&current)) return 0;
+  if (resolve_git_metadata(3, &current, &stopped)) return 0;
   int good = !strcmp(current.identity, state->metadata.identity) &&
     !strcmp(current.directory_path, state->metadata.directory_path) &&
     !strcmp(current.common_path, state->metadata.common_path);
@@ -173,7 +173,7 @@ static int tx_entry(struct tx_state *state, const char *path) {
   if (close(directory)) return 4;
   return result;
 }
-static int run_private_transaction(const char *path) {
+static int run_private_transaction(const char *path, int common_directory_fd) {
   struct tx_state state; memset(&state, 0, sizeof(state));
   state.directory = state.temporary_directory = state.lock = -1;
   state.metadata.directory = state.metadata.common = -1;
@@ -184,10 +184,19 @@ static int run_private_transaction(const char *path) {
   if (tx_string(state.target, TX_NAME) || !tx_component(state.target)) return fail(1, "Invalid private transaction target");
   char expected_identity[METADATA_ID_BYTES + 1], expected_directory[MAX_PATH_BYTES + 1], expected_common[MAX_PATH_BYTES + 1];
   if (tx_string(expected_identity, METADATA_ID_BYTES) || tx_string(expected_directory, MAX_PATH_BYTES) ||
-      tx_string(expected_common, MAX_PATH_BYTES) || tx_string(state.storage_identity, METADATA_ID_BYTES) || resolve_git_metadata(&state.metadata) ||
+      tx_string(expected_common, MAX_PATH_BYTES) || tx_string(state.storage_identity, METADATA_ID_BYTES) || resolve_git_metadata(3, &state.metadata, &stopped) ||
       strcmp(expected_identity, state.metadata.identity) || strcmp(expected_directory, state.metadata.directory_path) ||
       strcmp(expected_common, state.metadata.common_path)) {
     result = fail(2, "Private transaction metadata does not match the trusted layout"); goto done;
+  }
+  if (common_directory_fd >= 0) {
+    struct stat held;
+    char held_path[MAX_PATH_BYTES + 1];
+    if (fstat(common_directory_fd, &held) || !S_ISDIR(held.st_mode) ||
+        !metadata_same(&held, &state.metadata.common_stat) ||
+        metadata_path(common_directory_fd, held_path) || strcmp(held_path, expected_common)) {
+      result = fail(2, "Private transaction common Git directory changed"); goto done;
+    }
   }
   struct git_storage storage;
   if (metadata_storage(&state.metadata, &storage, 1) || strcmp(storage.identity, state.storage_identity)) {

@@ -33,7 +33,7 @@ export class ApprovalCoordinator {
         `Approval ${request.approvalId} requires a distinct approval item`,
       );
     }
-    const pending = this.createPending(request);
+    const pending = this.createPending(request, signal);
     const waitController = new AbortController();
     const waitSignal = signal
       ? AbortSignal.any([signal, waitController.signal])
@@ -158,6 +158,7 @@ export class ApprovalCoordinator {
 
   private createPending(
     request: ApprovalRequestedPayload,
+    signal: AbortSignal | undefined,
   ): PendingApprovalResolution {
     const approvalId = request.approvalId;
     const existing = this.pending.get(approvalId);
@@ -175,6 +176,7 @@ export class ApprovalCoordinator {
       resolution,
       resolve,
       request,
+      signal,
       settlement: null,
     };
     this.pending.set(approvalId, pending);
@@ -189,6 +191,12 @@ export class ApprovalCoordinator {
     if (pending.settlement) {
       await pending.settlement.completion;
       return pending.settlement.resolution;
+    }
+    if (pending.signal?.aborted) {
+      throw new RuntimeKernelError(
+        "turn_cancelled",
+        "Turn stopped before the approval decision was reserved.",
+      );
     }
     if (resolution.grantScope) {
       if (resolution.decision !== "approved" || resolution.timedOut) {
@@ -241,6 +249,7 @@ interface PendingApprovalResolution {
   readonly resolution: Promise<ApprovalOutcome>;
   readonly resolve: (outcome: ApprovalOutcome) => void;
   readonly request: ApprovalRequestedPayload;
+  readonly signal: AbortSignal | undefined;
   settlement: {
     readonly resolution: ApprovalResolution;
     readonly completion: Promise<void>;

@@ -27,7 +27,7 @@ import {
 } from "@repo/platform-protocol";
 import type { DefaultGitService } from "@repo/git-service";
 import type { VerifiedMacGitOptions } from "./local-mac-git-execution.js";
-import { LocalWorkspaceRootPin } from "./local-workspace-root-pin.js";
+import { LocalWorkspaceRootPin, type WithCommonGitDirectory } from "./local-workspace-root-pin.js";
 import { LocalWorkspaceMetadataResolver } from "./local-workspace-metadata-resolver.js";
 import { assertFilesystemWorkspaceIdentity, buildFilesystemWorkspaceGrant, readFilesystemWorkspaceIdentity } from "./local-filesystem-workspace.js";
 import { workspaceGrantFailure, type LocalWorkspaceGrantStage } from "./local-workspace-grant-error.js";
@@ -63,6 +63,8 @@ export interface LocalWorkspaceExecutionBinding {
   }) => Promise<NativeGitMetadataLayout>;
   /** Same held-pin loan; pass the Turn signal as its third argument. */
   readonly withRootAuthority: LocalWorkspaceRootPin["withRootAuthority"];
+  /** Private loan admitted under the active grant, settled by its same original writer. */
+  readonly withCommonGitDirectory?: WithCommonGitDirectory;
   /** Call only after all execution/capture children and pipes have quiesced. */
   close(): Promise<void>;
   readonly generation: number;
@@ -78,6 +80,9 @@ export type LocalWorkspaceFilesystemBinding = Pick<LocalWorkspaceExecutionBindin
 > & Pick<LocalWorkspaceRootPin, "observeNativeExecution">;
 
 class WorkspaceIdentityChanged extends Error {}
+
+/** A missing grant or one already confirmed to require explicit regrant. */
+export class LocalWorkspaceGrantUnavailableError extends Error {}
 
 export type LocalWorkspaceFolderPlanBinding = LocalWorkspaceFilesystemBinding & {
   readonly folderAnchor: LocalFolderAnchor;
@@ -299,7 +304,11 @@ export class LocalWorkspaceService {
     const signal = generation.controller.signal;
     const stored = await this.workspaceGrants.read(workspaceId);
     this.assertGeneration(generation);
-    if (!stored || stored.grant.workspaceId !== workspaceId) {
+    this.assertProbingAvailable();
+    if (!stored) {
+      throw new LocalWorkspaceGrantUnavailableError("Workspace is not granted for local execution");
+    }
+    if (stored.grant.workspaceId !== workspaceId) {
       throw new Error("Workspace is not granted for local execution");
     }
     if (stored.version === 3) {
@@ -307,6 +316,9 @@ export class LocalWorkspaceService {
     }
     if (stored.version !== 2 || stored.grant.readiness !== "ready") {
       generation.controller.abort("Explicit workspace regrant is required");
+      if (stored.version === 2) {
+        throw new LocalWorkspaceGrantUnavailableError("Explicit workspace regrant is required");
+      }
       throw new Error("Explicit workspace regrant is required");
     }
     let pin: LocalWorkspaceRootPin;
@@ -315,8 +327,11 @@ export class LocalWorkspaceService {
       await this.assertOutsideProtectedRoots(path);
       pin = await this.openRootPin(path, generation, signal);
     } catch (error) {
-      if (error instanceof WorkspaceIdentityChanged)
+      if (error instanceof WorkspaceIdentityChanged) {
         await this.requireRegrant(stored, generation, error.message);
+        this.assertProbingAvailable();
+        throw new LocalWorkspaceGrantUnavailableError(error.message);
+      }
       throw error;
     }
     try {
@@ -326,37 +341,58 @@ export class LocalWorkspaceService {
         signal,
         pin,
       );
-      await pin.assertPathCurrent();
-      if (workspace.readiness !== "ready")
-        throw new Error(
-          "Workspace is not ready for local execution; regrant may be required",
+      // Positive regrant invalidates the generation, so check it before calling the pin.
+      if (workspace.readiness !== "ready") {
+        throw new LocalWorkspaceGrantUnavailableError(
+          workspace.reason ?? "Workspace is not ready for local execution; regrant may be required",
         );
+      }
+      await pin.assertPathCurrent();
       await this.assertStoredGrantCurrent(stored, generation, signal);
       const metadataIdentity = parseNativeGitMetadataIdentity(stored.gitMetadataIdentity);
+      const inspectMetadataLayout: LocalWorkspaceExecutionBinding["inspectMetadataLayout"] = async (input) => {
+        pin.assertSettlementCurrent();
+        const layout = await this.metadataResolver.inspect({
+          rootDirectory: pin.rootDirectory,
+          signal: input.signal,
+          observeExecution: input.observeExecution,
+          purpose: input.purpose,
+        });
+        pin.assertSettlementCurrent();
+        if (layout.identity !== metadataIdentity)
+          throw new Error("Retained Git metadata identity changed");
+        return layout;
+      };
+      const withCommonGitDirectory: WithCommonGitDirectory = (settlement, operation, operationSignal) => pin.withCommonGitDirectory(
+        async (loanSignal) => {
+          await this.assertStoredGrantCurrent(stored, generation, loanSignal);
+          const layout = await inspectMetadataLayout({
+            signal: loanSignal,
+            observeExecution: pin.observeNativeExecution,
+            purpose: "association",
+          });
+          await this.assertStoredGrantCurrent(stored, generation, loanSignal);
+          return layout;
+        },
+        (settlementSignal) => inspectMetadataLayout({
+          signal: settlementSignal,
+          observeExecution: settlement.observeExecution,
+          purpose: "association",
+        }),
+        settlement,
+        (directory) => this.quarantinedHandles.add(directory),
+        operation,
+        operationSignal,
+      );
       return Object.freeze({
         workspace,
         filesystemRoot: stored.path,
         rootDirectory: pin.rootDirectory,
         observeNativeExecution: pin.observeNativeExecution,
         metadataIdentity,
-        inspectMetadataLayout: async (input: {
-          signal: AbortSignal;
-          observeExecution: (execution: NativeFilesystemExecution) => void;
-          purpose?: "association" | "mutation";
-        }) => {
-          pin.assertSettlementCurrent();
-          const layout = await this.metadataResolver.inspect({
-            rootDirectory: pin.rootDirectory,
-            signal: input.signal,
-            observeExecution: input.observeExecution,
-            purpose: input.purpose,
-          });
-          pin.assertSettlementCurrent();
-          if (layout.identity !== metadataIdentity)
-            throw new Error("Retained Git metadata identity changed");
-          return layout;
-        },
+        inspectMetadataLayout,
         withRootAuthority: pin.withRootAuthority,
+        ...(process.platform === "darwin" ? { withCommonGitDirectory } : {}),
         generation: generation.value,
         signal,
         close: () => pin.close(),
@@ -368,6 +404,10 @@ export class LocalWorkspaceService {
       });
     } catch (error) {
       if (!pin.quarantined) await pin.close();
+      if (error instanceof LocalWorkspaceGrantUnavailableError) {
+        this.assertProbingAvailable();
+        this.assertGeneration(generation);
+      }
       throw error;
     }
   }

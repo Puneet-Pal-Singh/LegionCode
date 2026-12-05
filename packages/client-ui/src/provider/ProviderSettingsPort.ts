@@ -1,6 +1,6 @@
 import type {
+  BYOKCredentialConnectRequest,
   BYOKPreference,
-  ProviderConnectionConfig,
   ProviderRegistryEntry,
 } from "@repo/shared-types";
 import type { ModelPickerModel } from "./modelPickerTypes.js";
@@ -24,6 +24,9 @@ export interface ProviderSettingsPort {
   error: string | null;
   catalog: ProviderRegistryEntry[];
   credentials: ProviderSettingsCredential[];
+  credentialStorage?: "device" | "cloud";
+  /** Reset unsaved keys and Cloud opt-in when the owning scope changes. */
+  credentialScopeKey?: string;
   savedProviderAccess?: {
     providerIds: string[];
     pending: boolean;
@@ -38,12 +41,7 @@ export interface ProviderSettingsPort {
   selectedProviderId: string | null;
   selectedCredentialId: string | null;
   selectedModelId: string | null;
-  connectCredential(request: {
-    providerId: string;
-    secret: string;
-    label?: string;
-    config?: ProviderConnectionConfig;
-  }): Promise<void>;
+  connectCredential(request: BYOKCredentialConnectRequest): Promise<void>;
   disconnectCredential(credential: ProviderSettingsCredential): Promise<void>;
   validateCredential(
     credential: ProviderSettingsCredential,
