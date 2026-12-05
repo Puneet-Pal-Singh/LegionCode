@@ -117,14 +117,12 @@ export async function createGitHubOAuthSession(
   input: CreateGitHubOAuthSessionInput,
 ): Promise<CreatedGitHubOAuthSession> {
   const now = new Date();
-  const token = generateOpaqueSessionToken();
-  const sessionHash = await hashSessionToken(token);
+  const { token, sessionHash, expiresAt } = await createOpaqueSessionCredentials(now);
   const tokenFingerprint = await hashSecret(input.accessToken);
   const tokenExpiresAt = resolveTokenExpiresAt(
     input.tokenExpiresInSeconds,
     now,
   );
-  const sessionExpiresAt = new Date(now.getTime() + AUTH_SESSION_TTL_MS);
 
   const record = await withIdentitySessionRepository(env, (repository) =>
     repository.createGitHubSession({
@@ -138,7 +136,7 @@ export async function createGitHubOAuthSession(
       scopes: input.scopes,
       tokenExpiresAt: tokenExpiresAt?.toISOString() ?? null,
       sessionHash,
-      sessionExpiresAt: sessionExpiresAt.toISOString(),
+      sessionExpiresAt: expiresAt,
       now: now.toISOString(),
     }),
   );
@@ -240,6 +238,24 @@ async function findSessionByToken(
   );
 }
 
+export async function redeemBrowserApprovedSession(
+  env: Env,
+  sourceSessionHash: string,
+  desktopSessionToken: string,
+  approvalExpiresAt: string,
+): Promise<string | null> {
+  const credentials = await createOpaqueSessionCredentials(new Date(), desktopSessionToken);
+  const created = await withAuthPostgresClient(env, async (client) =>
+    new PostgresIdentitySessionRepository(client).createDesktopSession({
+      sourceSessionHash,
+      sessionHash: credentials.sessionHash,
+      sessionExpiresAt: credentials.expiresAt,
+      approvalExpiresAt,
+    }),
+  );
+  return created ? credentials.token : null;
+}
+
 async function readSessionRecord(
   env: Env,
   read: (
@@ -269,14 +285,34 @@ async function withIdentitySessionRepository<T>(
     return await callback(env.AUTH_IDENTITY_REPOSITORY);
   }
 
+  return await withAuthPostgresClient(env, (client) =>
+    callback(new PostgresIdentitySessionRepository(client)),
+  );
+}
+
+async function withAuthPostgresClient<T>(
+  env: Env,
+  callback: (client: SqlClient) => Promise<T>,
+): Promise<T> {
   const databaseConfig = readBrainDatabaseConfig(env);
   return await withPostgresSqlClient(
     databaseConfig.connectionString,
     async (client) => {
       await runAutomaticMigrations(databaseConfig.migrationsMode, client);
-      return await callback(new PostgresIdentitySessionRepository(client));
+      return await callback(client);
     },
   );
+}
+
+async function createOpaqueSessionCredentials(
+  now: Date,
+  token = generateOpaqueSessionToken(),
+): Promise<{ token: string; sessionHash: string; expiresAt: string }> {
+  return {
+    token,
+    sessionHash: await hashSessionToken(token),
+    expiresAt: new Date(now.getTime() + AUTH_SESSION_TTL_MS).toISOString(),
+  };
 }
 
 function readBrainDatabaseConfig(env: Env): WorkerDatabaseConfig {

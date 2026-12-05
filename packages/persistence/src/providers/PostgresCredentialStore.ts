@@ -1,3 +1,5 @@
+import { PostgresProviderAuditLog } from "./PostgresProviderAuditLog.js";
+import { providerKeyConsentAudit } from "./provider-key-consent-audit.js";
 import { PostgresPreferenceStore } from "./PostgresPreferenceStore.js";
 import { PostgresCredentialDefaultFence } from "./PostgresCredentialDefaultFence.js";
 import { DIRECT_API_KEY_CONNECTION_PREDICATE } from "./direct-api-key-connection.js";
@@ -61,6 +63,7 @@ export class PostgresCredentialStore
   async reconnectCredential(
     input: SetCredentialInput,
     preferences: PreferenceStore,
+    consent: Parameters<CredentialStore["reconnectCredential"]>[2],
   ): Promise<ProviderCredentialRecord> {
     input = snapshotReconnectInput(input);
     this.authorize(input.userId);
@@ -112,6 +115,7 @@ export class PostgresCredentialStore
       { type: "api_key", apiKey: input.apiKey },
       prepared,
     );
+    const auditEvent = providerKeyConsentAudit(prepared, consent);
     prepared.keyFingerprint = await this.encryption.generateFingerprint(
       input.apiKey,
     );
@@ -157,6 +161,7 @@ export class PostgresCredentialStore
                   this.userId,
                   this.workspaceId,
                 ).bindCredentialSelection(selection, inserted.credentialId);
+              await new PostgresProviderAuditLog(client, this.userId, this.workspaceId).appendAuditEvent(auditEvent);
               return inserted;
             },
           );

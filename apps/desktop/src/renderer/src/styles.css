@@ -4,6 +4,7 @@
 
 .desktop-workspace-frame { flex: 1 1 auto; }
 .desktop-topbar-workspace { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lc-color-text-tertiary); font-size: 0.75rem; }
+.desktop-cloud-error { color: var(--lc-color-text-secondary); font-size: 0.75rem; }
 .desktop-home { display: flex; flex: 1; min-width: 0; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; text-align: center; }
 .desktop-home-brand { margin-bottom: 1.5rem; color: var(--lc-color-text-primary); font-size: 1.4rem; font-weight: 650; letter-spacing: -0.04em; }
 .desktop-home-brand span { color: var(--lc-color-text-tertiary); }

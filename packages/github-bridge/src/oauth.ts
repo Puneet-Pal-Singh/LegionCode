@@ -38,13 +38,21 @@ export const DEFAULT_SCOPES = ["repo", "read:user", "user:email"];
 /**
  * Generate the GitHub OAuth authorization URL
  */
-export function generateAuthUrl(config: OAuthConfig, state: string): string {
+export function generateAuthUrl(
+  config: OAuthConfig,
+  state: string,
+  codeChallenge?: string,
+): string {
   const params = new URLSearchParams({
     client_id: config.clientId,
     redirect_uri: config.redirectUri,
     scope: (config.scopes || DEFAULT_SCOPES).join(" "),
     state,
   });
+  if (codeChallenge) {
+    params.set("code_challenge", codeChallenge);
+    params.set("code_challenge_method", "S256");
+  }
 
   return `https://github.com/login/oauth/authorize?${params.toString()}`;
 }
@@ -55,6 +63,7 @@ export function generateAuthUrl(config: OAuthConfig, state: string): string {
 export async function exchangeCodeForToken(
   code: string,
   config: OAuthConfig,
+  codeVerifier?: string,
 ): Promise<GitHubTokenResponse> {
   const response = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",
@@ -67,6 +76,7 @@ export async function exchangeCodeForToken(
       client_secret: config.clientSecret,
       code,
       redirect_uri: config.redirectUri,
+      code_verifier: codeVerifier,
     }),
   });
 

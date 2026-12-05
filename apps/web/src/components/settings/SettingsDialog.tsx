@@ -6,6 +6,7 @@ import {
   type BYOKCredential,
   type ProviderConnectionConfig,
   type ProviderRegistryEntry,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
 } from "@repo/shared-types";
 import {
   Archive,
@@ -329,6 +330,7 @@ export function SettingsDialog({
         await connectCredential({
           providerId,
           secret,
+          cloudStorageConsent: CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
           label,
           config,
         });

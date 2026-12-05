@@ -69,6 +69,36 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
     });
   }
 
+  async createDesktopSession(input: {
+    sourceSessionHash: string;
+    sessionHash: string;
+    sessionExpiresAt: string;
+    approvalExpiresAt: string;
+  }): Promise<boolean> {
+    const result = await this.client.query(
+      `
+        WITH active_source AS (
+          SELECT user_id
+          FROM auth_sessions
+          WHERE session_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+          FOR SHARE
+        )
+        INSERT INTO auth_sessions (user_id, session_hash, expires_at, last_seen_at)
+        SELECT user_id, $2, $3, now()
+        FROM active_source
+        WHERE $4::timestamptz > clock_timestamp()
+        ON CONFLICT (session_hash) DO NOTHING
+      `,
+      [
+        input.sourceSessionHash,
+        input.sessionHash,
+        input.sessionExpiresAt,
+        input.approvalExpiresAt,
+      ],
+    );
+    return result.rowCount === 1;
+  }
+
   async findSessionByHash(
     sessionHash: string,
     now: string,

@@ -15,6 +15,7 @@ import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { LocalAppServerStartMessage } from "../shared/desktop-api";
+import { getDesktopProtectedProfilePath } from "./desktop-private-profile";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 import { createWorkspaceFileComposition } from "./workspace-file-composition";
 
@@ -23,7 +24,8 @@ export async function createDesktopNativeComposition(
   config: LocalAppServerStartMessage,
   credentials: RuntimeCredentialClient,
 ): Promise<LocalAppServerCompositionOptions | undefined> {
-  const files = createWorkspaceFileComposition(config);
+  const protectedCredentialDirectory = getDesktopProtectedProfilePath(config.storageDirectory);
+  const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
   const discovery = {
     ...files,
     providerModelCatalog: createLocalProviderModelDiscovery({
@@ -77,6 +79,7 @@ export async function createDesktopNativeComposition(
           withRootAuthority: binding.withRootAuthority,
           gitExecutable,
           processHelperPath,
+          protectedCredentialDirectory,
           turnSignal: signal,
         }),
         close: binding.close,
@@ -88,6 +91,7 @@ export async function createDesktopNativeComposition(
       createGitService: (lease, binding) => createArtifactGitService(lease, {
         gitExecutable,
         processHelperPath,
+        protectedCredentialDirectory,
         filesystemHelperPath,
         metadataIdentity: binding.metadataIdentity,
         inspectMetadataLayout: binding.inspectMetadataLayout,
@@ -101,9 +105,11 @@ export async function createDesktopNativeComposition(
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,
         processHelperPath,
+        protectedCredentialDirectory,
         createCaptureGitService: (lease, binding) => createCaptureGitService(lease, {
           gitExecutable,
           processHelperPath,
+          protectedCredentialDirectory,
           filesystemHelperPath,
           metadataIdentity: binding.metadataIdentity,
           inspectMetadataLayout: binding.inspectMetadataLayout,
@@ -129,6 +135,7 @@ export async function createDesktopNativeComposition(
           withRootAuthority: binding.withRootAuthority,
           gitExecutable,
           processHelperPath,
+          protectedCredentialDirectory,
           turnSignal,
         }),
       });
