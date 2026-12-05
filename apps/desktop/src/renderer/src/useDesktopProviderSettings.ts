@@ -24,8 +24,6 @@ import type { DesktopCredentialResult, DesktopCredentialStatus } from "../../sha
 
 type CredentialScope = {
   credentialGeneration: Map<string, number>;
-  importing: boolean;
-  importRevision: number;
 };
 type Scope = {
   client: AppServerClient | null;
@@ -40,8 +38,6 @@ type Scope = {
 type Selection = Awaited<ReturnType<AppServerClient["getProviderSelection"]>>;
 const unsupportedValidation =
   "Protected credentials can be replaced or disconnected here; saved keys are never read into this UI.";
-const legacyKeyRecovery =
-  "If macOS denied access, quit and reopen Desktop before retrying.";
 const localProviderCatalog = getLaunchSupportedProviders().filter((provider) =>
   provider.authModes.includes("api_key"),
 );
@@ -69,7 +65,7 @@ export function useDesktopProviderSettings(
   const active = useRef<Scope | null>(null);
   // Main owns the Desktop profile store even when the Local runtime restarts.
   const credentialScope = useMemo<CredentialScope | null>(() =>
-    enabled ? { credentialGeneration: new Map(), importing: false, importRevision: 0 } : null, [enabled]);
+    enabled ? { credentialGeneration: new Map() } : null, [enabled]);
   const [credentials, setCredentials] = useState<ProviderSettingsCredential[]>(
     [],
   );
@@ -83,9 +79,6 @@ export function useDesktopProviderSettings(
   const [loading, setLoading] = useState<Record<string, boolean>>({});
   const [status, setStatus] = useState<ProviderSettingsPort["status"]>("idle");
   const [error, setError] = useState<string | null>(null);
-  const [legacyImportAvailable, setLegacyImportAvailable] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [importNotice, setImportNotice] = useState<{ message: string; failed: boolean } | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [visibilitySaveError, setVisibilitySaveError] = useState<string | undefined>();
   const [visibilityBusy, setVisibilityBusy] = useState(false);
@@ -109,9 +102,6 @@ export function useDesktopProviderSettings(
 
   useLayoutEffect(() => {
     setCredentials([]);
-    setLegacyImportAvailable(false);
-    setImporting(false);
-    setImportNotice(null);
     setError(null);
     if (!credentialScope) {
       setStatus("idle");
@@ -120,20 +110,14 @@ export function useDesktopProviderSettings(
     let observing = true;
     setStatus("loading");
     const generations = new Map(credentialScope.credentialGeneration);
-    const importRevision = credentialScope.importRevision;
-    const isCurrent = () => observing && credentialScope.importRevision === importRevision;
-    void window.desktop.credential({ operation: "legacy-import-status" }).then((result) => {
-      if (isCurrent() && !Array.isArray(result) && "legacyImport" in result)
-        setLegacyImportAvailable(result.legacyImport === "available");
-    }).catch(() => undefined);
     void window.desktop.credential({ operation: "list" }).then((result) => {
-      if (!isCurrent()) return;
+      if (!observing) return;
       const statuses = applyCredentialStatuses(result, credentialScope, generations);
       if (statuses.some((item) => item.status === "unavailable"))
         setError("Some saved provider connections could not be read.");
       setStatus("ready");
     }).catch(() => {
-      if (!isCurrent()) return;
+      if (!observing) return;
       if (credentialScope.credentialGeneration.size === generations.size)
         setError("Saved provider connections could not be loaded.");
       setStatus("ready");
@@ -214,69 +198,6 @@ export function useDesktopProviderSettings(
     return current;
   }, []);
 
-  const importExistingKeys = useCallback(async () => {
-    const owner = active.current?.credentials;
-    if (!legacyImportAvailable || !owner || owner !== credentialScope || owner.importing) return;
-    owner.importing = true;
-    const isCurrent = () => active.current?.credentials === owner;
-    setImporting(true);
-    setImportNotice(null);
-    try {
-      const result = await window.desktop.credential({ operation: "import-legacy" });
-      if (Array.isArray(result) || !("legacyImport" in result) ||
-          result.legacyImport === "failed" || result.legacyImport === "available")
-        throw new Error("Legacy credentials could not be imported");
-      if (result.legacyImport === "not_available") {
-        if (isCurrent()) {
-          setLegacyImportAvailable(false);
-          setImportNotice({ message: "There are no existing keys to import.", failed: false });
-        }
-        return;
-      }
-      if (!("count" in result)) throw new Error("Legacy credential import was not confirmed");
-      const { count, remaining } = result;
-      if (count > 0) onCredentialsChanged();
-      if (!isCurrent()) return;
-      setLegacyImportAvailable(remaining > 0);
-      const imported = count === 1 ? "Imported 1 provider key." : `Imported ${count} provider keys.`;
-      const incomplete =
-        `${remaining} provider ${remaining === 1 ? "key" : "keys"} could not be imported.`;
-      setImportNotice({
-        message: remaining > 0
-          ? `${count > 0 ? imported + " " : ""}${incomplete} ${legacyKeyRecovery}`
-          : count > 0 ? imported : "No keys needed importing.",
-        failed: remaining > 0,
-      });
-      if (count === 0) return;
-
-      owner.importRevision += 1;
-      setModels({});
-      setManageModels({});
-      setLoading({});
-      setManageLoading({});
-      setModelError(null);
-      const generations = new Map(owner.credentialGeneration);
-      try {
-        const statuses = await window.desktop.credential({ operation: "list" });
-        if (!isCurrent()) return;
-        applyCredentialStatuses(statuses, owner, generations);
-        setError(null);
-      } catch {
-        if (isCurrent()) setError("Keys were imported. Reopen provider settings to refresh the list.");
-      } finally {
-        if (isCurrent()) setStatus("ready");
-      }
-    } catch {
-      if (isCurrent()) setImportNotice({
-        message: `Could not import keys. Check access to the previous key store. ${legacyKeyRecovery}`,
-        failed: true,
-      });
-    } finally {
-      owner.importing = false;
-      if (isCurrent()) setImporting(false);
-    }
-  }, [applyCredentialStatuses, credentialScope, legacyImportAvailable, onCredentialsChanged]);
-
   const loadInventory = useCallback(
     (providerId: string, surface: "picker" | "manage", limit = 150): Promise<ProviderSettingsModel[]> => {
       const scope = requireScope();
@@ -284,15 +205,13 @@ export function useDesktopProviderSettings(
       providerId = ProviderIdSchema.parse(providerId);
       const { credentialGeneration } = scope.credentials;
       const generation = credentialGeneration.get(providerId) ?? 0;
-      const importRevision = scope.credentials.importRevision;
       const inventoryGeneration = scope.inventoryGeneration.get(providerId) ?? 0;
-      const key = `${providerId}:${generation}:${importRevision}:${inventoryGeneration}:${surface}:${limit}`;
+      const key = `${providerId}:${generation}:${inventoryGeneration}:${surface}:${limit}`;
       const pending = scope.modelReads.get(key);
       if (pending) return pending;
       const setBusy = surface === "manage" ? setManageLoading : setLoading;
       setBusy((current) => ({ ...current, [providerId]: true }));
       const isReadCurrent = () => active.current === scope &&
-        scope.credentials.importRevision === importRevision &&
         (credentialGeneration.get(providerId) ?? 0) === generation &&
         (scope.inventoryGeneration.get(providerId) ?? 0) === inventoryGeneration;
       const assertReadCurrent = () => {
@@ -580,9 +499,6 @@ export function useDesktopProviderSettings(
     error: modelError ?? error,
     catalog: localProviderCatalog,
     credentials,
-    legacyCredentialImport: legacyImportAvailable || importNotice
-      ? { available: legacyImportAvailable, pending: importing, notice: importNotice, importExisting: importExistingKeys }
-      : undefined,
     providerModels: pickerModels,
     manageProviderModels: manageModels,
     visibleModelIds,
