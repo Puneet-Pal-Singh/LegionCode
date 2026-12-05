@@ -11,26 +11,44 @@ const RecordSchema = z
   .strict();
 const key = (workspaceId: WorkspaceId) =>
   `provider_preferences_v1:${WorkspaceIdSchema.parse(workspaceId)}`;
+const PROFILE_VISIBILITY_KEY = "provider_profile_visibility_v1";
+const ProfileVisibilityRecordSchema = z.object({
+  version: z.literal(1),
+  visibleModelIds: z.record(z.array(z.string())),
+}).strict();
 
 /** Secret-free records within the existing process-owned SQLite metadata table. */
 export class LocalProviderPreferencesRecords {
   constructor(private readonly database: Database.Database) {}
   read(workspaceId: WorkspaceId): unknown | null {
-    const row = this.database
-      .prepare("SELECT value FROM metadata WHERE key = ?")
-      .get(key(workspaceId)) as { value: string } | undefined;
-    if (!row) return null;
-    if (Buffer.byteLength(row.value) > 256 * 1024)
-      throw new Error("Stored provider preferences exceed their bound");
-    const record = RecordSchema.parse(JSON.parse(row.value));
+    const stored = this.readRecord(key(workspaceId));
+    if (stored === undefined) return null;
+    const record = RecordSchema.parse(stored);
     if (record.workspaceId !== workspaceId)
       throw new Error("Provider preferences scope is invalid");
     return record.preferences;
   }
   write(workspaceId: WorkspaceId, preferences: unknown): void {
-    const value = JSON.stringify(
-      RecordSchema.parse({ version: 1, workspaceId, preferences }),
-    );
+    this.writeRecord(key(workspaceId), RecordSchema.parse({ version: 1, workspaceId, preferences }));
+  }
+  readProfileVisibility(): Record<string, string[]> {
+    const stored = this.readRecord(PROFILE_VISIBILITY_KEY);
+    return stored === undefined ? {} : ProfileVisibilityRecordSchema.parse(stored).visibleModelIds;
+  }
+  writeProfileVisibility(visibleModelIds: Record<string, string[]>): void {
+    this.writeRecord(PROFILE_VISIBILITY_KEY, ProfileVisibilityRecordSchema.parse({ version: 1, visibleModelIds }));
+  }
+  private readRecord(recordKey: string): unknown {
+    const row = this.database
+      .prepare("SELECT value FROM metadata WHERE key = ?")
+      .get(recordKey) as { value: string } | undefined;
+    if (!row) return undefined;
+    if (Buffer.byteLength(row.value) > 256 * 1024)
+      throw new Error("Stored provider preferences exceed their bound");
+    return JSON.parse(row.value) as unknown;
+  }
+  private writeRecord(recordKey: string, record: object): void {
+    const value = JSON.stringify(record);
     if (Buffer.byteLength(value) > 256 * 1024)
       throw new Error("Provider preferences exceed their bound");
     this.database
@@ -39,7 +57,7 @@ export class LocalProviderPreferencesRecords {
           .prepare(
             "INSERT INTO metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
           )
-          .run(key(workspaceId), value);
+          .run(recordKey, value);
       })
       .immediate();
   }

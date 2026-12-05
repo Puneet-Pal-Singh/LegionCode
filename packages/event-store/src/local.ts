@@ -169,6 +169,8 @@ export class LocalPersistence {
   readonly providerPreferences: {
     read(workspaceId: WorkspaceId): Promise<unknown | null>;
     write(workspaceId: WorkspaceId, preferences: unknown): Promise<void>;
+    readProfileVisibility(): Promise<Record<string, string[]>>;
+    writeProfileVisibility(visibleModelIds: Record<string, string[]>): Promise<void>;
   };
 
   private readonly database!: Database.Database;
@@ -325,6 +327,8 @@ export class LocalPersistence {
     this.providerPreferences = {
       read: async (workspaceId) => this.guardStorage(() => providerPreferences.read(workspaceId)),
       write: async (workspaceId, preferences) => this.guardStorage(() => providerPreferences.write(workspaceId, preferences)),
+      readProfileVisibility: async () => this.guardStorage(() => providerPreferences.readProfileVisibility()),
+      writeProfileVisibility: async (visibleModelIds) => this.guardStorage(() => providerPreferences.writeProfileVisibility(visibleModelIds)),
     };
   }
 

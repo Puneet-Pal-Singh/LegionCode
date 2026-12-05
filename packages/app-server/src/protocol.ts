@@ -156,6 +156,14 @@ const ProviderSelectionSchema = z.object({
   providerId: ProviderIdSchema,
   modelId: z.string().min(1).max(256).refine((value) => value.trim() === value),
 }).strict();
+const LocalModelVisibilitySchema = z.record(z.array(z.string()));
+const LocalModelVisibilityScopeParamsSchema = z.object({
+  localScope: LocalProviderPreferenceScopeSchema.optional(),
+}).strict();
+const LocalModelVisibilitySetParamsSchema = LocalModelVisibilityScopeParamsSchema.extend({
+  providerId: ProviderSelectionSchema.shape.providerId,
+  modelIds: z.array(ProviderSelectionSchema.shape.modelId),
+});
 const ClientSchema = z
   .object({
     id: z.string().min(1).max(120),
@@ -618,6 +626,8 @@ export const AppServerMethodSchema = z.enum([
   "provider/models/refresh",
   "provider/preferences/read",
   "provider/preferences/update",
+  "provider/local-model-visibility/read",
+  "provider/local-model-visibility/set",
   "provider/resolve",
 
   "provider/credentials/list",
@@ -725,6 +735,8 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("provider/models/refresh"), params: z.object({ providerId: BYOKProviderSlugSchema, runId: RunIdSchema.optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/preferences/read"), params: z.object({ runId: RunIdSchema.optional(), localScope: LocalProviderPreferenceScopeSchema.optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/preferences/update"), params: z.object({ runId: RunIdSchema.optional(), localScope: LocalProviderPreferenceScopeSchema.optional(), request: BYOKPreferencesUpdateRequestSchema }).strict() }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("provider/local-model-visibility/read"), params: LocalModelVisibilityScopeParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("provider/local-model-visibility/set"), params: LocalModelVisibilitySetParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/resolve"), params: z.object({ runId: RunIdSchema.optional(), request: BYOKResolveRequestSchema.strict() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/credentials/list"), params: z.object({ runId: RunIdSchema.optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/credentials/connect"), params: z.object({ runId: RunIdSchema.optional(), request: BYOKCredentialConnectRequestSchema }).strict() }).strict(),
@@ -828,6 +840,8 @@ export const AppServerResultSchemas = {
   "provider/models/refresh": BYOKDiscoveredProviderModelsRefreshResponseSchema,
   "provider/preferences/read": BYOKPreferenceSchema,
   "provider/preferences/update": BYOKPreferenceSchema,
+  "provider/local-model-visibility/read": LocalModelVisibilitySchema,
+  "provider/local-model-visibility/set": LocalModelVisibilitySchema,
   "provider/resolve": BYOKResolutionSchema,
 
   "provider/credentials/list": BYOKCredentialSchema.array(),
@@ -931,6 +945,8 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("provider/models/refresh", AppServerResultSchemas["provider/models/refresh"]),
   success("provider/preferences/read", AppServerResultSchemas["provider/preferences/read"]),
   success("provider/preferences/update", AppServerResultSchemas["provider/preferences/update"]),
+  success("provider/local-model-visibility/read", AppServerResultSchemas["provider/local-model-visibility/read"]),
+  success("provider/local-model-visibility/set", AppServerResultSchemas["provider/local-model-visibility/set"]),
   success("provider/resolve", AppServerResultSchemas["provider/resolve"]),
 
   success("provider/credentials/list", AppServerResultSchemas["provider/credentials/list"]),
