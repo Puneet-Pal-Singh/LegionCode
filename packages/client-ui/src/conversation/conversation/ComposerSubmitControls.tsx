@@ -10,6 +10,7 @@ interface ComposerSubmitControlsProps {
   readonly onResume?: () => Promise<boolean>;
   readonly canSubmit: boolean;
   readonly canSendMessage: boolean;
+  readonly unavailableReason?: string;
   readonly canStop: boolean;
   readonly followUpAvailable: boolean;
   readonly preferences: Pick<
@@ -28,6 +29,7 @@ export function ComposerSubmitControls({
   onResume,
   canSubmit,
   canSendMessage,
+  unavailableReason,
   canStop,
   followUpAvailable,
   preferences,
@@ -102,7 +104,8 @@ export function ComposerSubmitControls({
       title={
         resumeInSendSlot
           ? "Resume interrupted turn"
-          : `Send message · ${preferences.sendShortcut === "enter" ? "Enter" : modifierShortcutLabel}`
+          : (!enabled && unavailableReason) ||
+            `Send message · ${preferences.sendShortcut === "enter" ? "Enter" : modifierShortcutLabel}`
       }
       whileHover={{ scale: enabled ? 1.05 : 1 }}
       whileTap={{ scale: enabled ? 0.95 : 1 }}
