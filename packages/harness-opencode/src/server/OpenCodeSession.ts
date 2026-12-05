@@ -28,6 +28,7 @@ export class OpenCodeSession {
   private readonly promptId = SessionMessage.ID.create();
   private promptAttempted = false;
   private promptSent = false;
+  private promptReceipt?: Promise<SessionInboxUser>;
   private stopping = false;
   private root: SessionInfo | undefined;
 
@@ -180,7 +181,7 @@ export class OpenCodeSession {
       throw new OpenCodeTransportError("prompt already attempted", true);
     // Consume before dispatch, including network errors. An ambiguous prompt is never resent.
     this.promptAttempted = true;
-    const result = await this.transport.mutate(
+    const submission = this.transport.mutate(
       "session.prompt",
       (api, signal) =>
         api.session.prompt(
@@ -194,13 +195,16 @@ export class OpenCodeSession {
         },
       },
     );
-    if (
-      !validInboxUser(result) ||
-      result.sessionID !== this.id ||
-      result.id !== this.promptId
-    )
-      return this.transport.invalidate("prompt receipt validation");
-    return result;
+    this.promptReceipt = submission.then((receipt) => {
+      if (
+        !validInboxUser(receipt) ||
+        receipt.sessionID !== this.id ||
+        receipt.id !== this.promptId
+      )
+        return this.transport.invalidate("prompt receipt validation");
+      return receipt;
+    });
+    return this.promptReceipt;
   }
 
   permissionOrigin(requestID: string): string | undefined {
@@ -244,10 +248,20 @@ export class OpenCodeSession {
    * Native interrupt acknowledgement only. This never releases a lease or reports quiescence.
    * After a gap/failure the host must terminate the isolated process boundary, not boot this store.
    */
-  async interrupt(): Promise<
+  async interrupt(attemptSignal: AbortSignal): Promise<
     ReadonlyArray<{ sessionID: string; interrupted: boolean }>
   > {
     this.fence();
+    const authorize = () => attemptSignal.throwIfAborted();
+    authorize();
+    if (this.promptSent) {
+      const receipt = this.promptReceipt;
+      if (!receipt)
+        return this.transport.invalidate("dispatched prompt receipt unavailable");
+      // The server wakes execution before acknowledging the prompt. An earlier
+      // interrupt could otherwise arrive before that wake and miss the work.
+      await receipt;
+    }
     const parent = await this.transport.mutate(
       "session.interrupt",
       (api, signal) =>
@@ -255,7 +269,7 @@ export class OpenCodeSession {
           { sessionID: this.id, resume: false },
           { signal },
         ),
-      { record: () => this.requests.interruptDispatched(this.id) },
+      { authorize, record: () => this.requests.interruptDispatched(this.id) },
     );
     if (typeof parent.interrupted !== "boolean")
       return this.transport.invalidate("interrupt receipt validation");
@@ -274,8 +288,14 @@ export class OpenCodeSession {
       for (const item of inbox) {
         if (!validInbox(item) || item.sessionID !== sessionID)
           return this.transport.invalidate("inbox scope validation");
-        await this.transport.mutate("session.inbox.cancel", (api, signal) =>
-          api.session.inbox.cancel({ sessionID, inboxID: item.id }, { signal }),
+        await this.transport.mutate(
+          "session.inbox.cancel",
+          (api, signal) =>
+            api.session.inbox.cancel(
+              { sessionID, inboxID: item.id },
+              { signal },
+            ),
+          { authorize },
         );
       }
       if (sessionID === this.id) continue;
@@ -286,7 +306,7 @@ export class OpenCodeSession {
             { sessionID, resume: false },
             { signal },
           ),
-        { record: () => this.requests.interruptDispatched(sessionID) },
+        { authorize, record: () => this.requests.interruptDispatched(sessionID) },
       );
       if (typeof result.interrupted !== "boolean")
         return this.transport.invalidate("interrupt receipt validation");
