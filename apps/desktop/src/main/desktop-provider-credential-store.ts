@@ -3,11 +3,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { CredentialVault, ProviderConnectionConfig, ProviderId } from "@repo/shared-types";
 import {
-  hasLegacyCredentialFile,
-  readLegacyCredentials,
-  type LegacyCredentialDecrypt,
-} from "./desktop-legacy-credential-import";
-import {
   credentialStoreUnavailable,
   newCredentialReference,
   parseCredentialProvider,
@@ -77,77 +72,16 @@ function inTransaction<T>(database: DatabaseSync, operation: () => T): T {
   }
 }
 
-function legacyImportCompleted(database: DatabaseSync): boolean {
-  // Earlier builds recorded NULL when the legacy file was absent.
-  return database.prepare("SELECT 1 FROM legacy_import WHERE id = 1 AND source_hash IS NOT NULL").get() !== undefined;
-}
-
-function legacyImportExcludedProviders(database: DatabaseSync): Set<ProviderId> {
-  return new Set(database.prepare(`
-    SELECT provider_id FROM credential
-    UNION SELECT provider_id FROM legacy_import_exclusion
-  `).all().map(({ provider_id }) => parseCredentialProvider(provider_id)));
-}
-
 /** Sole credential store for the Desktop main process and its private runtime broker. */
 export class DesktopProviderCredentialStore implements CredentialVault {
   readonly surface = "desktop" as const;
   private database: DatabaseSync | undefined;
   private readonly directory: string;
-  private readonly legacyPath: string;
   // The primary Electron instance owns mutations. Each admitted mutation fences older leases.
   private mutationRevision = 0;
 
-  constructor(userData: string, private readonly openLegacyDecrypt: () => LegacyCredentialDecrypt) {
+  constructor(userData: string) {
     this.directory = join(userData, "provider-credentials");
-    this.legacyPath = join(this.directory, "credentials.enc.json");
-  }
-
-  legacyImportAvailable(): boolean {
-    return hasLegacyCredentialFile(this.legacyPath) &&
-      this.withDatabase((database) => !legacyImportCompleted(database));
-  }
-
-  /** Called only by the explicit Settings action. The original vault stays untouched. */
-  importLegacyCredentials(): { count: number; remaining: number } | null {
-    if (!hasLegacyCredentialFile(this.legacyPath)) return null;
-    this.assertCanDeliver();
-    // The passive Settings status initialized this connection before offering
-    // import. An unsuccessful action must never create or upgrade a database.
-    const database = this.database;
-    if (!database) throw credentialStoreUnavailable();
-    if (legacyImportCompleted(database)) return null;
-    const excluded = legacyImportExcludedProviders(database);
-
-    const batch = readLegacyCredentials(
-      this.legacyPath, this.openLegacyDecrypt, (providerId) => !excluded.has(providerId),
-    );
-    if (!batch) return null;
-    const { records, sourceHash, remaining } = batch;
-    if (!records.length) return { count: 0, remaining };
-
-    this.assertCanDeliver();
-    if (this.database !== database) throw credentialStoreUnavailable();
-    const count = this.withDatabase((database) => inTransaction(database, () => {
-      if (legacyImportCompleted(database)) return null;
-      const current = legacyImportExcludedProviders(database);
-      let imported = 0;
-      for (const { reference, credential } of records) {
-        if (current.has(reference.providerId)) continue;
-        insertCredential(database, reference, credential);
-        imported += 1;
-      }
-      if (imported > 0 && remaining === 0) {
-        database.prepare(`
-          INSERT INTO legacy_import (id, source_hash) VALUES (1, ?)
-          ON CONFLICT (id) DO UPDATE SET source_hash = excluded.source_hash
-        `).run(sourceHash);
-      }
-      return imported;
-    }));
-    if (count === null) return null;
-    if (count > 0) this.mutationRevision += 1;
-    return { count, remaining };
   }
 
   async status(providerId: ProviderId): Promise<"present" | "missing" | "unavailable"> {
@@ -189,9 +123,6 @@ export class DesktopProviderCredentialStore implements CredentialVault {
     parseCredentialProvider(providerId);
     this.mutate((database) => {
       if (readRecord(database, providerId)) database.prepare("DELETE FROM credential WHERE provider_id = ?").run(providerId);
-      if (!legacyImportCompleted(database)) {
-        database.prepare("INSERT OR IGNORE INTO legacy_import_exclusion (provider_id) VALUES (?)").run(providerId);
-      }
     });
   }
 
@@ -296,13 +227,6 @@ export class DesktopProviderCredentialStore implements CredentialVault {
             owner_generation INTEGER NOT NULL,
             token_material_version INTEGER NOT NULL,
             value TEXT NOT NULL CHECK (json_valid(value))
-          ) STRICT;
-          CREATE TABLE IF NOT EXISTS legacy_import (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            source_hash TEXT
-          ) STRICT;
-          CREATE TABLE IF NOT EXISTS legacy_import_exclusion (
-            provider_id TEXT PRIMARY KEY NOT NULL
           ) STRICT;
         `);
       });

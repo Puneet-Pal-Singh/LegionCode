@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -239,20 +239,6 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   const store = providerCredentialStore;
   if (!store || shutdownPromise || isQuitting)
     throw new Error("Provider credentials are unavailable");
-  if (command.operation === "legacy-import-status") {
-    return { legacyImport: store.legacyImportAvailable() ? "available" : "not_available" } as const;
-  }
-  if (command.operation === "import-legacy") {
-    try {
-      const result = store.importLegacyCredentials();
-      return result === null
-        ? { legacyImport: "not_available" } as const
-        : { legacyImport: "import-result", ...result } as const;
-    } catch {
-      // An OS denial must not expose diagnostics or decrypted material to the renderer.
-      return { legacyImport: "failed" } as const;
-    }
-  }
   if (command.operation === "save") {
     const request = command.request;
     const provider = findBuiltinProvider(request.providerId);
@@ -373,15 +359,7 @@ desktopStartup = app.whenReady().then(async () => {
   localPublication = new LocalPublicationController(
     app.getPath("userData"), localAppServer, new LocalPublicationCredentials(hostedAccount),
   );
-  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"), () => {
-    // Only the explicit legacy import invokes this callback.
-    if (!safeStorage.isEncryptionAvailable() ||
-        (process.platform === "linux" &&
-          !["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(safeStorage.getSelectedStorageBackend()))) {
-      throw new Error("Legacy provider credential decryption is unavailable");
-    }
-    return (ciphertext) => safeStorage.decryptString(ciphertext);
-  });
+  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"));
   const appData = realpathSync(app.getPath("appData"));
   let nativeWriterFenceDirectory: string | undefined;
   if (process.platform === "darwin") {
