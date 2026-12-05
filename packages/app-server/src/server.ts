@@ -125,6 +125,8 @@ export type AppServerComposition = {
   localProviderPreferenceService?: {
     read(runId: string | undefined, scope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
     update(runId: string | undefined, request: BYOKPreferencesUpdateRequest, scope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
+    readModelVisibility(scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
+    setProviderVisibleModels(providerId: string, modelIds: string[], scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
   };
   hostedProviderPreferenceService?: {
     read(runId: string | undefined): Promise<BYOKPreference>;
@@ -880,6 +882,15 @@ async function dispatch(
       }
       if (!composition.hostedProviderPreferenceService) throw new Error("unsupported");
       return composition.hostedProviderPreferenceService.update(request.params.runId, request.params.request);
+    }
+    case "provider/local-model-visibility/read": {
+      if (composition.environment !== "local" || !composition.localProviderPreferenceService) throw new Error("unsupported");
+      return composition.localProviderPreferenceService.readModelVisibility(request.params.localScope);
+    }
+    case "provider/local-model-visibility/set": {
+      if (composition.environment !== "local" || !composition.localProviderPreferenceService) throw new Error("unsupported");
+      const { providerId, modelIds, localScope } = request.params;
+      return composition.localProviderPreferenceService.setProviderVisibleModels(providerId, modelIds, localScope);
     }
     case "provider/resolve": {
       if (composition.environment === "local") throw new Error("unsupported");
