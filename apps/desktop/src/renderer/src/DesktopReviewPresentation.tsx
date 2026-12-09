@@ -1,15 +1,25 @@
 import {
   ChangesList,
-  DiffViewer,
   ReviewFileStack,
   ReviewPanelLayout,
   useChangesPanelViewState,
 } from "@legioncode/client-ui";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import { DesktopChangesToolbar, type DesktopReviewScopeControls } from "./DesktopChangesToolbar";
-import { hideWhitespaceOnlyChanges, isReviewTestFile } from "./desktop-diff-display";
+import { isReviewTestFile } from "./desktop-diff-display";
+
+const DiffScroll = lazy(async () => ({ default: (await import("./DesktopDiffSurface")).DesktopDiffScroll }));
+const DiffPatch = lazy(async () => ({ default: (await import("./DesktopDiffSurface")).DesktopDiffPatch }));
+
+function renderDiffScroll(children: ReactNode, className: string) {
+  return (
+    <Suspense fallback={<p className="p-4 text-sm text-zinc-500" role="status">Loading diff viewer…</p>}>
+      <DiffScroll className={className}>{children}</DiffScroll>
+    </Suspense>
+  );
+}
 
 export type { DesktopReviewSource, DesktopReviewScopeControls } from "./DesktopChangesToolbar";
 type ReviewFile = Omit<FileStatus, "additions" | "deletions"> & {
@@ -69,16 +79,10 @@ export function DesktopReviewPresentation({
     }), { additions: 0, deletions: 0 }) : null;
   const filteredEmptyLabel = hideTests && visibleFiles.length === 0 && files.length > 0 ? "Test files are hidden." : emptyLabel;
 
-  const renderDiff = (patch: DiffContent) => {
-    const displayed = ignoreWhitespace ? hideWhitespaceOnlyChanges(patch) : patch;
-    if (ignoreWhitespace && patch.hunks.length > 0 && displayed.hunks.length === 0) {
-      return <p className="p-4 text-sm text-zinc-500" role="status">Only whitespace changed.</p>;
-    }
-    return <DiffViewer diff={displayed} className="min-h-[200px] w-full overflow-hidden"
-      layout={viewState.diffLayout} onLayoutChange={viewState.setDiffLayout}
-      wordWrap={viewState.wordWrap} onWordWrapChange={viewState.setWordWrap}
-      showHeader={false} showFileSummary={false} />;
-  };
+  const renderDiff = (patch: DiffContent) => (
+    <DiffPatch diff={patch} split={viewState.diffLayout === "split"} wordWrap={viewState.wordWrap}
+      ignoreWhitespace={ignoreWhitespace} />
+  );
   return (
     <ReviewPanelLayout
       mode="modal"
@@ -123,6 +127,8 @@ export function DesktopReviewPresentation({
           emptyLabel={filteredEmptyLabel}
           onSelectFile={onSelectFile}
           allCollapsed={viewState.allDiffsCollapsed}
+          renderScrollContainer={renderDiffScroll}
+          revealSelection
         >
           {visibleSelection && diffSections ? (
             diffSections.map((section) => (

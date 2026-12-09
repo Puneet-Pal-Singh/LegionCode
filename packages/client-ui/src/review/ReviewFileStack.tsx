@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ReviewFileStatus } from "./ChangeItem.js";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -11,6 +11,8 @@ interface ReviewFileStackProps<TFile extends ReviewFileStatus> {
   onSelectFile: (file: TFile) => void;
   children: ReactNode;
   allCollapsed: boolean;
+  renderScrollContainer?: (children: ReactNode, className: string) => ReactNode;
+  revealSelection?: boolean;
 }
 
 export function ReviewFileStack<TFile extends ReviewFileStatus>({
@@ -20,6 +22,8 @@ export function ReviewFileStack<TFile extends ReviewFileStatus>({
   onSelectFile,
   children,
   allCollapsed,
+  renderScrollContainer,
+  revealSelection = false,
 }: ReviewFileStackProps<TFile>) {
   const [collapsedPath, setCollapsedPath] = useState<string | null>(null);
   const selectedPath = selectedFile?.path ?? files[0]?.path ?? null;
@@ -43,45 +47,54 @@ export function ReviewFileStack<TFile extends ReviewFileStatus>({
     }
   };
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto scrollbar-hide">
-      {files.map((file) => {
-        const isSelected = file.path === selectedPath;
-        const isExpanded =
-          !allCollapsed && isSelected && collapsedPath !== file.path;
-        return (
-          <ReviewFileCard
-            key={file.path}
-            file={file}
-            isSelected={isSelected}
-            isExpanded={isExpanded}
-            onSelect={() => handleSelect(file)}
-          >
-            {isExpanded ? children : null}
-          </ReviewFileCard>
-        );
-      })}
-    </div>
-  );
+  const cards = files.map((file) => {
+    const isSelected = file.path === selectedPath;
+    const isExpanded =
+      !allCollapsed && isSelected && collapsedPath !== file.path;
+    return (
+      <ReviewFileCard
+        key={file.path}
+        file={file}
+        isSelected={isSelected}
+        isExpanded={isExpanded}
+        revealSelection={revealSelection && isSelected}
+        onSelect={() => handleSelect(file)}
+      >
+        {isExpanded ? children : null}
+      </ReviewFileCard>
+    );
+  });
+  const className = "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto scrollbar-hide";
+  return renderScrollContainer
+    ? renderScrollContainer(cards, className)
+    : <div className={className}>{cards}</div>;
 }
 
 function ReviewFileCard({
   file,
   isSelected,
   isExpanded,
+  revealSelection,
   onSelect,
   children,
 }: {
   file: ReviewFileStatus;
   isSelected: boolean;
   isExpanded: boolean;
+  revealSelection: boolean;
   onSelect: () => void;
   children: ReactNode;
 }) {
+  const headerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (revealSelection) headerRef.current?.scrollIntoView({ block: "start", inline: "nearest" });
+  }, [revealSelection]);
+
   return (
     <section className="shrink-0 bg-black">
       <button
         type="button"
+        ref={headerRef}
         onClick={onSelect}
         className={`sticky top-0 z-10 flex w-full items-center gap-3 border-y border-zinc-800 px-4 py-3 text-left transition-colors ${
           isSelected

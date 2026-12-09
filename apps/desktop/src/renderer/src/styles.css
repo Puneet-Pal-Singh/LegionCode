@@ -922,6 +922,14 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-changes-options > button > svg { flex: none; }
 .desktop-changes-option-check { margin-left: auto; color: var(--lc-color-text-secondary); }
 
+.desktop-diff-scroll > div > section:not(:has(button[aria-expanded="true"])) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 44px;
+}
+.desktop-diff-scroll diffs-container {
+  --diffs-bg-context-override: var(--lc-color-background);
+  --diffs-font-size: 12px;
+}
 
 @container (max-width: 390px) {
   .desktop-changes-base { display: none; }
