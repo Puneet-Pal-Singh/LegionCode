@@ -109,7 +109,7 @@ const GitCommitIdentitySchema = z.object({
 const GitStatusResponseSchema = z.union([
   z.object({
     files: z.array(GitFileStatusSchema), ahead: z.number(), behind: z.number(),
-    branch: z.string(), repoIdentity: z.string().nullable().optional(),
+    branch: z.string(), comparisonBase: z.string().optional(), comparisonTruncated: z.boolean().optional(), repoIdentity: z.string().nullable().optional(),
     commitIdentity: GitCommitIdentitySchema.nullable().optional(),
     hasStaged: z.boolean(), hasUnstaged: z.boolean(), gitAvailable: z.literal(true),
   }).strict(),
@@ -485,6 +485,7 @@ export type ChatImageReadResult = z.infer<typeof ChatImageReadResultSchema>;
 
 export const LocalWorkspaceGitStatusParamsSchema = z.object({
   workspaceId: WorkspaceIdSchema,
+  comparison: z.literal("branch").optional(),
 }).strict();
 export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitStatusParamsSchema.extend({
   path: LocalWorkspaceRelativePathSchema.refine((path) => path !== ".", "Git diff requires a file path"),

@@ -15,7 +15,7 @@ import {
 } from "./protocol.js";
 import { AppServerOperationError } from "./server.js";
 
-type ReadGit = Pick<DefaultGitService, "getStatus" | "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff">;
+type ReadGit = Pick<DefaultGitService, "getStatus" | "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff" | "resolveBranchReviewBase" | "getBranchReviewFiles">;
 
 /** Trusted held-root owner; no client-supplied filesystem root or Run identity. */
 export interface LocalWorkspaceGitReadBinding {
@@ -33,6 +33,7 @@ type ReadOperation = { binding?: LocalWorkspaceGitReadBinding; cleanupUnknown: b
 const retainedReadOwners = new Set<LocalWorkspaceGitReads>();
 const MAX_READS = 4;
 const MAX_FILES = 200;
+const MAX_COMPARISON_FILES = 2_000;
 const MAX_PATCH_BYTES = 64 * 1024;
 const MAX_PATCH_LINES = 4_096;
 const MAX_RESULT_BYTES = 512 * 1024;
@@ -52,12 +53,16 @@ export class LocalWorkspaceGitReads {
   status(input: LocalWorkspaceGitStatusParams): Promise<GitStatusReady> {
     const params = LocalWorkspaceGitStatusParamsSchema.parse(input);
     return this.read(params.workspaceId, async (git, binding, check) => {
+      const workspace = { filesystemRoot: binding.filesystemRoot };
       const status = await git.getStatus({ workspaceRoot: binding.filesystemRoot });
       await check();
       const entries = status.entries.filter((entry) => !isReservedNativeWorkspacePath(entry.path));
-      if (entries.length > MAX_FILES) throw oversized();
-      const result = buildGitStatusResponse({ ...status, entries }, null, null);
-      if (result.files.length) {
+      const branch = params.comparison === "branch";
+      const result = buildGitStatusResponse({
+        ...status, entries: branch ? entries.filter((entry) => entry.kind === "untracked") : entries,
+      }, null, null);
+      if (!branch && result.files.length > MAX_FILES) throw oversized();
+      if (result.files.length && result.files.length <= MAX_FILES) {
         const counts = await git.getFileLineCounts({
           workspace: { filesystemRoot: binding.filesystemRoot },
           paths: result.files.map((file) => file.path),
@@ -67,6 +72,32 @@ export class LocalWorkspaceGitReads {
         for (const file of result.files) {
           const count = byPath.get(file.path);
           if (count) { file.additions = count.additions; file.deletions = count.deletions; }
+        }
+      }
+      if (branch) {
+        result.comparisonTruncated = result.files.length > MAX_COMPARISON_FILES;
+        result.files = result.files.slice(0, MAX_COMPARISON_FILES);
+        const base = await git.resolveBranchReviewBase(workspace, status.branch.oid);
+        await check();
+        if (!base) throw noComparisonBase();
+        const changes = await git.getBranchReviewFiles(workspace, base.commit);
+        await check();
+        result.comparisonBase = base.ref;
+        const untrackedPaths = new Set(result.files.map((file) => file.path));
+        for (const { path, status, additions, deletions } of changes) {
+          if (isReservedNativeWorkspacePath(path) || untrackedPaths.has(path)) continue;
+          if (result.files.length >= MAX_COMPARISON_FILES) {
+            result.comparisonTruncated = true;
+            break;
+          }
+          result.files.push({
+            path, additions, deletions, isStaged: false,
+            status: status === "added" || status === "deleted" ? status : "modified",
+          });
+        }
+        while (appServerJsonByteLength(result) > MAX_RESULT_BYTES && result.files.length > 1) {
+          result.files = result.files.slice(0, Math.ceil(result.files.length / 2));
+          result.comparisonTruncated = true;
         }
       }
       assertResultBudget(result);
@@ -83,20 +114,26 @@ export class LocalWorkspaceGitReads {
     }
     return this.read(params.workspaceId, async (git, binding, check) => {
       const workspace = { filesystemRoot: binding.filesystemRoot };
-      let patch: string;
+      if (params.comparison && params.staged)
+        throw new AppServerOperationError(400, "invalid_request", "Branch comparisons include the working tree", "workspace_git_invalid_comparison", false);
+      let patch = "";
       if (!params.staged) {
         const status = await git.getStatus({ workspaceRoot: binding.filesystemRoot });
         await check();
         const untracked = status.entries.some((entry) => entry.path === params.path && entry.kind === "untracked");
+        const base = params.comparison === "branch"
+          ? await git.resolveBranchReviewBase(workspace, status.branch.oid) : null;
+        await check();
+        if (params.comparison === "branch" && !base) throw noComparisonBase();
         if (untracked) {
           const diff = await git.getUntrackedFileDiff({ workspace, path: params.path });
           await check();
-          // A path confirmed untracked must not silently become an empty review
-          // when its filename or a concurrent change cannot be represented.
           if (!diff) throw unavailable();
           patch = diff.patch;
         } else {
-          patch = (await git.getDiff({ workspace, paths: [params.path], staged: false })).patch;
+          patch = (await git.getDiff({
+            workspace, paths: [params.path], staged: false, baseCommit: base?.commit,
+          })).patch;
           await check();
         }
       } else {
@@ -178,6 +215,10 @@ export class LocalWorkspaceGitReads {
 
 function unavailable(code = "workspace_git_unavailable"): AppServerOperationError {
   return new AppServerOperationError(503, "server_unavailable", "Workspace Git review is unavailable", code, false);
+}
+
+function noComparisonBase(): AppServerOperationError {
+  return new AppServerOperationError(400, "invalid_request", "No comparison base branch is available", "workspace_git_no_base", false);
 }
 
 function oversized(): AppServerOperationError {
