@@ -9,13 +9,15 @@ import { appServerJsonByteLength, type WorkspaceId } from "@repo/platform-protoc
 import { isReservedNativeWorkspacePath } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import {
   LocalWorkspaceGitDiffParamsSchema,
+  LocalWorkspaceGitComparisonRefsParamsSchema,
+  type LocalWorkspaceGitComparisonRefsResult,
   LocalWorkspaceGitStatusParamsSchema,
   type LocalWorkspaceGitDiffParams,
   type LocalWorkspaceGitStatusParams,
 } from "./protocol.js";
 import { AppServerOperationError } from "./server.js";
 
-type ReadGit = Pick<DefaultGitService, "getStatus" | "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff" | "resolveBranchReviewBase" | "getBranchReviewFiles">;
+type ReadGit = Pick<DefaultGitService, "getStatus" | "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff" | "resolveBranchReviewBase" | "getBranchReviewFiles" | "listBranchReviewRefs">;
 
 /** Trusted held-root owner; no client-supplied filesystem root or Run identity. */
 export interface LocalWorkspaceGitReadBinding {
@@ -50,6 +52,18 @@ export class LocalWorkspaceGitReads {
 
   constructor(private readonly bindWorkspace: (workspaceId: WorkspaceId) => Promise<LocalWorkspaceGitReadBinding>) {}
 
+  comparisonRefs(input: { workspaceId: WorkspaceId }): Promise<LocalWorkspaceGitComparisonRefsResult> {
+    const { workspaceId } = LocalWorkspaceGitComparisonRefsParamsSchema.parse(input);
+    return this.read(workspaceId, async (git, binding) => {
+      const result = await git.listBranchReviewRefs({ filesystemRoot: binding.filesystemRoot });
+      while (appServerJsonByteLength(result) > MAX_RESULT_BYTES) {
+        result.refs = result.refs.slice(0, Math.ceil(result.refs.length / 2));
+        result.truncated = true;
+      }
+      return result;
+    });
+  }
+
   status(input: LocalWorkspaceGitStatusParams): Promise<GitStatusReady> {
     const params = LocalWorkspaceGitStatusParamsSchema.parse(input);
     return this.read(params.workspaceId, async (git, binding, check) => {
@@ -77,7 +91,7 @@ export class LocalWorkspaceGitReads {
       if (branch) {
         result.comparisonTruncated = result.files.length > MAX_COMPARISON_FILES;
         result.files = result.files.slice(0, MAX_COMPARISON_FILES);
-        const base = await git.resolveBranchReviewBase(workspace, status.branch.oid);
+        const base = await git.resolveBranchReviewBase(workspace, status.branch.oid, params.comparisonRef);
         await check();
         if (!base) throw noComparisonBase();
         const changes = await git.getBranchReviewFiles(workspace, base.commit);
@@ -122,7 +136,7 @@ export class LocalWorkspaceGitReads {
         await check();
         const untracked = status.entries.some((entry) => entry.path === params.path && entry.kind === "untracked");
         const base = params.comparison === "branch"
-          ? await git.resolveBranchReviewBase(workspace, status.branch.oid) : null;
+          ? await git.resolveBranchReviewBase(workspace, status.branch.oid, params.comparisonRef) : null;
         await check();
         if (params.comparison === "branch" && !base) throw noComparisonBase();
         if (untracked) {

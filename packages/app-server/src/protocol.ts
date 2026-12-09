@@ -483,16 +483,30 @@ export type ChatImageReadParams = z.infer<typeof ChatImageReadParamsSchema>;
 export type ChatImageReadResult = z.infer<typeof ChatImageReadResultSchema>;
 
 
-export const LocalWorkspaceGitStatusParamsSchema = z.object({
+const LocalWorkspaceGitComparisonRefSchema = z.string().max(512).regex(/^refs\/(?:heads|remotes)\/[^\s\x00-\x1f]+$/u);
+const LocalWorkspaceGitScopeSchema = z.object({
   workspaceId: WorkspaceIdSchema,
   comparison: z.literal("branch").optional(),
+  comparisonRef: LocalWorkspaceGitComparisonRefSchema.optional(),
 }).strict();
-export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitStatusParamsSchema.extend({
+export const LocalWorkspaceGitStatusParamsSchema = LocalWorkspaceGitScopeSchema.refine(
+  ({ comparison, comparisonRef }) => comparisonRef === undefined || comparison === "branch",
+);
+export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitScopeSchema.extend({
   path: LocalWorkspaceRelativePathSchema.refine((path) => path !== ".", "Git diff requires a file path"),
   staged: z.boolean().optional(),
+
+}).strict().refine(({ comparison, comparisonRef }) =>
+  comparisonRef === undefined || comparison === "branch",
+);
+export const LocalWorkspaceGitComparisonRefsParamsSchema = z.object({ workspaceId: WorkspaceIdSchema }).strict();
+const LocalWorkspaceGitComparisonRefsResultSchema = z.object({
+  refs: z.array(LocalWorkspaceGitComparisonRefSchema).max(4096),
+  truncated: z.boolean(),
 }).strict();
 export type LocalWorkspaceGitStatusParams = z.infer<typeof LocalWorkspaceGitStatusParamsSchema>;
 export type LocalWorkspaceGitDiffParams = z.infer<typeof LocalWorkspaceGitDiffParamsSchema>;
+export type LocalWorkspaceGitComparisonRefsResult = z.infer<typeof LocalWorkspaceGitComparisonRefsResultSchema>;
 
 const GitStatusParamsSchema = z.union([GitRequestContextSchema, LocalWorkspaceGitStatusParamsSchema]);
 const HostedGitDiffParamsSchema = GitRequestContextSchema.extend({
@@ -568,6 +582,7 @@ export const AppServerMethodSchema = z.enum([
   "checkout/listFiles",
   "checkout/readFile",
   "git/status",
+  "git/comparisonRefs",
   "git/diff",
   "git/stage",
   "git/commit",
@@ -679,6 +694,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/diff"), params: ArtifactDiffParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/listFiles"), params: CheckoutListFilesParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/readFile"), params: CheckoutReadParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/comparisonRefs"), params: LocalWorkspaceGitComparisonRefsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/status"), params: GitStatusParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/diff"), params: GitDiffParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/stage"), params: GitStageParamsSchema }).strict(),
@@ -782,6 +798,7 @@ export const AppServerResultSchemas = {
   "checkout/listFiles": CheckoutListFilesResultSchema,
   "checkout/readFile": CheckoutReadFileResultSchema,
   "git/status": GitStatusResponseSchema,
+  "git/comparisonRefs": LocalWorkspaceGitComparisonRefsResultSchema,
   "git/diff": GitDiffResponseSchema,
   "git/stage": GitMutationSuccessSchema,
   "git/commit": GitMutationSuccessSchema,
@@ -884,6 +901,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("checkout/listFiles", AppServerResultSchemas["checkout/listFiles"]),
   success("checkout/readFile", AppServerResultSchemas["checkout/readFile"]),
   success("git/status", AppServerResultSchemas["git/status"]),
+  success("git/comparisonRefs", AppServerResultSchemas["git/comparisonRefs"]),
   success("git/diff", AppServerResultSchemas["git/diff"]),
   success("git/stage", AppServerResultSchemas["git/stage"]),
   success("git/commit", AppServerResultSchemas["git/commit"]),
