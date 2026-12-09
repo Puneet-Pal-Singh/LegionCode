@@ -8,9 +8,20 @@ export function FileBreadcrumbs({ path, workspaceName, scrollable = false }: {
 }) {
   const container = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (scrollable && container.current) {
-      container.current.scrollLeft = container.current.scrollWidth;
-    }
+    const breadcrumb = container.current;
+    if (!scrollable || !breadcrumb) return;
+    let previousOverflow = 0;
+    const keepEndVisible = () => {
+      const overflow = breadcrumb.scrollWidth - breadcrumb.clientWidth;
+      if (breadcrumb.scrollLeft >= Math.min(previousOverflow, overflow) - 1) {
+        breadcrumb.scrollLeft = breadcrumb.scrollWidth;
+      }
+      previousOverflow = overflow;
+    };
+    keepEndVisible();
+    const resize = new ResizeObserver(keepEndVisible);
+    resize.observe(breadcrumb);
+    return () => resize.disconnect();
   }, [path, workspaceName, scrollable]);
 
   const segments = path.split("/").filter(Boolean);
