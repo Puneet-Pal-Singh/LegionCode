@@ -6,6 +6,18 @@ import { hideWhitespaceOnlyChanges } from "./desktop-diff-display";
 
 const diffPrefixes = { unchanged: " ", added: "+", deleted: "-" } satisfies Record<DiffLine["type"], string>;
 
+function applyWrappedColumnSpans(container: HTMLElement) {
+  // Diffs initially writes these spans as inline markup. Desktop's stylesheet
+  // policy blocks that markup, so apply just the generated row counts via CSSOM.
+  const columns = container.shadowRoot?.querySelectorAll<HTMLElement>(
+    'pre[data-overflow="wrap"] code > [data-gutter], pre[data-overflow="wrap"] code > [data-content]',
+  );
+  for (const column of columns ?? []) {
+    const span = /^grid-row:\s*(span [1-9]\d*);?$/.exec(column.getAttribute("style") ?? "")?.[1];
+    if (span) column.style.setProperty("grid-row", span);
+  }
+}
+
 export function DesktopDiffScroll({ children, className }: { children: ReactNode; className: string }) {
   return <Virtualizer className={`desktop-diff-scroll ${className}`}>{children}</Virtualizer>;
 }
@@ -52,6 +64,7 @@ export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace }: {
         themeType: "dark",
         disableFileHeader: true,
         hunkSeparators: "metadata",
+        onPostRender: wordWrap ? applyWrappedColumnSpans : undefined,
       }}
     />
   );
