@@ -125,7 +125,7 @@ export function DesktopChangesToolbar({
         </div>
         <div className="desktop-changes-inline">{quickActions(toggles)}</div>
         <button type="button" className="desktop-sidebar-tab-action desktop-changes-tree-toggle"
-          aria-label="Changed files" title="Changed files" aria-pressed={treeOpen} onClick={onToggleTree}>
+          aria-label="Changed files" title={treeOpen ? "Hide changed files tree" : "Show changed files tree"} aria-pressed={treeOpen} onClick={onToggleTree}>
           <span className="desktop-changes-tree-icon" aria-hidden="true">
             <Folders size={17} />
             <GitBranch className="desktop-changes-tree-badge" size={11} strokeWidth={2.5} />

@@ -1,3 +1,4 @@
+import { DesktopTreeExpansionButton } from "./DesktopTreeExpansionButton";
 import { TreeFilter } from "@legioncode/client-ui";
 import { prepareFileTreeInput, type FileTreeBatchOperation } from "@pierre/trees";
 import { FileTree, useFileTree } from "@pierre/trees/react";
@@ -14,6 +15,17 @@ export function DesktopChangedFilesTree({ files, selectedPath, onSelect, emptyLa
   const search = useDeferredValue(query.trim());
   const byPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const [prepared] = useState(() => prepareFileTreeInput(files.map((file) => file.path)));
+  const directories = useMemo(() => {
+    const paths = new Set<string>();
+    for (const file of files) {
+      let folder = file.path;
+      while (folder.includes("/")) {
+        folder = folder.slice(0, folder.lastIndexOf("/"));
+        paths.add(folder);
+      }
+    }
+    return [...paths].sort();
+  }, [files]);
   const status = useMemo(() => files.map(({ path, status }) => ({ path, status })), [files]);
   const current = useRef({ byPath, onSelect, selectedPath });
   useEffect(() => { current.current = { byPath, onSelect, selectedPath }; }, [byPath, onSelect, selectedPath]);
@@ -21,6 +33,7 @@ export function DesktopChangedFilesTree({ files, selectedPath, onSelect, emptyLa
     preparedInput: prepared,
     gitStatus: status,
     initialExpansion: "closed",
+    flattenEmptyDirectories: false,
     fileTreeSearchMode: "hide-non-matches",
     search: false,
     itemHeight: 26,
@@ -50,10 +63,13 @@ export function DesktopChangedFilesTree({ files, selectedPath, onSelect, emptyLa
   }, [model, selectedPath, byPath]);
 
   return (
-    <div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
-      <TreeFilter value={query} onChange={setQuery} />
+    <section className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Changes file tree">
+      <div className="desktop-file-tree-toolbar">
+        <TreeFilter value={query} onChange={setQuery} placeholder="Search changed files" />
+        <DesktopTreeExpansionButton model={model} directories={directories} disabled={Boolean(query.trim())} />
+      </div>
       {files.length ? <FileTree model={model} className="desktop-file-tree" aria-label="Changed files tree" />
         : <p role="status" className="desktop-file-tree-status">{emptyLabel}</p>}
-    </div>
+    </section>
   );
 }

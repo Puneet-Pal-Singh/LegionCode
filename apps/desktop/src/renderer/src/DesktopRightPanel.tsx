@@ -110,17 +110,13 @@ function ScopedRightPanel({
     isReviewVisible: visible && activeId === "changes",
     selectedPath,
     onSelectFile: (path) => {
-      setSelectedPath(path);
-      openFiles();
+      if (viewingFiles) setSelectedPath(path);
     },
     fileFilter: { query: fileQuery, onChange: setFileQuery },
     isChangesOpen: changesOpen,
     onToggleChanges: () => setChangesOpen((open) => !open),
     isFilesOpen: viewingFiles && filesOpen,
-    onToggleFiles: () => {
-      if (viewingFiles) setFilesOpen((open) => !open);
-      else openFiles();
-    },
+    onToggleFiles: () => setFilesOpen((open) => !open),
   };
   const status = (message: string) => <p role="status" className="p-4 text-sm text-zinc-400">{message}</p>;
   const workspaceStatus = !workspace
