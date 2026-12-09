@@ -118,7 +118,7 @@ export class LocalWorkspaceGitReads {
         throw new AppServerOperationError(400, "invalid_request", "Branch comparisons include the working tree", "workspace_git_invalid_comparison", false);
       let patch = "";
       if (!params.staged) {
-        const status = await git.getStatus({ workspaceRoot: binding.filesystemRoot });
+        const status = await git.getStatus({ workspaceRoot: binding.filesystemRoot, path: params.path });
         await check();
         const untracked = status.entries.some((entry) => entry.path === params.path && entry.kind === "untracked");
         const base = params.comparison === "branch"

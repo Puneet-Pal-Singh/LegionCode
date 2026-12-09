@@ -13,6 +13,7 @@ export interface GitReadFilesystemContext {
 export interface GitReadStatusInput {
   readonly runId?: string;
   readonly workspaceRoot: string;
+  readonly path?: string;
 }
 
 export interface GitFilesystemContext {
