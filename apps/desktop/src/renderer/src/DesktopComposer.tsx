@@ -1,3 +1,4 @@
+import { browserDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
   ChatInputBar,
@@ -42,6 +43,7 @@ export interface DesktopComposerProps {
   unboundDraft?: DesktopComposerDraftBinding;
   draft?: DesktopComposerDraftBinding;
   imageDraft?: ChatImageAttachmentDraftBinding;
+  browserDraft?: BrowserDraftBinding;
   workspaceBar?: ReactNode;
   busy: boolean;
   layout?: "hero" | "docked";
@@ -93,6 +95,7 @@ function ThreadComposer({
   unboundDraft,
   draft,
   imageDraft,
+  browserDraft,
   workspaceBar,
   busy,
   layout,
@@ -217,6 +220,7 @@ function ThreadComposer({
       <ChatInputBar
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
+        draftContext={browserDraft?.entries.length ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
         isHidden={isHidden}
         viewActive={viewActive}
         {...mentions}
@@ -317,6 +321,7 @@ function ThreadComposer({
           const images = attachments?.imageAttachments.map(
             ({ dataUrl, name, mediaType }) => ({ dataUrl, name, mediaType }),
           );
+          const annotations = browserDraft?.entries ?? [];
           if (
             isHidden ||
             !scopeReady ||
@@ -325,7 +330,7 @@ function ThreadComposer({
             unavailable ||
             busy ||
             submittingRequest.current ||
-            (!input.trim() && !images?.length)
+            (!input.trim() && !images?.length && !annotations.length)
           )
             return false;
           const prompt = input;
@@ -337,7 +342,7 @@ function ThreadComposer({
             if (!expectedSelection)
               throw new Error("Select a provider and model before sending.");
             const accepted = await onSubmit(
-              prompt,
+              browserDraftPrompt(prompt, annotations),
               pendingConfiguration ?? {
                 ...configuration,
                 ...(selectedEffort !== undefined ? { reasoningEffort: selectedEffort } : {}),
@@ -345,8 +350,10 @@ function ThreadComposer({
               expectedSelection,
               images,
             );
-            if (accepted)
+            if (accepted) {
               updateDraft((current) => current.input === prompt ? { ...current, input: "" } : current);
+              browserDraft?.remove(annotations.map(({ id }) => id));
+            }
             return accepted;
           } catch (error) {
             setError(
