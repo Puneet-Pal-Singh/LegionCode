@@ -68,6 +68,7 @@ export async function createDesktopNativeComposition(
       };
       return {
         filesystemRoot: binding.filesystemRoot,
+        grantScope: `${binding.workspace.grantedAt}:${binding.generation}`,
         signal: binding.signal,
         assertCurrent: async () => {
           binding.assertCurrent();

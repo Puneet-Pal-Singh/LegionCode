@@ -109,7 +109,7 @@ const GitCommitIdentitySchema = z.object({
 const GitStatusResponseSchema = z.union([
   z.object({
     files: z.array(GitFileStatusSchema), ahead: z.number(), behind: z.number(),
-    branch: z.string(), comparisonBase: z.string().optional(), comparisonTruncated: z.boolean().optional(), repoIdentity: z.string().nullable().optional(),
+    branch: z.string(), comparisonBase: z.string().optional(), comparisonSnapshot: z.string().uuid().optional(), comparisonTruncated: z.boolean().optional(), repoIdentity: z.string().nullable().optional(),
     commitIdentity: GitCommitIdentitySchema.nullable().optional(),
     hasStaged: z.boolean(), hasUnstaged: z.boolean(), gitAvailable: z.literal(true),
   }).strict(),
@@ -495,9 +495,9 @@ export const LocalWorkspaceGitStatusParamsSchema = LocalWorkspaceGitScopeSchema.
 export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitScopeSchema.extend({
   path: LocalWorkspaceRelativePathSchema.refine((path) => path !== ".", "Git diff requires a file path"),
   staged: z.boolean().optional(),
-
-}).strict().refine(({ comparison, comparisonRef }) =>
-  comparisonRef === undefined || comparison === "branch",
+  comparisonSnapshot: z.string().uuid().optional(),
+}).strict().refine(({ comparison, comparisonRef, comparisonSnapshot }) =>
+  (comparisonRef === undefined && comparisonSnapshot === undefined) || comparison === "branch",
 );
 export const LocalWorkspaceGitComparisonRefsParamsSchema = z.object({ workspaceId: WorkspaceIdSchema }).strict();
 const LocalWorkspaceGitComparisonRefsResultSchema = z.object({

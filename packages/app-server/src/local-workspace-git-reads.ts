@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { DefaultGitService } from "@repo/git-service";
 import {
   buildDiffContentFromPatch,
@@ -22,6 +23,7 @@ type ReadGit = Pick<DefaultGitService, "getStatus" | "getDiff" | "getFileLineCou
 /** Trusted held-root owner; no client-supplied filesystem root or Run identity. */
 export interface LocalWorkspaceGitReadBinding {
   readonly filesystemRoot: string;
+  readonly grantScope: string;
   readonly signal: AbortSignal;
   assertCurrent(): Promise<void>;
   /** Fresh grant/physical identity check after the original held root closes. */
@@ -30,6 +32,15 @@ export interface LocalWorkspaceGitReadBinding {
   /** Resolves only after every original native loan has positively closed. */
   close(): Promise<void>;
 }
+
+type ComparisonSnapshot = {
+  workspaceId: WorkspaceId;
+  grantScope: string;
+  ref?: string;
+  commit: string;
+  untrackedPaths: ReadonlySet<string>;
+};
+const MAX_COMPARISON_SNAPSHOTS = 64;
 
 type ReadOperation = { binding?: LocalWorkspaceGitReadBinding; cleanupUnknown: boolean };
 const retainedReadOwners = new Set<LocalWorkspaceGitReads>();
@@ -44,6 +55,7 @@ const READ_TIMEOUT_MS = 15_000;
 /** Observational current-workspace queries, separate from immutable Turn review. */
 export class LocalWorkspaceGitReads {
   private readonly operations = new Set<ReadOperation>();
+  private readonly comparisons = new Map<string, ComparisonSnapshot>();
   private readonly pending = new Set<Promise<unknown>>();
   private readonly controller = new AbortController();
   private stopping = false;
@@ -98,6 +110,10 @@ export class LocalWorkspaceGitReads {
         await check();
         result.comparisonBase = base.ref;
         const untrackedPaths = new Set(result.files.map((file) => file.path));
+        result.comparisonSnapshot = this.rememberComparison({
+          workspaceId: params.workspaceId, grantScope: binding.grantScope, ref: params.comparisonRef,
+          commit: base.commit, untrackedPaths,
+        });
         for (const { path, status, additions, deletions } of changes) {
           if (isReservedNativeWorkspacePath(path) || untrackedPaths.has(path)) continue;
           if (result.files.length >= MAX_COMPARISON_FILES) {
@@ -127,33 +143,9 @@ export class LocalWorkspaceGitReads {
       ));
     }
     return this.read(params.workspaceId, async (git, binding, check) => {
-      const workspace = { filesystemRoot: binding.filesystemRoot };
       if (params.comparison && params.staged)
         throw new AppServerOperationError(400, "invalid_request", "Branch comparisons include the working tree", "workspace_git_invalid_comparison", false);
-      let patch = "";
-      if (!params.staged) {
-        const status = await git.getStatus({ workspaceRoot: binding.filesystemRoot, path: params.path });
-        await check();
-        const untracked = status.entries.some((entry) => entry.path === params.path && entry.kind === "untracked");
-        const base = params.comparison === "branch"
-          ? await git.resolveBranchReviewBase(workspace, status.branch.oid, params.comparisonRef) : null;
-        await check();
-        if (params.comparison === "branch" && !base) throw noComparisonBase();
-        if (untracked) {
-          const diff = await git.getUntrackedFileDiff({ workspace, path: params.path });
-          await check();
-          if (!diff) throw unavailable();
-          patch = diff.patch;
-        } else {
-          patch = (await git.getDiff({
-            workspace, paths: [params.path], staged: false, baseCommit: base?.commit,
-          })).patch;
-          await check();
-        }
-      } else {
-        patch = (await git.getDiff({ workspace, paths: [params.path], staged: true })).patch;
-        await check();
-      }
+      const patch = await this.readPatch(git, binding, check, params);
       if (new TextEncoder().encode(patch).byteLength > MAX_PATCH_BYTES || patch.split("\n").length > MAX_PATCH_LINES) {
         throw oversized();
       }
@@ -165,6 +157,67 @@ export class LocalWorkspaceGitReads {
       assertResultBudget(result);
       return result;
     });
+  }
+
+  private rememberComparison(snapshot: ComparisonSnapshot): string {
+    const existing = [...this.comparisons].find(([, value]) =>
+      value.workspaceId === snapshot.workspaceId && value.grantScope === snapshot.grantScope &&
+      value.ref === snapshot.ref && value.commit === snapshot.commit,
+    );
+    const key = existing?.[0] ?? randomUUID();
+    this.comparisons.delete(key);
+    if (this.comparisons.size >= MAX_COMPARISON_SNAPSHOTS) {
+      const oldest = this.comparisons.keys().next();
+      if (!oldest.done) this.comparisons.delete(oldest.value);
+    }
+    this.comparisons.set(key, snapshot);
+    return key;
+  }
+
+  private async readPatch(
+    git: ReadGit, binding: LocalWorkspaceGitReadBinding, check: () => Promise<void>, params: LocalWorkspaceGitDiffParams,
+  ): Promise<string> {
+    const workspace = { filesystemRoot: binding.filesystemRoot };
+    const readStatus = () => git.getStatus({ workspaceRoot: binding.filesystemRoot, path: params.path });
+    const isUntracked = (status: Awaited<ReturnType<typeof readStatus>>) =>
+      status.entries.some((entry) => entry.path === params.path && entry.kind === "untracked");
+    const readUntracked = async () => {
+      await check();
+      const diff = await git.getUntrackedFileDiff({ workspace, path: params.path });
+      if (!diff) throw unavailable();
+      return diff.patch;
+    };
+
+    let baseCommit: string | undefined;
+    let checkedStatus = false;
+    if (params.comparisonSnapshot) {
+      const snapshot = this.comparisons.get(params.comparisonSnapshot);
+      if (!snapshot || snapshot.workspaceId !== params.workspaceId || snapshot.grantScope !== binding.grantScope ||
+          snapshot.ref !== params.comparisonRef) {
+        throw new AppServerOperationError(409, "invalid_request", "Refresh to reload the branch comparison", "workspace_git_comparison_expired", false);
+      }
+      baseCommit = snapshot.commit;
+      if (snapshot.untrackedPaths.has(params.path)) {
+        const status = await readStatus();
+        checkedStatus = true;
+        if (isUntracked(status)) return readUntracked();
+        await check();
+      }
+    } else if (params.comparison === "branch") {
+      const status = await readStatus();
+      checkedStatus = true;
+      await check();
+      const base = await git.resolveBranchReviewBase(workspace, status.branch.oid, params.comparisonRef);
+      if (!base) throw noComparisonBase();
+      if (isUntracked(status)) return readUntracked();
+      baseCommit = base.commit;
+      await check();
+    }
+
+    const { patch } = await git.getDiff({ workspace, paths: [params.path], staged: params.staged ?? false, baseCommit });
+    if (patch || params.staged || checkedStatus) return patch;
+    await check();
+    return isUntracked(await readStatus()) ? readUntracked() : "";
   }
 
   shutdown(): Promise<void> {

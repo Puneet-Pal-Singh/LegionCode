@@ -155,6 +155,7 @@ export interface GitPullRequestMutationResult {
 export interface GitStatusReady {
   files: FileStatus[];
   comparisonBase?: string;
+  comparisonSnapshot?: string;
   comparisonTruncated?: boolean;
   ahead: number;
   behind: number;
