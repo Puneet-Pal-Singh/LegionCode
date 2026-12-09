@@ -1,6 +1,6 @@
 import { RunIdSchema } from "@repo/platform-protocol";
 
-import { readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
+import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
 import type { GitCommandExecutor } from "./executor.js";
 import { readGitRepositoryHead } from "./repository-head.js";
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS } from "./executor.js";
@@ -104,8 +104,12 @@ export class DefaultGitService {
     return parsePorcelainV2Status(result.stdout);
   }
 
-  resolveBranchReviewBase(workspace: GitReadFilesystemContext, head: string | null) {
-    return resolveReviewBase((args) => this.executeReadGit(workspace, [...args]), head);
+  resolveBranchReviewBase(workspace: GitReadFilesystemContext, head: string | null, comparisonRef?: string) {
+    return resolveReviewBase((args) => this.executeReadGit(workspace, args), head, comparisonRef);
+  }
+
+  listBranchReviewRefs(workspace: GitReadFilesystemContext) {
+    return listReviewRefs((args) => this.executeReadGit(workspace, args));
   }
 
   getBranchReviewFiles(workspace: GitReadFilesystemContext, baseCommit: string) {
