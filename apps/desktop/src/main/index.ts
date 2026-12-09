@@ -1,3 +1,5 @@
+import { DesktopTerminalTransport } from "./desktop-terminal-transport";
+import { TERMINAL_COMMAND_CHANNEL } from "../shared/desktop-terminal";
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from "electron";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
@@ -60,6 +62,7 @@ const localAppServer = new LocalAppServerSupervisor(
     acquireRuntimeCredential: async (reference, signal) => credentialVault?.acquireRuntimeCredentialLease(reference, signal) ?? null,
   },
 );
+const terminals = new DesktopTerminalTransport((request, port) => localAppServer.connectTerminal(request, port));
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
 const verifiedPullRequestLinks = new Map<number, Map<string, HostedRequestScope>>();
@@ -153,6 +156,11 @@ function handleNativeInvoke<T>(
     return handler(event, ...args);
   });
 }
+
+handleNativeInvoke(TERMINAL_COMMAND_CHANNEL, (event, command) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  terminals.dispatch(event, command);
+});
 
 handleNativeInvoke(ENVIRONMENT_SNAPSHOT_CHANNEL, () =>
   localAppServer.getEnvironment(),
@@ -320,6 +328,12 @@ function createWindow(): void {
   webContents.on("will-navigate", (event, targetUrl) => {
     if (targetUrl !== rendererUrl) event.preventDefault();
   });
+  const senderId = webContents.id;
+  webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) terminals.closeForSender(senderId);
+  });
+  webContents.on("render-process-gone", () => terminals.closeForSender(senderId));
+  webContents.once("destroyed", () => terminals.closeForSender(senderId));
   window.once("closed", () => {
     expectedRendererUrls.delete(webContents.id);
     verifiedPullRequestLinks.delete(webContents.id);

@@ -3,7 +3,7 @@ import { createLocalThreadInputOperations, readQueuedInputMediaOwnership } from 
 import type { LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-import { WorkspaceIdSchema } from "@repo/platform-protocol";
+import { WorkspaceIdSchema, type WorkspaceId } from "@repo/platform-protocol";
 import { LocalPersistence } from "@repo/event-store/local";
 import {
   AppServerRequestSchema,
@@ -15,7 +15,7 @@ import {
 } from "./protocol.js";
 import type { AppServerComposition } from "./server.js";
 import { AppServerOperationError, handleAppServerHttpRequest, validateAppServerHttpBoundary } from "./server.js";
-import { LocalWorkspaceService, type LocalWorkspaceServiceOptions } from "./local-workspace.js";
+import { LocalWorkspaceService, type LocalWorkspaceFilesystemBinding, type LocalWorkspaceServiceOptions } from "./local-workspace.js";
 import { DefaultGitService } from "@repo/git-service";
 import { createNodeGitExecutor } from "./local-node-git-executor.js";
 import type { VerifiedMacGitExecution, VerifiedMacGitOptions } from "./local-mac-git-execution.js";
@@ -51,6 +51,7 @@ export type LocalAppServerMessage =
 export type LocalAppServerProcessControl = {
   requestShutdown(): Promise<void>;
   exportReviewedCommit?: LocalReviewedCommitExport;
+  bindWorkspaceFiles?: (workspaceId: WorkspaceId) => Promise<LocalWorkspaceFilesystemBinding>;
 };
 
 export type LocalAppServerParentPort = {
@@ -59,6 +60,7 @@ export type LocalAppServerParentPort = {
 
 export type LocalAppServerCompositionOptions = {
   providerModelCatalog?: LocalProviderModelCatalog;
+  workspaceTerminals?: LocalShutdownOwner;
   createMetadataInspector?: LocalWorkspaceServiceOptions["createMetadataInspector"];
   createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
   createWorkspaceFilesService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceFilesService"]>;
@@ -159,7 +161,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
       void requests.track(() => handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, workspaceGitReads, turnService, providerPreferences, artifactReads, imageReads, artifactCommits, threadInputs, harnessOperations, () => requests.stopping));
     });
     const owner = attachLocalServerShutdown(
-      server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, requests),
+      server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, options?.workspaceTerminals, requests),
       () => workspaceService.hasUnsettledResources,
     );
     // Attach the actual shutdown owner before invoking metadata recovery. Its
@@ -167,9 +169,11 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     const localTitleInitialization = Promise.resolve().then(() => turnService?.initializeTitles());
     void localTitleInitialization.catch(() => undefined);
     return Object.defineProperties(owner, {
+      bindWorkspaceFiles: { value: workspaceService.bindForFilesystem.bind(workspaceService), enumerable: false },
       localTitleInitialization: { value: localTitleInitialization, enumerable: false },
       exportReviewedCommit: { value: artifactCommits?.exportReviewedCommit, enumerable: false },
     }) as typeof owner & {
+      readonly bindWorkspaceFiles: NonNullable<LocalAppServerProcessControl["bindWorkspaceFiles"]>;
       readonly localTitleInitialization: Promise<void>;
       readonly exportReviewedCommit?: LocalReviewedCommitExport;
     };
@@ -225,6 +229,7 @@ export async function runLocalAppServerProcess(
   });
   return {
     requestShutdown: () => exitAfterSettlement(0),
+    bindWorkspaceFiles: server.bindWorkspaceFiles,
     ...(server.exportReviewedCommit ? { exportReviewedCommit: server.exportReviewedCommit } : {}),
   };
 

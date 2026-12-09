@@ -1,3 +1,5 @@
+import { TerminalOpenSchema } from "../shared/desktop-terminal";
+import { DesktopTerminalHost } from "./desktop-terminal-host";
 import { RuntimeCredentialClient, type RuntimeCredentialRequest, type RuntimeCredentialCancel } from "./runtime-credentials";
 import { createDesktopNativeComposition } from "./native-runtime-composition";
 import {
@@ -29,6 +31,7 @@ let shutdownRequested = false;
 let shutdownStarted = false;
 let retainedKeepAlive: ReturnType<typeof setInterval> | undefined;
 let activeExport: AbortController | undefined;
+const terminals = new DesktopTerminalHost();
 
 if (!parentPort) {
   throw new Error("Local App Server requires an Electron utility process");
@@ -44,6 +47,14 @@ parentPort.on("message", async ({ data, ports }) => {
   if (runtimeCredentials.handleMessage(data)) return;
   if (isShutdownMessage(data)) {
     requestShutdown();
+    return;
+  }
+  const terminal = TerminalOpenSchema.safeParse(data);
+  if (terminal.success && ports?.length === 1) {
+    const port = ports[0]!;
+    const bindWorkspace = processControl?.bindWorkspaceFiles;
+    if (shutdownRequested || !bindWorkspace) port.close();
+    else terminals.attach(terminal.data, port, bindWorkspace);
     return;
   }
   const exportRequest = ReviewedCommitExportRequestSchema.safeParse(data);
@@ -66,7 +77,7 @@ parentPort.on("message", async ({ data, ports }) => {
       nativeHostBroker: NativeHostBrokerConfigurationSchema.parse(data.nativeHostBroker),
     });
     const composition = await createDesktopNativeComposition(config, runtimeCredentials);
-    processControl = await runLocalAppServerProcess(parentPort, config, composition);
+    processControl = await runLocalAppServerProcess(parentPort, config, { ...composition, workspaceTerminals: terminals });
     if (!processControl) {
       retainUnknownClosure();
       return;
