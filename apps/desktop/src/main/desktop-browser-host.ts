@@ -2,7 +2,7 @@ import { inspectBrowserElement } from "./browser-element-inspector";
 import type { BrowserElement, BrowserPoint } from "../shared/browser-annotation";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
-import { BrowserWindow, dialog, session, WebContentsView, type IpcMainInvokeEvent, type Session } from "electron";
+import { BrowserWindow, clipboard, dialog, session, shell, WebContentsView, type IpcMainInvokeEvent, type Session } from "electron";
 import {
   BROWSER_EVENT_CHANNEL, BROWSER_TAB_LIMIT, BrowserCommandSchema, BrowserScreenshotSchema, BrowserUrlSchema,
   type BrowserCommand, type BrowserEvent,
@@ -27,6 +27,7 @@ class BrowserTab {
   private bounds: BrowserBounds = null;
   private closed = false;
   private zoom = 100;
+  private savedScreenshotPath: string | null = null;
 
   constructor(
     private readonly window: BrowserWindow,
@@ -168,7 +169,14 @@ class BrowserTab {
     });
     if (result.canceled || !result.filePath) return false;
     await writeFile(result.filePath, bytes);
+    this.savedScreenshotPath = result.filePath;
     return true;
+  }
+
+  showSavedScreenshot(action: "copy" | "reveal"): void {
+    if (!this.savedScreenshotPath) return;
+    if (action === "copy") clipboard.writeText(this.savedScreenshotPath);
+    else shell.showItemInFolder(this.savedScreenshotPath);
   }
 
   layout(bounds: BrowserBounds): void {
@@ -239,6 +247,8 @@ export class DesktopBrowserHost {
       case "capture": return tab.capture();
       case "inspect-element": return tab.inspectElement(command.url, command.point);
       case "save-screenshot": return tab.saveScreenshot(command.png);
+      case "copy-screenshot-path": tab.showSavedScreenshot("copy"); break;
+      case "reveal-screenshot": tab.showSavedScreenshot("reveal"); break;
       case "close": tab.close(); state.tabs.delete(command.id); break;
     }
   }

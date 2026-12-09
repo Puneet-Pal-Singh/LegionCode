@@ -53,6 +53,8 @@ export const BrowserCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("capture"), id }).strict(),
   z.object({ operation: z.literal("inspect-element"), id, point: BrowserPointSchema, url: BrowserUrlSchema }).strict(),
   z.object({ operation: z.literal("save-screenshot"), id, png: BrowserScreenshotSchema }).strict(),
+  z.object({ operation: z.literal("copy-screenshot-path"), id }).strict(),
+  z.object({ operation: z.literal("reveal-screenshot"), id }).strict(),
   z.object({ operation: z.literal("close"), id }).strict(),
 ]);
 
