@@ -3,6 +3,10 @@ import { z } from "zod";
 export const BROWSER_COMMAND_CHANNEL = "desktop:browser-command";
 export const BROWSER_EVENT_CHANNEL = "desktop:browser-event";
 export const BROWSER_TAB_LIMIT = 8;
+export const BROWSER_ZOOM_MIN = 50;
+export const BROWSER_ZOOM_MAX = 200;
+
+const zoomPercent = z.number().int().min(BROWSER_ZOOM_MIN).max(BROWSER_ZOOM_MAX);
 
 const id = z.string().uuid();
 export const BrowserUrlSchema = z.string().max(4_096).refine((value) => {
@@ -41,13 +45,16 @@ export const BrowserCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("back"), id }).strict(),
   z.object({ operation: z.literal("forward"), id }).strict(),
   z.object({ operation: z.literal("reload"), id }).strict(),
+  z.object({ operation: z.literal("hard-reload"), id }).strict(),
+  z.object({ operation: z.literal("devtools"), id }).strict(),
+  z.object({ operation: z.literal("zoom"), id, percent: zoomPercent }).strict(),
   z.object({ operation: z.literal("close"), id }).strict(),
 ]);
 
 export const BrowserEventSchema = z.object({
   id, url: BrowserUrlSchema.nullable(), title: z.string().max(500),
   loading: z.boolean(), canGoBack: z.boolean(), canGoForward: z.boolean(),
-  error: z.enum(["load", "crash"]).nullable(),
+  error: z.enum(["load", "crash"]).nullable(), zoom: zoomPercent,
 }).strict();
 
 export type BrowserCommand = z.infer<typeof BrowserCommandSchema>;

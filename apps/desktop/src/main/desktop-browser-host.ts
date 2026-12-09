@@ -23,6 +23,7 @@ class BrowserTab {
   private error: BrowserEvent["error"] = null;
   private bounds: BrowserBounds = null;
   private closed = false;
+  private zoom = 100;
 
   constructor(
     private readonly window: BrowserWindow,
@@ -72,6 +73,7 @@ class BrowserTab {
     if (!BrowserUrlSchema.safeParse(url).success) return;
     this.url = url;
     this.error = null;
+    this.view.webContents.setZoomFactor(this.zoom / 100);
     this.publish();
   }
 
@@ -88,7 +90,7 @@ class BrowserTab {
     this.send({
       id: this.id, url: this.url, title: (this.error ? "" : webContents.getTitle()).slice(0, 500),
       loading: this.loading, canGoBack: webContents.navigationHistory.canGoBack(),
-      canGoForward: webContents.navigationHistory.canGoForward(), error: this.error,
+      canGoForward: webContents.navigationHistory.canGoForward(), error: this.error, zoom: this.zoom,
     });
   }
 
@@ -114,10 +116,22 @@ class BrowserTab {
     if (history.canGoForward()) history.goForward();
   }
 
-  reload(): void {
+  reload(ignoreCache = false): void {
     if (!this.url) return;
     if (this.error) this.navigate(this.url);
+    else if (ignoreCache) this.view.webContents.reloadIgnoringCache();
     else this.view.webContents.reload();
+  }
+
+  openDevTools(): void {
+    if (this.url && !this.error) this.view.webContents.openDevTools({ mode: "detach" });
+  }
+
+  setZoom(percent: number): void {
+    if (!this.url || this.error) return;
+    this.view.webContents.setZoomFactor(percent / 100);
+    this.zoom = percent;
+    this.publish();
   }
 
   layout(bounds: BrowserBounds): void {
@@ -180,6 +194,9 @@ export class DesktopBrowserHost {
       case "back": tab.back(); break;
       case "forward": tab.forward(); break;
       case "reload": tab.reload(); break;
+      case "hard-reload": tab.reload(true); break;
+      case "devtools": tab.openDevTools(); break;
+      case "zoom": tab.setZoom(command.percent); break;
       case "close": tab.close(); state.tabs.delete(command.id); break;
     }
   }
