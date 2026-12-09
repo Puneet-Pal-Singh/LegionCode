@@ -927,6 +927,9 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   contain-intrinsic-block-size: auto 44px;
 }
 .desktop-diff-scroll diffs-container {
+  color-scheme: only dark;
+  --diffs-dark-bg: var(--lc-color-background);
+  --diffs-dark: var(--lc-color-text-primary);
   --diffs-bg-context-override: var(--lc-color-background);
   --diffs-font-size: 12px;
 }
