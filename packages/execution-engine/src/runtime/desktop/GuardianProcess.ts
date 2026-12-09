@@ -12,6 +12,7 @@ import type { SingleExecutableProcessInput } from "./SingleExecutableProcess.js"
 import { gitConfigurationHome } from "./GitConfigurationHome.js";
 
 const OUTPUT_BYTES = 64 * 1024;
+const WORKSPACE_REVIEW_METADATA_BYTES = 1024 * 1024;
 const REVIEWED_PACK_BYTES = 8 * 1024 * 1024;
 const DEADLINE_MS = 60_000;
 const GRACE_MS = 250;
@@ -23,6 +24,19 @@ export class SingleProcessMacLifetimeUncertainError extends Error {
     super(message, { cause });
     this.name = "SingleProcessMacLifetimeUncertainError";
   }
+}
+
+/** Only the canonical branch review inventory can carry more than the ordinary patch budget. */
+function isWorkspaceReviewInventory(input: SingleExecutableProcessInput): boolean {
+  if (!input.readOnlyProbe || input.exactGitStdout || input.reviewedGitPack) return false;
+  const prefix = [
+    "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "core.fsmonitor=false", "--work-tree=.",
+    "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+  ];
+  if (!prefix.every((token, index) => input.args[index] === token)) return false;
+  const [format, nul, commit, terminator, ...rest] = input.args.slice(prefix.length);
+  return (format === "--name-status" || format === "--numstat") && nul === "-z" &&
+    commit !== undefined && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(commit) && terminator === "--" && rest.length === 0;
 }
 
 type Receipt = {
@@ -437,8 +451,9 @@ export class GuardianProcess {
           outputClosed: false,
         });
       };
-      const append = (target: Buffer, chunk: Buffer) => {
-        const remaining = OUTPUT_BYTES - target.length;
+      const stdoutLimit = isWorkspaceReviewInventory(input) ? WORKSPACE_REVIEW_METADATA_BYTES : OUTPUT_BYTES;
+      const append = (target: Buffer, chunk: Buffer, limit: number) => {
+        const remaining = limit - target.length;
         if (chunk.length > remaining) truncated = true;
         return remaining > 0
           ? Buffer.concat([target, chunk.subarray(0, remaining)])
@@ -455,10 +470,10 @@ export class GuardianProcess {
           }
           return;
         }
-        stdout = append(stdout, chunk);
+        stdout = append(stdout, chunk, stdoutLimit);
       });
       stderrStream.on("data", (chunk: Buffer) => {
-        stderr = append(stderr, chunk);
+        stderr = append(stderr, chunk, OUTPUT_BYTES);
       });
       status.on("data", (chunk: Buffer) => {
         statusBytes += chunk.length;
