@@ -1,3 +1,5 @@
+import { inspectBrowserElement } from "./browser-element-inspector";
+import type { BrowserElement, BrowserPoint } from "../shared/browser-annotation";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { BrowserWindow, dialog, session, WebContentsView, type IpcMainInvokeEvent, type Session } from "electron";
@@ -141,6 +143,12 @@ class BrowserTab {
     if (Math.abs(contents.getZoomFactor() - factor) > 0.001) contents.setZoomFactor(factor);
   }
 
+  async inspectElement(url: string, point: BrowserPoint): Promise<BrowserElement | null> {
+    if (this.closed || this.loading || this.error || this.url !== url) return null;
+    const result = await inspectBrowserElement(this.view.webContents, point);
+    return this.url === url && !this.loading ? result : null;
+  }
+
   async capture(): Promise<string> {
     if (this.closed || !this.url || this.error || this.loading) throw new Error("Preview is unavailable");
     const image = await this.view.webContents.capturePage(undefined, { stayHidden: true });
@@ -194,7 +202,7 @@ type BrowserWindowState = { session: Session; tabs: Map<string, BrowserTab> };
 export class DesktopBrowserHost {
   private readonly windows = new Map<number, BrowserWindowState>();
 
-  dispatch(event: IpcMainInvokeEvent, input: unknown): void | Promise<string | boolean> {
+  dispatch(event: IpcMainInvokeEvent, input: unknown): void | Promise<string | boolean | BrowserElement | null> {
     const command = BrowserCommandSchema.parse(input);
     const senderId = event.sender.id;
     let state = this.windows.get(senderId);
@@ -229,6 +237,7 @@ export class DesktopBrowserHost {
       case "devtools": tab.openDevTools(); break;
       case "zoom": tab.setZoom(command.percent); break;
       case "capture": return tab.capture();
+      case "inspect-element": return tab.inspectElement(command.url, command.point);
       case "save-screenshot": return tab.saveScreenshot(command.png);
       case "close": tab.close(); state.tabs.delete(command.id); break;
     }

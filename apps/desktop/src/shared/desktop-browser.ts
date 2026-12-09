@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BrowserPointSchema } from "./browser-annotation";
 
 export const BROWSER_COMMAND_CHANNEL = "desktop:browser-command";
 export const BROWSER_EVENT_CHANNEL = "desktop:browser-event";
@@ -50,6 +51,7 @@ export const BrowserCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("devtools"), id }).strict(),
   z.object({ operation: z.literal("zoom"), id, percent: zoomPercent }).strict(),
   z.object({ operation: z.literal("capture"), id }).strict(),
+  z.object({ operation: z.literal("inspect-element"), id, point: BrowserPointSchema, url: BrowserUrlSchema }).strict(),
   z.object({ operation: z.literal("save-screenshot"), id, png: BrowserScreenshotSchema }).strict(),
   z.object({ operation: z.literal("close"), id }).strict(),
 ]);
