@@ -1,8 +1,9 @@
-import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, MonitorSmartphone, MousePointer2, RotateCw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, MonitorSmartphone, RotateCw, X } from "lucide-react";
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, type BrowserCommand, type BrowserEvent } from "../../shared/desktop-browser";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
+import { DesktopBrowserAnnotateIcon } from "./DesktopBrowserAnnotateIcon";
 import { DesktopBrowserAnnotation } from "./DesktopBrowserAnnotation";
 import { DesktopBrowserDevice, deviceDimension, type DevicePreview } from "./DesktopBrowserDevice";
 import { DesktopBrowserFind } from "./DesktopBrowserFind";
@@ -301,15 +302,15 @@ export function DesktopBrowserPanel({
         <div className="desktop-sidebar-browser-history">
           <button type="button" aria-label="Go back" title="Go back" disabled={browserPaused || !page?.canGoBack}
             className="desktop-sidebar-tab-action" onClick={() => { setSaved(null); send({ operation: "back", id }); }}>
-            <ArrowLeft size={14} />
+            <ArrowLeft size={16} />
           </button>
           <button type="button" aria-label="Go forward" title="Go forward" disabled={browserPaused || !page?.canGoForward}
             className="desktop-sidebar-tab-action" onClick={() => { setSaved(null); send({ operation: "forward", id }); }}>
-            <ArrowRight size={14} />
+            <ArrowRight size={16} />
           </button>
           <button type="button" aria-label="Reload page" title="Reload page" disabled={browserPaused || !url}
             className="desktop-sidebar-tab-action" onClick={() => { setSaved(null); send({ operation: "reload", id }); }}>
-            <RotateCw size={14} />
+            <RotateCw size={16} />
           </button>
         </div>
         <input aria-label="Browser address" placeholder="Enter a URL" value={edit ?? url} type="text"
@@ -317,102 +318,102 @@ export function DesktopBrowserPanel({
           readOnly={browserPaused} aria-invalid={Boolean(inputError)}
           onFocus={(event) => event.currentTarget.select()}
           onChange={(event) => { setEdit(event.target.value); setInputError(null); }} />
-        <div className="desktop-browser-capture-actions">
+        <div className="desktop-browser-toolbar-actions">
           <button ref={annotationButton} type="button" className="desktop-sidebar-tab-action"
             aria-label="Annotate preview" title="Annotate preview" aria-pressed={Boolean(annotation)}
             disabled={!annotation && captureDisabled} onClick={() => {
               if (annotation) dismissAnnotation();
               else void capture("annotate");
-            }}><MousePointer2 size={15} /></button>
+            }}><DesktopBrowserAnnotateIcon /></button>
           <button type="button" className="desktop-sidebar-tab-action"
             aria-label="Save screenshot" title="Save screenshot"
             disabled={capturing || optionsOpen || Boolean(saved) || (!annotation && !hasPreview)}
-            onClick={() => void capture("save")}><Camera size={15} /></button>
+            onClick={() => void capture("save")}><Camera size={16} /></button>
           <button type="button" className="desktop-sidebar-tab-action" aria-label="Device toolbar"
             title="Device toolbar" aria-pressed={Boolean(device)} disabled={browserPaused || Boolean(saved)}
-            onClick={toggleDevice}><MonitorSmartphone size={15} /></button>
-        </div>
-        <div className="desktop-browser-options-anchor" ref={optionsArea}>
-          <button ref={optionsButton} type="button" className="desktop-sidebar-tab-action"
-            aria-label="Browser options" title="Browser options" disabled={browserPaused || Boolean(saved)} aria-expanded={Boolean(options)} aria-controls={optionsId}
-            onClick={() => void toggleOptions()} onKeyDown={(event) => {
-              if (event.key === "Escape" && options) {
-                event.stopPropagation();
-                closeOptions();
-              }
-            }}><EllipsisVertical size={16} /></button>
-          {options ? <DesktopBrowserOptions id={optionsId} zoom={page?.zoom ?? 100}
-            hasAddress={Boolean(url) && !connectionError} hasPreview={hasPreview}
-            onClose={closeOptions} onFind={openFind} deviceVisible={Boolean(device)} onToggleDevice={toggleDevice}
-            onReload={() => { closeOptions(); send({ operation: "hard-reload", id }); }}
-            onDevTools={() => { closeOptions(); send({ operation: "devtools", id }); }}
-            onZoom={(percent) => void zoomTo(percent)} /> : null}
+            onClick={toggleDevice}><MonitorSmartphone size={16} /></button>
+          <div className="desktop-browser-options-anchor" ref={optionsArea}>
+            <button ref={optionsButton} type="button" className="desktop-sidebar-tab-action"
+              aria-label="Browser options" title="Browser options" disabled={browserPaused || Boolean(saved)} aria-expanded={Boolean(options)} aria-controls={optionsId}
+              onClick={() => void toggleOptions()} onKeyDown={(event) => {
+                if (event.key === "Escape" && options) {
+                  event.stopPropagation();
+                  closeOptions();
+                }
+              }}><EllipsisVertical size={16} /></button>
+            {options ? <DesktopBrowserOptions id={optionsId} zoom={page?.zoom ?? 100}
+              hasAddress={Boolean(url) && !connectionError} hasPreview={hasPreview}
+              onClose={closeOptions} onFind={openFind} deviceVisible={Boolean(device)} onToggleDevice={toggleDevice}
+              onReload={() => { closeOptions(); send({ operation: "hard-reload", id }); }}
+              onDevTools={() => { closeOptions(); send({ operation: "devtools", id }); }}
+              onZoom={(percent) => void zoomTo(percent)} /> : null}
+          </div>
         </div>
       </form>
-      {device ? <DesktopBrowserDevice device={device} onDevice={setDevice} onClose={() => setDevice(null)} /> : null}
+      {device ? <DesktopBrowserDevice device={device} disabled={browserPaused || Boolean(saved)} onDevice={setDevice} onClose={() => setDevice(null)} /> : null}
       {findOpen && !annotation ? <DesktopBrowserFind inputRef={findInput} query={findQuery}
         result={page?.find ?? null} onQuery={setFindQuery} onClose={closeFind}
         onStep={(direction) => { if (findQuery) send({ operation: "find", id, query: findQuery, direction }); }} /> : null}
       {captureMessage ? <p className="desktop-browser-capture-message" role="status">{captureMessage}</p> : null}
       {inputError ? <p className="desktop-sidebar-browser-input-error" role="alert">{inputError}</p> : null}
       <div ref={deviceStage} className="desktop-browser-device-stage" data-device={Boolean(device)}>
-      <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}
-        style={device ? { width: Math.max(1, Math.floor(fittedScale * device.width)), height: Math.max(1, Math.floor(fittedScale * device.height)) } : undefined}>
-        {annotation ? (
-          <DesktopBrowserAnnotation png={annotation.png} url={annotation.url} onCancel={dismissAnnotation} screenshotRef={annotationScreenshot}
-            canAttach={annotation.scope === browserDraft.scope}
-            onInspect={(point) => window.desktop.inspectBrowserElement(id, annotation.url, point)}
-            onAttach={(context) => {
-              if (annotation.scope !== browserDraft.scope || !browserDraft.add(context)) return false;
-              dismissAnnotation();
-              return true;
-            }} />
-        ) : connectionError || error ? (
-          <div className="desktop-sidebar-browser-error" role="status">
-            <p>{error === "crash" ? "This page stopped responding." : "This page could not be loaded."}</p>
-            <p>Check the address or make sure the server is running.</p>
-            {url && !connectionError ? (
-              <button type="button" onClick={() => send({ operation: "reload", id })}>Reload</button>
-            ) : null}
-          </div>
-        ) : !url ? (
-          <div className="desktop-browser-empty">
-            <span className="desktop-browser-empty-icon"><Globe2 size={23} strokeWidth={1.5} /></span>
-            <p>No preview yet</p>
-            <span>Enter a URL above to preview a page.</span>
-          </div>
-        ) : saved?.png || options?.png ? (
-          <img className="desktop-browser-frozen-preview" src={saved?.png ?? options?.png ?? ""} alt="" />
-        ) : null}
-        {saved ? (
-          <div className="desktop-browser-screenshot-result" aria-label="Saved screenshot" role="group"
-            onKeyDown={(event) => {
-              if (event.key === "Escape") { event.stopPropagation(); setSaved(null); }
-            }}>
-            <div><CircleCheck size={16} /><span role="status">Screenshot saved</span>
-              <button type="button" className="desktop-sidebar-tab-action" aria-label="Dismiss saved screenshot"
-                onClick={() => setSaved(null)}><X size={14} /></button>
+        <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}
+          style={device ? { width: Math.max(1, Math.floor(fittedScale * device.width)), height: Math.max(1, Math.floor(fittedScale * device.height)) } : undefined}>
+          {annotation ? (
+            <DesktopBrowserAnnotation png={annotation.png} url={annotation.url} onCancel={dismissAnnotation} screenshotRef={annotationScreenshot}
+              canAttach={annotation.scope === browserDraft.scope}
+              onInspect={(point) => window.desktop.inspectBrowserElement(id, annotation.url, point)}
+              onAttach={(context) => {
+                if (annotation.scope !== browserDraft.scope || !browserDraft.add(context)) return false;
+                dismissAnnotation();
+                return true;
+              }} />
+          ) : connectionError || error ? (
+            <div className="desktop-sidebar-browser-error" role="status">
+              <p>{error === "crash" ? "This page stopped responding." : "This page could not be loaded."}</p>
+              <p>Check the address or make sure the server is running.</p>
+              {url && !connectionError ? (
+                <button type="button" onClick={() => send({ operation: "reload", id })}>Reload</button>
+              ) : null}
             </div>
-            <div>
-              <button type="button" onClick={() => {
-                void window.desktop.browser({ operation: "copy-screenshot-path", id }).then(
-                  () => setScreenshotStatus("Path copied."), () => setScreenshotStatus("Couldn’t copy the path."),
-                );
-              }}>Copy path</button>
-              <button type="button" onClick={() => {
-                void window.desktop.browser({ operation: "reveal-screenshot", id }).catch(
-                  () => setScreenshotStatus("Couldn’t reveal the screenshot."),
-                );
-              }}>{navigator.platform.startsWith("Mac") ? "Reveal in Finder" : "Show in folder"}</button>
-              <button type="button" className="desktop-browser-attach"
-                disabled={!browserImageDraft || saved.scope !== browserDraft.scope || attaching}
-                title={!browserImageDraft ? "Open a chat that accepts image attachments." : undefined}
-                onClick={() => void attachScreenshot()}>Attach to chat</button>
+          ) : !url ? (
+            <div className="desktop-browser-empty">
+              <span className="desktop-browser-empty-icon"><Globe2 size={23} strokeWidth={1.5} /></span>
+              <p>No preview yet</p>
+              <span>Enter a URL above to preview a page.</span>
             </div>
-            {screenshotStatus ? <p role="status">{screenshotStatus}</p> : null}
-          </div>
-        ) : null}
-      </div>
+          ) : saved?.png || options?.png ? (
+            <img className="desktop-browser-frozen-preview" src={saved?.png ?? options?.png ?? ""} alt="" />
+          ) : null}
+          {saved ? (
+            <div className="desktop-browser-screenshot-result" aria-label="Saved screenshot" role="group"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") { event.stopPropagation(); setSaved(null); }
+              }}>
+              <div><CircleCheck size={16} /><span role="status">Screenshot saved</span>
+                <button type="button" className="desktop-sidebar-tab-action" aria-label="Dismiss saved screenshot"
+                  onClick={() => setSaved(null)}><X size={14} /></button>
+              </div>
+              <div>
+                <button type="button" onClick={() => {
+                  void window.desktop.browser({ operation: "copy-screenshot-path", id }).then(
+                    () => setScreenshotStatus("Path copied."), () => setScreenshotStatus("Couldn’t copy the path."),
+                  );
+                }}>Copy path</button>
+                <button type="button" onClick={() => {
+                  void window.desktop.browser({ operation: "reveal-screenshot", id }).catch(
+                    () => setScreenshotStatus("Couldn’t reveal the screenshot."),
+                  );
+                }}>{navigator.platform.startsWith("Mac") ? "Reveal in Finder" : "Show in folder"}</button>
+                <button type="button" className="desktop-browser-attach"
+                  disabled={!browserImageDraft || saved.scope !== browserDraft.scope || attaching}
+                  title={!browserImageDraft ? "Open a chat that accepts image attachments." : undefined}
+                  onClick={() => void attachScreenshot()}>Attach to chat</button>
+              </div>
+              {screenshotStatus ? <p role="status">{screenshotStatus}</p> : null}
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );

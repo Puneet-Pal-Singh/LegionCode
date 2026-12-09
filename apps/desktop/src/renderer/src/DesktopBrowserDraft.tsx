@@ -1,4 +1,4 @@
-import { MousePointer2, X } from "lucide-react";
+import { MousePointerClick, X } from "lucide-react";
 import { useRef, useState } from "react";
 import type { BrowserRegion, BrowserStyles } from "../../shared/browser-annotation";
 import { browserMarkColor, strokePoints, type BrowserStroke } from "./browser-annotation-marks";
@@ -9,6 +9,7 @@ export interface BrowserAnnotationDraft {
   readonly region: BrowserRegion;
   readonly note: string;
   readonly styles: BrowserStyles;
+  readonly preview?: string;
   readonly strokes?: readonly BrowserStroke[];
 }
 
@@ -78,12 +79,13 @@ export function DesktopBrowserDraftChips({ draft }: { draft?: BrowserDraftBindin
       const label = entry.note || entry.selector || (entry.strokes?.length ? "Drawing" : "Marked region");
       return <div className="desktop-browser-draft-chip" key={entry.id}>
         <details>
-          <summary><MousePointer2 size={14} /><span>{label}</span></summary>
+          <summary><MousePointerClick size={15} /><span>{label}</span></summary>
           <div className="desktop-browser-draft-details">
             <strong>{label}</strong>
             <span>{entry.url}</span>
             {entry.selector ? <code>{entry.selector}</code> : null}
-            {entry.strokes?.length ? <svg className="desktop-browser-draft-drawing"
+            {entry.preview ? <img className="desktop-browser-draft-thumbnail" src={entry.preview} alt="Annotated area" />
+              : entry.strokes?.length ? <svg className="desktop-browser-draft-drawing"
               viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="Annotation drawing">
               {entry.strokes.map((stroke, index) => <polyline key={index} points={strokePoints(stroke, 1000)}
                 fill="none" stroke={browserMarkColor} strokeWidth="2" strokeLinecap="round"

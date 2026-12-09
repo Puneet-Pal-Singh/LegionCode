@@ -28,8 +28,9 @@ function Dimension({ label, value, onResize }: { label: string; value: number; o
     }} />;
 }
 
-export function DesktopBrowserDevice({ device, onDevice, onClose }: {
+export function DesktopBrowserDevice({ device, disabled, onDevice, onClose }: {
   device: DevicePreview;
+  disabled: boolean;
   onDevice: (device: DevicePreview) => void;
   onClose: () => void;
 }) {
@@ -38,9 +39,9 @@ export function DesktopBrowserDevice({ device, onDevice, onClose }: {
     if (value === device[axis]) return;
     const other = axis === "width" ? "height" : "width";
     const next = linked ? deviceDimension(device[other] * value / device[axis]) : device[other];
-    onDevice({ ...device, preset: "Responsive", [axis]: value, [other]: next });
+    onDevice({ ...device, preset: "Responsive", mobile: false, [axis]: value, [other]: next });
   };
-  return <div className="desktop-browser-device-toolbar" role="group" aria-label="Device toolbar">
+  return <fieldset className="desktop-browser-device-toolbar" aria-label="Device toolbar" disabled={disabled}>
     <select aria-label="Device preset" value={device.preset} onChange={(event) => {
       const preset = event.currentTarget.value as DevicePreset;
       onDevice(preset === "Responsive" ? { ...device, preset, mobile: false } : { ...devices[preset], preset });
@@ -61,5 +62,5 @@ export function DesktopBrowserDevice({ device, onDevice, onClose }: {
       onClick={() => onDevice({ ...device, width: device.height, height: device.width })}><RotateCw size={16} /></button>
     <button type="button" className="desktop-sidebar-tab-action desktop-browser-device-close"
       aria-label="Close device toolbar" title="Close device toolbar" onClick={onClose}><X size={16} /></button>
-  </div>;
+  </fieldset>;
 }

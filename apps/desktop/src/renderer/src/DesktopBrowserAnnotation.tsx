@@ -7,7 +7,7 @@ import {
   addStrokePoint, browserMarkColor, browserStrokeLimit, drawingBounds, nearStroke, regionBetween,
   strokePoints, type BrowserStroke,
 } from "./browser-annotation-marks";
-import { renderMarkedPreview } from "./browser-annotation-image";
+import { renderAnnotationThumbnail, renderMarkedPreview } from "./browser-annotation-image";
 import type { BrowserAnnotationDraft } from "./DesktopBrowserDraft";
 
 type Selection = { region: BrowserRegion; element?: BrowserElement };
@@ -251,8 +251,10 @@ export function DesktopBrowserAnnotation({ png, url, canAttach, onInspect, onCan
         event.preventDefault();
         if (!canSubmit) return;
         const page = new URL(url);
+        const preview = image.current?.naturalWidth
+          ? renderAnnotationThumbnail(image.current, target, selection?.region, strokes) : undefined;
         if (!onAttach({ url: page.origin + page.pathname, selector: selection?.element?.selector,
-          region: target, note, styles: validChanges, ...(strokes.length ? { strokes } : {}) })) {
+          region: target, note, styles: validChanges, preview, ...(strokes.length ? { strokes } : {}) })) {
           setMessage("Remove an annotation from the draft before adding another.");
         }
       }}>
