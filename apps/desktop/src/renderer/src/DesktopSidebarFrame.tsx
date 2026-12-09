@@ -155,7 +155,7 @@ export function DesktopSidebarFrame({
                 </p> : null}
                 <div className="desktop-sidebar-tools" aria-label="Open a workspace tool">
                   {tools.map(({ id, title, Icon }) => (
-                    <button key={id} type="button" disabled={!actions[id]} onClick={actions[id]}
+                    <button key={id} type="button" disabled={!actions[id]} onClick={() => actions[id]?.()}
                       title={actions[id] ? undefined : `${title} is unavailable`}>
                       <Icon size={17} strokeWidth={1.65} aria-hidden="true" />
                       {title}
