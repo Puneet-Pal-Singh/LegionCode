@@ -95,10 +95,6 @@ function ScopedRightPanel({
     openChanges();
     setChangesOpen(true);
   }, [changesRequestId, openChanges]);
-  useEffect(() => {
-    if (matchingReview?.selection) openChanges();
-  }, [matchingReview?.selection, openChanges]);
-
   function openFiles() {
     openTool({ id: "files", kind: "files", title: "Files" });
     setFilesOpen(true);

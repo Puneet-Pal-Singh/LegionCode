@@ -13,6 +13,8 @@ export interface DesktopHostedRightPanelProps {
   browserDraft: BrowserDraftBinding;
   browserImageDraft?: ChatImageAttachmentDraftBinding;
   readonly review: DesktopHostedReviewTurn | null;
+  readonly selectedTurn: boolean;
+  readonly onLatestTurn: () => void;
   readonly onClose: () => void;
   readonly onShow: () => void;
   readonly onResize?: (width: number) => void;
@@ -26,7 +28,7 @@ type TurnRead = {
 
 /** Saved captured review only. No checkout, local grant or Git mutation authority. */
 export function DesktopHostedRightPanel({
-  review, onClose, onShow, onResize, visible, browserDraft, browserImageDraft,
+  review, selectedTurn, onLatestTurn, onClose, onShow, onResize, visible, browserDraft, browserImageDraft,
 }: DesktopHostedRightPanelProps) {
   const { tabs, activeId, selectTab, closeTab, addTab, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } = useDesktopSidebarTabs(Boolean(review));
   const [changesOpen, setChangesOpen] = useState(true);
@@ -37,7 +39,7 @@ export function DesktopHostedRightPanel({
   const [read, setRead] = useState<TurnRead | null>(null);
   const current = useRef({ review, active: visible });
   current.current = { review, active: visible };
-  useEffect(() => { if (review) openChanges(); }, [review, openChanges]);
+  useEffect(() => { if (selectedTurn && review) openChanges(); }, [selectedTurn, review, openChanges]);
   useEffect(() => {
     if (!visible || !review || review.error || review.files.length === 0) return;
     let reading = true;
@@ -82,6 +84,11 @@ export function DesktopHostedRightPanel({
   const content = (
     <DesktopReviewPresentation
       controls={controls}
+      scopeControls={{
+        value: selectedTurn ? "turn-diff" : "latest-turn",
+        availableScopes: selectedTurn ? ["latest-turn", "turn-diff"] : ["latest-turn"],
+        onChange: (scope) => { if (scope === "latest-turn") onLatestTurn(); },
+      }}
       canonicalTurn={review !== null}
       files={review?.files ?? []}
       selectedFile={selectedFile}

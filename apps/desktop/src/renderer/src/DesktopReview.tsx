@@ -77,7 +77,7 @@ export function DesktopReview({
       <ReviewStatus
         controls={controls}
         scopeControls={scopeControls}
-        message="Select a settled turn to review."
+        message={scopeControls?.value === "latest-turn" ? "No settled turn to review yet." : "Select a settled turn to review."}
       />
     );
   return (

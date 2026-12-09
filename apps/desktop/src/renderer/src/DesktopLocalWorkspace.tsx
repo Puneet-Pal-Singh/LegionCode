@@ -12,7 +12,7 @@ import {
   useChatImageAttachmentDraft,
 } from "@legioncode/client-ui";
 import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import type { Thread } from "@repo/platform-protocol";
 
@@ -38,7 +38,7 @@ import { useDesktopPendingTitleProjectionRefresh } from "./useDesktopPendingTitl
 import { DesktopWorkspaceReview } from "./DesktopWorkspaceReview";
 import type { DesktopReviewSource } from "./DesktopReviewPresentation";
 import { DesktopSavedCommitDialog, type DesktopSavedPublication } from "./DesktopSavedCommitDialog";
-import { useDesktopSavedReviewSelection } from "./useDesktopSavedReviewSelection";
+import { useDesktopSavedReviewSelection, type DesktopSavedReviewTurn } from "./useDesktopSavedReviewSelection";
 import { DesktopWorkspaceBootstrapHero, useDesktopWorkspaceBootstrap } from "./DesktopWorkspaceBootstrap";
 
 type ThreadLoadState = "loading" | "ready" | "error";
@@ -256,12 +256,23 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       selectedThread?.id,
     ],
   );
+  const reviewSourceKey = JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id]);
+  const [latestReview, setLatestReview] = useState<{ key: string; turn: DesktopSavedReviewTurn | null } | null>(null);
+  const rememberLatestReview = useCallback((turn: DesktopSavedReviewTurn | null) => {
+    setLatestReview((current) => current?.key === reviewSourceKey && current.turn?.turnId === turn?.turnId
+      && current.turn?.terminalState === turn?.terminalState ? current : { key: reviewSourceKey, turn });
+  }, [reviewSourceKey]);
+  const activeReviewSource = reviewSource?.key === reviewSourceKey ? reviewSource.value
+    : workspaceAvailability.gitReads ? "branch-changes" : "latest-turn";
+  const savedScopeActive = activeReviewSource === "turn-diff" || activeReviewSource === "latest-turn";
   const savedReview = useDesktopSavedReviewSelection(
     reviewScope,
-    workspaceAvailability.review,
+    workspaceAvailability.review && savedScopeActive,
+    activeReviewSource === "latest-turn" ? (latestReview?.key === reviewSourceKey ? latestReview.turn : null) : undefined,
   );
-  const reviewSourceKey = JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id]);
-  const activeReviewSource = reviewSource?.key === reviewSourceKey ? reviewSource.value : "turn-diff";
+  const availableReviewScopes: DesktopReviewSource[] = workspaceAvailability.gitReads
+    ? ["branch-changes", "git-changes", "latest-turn"] : ["latest-turn"];
+  if (savedReview.manualSelection) availableReviewScopes.push("turn-diff");
 
   useEffect(() => { setSettingsTarget(null); }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
   useEffect(() => { setCommitOpen(false); }, [
@@ -845,10 +856,10 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         repo={{ default_branch: workspace.branch ?? "" }}
         branch={workspace.branch ?? ""}
         readOnlyBranch={Boolean(workspace.branch)}
-        changedFileCount={activeReviewSource === "turn-diff" && savedReview.read.status === "ready" ? savedReview.read.diff?.files.length : undefined}
+        changedFileCount={savedScopeActive && savedReview.read.status === "ready" ? savedReview.read.diff?.files.length : undefined}
         onOpenChanges={(workspace.capabilities.includes("git") && savedReview.selection) || workspaceAvailability.gitReads ? onOpenChanges : undefined}
         onOpenCommit={
-          activeReviewSource === "turn-diff" &&
+          savedScopeActive &&
           sdkReady && environment.status === "ready" &&
           workspaceAvailability.commit &&
           savedReview.read.status === "ready" && savedReview.read.diff?.files.length
@@ -960,8 +971,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                                 setReviewSource({ key: reviewSourceKey, value });
                                 setCommitOpen(false);
                               },
-                              availableScopes: workspaceAvailability.gitReads
-                                ? ["turn-diff", "git-changes"] : ["turn-diff"],
+                              availableScopes: availableReviewScopes,
                             }}
                             saved={{
                               read: savedReview.read,
@@ -1065,12 +1075,14 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                     admission.turn.threadId !== selectedThread.id) return;
                 void refreshThreads();
               }}
+              onLatestReviewTurn={rememberLatestReview}
               onReviewTurn={workspace.capabilities.includes("git") ? (turn) => {
                 if (renderedThreadScope !== threadScope.current ||
                     turn.workspaceId !== workspace.workspaceId ||
                     turn.threadId !== selectedThread.id) return;
                 savedReview.select(turn);
                 setReviewSource({ key: reviewSourceKey, value: "turn-diff" });
+                setChangesRequestId((id) => id + 1);
                 setRightPanelOpen(true);
               } : undefined}
             />
@@ -1131,7 +1143,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       </ClientShell>
       {appServerClient ? (
         <DesktopSavedCommitDialog
-          isOpen={active && commitOpen && activeReviewSource === "turn-diff"}
+          isOpen={active && commitOpen && savedScopeActive}
           onClose={() => setCommitOpen(false)}
           client={appServerClient}
           selection={savedReview.selection}

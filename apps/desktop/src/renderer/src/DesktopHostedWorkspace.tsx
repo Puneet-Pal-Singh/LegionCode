@@ -162,7 +162,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const current = useRef({ active, accountKey, viewKey });
   current.current = { active, accountKey, viewKey };
   const selectedReview = review?.key === viewKey ? review.value : null;
-  const summaryReview = selectedReview ?? (latestSavedReview?.key === viewKey ? latestSavedReview.value : null);
+  const latestReview = latestSavedReview?.key === viewKey ? latestSavedReview.value : null;
+  const summaryReview = selectedReview ?? latestReview;
   const rememberLatestReview = useCallback((value: DesktopHostedReviewTurn | null) => {
     if (current.current.viewKey === viewKey) setLatestSavedReview(value ? { key: viewKey, value } : null);
   }, [viewKey]);
@@ -282,7 +283,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
             onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
-        rightPanel={active ? <DesktopHostedRightPanel browserDraft={browserDrafts.draft} browserImageDraft={binding ? imageDraft : undefined} review={selectedReview} visible={rightOpen}
+        rightPanel={active ? <DesktopHostedRightPanel browserDraft={browserDrafts.draft} browserImageDraft={binding ? imageDraft : undefined} review={summaryReview} selectedTurn={selectedReview !== null}
+          onLatestTurn={() => setReview(null)} visible={rightOpen}
           onClose={() => setRightOpen(false)}
           onShow={() => setRightOpen(true)}
           onResize={(width) => setRightWidth(clampRightSidebarWidth(width))} /> : undefined}
