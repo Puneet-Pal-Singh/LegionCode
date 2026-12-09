@@ -1,3 +1,5 @@
+import { DesktopBrowserHost } from "./desktop-browser-host";
+import { BROWSER_COMMAND_CHANNEL } from "../shared/desktop-browser";
 import { DesktopTerminalTransport } from "./desktop-terminal-transport";
 import { TERMINAL_COMMAND_CHANNEL } from "../shared/desktop-terminal";
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from "electron";
@@ -62,6 +64,7 @@ const localAppServer = new LocalAppServerSupervisor(
     acquireRuntimeCredential: async (reference, signal) => credentialVault?.acquireRuntimeCredentialLease(reference, signal) ?? null,
   },
 );
+const browser = new DesktopBrowserHost();
 const terminals = new DesktopTerminalTransport((request, port) => localAppServer.connectTerminal(request, port));
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
@@ -156,6 +159,11 @@ function handleNativeInvoke<T>(
     return handler(event, ...args);
   });
 }
+
+handleNativeInvoke(BROWSER_COMMAND_CHANNEL, (event, command) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  browser.dispatch(event, command);
+});
 
 handleNativeInvoke(TERMINAL_COMMAND_CHANNEL, (event, command) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
@@ -329,11 +337,15 @@ function createWindow(): void {
     if (targetUrl !== rendererUrl) event.preventDefault();
   });
   const senderId = webContents.id;
+  const closeWindowTools = () => {
+    terminals.closeForSender(senderId);
+    browser.closeForSender(senderId);
+  };
   webContents.on("did-start-navigation", (details) => {
-    if (details.isMainFrame && !details.isSameDocument) terminals.closeForSender(senderId);
+    if (details.isMainFrame && !details.isSameDocument) closeWindowTools();
   });
-  webContents.on("render-process-gone", () => terminals.closeForSender(senderId));
-  webContents.once("destroyed", () => terminals.closeForSender(senderId));
+  webContents.on("render-process-gone", closeWindowTools);
+  webContents.once("destroyed", closeWindowTools);
   window.once("closed", () => {
     expectedRendererUrls.delete(webContents.id);
     verifiedPullRequestLinks.delete(webContents.id);
