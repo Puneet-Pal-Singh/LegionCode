@@ -1,15 +1,15 @@
 import {
   WorkspaceContentView,
-  TreeFilter,
   type FileExplorerReadPort,
 } from "@legioncode/client-ui";
 import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
+import { DesktopWorkspaceFileSearch } from "./DesktopWorkspaceFileSearch";
 import { DesktopVirtualFileTree } from "./DesktopVirtualFileTree";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import type { ReactNode } from "react";
 import { RotateCw } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
-import type { WorkspaceId } from "@repo/platform-protocol";
+import type { LocalWorkspaceGrant, WorkspaceId } from "@repo/platform-protocol";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 
 const CodePreview = lazy(async () => ({
@@ -20,11 +20,13 @@ const FILE_RAIL_MIN_WIDTH = 136;
 
 type FilesClient = Pick<
   AppServerClient,
-  "listWorkspaceFiles" | "readWorkspaceFile"
+  "listWorkspaceFiles" | "readWorkspaceFile" | "listWorkspaceFileMentions"
 >;
 export interface DesktopWorkspaceFilesProps {
   client: FilesClient;
   workspaceId: WorkspaceId | null;
+  grantedAt: LocalWorkspaceGrant["grantedAt"];
+  readiness: LocalWorkspaceGrant["readiness"];
   availability: { available: true } | { available: false; reason: string };
   controls: DesktopRightPanelControls;
   onRefresh: () => void;
@@ -34,6 +36,8 @@ export function DesktopWorkspaceFiles({
   client,
   workspaceId,
   availability,
+  grantedAt,
+  readiness,
   controls,
   onRefresh,
 }: DesktopWorkspaceFilesProps) {
@@ -55,6 +59,8 @@ export function DesktopWorkspaceFiles({
       key={workspaceId}
       client={client}
       workspaceId={workspaceId}
+      grantedAt={grantedAt}
+      readiness={readiness}
       controls={controls}
       onRefresh={onRefresh}
     />
@@ -64,11 +70,15 @@ export function DesktopWorkspaceFiles({
 function WorkspaceFiles({
   client,
   workspaceId,
+  grantedAt,
+  readiness,
   controls,
   onRefresh,
 }: {
   client: FilesClient;
   workspaceId: WorkspaceId;
+  grantedAt: LocalWorkspaceGrant["grantedAt"];
+  readiness: LocalWorkspaceGrant["readiness"];
   controls: DesktopRightPanelControls;
   onRefresh: () => void;
 }) {
@@ -112,8 +122,10 @@ function WorkspaceFiles({
       onRefresh={onRefresh}
       tree={
         <div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
-          <TreeFilter value={filter.query} onChange={filter.onChange} placeholder="Filter loaded files…" />
-          <DesktopVirtualFileTree listFiles={listFiles} query={filter.query} onFileClick={controls.onSelectFile} />
+          <DesktopVirtualFileTree listFiles={listFiles} query={filter.query} onQueryChange={filter.onChange}
+            onFileClick={controls.onSelectFile}
+            searchResults={<DesktopWorkspaceFileSearch client={client} workspace={{ workspaceId, grantedAt, readiness }}
+              query={filter.query} onSelect={controls.onSelectFile} />} />
         </div>
       }
     />

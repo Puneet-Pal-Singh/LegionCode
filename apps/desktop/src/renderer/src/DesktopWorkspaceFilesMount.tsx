@@ -73,6 +73,12 @@ export function DesktopWorkspaceFilesMount({
         assertCurrent(params.workspaceId);
         return result;
       },
+      listWorkspaceFileMentions: async (params) => {
+        assertCurrent(params.workspaceId);
+        const result = await captured.client.listWorkspaceFileMentions(params);
+        assertCurrent(params.workspaceId);
+        return result;
+      },
       readWorkspaceFile: async (params) => {
         assertCurrent(params.workspaceId);
         const result = await captured.client.readWorkspaceFile(params);
@@ -91,6 +97,8 @@ export function DesktopWorkspaceFilesMount({
       key={`${scope.workspaceId}:${scope.grantedAt}:${scope.readiness}:${refresh}`}
       client={scopedClient}
       workspaceId={workspaceId}
+      grantedAt={grantedAt}
+      readiness={readiness}
       availability={availability}
       controls={controls}
       onRefresh={() => setRefresh((value) => value + 1)}

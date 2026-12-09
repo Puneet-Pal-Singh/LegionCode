@@ -1,15 +1,19 @@
+import { TreeFilter } from "@legioncode/client-ui";
+import { DesktopTreeExpansionButton } from "./DesktopTreeExpansionButton";
 import type { FileExplorerCursor, FileExplorerEntry, FileExplorerReadPort } from "@legioncode/client-ui";
 import type { FileTreeBatchOperation } from "@pierre/trees";
 import { FileTree, useFileTree } from "@pierre/trees/react";
-import { useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 const root = ".";
 const moreLabel = "Load more files…";
 const entryPath = (path: string) => path.replace(/\/$/, "");
 
-export function DesktopVirtualFileTree({ listFiles, query, onFileClick }: {
+export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, searchResults, onFileClick }: {
   listFiles: FileExplorerReadPort;
   query: string;
+  onQueryChange: (query: string) => void;
+  searchResults: ReactNode;
   onFileClick: (path: string) => void;
 }) {
   const entries = useRef(new Map<string, FileExplorerEntry>());
@@ -38,20 +42,9 @@ export function DesktopVirtualFileTree({ listFiles, query, onFileClick }: {
       return left.basename.localeCompare(right.basename, undefined, { numeric: true });
     },
   });
-  const search = useDeferredValue(query.trim());
+  const [loadedDirectories, setLoadedDirectories] = useState<string[]>([]);
   const [rootState, setRootState] = useState<"loading" | "empty" | "ready">("loading");
   const [error, setError] = useState<{ path: string; message: string; retry: () => void } | null>(null);
-  const [matches, setMatches] = useState(0);
-
-  useEffect(() => {
-    model.setSearch(search || null);
-  }, [model, search]);
-  useEffect(() => {
-    const sync = () => setMatches(model.getSearchMatchingPaths().length);
-    sync();
-    return model.subscribe(sync);
-  }, [model]);
-
   useEffect(() => {
     const cancel = new AbortController();
     const files = entries.current;
@@ -99,6 +92,9 @@ export function DesktopVirtualFileTree({ listFiles, query, onFileClick }: {
         directories.set(path, { nextCursor: page.nextCursor, more });
         if (operations.length) model.batch(operations);
         if (path === root) setRootState(files.size || more ? "ready" : "empty");
+        else if (!previous) {
+          setLoadedDirectories([...directories.keys()].filter((folder) => folder !== root).sort());
+        }
       } catch (cause) {
         if (!cancel.signal.aborted) {
           failed.add(path);
@@ -143,17 +139,24 @@ export function DesktopVirtualFileTree({ listFiles, query, onFileClick }: {
 
   return (
     <>
-      {error ? (
-        <div role="alert" className="desktop-file-tree-status">
-          <p>{error.message}</p>
-          <button type="button" onClick={error.retry}>Retry</button>
-        </div>
-      ) : rootState === "loading" ? (
-        <p role="status" className="desktop-file-tree-status">Loading files…</p>
-      ) : rootState === "empty" || (search && matches === 0) ? (
-        <p role="status" className="desktop-file-tree-status">{search ? "No matching loaded files" : "No files found"}</p>
-      ) : null}
-      <FileTree model={model} className="desktop-file-tree" aria-label="Workspace files" />
+      <div className="desktop-file-tree-toolbar">
+        <TreeFilter value={query} onChange={onQueryChange} placeholder="Search files" />
+        <DesktopTreeExpansionButton model={model} directories={loadedDirectories} disabled={Boolean(query.trim())} />
+      </div>
+      {query.trim() ? searchResults : null}
+      <div className="desktop-file-tree-body" hidden={Boolean(query.trim())}>
+        {error ? (
+          <div role="alert" className="desktop-file-tree-status">
+            <p>{error.message}</p>
+            <button type="button" onClick={error.retry}>Retry</button>
+          </div>
+        ) : rootState === "loading" ? (
+          <p role="status" className="desktop-file-tree-status">Loading files…</p>
+        ) : rootState === "empty" ? (
+          <p role="status" className="desktop-file-tree-status">No files found</p>
+        ) : null}
+        <FileTree model={model} className="desktop-file-tree" aria-label="Workspace files" />
+      </div>
     </>
   );
 }
