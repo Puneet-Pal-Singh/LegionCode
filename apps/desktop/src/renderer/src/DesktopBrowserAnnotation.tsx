@@ -1,8 +1,9 @@
 import { Grip, Link2, MousePointer2, SlidersHorizontal, Unlink2, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent, type Ref } from "react";
 import {
   browserStyleFields, type BrowserElement, type BrowserPoint, type BrowserRegion, type BrowserStyles,
 } from "../../shared/browser-annotation";
+import { renderMarkedPreview } from "./browser-annotation-image";
 import type { BrowserAnnotationDraft } from "./DesktopBrowserDraft";
 
 type Selection = { region: BrowserRegion; element?: BrowserElement };
@@ -62,15 +63,17 @@ function StyleControls({ initial, changes, onChange }: {
   </div>;
 }
 
-export function DesktopBrowserAnnotation({ png, url, canAttach, onInspect, onCancel, onAttach }: {
+export function DesktopBrowserAnnotation({ png, url, canAttach, onInspect, onCancel, onAttach, screenshotRef }: {
   png: string;
   url: string;
   canAttach: boolean;
   onInspect: (point: BrowserPoint) => Promise<BrowserElement | null>;
   onCancel: () => void;
   onAttach: (annotation: BrowserAnnotationDraft) => boolean;
+  screenshotRef: Ref<() => string>;
 }) {
   const area = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
   const floating = useRef<HTMLFormElement>(null);
   const noteInput = useRef<HTMLInputElement>(null);
   const start = useRef<BrowserPoint | null>(null);
@@ -87,6 +90,10 @@ export function DesktopBrowserAnnotation({ png, url, canAttach, onInspect, onCan
   const [message, setMessage] = useState("");
   const box = rubberBand ?? selection?.region;
 
+  useImperativeHandle(screenshotRef, () => () => {
+    if (!image.current?.naturalWidth) throw new Error("Preview is unavailable");
+    return renderMarkedPreview(image.current, selection?.region, note);
+  }, [selection, note]);
   useEffect(() => () => { pickRequest.current += 1; }, []);
   useLayoutEffect(() => {
     if (!selection || !area.current || !floating.current) return;
@@ -156,7 +163,7 @@ export function DesktopBrowserAnnotation({ png, url, canAttach, onInspect, onCan
       }}
       onLostPointerCapture={() => { start.current = null; setRubberBand(null); }}
       onPointerLeave={() => setCursor(null)}>
-      <img src={png} alt="Captured browser preview" draggable={false} />
+      <img ref={image} src={png} alt="Captured browser preview" draggable={false} />
       {box && box.width > 0 && box.height > 0 ? <span className="desktop-browser-annotation-region" style={{
         left: percent(box.x), top: percent(box.y), width: percent(box.width), height: percent(box.height),
       }} /> : null}

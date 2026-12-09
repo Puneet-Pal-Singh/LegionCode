@@ -136,9 +136,6 @@ function SelectedConversation({
     configurationOptions,
     handoff: draftHandoff,
   });
-  // The visible input leases capture eligibility; this exact conversation owns
-  // attachment URLs and in-flight submission settlement across layout changes.
-
   const workspaceControlsReason = projectChangeUnavailableReason ??
     (!providerReady ? "Reconnect Desktop before changing projects."
       : conversation.executionActive || isApprovalVisible
