@@ -1,6 +1,7 @@
 import { MousePointer2, X } from "lucide-react";
 import { useRef, useState } from "react";
 import type { BrowserRegion, BrowserStyles } from "../../shared/browser-annotation";
+import { browserMarkColor, strokePoints, type BrowserStroke } from "./browser-annotation-marks";
 
 export interface BrowserAnnotationDraft {
   readonly url: string;
@@ -8,6 +9,7 @@ export interface BrowserAnnotationDraft {
   readonly region: BrowserRegion;
   readonly note: string;
   readonly styles: BrowserStyles;
+  readonly strokes?: readonly BrowserStroke[];
 }
 
 type Entry = BrowserAnnotationDraft & { id: string };
@@ -57,11 +59,14 @@ export function useDesktopBrowserDraft(scope: string) {
 
 export function browserDraftPrompt(input: string, annotations: readonly Entry[]): string {
   if (!annotations.length) return input;
-  const context = annotations.map(({ url, selector, region, note, styles }) => {
+  const context = annotations.map(({ url, selector, region, note, styles, strokes }) => {
     const box = [region.x, region.y, region.width, region.height].map((value) => Math.round(value * 1000) / 10);
     const location = [url, selector, `Viewport region (% x, y, width, height): ${box.join(", ")}`].filter(Boolean);
     const changes = Object.entries(styles).map(([name, value]) => `${name}: ${value}`);
-    return [...location, ...changes, note].filter(Boolean).join("\n");
+    const drawing = strokes?.map((stroke) => strokePoints(stroke, 100, 16)).join("\n");
+    return [...location, ...changes, note,
+      drawing ? `Drawn paths (% x,y, origin top-left)\n${drawing}` : "",
+    ].filter(Boolean).join("\n");
   });
   return [input.trim(), ...context.map((item) => `Browser annotation\n${item}`)].filter(Boolean).join("\n\n");
 }
@@ -70,7 +75,7 @@ export function DesktopBrowserDraftChips({ draft }: { draft?: BrowserDraftBindin
   if (!draft?.entries.length) return null;
   return <div className="desktop-browser-draft-chips" aria-label="Browser annotations">
     {draft.entries.map((entry) => {
-      const label = entry.note || entry.selector || "Marked region";
+      const label = entry.note || entry.selector || (entry.strokes?.length ? "Drawing" : "Marked region");
       return <div className="desktop-browser-draft-chip" key={entry.id}>
         <details>
           <summary><MousePointer2 size={14} /><span>{label}</span></summary>
@@ -78,6 +83,12 @@ export function DesktopBrowserDraftChips({ draft }: { draft?: BrowserDraftBindin
             <strong>{label}</strong>
             <span>{entry.url}</span>
             {entry.selector ? <code>{entry.selector}</code> : null}
+            {entry.strokes?.length ? <svg className="desktop-browser-draft-drawing"
+              viewBox="0 0 1000 1000" preserveAspectRatio="none" role="img" aria-label="Annotation drawing">
+              {entry.strokes.map((stroke, index) => <polyline key={index} points={strokePoints(stroke, 1000)}
+                fill="none" stroke={browserMarkColor} strokeWidth="2" strokeLinecap="round"
+                strokeLinejoin="round" vectorEffect="non-scaling-stroke" />)}
+            </svg> : null}
             {Object.entries(entry.styles).map(([property, value]) => <code key={property}>{property}: {value}</code>)}
           </div>
         </details>

@@ -1,6 +1,9 @@
 import type { BrowserRegion } from "../../shared/browser-annotation";
+import { browserMarkColor, type BrowserStroke } from "./browser-annotation-marks";
 
-export function renderMarkedPreview(image: HTMLImageElement, box: BrowserRegion | undefined, note: string): string {
+export function renderMarkedPreview(
+  image: HTMLImageElement, box: BrowserRegion | undefined, note: string, strokes: readonly BrowserStroke[] = [],
+): string {
   const width = image.naturalWidth;
   const height = image.naturalHeight;
   const fontSize = Math.max(14, Math.round(width / 54));
@@ -29,10 +32,19 @@ export function renderMarkedPreview(image: HTMLImageElement, box: BrowserRegion 
   if (line) lines.push(line);
   canvas.height = height + (lines.length ? padding * 2 + lines.length * lineHeight : 0);
   context.drawImage(image, 0, 0, width, height);
+  context.lineWidth = Math.max(2, width / 300);
+  context.strokeStyle = browserMarkColor;
   if (box) {
-    context.lineWidth = Math.max(2, width / 300);
-    context.strokeStyle = "#568dff";
     context.strokeRect(box.x * width, box.y * height, box.width * width, box.height * height);
+  }
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  for (const [start, ...points] of strokes) {
+    if (!start) continue;
+    context.beginPath();
+    context.moveTo(start.x * width, start.y * height);
+    for (const point of points) context.lineTo(point.x * width, point.y * height);
+    context.stroke();
   }
   if (lines.length) {
     context.fillStyle = "#18191d";
