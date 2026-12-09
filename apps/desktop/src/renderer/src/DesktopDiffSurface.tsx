@@ -1,8 +1,8 @@
 import { processFile } from "@pierre/diffs";
 import { File, FileDiff, Virtualizer } from "@pierre/diffs/react";
-import type { DiffContent, DiffLine } from "@repo/shared-types";
-import { useMemo, type ReactNode } from "react";
-import { hideWhitespaceOnlyChanges } from "./desktop-diff-display";
+import type { DiffContent, DiffHunk, DiffLine } from "@repo/shared-types";
+import { useMemo, useState, type ReactNode } from "react";
+import { foldUnchangedLines, hideWhitespaceOnlyChanges } from "./desktop-diff-display";
 
 const codeOptions = {
   theme: "github-dark-high-contrast",
@@ -34,31 +34,44 @@ export function DesktopDiffScroll({ children, className }: { children: ReactNode
   return <Virtualizer className={`desktop-diff-scroll ${className}`}>{children}</Virtualizer>;
 }
 
-export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace }: {
+function parsePatch(diff: DiffContent, hunks: readonly DiffHunk[], fullHunk?: DiffHunk) {
+  // Keep workspace paths out of the patch syntax.
+  const lines = [`--- ${diff.isNewFile ? "/dev/null" : "before"}`, `+++ ${diff.isDeleted ? "/dev/null" : "after"}`];
+  for (const hunk of hunks) {
+    lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`);
+    for (const line of hunk.lines) lines.push(diffPrefixes[line.type] + line.content);
+  }
+  const parsed = processFile(lines.join("\n") + "\n", fullHunk ? {
+    oldFile: { name: "before", contents: fullHunk.lines.filter((line) => line.type !== "added").map((line) => line.content + "\n").join("") },
+    newFile: { name: "after", contents: fullHunk.lines.filter((line) => line.type !== "deleted").map((line) => line.content + "\n").join("") },
+  } : undefined);
+  if (!parsed) return undefined;
+  return {
+    ...parsed,
+    name: diff.isDeleted ? diff.oldPath : diff.newPath,
+    prevName: diff.oldPath === diff.newPath || diff.isNewFile || diff.isDeleted ? undefined : diff.oldPath,
+  };
+}
+
+export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace, fullContext = false }: {
   diff: DiffContent;
   split: boolean;
   wordWrap: boolean;
   ignoreWhitespace: boolean;
+  fullContext?: boolean;
 }) {
+  const [expandedContext, setExpandedContext] = useState(false);
+  const [contextReset, setContextReset] = useState(0);
+  const [expandedBlock, setExpandedBlock] = useState(false);
+  const visible = useMemo(() => ignoreWhitespace ? hideWhitespaceOnlyChanges(diff) : diff, [diff, ignoreWhitespace]);
+  const folded = useMemo(() => foldUnchangedLines(visible.hunks), [visible]);
+  const firstHunk = diff.hunks[0];
+  const fullHunk = fullContext && diff.hunks.length === 1 && firstHunk?.oldStart === 1 && firstHunk.newStart === 1
+    ? firstHunk : undefined;
   const patch = useMemo(() => {
-    if (diff.isBinary || diff.hunks.length === 0) return undefined;
-    const visible = ignoreWhitespace ? hideWhitespaceOnlyChanges(diff) : diff;
-    if (visible.hunks.length === 0) return undefined;
-    // The app already has a scoped, parsed patch. Keep filenames out of the patch
-    // syntax so a path with tabs or newlines cannot change the rendered hunks.
-    const lines = [`--- ${diff.isNewFile ? "/dev/null" : "before"}`, `+++ ${diff.isDeleted ? "/dev/null" : "after"}`];
-    for (const hunk of visible.hunks) {
-      lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`);
-      for (const line of hunk.lines) lines.push(diffPrefixes[line.type] + line.content);
-    }
-    const parsed = processFile(lines.join("\n") + "\n");
-    if (!parsed) return undefined;
-    return {
-      ...parsed,
-      name: diff.isDeleted ? diff.oldPath : diff.newPath,
-      prevName: diff.oldPath === diff.newPath || diff.isNewFile || diff.isDeleted ? undefined : diff.oldPath,
-    };
-  }, [diff, ignoreWhitespace]);
+    if (diff.isBinary || !visible.hunks.length) return undefined;
+    return parsePatch(diff, expandedContext ? visible.hunks : folded.hunks, fullHunk);
+  }, [diff, visible, folded, fullHunk, expandedContext]);
 
   if (!patch) {
     const message = diff.isBinary ? "Binary file changed."
@@ -66,19 +79,39 @@ export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace }: {
       : "No patch content is available for this file.";
     return <p className="p-4 text-sm text-zinc-500" role="status">{message}</p>;
   }
+  const canCollapse = expandedContext || expandedBlock;
   return (
-    <FileDiff
-      fileDiff={patch}
-      className="block min-w-0"
-      options={{
-        ...codeOptions,
-        theme: "pierre-dark",
-        diffStyle: split ? "split" : "unified",
-        overflow: wordWrap ? "wrap" : "scroll",
-        hunkSeparators: "metadata",
-        onPostRender: applyRenderedCodeStyles,
-      }}
-    />
+    <div onClickCapture={(event) => {
+      if (fullHunk && event.nativeEvent.composedPath().some((node) =>
+        node instanceof Element && (node.hasAttribute("data-expand-button") || node.hasAttribute("data-unmodified-lines"))
+      )) setExpandedBlock(true);
+    }}>
+      {folded.hiddenLines > 0 ? (
+        <div className="flex justify-end px-3 py-1">
+          <button type="button" className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            onClick={() => {
+              if (expandedBlock) setContextReset((value) => value + 1);
+              setExpandedBlock(false);
+              setExpandedContext(!canCollapse);
+            }}>
+            {canCollapse ? "Collapse unchanged lines" : `Show ${folded.hiddenLines.toLocaleString()} unmodified ${folded.hiddenLines === 1 ? "line" : "lines"}`}
+          </button>
+        </div>
+      ) : null}
+      <FileDiff
+        key={contextReset}
+        fileDiff={patch}
+        className="block min-w-0"
+        options={{
+          ...codeOptions,
+          theme: "pierre-dark",
+          diffStyle: split ? "split" : "unified",
+          overflow: wordWrap ? "wrap" : "scroll",
+          hunkSeparators: fullHunk ? "line-info" : "metadata",
+          onPostRender: applyRenderedCodeStyles,
+        }}
+      />
+    </div>
   );
 }
 

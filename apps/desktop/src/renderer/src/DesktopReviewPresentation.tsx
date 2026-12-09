@@ -47,6 +47,7 @@ export function DesktopReviewPresentation({
   missingDiffLabel,
   comparison,
   notice,
+  fullContext = false,
 }: {
   controls: DesktopRightPanelControls;
   scopeControls?: DesktopReviewScopeControls;
@@ -64,6 +65,7 @@ export function DesktopReviewPresentation({
   missingDiffLabel?: string;
   comparison?: DesktopComparisonControls;
   notice?: string;
+  fullContext?: boolean;
 }) {
   const viewState = useChangesPanelViewState();
   const [hideTests, setHideTests] = useState(false);
@@ -93,7 +95,7 @@ export function DesktopReviewPresentation({
 
   const renderDiff = (patch: DiffContent) => (
     <DiffPatch diff={patch} split={viewState.diffLayout === "split"} wordWrap={viewState.wordWrap}
-      ignoreWhitespace={ignoreWhitespace} />
+      ignoreWhitespace={ignoreWhitespace} fullContext={fullContext} />
   );
   return (
     <ReviewPanelLayout

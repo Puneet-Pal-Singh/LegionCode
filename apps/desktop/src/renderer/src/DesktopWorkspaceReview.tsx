@@ -156,7 +156,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls, com
 
   const error = result && "error" in result ? result.error : undefined;
   const currentFile = fileRead?.path === path ? fileRead : null;
-  return <DesktopReviewPresentation controls={controls} scopeControls={scopeControls}
+  return <DesktopReviewPresentation controls={controls} scopeControls={scopeControls} fullContext
     files={git?.files} selectedFile={selectedFile} onSelectFile={(file) => setSelectedPath(file?.path ?? null)}
     diff={comparison ? currentFile?.sections[0]?.diff : undefined}
     diffSections={!comparison && currentFile?.sections.length ? currentFile.sections : undefined}
