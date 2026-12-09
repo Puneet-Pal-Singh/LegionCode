@@ -1,20 +1,32 @@
 import { processFile } from "@pierre/diffs";
-import { FileDiff, Virtualizer } from "@pierre/diffs/react";
+import { File, FileDiff, Virtualizer } from "@pierre/diffs/react";
 import type { DiffContent, DiffLine } from "@repo/shared-types";
 import { useMemo, type ReactNode } from "react";
 import { hideWhitespaceOnlyChanges } from "./desktop-diff-display";
 
+const codeOptions = {
+  theme: "github-dark-high-contrast",
+  themeType: "dark",
+  disableFileHeader: true,
+} as const;
+
 const diffPrefixes = { unchanged: " ", added: "+", deleted: "-" } satisfies Record<DiffLine["type"], string>;
 
-function applyWrappedColumnSpans(container: HTMLElement) {
-  // Diffs initially writes these spans as inline markup. Desktop's stylesheet
-  // policy blocks that markup, so apply just the generated row counts via CSSOM.
-  const columns = container.shadowRoot?.querySelectorAll<HTMLElement>(
+function applyRenderedCodeStyles(container: HTMLElement) {
+  // The desktop style policy blocks Diffs' generated inline markup. Apply the
+  // known grid spans and syntax colors as individual CSS properties.
+  const root = container.shadowRoot;
+  if (!root) return;
+  const columns = root.querySelectorAll<HTMLElement>(
     'pre[data-overflow="wrap"] code > [data-gutter], pre[data-overflow="wrap"] code > [data-content]',
   );
-  for (const column of columns ?? []) {
+  for (const column of columns) {
     const span = /^grid-row:\s*(span [1-9]\d*);?$/.exec(column.getAttribute("style") ?? "")?.[1];
     if (span) column.style.setProperty("grid-row", span);
+  }
+  for (const token of root.querySelectorAll<HTMLElement>("[data-line] span[style]")) {
+    const color = /(?:^|;)\s*color:\s*(#[0-9a-f]{6})(?:;|$)/i.exec(token.getAttribute("style") ?? "")?.[1];
+    if (color) token.style.color = color;
   }
 }
 
@@ -59,13 +71,34 @@ export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace }: {
       fileDiff={patch}
       className="block min-w-0"
       options={{
+        ...codeOptions,
         diffStyle: split ? "split" : "unified",
         overflow: wordWrap ? "wrap" : "scroll",
-        themeType: "dark",
-        disableFileHeader: true,
         hunkSeparators: "metadata",
-        onPostRender: wordWrap ? applyWrappedColumnSpans : undefined,
+        onPostRender: applyRenderedCodeStyles,
       }}
     />
+  );
+}
+
+export function DesktopCodePreview({ path, content, wordWrap }: {
+  path: string;
+  content: string;
+  wordWrap: boolean;
+}) {
+  const file = useMemo(() => ({ name: path, contents: content }), [path, content]);
+
+  return (
+    <Virtualizer className="desktop-file-code h-full overflow-auto">
+      <File
+        file={file}
+        className="block min-w-0"
+        options={{
+          ...codeOptions,
+          overflow: wordWrap ? "wrap" : "scroll",
+          onPostRender: applyRenderedCodeStyles,
+        }}
+      />
+    </Virtualizer>
   );
 }

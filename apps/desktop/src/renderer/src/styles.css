@@ -11,6 +11,8 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-sidebar-panel {
   --lc-workspace-view-bg: var(--lc-color-surface);
   --desktop-tool-font-size: 13px;
+  --lc-code-font-size: 14px;
+  --lc-code-line-height: 20px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -978,12 +980,17 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   font-family: inherit;
   direction: ltr !important;
 }
-.desktop-diff-scroll diffs-container {
+.desktop-diff-scroll diffs-container,
+.desktop-file-code diffs-container {
   color-scheme: only dark;
   --diffs-dark-bg: var(--lc-color-background);
   --diffs-dark: var(--lc-color-text-primary);
   --diffs-bg-context-override: var(--lc-color-background);
-  --diffs-font-size: 12px;
+  --diffs-font-size: var(--lc-code-font-size);
+  --diffs-line-height: var(--lc-code-line-height);
+  --diffs-fg-number-override: #fff;
+  --diffs-fg-number-addition-override: #fff;
+  --diffs-fg-number-deletion-override: #fff;
 }
 
 @container (min-width: 640px) {

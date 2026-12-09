@@ -9,7 +9,11 @@ import type { ReactNode } from "react";
 import { RotateCw } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { WorkspaceId } from "@repo/platform-protocol";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+
+const CodePreview = lazy(async () => ({
+  default: (await import("./DesktopDiffSurface")).DesktopCodePreview,
+}));
 
 const FILE_RAIL_MIN_WIDTH = 136;
 
@@ -217,6 +221,11 @@ function FilePreview({
         railPlacement="inline"
         inlineFileActions
         keepFilesRailMounted
+        renderCodePreview={(file, wordWrap) => (
+          <Suspense fallback={<p role="status" className="p-4 text-sm text-zinc-400">Loading code…</p>}>
+            <CodePreview key={file.path} path={file.path} content={file.content} wordWrap={wordWrap} />
+          </Suspense>
+        )}
         filesRailMinWidth={FILE_RAIL_MIN_WIDTH}
         filesRail={tree}
         openActions={<button type="button" className="desktop-sidebar-tab-action"
