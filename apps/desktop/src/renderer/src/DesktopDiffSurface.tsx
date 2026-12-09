@@ -25,7 +25,7 @@ function applyRenderedCodeStyles(container: HTMLElement) {
     if (span) column.style.setProperty("grid-row", span);
   }
   for (const token of root.querySelectorAll<HTMLElement>("[data-line] span[style]")) {
-    const color = /(?:^|;)\s*color:\s*(#[0-9a-f]{6})(?:;|$)/i.exec(token.getAttribute("style") ?? "")?.[1];
+    const color = /(?:^|;)\s*color:\s*(#[0-9a-f]{6}(?:[0-9a-f]{2})?)(?:;|$)/i.exec(token.getAttribute("style") ?? "")?.[1];
     if (color) token.style.color = color;
   }
 }
@@ -72,6 +72,7 @@ export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace }: {
       className="block min-w-0"
       options={{
         ...codeOptions,
+        theme: "pierre-dark",
         diffStyle: split ? "split" : "unified",
         overflow: wordWrap ? "wrap" : "scroll",
         hunkSeparators: "metadata",
