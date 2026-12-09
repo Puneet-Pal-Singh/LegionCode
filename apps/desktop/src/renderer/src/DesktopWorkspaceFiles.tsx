@@ -1,9 +1,9 @@
 import {
-  SharedFileExplorer,
   WorkspaceContentView,
   TreeFilter,
   type FileExplorerReadPort,
 } from "@legioncode/client-ui";
+import { DesktopVirtualFileTree } from "./DesktopVirtualFileTree";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import type { ReactNode } from "react";
 import { RotateCw } from "lucide-react";
@@ -67,6 +67,8 @@ function WorkspaceFiles({
   controls: DesktopRightPanelControls;
   onRefresh: () => void;
 }) {
+  const [localFilter, setLocalFilter] = useState("");
+  const filter = controls.fileFilter ?? { query: localFilter, onChange: setLocalFilter };
   const selectedPath = controls.selectedPath;
   const filesOpen = controls.isFilesOpen;
   const toggleFiles = controls.onToggleFiles;
@@ -105,18 +107,8 @@ function WorkspaceFiles({
       onRefresh={onRefresh}
       tree={
         <div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
-          {controls.fileFilter ? (
-            <TreeFilter value={controls.fileFilter.query} onChange={controls.fileFilter.onChange}
-              placeholder="Filter loaded files…" />
-          ) : null}
-          <SharedFileExplorer
-            scopeKey={workspaceId}
-            enabled
-            listFiles={listFiles}
-            onFileClick={controls.onSelectFile}
-            showFilter={!controls.fileFilter}
-            filterQuery={controls.fileFilter?.query}
-          />
+          <TreeFilter value={filter.query} onChange={filter.onChange} placeholder="Filter loaded files…" />
+          <DesktopVirtualFileTree listFiles={listFiles} query={filter.query} onFileClick={controls.onSelectFile} />
         </div>
       }
     />

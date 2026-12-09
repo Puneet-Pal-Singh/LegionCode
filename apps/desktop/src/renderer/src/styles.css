@@ -184,6 +184,33 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 
 .desktop-sidebar-file-tree > label { height: 30px; margin: 7px; }
 
+.desktop-file-tree {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  --trees-bg-override: var(--lc-color-surface);
+  --trees-fg-override: var(--lc-color-text-primary);
+  --trees-fg-muted-override: var(--lc-color-text-secondary);
+  --trees-border-color-override: var(--lc-color-border);
+  --trees-selected-bg-override: var(--lc-color-surface-elevated);
+  --trees-focus-ring-color-override: var(--lc-color-text-secondary);
+  --trees-font-size-override: 12px;
+  --trees-font-weight-semibold-override: 400;
+}
+
+.desktop-file-tree-status {
+  flex: none;
+  padding: 5px 10px;
+  color: var(--lc-color-text-secondary);
+  font-size: 12px;
+}
+
+.desktop-file-tree-status button {
+  margin-top: 4px;
+  color: var(--lc-color-text-primary);
+  text-decoration: underline;
+}
+
 @media (min-width: 768px) {
   .desktop-workspace-frame .lc-workspace-main:has(> .lc-workspace-body-with-panel .desktop-sidebar-panel) {
     display: grid;
