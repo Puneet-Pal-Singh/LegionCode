@@ -168,6 +168,22 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   .desktop-sidebar-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+.desktop-sidebar-files {
+  --lc-workspace-file-bar-height: 42px;
+}
+
+.desktop-sidebar-files aside {
+  min-width: min(136px, 45%);
+  max-width: 53%;
+  border-color: var(--lc-color-border);
+  background: var(--lc-color-surface);
+}
+
+.desktop-sidebar-files aside > div,
+.desktop-sidebar-file-tree > div { background: inherit; }
+
+.desktop-sidebar-file-tree > label { height: 30px; margin: 7px; }
+
 @media (min-width: 768px) {
   .desktop-workspace-frame .lc-workspace-main:has(> .lc-workspace-body-with-panel .desktop-sidebar-panel) {
     display: grid;

@@ -1,14 +1,17 @@
 import {
   SharedFileExplorer,
   WorkspaceContentView,
-  WorkspaceTreeDrawer,
+  TreeFilter,
   type FileExplorerReadPort,
 } from "@legioncode/client-ui";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import type { ReactNode } from "react";
+import { RotateCw } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { WorkspaceId } from "@repo/platform-protocol";
 import { useCallback, useEffect, useState } from "react";
+
+const FILE_RAIL_MIN_WIDTH = 136;
 
 type FilesClient = Pick<
   AppServerClient,
@@ -19,6 +22,7 @@ export interface DesktopWorkspaceFilesProps {
   workspaceId: WorkspaceId | null;
   availability: { available: true } | { available: false; reason: string };
   controls: DesktopRightPanelControls;
+  onRefresh: () => void;
 }
 
 export function DesktopWorkspaceFiles({
@@ -26,6 +30,7 @@ export function DesktopWorkspaceFiles({
   workspaceId,
   availability,
   controls,
+  onRefresh,
 }: DesktopWorkspaceFilesProps) {
   if (!workspaceId || !availability.available)
     return (
@@ -46,6 +51,7 @@ export function DesktopWorkspaceFiles({
       client={client}
       workspaceId={workspaceId}
       controls={controls}
+      onRefresh={onRefresh}
     />
   );
 }
@@ -54,10 +60,12 @@ function WorkspaceFiles({
   client,
   workspaceId,
   controls,
+  onRefresh,
 }: {
   client: FilesClient;
   workspaceId: WorkspaceId;
   controls: DesktopRightPanelControls;
+  onRefresh: () => void;
 }) {
   const selectedPath = controls.selectedPath;
   const filesOpen = controls.isFilesOpen;
@@ -94,14 +102,22 @@ function WorkspaceFiles({
       path={selectedPath}
       filesOpen={filesOpen}
       onToggleFiles={toggleFiles}
+      onRefresh={onRefresh}
       tree={
-        <SharedFileExplorer
-          scopeKey={workspaceId}
-          enabled
-          listFiles={listFiles}
-          onFileClick={controls.onSelectFile}
-          showFilter
-        />
+        <div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
+          {controls.fileFilter ? (
+            <TreeFilter value={controls.fileFilter.query} onChange={controls.fileFilter.onChange}
+              placeholder="Filter loaded files…" />
+          ) : null}
+          <SharedFileExplorer
+            scopeKey={workspaceId}
+            enabled
+            listFiles={listFiles}
+            onFileClick={controls.onSelectFile}
+            showFilter={!controls.fileFilter}
+            filterQuery={controls.fileFilter?.query}
+          />
+        </div>
       }
     />
   );
@@ -117,22 +133,17 @@ function UnavailableFiles({
   const filesOpen = controls.isFilesOpen;
   const onToggleFiles = controls.onToggleFiles;
   return (
-    <div className="relative h-full min-h-0">
+    <div className="desktop-sidebar-files h-full min-h-0">
       <WorkspaceContentView
         selectedFile={null}
         selectedDiff={null}
         isLoading={false}
         filesOpen={filesOpen}
         onToggleFiles={onToggleFiles}
+        railPlacement="inline"
+        filesRailMinWidth={FILE_RAIL_MIN_WIDTH}
+        filesRail={<p role="status" className="p-3 text-xs text-zinc-400">{reason}</p>}
       />
-      <WorkspaceTreeDrawer
-        kind={filesOpen ? "files" : null}
-        onClose={onToggleFiles}
-      >
-        <p role="status" className="px-4 py-3 text-xs text-zinc-400">
-          {reason}
-        </p>
-      </WorkspaceTreeDrawer>
     </div>
   );
 }
@@ -148,6 +159,7 @@ function FilePreview({
   path,
   filesOpen,
   onToggleFiles,
+  onRefresh,
   tree,
 }: {
   client: FilesClient;
@@ -155,6 +167,7 @@ function FilePreview({
   path: string | null;
   filesOpen: boolean;
   onToggleFiles: () => void;
+  onRefresh: () => void;
   tree: ReactNode;
 }) {
   const [read, setRead] = useState<PreviewRead>({
@@ -194,7 +207,7 @@ function FilePreview({
     read.client === client && read.path === path ? read : null;
   const ready = currentRead?.status === "ready" ? currentRead : null;
   return (
-    <div className="relative h-full min-h-0">
+    <div className="desktop-sidebar-files h-full min-h-0">
       <WorkspaceContentView
         selectedFile={
           path && ready && !ready.isBinary
@@ -209,6 +222,11 @@ function FilePreview({
         error={currentRead?.status === "error" ? currentRead.message : null}
         filesOpen={filesOpen}
         onToggleFiles={onToggleFiles}
+        railPlacement="inline"
+        filesRailMinWidth={FILE_RAIL_MIN_WIDTH}
+        filesRail={tree}
+        openActions={<button type="button" className="desktop-sidebar-tab-action"
+          aria-label="Refresh files" title="Refresh files" onClick={onRefresh}><RotateCw size={14} /></button>}
         contentOverride={
           ready?.isBinary ? (
             <p role="status" className="p-4 text-sm text-zinc-400">
@@ -217,12 +235,6 @@ function FilePreview({
           ) : undefined
         }
       />
-      <WorkspaceTreeDrawer
-        kind={filesOpen ? "files" : null}
-        onClose={onToggleFiles}
-      >
-        {tree}
-      </WorkspaceTreeDrawer>
     </div>
   );
 }

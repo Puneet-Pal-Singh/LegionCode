@@ -87,27 +87,13 @@ export function DesktopWorkspaceFilesMount({
   if (readiness !== "ready")
     return <p role="status">Restore workspace access to browse files.</p>;
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {availability.available ? (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-            onClick={() => setRefresh((value) => value + 1)}
-          >
-            Refresh files
-          </button>
-        </div>
-      ) : null}
-      <div className="min-h-0 flex-1">
-        <DesktopWorkspaceFiles
-          key={`${scope.workspaceId}:${scope.grantedAt}:${scope.readiness}:${refresh}`}
-          client={scopedClient}
-          workspaceId={workspaceId}
-          availability={availability}
-          controls={controls}
-        />
-      </div>
-    </div>
+    <DesktopWorkspaceFiles
+      key={`${scope.workspaceId}:${scope.grantedAt}:${scope.readiness}:${refresh}`}
+      client={scopedClient}
+      workspaceId={workspaceId}
+      availability={availability}
+      controls={controls}
+      onRefresh={() => setRefresh((value) => value + 1)}
+    />
   );
 }
