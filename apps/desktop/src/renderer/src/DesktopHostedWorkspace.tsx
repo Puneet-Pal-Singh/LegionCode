@@ -284,6 +284,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
         </>} />}
         rightPanel={active ? <DesktopHostedRightPanel browserDraft={browserDrafts.draft} browserImageDraft={binding ? imageDraft : undefined} review={selectedReview} visible={rightOpen}
           onClose={() => setRightOpen(false)}
+          onShow={() => setRightOpen(true)}
           onResize={(width) => setRightWidth(clampRightSidebarWidth(width))} /> : undefined}
         rightPanelVisible={rightOpen} rightPanelWidth={rightWidth} rightPanelLabel="Right sidebar">
         <WorkspaceSummaryLayout>

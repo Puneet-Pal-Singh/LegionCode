@@ -932,6 +932,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                 browserDraft={browserDrafts.draft}
                 browserImageDraft={imageDraft}
                 visible={rightPanelOpen}
+                onShow={() => setRightPanelOpen(true)}
                 changesRequestId={changesRequestId}
                 onResize={(width) => setRightPanelWidth(clampRightSidebarWidth(width))}
                 workspace={workspace}

@@ -1,6 +1,7 @@
-import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, MonitorSmartphone, RotateCw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, PanelRight, PictureInPicture2, RotateCw, X } from "lucide-react";
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { BrowserCommand, BrowserEvent } from "../../shared/desktop-browser";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { DesktopBrowserAnnotateIcon } from "./DesktopBrowserAnnotateIcon";
@@ -13,6 +14,7 @@ import { browserDestination, readBrowserPreferences } from "./browserPreferences
 type ViewBounds = Extract<BrowserCommand, { operation: "layout" }>["bounds"];
 
 function visibleBrowserBounds(viewport: HTMLElement): ViewBounds {
+  if (viewport.closest("[inert]")) return null;
   const area = viewport.getBoundingClientRect();
   const x = Math.max(area.left, 0);
   const y = Math.max(area.top, 0);
@@ -22,7 +24,7 @@ function visibleBrowserBounds(viewport: HTMLElement): ViewBounds {
 
   // A native guest is drawn above the renderer, so yield its rectangle to open menus and dialogs.
   const overlays = document.querySelectorAll<HTMLElement>(
-    '[role="dialog"], [role="menu"], .ui-overlay, .lc-picker-backdrop, .lc-workspace-sidebar-backdrop',
+    '[role="dialog"], [role="menu"], .ui-overlay, .lc-picker-backdrop, .lc-workspace-sidebar-backdrop, .desktop-sidebar-panel[data-expanded="true"]',
   );
   for (const overlay of overlays) {
     if (overlay.contains(viewport) || !overlay.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
@@ -33,15 +35,24 @@ function visibleBrowserBounds(viewport: HTMLElement): ViewBounds {
 }
 
 export function DesktopBrowserPanel({
-  id, initialUrl, active, onTitle, browserDraft, browserImageDraft,
+  id, initialUrl, active, floating, onFloat, onDock, onHideFloating, onTitle, browserDraft, browserImageDraft,
 }: {
   id: string;
   initialUrl?: string;
   active: boolean;
+  floating: boolean;
+  onFloat: () => void;
+  onDock: () => void;
+  onHideFloating: () => void;
   onTitle: (id: string, title: string) => void;
   browserDraft: BrowserDraftBinding;
   browserImageDraft?: ChatImageAttachmentDraftBinding;
 }) {
+  const workspaceMain = useRef<HTMLElement | null>(null);
+  const floatButton = useRef<HTMLButtonElement>(null);
+  const dockButton = useRef<HTMLButtonElement>(null);
+  const previousFloating = useRef(floating);
+  const showing = active || floating;
   const viewport = useRef<HTMLDivElement>(null);
   const deviceStage = useRef<HTMLDivElement>(null);
   const [defaults] = useState(readBrowserPreferences);
@@ -92,12 +103,12 @@ export function DesktopBrowserPanel({
   }, [id, initialUrl, defaults.zoom, onTitle]);
 
   useLayoutEffect(() => {
-    if (!active) {
+    if (!showing) {
       setOptions(null);
       setCapturing(false);
     }
     return () => { optionsRequest.current += 1; };
-  }, [active]);
+  }, [showing]);
 
   useEffect(() => {
     if (!options) return;
@@ -111,10 +122,21 @@ export function DesktopBrowserPanel({
     return () => window.removeEventListener("pointerdown", dismiss, true);
   }, [options]);
 
+  useEffect(() => {
+    if (previousFloating.current === floating) return;
+    previousFloating.current = floating;
+    const frame = requestAnimationFrame(() => {
+      const target = floating ? dockButton.current : active ? floatButton.current
+        : workspaceMain.current?.querySelector<HTMLButtonElement>('[aria-label="Toggle right sidebar"]');
+      target?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [floating, active]);
+
   const optionsOpen = options !== null;
   const covered = optionsOpen || annotation !== null || saved !== null;
   useLayoutEffect(() => {
-    if (!device || !active || !deviceStage.current) return;
+    if (!device || !showing || !deviceStage.current) return;
     const stage = deviceStage.current;
     const fit = () => setFittedScale(Math.min(1,
       Math.max(stage.clientWidth - 16, 1) / device.width, Math.max(stage.clientHeight - 16, 1) / device.height,
@@ -123,10 +145,10 @@ export function DesktopBrowserPanel({
     observer.observe(stage);
     fit();
     return () => observer.disconnect();
-  }, [active, device]);
+  }, [showing, floating, device]);
   useEffect(() => {
     const element = viewport.current;
-    if (!active || !element) return;
+    if (!showing || !element) return;
     let request = 0;
     let previous = "";
     const sync = () => {
@@ -146,7 +168,7 @@ export function DesktopBrowserPanel({
     resize.observe(element);
     overlays.observe(document.body, {
       childList: true, subtree: true, attributes: true,
-      attributeFilter: ["hidden", "open", "style", "class", "aria-hidden", "aria-modal", "data-state"],
+      attributeFilter: ["hidden", "open", "style", "class", "aria-hidden", "aria-modal", "data-state", "inert", "data-expanded"],
     });
     window.addEventListener("resize", sync);
     window.addEventListener("scroll", sync, true);
@@ -159,16 +181,16 @@ export function DesktopBrowserPanel({
       window.removeEventListener("scroll", sync, true);
       void window.desktop.browser({ operation: "layout", id, bounds: null }).catch(() => {});
     };
-  }, [active, id, covered, device]);
+  }, [showing, floating, id, covered, device]);
 
   const pageLoading = page?.loading;
   useEffect(() => {
-    if (!active || !findOpen || pageLoading) return;
+    if (!showing || !findOpen || pageLoading) return;
     const command: BrowserCommand = findQuery
       ? { operation: "find", id, query: findQuery, direction: "start" }
       : { operation: "stop-find", id };
     void window.desktop.browser(command).catch(() => {});
-  }, [active, findOpen, findQuery, id, pageLoading]);
+  }, [showing, findOpen, findQuery, id, pageLoading]);
 
   const send = (command: BrowserCommand) => {
     void window.desktop.browser(command).catch(() => setConnectionError(true));
@@ -273,7 +295,7 @@ export function DesktopBrowserPanel({
   const hasPreview = Boolean(page?.url && !page.loading && !error && !connectionError);
   const browserPaused = annotation !== null || capturing;
   const captureDisabled = !hasPreview || browserPaused || optionsOpen || saved !== null;
-  return (
+  const browser = (
     <div className="desktop-sidebar-browser" onKeyDown={(event) => {
       const shortcut = navigator.platform.startsWith("Mac") ? event.metaKey : event.ctrlKey;
       if (shortcut && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" && hasPreview && !browserPaused && !saved) {
@@ -285,9 +307,25 @@ export function DesktopBrowserPanel({
         event.preventDefault();
         event.stopPropagation();
         dismissAnnotation();
+      } else if (event.key === "Escape" && floating && !event.defaultPrevented) {
+        event.stopPropagation();
+        onHideFloating();
       }
     }}>
-      <form className="desktop-sidebar-browser-toolbar" onSubmit={(event) => {
+      {floating ? (
+        <header className="desktop-floating-browser-header">
+          <Globe2 size={14} aria-hidden="true" />
+          <span title={url}>{page?.title || (url ? new URL(url).hostname : "Browser")}</span>
+          <button ref={dockButton} type="button" className="desktop-sidebar-tab-action"
+            aria-label="Dock preview in sidebar" title="Dock preview in sidebar" onClick={onDock}>
+            <PanelRight size={16} />
+          </button>
+          <button type="button" className="desktop-sidebar-tab-action"
+            aria-label="Close floating preview" title="Close floating preview" onClick={onHideFloating}>
+            <X size={16} />
+          </button>
+        </header>
+      ) : <form className="desktop-sidebar-browser-toolbar" onSubmit={(event) => {
         event.preventDefault();
         if (browserPaused) return;
         const provider = readBrowserPreferences().search;
@@ -332,9 +370,13 @@ export function DesktopBrowserPanel({
             aria-label="Save screenshot" title="Save screenshot"
             disabled={capturing || optionsOpen || Boolean(saved) || (!annotation && !hasPreview)}
             onClick={() => void capture("save")}><Camera size={16} /></button>
-          <button type="button" className="desktop-sidebar-tab-action" aria-label="Device toolbar"
-            title="Device toolbar" aria-pressed={Boolean(device)} disabled={browserPaused || Boolean(saved)}
-            onClick={toggleDevice}><MonitorSmartphone size={16} /></button>
+          <button ref={floatButton} type="button" className="desktop-sidebar-tab-action"
+            aria-label="Float preview over chat" title="Float preview over chat"
+            disabled={browserPaused || optionsOpen || Boolean(saved)}
+            onClick={(event) => {
+              workspaceMain.current = event.currentTarget.closest<HTMLElement>(".lc-workspace-main");
+              if (workspaceMain.current) onFloat();
+            }}><PictureInPicture2 size={16} /></button>
           <div className="desktop-browser-options-anchor" ref={optionsArea}>
             <button ref={optionsButton} type="button" className="desktop-sidebar-tab-action"
               aria-label="Browser options" title="Browser options" disabled={browserPaused || Boolean(saved)} aria-expanded={Boolean(options)} aria-controls={optionsId}
@@ -352,8 +394,8 @@ export function DesktopBrowserPanel({
               onZoom={(percent) => void zoomTo(percent)} /> : null}
           </div>
         </div>
-      </form>
-      {device ? <DesktopBrowserDevice device={device} disabled={browserPaused || Boolean(saved)} onDevice={setDevice} onClose={() => setDevice(null)} /> : null}
+      </form>}
+      {device && !floating ? <DesktopBrowserDevice device={device} disabled={browserPaused || Boolean(saved)} onDevice={setDevice} onClose={() => setDevice(null)} /> : null}
       {findOpen && !annotation ? <DesktopBrowserFind inputRef={findInput} query={findQuery}
         result={page?.find ?? null} onQuery={setFindQuery} onClose={closeFind}
         onStep={(direction) => { if (findQuery) send({ operation: "find", id, query: findQuery, direction }); }} /> : null}
@@ -383,7 +425,7 @@ export function DesktopBrowserPanel({
             <div className="desktop-browser-empty">
               <span className="desktop-browser-empty-icon"><Globe2 size={23} strokeWidth={1.5} /></span>
               <p>No preview yet</p>
-              <span>Enter a URL above to preview a page.</span>
+              <span>{floating ? "Dock the preview to enter a URL." : "Enter a URL above to preview a page."}</span>
             </div>
           ) : saved?.png || options?.png ? (
             <img className="desktop-browser-frozen-preview" src={saved?.png ?? options?.png ?? ""} alt="" />
@@ -419,5 +461,19 @@ export function DesktopBrowserPanel({
         </div>
       </div>
     </div>
+  );
+
+  if (!floating || !workspaceMain.current) return browser;
+  return (
+    <>
+      {active ? <div className="desktop-browser-empty">
+        <p>Preview is floating over chat</p>
+        <button type="button" className="desktop-sidebar-tab-action" onClick={onDock}>Dock here</button>
+      </div> : null}
+      {createPortal(
+        <section className="desktop-floating-browser" aria-label="Floating Browser preview">{browser}</section>,
+        workspaceMain.current,
+      )}
+    </>
   );
 }

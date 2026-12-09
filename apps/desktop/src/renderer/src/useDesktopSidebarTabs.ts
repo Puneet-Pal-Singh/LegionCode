@@ -11,23 +11,32 @@ const newTab = (): DesktopSidebarTab => ({ id: crypto.randomUUID(), kind: "new",
 const changesTab: DesktopSidebarTab = { id: "changes", kind: "changes", title: "Changes" };
 
 export function useDesktopSidebarTabs(showChanges = false) {
-  const [state, setState] = useState(() => {
+  const [state, setState] = useState<{ tabs: DesktopSidebarTab[]; activeId: string; floatingId: string | null }>(() => {
     const tab = showChanges ? changesTab : newTab();
-    return { tabs: [tab], activeId: tab.id };
+    return { tabs: [tab], activeId: tab.id, floatingId: null };
   });
 
-  const selectTab = (id: string) => setState((current) => ({ ...current, activeId: id }));
+  const selectTab = (id: string) => setState((current) => ({
+    ...current,
+    activeId: id,
+    floatingId: current.tabs.some((tab) => tab.id === id && tab.kind === "browser") ? null : current.floatingId,
+  }));
+  const floatBrowser = (id: string) => setState((current) =>
+    current.activeId === id && current.tabs.some((tab) => tab.id === id && tab.kind === "browser")
+      ? { ...current, floatingId: id } : current);
+  const hideFloatingBrowser = () => setState((current) => ({ ...current, floatingId: null }));
   const addTab = () => {
     const tab = newTab();
-    setState((current) => ({ tabs: [...current.tabs, tab], activeId: tab.id }));
+    setState((current) => ({ ...current, tabs: [...current.tabs, tab], activeId: tab.id }));
   };
   const closeTab = (id: string) => {
     const replacement = newTab();
     setState((current) => {
       const index = current.tabs.findIndex((tab) => tab.id === id);
       const tabs = current.tabs.filter((tab) => tab.id !== id);
-      if (!tabs.length) return { tabs: [replacement], activeId: replacement.id };
+      if (!tabs.length) return { tabs: [replacement], activeId: replacement.id, floatingId: null };
       return {
+        floatingId: current.floatingId === id ? null : current.floatingId,
         tabs,
         activeId: current.activeId === id
           ? tabs[Math.min(index, tabs.length - 1)]!.id
@@ -37,14 +46,17 @@ export function useDesktopSidebarTabs(showChanges = false) {
   };
   const openTool = useCallback((tool: DesktopSidebarTab) => {
     setState((current) => {
+      const floatingId = tool.kind === "browser" ? null : current.floatingId;
       if (current.tabs.some((tab) => tab.id === tool.id)) {
         return {
+          floatingId,
           tabs: current.tabs.filter((tab) => tab.id !== current.activeId || tab.kind !== "new"),
           activeId: tool.id,
         };
       }
       const fromLauncher = current.tabs.some((tab) => tab.id === current.activeId && tab.kind === "new");
       return {
+        floatingId,
         tabs: fromLauncher
           ? current.tabs.map((tab) => tab.id === current.activeId ? tool : tab)
           : [...current.tabs, tool],
@@ -64,5 +76,5 @@ export function useDesktopSidebarTabs(showChanges = false) {
   } : undefined;
   const openChanges = useCallback(() => openTool(changesTab), [openTool]);
 
-  return { ...state, selectTab, addTab, closeTab, openTool, openChanges, openBrowser, renameTab };
+  return { ...state, selectTab, addTab, closeTab, openTool, openChanges, openBrowser, renameTab, floatBrowser, hideFloatingBrowser };
 }

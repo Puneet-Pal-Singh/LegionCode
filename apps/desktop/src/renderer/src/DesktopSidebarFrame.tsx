@@ -39,7 +39,10 @@ export function DesktopSidebarFrame({
   const activeTabId = baseId + "-tab-" + activeId;
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      setExpanded(false);
+      return;
+    }
     const active = document.getElementById(activeTabId);
     active?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTabId, visible]);
@@ -123,7 +126,7 @@ export function DesktopSidebarFrame({
           </button>
           {onClose ? (
             <button type="button" className="desktop-sidebar-tab-action" aria-label="Close right sidebar"
-              title="Close right sidebar" onClick={() => { setExpanded(false); onClose(); }}>
+              title="Close right sidebar" onClick={onClose}>
               <PanelRight size={15} aria-hidden="true" />
             </button>
           ) : null}

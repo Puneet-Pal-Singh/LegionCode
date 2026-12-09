@@ -781,3 +781,52 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 
 .desktop-browser-settings p { color: var(--lc-color-text-secondary); font-size: 11px; }
 .desktop-browser-settings > button { justify-self: start; }
+
+.desktop-floating-browser {
+  position: fixed;
+  z-index: 45;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  width: min(clamp(220px, 18vw, 280px), calc(100vw - 24px));
+  height: min(320px, 39vh);
+  overflow: hidden;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 12px;
+  background: var(--lc-color-surface);
+  box-shadow: 0 10px 32px #0007;
+}
+
+.desktop-floating-browser > .desktop-sidebar-browser { flex: 1; }
+
+.desktop-floating-browser-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px 4px 9px;
+  border-bottom: 1px solid var(--lc-color-border);
+  color: var(--lc-color-text-secondary);
+  font-size: 12px;
+}
+
+.desktop-floating-browser-header > svg { flex: none; }
+.desktop-floating-browser-header > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desktop-browser-empty > .desktop-sidebar-tab-action { width: auto; padding-inline: 8px; }
+.desktop-floating-browser .desktop-browser-device-stage { margin: 0 3px 3px; }
+.lc-workspace-main[inert] > .desktop-floating-browser { visibility: hidden; }
+
+@media (min-width: 768px) {
+  .lc-workspace-main:has(> .lc-workspace-body-with-panel) > .desktop-floating-browser {
+    right: calc(var(--lc-workspace-panel-width, 320px) + 12px);
+    max-width: calc(100vw - var(--lc-workspace-panel-width, 320px) - 24px);
+  }
+}

@@ -14,6 +14,7 @@ export interface DesktopHostedRightPanelProps {
   browserImageDraft?: ChatImageAttachmentDraftBinding;
   readonly review: DesktopHostedReviewTurn | null;
   readonly onClose: () => void;
+  readonly onShow: () => void;
   readonly onResize?: (width: number) => void;
   readonly visible: boolean;
 }
@@ -25,9 +26,9 @@ type TurnRead = {
 
 /** Saved captured review only. No checkout, local grant or Git mutation authority. */
 export function DesktopHostedRightPanel({
-  review, onClose, onResize, visible, browserDraft, browserImageDraft,
+  review, onClose, onShow, onResize, visible, browserDraft, browserImageDraft,
 }: DesktopHostedRightPanelProps) {
-  const { tabs, activeId, selectTab, closeTab, addTab, openChanges, openBrowser, renameTab } = useDesktopSidebarTabs(Boolean(review));
+  const { tabs, activeId, selectTab, closeTab, addTab, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } = useDesktopSidebarTabs(Boolean(review));
   const [changesOpen, setChangesOpen] = useState(true);
   const [selection, setSelection] = useState<{ review: DesktopHostedReviewTurn; path: string } | null>(null);
   const selectedFile = review?.files.find((file) => selection?.review === review && file.path === selection.path)
@@ -98,7 +99,12 @@ export function DesktopHostedRightPanel({
       onResize={onResize} onClose={onClose} visible={visible}
       onOpenBrowser={openBrowser} actions={{ browser: openBrowser, changes: openChanges }}>
       {(tab, active) => tab.kind === "browser"
-        ? <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl} active={active && visible} onTitle={renameTab} browserDraft={browserDraft} browserImageDraft={browserImageDraft} />
+        ? <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl}
+          active={active && visible} floating={floatingId === tab.id}
+          onFloat={() => { floatBrowser(tab.id); onClose(); }}
+          onDock={() => { selectTab(tab.id); onShow(); }}
+          onHideFloating={hideFloatingBrowser}
+          onTitle={renameTab} browserDraft={browserDraft} browserImageDraft={browserImageDraft} />
         : content}
 
     </DesktopSidebarFrame>
