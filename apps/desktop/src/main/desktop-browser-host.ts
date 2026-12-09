@@ -74,7 +74,7 @@ class BrowserTab {
     if (!BrowserUrlSchema.safeParse(url).success) return;
     this.url = url;
     this.error = null;
-    this.view.webContents.setZoomFactor(this.zoom / 100);
+    if (this.view.getVisible()) this.applyZoom();
     this.publish();
   }
 
@@ -130,9 +130,15 @@ class BrowserTab {
 
   setZoom(percent: number): void {
     if (!this.url || this.error) return;
-    this.view.webContents.setZoomFactor(percent / 100);
     this.zoom = percent;
+    this.applyZoom();
     this.publish();
+  }
+
+  private applyZoom(): void {
+    const contents = this.view.webContents;
+    const factor = this.zoom / 100;
+    if (Math.abs(contents.getZoomFactor() - factor) > 0.001) contents.setZoomFactor(factor);
   }
 
   async capture(): Promise<string> {
@@ -170,7 +176,9 @@ class BrowserTab {
     const width = Math.max(0, Math.min(area.width - x, Math.round(bounds.width * zoom)));
     const height = Math.max(0, Math.min(area.height - y, Math.round(bounds.height * zoom)));
     this.view.setBounds({ x, y, width, height });
-    this.view.setVisible(width > 0 && height > 0);
+    const visible = width > 0 && height > 0;
+    if (visible && !this.view.getVisible()) this.applyZoom();
+    this.view.setVisible(visible);
   }
 
   close(): void {
