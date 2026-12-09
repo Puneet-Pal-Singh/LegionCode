@@ -52,7 +52,7 @@ const deviceViewport = z.object({ width: deviceDimension, height: deviceDimensio
 export type BrowserDeviceViewport = z.infer<typeof deviceViewport>;
 
 export const BrowserCommandSchema = z.discriminatedUnion("operation", [
-  z.object({ operation: z.literal("open"), id, url: BrowserUrlSchema.optional() }).strict(),
+  z.object({ operation: z.literal("open"), id, url: BrowserUrlSchema.optional(), zoom: zoomPercent.optional() }).strict(),
   z.object({ operation: z.literal("navigate"), id, url: BrowserUrlSchema }).strict(),
   z.object({ operation: z.literal("layout"), id, bounds: bounds.nullable(), device: deviceViewport.nullable().optional() }).strict(),
   z.object({ operation: z.literal("back"), id }).strict(),

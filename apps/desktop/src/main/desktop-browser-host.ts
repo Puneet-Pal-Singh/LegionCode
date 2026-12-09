@@ -28,7 +28,6 @@ class BrowserTab {
   private device: BrowserDeviceViewport | null = null;
   private appliedDevice: string | null = null;
   private closed = false;
-  private zoom = 100;
   private findRequest: { id: number; query: string } | null = null;
   private findResult: BrowserEvent["find"] = null;
   private findShortcut = 0;
@@ -38,6 +37,7 @@ class BrowserTab {
     private readonly window: BrowserWindow,
     private readonly id: string,
     browserSession: Session,
+    private zoom: number,
     private readonly send: (event: BrowserEvent) => void,
   ) {
     this.view = new WebContentsView({
@@ -283,7 +283,7 @@ export class DesktopBrowserHost {
         throw new Error("Unable to open another browser tab");
       state ??= { session: createBrowserSession(), tabs: new Map() };
       this.windows.set(senderId, state);
-      const tab = new BrowserTab(window, command.id, state.session, (value) => {
+      const tab = new BrowserTab(window, command.id, state.session, command.zoom ?? 100, (value) => {
         if (!frame.detached && !window.isDestroyed()) frame.send(BROWSER_EVENT_CHANNEL, value);
       });
       state.tabs.set(command.id, tab);

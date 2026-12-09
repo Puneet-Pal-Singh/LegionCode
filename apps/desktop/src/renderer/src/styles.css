@@ -736,3 +736,48 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   object-fit: contain;
   object-position: left;
 }
+
+.desktop-browser-options[data-settings="true"] { width: 270px; }
+.desktop-browser-options > .desktop-browser-options-settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+.desktop-browser-settings {
+  display: grid;
+  gap: 8px;
+  padding: 4px 5px;
+}
+
+.desktop-browser-settings header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--lc-color-border);
+}
+
+.desktop-browser-settings h2 { font-size: inherit; font-weight: 500; }
+
+.desktop-browser-settings label {
+  display: grid;
+  grid-template-columns: 1fr minmax(105px, 0.9fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.desktop-browser-settings select,
+.desktop-browser-settings > button {
+  min-width: 0;
+  min-height: 27px;
+  padding: 2px 6px;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 6px;
+  background: var(--lc-color-surface);
+  font-size: 12px;
+}
+
+.desktop-browser-settings p { color: var(--lc-color-text-secondary); font-size: 11px; }
+.desktop-browser-settings > button { justify-self: start; }

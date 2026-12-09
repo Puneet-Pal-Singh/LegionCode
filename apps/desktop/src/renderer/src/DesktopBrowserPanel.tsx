@@ -1,13 +1,14 @@
 import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, MonitorSmartphone, RotateCw, X } from "lucide-react";
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { browserAddress, type BrowserCommand, type BrowserEvent } from "../../shared/desktop-browser";
+import type { BrowserCommand, BrowserEvent } from "../../shared/desktop-browser";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { DesktopBrowserAnnotateIcon } from "./DesktopBrowserAnnotateIcon";
 import { DesktopBrowserAnnotation } from "./DesktopBrowserAnnotation";
-import { DesktopBrowserDevice, deviceDimension, type DevicePreview } from "./DesktopBrowserDevice";
+import { DesktopBrowserDevice, browserDevicePreset, deviceDimension, type DevicePreview } from "./DesktopBrowserDevice";
 import { DesktopBrowserFind } from "./DesktopBrowserFind";
 import { DesktopBrowserOptions } from "./DesktopBrowserOptions";
+import { browserDestination, readBrowserPreferences } from "./browserPreferences";
 
 type ViewBounds = Extract<BrowserCommand, { operation: "layout" }>["bounds"];
 
@@ -43,7 +44,8 @@ export function DesktopBrowserPanel({
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const deviceStage = useRef<HTMLDivElement>(null);
-  const [device, setDevice] = useState<DevicePreview | null>(null);
+  const [defaults] = useState(readBrowserPreferences);
+  const [device, setDevice] = useState<DevicePreview | null>(() => browserDevicePreset(defaults.viewport));
   const [fittedScale, setFittedScale] = useState(1);
   const optionsButton = useRef<HTMLButtonElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
@@ -79,7 +81,7 @@ export function DesktopBrowserPanel({
       }
       onTitle(id, event.title.trim() || (event.url ? new URL(event.url).hostname : "Browser"));
     });
-    void window.desktop.browser({ operation: "open", id, url: initialUrl }).catch(() => {
+    void window.desktop.browser({ operation: "open", id, url: initialUrl, zoom: defaults.zoom }).catch(() => {
       if (mounting) setConnectionError(true);
     });
     return () => {
@@ -87,7 +89,7 @@ export function DesktopBrowserPanel({
       unsubscribe();
       void window.desktop.browser({ operation: "close", id }).catch(() => {});
     };
-  }, [id, initialUrl, onTitle]);
+  }, [id, initialUrl, defaults.zoom, onTitle]);
 
   useLayoutEffect(() => {
     if (!active) {
@@ -288,9 +290,10 @@ export function DesktopBrowserPanel({
       <form className="desktop-sidebar-browser-toolbar" onSubmit={(event) => {
         event.preventDefault();
         if (browserPaused) return;
-        const requested = browserAddress(edit ?? url);
+        const provider = readBrowserPreferences().search;
+        const requested = browserDestination(edit ?? url, provider);
         if (!requested) {
-          setInputError("Enter an HTTP or HTTPS address.");
+          setInputError(provider === "none" ? "Enter an HTTP or HTTPS address." : "Enter a web address or search terms.");
           return;
         }
         setInputError(null);
@@ -313,7 +316,7 @@ export function DesktopBrowserPanel({
             <RotateCw size={16} />
           </button>
         </div>
-        <input aria-label="Browser address" placeholder="Enter a URL" value={edit ?? url} type="text"
+        <input aria-label="Browser address" placeholder={readBrowserPreferences().search === "none" ? "Enter a URL" : "Search or enter a URL"} value={edit ?? url} type="text"
           inputMode="url" autoCapitalize="off" autoComplete="off" spellCheck={false}
           readOnly={browserPaused} aria-invalid={Boolean(inputError)}
           onFocus={(event) => event.currentTarget.select()}
@@ -341,7 +344,7 @@ export function DesktopBrowserPanel({
                   closeOptions();
                 }
               }}><EllipsisVertical size={16} /></button>
-            {options ? <DesktopBrowserOptions id={optionsId} zoom={page?.zoom ?? 100}
+            {options ? <DesktopBrowserOptions id={optionsId} zoom={page?.zoom ?? defaults.zoom}
               hasAddress={Boolean(url) && !connectionError} hasPreview={hasPreview}
               onClose={closeOptions} onFind={openFind} deviceVisible={Boolean(device)} onToggleDevice={toggleDevice}
               onReload={() => { closeOptions(); send({ operation: "hard-reload", id }); }}

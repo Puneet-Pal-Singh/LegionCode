@@ -8,8 +8,14 @@ const devices = {
   Desktop: { width: 1280, height: 800, mobile: false },
 } satisfies Record<string, BrowserDeviceViewport>;
 
+export type BrowserViewportPreset = keyof typeof devices | "Fit sidebar";
+export const browserViewportPresets: readonly BrowserViewportPreset[] = ["Fit sidebar", "Phone", "Tablet", "Desktop"];
 type DevicePreset = keyof typeof devices | "Responsive";
 export type DevicePreview = BrowserDeviceViewport & { preset: DevicePreset };
+
+export function browserDevicePreset(preset: BrowserViewportPreset): DevicePreview | null {
+  return preset === "Fit sidebar" ? null : { ...devices[preset], preset };
+}
 
 export const deviceDimension = (value: number) => Math.round(Math.min(BROWSER_DEVICE_MAX, Math.max(BROWSER_DEVICE_MIN, value)));
 
