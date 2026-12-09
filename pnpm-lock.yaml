@@ -8,6 +8,9 @@ patchedDependencies:
   '@cloudflare/sandbox@0.12.3':
     hash: 6owinh4kce4qf4fgyc4tuyge24
     path: patches/@cloudflare__sandbox@0.12.3.patch
+  '@pierre/trees@1.1.1':
+    hash: f64o5brciquj3msxcdy2yc4zty
+    path: patches/@pierre__trees@1.1.1.patch
 
 importers:
 
@@ -149,7 +152,7 @@ importers:
         version: link:../../packages/sdk
       '@pierre/trees':
         specifier: 1.1.1
-        version: 1.1.1(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+        version: 1.1.1(patch_hash=f64o5brciquj3msxcdy2yc4zty)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
       '@repo/platform-protocol':
         specifier: workspace:*
         version: link:../../packages/platform-protocol
@@ -8850,7 +8853,7 @@ snapshots:
       react: 19.2.4
       react-dom: 19.2.4(react@19.2.4)
 
-  '@pierre/trees@1.1.1(react-dom@19.2.4(react@19.2.4))(react@19.2.4)':
+  '@pierre/trees@1.1.1(patch_hash=f64o5brciquj3msxcdy2yc4zty)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)':
     dependencies:
       '@pierre/theming': 1.0.2(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
       preact: 11.0.0-beta.0
