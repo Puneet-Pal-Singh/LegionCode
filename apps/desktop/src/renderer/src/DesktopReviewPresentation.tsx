@@ -7,6 +7,7 @@ import type { DiffContent, FileStatus } from "@repo/shared-types";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import { DesktopChangesToolbar, type DesktopReviewScopeControls } from "./DesktopChangesToolbar";
+import type { DesktopComparisonControls } from "./DesktopComparisonRefPicker";
 import { DesktopChangedFilesTree } from "./DesktopChangedFilesTree";
 import { isReviewTestFile } from "./desktop-diff-display";
 
@@ -44,7 +45,7 @@ export function DesktopReviewPresentation({
   onRefresh,
   emptyLabel = "No changes",
   missingDiffLabel,
-  comparisonBase,
+  comparison,
   notice,
 }: {
   controls: DesktopRightPanelControls;
@@ -61,7 +62,7 @@ export function DesktopReviewPresentation({
   onRefresh?: () => void;
   emptyLabel?: string;
   missingDiffLabel?: string;
-  comparisonBase?: string;
+  comparison?: DesktopComparisonControls;
   notice?: string;
 }) {
   const viewState = useChangesPanelViewState();
@@ -104,7 +105,7 @@ export function DesktopReviewPresentation({
       changesRailClassName="desktop-changes-review-rail"
       toolbar={
         <>
-          <DesktopChangesToolbar scope={scope} base={comparisonBase} counts={counts}
+          <DesktopChangesToolbar scope={scope} comparison={comparison} counts={counts}
             layout={viewState.diffLayout} onLayout={viewState.setDiffLayout}
             treeOpen={controls.isChangesOpen} onToggleTree={controls.onToggleChanges} onRefresh={onRefresh}
             wordWrap={viewState.wordWrap} onToggleWrap={() => viewState.setWordWrap(!viewState.wordWrap)}

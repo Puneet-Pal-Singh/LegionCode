@@ -1,3 +1,4 @@
+import { DesktopComparisonRefPicker, type DesktopComparisonControls } from "./DesktopComparisonRefPicker";
 import { useOutsideDismiss } from "@legioncode/client-ui";
 import {
   Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, Folders, FlaskConicalOff,
@@ -29,12 +30,12 @@ type DiffAction = {
 };
 
 export function DesktopChangesToolbar({
-  scope, base, counts, layout, onLayout, treeOpen, onToggleTree, onRefresh,
+  scope, comparison, counts, layout, onLayout, treeOpen, onToggleTree, onRefresh,
   wordWrap, onToggleWrap, collapsed, canToggleDiff, onToggleDiff, ignoreWhitespace, onToggleWhitespace,
   hideTests, onToggleTests,
 }: {
   scope: DesktopReviewScopeControls;
-  base?: string;
+  comparison?: DesktopComparisonControls;
   counts: { additions: number; deletions: number } | null;
   layout: Layout;
   onLayout: (layout: Layout) => void;
@@ -91,7 +92,7 @@ export function DesktopChangesToolbar({
             <ChevronDown size={13} aria-hidden="true" />
           </label>
         ) : <span>{sourceLabels[scope.value]}</span>}
-        {base ? <span className="desktop-changes-base" title={`Compared with ${base}`}>vs {base}</span> : null}
+        {comparison ? <DesktopComparisonRefPicker {...comparison} /> : null}
       </div>
       <div className="desktop-changes-actions">
         {counts ? <span className="desktop-changes-totals" aria-label={`${counts.additions} additions, ${counts.deletions} deletions`}>

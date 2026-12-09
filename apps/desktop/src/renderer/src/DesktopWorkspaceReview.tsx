@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { DesktopReview, type DesktopReviewProps } from "./DesktopReview";
 import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./DesktopReviewPresentation";
 
-type GitReviewClient = Pick<AppServerClient, "getGitStatus" | "getGitDiff">;
+type GitReviewClient = Pick<AppServerClient, "getGitStatus" | "getGitDiff" | "listGitComparisonRefs">;
 type WorkspaceRead = { git: GitStatusReady } | { error: string };
 type FileRead = { path: string; sections: { label: string; diff: DiffContent }[]; error?: boolean };
 const REVIEW_POLL_MS = 10_000;
@@ -21,19 +21,24 @@ export function DesktopWorkspaceReview({ client, workspaceId, liveAvailable, sav
   controls: DesktopReviewProps["controls"];
   scopeControls: DesktopReviewScopeControls;
 }) {
+  const [comparisonRef, setComparisonRef] = useState<string>();
   const source = scopeControls.value;
   if (source === "turn-diff" || source === "latest-turn")
     return <DesktopReview {...saved} controls={controls} scopeControls={scopeControls} />;
   if (!liveAvailable)
     return <DesktopReviewPresentation controls={controls} scopeControls={scopeControls} message="Live workspace changes are unavailable in this environment." />;
-  return <LiveWorkspaceReview key={`${workspaceId}:${source}`} client={client} workspaceId={workspaceId} controls={controls} scopeControls={scopeControls} />;
+  return <LiveWorkspaceReview key={`${workspaceId}:${source}:${comparisonRef ?? ""}`}
+    client={client} workspaceId={workspaceId} controls={controls} scopeControls={scopeControls}
+    comparisonRef={source === "branch-changes" ? comparisonRef : undefined} onComparisonRef={setComparisonRef} />;
 }
 
-function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
+function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls, comparisonRef, onComparisonRef }: {
   client: GitReviewClient;
   workspaceId: WorkspaceId;
   controls: DesktopReviewProps["controls"];
   scopeControls: DesktopReviewScopeControls;
+  comparisonRef?: string;
+  onComparisonRef: (ref?: string) => void;
 }) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
@@ -61,7 +66,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
       if (!active || inFlight || pendingPatchReads.current > 0 || document.visibilityState === "hidden") return;
       inFlight = true;
       try {
-        const status = await client.getGitStatus({ workspaceId, comparison });
+        const status = await client.getGitStatus({ workspaceId, comparison, comparisonRef });
         if (!status.gitAvailable) throw new Error("Workspace is not a Git repository.");
         if (!active) return;
         const fingerprint = JSON.stringify(status);
@@ -93,7 +98,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
       window.removeEventListener("focus", onRefresh);
       document.removeEventListener("visibilitychange", onRefresh);
     };
-  }, [client, workspaceId, revision, comparison, visible]);
+  }, [client, workspaceId, revision, comparison, comparisonRef, visible]);
 
   useEffect(() => {
     if (!visible || !path || !git) return;
@@ -111,7 +116,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
       pendingPatchReads.current += 1;
       try {
         const [unstaged, stagedDiff] = await Promise.all([
-          client.getGitDiff({ workspaceId, path, comparison, staged: false }),
+          client.getGitDiff({ workspaceId, path, comparison, comparisonRef, comparisonSnapshot: git.comparisonSnapshot, staged: false }),
           !comparison && staged ? client.getGitDiff({ workspaceId, path, staged: true }) : undefined,
         ]);
         if (!active) return;
@@ -147,7 +152,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [client, workspaceId, comparison, visible, git, path, staged, revision]);
+  }, [client, workspaceId, comparison, comparisonRef, visible, git, path, staged, revision]);
 
   const error = result && "error" in result ? result.error : undefined;
   const currentFile = fileRead?.path === path ? fileRead : null;
@@ -155,10 +160,17 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
     files={git?.files} selectedFile={selectedFile} onSelectFile={(file) => setSelectedPath(file?.path ?? null)}
     diff={comparison ? currentFile?.sections[0]?.diff : undefined}
     diffSections={!comparison && currentFile?.sections.length ? currentFile.sections : undefined}
-    comparisonBase={git?.comparisonBase} onRefresh={refresh}
+    comparison={comparison ? {
+      branch: git?.branch,
+      base: git?.comparisonBase,
+      selectedRef: comparisonRef,
+      onSelect: onComparisonRef,
+      loadRefs: () => client.listGitComparisonRefs({ workspaceId }),
+    } : undefined}
+    onRefresh={refresh}
     notice={git?.comparisonTruncated ? `Showing the first ${git.files.length.toLocaleString()} changed files.` : undefined}
     message={!result ? "Loading workspace changes…" : error} error={Boolean(error)}
-    onRetry={error ? refresh : undefined}
+    onRetry={error || currentFile?.error ? refresh : undefined}
     emptyLabel={comparison ? "No changes against the base branch." : "No uncommitted changes."}
     missingDiffLabel={currentFile?.error ? "This file’s patch could not be loaded."
       : !currentFile ? "Loading file diff…" : "No patch content is available for this file."} />;
