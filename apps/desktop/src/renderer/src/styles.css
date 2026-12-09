@@ -1148,6 +1148,15 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   --diffs-fg-number-deletion-override: #fff;
 }
 
+.desktop-diff-scroll diffs-container {
+  --diffs-bg-addition-override: #05100b;
+  --diffs-bg-deletion-override: #150806;
+  --diffs-bg-addition-number-override: var(--diffs-bg-addition-override);
+  --diffs-bg-deletion-number-override: var(--diffs-bg-deletion-override);
+  --diffs-bg-addition-emphasis-override: #163324;
+  --diffs-bg-deletion-emphasis-override: #401413;
+}
+
 @container (min-width: 640px) {
   .desktop-changes-inline { display: flex; gap: 4px; }
   .desktop-changes-menu { display: none; }
