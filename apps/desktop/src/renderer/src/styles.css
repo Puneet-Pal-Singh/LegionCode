@@ -864,6 +864,8 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   container-type: inline-size;
 }
 
+.desktop-changes-review-rail { max-width: 48%; }
+
 .desktop-changes-source,
 .desktop-changes-actions,
 .desktop-changes-layout,

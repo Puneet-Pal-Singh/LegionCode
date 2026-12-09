@@ -89,6 +89,8 @@ export function DesktopReviewPresentation({
       layout="stacked"
       canonicalTurn={canonicalTurn}
       isChangesOpen={controls.isChangesOpen}
+      changesRailPlacement="right"
+      changesRailClassName="desktop-changes-review-rail"
       toolbar={
         <>
           <DesktopChangesToolbar scope={scope} base={comparisonBase} counts={counts}
