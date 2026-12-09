@@ -1,3 +1,5 @@
+import type { TerminalOpen } from "../shared/desktop-terminal";
+import type { MessagePortMain } from "electron";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { MessageChannelMain, utilityProcess, type UtilityProcess } from "electron";
@@ -262,6 +264,11 @@ export class LocalAppServerSupervisor {
       throw new Error("Local App Server changed during the request");
     }
     return response;
+  }
+
+  connectTerminal(request: TerminalOpen, port: MessagePortMain): void {
+    if (!this.child || !this.transport || this.stopping) throw new Error("The local workspace is unavailable");
+    this.child.postMessage(request, [port]);
   }
 
   /** The pack is delivered to a private Main port, never the renderer or loopback API. */

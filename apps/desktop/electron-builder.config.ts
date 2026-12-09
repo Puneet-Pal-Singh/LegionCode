@@ -1,4 +1,5 @@
 import { Arch, type Configuration } from "electron-builder";
+import { access, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import {
   buildNativeFileHelper,
@@ -88,6 +89,12 @@ const config: Configuration = {
         }),
       );
       if (context.electronPlatformName === "darwin") {
+        const ptyRoot = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`,
+          "Contents", "Resources", "app.asar.unpacked", "node_modules", "node-pty");
+        const builtPtyHelper = join(ptyRoot, "build", "Release", "spawn-helper");
+        const ptyHelper = await access(builtPtyHelper).then(() => builtPtyHelper,
+          () => join(ptyRoot, "prebuilds", `darwin-${Arch[context.arch]}`, "spawn-helper"));
+        await chmod(ptyHelper, 0o755);
         const brokerDiagnostics = await verifyBundledHostBroker(
           join(
             context.appOutDir,
@@ -122,7 +129,7 @@ const config: Configuration = {
     }
   },
   npmRebuild: true,
-  asarUnpack: ["**/node_modules/better-sqlite3/**"],
+  asarUnpack: ["**/node_modules/better-sqlite3/**", "**/node_modules/node-pty/**"],
   directories: {
     output: "release",
   },

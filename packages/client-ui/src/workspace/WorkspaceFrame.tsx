@@ -11,6 +11,7 @@ export interface WorkspaceFrameProps {
   topBar: ReactNode;
   children: ReactNode;
   rightPanel?: ReactNode;
+  rightPanelVisible?: boolean;
   rightPanelLabel?: string;
   rightPanelWidth?: number;
   className?: string;
@@ -40,6 +41,7 @@ export function WorkspaceFrame({
   topBar,
   children,
   rightPanel,
+  rightPanelVisible = Boolean(rightPanel),
   rightPanelLabel = "Workspace details",
   rightPanelWidth,
   className,
@@ -160,10 +162,10 @@ export function WorkspaceFrame({
           ) : null}
           {topBar}
         </div>
-        <div className={`lc-workspace-body${rightPanel ? " lc-workspace-body-with-panel" : ""}`}>
+        <div className={`lc-workspace-body${rightPanel && rightPanelVisible ? " lc-workspace-body-with-panel" : ""}`}>
           <main className="lc-workspace-content">{children}</main>
           {rightPanel ? (
-            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel}>{rightPanel}</aside>
+            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel} hidden={!rightPanelVisible}>{rightPanel}</aside>
           ) : null}
         </div>
         <WorkspaceSummaryOverlay />

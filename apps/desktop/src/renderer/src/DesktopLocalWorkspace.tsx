@@ -914,11 +914,11 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
             />
           }
           rightPanel={
-            active && rightPanelOpen ? (
+            active ? (
               <DesktopRightPanel
-                headerWidth={rightPanelWidth}
+                visible={rightPanelOpen}
                 changesRequestId={changesRequestId}
-                onResize={(delta) => setRightPanelWidth((width) => clampRightSidebarWidth(width + delta))}
+                onResize={(width) => setRightPanelWidth(clampRightSidebarWidth(width))}
                 workspace={workspace}
                 threadId={selectedThread?.id ?? null}
                 review={
@@ -1013,8 +1013,9 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               />
             ) : undefined
           }
+          rightPanelVisible={rightPanelOpen}
           rightPanelWidth={rightPanelWidth}
-          rightPanelLabel="Files and saved turn review"
+          rightPanelLabel="Right sidebar"
         >
           <WorkspaceSummaryLayout>
           {workspace?.readiness === "ready" &&

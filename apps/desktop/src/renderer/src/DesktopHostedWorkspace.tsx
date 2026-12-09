@@ -276,9 +276,9 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
         rightPanel={active && rightOpen ? <DesktopHostedRightPanel review={selectedReview}
-          width={rightWidth} onClose={() => setRightOpen(false)}
-          onResize={(delta) => setRightWidth((width) => clampRightSidebarWidth(width + delta))} /> : undefined}
-        rightPanelWidth={rightWidth} rightPanelLabel="Saved cloud turn review">
+          onClose={() => setRightOpen(false)}
+          onResize={(width) => setRightWidth(clampRightSidebarWidth(width))} /> : undefined}
+        rightPanelWidth={rightWidth} rightPanelLabel="Right sidebar">
         <WorkspaceSummaryLayout>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="mx-auto max-h-[40%] w-full max-w-4xl shrink-0 space-y-2 overflow-y-auto px-3 pt-3 empty:hidden sm:px-6">

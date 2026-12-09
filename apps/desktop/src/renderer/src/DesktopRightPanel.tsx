@@ -1,13 +1,13 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
-import {
-  Resizer,
-  ReviewDialogFrame,
-  ReviewDialogCloseButton,
-  WorkspaceSurfaceHeader,
-  WorkspaceSidebarHeader,
-} from "@legioncode/client-ui";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
+import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
+import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
+import { LOCAL_TERMINAL_LIMIT } from "../../shared/desktop-terminal";
+
+const DesktopTerminalPanel = lazy(async () => ({
+  default: (await import("./DesktopTerminalPanel")).DesktopTerminalPanel,
+}));
 
 export interface DesktopRightPanelControls {
   isReviewVisible?: boolean;
@@ -15,6 +15,7 @@ export interface DesktopRightPanelControls {
   onSelectFile: (path: string) => void;
   isChangesOpen: boolean;
   onToggleChanges: () => void;
+  fileFilter?: { query: string; onChange: (query: string) => void };
   isFilesOpen: boolean;
   onToggleFiles: () => void;
 }
@@ -43,231 +44,127 @@ export interface DesktopRightPanelProps {
     content: (controls: DesktopRightPanelControls) => ReactNode;
   };
   filesUnavailableReason: string;
+  visible: boolean;
   onClose?: () => void;
-  onResize?: (delta: number) => void;
-  headerWidth?: number;
+  onResize?: (width: number) => void;
   changesRequestId?: number;
 }
 
-// Match the shared frame's full-width right-panel breakpoint.
-const COMPACT_RIGHT_PANEL_QUERY = "(max-width: 767px)";
+/** The sidebar owns presentation state. Its adapters own file and diff reads. */
+export function DesktopRightPanel(props: DesktopRightPanelProps) {
+  return <ScopedRightPanel key={JSON.stringify([
+    props.workspace?.workspaceId,
+    props.workspace?.grantedAt,
+    props.workspace?.readiness,
+  ])} {...props} />;
+}
 
-/** Shared Web presentation; grant identity and all reads stay in Desktop's SDK adapters. */
-export function DesktopRightPanel({
-  workspace,
-  threadId,
-  review,
-  files,
-  filesUnavailableReason,
-  onClose,
-  onResize,
-  headerWidth,
-  changesRequestId = 0,
+function ScopedRightPanel({
+  workspace, threadId, review, files, filesUnavailableReason, visible, onClose, onResize, changesRequestId = 0,
 }: DesktopRightPanelProps) {
-  const [isCompact, setIsCompact] = useState(
-    () => typeof window !== "undefined" && window.matchMedia(COMPACT_RIGHT_PANEL_QUERY).matches,
-  );
-  useEffect(() => {
-    const query = window.matchMedia(COMPACT_RIGHT_PANEL_QUERY);
-    const update = (event: MediaQueryListEvent): void => setIsCompact(event.matches);
-    setIsCompact(query.matches);
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  const [isViewingContent, setIsViewingContent] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [hasFilesTab, setHasFilesTab] = useState(false);
-  const [isFilesOpen, setIsFilesOpen] = useState(true);
-  const [isChangesOpen, setIsChangesOpen] = useState(false);
-  useEffect(() => {
-    if (changesRequestId === 0) return;
-    setIsViewingContent(false);
-    setIsChangesOpen(true);
-  }, [changesRequestId]);
-  const fileScope = JSON.stringify([
-    workspace?.workspaceId,
-    workspace?.grantedAt,
-    workspace?.readiness,
-  ]);
-  const [fileSelection, setFileSelection] = useState<{
-    scope: string;
-    path: string;
-  } | null>(null);
-  const selectedPath =
-    fileSelection?.scope === fileScope ? fileSelection.path : null;
-  useLayoutEffect(() => {
-    setFileSelection(null);
-  }, [fileScope]);
-  useEffect(() => {
-    setIsExpanded(false);
-  }, [fileScope, threadId]);
   const workspaceReady = workspace?.readiness === "ready";
-  const matchingReview =
-    workspaceReady &&
-    review &&
+  const matchingReview = workspaceReady && review &&
     review.scope.workspaceId === workspace.workspaceId &&
     review.scope.threadId === threadId &&
     review.scope.grantedAt === workspace.grantedAt &&
     review.scope.readiness === workspace.readiness &&
     (!review.selection ||
-      (review.selection.workspaceId === workspace.workspaceId &&
-        review.selection.threadId === threadId))
-      ? review
-      : null;
-  const matchingFiles =
-    workspaceReady &&
-    files &&
+      (review.selection.workspaceId === workspace.workspaceId && review.selection.threadId === threadId))
+    ? review : null;
+  const matchingFiles = workspaceReady && files &&
     files.workspaceId === workspace.workspaceId &&
     files.grantedAt === workspace.grantedAt &&
     files.readiness === workspace.readiness
-      ? files
-      : null;
+    ? files : null;
+
+  const { tabs, activeId, selectTab, addTab, closeTab, openTool, openChanges } =
+    useDesktopSidebarTabs(changesRequestId !== 0 || Boolean(matchingReview?.selection));
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [fileQuery, setFileQuery] = useState("");
+  const [filesOpen, setFilesOpen] = useState(true);
+  const [changesOpen, setChangesOpen] = useState(true);
 
   useEffect(() => {
-    if (matchingReview?.selection) setIsViewingContent(false);
-  }, [matchingReview?.selection]);
+    if (changesRequestId === 0) return;
+    openChanges();
+    setChangesOpen(true);
+  }, [changesRequestId, openChanges]);
+  useEffect(() => {
+    if (matchingReview?.selection) openChanges();
+  }, [matchingReview?.selection, openChanges]);
 
+  function openFiles() {
+    openTool({ id: "files", kind: "files", title: "Files" });
+    setFilesOpen(true);
+  }
+
+  const terminalCount = useRef(0);
+  const canOpenTerminal = workspaceReady && tabs.filter((tab) => tab.kind === "terminal").length < LOCAL_TERMINAL_LIMIT;
+  const openTerminal = canOpenTerminal ? () => {
+    const index = ++terminalCount.current;
+    openTool({ id: crypto.randomUUID(), kind: "terminal", title: index === 1 ? "Terminal" : `Terminal ${index}` });
+  } : undefined;
+  const viewingFiles = activeId === "files";
   const controls: DesktopRightPanelControls = {
-    isReviewVisible: !isViewingContent,
+    isReviewVisible: visible && activeId === "changes",
     selectedPath,
     onSelectFile: (path) => {
-      setFileSelection({ scope: fileScope, path });
-      setHasFilesTab(true);
-      setIsViewingContent(true);
+      setSelectedPath(path);
+      openFiles();
     },
-    isChangesOpen,
-    onToggleChanges: () => setIsChangesOpen((open) => !open),
-    isFilesOpen: isViewingContent && isFilesOpen,
+    fileFilter: { query: fileQuery, onChange: setFileQuery },
+    isChangesOpen: changesOpen,
+    onToggleChanges: () => setChangesOpen((open) => !open),
+    isFilesOpen: viewingFiles && filesOpen,
     onToggleFiles: () => {
-      setHasFilesTab(true);
-      setIsViewingContent(true);
-      setIsFilesOpen((open) => (isViewingContent ? !open : true));
+      if (viewingFiles) setFilesOpen((open) => !open);
+      else openFiles();
     },
   };
-  const openFiles = () => {
-    setHasFilesTab(true);
-    setIsViewingContent(true);
-    setIsFilesOpen(true);
-  };
+  const status = (message: string) => <p role="status" className="p-4 text-sm text-zinc-400">{message}</p>;
+  const workspaceStatus = !workspace
+    ? "Choose a project to use workspace tools."
+    : !workspaceReady ? "Restore workspace access to use workspace tools." : null;
 
-  const contentTabs = hasFilesTab
-    ? [
-        {
-          id: "files",
-          kind: selectedPath ? ("file" as const) : ("empty" as const),
-          path: selectedPath ?? "Open file",
-        },
-      ]
-    : [];
-  const headerActions = {
-    contentTabs,
-    activeContentTabId: isViewingContent ? "files" : null,
-    onSelectReview: () => setIsViewingContent(false),
-    onSelectContent: (_id: string) => setIsViewingContent(true),
-    onCloseContent: (_id: string) => {
-      setFileSelection(null);
-      setHasFilesTab(false);
-      setIsViewingContent(false);
-      setIsFilesOpen(false);
-    },
-    onOpenFiles: openFiles,
-    onOpenChanges: () => {
-      setIsViewingContent(false);
-      setIsChangesOpen(true);
-    },
-  };
-  const content = (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div
-        hidden={!isViewingContent}
-        className="relative h-full min-h-0 flex-1 overflow-hidden"
-      >
-        {matchingFiles ? (
-          <div
-            className="h-full min-h-0"
-            key={`${matchingFiles.workspaceId}:${matchingFiles.grantedAt}:${matchingFiles.readiness}`}
-          >
-            {matchingFiles.content(controls)}
-          </div>
-        ) : (
-          <p role="status" className="p-4 text-sm text-zinc-400">
-            {!workspace
-              ? "Choose a folder and grant workspace access to browse files."
-              : !workspaceReady
-                ? "Restore workspace access to browse files."
-                : `Workspace file browsing unavailable: ${filesUnavailableReason}`}
-          </p>
-        )}
-      </div>
-      <div
-        hidden={isViewingContent}
-        className="relative h-full min-h-0 flex-1 overflow-hidden"
-      >
-        {!workspace ? (
-          <p role="status" className="p-4 text-sm text-zinc-400">
-            Choose a folder and grant workspace access to review saved changes.
-          </p>
-        ) : !workspaceReady ? (
-          <p role="status" className="p-4 text-sm text-zinc-400">
-            Restore workspace access to review saved changes.
-          </p>
-        ) : !matchingReview ? (
-          <p role="status" className="p-4 text-sm text-zinc-400">
-            Select a settled turn in this thread to review its saved changes.
-          </p>
-        ) : (
-          <div
-            className="h-full min-h-0"
-            key={`${matchingReview.scope.workspaceId}:${matchingReview.scope.grantedAt}:${matchingReview.scope.readiness}:${matchingReview.scope.threadId}`}
-          >
-            {matchingReview.content(controls)}
-          </div>
-        )}
-      </div>
-    </div>
-  );
   return (
-    <>
-      {/* Keep pane chrome above the topbar and below app dialogs; expanded review is a sibling. */}
-      <aside
-        aria-label="Workspace files and review"
-        className="relative isolate z-30 flex h-full min-h-0 min-w-0 flex-col border-l border-zinc-800 bg-[#111113] text-zinc-200"
-      >
-        {onResize ? <Resizer side="right" onResize={onResize} /> : null}
-        <WorkspaceSidebarHeader
-          {...headerActions}
-          isViewingContent={isViewingContent}
-          position={isCompact ? "inline" : "fixed"}
-          sidebarWidth={isCompact ? "100%" : headerWidth}
-          onCloseReview={onClose}
-          onCloseSidebar={onClose}
-          onExpand={() => setIsExpanded(true)}
-        />
-        {isExpanded ? null : content}
-      </aside>
-      {isExpanded ? (
-        <ReviewDialogFrame isOpen onClose={() => setIsExpanded(false)}>
-          {({ titleId, closeButtonRef }) => (
-            <>
-              <WorkspaceSurfaceHeader
-                {...headerActions}
-                variant="fullscreen"
-                id={titleId}
-                ariaLabel="Review workspace tabs"
-                reviewActive={!isViewingContent}
-                addTabLabel="Files"
-                trailingActions={
-                  <ReviewDialogCloseButton
-                    buttonRef={closeButtonRef}
-                    onClose={() => setIsExpanded(false)}
-                  />
-                }
-              />
-              {content}
-            </>
-          )}
-        </ReviewDialogFrame>
-      ) : null}
-    </>
+    <DesktopSidebarFrame
+      tabs={tabs.map((tab) => tab.kind === "files" && selectedPath
+        ? { ...tab, title: selectedPath.split("/").at(-1) ?? "Files" }
+        : tab)}
+      activeId={activeId}
+      onSelectTab={selectTab}
+      onAddTab={addTab}
+      onCloseTab={(id) => {
+        if (id === "files") {
+          setSelectedPath(null);
+          setFileQuery("");
+        }
+        closeTab(id);
+      }}
+      visible={visible}
+      onClose={onClose}
+      onResize={onResize}
+      onSearchFiles={matchingFiles ? (query) => { setFileQuery(query); openFiles(); } : undefined}
+      actions={{ terminal: openTerminal, files: openFiles, changes: openChanges }}
+    >
+      {(tab) => {
+        if (tab.kind === "terminal" && workspaceReady) {
+          return <Suspense fallback={status("Loading terminal…")}>
+            <DesktopTerminalPanel workspace={workspace} />
+          </Suspense>;
+        }
+        if (tab.kind === "files") {
+          return matchingFiles?.content(controls) ?? status(workspaceStatus ?? filesUnavailableReason);
+        }
+        if (tab.kind === "changes") {
+          return matchingReview ? (
+            <div className="h-full min-h-0" key={threadId}>
+              {matchingReview.content(controls)}
+            </div>
+          ) : status(workspaceStatus ?? "Changes are unavailable for this project.");
+        }
+        return null;
+      }}
+    </DesktopSidebarFrame>
   );
 }

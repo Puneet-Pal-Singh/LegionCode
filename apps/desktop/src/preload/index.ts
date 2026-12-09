@@ -1,3 +1,4 @@
+import { TERMINAL_COMMAND_CHANNEL, TERMINAL_EVENT_CHANNEL, TerminalCommandSchema, TerminalEventSchema } from "../shared/desktop-terminal";
 import { contextBridge, ipcRenderer } from "electron";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema, HostedAccountSnapshotSchema } from "../shared/hosted-account";
 import {
@@ -51,6 +52,15 @@ const BuildInfoSchema = z
   .strict();
 
 const desktopApi: DesktopApi = {
+  terminal: async (command) => { await ipcRenderer.invoke(TERMINAL_COMMAND_CHANNEL, TerminalCommandSchema.parse(command)); },
+  onTerminalEvent: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      const result = TerminalEventSchema.safeParse(value);
+      if (result.success) listener(result.data);
+    };
+    ipcRenderer.on(TERMINAL_EVENT_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(TERMINAL_EVENT_CHANNEL, handler);
+  },
   hostedAccount: async (command) => HostedAccountSnapshotSchema.parse(
     await ipcRenderer.invoke(HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema.parse(command)),
   ),

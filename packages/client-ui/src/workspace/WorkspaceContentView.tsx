@@ -21,6 +21,7 @@ interface WorkspaceContentViewProps {
   onToggleFiles: () => void;
   openActions?: ReactNode;
   filesRail?: ReactNode;
+  filesRailMinWidth?: number;
   railPlacement?: "inline" | "overlay";
   contentOverride?: ReactNode;
   pathOverride?: string;
@@ -35,6 +36,7 @@ export function WorkspaceContentView({
   onToggleFiles,
   openActions,
   filesRail,
+  filesRailMinWidth,
   railPlacement = "overlay",
   contentOverride,
   pathOverride,
@@ -106,7 +108,7 @@ export function WorkspaceContentView({
           )}
         </div>
         {filesOpen && railPlacement === "inline" ? (
-          <ResizableWorkspaceRail placement="right" className="bg-[#111113]">
+          <ResizableWorkspaceRail placement="right" minWidth={filesRailMinWidth} className="bg-[#111113]">
             {filesRail}
           </ResizableWorkspaceRail>
         ) : null}

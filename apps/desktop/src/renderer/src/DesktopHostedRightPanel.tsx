@@ -1,11 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Resizer,
-  ReviewDialogCloseButton,
-  ReviewDialogFrame,
-  WorkspaceSidebarHeader,
-  WorkspaceSurfaceHeader,
-} from "@legioncode/client-ui";
+import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
+import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
 import { buildDiffContentFromTurnDiff, type TurnDiffPayload } from "@legioncode/sdk";
 import type { DesktopHostedReviewTurn } from "./DesktopHostedConversation";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
@@ -14,8 +9,7 @@ import { DesktopReviewPresentation } from "./DesktopReviewPresentation";
 export interface DesktopHostedRightPanelProps {
   readonly review: DesktopHostedReviewTurn | null;
   readonly onClose: () => void;
-  readonly onResize?: (delta: number) => void;
-  readonly width?: number;
+  readonly onResize?: (width: number) => void;
   readonly active?: boolean;
 }
 type TurnRead = {
@@ -26,26 +20,18 @@ type TurnRead = {
 
 /** Saved captured review only. No checkout, local grant or Git mutation authority. */
 export function DesktopHostedRightPanel({
-  review, onClose, onResize, width, active = true,
+  review, onClose, onResize, active = true,
 }: DesktopHostedRightPanelProps) {
-  const [isCompact, setIsCompact] = useState(() => window.matchMedia("(max-width: 767px)").matches);
-  useEffect(() => {
-    const query = window.matchMedia("(max-width: 767px)");
-    const update = () => setIsCompact(query.matches);
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  const [expanded, setExpanded] = useState(false);
+  const { tabs, activeId, selectTab, closeTab, addTab, openChanges } = useDesktopSidebarTabs(Boolean(review));
   const [changesOpen, setChangesOpen] = useState(true);
   const [selection, setSelection] = useState<{ review: DesktopHostedReviewTurn; path: string } | null>(null);
   const selectedFile = review?.files.find((file) => selection?.review === review && file.path === selection.path)
     ?? review?.files[0] ?? null;
   const [revision, setRevision] = useState(0);
   const [read, setRead] = useState<TurnRead | null>(null);
-  const current = useRef({ review, active, onClose, onResize });
-  current.current = { review, active, onClose, onResize };
-  useEffect(() => { setExpanded(false); }, [review, active]);
+  const current = useRef({ review, active });
+  current.current = { review, active };
+  useEffect(() => { if (review) openChanges(); }, [review, openChanges]);
   useEffect(() => {
     if (!active || !review || review.error || review.files.length === 0) return;
     let reading = true;
@@ -79,11 +65,8 @@ export function DesktopHostedRightPanel({
     if (!source.active || !source.review?.files.some((file) => file.path === path)) return;
     setSelection({ review: source.review, path });
   };
-  // Files here means the immutable file list of this captured reply, never the live checkout.
-  const openCapturedFiles = () => { if (current.current.active) setChangesOpen(true); };
-  const close = () => { if (current.current.active) current.current.onClose(); };
   const controls: DesktopRightPanelControls = {
-    isReviewVisible: true,
+    isReviewVisible: activeId === "changes",
     selectedPath: selectedFile?.path ?? null,
     onSelectFile: selectPath,
     isChangesOpen: changesOpen,
@@ -91,15 +74,7 @@ export function DesktopHostedRightPanel({
     isFilesOpen: changesOpen,
     onToggleFiles: () => setChangesOpen((open) => !open),
   };
-  const header = {
-    contentTabs: [], activeContentTabId: null,
-    onSelectReview: openCapturedFiles,
-    onSelectContent: openCapturedFiles,
-    onCloseContent: () => setChangesOpen(false),
-    onOpenFiles: openCapturedFiles,
-    onOpenChanges: openCapturedFiles,
-  };
-  const content = <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+  const content = (
     <DesktopReviewPresentation
       controls={controls}
       canonicalTurn={review !== null}
@@ -112,32 +87,12 @@ export function DesktopHostedRightPanel({
       onRetry={readError ? () => setRevision((value) => value + 1) : undefined}
       emptyLabel="No saved changes in this reply."
     />
-  </div>;
-  return <>
-    <aside aria-label="Saved cloud turn review"
-      className="relative isolate z-30 flex h-full min-h-0 min-w-0 flex-col border-l border-zinc-800 bg-[#111113] text-zinc-200">
-      {onResize ? <Resizer side="right" onResize={(delta) => {
-        if (current.current.active) current.current.onResize?.(delta);
-      }} /> : null}
-      <WorkspaceSidebarHeader {...header}
-        sidebarWidth={isCompact ? "100%" : width}
-        position={isCompact ? "inline" : "fixed"}
-        isViewingContent={false}
-        onCloseReview={close}
-        onCloseSidebar={close}
-        onExpand={() => setExpanded(true)}
-      />
-      {expanded ? null : content}
-    </aside>
-    <ReviewDialogFrame isOpen={expanded} onClose={() => setExpanded(false)}>
-      {({ titleId, closeButtonRef }) => <>
-        <WorkspaceSurfaceHeader {...header}
-          variant="fullscreen" id={titleId} ariaLabel="Saved cloud review tabs"
-          reviewActive addTabLabel="Saved reply files"
-          trailingActions={<ReviewDialogCloseButton buttonRef={closeButtonRef} onClose={() => setExpanded(false)} />}
-        />
-        {content}
-      </>}
-    </ReviewDialogFrame>
-  </>;
+  );
+  return (
+    <DesktopSidebarFrame tabs={tabs} activeId={activeId}
+      onSelectTab={selectTab} onCloseTab={closeTab} onAddTab={addTab}
+      onResize={onResize} onClose={onClose} actions={{ changes: openChanges }}>
+      {() => content}
+    </DesktopSidebarFrame>
+  );
 }
