@@ -60,6 +60,8 @@ export type WorkspaceSelection = {
 
 export type DesktopApi = {
   browser(command: BrowserCommand): Promise<void>;
+  captureBrowser(id: string): Promise<string>;
+  saveBrowserScreenshot(id: string, png: string): Promise<boolean>;
   onBrowserEvent(listener: (event: BrowserEvent) => void): () => void;
   terminal(command: TerminalCommand): Promise<void>;
   onTerminalEvent(listener: (event: TerminalEvent) => void): () => void;

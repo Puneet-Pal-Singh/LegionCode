@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { BrowserWindow, session, WebContentsView, type IpcMainInvokeEvent, type Session } from "electron";
+import { writeFile } from "node:fs/promises";
+import { BrowserWindow, dialog, session, WebContentsView, type IpcMainInvokeEvent, type Session } from "electron";
 import {
-  BROWSER_EVENT_CHANNEL, BROWSER_TAB_LIMIT, BrowserCommandSchema, BrowserUrlSchema,
+  BROWSER_EVENT_CHANNEL, BROWSER_TAB_LIMIT, BrowserCommandSchema, BrowserScreenshotSchema, BrowserUrlSchema,
   type BrowserCommand, type BrowserEvent,
 } from "../shared/desktop-browser";
 
@@ -134,6 +135,28 @@ class BrowserTab {
     this.publish();
   }
 
+  async capture(): Promise<string> {
+    if (this.closed || !this.url || this.error || this.loading) throw new Error("Preview is unavailable");
+    const image = await this.view.webContents.capturePage(undefined, { stayHidden: true });
+    if (image.isEmpty()) throw new Error("Preview is unavailable");
+    return BrowserScreenshotSchema.parse(image.toDataURL());
+  }
+
+  async saveScreenshot(png: string): Promise<boolean> {
+    const bytes = Buffer.from(png.slice("data:image/png;base64,".length), "base64");
+    if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+      throw new Error("Invalid screenshot");
+    }
+    const result = await dialog.showSaveDialog(this.window, {
+      title: "Save preview screenshot",
+      defaultPath: "preview.png",
+      filters: [{ name: "PNG image", extensions: ["png"] }],
+    });
+    if (result.canceled || !result.filePath) return false;
+    await writeFile(result.filePath, bytes);
+    return true;
+  }
+
   layout(bounds: BrowserBounds): void {
     this.bounds = bounds;
     if (this.closed || this.window.isDestroyed() || !bounds || this.error || !this.url) {
@@ -163,7 +186,7 @@ type BrowserWindowState = { session: Session; tabs: Map<string, BrowserTab> };
 export class DesktopBrowserHost {
   private readonly windows = new Map<number, BrowserWindowState>();
 
-  dispatch(event: IpcMainInvokeEvent, input: unknown): void {
+  dispatch(event: IpcMainInvokeEvent, input: unknown): void | Promise<string | boolean> {
     const command = BrowserCommandSchema.parse(input);
     const senderId = event.sender.id;
     let state = this.windows.get(senderId);
@@ -197,6 +220,8 @@ export class DesktopBrowserHost {
       case "hard-reload": tab.reload(true); break;
       case "devtools": tab.openDevTools(); break;
       case "zoom": tab.setZoom(command.percent); break;
+      case "capture": return tab.capture();
+      case "save-screenshot": return tab.saveScreenshot(command.png);
       case "close": tab.close(); state.tabs.delete(command.id); break;
     }
   }

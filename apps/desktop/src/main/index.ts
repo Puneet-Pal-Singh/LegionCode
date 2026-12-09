@@ -162,7 +162,7 @@ function handleNativeInvoke<T>(
 
 handleNativeInvoke(BROWSER_COMMAND_CHANNEL, (event, command) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
-  browser.dispatch(event, command);
+  return browser.dispatch(event, command);
 });
 
 handleNativeInvoke(TERMINAL_COMMAND_CHANNEL, (event, command) => {

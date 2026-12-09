@@ -9,6 +9,7 @@ export const BROWSER_ZOOM_MAX = 200;
 const zoomPercent = z.number().int().min(BROWSER_ZOOM_MIN).max(BROWSER_ZOOM_MAX);
 
 const id = z.string().uuid();
+export const BrowserScreenshotSchema = z.string().max(28_000_000).startsWith("data:image/png;base64,");
 export const BrowserUrlSchema = z.string().max(4_096).refine((value) => {
   try {
     const url = new URL(value);
@@ -48,6 +49,8 @@ export const BrowserCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("hard-reload"), id }).strict(),
   z.object({ operation: z.literal("devtools"), id }).strict(),
   z.object({ operation: z.literal("zoom"), id, percent: zoomPercent }).strict(),
+  z.object({ operation: z.literal("capture"), id }).strict(),
+  z.object({ operation: z.literal("save-screenshot"), id, png: BrowserScreenshotSchema }).strict(),
   z.object({ operation: z.literal("close"), id }).strict(),
 ]);
 
