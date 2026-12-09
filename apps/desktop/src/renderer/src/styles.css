@@ -200,6 +200,18 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   .desktop-sidebar-tab-bar { min-height: 3rem; }
 }
 
+.desktop-sidebar-terminal {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: 100%;
+  min-height: 0;
+  padding: 8px;
+}
+
+.desktop-sidebar-terminal-screen { flex: 1; min-width: 0; min-height: 0; }
+.desktop-sidebar-terminal-status { padding: 0 4px 4px; color: var(--lc-color-text-secondary); }
+
 .desktop-workspace-frame:has(.desktop-sidebar-panel[data-expanded="true"])
   :is(.lc-workspace-topbar, .lc-workspace-content, .lc-workspace-sidebar) {
   visibility: hidden;

@@ -1,8 +1,13 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
 import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
+import { LOCAL_TERMINAL_LIMIT } from "../../shared/desktop-terminal";
+
+const DesktopTerminalPanel = lazy(async () => ({
+  default: (await import("./DesktopTerminalPanel")).DesktopTerminalPanel,
+}));
 
 export interface DesktopRightPanelControls {
   isReviewVisible?: boolean;
@@ -93,6 +98,12 @@ function ScopedRightPanel({
     setFilesOpen(true);
   }
 
+  const terminalCount = useRef(0);
+  const canOpenTerminal = workspaceReady && tabs.filter((tab) => tab.kind === "terminal").length < LOCAL_TERMINAL_LIMIT;
+  const openTerminal = canOpenTerminal ? () => {
+    const index = ++terminalCount.current;
+    openTool({ id: crypto.randomUUID(), kind: "terminal", title: index === 1 ? "Terminal" : `Terminal ${index}` });
+  } : undefined;
   const viewingFiles = activeId === "files";
   const controls: DesktopRightPanelControls = {
     isReviewVisible: visible && activeId === "changes",
@@ -134,9 +145,14 @@ function ScopedRightPanel({
       onClose={onClose}
       onResize={onResize}
       onSearchFiles={matchingFiles ? (query) => { setFileQuery(query); openFiles(); } : undefined}
-      actions={{ files: openFiles, changes: openChanges }}
+      actions={{ terminal: openTerminal, files: openFiles, changes: openChanges }}
     >
       {(tab) => {
+        if (tab.kind === "terminal" && workspaceReady) {
+          return <Suspense fallback={status("Loading terminal…")}>
+            <DesktopTerminalPanel workspace={workspace} />
+          </Suspense>;
+        }
         if (tab.kind === "files") {
           return matchingFiles?.content(controls) ?? status(workspaceStatus ?? filesUnavailableReason);
         }
