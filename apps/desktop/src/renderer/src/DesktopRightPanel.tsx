@@ -88,12 +88,11 @@ function ScopedRightPanel({
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [fileQuery, setFileQuery] = useState("");
   const [filesOpen, setFilesOpen] = useState(true);
-  const [changesOpen, setChangesOpen] = useState(true);
+  const [changesOpen, setChangesOpen] = useState(false);
 
   useEffect(() => {
     if (changesRequestId === 0) return;
     openChanges();
-    setChangesOpen(true);
   }, [changesRequestId, openChanges]);
   function openFiles() {
     openTool({ id: "files", kind: "files", title: "Files" });

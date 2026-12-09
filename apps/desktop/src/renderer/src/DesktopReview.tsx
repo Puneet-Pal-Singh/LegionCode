@@ -8,7 +8,7 @@ import type {
   TurnId,
   WorkspaceId,
 } from "@repo/platform-protocol";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./DesktopReviewPresentation";
 import type { DesktopSavedReviewRead } from "./useDesktopSavedReviewSelection";
 
@@ -105,15 +105,17 @@ function SelectedTurnReview({
 }: Pick<DesktopReviewProps, "read" | "onRetry" | "controls" | "scopeControls">) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const savedDiff = read.status === "ready" ? read.diff : null;
-  const files = savedDiff?.files.map((file) => ({
+  const files = useMemo(() => savedDiff?.files.map((file) => ({
     path: file.path,
     status: file.status === "copied" || file.status === "unchanged"
       ? "modified" as const : file.status,
     additions: file.additions,
     deletions: file.deletions,
     isStaged: false,
-  })) ?? [];
-  const selectedFile = files.find((file) => file.path === selectedPath) ?? files[0] ?? null;
+  })) ?? [], [savedDiff]);
+  const selectedFile = files.find((file) => file.path === selectedPath) ?? null;
+  const diff = useMemo(() => savedDiff && selectedPath
+    ? buildDiffContentFromTurnDiff(savedDiff, selectedPath) : null, [savedDiff, selectedPath]);
   const message = read.status === "idle" || read.status === "loading"
     ? "Loading saved turn changes…"
     : read.status === "error" ? "Saved turn changes could not be loaded."
@@ -125,8 +127,8 @@ function SelectedTurnReview({
       canonicalTurn
       files={files}
       selectedFile={selectedFile}
-      onSelectFile={(file) => setSelectedPath(file.path)}
-      diff={savedDiff && selectedFile ? buildDiffContentFromTurnDiff(savedDiff, selectedFile.path) : null}
+      onSelectFile={(file) => setSelectedPath(file?.path ?? null)}
+      diff={diff}
       message={message}
       error={read.status === "error"}
       onRetry={read.status === "error" ? onRetry : undefined}

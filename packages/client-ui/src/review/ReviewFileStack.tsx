@@ -13,6 +13,7 @@ interface ReviewFileStackProps<TFile extends ReviewFileStatus> {
   allCollapsed: boolean;
   renderScrollContainer?: (children: ReactNode, className: string) => ReactNode;
   revealSelection?: boolean;
+  onToggleFile?: (file: TFile) => void;
 }
 
 export function ReviewFileStack<TFile extends ReviewFileStatus>({
@@ -24,9 +25,10 @@ export function ReviewFileStack<TFile extends ReviewFileStatus>({
   allCollapsed,
   renderScrollContainer,
   revealSelection = false,
+  onToggleFile,
 }: ReviewFileStackProps<TFile>) {
   const [collapsedPath, setCollapsedPath] = useState<string | null>(null);
-  const selectedPath = selectedFile?.path ?? files[0]?.path ?? null;
+  const selectedPath = selectedFile?.path ?? (onToggleFile ? null : files[0]?.path ?? null);
 
   if (files.length === 0) {
     return (
@@ -37,6 +39,10 @@ export function ReviewFileStack<TFile extends ReviewFileStatus>({
   }
 
   const handleSelect = (file: TFile) => {
+    if (onToggleFile) {
+      onToggleFile(file);
+      return;
+    }
     if (file.path === selectedPath) {
       setCollapsedPath((previous) =>
         previous === file.path ? null : file.path,

@@ -1,0 +1,59 @@
+import { TreeFilter } from "@legioncode/client-ui";
+import { prepareFileTreeInput, type FileTreeBatchOperation } from "@pierre/trees";
+import { FileTree, useFileTree } from "@pierre/trees/react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import type { DesktopReviewFile } from "./DesktopReviewPresentation";
+
+export function DesktopChangedFilesTree({ files, selectedPath, onSelect, emptyLabel }: {
+  files: readonly DesktopReviewFile[];
+  selectedPath: string | null;
+  onSelect: (file: DesktopReviewFile) => void;
+  emptyLabel: string;
+}) {
+  const [query, setQuery] = useState("");
+  const search = useDeferredValue(query.trim());
+  const byPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
+  const [prepared] = useState(() => prepareFileTreeInput(files.map((file) => file.path)));
+  const status = useMemo(() => files.map(({ path, status }) => ({ path, status })), [files]);
+  const current = useRef({ byPath, onSelect, selectedPath });
+  useEffect(() => { current.current = { byPath, onSelect, selectedPath }; }, [byPath, onSelect, selectedPath]);
+  const { model } = useFileTree({
+    preparedInput: prepared,
+    gitStatus: status,
+    initialExpansion: "closed",
+    fileTreeSearchMode: "hide-non-matches",
+    search: false,
+    itemHeight: 26,
+    onSelectionChange: ([path]) => {
+      const file = path && current.current.byPath.get(path);
+      if (file && path !== current.current.selectedPath) current.current.onSelect(file);
+    },
+  });
+  const previous = useRef(byPath);
+  useEffect(() => {
+    if (previous.current === byPath) return;
+    const operations: FileTreeBatchOperation[] = [];
+    for (const path of previous.current.keys()) if (!byPath.has(path)) operations.push({ type: "remove", path });
+    for (const path of byPath.keys()) if (!previous.current.has(path)) operations.push({ type: "add", path });
+    if (operations.length) model.batch(operations);
+    model.setGitStatus(status);
+    previous.current = byPath;
+  }, [model, byPath, status]);
+  useEffect(() => { model.setSearch(search || null); }, [model, search]);
+  useEffect(() => {
+    for (const path of model.getSelectedPaths()) {
+      if (selectedPath !== path) model.getItem(path)?.deselect();
+    }
+    if (selectedPath && byPath.has(selectedPath) && !model.getSelectedPaths().includes(selectedPath)) {
+      model.getItem(selectedPath)?.select();
+    }
+  }, [model, selectedPath, byPath]);
+
+  return (
+    <div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
+      <TreeFilter value={query} onChange={setQuery} />
+      {files.length ? <FileTree model={model} className="desktop-file-tree" aria-label="Changed files tree" />
+        : <p role="status" className="desktop-file-tree-status">{emptyLabel}</p>}
+    </div>
+  );
+}

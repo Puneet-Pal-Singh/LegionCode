@@ -1,28 +1,29 @@
 import {
-  ChangesList,
   ReviewFileStack,
   ReviewPanelLayout,
   useChangesPanelViewState,
 } from "@legioncode/client-ui";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import { DesktopChangesToolbar, type DesktopReviewScopeControls } from "./DesktopChangesToolbar";
+import { DesktopChangedFilesTree } from "./DesktopChangedFilesTree";
 import { isReviewTestFile } from "./desktop-diff-display";
 
-const DiffScroll = lazy(async () => ({ default: (await import("./DesktopDiffSurface")).DesktopDiffScroll }));
-const DiffPatch = lazy(async () => ({ default: (await import("./DesktopDiffSurface")).DesktopDiffPatch }));
+const loadDiffSurface = () => import("./DesktopDiffSurface");
+const DiffScroll = lazy(async () => ({ default: (await loadDiffSurface()).DesktopDiffScroll }));
+const DiffPatch = lazy(async () => ({ default: (await loadDiffSurface()).DesktopDiffPatch }));
 
 function renderDiffScroll(children: ReactNode, className: string) {
   return (
-    <Suspense fallback={<p className="p-4 text-sm text-zinc-500" role="status">Loading diff viewer…</p>}>
+    <Suspense fallback={<div className={`desktop-diff-scroll ${className}`}><div>{children}</div></div>}>
       <DiffScroll className={className}>{children}</DiffScroll>
     </Suspense>
   );
 }
 
 export type { DesktopReviewSource, DesktopReviewScopeControls } from "./DesktopChangesToolbar";
-type ReviewFile = Omit<FileStatus, "additions" | "deletions"> & {
+export type DesktopReviewFile = Omit<FileStatus, "additions" | "deletions"> & {
   additions: number | null;
   deletions: number | null;
 };
@@ -49,9 +50,9 @@ export function DesktopReviewPresentation({
   controls: DesktopRightPanelControls;
   scopeControls?: DesktopReviewScopeControls;
   canonicalTurn?: boolean;
-  files?: ReviewFile[];
-  selectedFile?: ReviewFile | null;
-  onSelectFile?: (file: ReviewFile) => void;
+  files?: DesktopReviewFile[];
+  selectedFile?: DesktopReviewFile | null;
+  onSelectFile?: (file: DesktopReviewFile | null) => void;
   diff?: DiffContent | null;
   diffSections?: readonly { label: string; diff: DiffContent }[];
   message?: string;
@@ -66,12 +67,22 @@ export function DesktopReviewPresentation({
   const viewState = useChangesPanelViewState();
   const [hideTests, setHideTests] = useState(false);
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
+  const lastPath = useRef<string | null>(null);
+  useEffect(() => { if (controls.isReviewVisible) void loadDiffSurface(); }, [controls.isReviewVisible]);
   const scope = scopeControls ?? { value: "latest-turn", onChange: () => {}, availableScopes: ["latest-turn"] } satisfies DesktopReviewScopeControls;
   const visibleFiles = useMemo(() => hideTests ? files.filter((file) => !isReviewTestFile(file.path)) : files, [files, hideTests]);
   const visibleSelection = selectedFile && visibleFiles.some((file) => file.path === selectedFile.path) ? selectedFile : null;
-  useEffect(() => {
-    if (hideTests && !visibleSelection && visibleFiles[0]) onSelectFile(visibleFiles[0]);
-  }, [hideTests, visibleSelection, visibleFiles, onSelectFile]);
+  const selectFile = (file: DesktopReviewFile) => {
+    lastPath.current = file.path;
+    onSelectFile(file);
+  };
+  const toggleDiff = () => {
+    if (visibleSelection) onSelectFile(null);
+    else {
+      const next = visibleFiles.find((file) => file.path === lastPath.current) ?? visibleFiles[0];
+      if (next) selectFile(next);
+    }
+  };
   const counts = visibleFiles.length && visibleFiles.every((file) => file.additions !== null && file.deletions !== null)
     ? visibleFiles.reduce((total, file) => ({
       additions: total.additions + (file.additions ?? 0),
@@ -97,22 +108,20 @@ export function DesktopReviewPresentation({
             layout={viewState.diffLayout} onLayout={viewState.setDiffLayout}
             treeOpen={controls.isChangesOpen} onToggleTree={controls.onToggleChanges} onRefresh={onRefresh}
             wordWrap={viewState.wordWrap} onToggleWrap={() => viewState.setWordWrap(!viewState.wordWrap)}
-            collapsed={viewState.allDiffsCollapsed} onToggleDiff={viewState.toggleAllDiffs}
+            collapsed={!visibleSelection} canToggleDiff={visibleFiles.length > 0} onToggleDiff={toggleDiff}
             ignoreWhitespace={ignoreWhitespace} onToggleWhitespace={() => setIgnoreWhitespace(!ignoreWhitespace)}
-            hideTests={hideTests} onToggleTests={() => setHideTests(!hideTests)} />
+            hideTests={hideTests} onToggleTests={() => {
+              if (!hideTests && selectedFile && isReviewTestFile(selectedFile.path)) onSelectFile(null);
+              setHideTests(!hideTests);
+            }} />
           {notice ? <p className="px-3 py-1 text-xs text-zinc-400" role="status">{notice}</p> : null}
         </>
       }
       changesList={
-        <ChangesList
+        <DesktopChangedFilesTree
           files={visibleFiles}
-          selectedFile={visibleSelection}
-          onSelectFile={onSelectFile}
-          reviewScope="turn-diff"
-          onReviewScopeChange={() => {}}
-          showToolbar={false}
-          searchable
-          canonicalAvailable
+          selectedPath={visibleSelection?.path ?? null}
+          onSelect={selectFile}
           emptyLabel={message ?? filteredEmptyLabel}
         />
       }
@@ -127,8 +136,9 @@ export function DesktopReviewPresentation({
           files={visibleFiles}
           selectedFile={visibleSelection}
           emptyLabel={filteredEmptyLabel}
-          onSelectFile={onSelectFile}
-          allCollapsed={viewState.allDiffsCollapsed}
+          onSelectFile={selectFile}
+          onToggleFile={(file) => file.path === visibleSelection?.path ? onSelectFile(null) : selectFile(file)}
+          allCollapsed={!visibleSelection}
           renderScrollContainer={renderDiffScroll}
           revealSelection
         >
@@ -144,6 +154,7 @@ export function DesktopReviewPresentation({
           ) : (
             <p role="status" className="flex flex-1 items-center justify-center p-4 text-sm text-zinc-500">
               {missingDiffLabel ?? emptyLabel}
+              {onRetry ? <button type="button" className="ml-2" onClick={onRetry}>Retry</button> : null}
             </p>
           )}
         </ReviewFileStack>
