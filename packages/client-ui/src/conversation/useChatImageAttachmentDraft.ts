@@ -67,7 +67,7 @@ export function useChatImageAttachmentDraft(
       let added = false;
 
       for (const file of files) {
-        if (!acceptsDelivery()) return;
+        if (!acceptsDelivery()) return false;
         const validationError = validateNextImageAttachment({
           file,
           existingAttachments: cell.attachments,
@@ -81,7 +81,7 @@ export function useChatImageAttachmentDraft(
           const attachment = await createChatImageAttachment(file, source);
           if (!acceptsDelivery()) {
             URL.revokeObjectURL(attachment.previewUrl);
-            return;
+            return false;
           }
           const latestValidationError = validateNextImageAttachment({
             file,
@@ -102,12 +102,13 @@ export function useChatImageAttachmentDraft(
         }
       }
 
-      if (!acceptsDelivery()) return;
+      if (!acceptsDelivery()) return false;
       if (firstError) {
         setError(firstError);
       } else if (added) {
         setError(null);
       }
+      return added;
     },
     [cell, owner, isActive, replaceAttachments, setError],
   );

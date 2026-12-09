@@ -1,3 +1,4 @@
+import { browserDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChatErrorNotice,
@@ -23,6 +24,7 @@ export interface DesktopHostedComposerDraft {
 export interface DesktopHostedComposerProps {
   readonly draft: DesktopHostedComposerDraft;
   readonly imageDraft: ChatImageAttachmentDraftBinding;
+  readonly browserDraft?: BrowserDraftBinding;
   readonly onDraftChange: (patch: Partial<DesktopHostedComposerDraft>) => void;
   readonly controls: ReturnType<typeof useDesktopHostedProviderSettings>;
   /** Actual account/generation/workspace/session view identity; never a new runtime ID. */
@@ -38,15 +40,15 @@ export interface DesktopHostedComposerProps {
   readonly onConnectProvider: () => void;
   readonly onManageModels: () => void;
   readonly unavailableReason?: string;
-  readonly onSubmit: (draft: HostedNativeDraft, selection: BYOKResolution) => Promise<boolean>;
-  readonly onFollowUpSubmit?: (draft: HostedNativeDraft, selection: BYOKResolution, delivery: "queue" | "steer") => Promise<boolean>;
+  readonly onSubmit: (draft: HostedNativeDraft, selection: BYOKResolution, annotationIds: readonly string[]) => Promise<boolean>;
+  readonly onFollowUpSubmit?: (draft: HostedNativeDraft, selection: BYOKResolution, delivery: "queue" | "steer", annotationIds: readonly string[]) => Promise<boolean>;
 }
 const availableModes = RunModeSchema.options;
 const availablePermissionModes = Object.values(PRODUCT_MODES);
 
 /** Shared composer presentation; the host owns draft persistence, admission and retry identity. */
 export function DesktopHostedComposer({
-  draft, imageDraft, onDraftChange, controls, scopeKey, active, layout, workspaceBar, isHidden = false,
+  draft, imageDraft, browserDraft, onDraftChange, controls, scopeKey, active, layout, workspaceBar, isHidden = false,
   configurationLocked = false, busy, canStop, onStop, onConnectProvider, onManageModels,
   unavailableReason, onSubmit, onFollowUpSubmit,
 }: DesktopHostedComposerProps) {
@@ -81,7 +83,8 @@ export function DesktopHostedComposer({
         ? "Wait for the selected model reasoning options to be confirmed." : undefined) ?? controls.unavailableReason;
 
   const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer"): Promise<boolean> => {
-    if (blocked || submitting.current || (!draft.input.trim() && !attachments?.imageAttachments.length) ||
+    const annotations = browserDraft?.entries ?? [];
+    if (blocked || submitting.current || (!draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
       (delivery ? !busy || !onFollowUpSubmit : busy)) return false;
     // Freeze the human's draft before any provider request can yield to editing or navigation.
     const captured = Object.freeze({ ...draft, reasoningEffort: selectedEffort });
@@ -99,15 +102,16 @@ export function DesktopHostedComposer({
       if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
       resolved = true;
       const outgoing = captureHostedNativeDraft({
-        id: messageId, prompt: captured.input,
+        id: messageId, prompt: browserDraftPrompt(captured.input, annotations),
         ...(capturedImages.length > 0 ? { imageAttachments: capturedImages } : {}),
         configuration: Object.freeze({ providerId: selection.providerId, modelId: selection.modelId,
           mode: captured.mode, productMode: captured.productMode,
           ...(captured.reasoningEffort ? { reasoningEffort: captured.reasoningEffort } : {}) }),
       });
+      const ids = annotations.map(({ id }) => id);
       return delivery
-        ? await onFollowUpSubmit!(outgoing, selection, delivery)
-        : await onSubmit(outgoing, selection);
+        ? await onFollowUpSubmit!(outgoing, selection, delivery, ids)
+        : await onSubmit(outgoing, selection, ids);
     } catch {
       if (capturedLifetime === lifetime.current) setError({ provider: !resolved,
         message: resolved ? "The message could not be confirmed. Your draft has been kept."
@@ -128,6 +132,7 @@ export function DesktopHostedComposer({
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
     <ChatInputBar
       imageDraft={imageDraft}
+      draftContext={browserDraft?.entries.length ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
       workspaceBar={workspaceBar}
       input={draft.input}
       onChange={(input) => { if (!hidden) { onDraftChange({ input }); setError(null); } }}

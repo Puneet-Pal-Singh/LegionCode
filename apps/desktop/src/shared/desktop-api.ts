@@ -1,3 +1,5 @@
+import type { BrowserElement, BrowserPoint } from "./browser-annotation";
+import type { BrowserCommand, BrowserEvent } from "./desktop-browser";
 import type { TerminalCommand, TerminalEvent } from "./desktop-terminal";
 import { z } from "zod";
 import { BYOKConnectRequestSchema, ProviderIdSchema } from "@repo/shared-types";
@@ -58,6 +60,11 @@ export type WorkspaceSelection = {
 };
 
 export type DesktopApi = {
+  browser(command: BrowserCommand): Promise<void>;
+  captureBrowser(id: string): Promise<string>;
+  inspectBrowserElement(id: string, url: string, point: BrowserPoint): Promise<BrowserElement | null>;
+  saveBrowserScreenshot(id: string, png: string): Promise<boolean>;
+  onBrowserEvent(listener: (event: BrowserEvent) => void): () => void;
   terminal(command: TerminalCommand): Promise<void>;
   onTerminalEvent(listener: (event: TerminalEvent) => void): () => void;
   request(envelope: AppServerRequest | DesktopLocalPublicationCommand): Promise<unknown>;

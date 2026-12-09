@@ -1,3 +1,5 @@
+import { BrowserElementSchema } from "../shared/browser-annotation";
+import { BROWSER_COMMAND_CHANNEL, BROWSER_EVENT_CHANNEL, BrowserCommandSchema, BrowserEventSchema, BrowserScreenshotSchema } from "../shared/desktop-browser";
 import { TERMINAL_COMMAND_CHANNEL, TERMINAL_EVENT_CHANNEL, TerminalCommandSchema, TerminalEventSchema } from "../shared/desktop-terminal";
 import { contextBridge, ipcRenderer } from "electron";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema, HostedAccountSnapshotSchema } from "../shared/hosted-account";
@@ -52,6 +54,24 @@ const BuildInfoSchema = z
   .strict();
 
 const desktopApi: DesktopApi = {
+  browser: async (command) => { await ipcRenderer.invoke(BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse(command)); },
+  captureBrowser: async (id) => BrowserScreenshotSchema.parse(await ipcRenderer.invoke(
+    BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "capture", id }),
+  )),
+  inspectBrowserElement: async (id, url, point) => BrowserElementSchema.nullable().parse(await ipcRenderer.invoke(
+    BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "inspect-element", id, point, url }),
+  )),
+  saveBrowserScreenshot: async (id, png) => z.boolean().parse(await ipcRenderer.invoke(
+    BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "save-screenshot", id, png }),
+  )),
+  onBrowserEvent: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      const result = BrowserEventSchema.safeParse(value);
+      if (result.success) listener(result.data);
+    };
+    ipcRenderer.on(BROWSER_EVENT_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(BROWSER_EVENT_CHANNEL, handler);
+  },
   terminal: async (command) => { await ipcRenderer.invoke(TERMINAL_COMMAND_CHANNEL, TerminalCommandSchema.parse(command)); },
   onTerminalEvent: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {

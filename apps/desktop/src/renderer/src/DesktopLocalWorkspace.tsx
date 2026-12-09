@@ -1,3 +1,4 @@
+import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
 import {
   ClientShell,
   ClientShellLoading,
@@ -8,6 +9,7 @@ import {
   WorkspaceFrame,
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
+  useChatImageAttachmentDraft,
 } from "@legioncode/client-ui";
 import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -188,6 +190,10 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     onInitializeError: () => setThreadLoadState("error"),
   });
 
+  const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;
+  const draftScope = boundDraft ? `${boundDraft.workspaceId}:${workspace.grantedAt}:${boundDraft.id}` : "welcome";
+  const browserDrafts = useDesktopBrowserDraft(draftScope);
+  const imageDraft = useChatImageAttachmentDraft(false, [], { scopeKey: draftScope, viewActive: active });
   const workspaceAvailability = desktopWorkspaceAvailability(environment, workspace, sdkReady, serverTurnConfiguration);
   const turnConfigurationOptions = workspaceAvailability.folderPlan && serverTurnConfiguration
     ? { ...serverTurnConfiguration, modes: ["plan" as const],
@@ -295,7 +301,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     )
       return;
     const latest = threads.find((thread) => thread.status !== "archived");
-    if (latest && !drafts.hasUnboundDraft && !newDraftRequested) {
+    if (latest && !drafts.hasUnboundDraft && !browserDrafts.draft.entries.length && !imageDraft.attachments.length && !newDraftRequested) {
       setSelectedThread(latest);
       return;
     }
@@ -314,6 +320,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     threadError,
     threads,
     drafts.hasUnboundDraft,
+    browserDrafts.draft.entries.length,
+    imageDraft.attachments.length,
     newDraftRequested,
     pendingThreadSelections,
     projects.intent,
@@ -372,6 +380,11 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       if (scope !== threadScope.current || created.workspaceId !== workspaceId) return;
       if (request === selectionRequest.current) {
         if (ticket && !drafts.adoptCreatedThread(ticket, created)) return;
+        if (ticket) {
+          const destination = `${created.workspaceId}:${granted.grantedAt}:${created.id}`;
+          browserDrafts.move("welcome", destination);
+          if (draftScope === "welcome") imageDraft.moveToScope(destination);
+        }
         setNewDraftRequested(false);
         setSelectedThread(created);
         await refreshThreads(created.id);
@@ -916,7 +929,10 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           rightPanel={
             active ? (
               <DesktopRightPanel
+                browserDraft={browserDrafts.draft}
+                browserImageDraft={imageDraft}
                 visible={rightPanelOpen}
+                onShow={() => setRightPanelOpen(true)}
                 changesRequestId={changesRequestId}
                 onResize={(width) => setRightPanelWidth(clampRightSidebarWidth(width))}
                 workspace={workspace}
@@ -1029,6 +1045,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               client={appServerClient}
               thread={selectedThread}
               draftHandoff={drafts.handoffFor(selectedThread)}
+              browserDraft={browserDrafts.draft}
+              imageDraft={imageDraft}
               providerReady={sdkReady}
               workspaceGrantAt={workspace.grantedAt}
               fileAvailability={workspaceAvailability.files ? { available: true } : { available: false, reason: "Workspace file suggestions are unavailable in this environment." }}
@@ -1087,6 +1105,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                 threadId={null}
                 providerReady={sdkReady}
                 unboundDraft={drafts.unbound}
+                imageDraft={imageDraft}
+                browserDraft={browserDrafts.draft}
                 fileAvailability={{ available: false, reason: "Restore project access to browse files." }}
                 busy={false}
                 layout="hero"
