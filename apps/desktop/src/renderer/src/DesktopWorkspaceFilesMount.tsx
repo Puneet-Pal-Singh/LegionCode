@@ -8,6 +8,7 @@ import {
 interface Props {
   client: DesktopWorkspaceFilesProps["client"];
   workspaceId: WorkspaceId;
+  workspaceName: string;
   grantedAt: LocalWorkspaceGrant["grantedAt"];
   readiness: LocalWorkspaceGrant["readiness"];
   availability: DesktopWorkspaceFilesProps["availability"];
@@ -23,6 +24,7 @@ type ReadScope = Pick<
 export function DesktopWorkspaceFilesMount({
   client,
   workspaceId,
+  workspaceName,
   grantedAt,
   readiness,
   availability,
@@ -97,6 +99,7 @@ export function DesktopWorkspaceFilesMount({
       key={`${scope.workspaceId}:${scope.grantedAt}:${scope.readiness}:${refresh}`}
       client={scopedClient}
       workspaceId={workspaceId}
+      workspaceName={workspaceName}
       grantedAt={grantedAt}
       readiness={readiness}
       availability={availability}

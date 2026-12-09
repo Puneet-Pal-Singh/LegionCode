@@ -1010,6 +1010,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                             controls={controls}
                             client={appServerClient}
                             workspaceId={workspace.workspaceId}
+                            workspaceName={workspace.displayName}
                             grantedAt={workspace.grantedAt}
                             readiness={workspace.readiness}
                             availability={

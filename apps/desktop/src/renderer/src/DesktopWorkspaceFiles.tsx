@@ -25,6 +25,7 @@ type FilesClient = Pick<
 export interface DesktopWorkspaceFilesProps {
   client: FilesClient;
   workspaceId: WorkspaceId | null;
+  workspaceName: string;
   grantedAt: LocalWorkspaceGrant["grantedAt"];
   readiness: LocalWorkspaceGrant["readiness"];
   availability: { available: true } | { available: false; reason: string };
@@ -36,6 +37,7 @@ export function DesktopWorkspaceFiles({
   client,
   workspaceId,
   availability,
+  workspaceName,
   grantedAt,
   readiness,
   controls,
@@ -59,6 +61,7 @@ export function DesktopWorkspaceFiles({
       key={workspaceId}
       client={client}
       workspaceId={workspaceId}
+      workspaceName={workspaceName}
       grantedAt={grantedAt}
       readiness={readiness}
       controls={controls}
@@ -70,6 +73,7 @@ export function DesktopWorkspaceFiles({
 function WorkspaceFiles({
   client,
   workspaceId,
+  workspaceName,
   grantedAt,
   readiness,
   controls,
@@ -77,6 +81,7 @@ function WorkspaceFiles({
 }: {
   client: FilesClient;
   workspaceId: WorkspaceId;
+  workspaceName: string;
   grantedAt: LocalWorkspaceGrant["grantedAt"];
   readiness: LocalWorkspaceGrant["readiness"];
   controls: DesktopRightPanelControls;
@@ -116,6 +121,7 @@ function WorkspaceFiles({
     <FilePreview
       client={client}
       workspaceId={workspaceId}
+      workspaceName={workspaceName}
       path={selectedPath}
       filesOpen={filesOpen}
       onToggleFiles={toggleFiles}
@@ -165,6 +171,7 @@ type PreviewRead = { client: FilesClient; path: string | null } & (
 function FilePreview({
   client,
   workspaceId,
+  workspaceName,
   path,
   filesOpen,
   onToggleFiles,
@@ -173,6 +180,7 @@ function FilePreview({
 }: {
   client: FilesClient;
   workspaceId: WorkspaceId;
+  workspaceName: string;
   path: string | null;
   filesOpen: boolean;
   onToggleFiles: () => void;
@@ -225,6 +233,7 @@ function FilePreview({
         }
         selectedDiff={null}
         pathOverride={path ?? undefined}
+        workspaceName={workspaceName}
         primaryFileActions={path && ready ? <DesktopFileOpenActions key={path} file={{ workspaceId, path }} /> : undefined}
         isLoading={
           path !== null && (!currentRead || currentRead.status === "loading")

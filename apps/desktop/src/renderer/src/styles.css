@@ -12,7 +12,7 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   --lc-workspace-view-bg: var(--lc-color-surface);
   --desktop-tool-font-size: 13px;
   --desktop-editor-bg: #151517;
-  --lc-code-font-size: 14px;
+  --lc-code-font-size: 13px;
   --lc-code-line-height: 20px;
   position: relative;
   display: flex;
@@ -992,7 +992,8 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-changes-actions button:disabled { opacity: .42; }
 
 .desktop-files-toolbar { padding-inline: 10px; }
-.desktop-files-toolbar > div:first-child { font-size: 14px; }
+.desktop-files-toolbar > div:first-child { font-size: var(--desktop-tool-font-size); }
+.desktop-files-toolbar svg { stroke-width: 1.65; }
 .desktop-files-toolbar > div:first-child > div:last-child { flex-shrink: 0; max-width: 100%; }
 .desktop-files-toolbar > div:last-child,
 .desktop-files-inline-actions { display: flex; gap: 4px; }
@@ -1005,7 +1006,6 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   padding: 0;
 }
 .desktop-files-toolbar button[aria-label="Toggle files sidebar"] > svg { width: 16px; height: 16px; }
-
 .desktop-file-open { position: relative; }
 .desktop-file-open-buttons {
   display: flex;
@@ -1071,6 +1071,7 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   --diffs-dark: var(--lc-color-text-primary);
   --diffs-bg-context-override: var(--desktop-editor-bg);
   --diffs-font-size: var(--lc-code-font-size);
+  --diffs-font-family: "SF Mono", Menlo, Consolas, monospace;
   --diffs-line-height: var(--lc-code-line-height);
   --diffs-fg-number-override: #fff;
   --diffs-fg-number-addition-override: #fff;

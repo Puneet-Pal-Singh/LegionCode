@@ -1,7 +1,8 @@
 import { ChevronRight } from "lucide-react";
 
-export function FileBreadcrumbs({ path }: { path: string }) {
+export function FileBreadcrumbs({ path, workspaceName }: { path: string; workspaceName?: string }) {
   const segments = path.split("/").filter(Boolean);
+  if (workspaceName) segments.unshift(workspaceName);
 
   return (
     <div className="flex min-w-0 flex-1 items-center overflow-hidden text-xs text-zinc-500" title={path}>
