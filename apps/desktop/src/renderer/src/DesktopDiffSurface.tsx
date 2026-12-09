@@ -31,6 +31,28 @@ function applyRenderedCodeStyles(container: HTMLElement) {
   }
 }
 
+let diffRowColors: CSSStyleSheet | undefined;
+
+function applyRenderedDiffStyles(container: HTMLElement) {
+  const root = container.shadowRoot;
+  if (root) {
+    if (!diffRowColors) {
+      diffRowColors = new CSSStyleSheet();
+      // Diffs normally blends the supplied colors into the editor background.
+      // Use the supplied shade directly for each changed line and its gutter.
+      diffRowColors.replaceSync(`
+        [data-background] :is([data-line-type="change-addition"], [data-line-type="change-deletion"]) {
+          --mix-dark: 0%;
+        }
+      `);
+    }
+    if (!root.adoptedStyleSheets.includes(diffRowColors)) {
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets, diffRowColors];
+    }
+  }
+  applyRenderedCodeStyles(container);
+}
+
 export function DesktopDiffScroll({ children, className }: { children: ReactNode; className: string }) {
   return <Virtualizer className={`desktop-diff-scroll ${className}`}>{children}</Virtualizer>;
 }
@@ -137,7 +159,7 @@ export function DesktopDiffPatch({
           enableGutterUtility: true,
           onGutterUtilityClick: ({ start, side }) => { if (side) openComment(start, side); },
           onLineNumberClick: ({ lineNumber, annotationSide }) => openComment(lineNumber, annotationSide),
-          onPostRender: applyRenderedCodeStyles,
+          onPostRender: applyRenderedDiffStyles,
         }}
       />
     </div>
