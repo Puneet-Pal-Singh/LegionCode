@@ -2,12 +2,13 @@ import { Minus, Plus, RotateCcw } from "lucide-react";
 import { BROWSER_ZOOM_MAX, BROWSER_ZOOM_MIN } from "../../shared/desktop-browser";
 
 export function DesktopBrowserOptions({
-  id, zoom, hasAddress, hasPreview, onReload, onDevTools, onZoom, onClose,
+  id, zoom, hasAddress, hasPreview, onFind, onReload, onDevTools, onZoom, onClose,
 }: {
   id: string;
   zoom: number;
   hasAddress: boolean;
   hasPreview: boolean;
+  onFind: () => void;
   onReload: () => void;
   onDevTools: () => void;
   onZoom: (percent: number) => void;
@@ -22,6 +23,9 @@ export function DesktopBrowserOptions({
           onClose();
         }
       }}>
+      <button type="button" className="desktop-browser-options-shortcut" disabled={!hasPreview} onClick={onFind}>
+        Find in page <kbd>{navigator.platform.startsWith("Mac") ? "⌘F" : "Ctrl+F"}</kbd>
+      </button>
       <button type="button" disabled={!hasAddress} onClick={onReload}>Hard reload</button>
       <button type="button" disabled={!hasPreview} onClick={onDevTools}>Open DevTools</button>
       <div className="desktop-browser-zoom">

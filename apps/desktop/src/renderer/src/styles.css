@@ -598,3 +598,37 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-browser-draft-details > span { color: var(--lc-color-text-secondary); }
 
 .desktop-browser-draft-drawing { width: 100%; height: 86px; background: var(--lc-color-surface); border-radius: 5px; }
+
+.desktop-browser-options > .desktop-browser-options-shortcut {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.desktop-browser-options-shortcut kbd {
+  color: var(--lc-color-text-secondary);
+  font: inherit;
+  font-size: 11px;
+}
+
+.desktop-browser-find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  width: min(330px, calc(100% - 16px));
+  min-height: 34px;
+  margin: 5px 8px 5px auto;
+  padding: 2px 4px 2px 9px;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 8px;
+  background: var(--lc-color-surface-elevated);
+  font-size: 12px;
+}
+
+.desktop-browser-find input { flex: 1; min-width: 0; outline: none; }
+.desktop-browser-find input::-webkit-search-cancel-button { appearance: none; }
+.desktop-browser-find output { white-space: nowrap; color: var(--lc-color-text-secondary); font-size: 11px; }
+.desktop-browser-find button:disabled { opacity: 0.35; }
+.desktop-browser-find:focus-within { border-color: var(--lc-color-text-tertiary); }

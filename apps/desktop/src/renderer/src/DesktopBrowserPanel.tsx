@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, type BrowserCommand, type BrowserEvent } from "../../shared/desktop-browser";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { DesktopBrowserAnnotation } from "./DesktopBrowserAnnotation";
+import { DesktopBrowserFind } from "./DesktopBrowserFind";
 import { DesktopBrowserOptions } from "./DesktopBrowserOptions";
 
 type ViewBounds = Extract<BrowserCommand, { operation: "layout" }>["bounds"];
@@ -40,6 +41,10 @@ export function DesktopBrowserPanel({
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const optionsButton = useRef<HTMLButtonElement>(null);
+  const findInput = useRef<HTMLInputElement>(null);
+  const lastFindShortcut = useRef(0);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
   const annotationButton = useRef<HTMLButtonElement>(null);
   const annotationScreenshot = useRef<(() => string) | null>(null);
   const [annotation, setAnnotation] = useState<{ png: string; url: string; scope: string } | null>(null);
@@ -62,6 +67,11 @@ export function DesktopBrowserPanel({
     const unsubscribe = window.desktop.onBrowserEvent((event) => {
       if (event.id !== id) return;
       setPage(event);
+      if (lastFindShortcut.current !== event.findShortcut) {
+        lastFindShortcut.current = event.findShortcut;
+        setFindOpen(true);
+        requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); });
+      }
       onTitle(id, event.title.trim() || (event.url ? new URL(event.url).hostname : "Browser"));
     });
     void window.desktop.browser({ operation: "open", id, url: initialUrl }).catch(() => {
@@ -131,12 +141,33 @@ export function DesktopBrowserPanel({
     };
   }, [active, id, covered]);
 
+  const pageLoading = page?.loading;
+  useEffect(() => {
+    if (!active || !findOpen || pageLoading) return;
+    const command: BrowserCommand = findQuery
+      ? { operation: "find", id, query: findQuery, direction: "start" }
+      : { operation: "stop-find", id };
+    void window.desktop.browser(command).catch(() => {});
+  }, [active, findOpen, findQuery, id, pageLoading]);
+
   const send = (command: BrowserCommand) => {
     void window.desktop.browser(command).catch(() => setConnectionError(true));
   };
   const closeOptions = () => {
     optionsRequest.current += 1;
     setOptions(null);
+    optionsButton.current?.focus();
+  };
+  const openFind = () => {
+    optionsRequest.current += 1;
+    setOptions(null);
+    setFindOpen(true);
+    requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); });
+  };
+  const closeFind = () => {
+    setFindOpen(false);
+    setFindQuery("");
+    send({ operation: "stop-find", id });
     optionsButton.current?.focus();
   };
   const toggleOptions = async () => {
@@ -213,6 +244,12 @@ export function DesktopBrowserPanel({
   const captureDisabled = !hasPreview || browserPaused || optionsOpen || saved !== null;
   return (
     <div className="desktop-sidebar-browser" onKeyDown={(event) => {
+      const shortcut = navigator.platform.startsWith("Mac") ? event.metaKey : event.ctrlKey;
+      if (shortcut && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" && hasPreview && !browserPaused && !saved) {
+        event.preventDefault();
+        event.stopPropagation();
+        openFind();
+      }
       if (event.key === "Escape" && annotation) {
         event.preventDefault();
         event.stopPropagation();
@@ -275,12 +312,15 @@ export function DesktopBrowserPanel({
             }}><EllipsisVertical size={16} /></button>
           {options ? <DesktopBrowserOptions id={optionsId} zoom={page?.zoom ?? 100}
             hasAddress={Boolean(url) && !connectionError} hasPreview={hasPreview}
-            onClose={closeOptions}
+            onClose={closeOptions} onFind={openFind}
             onReload={() => { closeOptions(); send({ operation: "hard-reload", id }); }}
             onDevTools={() => { closeOptions(); send({ operation: "devtools", id }); }}
             onZoom={(percent) => void zoomTo(percent)} /> : null}
         </div>
       </form>
+      {findOpen && !annotation ? <DesktopBrowserFind inputRef={findInput} query={findQuery}
+        result={page?.find ?? null} onQuery={setFindQuery} onClose={closeFind}
+        onStep={(direction) => { if (findQuery) send({ operation: "find", id, query: findQuery, direction }); }} /> : null}
       {captureMessage ? <p className="desktop-browser-capture-message" role="status">{captureMessage}</p> : null}
       {inputError ? <p className="desktop-sidebar-browser-input-error" role="alert">{inputError}</p> : null}
       <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}>
