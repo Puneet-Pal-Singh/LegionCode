@@ -1,6 +1,7 @@
-import { ArrowLeft, ArrowRight, RotateCw } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, EllipsisVertical, Globe2, RotateCw } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, type BrowserCommand, type BrowserEvent } from "../../shared/desktop-browser";
+import { DesktopBrowserOptions } from "./DesktopBrowserOptions";
 
 type ViewBounds = Extract<BrowserCommand, { operation: "layout" }>["bounds"];
 
@@ -33,6 +34,11 @@ export function DesktopBrowserPanel({
   onTitle: (id: string, title: string) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
+  const optionsButton = useRef<HTMLButtonElement>(null);
+  const optionsArea = useRef<HTMLDivElement>(null);
+  const optionsRequest = useRef(0);
+  const optionsId = useId();
+  const [options, setOptions] = useState<{ png: string | null } | null>(null);
   const [page, setPage] = useState<BrowserEvent | null>(null);
   const [edit, setEdit] = useState<string | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
@@ -55,6 +61,24 @@ export function DesktopBrowserPanel({
     };
   }, [id, initialUrl, onTitle]);
 
+  useLayoutEffect(() => {
+    if (!active) setOptions(null);
+    return () => { optionsRequest.current += 1; };
+  }, [active]);
+
+  useEffect(() => {
+    if (!options) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!optionsArea.current?.contains(event.target as Node)) {
+        optionsRequest.current += 1;
+        setOptions(null);
+      }
+    };
+    window.addEventListener("pointerdown", dismiss, true);
+    return () => window.removeEventListener("pointerdown", dismiss, true);
+  }, [options]);
+
+  const optionsOpen = options !== null;
   useEffect(() => {
     const element = viewport.current;
     if (!active || !element) return;
@@ -63,7 +87,7 @@ export function DesktopBrowserPanel({
     const sync = () => {
       cancelAnimationFrame(request);
       request = requestAnimationFrame(() => {
-        const bounds = visibleBrowserBounds(element);
+        const bounds = optionsOpen ? null : visibleBrowserBounds(element);
         const key = JSON.stringify(bounds);
         if (key === previous) return;
         previous = key;
@@ -88,13 +112,39 @@ export function DesktopBrowserPanel({
       window.removeEventListener("scroll", sync, true);
       void window.desktop.browser({ operation: "layout", id, bounds: null }).catch(() => {});
     };
-  }, [active, id]);
+  }, [active, id, optionsOpen]);
 
   const send = (command: BrowserCommand) => {
     void window.desktop.browser(command).catch(() => setConnectionError(true));
   };
+  const closeOptions = () => {
+    optionsRequest.current += 1;
+    setOptions(null);
+    optionsButton.current?.focus();
+  };
+  const toggleOptions = async () => {
+    if (options) {
+      closeOptions();
+      return;
+    }
+    const request = ++optionsRequest.current;
+    const png = hasPreview ? await window.desktop.captureBrowser(id).catch(() => null) : null;
+    if (request === optionsRequest.current) setOptions({ png });
+  };
+  const zoomTo = async (percent: number) => {
+    const request = ++optionsRequest.current;
+    try {
+      await window.desktop.browser({ operation: "zoom", id, percent });
+      const png = await window.desktop.captureBrowser(id);
+      if (request === optionsRequest.current) setOptions({ png });
+    } catch {
+      // The live preview will return when options closes.
+    }
+  };
+
   const error = page?.error;
   const url = page?.url ?? initialUrl ?? "";
+  const hasPreview = Boolean(page?.url && !page.loading && !error && !connectionError);
   return (
     <div className="desktop-sidebar-browser">
       <form className="desktop-sidebar-browser-toolbar" onSubmit={(event) => {
@@ -106,6 +156,7 @@ export function DesktopBrowserPanel({
         }
         setInputError(null);
         setEdit(null);
+        if (options) setOptions(null);
         send({ operation: "navigate", id, url: requested });
       }}>
         <div className="desktop-sidebar-browser-history">
@@ -127,6 +178,22 @@ export function DesktopBrowserPanel({
           aria-invalid={Boolean(inputError)}
           onFocus={(event) => event.currentTarget.select()}
           onChange={(event) => { setEdit(event.target.value); setInputError(null); }} />
+        <div className="desktop-browser-options-anchor" ref={optionsArea}>
+          <button ref={optionsButton} type="button" className="desktop-sidebar-tab-action"
+            aria-label="Browser options" title="Browser options" aria-expanded={Boolean(options)} aria-controls={optionsId}
+            onClick={() => void toggleOptions()} onKeyDown={(event) => {
+              if (event.key === "Escape" && options) {
+                event.stopPropagation();
+                closeOptions();
+              }
+            }}><EllipsisVertical size={16} /></button>
+          {options ? <DesktopBrowserOptions id={optionsId} zoom={page?.zoom ?? 100}
+            hasAddress={Boolean(url) && !connectionError} hasPreview={hasPreview}
+            onClose={closeOptions}
+            onReload={() => { closeOptions(); send({ operation: "hard-reload", id }); }}
+            onDevTools={() => { closeOptions(); send({ operation: "devtools", id }); }}
+            onZoom={(percent) => void zoomTo(percent)} /> : null}
+        </div>
       </form>
       {inputError ? <p className="desktop-sidebar-browser-input-error" role="alert">{inputError}</p> : null}
       <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}>
@@ -138,6 +205,14 @@ export function DesktopBrowserPanel({
               <button type="button" onClick={() => send({ operation: "reload", id })}>Reload</button>
             ) : null}
           </div>
+        ) : !url ? (
+          <div className="desktop-browser-empty">
+            <span className="desktop-browser-empty-icon"><Globe2 size={23} strokeWidth={1.5} /></span>
+            <p>No preview yet</p>
+            <span>Enter a URL above to preview a page.</span>
+          </div>
+        ) : options?.png ? (
+          <img className="desktop-browser-frozen-preview" src={options.png} alt="" />
         ) : null}
       </div>
     </div>

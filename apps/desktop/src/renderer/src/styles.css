@@ -260,3 +260,97 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   background: var(--lc-color-surface-elevated);
   color: var(--lc-color-text-primary);
 }
+
+.desktop-browser-empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 7px;
+  min-height: min(100%, 400px);
+  padding: 24px;
+  text-align: center;
+  color: var(--lc-color-text-secondary);
+  font-size: 13px;
+}
+
+.desktop-browser-empty p {
+  margin: 5px 0 0;
+  color: var(--lc-color-text-primary);
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.desktop-browser-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 6px;
+  border-radius: 12px;
+  background: var(--lc-color-surface-elevated);
+}
+
+.desktop-browser-options-anchor { position: relative; }
+.desktop-browser-options-anchor > button[aria-expanded="true"] { background: var(--lc-color-surface-elevated); }
+
+.desktop-browser-options {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  top: calc(100% + 9px);
+  width: 226px;
+  max-width: calc(100vw - 24px);
+  padding: 5px;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 10px;
+  background: var(--lc-color-surface-elevated);
+  box-shadow: 0 8px 28px #0006;
+  color: var(--lc-color-text-primary);
+  font-size: 13px;
+}
+
+.desktop-browser-options > button {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.desktop-browser-options button:enabled:hover { background: var(--lc-color-border-subtle); }
+.desktop-browser-options button:disabled { opacity: 0.4; }
+
+.desktop-browser-zoom {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 7px 3px 2px 9px;
+  border-top: 1px solid var(--lc-color-border);
+}
+
+.desktop-browser-zoom-steps {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  border-radius: 6px;
+  background: var(--lc-color-surface);
+}
+
+.desktop-browser-zoom button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+}
+
+.desktop-browser-zoom output {
+  min-width: 42px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.desktop-browser-frozen-preview { display: block; width: 100%; height: 100%; }
