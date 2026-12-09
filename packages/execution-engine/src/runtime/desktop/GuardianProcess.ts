@@ -26,15 +26,19 @@ export class SingleProcessMacLifetimeUncertainError extends Error {
   }
 }
 
-/** Only the canonical branch review inventory can carry more than the ordinary patch budget. */
+/** Only canonical review inventories can exceed the ordinary patch budget. */
 function isWorkspaceReviewInventory(input: SingleExecutableProcessInput): boolean {
   if (!input.readOnlyProbe || input.exactGitStdout || input.reviewedGitPack) return false;
   const prefix = [
     "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "core.fsmonitor=false", "--work-tree=.",
-    "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
   ];
   if (!prefix.every((token, index) => input.args[index] === token)) return false;
-  const [format, nul, commit, terminator, ...rest] = input.args.slice(prefix.length);
+  const command = input.args.slice(prefix.length);
+  const refInventory = ["for-each-ref", "--count=4097", "--format=%(refname)%00%(symref)", "refs/heads", "refs/remotes"];
+  if (command.length === refInventory.length && refInventory.every((token, index) => command[index] === token)) return true;
+  const diff = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
+  if (!diff.every((token, index) => command[index] === token)) return false;
+  const [format, nul, commit, terminator, ...rest] = command.slice(diff.length);
   return (format === "--name-status" || format === "--numstat") && nul === "-z" &&
     commit !== undefined && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(commit) && terminator === "--" && rest.length === 0;
 }

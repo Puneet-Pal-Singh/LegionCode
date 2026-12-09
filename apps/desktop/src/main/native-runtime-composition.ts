@@ -70,11 +70,7 @@ export async function createDesktopNativeComposition(
         filesystemRoot: binding.filesystemRoot,
         grantScope: `${binding.workspace.grantedAt}:${binding.generation}`,
         signal: binding.signal,
-        assertCurrent: async () => {
-          binding.assertCurrent();
-          await authorizeResult();
-          binding.assertCurrent();
-        },
+        assertCurrent: binding.assertReadCurrent,
         authorizeResult,
         createGit: (signal) => createLocalReadOnlyGitService({
           purpose: "repo_probe",
