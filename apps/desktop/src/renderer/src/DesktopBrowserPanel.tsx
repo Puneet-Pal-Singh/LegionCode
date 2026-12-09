@@ -1,9 +1,10 @@
-import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, MousePointer2, RotateCw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, MonitorSmartphone, MousePointer2, RotateCw, X } from "lucide-react";
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, type BrowserCommand, type BrowserEvent } from "../../shared/desktop-browser";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { DesktopBrowserAnnotation } from "./DesktopBrowserAnnotation";
+import { DesktopBrowserDevice, deviceDimension, type DevicePreview } from "./DesktopBrowserDevice";
 import { DesktopBrowserFind } from "./DesktopBrowserFind";
 import { DesktopBrowserOptions } from "./DesktopBrowserOptions";
 
@@ -40,6 +41,9 @@ export function DesktopBrowserPanel({
   browserImageDraft?: ChatImageAttachmentDraftBinding;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
+  const deviceStage = useRef<HTMLDivElement>(null);
+  const [device, setDevice] = useState<DevicePreview | null>(null);
+  const [fittedScale, setFittedScale] = useState(1);
   const optionsButton = useRef<HTMLButtonElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
   const lastFindShortcut = useRef(0);
@@ -106,6 +110,17 @@ export function DesktopBrowserPanel({
 
   const optionsOpen = options !== null;
   const covered = optionsOpen || annotation !== null || saved !== null;
+  useLayoutEffect(() => {
+    if (!device || !active || !deviceStage.current) return;
+    const stage = deviceStage.current;
+    const fit = () => setFittedScale(Math.min(1,
+      Math.max(stage.clientWidth - 16, 1) / device.width, Math.max(stage.clientHeight - 16, 1) / device.height,
+    ));
+    const observer = new ResizeObserver(fit);
+    observer.observe(stage);
+    fit();
+    return () => observer.disconnect();
+  }, [active, device]);
   useEffect(() => {
     const element = viewport.current;
     if (!active || !element) return;
@@ -118,7 +133,9 @@ export function DesktopBrowserPanel({
         const key = JSON.stringify(bounds);
         if (key === previous) return;
         previous = key;
-        void window.desktop.browser({ operation: "layout", id, bounds }).catch(() => {});
+        void window.desktop.browser({ operation: "layout", id, bounds,
+          device: device ? { width: device.width, height: device.height, mobile: device.mobile } : null,
+        }).catch(() => {});
       });
     };
     const resize = new ResizeObserver(sync);
@@ -139,7 +156,7 @@ export function DesktopBrowserPanel({
       window.removeEventListener("scroll", sync, true);
       void window.desktop.browser({ operation: "layout", id, bounds: null }).catch(() => {});
     };
-  }, [active, id, covered]);
+  }, [active, id, covered, device]);
 
   const pageLoading = page?.loading;
   useEffect(() => {
@@ -157,6 +174,17 @@ export function DesktopBrowserPanel({
     optionsRequest.current += 1;
     setOptions(null);
     optionsButton.current?.focus();
+  };
+  const toggleDevice = () => {
+    optionsRequest.current += 1;
+    setOptions(null);
+    if (device) {
+      setDevice(null);
+      return;
+    }
+    const frame = viewport.current?.getBoundingClientRect();
+    setDevice({ preset: "Responsive", mobile: false, width: deviceDimension(frame?.width ?? 800),
+      height: deviceDimension((frame?.height ?? 640) - 52) });
   };
   const openFind = () => {
     optionsRequest.current += 1;
@@ -300,6 +328,9 @@ export function DesktopBrowserPanel({
             aria-label="Save screenshot" title="Save screenshot"
             disabled={capturing || optionsOpen || Boolean(saved) || (!annotation && !hasPreview)}
             onClick={() => void capture("save")}><Camera size={15} /></button>
+          <button type="button" className="desktop-sidebar-tab-action" aria-label="Device toolbar"
+            title="Device toolbar" aria-pressed={Boolean(device)} disabled={browserPaused || Boolean(saved)}
+            onClick={toggleDevice}><MonitorSmartphone size={15} /></button>
         </div>
         <div className="desktop-browser-options-anchor" ref={optionsArea}>
           <button ref={optionsButton} type="button" className="desktop-sidebar-tab-action"
@@ -312,18 +343,21 @@ export function DesktopBrowserPanel({
             }}><EllipsisVertical size={16} /></button>
           {options ? <DesktopBrowserOptions id={optionsId} zoom={page?.zoom ?? 100}
             hasAddress={Boolean(url) && !connectionError} hasPreview={hasPreview}
-            onClose={closeOptions} onFind={openFind}
+            onClose={closeOptions} onFind={openFind} deviceVisible={Boolean(device)} onToggleDevice={toggleDevice}
             onReload={() => { closeOptions(); send({ operation: "hard-reload", id }); }}
             onDevTools={() => { closeOptions(); send({ operation: "devtools", id }); }}
             onZoom={(percent) => void zoomTo(percent)} /> : null}
         </div>
       </form>
+      {device ? <DesktopBrowserDevice device={device} onDevice={setDevice} onClose={() => setDevice(null)} /> : null}
       {findOpen && !annotation ? <DesktopBrowserFind inputRef={findInput} query={findQuery}
         result={page?.find ?? null} onQuery={setFindQuery} onClose={closeFind}
         onStep={(direction) => { if (findQuery) send({ operation: "find", id, query: findQuery, direction }); }} /> : null}
       {captureMessage ? <p className="desktop-browser-capture-message" role="status">{captureMessage}</p> : null}
       {inputError ? <p className="desktop-sidebar-browser-input-error" role="alert">{inputError}</p> : null}
-      <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}>
+      <div ref={deviceStage} className="desktop-browser-device-stage" data-device={Boolean(device)}>
+      <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}
+        style={device ? { width: Math.max(1, Math.floor(fittedScale * device.width)), height: Math.max(1, Math.floor(fittedScale * device.height)) } : undefined}>
         {annotation ? (
           <DesktopBrowserAnnotation png={annotation.png} url={annotation.url} onCancel={dismissAnnotation} screenshotRef={annotationScreenshot}
             canAttach={annotation.scope === browserDraft.scope}
@@ -378,6 +412,7 @@ export function DesktopBrowserPanel({
             {screenshotStatus ? <p role="status">{screenshotStatus}</p> : null}
           </div>
         ) : null}
+      </div>
       </div>
     </div>
   );

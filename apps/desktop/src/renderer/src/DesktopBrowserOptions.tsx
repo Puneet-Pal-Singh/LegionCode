@@ -2,13 +2,15 @@ import { Minus, Plus, RotateCcw } from "lucide-react";
 import { BROWSER_ZOOM_MAX, BROWSER_ZOOM_MIN } from "../../shared/desktop-browser";
 
 export function DesktopBrowserOptions({
-  id, zoom, hasAddress, hasPreview, onFind, onReload, onDevTools, onZoom, onClose,
+  id, zoom, hasAddress, hasPreview, onFind, onReload, onDevTools, onZoom, onClose, deviceVisible, onToggleDevice,
 }: {
   id: string;
   zoom: number;
   hasAddress: boolean;
   hasPreview: boolean;
   onFind: () => void;
+  deviceVisible: boolean;
+  onToggleDevice: () => void;
   onReload: () => void;
   onDevTools: () => void;
   onZoom: (percent: number) => void;
@@ -28,6 +30,7 @@ export function DesktopBrowserOptions({
       </button>
       <button type="button" disabled={!hasAddress} onClick={onReload}>Hard reload</button>
       <button type="button" disabled={!hasPreview} onClick={onDevTools}>Open DevTools</button>
+      <button type="button" onClick={onToggleDevice}>{deviceVisible ? "Hide device toolbar" : "Show device toolbar"}</button>
       <div className="desktop-browser-zoom">
         <span>Zoom</span>
         <div className="desktop-browser-zoom-steps">

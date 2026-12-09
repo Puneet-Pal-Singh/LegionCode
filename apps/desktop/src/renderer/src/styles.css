@@ -632,3 +632,55 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-browser-find output { white-space: nowrap; color: var(--lc-color-text-secondary); font-size: 11px; }
 .desktop-browser-find button:disabled { opacity: 0.35; }
 .desktop-browser-find:focus-within { border-color: var(--lc-color-text-tertiary); }
+
+.desktop-browser-device-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 38px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--lc-color-border);
+  color: var(--lc-color-text-secondary);
+  font-size: 12px;
+}
+.desktop-browser-device-toolbar select {
+  max-width: 105px;
+  padding: 4px 3px;
+  border-radius: 5px;
+  background: var(--lc-color-surface);
+}
+.desktop-browser-device-dimensions { display: flex; align-items: center; gap: 3px; }
+.desktop-browser-device-dimensions input {
+  width: 44px;
+  height: 26px;
+  padding: 2px 4px;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 5px;
+  background: var(--lc-color-surface-elevated);
+  color: var(--lc-color-text-primary);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.desktop-browser-device-toolbar button[aria-pressed="true"] {
+  background: var(--lc-color-surface-elevated);
+  color: var(--lc-color-text-primary);
+}
+.desktop-browser-device-close { margin-left: auto; }
+.desktop-browser-device-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+.desktop-browser-device-stage[data-device="true"] {
+  align-items: center;
+  padding: 8px;
+  background: var(--lc-color-surface-elevated);
+}
+.desktop-browser-device-stage[data-device="true"] .desktop-sidebar-browser-viewport {
+  flex: none;
+  box-shadow: 0 0 0 1px var(--lc-color-border);
+}
