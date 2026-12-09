@@ -275,10 +275,10 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
             onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
-        rightPanel={active && rightOpen ? <DesktopHostedRightPanel review={selectedReview}
+        rightPanel={active ? <DesktopHostedRightPanel review={selectedReview} visible={rightOpen}
           onClose={() => setRightOpen(false)}
           onResize={(width) => setRightWidth(clampRightSidebarWidth(width))} /> : undefined}
-        rightPanelWidth={rightWidth} rightPanelLabel="Right sidebar">
+        rightPanelVisible={rightOpen} rightPanelWidth={rightWidth} rightPanelLabel="Right sidebar">
         <WorkspaceSummaryLayout>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="mx-auto max-h-[40%] w-full max-w-4xl shrink-0 space-y-2 overflow-y-auto px-3 pt-3 empty:hidden sm:px-6">

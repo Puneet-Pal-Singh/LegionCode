@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
 import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
 import { buildDiffContentFromTurnDiff, type TurnDiffPayload } from "@legioncode/sdk";
@@ -10,7 +11,7 @@ export interface DesktopHostedRightPanelProps {
   readonly review: DesktopHostedReviewTurn | null;
   readonly onClose: () => void;
   readonly onResize?: (width: number) => void;
-  readonly active?: boolean;
+  readonly visible: boolean;
 }
 type TurnRead = {
   readonly review: DesktopHostedReviewTurn;
@@ -20,20 +21,20 @@ type TurnRead = {
 
 /** Saved captured review only. No checkout, local grant or Git mutation authority. */
 export function DesktopHostedRightPanel({
-  review, onClose, onResize, active = true,
+  review, onClose, onResize, visible,
 }: DesktopHostedRightPanelProps) {
-  const { tabs, activeId, selectTab, closeTab, addTab, openChanges } = useDesktopSidebarTabs(Boolean(review));
+  const { tabs, activeId, selectTab, closeTab, addTab, openChanges, openBrowser, renameTab } = useDesktopSidebarTabs(Boolean(review));
   const [changesOpen, setChangesOpen] = useState(true);
   const [selection, setSelection] = useState<{ review: DesktopHostedReviewTurn; path: string } | null>(null);
   const selectedFile = review?.files.find((file) => selection?.review === review && file.path === selection.path)
     ?? review?.files[0] ?? null;
   const [revision, setRevision] = useState(0);
   const [read, setRead] = useState<TurnRead | null>(null);
-  const current = useRef({ review, active });
-  current.current = { review, active };
+  const current = useRef({ review, active: visible });
+  current.current = { review, active: visible };
   useEffect(() => { if (review) openChanges(); }, [review, openChanges]);
   useEffect(() => {
-    if (!active || !review || review.error || review.files.length === 0) return;
+    if (!visible || !review || review.error || review.files.length === 0) return;
     let reading = true;
     const isCurrent = () => reading && current.current.active && current.current.review === review;
     setRead({ review, status: "loading", diff: null });
@@ -45,7 +46,7 @@ export function DesktopHostedRightPanel({
       if (isCurrent()) setRead({ review, status: "error", diff: null });
     });
     return () => { reading = false; };
-  }, [active, review, revision]);
+  }, [visible, review, revision]);
 
   const result = read?.review === review ? read : null;
   const turnDiff = result?.diff ?? null;
@@ -55,7 +56,6 @@ export function DesktopHostedRightPanel({
     : null, [turnDiff, selectedPath]);
   const readError = result?.status === "error" || (result?.status === "ready" && !diff);
 
-  if (!active) return null;
   const message = !review ? "Select a settled reply to review its saved changes."
     : review.error ?? (review.files.length === 0 ? "No saved changes in this reply."
       : !result || result.status === "loading" ? "Loading saved file diff…"
@@ -91,8 +91,12 @@ export function DesktopHostedRightPanel({
   return (
     <DesktopSidebarFrame tabs={tabs} activeId={activeId}
       onSelectTab={selectTab} onCloseTab={closeTab} onAddTab={addTab}
-      onResize={onResize} onClose={onClose} actions={{ changes: openChanges }}>
-      {() => content}
+      onResize={onResize} onClose={onClose} visible={visible}
+      onOpenBrowser={openBrowser} actions={{ browser: openBrowser, changes: openChanges }}>
+      {(tab, active) => tab.kind === "browser"
+        ? <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl} active={active && visible} onTitle={renameTab} />
+        : content}
+
     </DesktopSidebarFrame>
   );
 }

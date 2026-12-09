@@ -1,6 +1,7 @@
 import { Resizer } from "@legioncode/client-ui";
 import { FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
 import type { DesktopSidebarTab } from "./useDesktopSidebarTabs";
 
 const tools = [
@@ -9,12 +10,12 @@ const tools = [
   { id: "files", title: "Files", Icon: FolderOpen },
   { id: "changes", title: "Changes", Icon: FileDiff },
 ] as const;
-const tabIcons = { new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff };
+const tabIcons = { new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
 
 export type DesktopSidebarTools = Partial<Record<(typeof tools)[number]["id"], () => void>>;
 
 export function DesktopSidebarFrame({
-  tabs, activeId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onSearchFiles, actions, visible = true, children,
+  tabs, activeId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onSearchFiles, onOpenBrowser, actions, visible = true, children,
 }: {
   tabs: readonly DesktopSidebarTab[];
   activeId: string;
@@ -24,11 +25,13 @@ export function DesktopSidebarFrame({
   onResize?: (width: number) => void;
   onClose?: () => void;
   onSearchFiles?: (query: string) => void;
+  onOpenBrowser?: (url?: string) => void;
   actions: DesktopSidebarTools;
   visible?: boolean;
   children: (tab: DesktopSidebarTab, active: boolean) => ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [invalidAddressTab, setInvalidAddressTab] = useState<string | null>(null);
   const panel = useRef<HTMLElement>(null);
   const tablist = useRef<HTMLDivElement>(null);
   const baseId = useId();
@@ -129,12 +132,27 @@ export function DesktopSidebarFrame({
                 <form className="desktop-sidebar-search" onSubmit={(event) => {
                     event.preventDefault();
                     const query = new FormData(event.currentTarget).get("query");
-                    if (typeof query === "string") onSearchFiles?.(query.trim());
+                    if (typeof query !== "string") return;
+                    const value = query.trim();
+                    if (onOpenBrowser && (isSidebarBrowserAddress(value) || !onSearchFiles)) {
+                      const url = browserAddress(value);
+                      if (url) onOpenBrowser(url);
+                      else setInvalidAddressTab(tab.id);
+                    } else {
+                      onSearchFiles?.(value);
+                    }
                   }}>
                     <Search size={15} strokeWidth={1.65} aria-hidden="true" />
-                    <input type="search" name="query" aria-label="Search workspace files" disabled={!onSearchFiles}
-                      placeholder="Search workspace files" />
+                    <input type="search" name="query" disabled={!onSearchFiles && !onOpenBrowser}
+                      aria-label={onSearchFiles ? "Search workspace files" : "Enter a URL"}
+                      aria-invalid={invalidAddressTab === tab.id}
+                      onChange={() => setInvalidAddressTab(null)}
+                      placeholder={onSearchFiles && onOpenBrowser ? "Search files or enter a URL"
+                        : onOpenBrowser ? "Enter a URL" : "Search workspace files"} />
                   </form>
+                {invalidAddressTab === tab.id ? <p role="alert" className="desktop-sidebar-browser-input-error">
+                  Enter an HTTP or HTTPS address.
+                </p> : null}
                 <div className="desktop-sidebar-tools" aria-label="Open a workspace tool">
                   {tools.map(({ id, title, Icon }) => (
                     <button key={id} type="button" disabled={!actions[id]} onClick={actions[id]}

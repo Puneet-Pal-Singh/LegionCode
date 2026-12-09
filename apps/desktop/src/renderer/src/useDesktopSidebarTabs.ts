@@ -1,7 +1,11 @@
 import { useCallback, useState } from "react";
+import { BROWSER_TAB_LIMIT } from "../../shared/desktop-browser";
 
 export type DesktopSidebarTabKind = "new" | "files" | "changes" | "terminal";
-export type DesktopSidebarTab = { id: string; kind: DesktopSidebarTabKind; title: string };
+export type DesktopSidebarTab = { id: string; title: string } & (
+  | { kind: DesktopSidebarTabKind }
+  | { kind: "browser"; initialUrl?: string }
+);
 
 const newTab = (): DesktopSidebarTab => ({ id: crypto.randomUUID(), kind: "new", title: "New tab" });
 const changesTab: DesktopSidebarTab = { id: "changes", kind: "changes", title: "Changes" };
@@ -48,7 +52,17 @@ export function useDesktopSidebarTabs(showChanges = false) {
       };
     });
   }, []);
+  const renameTab = useCallback((id: string, title: string) => {
+    setState((current) => {
+      if (!current.tabs.some((tab) => tab.id === id && tab.title !== title)) return current;
+      return { ...current, tabs: current.tabs.map((tab) => tab.id === id ? { ...tab, title } : tab) };
+    });
+  }, []);
+  const browserAvailable = state.tabs.filter((tab) => tab.kind === "browser").length < BROWSER_TAB_LIMIT;
+  const openBrowser = browserAvailable ? (initialUrl?: string) => {
+    openTool({ id: crypto.randomUUID(), kind: "browser", title: "Browser", initialUrl });
+  } : undefined;
   const openChanges = useCallback(() => openTool(changesTab), [openTool]);
 
-  return { ...state, selectTab, addTab, closeTab, openTool, openChanges };
+  return { ...state, selectTab, addTab, closeTab, openTool, openChanges, openBrowser, renameTab };
 }

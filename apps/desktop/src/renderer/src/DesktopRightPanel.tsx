@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
+import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
 import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
 import { LOCAL_TERMINAL_LIMIT } from "../../shared/desktop-terminal";
@@ -77,7 +78,7 @@ function ScopedRightPanel({
     files.readiness === workspace.readiness
     ? files : null;
 
-  const { tabs, activeId, selectTab, addTab, closeTab, openTool, openChanges } =
+  const { tabs, activeId, selectTab, addTab, closeTab, openTool, openChanges, openBrowser, renameTab } =
     useDesktopSidebarTabs(changesRequestId !== 0 || Boolean(matchingReview?.selection));
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [fileQuery, setFileQuery] = useState("");
@@ -145,9 +146,12 @@ function ScopedRightPanel({
       onClose={onClose}
       onResize={onResize}
       onSearchFiles={matchingFiles ? (query) => { setFileQuery(query); openFiles(); } : undefined}
-      actions={{ terminal: openTerminal, files: openFiles, changes: openChanges }}
+      onOpenBrowser={openBrowser}
+      actions={{ browser: openBrowser, terminal: openTerminal, files: openFiles, changes: openChanges }}
     >
-      {(tab) => {
+      {(tab, active) => {
+        if (tab.kind === "browser") return <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl}
+          active={active && visible} onTitle={renameTab} />;
         if (tab.kind === "terminal" && workspaceReady) {
           return <Suspense fallback={status("Loading terminal…")}>
             <DesktopTerminalPanel workspace={workspace} />
