@@ -1,6 +1,6 @@
 import { Resizer } from "@legioncode/client-ui";
 import { FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
 import type { DesktopSidebarTab } from "./useDesktopSidebarTabs";
 
@@ -83,8 +83,7 @@ export function DesktopSidebarFrame({
         }} />
       ) : null}
       <header className="desktop-sidebar-tab-bar">
-        <div ref={tablist} role="tablist" aria-label="Right sidebar tabs" className="desktop-sidebar-tabs"
-          style={{ "--desktop-sidebar-tab-count": tabs.length } as CSSProperties}>
+        <div ref={tablist} role="tablist" aria-label="Right sidebar tabs" className="desktop-sidebar-tabs">
           {tabs.map((tab, index) => {
             const Icon = tabIcons[tab.kind];
             const active = tab.id === activeId;

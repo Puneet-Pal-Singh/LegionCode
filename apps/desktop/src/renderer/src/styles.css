@@ -30,7 +30,7 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 }
 
 .desktop-sidebar-tabs {
-  width: calc(var(--desktop-sidebar-tab-count) * 14rem + (var(--desktop-sidebar-tab-count) - 1) * 2px);
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -42,9 +42,9 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-sidebar-tab {
   position: relative;
   display: flex;
-  flex: 1 1 14rem;
+  flex: 0 1 auto;
   min-width: 38px;
-  max-width: 14rem;
+  max-width: 12rem;
   min-height: 29px;
   align-items: stretch;
   border-radius: 7px;
