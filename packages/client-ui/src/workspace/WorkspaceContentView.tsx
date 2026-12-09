@@ -20,6 +20,7 @@ interface WorkspaceContentViewProps {
   filesOpen: boolean;
   onToggleFiles: () => void;
   openActions?: ReactNode;
+  primaryFileActions?: ReactNode;
   filesRail?: ReactNode;
   filesRailMinWidth?: number;
   railPlacement?: "inline" | "overlay";
@@ -38,6 +39,7 @@ export function WorkspaceContentView({
   filesOpen,
   onToggleFiles,
   openActions,
+  primaryFileActions,
   filesRail,
   filesRailMinWidth,
   railPlacement = "overlay",
@@ -71,6 +73,7 @@ export function WorkspaceContentView({
         onWordWrapChange={setWordWrap}
         onOpenFiles={onToggleFiles}
         openActions={openActions}
+        primaryFileActions={primaryFileActions}
         inlineFileActions={inlineFileActions}
         richPreview={richPreview}
         onRichPreviewChange={

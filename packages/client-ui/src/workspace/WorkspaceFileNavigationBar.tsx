@@ -13,6 +13,7 @@ interface FileNavigationBarProps {
   richPreview?: boolean;
   onRichPreviewChange?: (enabled: boolean) => void;
   openActions?: ReactNode;
+  primaryFileActions?: ReactNode;
   inlineFileActions?: boolean;
 }
 
@@ -26,6 +27,7 @@ export function WorkspaceFileNavigationBar({
   richPreview,
   onRichPreviewChange,
   openActions,
+  primaryFileActions,
   inlineFileActions = false,
 }: FileNavigationBarProps) {
   return (
@@ -33,6 +35,7 @@ export function WorkspaceFileNavigationBar({
       <FileBreadcrumbs path={path} />
 
       <div className="flex shrink-0 items-center gap-2">
+        {primaryFileActions}
         <FileOptionsMenu
           path={path}
           content={content}

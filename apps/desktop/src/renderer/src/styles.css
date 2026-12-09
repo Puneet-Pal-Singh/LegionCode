@@ -964,6 +964,45 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 }
 .desktop-files-toolbar button[aria-label="Toggle files sidebar"] > svg { width: 16px; height: 16px; }
 
+.desktop-file-open { position: relative; }
+.desktop-file-open-buttons {
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border-radius: 7px;
+  border: 1px solid var(--lc-color-border);
+}
+.desktop-file-open-buttons > button { width: 25px; height: 25px; border-radius: 0; }
+.desktop-file-open-buttons > button + button { border-left: 1px solid var(--lc-color-border); }
+.desktop-file-open-buttons > button:focus-visible { outline-offset: -2px; }
+.desktop-file-open-buttons > button:disabled { opacity: .5; }
+.desktop-vscode-icon { color: #38aafb; }
+.desktop-file-open-menu {
+  position: absolute;
+  z-index: 51;
+  top: calc(100% + 5px);
+  right: 0;
+  min-width: 147px;
+  padding: 4px;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 8px;
+  background: var(--lc-color-surface);
+  box-shadow: 0 8px 24px #0008;
+  font-size: var(--desktop-tool-font-size);
+}
+.desktop-file-open-menu > button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
+  padding: 5px 7px;
+  text-align: left;
+}
+.desktop-file-open-menu > button:hover,
+.desktop-file-open-menu > button:focus-visible { background: var(--lc-color-surface-elevated); }
+.desktop-file-open-menu[role="alert"] { width: 210px; padding: 8px; color: var(--lc-color-text-secondary); }
+
 .desktop-diff-scroll > div > section:not(:has(button[aria-expanded="true"])) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 32px;

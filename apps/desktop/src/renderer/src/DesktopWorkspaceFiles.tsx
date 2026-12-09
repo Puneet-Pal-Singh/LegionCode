@@ -3,6 +3,7 @@ import {
   TreeFilter,
   type FileExplorerReadPort,
 } from "@legioncode/client-ui";
+import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
 import { DesktopVirtualFileTree } from "./DesktopVirtualFileTree";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import type { ReactNode } from "react";
@@ -212,6 +213,7 @@ function FilePreview({
         }
         selectedDiff={null}
         pathOverride={path ?? undefined}
+        primaryFileActions={path && ready ? <DesktopFileOpenActions key={path} file={{ workspaceId, path }} /> : undefined}
         isLoading={
           path !== null && (!currentRead || currentRead.status === "loading")
         }
