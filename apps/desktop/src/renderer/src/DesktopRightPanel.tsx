@@ -1,3 +1,5 @@
+import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
+import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
@@ -32,6 +34,8 @@ export interface DesktopRightPanelReview {
 }
 
 export interface DesktopRightPanelProps {
+  browserDraft: BrowserDraftBinding;
+  browserImageDraft?: ChatImageAttachmentDraftBinding;
   workspace: Pick<
     LocalWorkspaceGrant,
     "workspaceId" | "displayName" | "readiness" | "grantedAt"
@@ -61,7 +65,7 @@ export function DesktopRightPanel(props: DesktopRightPanelProps) {
 }
 
 function ScopedRightPanel({
-  workspace, threadId, review, files, filesUnavailableReason, visible, onClose, onResize, changesRequestId = 0,
+  workspace, threadId, review, files, browserDraft, browserImageDraft, filesUnavailableReason, visible, onClose, onResize, changesRequestId = 0,
 }: DesktopRightPanelProps) {
   const workspaceReady = workspace?.readiness === "ready";
   const matchingReview = workspaceReady && review &&
@@ -151,7 +155,7 @@ function ScopedRightPanel({
     >
       {(tab, active) => {
         if (tab.kind === "browser") return <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl}
-          active={active && visible} onTitle={renameTab} />;
+          active={active && visible} onTitle={renameTab} browserDraft={browserDraft} browserImageDraft={browserImageDraft} />;
         if (tab.kind === "terminal" && workspaceReady) {
           return <Suspense fallback={status("Loading terminal…")}>
             <DesktopTerminalPanel workspace={workspace} />

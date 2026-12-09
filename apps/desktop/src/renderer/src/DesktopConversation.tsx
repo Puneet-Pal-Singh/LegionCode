@@ -1,10 +1,11 @@
+import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
   ConversationContinuationNotice,
   ClientShellLoading,
   ChatInterfaceView,
   useCompletedTurnReview,
-  useChatImageAttachmentDraft,
+  type ChatImageAttachmentDraftBinding,
   buildChatEntries,
   convertConversationHistoryMessages,
   useChatAutoScroll,
@@ -50,6 +51,8 @@ interface Props {
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
   onAdmissionConfirmed?: (admission: TurnAdmission) => void;
   draftHandoff?: DesktopComposerDraftHandoff | null;
+  browserDraft?: BrowserDraftBinding;
+  imageDraft: ChatImageAttachmentDraftBinding;
   providerReady?: boolean;
 }
 
@@ -80,6 +83,8 @@ function SelectedConversation({
   onProjectClick,
   projectChangeUnavailableReason,
   draftHandoff,
+  browserDraft,
+  imageDraft,
   providerReady = true,
 }: Props) {
   // The current local history owner is composed with turn execution. Do not issue
@@ -133,7 +138,7 @@ function SelectedConversation({
   });
   // The visible input leases capture eligibility; this exact conversation owns
   // attachment URLs and in-flight submission settlement across layout changes.
-  const imageDraft = useChatImageAttachmentDraft(false, [], { viewActive: active });
+
   const workspaceControlsReason = projectChangeUnavailableReason ??
     (!providerReady ? "Reconnect Desktop before changing projects."
       : conversation.executionActive || isApprovalVisible
@@ -294,6 +299,7 @@ function SelectedConversation({
               threadId={thread.id}
               draft={draft}
               imageDraft={imageDraft}
+              browserDraft={browserDraft}
               providerReady={providerReady}
               busy={execution.available && conversation.executionActive}
               submissionUnavailableReason={unavailableReason}

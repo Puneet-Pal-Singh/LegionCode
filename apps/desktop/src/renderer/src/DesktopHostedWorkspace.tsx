@@ -1,3 +1,4 @@
+import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, ComposerWorkspaceBar,
   ConversationHero, EnvironmentSummaryMenu, PickerModal, ThreadSidebar,
@@ -48,7 +49,9 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const [selections, setSelections] = useState<Record<string, BYOKResolution>>({});
   const draftRevisions = useRef(new Map<string, number>());
   const submittedDrafts = useRef(new Map<string, { key: string; revision: number;
-    images: readonly string[]; imageDraft: ChatImageAttachmentDraftBinding }>());
+    images: readonly string[]; imageDraft: ChatImageAttachmentDraftBinding;
+    input: string; annotationIds: readonly string[]; browserDraft: BrowserDraftBinding;
+    moveBrowserDraft: (from: string, to: string) => void }>());
   const submittedOwner = useRef(accountKey);
   if (submittedOwner.current !== accountKey) {
     submittedDrafts.current.clear();
@@ -62,6 +65,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     // The source binding retains its original cell, even after welcome/task navigation.
     for (const id of source.images) source.imageDraft.remove(id);
     const destination = confirmedKey ?? source.key;
+    source.browserDraft.remove(source.annotationIds);
+    source.moveBrowserDraft(source.key, destination);
     const moved = source.imageDraft.moveToScope(destination);
     const revision = draftRevisions.current.get(source.key) ?? 0;
     const migrate = moved && destination !== source.key && !draftRevisions.current.has(destination);
@@ -72,7 +77,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     setDrafts((previous) => {
       const original = previous[source.key];
       if (!original) return previous;
-      const remaining = revision === source.revision && original.input === outgoing.prompt
+      const remaining = revision === source.revision && original.input === source.input
         ? { ...original, input: "" } : original;
       if (migrate && !previous[destination]?.input) {
         const next = { ...previous, [destination]: remaining };
@@ -105,6 +110,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const pendingWelcome = handoff.captureFor(null);
   const creationRecovery = pendingWelcome?.phase === "creation-unconfirmed" ? pendingWelcome : null;
   const draftKey = draftKeyFor(session?.id ?? null, workspaceId);
+  const browserDrafts = useDesktopBrowserDraft(draftKey);
   const imageScopeKey = captured && captured.phase !== "accepted"
     ? submittedDrafts.current.get(captured.draft.id)?.key ?? draftKey : draftKey;
   const imageDraft = useChatImageAttachmentDraft(active && Boolean(binding), [], {
@@ -220,7 +226,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     onPlacementChange={onPlacementChange}
     disabledReason={!active ? "This view is not active." : undefined} />;
   const draft = drafts[draftKey] ?? (captured && captured.phase !== "accepted" ? {
-    input: captured.draft.prompt, mode: captured.draft.configuration.mode ?? "build",
+    input: submittedDrafts.current.get(captured.draft.id)?.input ?? captured.draft.prompt, mode: captured.draft.configuration.mode ?? "build",
     productMode: captured.draft.configuration.productMode ?? "ask_always",
     reasoningEffort: captured.draft.configuration.reasoningEffort,
   } : emptyDraft);
@@ -228,9 +234,10 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     draftRevisions.current.set(draftKey, (draftRevisions.current.get(draftKey) ?? 0) + 1);
     setDrafts((previous) => ({ ...previous, [draftKey]: { ...(previous[draftKey] ?? draft), ...patch } }));
   };
-  const rememberDraft = (outgoing: HostedNativeDraft) => submittedDrafts.current.set(outgoing.id,
+  const rememberDraft = (outgoing: HostedNativeDraft, annotationIds: readonly string[]) => submittedDrafts.current.set(outgoing.id,
     { key: draftKey, revision: draftRevisions.current.get(draftKey) ?? 0, imageDraft,
-      images: outgoing.imageAttachments?.map((image) => image.id) ?? [] });
+      images: outgoing.imageAttachments?.map((image) => image.id) ?? [], input: draft.input,
+      annotationIds, browserDraft: browserDrafts.draft, moveBrowserDraft: browserDrafts.move });
   const connectProvider = () => setSettings("connect-only");
   const manageModels = () => setSettings("manage-models-only");
   const metadataReads = useRef<{ owner: string | null; seen: Set<string> }>({ owner: accountKey, seen: new Set() });
@@ -275,7 +282,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
             onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
-        rightPanel={active ? <DesktopHostedRightPanel review={selectedReview} visible={rightOpen}
+        rightPanel={active ? <DesktopHostedRightPanel browserDraft={browserDrafts.draft} browserImageDraft={binding ? imageDraft : undefined} review={selectedReview} visible={rightOpen}
           onClose={() => setRightOpen(false)}
           onResize={(width) => setRightWidth(clampRightSidebarWidth(width))} /> : undefined}
         rightPanelVisible={rightOpen} rightPanelWidth={rightWidth} rightPanelLabel="Right sidebar">
@@ -313,7 +320,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
-                <DesktopHostedComposer draft={draft} imageDraft={imageDraft} onDraftChange={changeDraft} controls={provider}
+                <DesktopHostedComposer draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={approvalVisible}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar() : undefined}
                   configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}
@@ -321,19 +328,19 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                   onConnectProvider={connectProvider} onManageModels={manageModels}
                   unavailableReason={pendingDelivery ? "Confirm the unchanged queued input before sending another."
                     : !controller.canSubmit && !canFollowUp ? "Read the current cloud task's saved status before sending." : undefined}
-                  onFollowUpSubmit={canFollowUp ? (outgoing, selection, delivery) => {
-                    rememberDraft(outgoing);
+                  onFollowUpSubmit={canFollowUp ? (outgoing, selection, delivery, annotationIds) => {
+                    rememberDraft(outgoing, annotationIds);
                     return onFollowUpSubmit(outgoing, selection, delivery);
                   } : undefined}
-                  onSubmit={(outgoing, selection) => {
-                    rememberDraft(outgoing);
+                  onSubmit={(outgoing, selection, annotationIds) => {
+                    rememberDraft(outgoing, annotationIds);
                     setSelections((previous) => ({ ...previous, [draftKey]: selection }));
                     return handoff.submit(controller, session, outgoing, selection);
                   }} />
               </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
               <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openPicker}>
                 {!binding ? <DesktopHostedAccount controls={account} /> : null}
-                <DesktopHostedComposer draft={draft} imageDraft={imageDraft} onDraftChange={changeDraft} controls={provider}
+                <DesktopHostedComposer draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
                   configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}
                   onConnectProvider={connectProvider} onManageModels={manageModels}
@@ -341,9 +348,9 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                     : session ? "This saved task needs a valid hosted run. Choose another task or start a new chat."
                     : !workspaceId ? "Choose a hosted project before sending."
                       : sessions.pendingCreation ? "Confirm the pending cloud task before sending again." : undefined}
-                  onSubmit={(outgoing, selection) => {
+                  onSubmit={(outgoing, selection, annotationIds) => {
                     if (!workspaceId || session) return Promise.resolve(false);
-                    rememberDraft(outgoing);
+                    rememberDraft(outgoing, annotationIds);
                     setSelections((previous) => ({ ...previous, [draftKey]: selection }));
                     return handoff.submitWelcome(outgoing, selection, workspaceId);
                   }} />

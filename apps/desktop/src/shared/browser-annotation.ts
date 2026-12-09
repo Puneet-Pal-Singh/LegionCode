@@ -3,7 +3,7 @@ import { z } from "zod";
 export const browserStyleFields = [
   ["font-family", "Font"], ["font-size", "Font size"], ["font-weight", "Font weight"], ["line-height", "Line height"],
   ["color", "Text color"], ["background-color", "Background"], ["opacity", "Opacity"],
-  ["border-radius", "Radius"], ["border-top-color", "Border color"], ["border-top-width", "Border width"],
+  ["border-radius", "Radius"], ["border-color", "Border color"], ["border-width", "Border width"],
   ["width", "Width"], ["height", "Height"], ["padding", "Padding"], ["margin", "Margin"], ["gap", "Gap"],
 ] as const;
 
@@ -12,7 +12,7 @@ export const BrowserPointSchema = z.object({ x: ratio, y: ratio }).strict();
 export const BrowserRegionSchema = BrowserPointSchema.extend({ width: ratio, height: ratio });
 const property = z.enum([
   "font-family", "font-size", "font-weight", "line-height", "color", "background-color", "opacity",
-  "border-radius", "border-top-color", "border-top-width", "width", "height", "padding", "margin", "gap",
+  "border-radius", "border-color", "border-width", "width", "height", "padding", "margin", "gap",
 ]);
 export const BrowserStylesSchema = z.record(property, z.string().max(160));
 export const BrowserElementSchema = z.object({

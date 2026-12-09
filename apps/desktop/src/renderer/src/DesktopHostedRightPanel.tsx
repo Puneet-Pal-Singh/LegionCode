@@ -1,3 +1,5 @@
+import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
+import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
@@ -8,6 +10,8 @@ import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import { DesktopReviewPresentation } from "./DesktopReviewPresentation";
 
 export interface DesktopHostedRightPanelProps {
+  browserDraft: BrowserDraftBinding;
+  browserImageDraft?: ChatImageAttachmentDraftBinding;
   readonly review: DesktopHostedReviewTurn | null;
   readonly onClose: () => void;
   readonly onResize?: (width: number) => void;
@@ -21,7 +25,7 @@ type TurnRead = {
 
 /** Saved captured review only. No checkout, local grant or Git mutation authority. */
 export function DesktopHostedRightPanel({
-  review, onClose, onResize, visible,
+  review, onClose, onResize, visible, browserDraft, browserImageDraft,
 }: DesktopHostedRightPanelProps) {
   const { tabs, activeId, selectTab, closeTab, addTab, openChanges, openBrowser, renameTab } = useDesktopSidebarTabs(Boolean(review));
   const [changesOpen, setChangesOpen] = useState(true);
@@ -94,7 +98,7 @@ export function DesktopHostedRightPanel({
       onResize={onResize} onClose={onClose} visible={visible}
       onOpenBrowser={openBrowser} actions={{ browser: openBrowser, changes: openChanges }}>
       {(tab, active) => tab.kind === "browser"
-        ? <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl} active={active && visible} onTitle={renameTab} />
+        ? <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl} active={active && visible} onTitle={renameTab} browserDraft={browserDraft} browserImageDraft={browserImageDraft} />
         : content}
 
     </DesktopSidebarFrame>

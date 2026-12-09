@@ -1,6 +1,8 @@
-import { ArrowLeft, ArrowRight, Camera, Crop, EllipsisVertical, Globe2, RotateCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, MousePointer2, RotateCw, X } from "lucide-react";
+import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, type BrowserCommand, type BrowserEvent } from "../../shared/desktop-browser";
+import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { DesktopBrowserAnnotation } from "./DesktopBrowserAnnotation";
 import { DesktopBrowserOptions } from "./DesktopBrowserOptions";
 
@@ -27,17 +29,22 @@ function visibleBrowserBounds(viewport: HTMLElement): ViewBounds {
 }
 
 export function DesktopBrowserPanel({
-  id, initialUrl, active, onTitle,
+  id, initialUrl, active, onTitle, browserDraft, browserImageDraft,
 }: {
   id: string;
   initialUrl?: string;
   active: boolean;
   onTitle: (id: string, title: string) => void;
+  browserDraft: BrowserDraftBinding;
+  browserImageDraft?: ChatImageAttachmentDraftBinding;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const optionsButton = useRef<HTMLButtonElement>(null);
   const annotationButton = useRef<HTMLButtonElement>(null);
-  const [annotation, setAnnotation] = useState<string | null>(null);
+  const [annotation, setAnnotation] = useState<{ png: string; url: string; scope: string } | null>(null);
+  const [saved, setSaved] = useState<{ png: string; scope: string } | null>(null);
+  const [screenshotStatus, setScreenshotStatus] = useState("");
+  const [attaching, setAttaching] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [captureMessage, setCaptureMessage] = useState<string | null>(null);
   const optionsArea = useRef<HTMLDivElement>(null);
@@ -87,7 +94,7 @@ export function DesktopBrowserPanel({
   }, [options]);
 
   const optionsOpen = options !== null;
-  const covered = optionsOpen || annotation !== null;
+  const covered = optionsOpen || annotation !== null || saved !== null;
   useEffect(() => {
     const element = viewport.current;
     if (!active || !element) return;
@@ -160,12 +167,14 @@ export function DesktopBrowserPanel({
     const request = ++optionsRequest.current;
     setCapturing(true);
     setCaptureMessage(null);
+    setSaved(null);
+    setScreenshotStatus("");
     try {
       const png = await window.desktop.captureBrowser(id);
       if (request !== optionsRequest.current) return;
-      if (mode === "annotate") setAnnotation(png);
+      if (mode === "annotate") setAnnotation({ png, url, scope: browserDraft.scope });
       else if (await window.desktop.saveBrowserScreenshot(id, png) && request === optionsRequest.current) {
-        setCaptureMessage("Screenshot saved.");
+        setSaved({ png, scope: browserDraft.scope });
       }
     } catch {
       if (request === optionsRequest.current) setCaptureMessage("Couldn’t capture the preview. Try again.");
@@ -174,13 +183,39 @@ export function DesktopBrowserPanel({
     }
   };
 
+  const attachScreenshot = async () => {
+    if (!saved || saved.scope !== browserDraft.scope || !browserImageDraft || attaching) return;
+    setAttaching(true);
+    try {
+      const bytes = Uint8Array.from(atob(saved.png.slice("data:image/png;base64,".length)), (character) => character.charCodeAt(0));
+      const file = new File([bytes], "browser-preview.png", { type: "image/png" });
+      const added = await browserImageDraft.addFiles([file], "upload");
+      if (added) {
+        setSaved(null);
+        setCaptureMessage("Screenshot attached to chat.");
+      } else {
+        setScreenshotStatus("Check the composer’s attachment requirements.");
+      }
+    } catch {
+      setScreenshotStatus("Couldn’t attach the screenshot.");
+    } finally {
+      setAttaching(false);
+    }
+  };
+
   const error = page?.error;
   const url = page?.url ?? initialUrl ?? "";
   const hasPreview = Boolean(page?.url && !page.loading && !error && !connectionError);
   const browserPaused = annotation !== null || capturing;
-  const captureDisabled = !hasPreview || browserPaused || optionsOpen;
+  const captureDisabled = !hasPreview || browserPaused || optionsOpen || saved !== null;
   return (
-    <div className="desktop-sidebar-browser">
+    <div className="desktop-sidebar-browser" onKeyDown={(event) => {
+      if (event.key === "Escape" && annotation) {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissAnnotation();
+      }
+    }}>
       <form className="desktop-sidebar-browser-toolbar" onSubmit={(event) => {
         event.preventDefault();
         if (browserPaused) return;
@@ -192,19 +227,20 @@ export function DesktopBrowserPanel({
         setInputError(null);
         setEdit(null);
         if (options) setOptions(null);
+        setSaved(null);
         send({ operation: "navigate", id, url: requested });
       }}>
         <div className="desktop-sidebar-browser-history">
           <button type="button" aria-label="Go back" title="Go back" disabled={browserPaused || !page?.canGoBack}
-            className="desktop-sidebar-tab-action" onClick={() => send({ operation: "back", id })}>
+            className="desktop-sidebar-tab-action" onClick={() => { setSaved(null); send({ operation: "back", id }); }}>
             <ArrowLeft size={14} />
           </button>
           <button type="button" aria-label="Go forward" title="Go forward" disabled={browserPaused || !page?.canGoForward}
-            className="desktop-sidebar-tab-action" onClick={() => send({ operation: "forward", id })}>
+            className="desktop-sidebar-tab-action" onClick={() => { setSaved(null); send({ operation: "forward", id }); }}>
             <ArrowRight size={14} />
           </button>
           <button type="button" aria-label="Reload page" title="Reload page" disabled={browserPaused || !url}
-            className="desktop-sidebar-tab-action" onClick={() => send({ operation: "reload", id })}>
+            className="desktop-sidebar-tab-action" onClick={() => { setSaved(null); send({ operation: "reload", id }); }}>
             <RotateCw size={14} />
           </button>
         </div>
@@ -215,15 +251,18 @@ export function DesktopBrowserPanel({
           onChange={(event) => { setEdit(event.target.value); setInputError(null); }} />
         <div className="desktop-browser-capture-actions">
           <button ref={annotationButton} type="button" className="desktop-sidebar-tab-action"
-            aria-label="Annotate preview" title="Annotate preview" disabled={captureDisabled}
-            onClick={() => void capture("annotate")}><Crop size={15} /></button>
+            aria-label="Annotate preview" title="Annotate preview" aria-pressed={Boolean(annotation)}
+            disabled={!annotation && captureDisabled} onClick={() => {
+              if (annotation) dismissAnnotation();
+              else void capture("annotate");
+            }}><MousePointer2 size={15} /></button>
           <button type="button" className="desktop-sidebar-tab-action"
             aria-label="Save screenshot" title="Save screenshot" disabled={captureDisabled}
             onClick={() => void capture("save")}><Camera size={15} /></button>
         </div>
         <div className="desktop-browser-options-anchor" ref={optionsArea}>
           <button ref={optionsButton} type="button" className="desktop-sidebar-tab-action"
-            aria-label="Browser options" title="Browser options" disabled={browserPaused} aria-expanded={Boolean(options)} aria-controls={optionsId}
+            aria-label="Browser options" title="Browser options" disabled={browserPaused || Boolean(saved)} aria-expanded={Boolean(options)} aria-controls={optionsId}
             onClick={() => void toggleOptions()} onKeyDown={(event) => {
               if (event.key === "Escape" && options) {
                 event.stopPropagation();
@@ -242,14 +281,13 @@ export function DesktopBrowserPanel({
       {inputError ? <p className="desktop-sidebar-browser-input-error" role="alert">{inputError}</p> : null}
       <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}>
         {annotation ? (
-          <DesktopBrowserAnnotation png={annotation} onCancel={dismissAnnotation}
-            onSave={async (png) => {
-              const saved = await window.desktop.saveBrowserScreenshot(id, png);
-              if (saved) {
-                dismissAnnotation();
-                setCaptureMessage("Annotated screenshot saved.");
-              }
-              return saved;
+          <DesktopBrowserAnnotation png={annotation.png} url={annotation.url} onCancel={dismissAnnotation}
+            canAttach={annotation.scope === browserDraft.scope}
+            onInspect={(point) => window.desktop.inspectBrowserElement(id, annotation.url, point)}
+            onAttach={(context) => {
+              if (annotation.scope !== browserDraft.scope || !browserDraft.add(context)) return false;
+              dismissAnnotation();
+              return true;
             }} />
         ) : connectionError || error ? (
           <div className="desktop-sidebar-browser-error" role="status">
@@ -265,6 +303,36 @@ export function DesktopBrowserPanel({
             <p>No preview yet</p>
             <span>Enter a URL above to preview a page.</span>
           </div>
+        ) : saved ? (
+          <>
+            <img className="desktop-browser-frozen-preview" src={saved.png} alt="" />
+            <div className="desktop-browser-screenshot-result" aria-label="Saved screenshot" role="group"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") { event.stopPropagation(); setSaved(null); }
+              }}>
+              <div><CircleCheck size={16} /><span role="status">Screenshot saved</span>
+                <button type="button" className="desktop-sidebar-tab-action" aria-label="Dismiss saved screenshot"
+                  onClick={() => setSaved(null)}><X size={14} /></button>
+              </div>
+              <div>
+                <button type="button" onClick={() => {
+                  void window.desktop.browser({ operation: "copy-screenshot-path", id }).then(
+                    () => setScreenshotStatus("Path copied."), () => setScreenshotStatus("Couldn’t copy the path."),
+                  );
+                }}>Copy path</button>
+                <button type="button" onClick={() => {
+                  void window.desktop.browser({ operation: "reveal-screenshot", id }).catch(
+                    () => setScreenshotStatus("Couldn’t reveal the screenshot."),
+                  );
+                }}>{navigator.platform.startsWith("Mac") ? "Reveal in Finder" : "Show in folder"}</button>
+                <button type="button" className="desktop-browser-attach"
+                  disabled={!browserImageDraft || saved.scope !== browserDraft.scope || attaching}
+                  title={!browserImageDraft ? "Open a chat that accepts image attachments." : undefined}
+                  onClick={() => void attachScreenshot()}>Attach to chat</button>
+              </div>
+              {screenshotStatus ? <p role="status">{screenshotStatus}</p> : null}
+            </div>
+          </>
         ) : options?.png ? (
           <img className="desktop-browser-frozen-preview" src={options.png} alt="" />
         ) : null}
