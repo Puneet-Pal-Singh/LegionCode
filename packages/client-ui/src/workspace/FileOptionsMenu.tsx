@@ -17,124 +17,82 @@ interface FileOptionsMenuProps {
   richPreview?: boolean;
   onWordWrapChange: (enabled: boolean) => void;
   onRichPreviewChange?: (enabled: boolean) => void;
+  inlineFileActions?: boolean;
 }
 
-export function FileOptionsMenu(props: FileOptionsMenuProps) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [pathCopied, setPathCopied] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => setIsOpen(false), []);
-  useOutsideDismiss(menuRef, isOpen, close);
-
-  return (
-    <div ref={menuRef} className="relative">
-      <button
-        type="button"
-        onClick={() => setIsOpen((current) => !current)}
-        className="rounded-md p-1.5 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-        aria-label="File options"
-        aria-haspopup="menu"
-        aria-expanded={isOpen}
-      >
-        <Ellipsis size={16} />
-      </button>
-      {isOpen ? (
-        <FileOptionsMenuItems
-          {...props}
-          pathCopied={pathCopied}
-          onPathCopied={() => setPathCopied(true)}
-          onClose={close}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-interface FileOptionsMenuItemsProps extends FileOptionsMenuProps {
-  pathCopied: boolean;
-  onPathCopied: () => void;
-  onClose: () => void;
-}
-
-function FileOptionsMenuItems({
-  path,
-  content,
-  wordWrap,
-  richPreview,
-  onWordWrapChange,
-  onRichPreviewChange,
-  pathCopied,
-  onPathCopied,
-  onClose,
-}: FileOptionsMenuItemsProps) {
-  const copy = async (value: string, afterCopy?: () => void) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      afterCopy?.();
-    } catch (error) {
-      console.error("[file-options-menu/copy] Failed to copy:", error);
-    } finally {
-      onClose();
-    }
-  };
-
-  return (
-    <div
-      role="menu"
-      className="absolute right-0 top-9 z-50 min-w-48 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl"
-    >
-      <FileOption
-        label="Copy path"
-        icon={pathCopied ? Check : Folder}
-        onClick={() => void copy(path, onPathCopied)}
-      />
-      {content !== undefined ? (
-        <FileOption
-          label="Copy file contents"
-          icon={Copy}
-          onClick={() => void copy(content)}
-        />
-      ) : null}
-      {onRichPreviewChange ? (
-        <FileOption
-          label={richPreview ? "Disable rich preview" : "Enable rich preview"}
-          icon={Image}
-          onClick={() => {
-            onRichPreviewChange(!richPreview);
-            onClose();
-          }}
-        />
-      ) : null}
-      <FileOption
-        label={wordWrap ? "Disable word wrap" : "Enable word wrap"}
-        icon={WrapText}
-        onClick={() => {
-          onWordWrapChange(!wordWrap);
-          onClose();
-        }}
-      />
-    </div>
-  );
-}
-
-function FileOption({
-  label,
-  icon: Icon,
-  onClick,
-}: {
+interface FileAction {
   label: string;
   icon: LucideIcon;
   onClick: () => void;
-}) {
+  pressed?: boolean;
+}
+
+export function FileOptionsMenu({
+  path, content, wordWrap, richPreview, onWordWrapChange, onRichPreviewChange, inlineFileActions,
+}: FileOptionsMenuProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [copied, setCopied] = useState<string>();
+  const menuRef = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setIsOpen(false), []);
+  useOutsideDismiss(menuRef, isOpen, close, { escapeFocusRef: trigger });
+
+  async function copy(value: string, indicatePath = false) {
+    try {
+      await navigator.clipboard.writeText(value);
+      if (indicatePath) setCopied(path);
+    } catch (error) {
+      console.error("[file-options-menu/copy] Failed to copy:", error);
+    }
+  }
+
+  const options: FileAction[] = [
+    { label: "Copy path", icon: copied === path ? Check : Folder, onClick: () => void copy(path, true) },
+  ];
+  if (content !== undefined) options.push({
+    label: "Copy file contents", icon: Copy, onClick: () => void copy(content),
+  });
+  if (onRichPreviewChange) options.push({
+    label: richPreview ? "Disable rich preview" : "Enable rich preview",
+    icon: Image, pressed: richPreview, onClick: () => onRichPreviewChange(!richPreview),
+  });
+  options.push({
+    label: wordWrap ? "Disable word wrap" : "Enable word wrap",
+    icon: WrapText, pressed: wordWrap, onClick: () => onWordWrapChange(!wordWrap),
+  });
+
+  if (inlineFileActions) {
+    return (
+      <div className="desktop-files-inline-actions">
+        {options.map(({ label, icon: Icon, onClick, pressed }) => (
+          <button key={label} type="button" className="desktop-sidebar-tab-action"
+            aria-label={label} title={label} aria-pressed={pressed} onClick={onClick}>
+            <Icon size={16} aria-hidden="true" />
+          </button>
+        ))}
+      </div>
+    );
+  }
+
   return (
-    <button
-      type="button"
-      role="menuitem"
-      onClick={onClick}
-      className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm text-zinc-200 hover:bg-zinc-900"
-    >
-      <Icon size={14} />
-      {label}
-    </button>
+    <div ref={menuRef} className="relative">
+      <button ref={trigger} type="button" onClick={() => setIsOpen((current) => !current)}
+        className="rounded-md p-1.5 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+        aria-label="File options" title="File options" aria-haspopup="menu" aria-expanded={isOpen}>
+        <Ellipsis size={16} aria-hidden="true" />
+      </button>
+      {isOpen ? (
+        <div role="menu" className="absolute right-0 top-9 z-50 min-w-48 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+          {options.map(({ label, icon: Icon, onClick }) => (
+            <button key={label} type="button" role="menuitem"
+              className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm text-zinc-200 hover:bg-zinc-900"
+              onClick={() => { onClick(); close(); trigger.current?.focus(); }}>
+              <Icon size={14} aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }

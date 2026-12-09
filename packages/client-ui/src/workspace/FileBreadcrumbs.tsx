@@ -4,7 +4,7 @@ export function FileBreadcrumbs({ path }: { path: string }) {
   const segments = path.split("/").filter(Boolean);
 
   return (
-    <div className="flex min-w-0 flex-1 items-center overflow-hidden text-xs text-zinc-500">
+    <div className="flex min-w-0 flex-1 items-center overflow-hidden text-xs text-zinc-500" title={path}>
       {segments.length === 0 ? (
         <span className="px-1 text-zinc-300">/</span>
       ) : null}

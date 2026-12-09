@@ -13,6 +13,7 @@ interface FileNavigationBarProps {
   richPreview?: boolean;
   onRichPreviewChange?: (enabled: boolean) => void;
   openActions?: ReactNode;
+  inlineFileActions?: boolean;
 }
 
 export function WorkspaceFileNavigationBar({
@@ -25,9 +26,10 @@ export function WorkspaceFileNavigationBar({
   richPreview,
   onRichPreviewChange,
   openActions,
+  inlineFileActions = false,
 }: FileNavigationBarProps) {
   return (
-    <div className="relative z-40 flex h-[var(--lc-workspace-file-bar-height,60px)] shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-[var(--lc-workspace-view-bg,#000)] px-4 py-3">
+    <div className={`relative z-40 flex h-[var(--lc-workspace-file-bar-height,60px)] shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-[var(--lc-workspace-view-bg,#000)] px-4 py-3${inlineFileActions ? " desktop-files-toolbar" : ""}`}>
       <FileBreadcrumbs path={path} />
 
       <div className="flex shrink-0 items-center gap-2">
@@ -38,6 +40,7 @@ export function WorkspaceFileNavigationBar({
           richPreview={richPreview}
           onWordWrapChange={onWordWrapChange}
           onRichPreviewChange={onRichPreviewChange}
+          inlineFileActions={inlineFileActions}
         />
         {openActions}
         <FilesToggleButton isOpen={filesOpen} onToggle={onOpenFiles} />

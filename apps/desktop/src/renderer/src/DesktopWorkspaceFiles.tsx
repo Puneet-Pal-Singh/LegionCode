@@ -215,10 +215,12 @@ function FilePreview({
         filesOpen={filesOpen}
         onToggleFiles={onToggleFiles}
         railPlacement="inline"
+        inlineFileActions
+        keepFilesRailMounted
         filesRailMinWidth={FILE_RAIL_MIN_WIDTH}
         filesRail={tree}
         openActions={<button type="button" className="desktop-sidebar-tab-action"
-          aria-label="Refresh files" title="Refresh files" onClick={onRefresh}><RotateCw size={14} /></button>}
+          aria-label="Refresh files" title="Refresh files" onClick={onRefresh}><RotateCw size={16} /></button>}
         contentOverride={
           ready?.isBinary ? (
             <p role="status" className="p-4 text-sm text-zinc-400">

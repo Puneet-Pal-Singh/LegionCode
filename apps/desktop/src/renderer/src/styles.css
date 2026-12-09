@@ -946,6 +946,21 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-changes-option-check { margin-left: auto; color: var(--lc-color-text-secondary); }
 .desktop-changes-actions button:disabled { opacity: .42; }
 
+.desktop-files-toolbar { padding-inline: 10px; }
+.desktop-files-toolbar > div:first-child { font-size: 14px; }
+.desktop-files-toolbar > div:first-child > div:last-child { flex-shrink: 0; max-width: 100%; }
+.desktop-files-toolbar > div:last-child,
+.desktop-files-inline-actions { display: flex; gap: 4px; }
+.desktop-files-toolbar button[aria-pressed="true"] { background: var(--lc-color-surface-elevated); }
+.desktop-files-toolbar button[aria-label="Toggle files sidebar"] {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+}
+.desktop-files-toolbar button[aria-label="Toggle files sidebar"] > svg { width: 16px; height: 16px; }
+
 .desktop-diff-scroll > div > section:not(:has(button[aria-expanded="true"])) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 32px;

@@ -25,6 +25,8 @@ interface WorkspaceContentViewProps {
   railPlacement?: "inline" | "overlay";
   contentOverride?: ReactNode;
   pathOverride?: string;
+  inlineFileActions?: boolean;
+  keepFilesRailMounted?: boolean;
 }
 
 export function WorkspaceContentView({
@@ -40,6 +42,8 @@ export function WorkspaceContentView({
   railPlacement = "overlay",
   contentOverride,
   pathOverride,
+  inlineFileActions = false,
+  keepFilesRailMounted = false,
 }: WorkspaceContentViewProps) {
   const [wordWrap, setWordWrap] = useState(true);
   const [richPreviewByPath, setRichPreviewByPath] = useState<
@@ -65,6 +69,7 @@ export function WorkspaceContentView({
         onWordWrapChange={setWordWrap}
         onOpenFiles={onToggleFiles}
         openActions={openActions}
+        inlineFileActions={inlineFileActions}
         richPreview={richPreview}
         onRichPreviewChange={
           markdownPath
@@ -107,8 +112,8 @@ export function WorkspaceContentView({
             <EmptyFilePreview />
           )}
         </div>
-        {filesOpen && railPlacement === "inline" ? (
-          <ResizableWorkspaceRail placement="right" minWidth={filesRailMinWidth} className="bg-[#111113]">
+        {(filesOpen || keepFilesRailMounted) && railPlacement === "inline" ? (
+          <ResizableWorkspaceRail placement="right" minWidth={filesRailMinWidth} className={`bg-[#111113]${filesOpen ? "" : " hidden"}`}>
             {filesRail}
           </ResizableWorkspaceRail>
         ) : null}
