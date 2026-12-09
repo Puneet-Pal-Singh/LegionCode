@@ -354,3 +354,100 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 }
 
 .desktop-browser-frozen-preview { display: block; width: 100%; height: 100%; }
+
+.desktop-browser-capture-actions { display: flex; gap: 2px; }
+.desktop-sidebar-browser-toolbar button:disabled { background: transparent; opacity: 0.35; }
+.desktop-browser-capture-message {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--lc-color-text-secondary);
+  font-size: 12px;
+}
+
+.desktop-browser-annotation {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100%;
+  background: var(--lc-color-surface);
+  font-size: 12px;
+}
+
+.desktop-browser-annotation-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 5px 12px;
+  border-bottom: 1px solid var(--lc-color-border);
+  color: var(--lc-color-text-primary);
+}
+
+.desktop-browser-annotation-heading button { margin-left: auto; }
+
+.desktop-browser-annotation-canvas {
+  container-type: size;
+  display: grid;
+  place-items: center;
+  margin: 12px;
+  min-height: 0;
+}
+
+.desktop-browser-annotation-image {
+  position: relative;
+  width: min(100cqw, calc(100cqh * var(--preview-ratio)));
+  aspect-ratio: var(--preview-ratio);
+  overflow: hidden;
+  border-radius: 5px;
+  cursor: crosshair;
+  user-select: none;
+  touch-action: none;
+}
+
+.desktop-browser-annotation-image img { width: 100%; height: 100%; pointer-events: none; }
+
+.desktop-browser-annotation-region {
+  position: absolute;
+  border: 2px solid #568dff;
+  box-shadow: 0 0 0 100vmax #10172b62;
+  pointer-events: none;
+}
+
+.desktop-browser-annotation-footer {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--lc-color-surface-elevated);
+  border-top: 1px solid var(--lc-color-border);
+  color: var(--lc-color-text-secondary);
+}
+
+.desktop-browser-annotation-footer textarea {
+  width: 100%;
+  resize: vertical;
+  max-height: 90px;
+  min-height: 44px;
+  padding: 7px 9px;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 6px;
+  background: var(--lc-color-surface);
+  color: var(--lc-color-text-primary);
+}
+
+.desktop-browser-annotation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.desktop-browser-annotation-actions > span { margin-right: auto; }
+
+.desktop-browser-annotation-actions button {
+  padding: 5px 9px;
+  border-radius: 6px;
+  color: var(--lc-color-text-primary);
+}
+
+.desktop-browser-annotation-actions button:last-child { background: var(--lc-color-border-subtle); }
+.desktop-browser-annotation-actions button:disabled { opacity: 0.4; }
+.desktop-browser-annotation-actions button:enabled:hover { background: var(--lc-color-border); }

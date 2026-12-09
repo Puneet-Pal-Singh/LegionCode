@@ -1,6 +1,7 @@
-import { ArrowLeft, ArrowRight, EllipsisVertical, Globe2, RotateCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Camera, Crop, EllipsisVertical, Globe2, RotateCw } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { browserAddress, type BrowserCommand, type BrowserEvent } from "../../shared/desktop-browser";
+import { DesktopBrowserAnnotation } from "./DesktopBrowserAnnotation";
 import { DesktopBrowserOptions } from "./DesktopBrowserOptions";
 
 type ViewBounds = Extract<BrowserCommand, { operation: "layout" }>["bounds"];
@@ -35,6 +36,10 @@ export function DesktopBrowserPanel({
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const optionsButton = useRef<HTMLButtonElement>(null);
+  const annotationButton = useRef<HTMLButtonElement>(null);
+  const [annotation, setAnnotation] = useState<string | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [captureMessage, setCaptureMessage] = useState<string | null>(null);
   const optionsArea = useRef<HTMLDivElement>(null);
   const optionsRequest = useRef(0);
   const optionsId = useId();
@@ -62,7 +67,10 @@ export function DesktopBrowserPanel({
   }, [id, initialUrl, onTitle]);
 
   useLayoutEffect(() => {
-    if (!active) setOptions(null);
+    if (!active) {
+      setOptions(null);
+      setCapturing(false);
+    }
     return () => { optionsRequest.current += 1; };
   }, [active]);
 
@@ -79,6 +87,7 @@ export function DesktopBrowserPanel({
   }, [options]);
 
   const optionsOpen = options !== null;
+  const covered = optionsOpen || annotation !== null;
   useEffect(() => {
     const element = viewport.current;
     if (!active || !element) return;
@@ -87,7 +96,7 @@ export function DesktopBrowserPanel({
     const sync = () => {
       cancelAnimationFrame(request);
       request = requestAnimationFrame(() => {
-        const bounds = optionsOpen ? null : visibleBrowserBounds(element);
+        const bounds = covered ? null : visibleBrowserBounds(element);
         const key = JSON.stringify(bounds);
         if (key === previous) return;
         previous = key;
@@ -112,7 +121,7 @@ export function DesktopBrowserPanel({
       window.removeEventListener("scroll", sync, true);
       void window.desktop.browser({ operation: "layout", id, bounds: null }).catch(() => {});
     };
-  }, [active, id, optionsOpen]);
+  }, [active, id, covered]);
 
   const send = (command: BrowserCommand) => {
     void window.desktop.browser(command).catch(() => setConnectionError(true));
@@ -142,13 +151,39 @@ export function DesktopBrowserPanel({
     }
   };
 
+  const dismissAnnotation = () => {
+    setAnnotation(null);
+    requestAnimationFrame(() => annotationButton.current?.focus());
+  };
+
+  const capture = async (mode: "save" | "annotate") => {
+    const request = ++optionsRequest.current;
+    setCapturing(true);
+    setCaptureMessage(null);
+    try {
+      const png = await window.desktop.captureBrowser(id);
+      if (request !== optionsRequest.current) return;
+      if (mode === "annotate") setAnnotation(png);
+      else if (await window.desktop.saveBrowserScreenshot(id, png) && request === optionsRequest.current) {
+        setCaptureMessage("Screenshot saved.");
+      }
+    } catch {
+      if (request === optionsRequest.current) setCaptureMessage("Couldn’t capture the preview. Try again.");
+    } finally {
+      if (request === optionsRequest.current) setCapturing(false);
+    }
+  };
+
   const error = page?.error;
   const url = page?.url ?? initialUrl ?? "";
   const hasPreview = Boolean(page?.url && !page.loading && !error && !connectionError);
+  const browserPaused = annotation !== null || capturing;
+  const captureDisabled = !hasPreview || browserPaused || optionsOpen;
   return (
     <div className="desktop-sidebar-browser">
       <form className="desktop-sidebar-browser-toolbar" onSubmit={(event) => {
         event.preventDefault();
+        if (browserPaused) return;
         const requested = browserAddress(edit ?? url);
         if (!requested) {
           setInputError("Enter an HTTP or HTTPS address.");
@@ -160,27 +195,35 @@ export function DesktopBrowserPanel({
         send({ operation: "navigate", id, url: requested });
       }}>
         <div className="desktop-sidebar-browser-history">
-          <button type="button" aria-label="Go back" title="Go back" disabled={!page?.canGoBack}
+          <button type="button" aria-label="Go back" title="Go back" disabled={browserPaused || !page?.canGoBack}
             className="desktop-sidebar-tab-action" onClick={() => send({ operation: "back", id })}>
             <ArrowLeft size={14} />
           </button>
-          <button type="button" aria-label="Go forward" title="Go forward" disabled={!page?.canGoForward}
+          <button type="button" aria-label="Go forward" title="Go forward" disabled={browserPaused || !page?.canGoForward}
             className="desktop-sidebar-tab-action" onClick={() => send({ operation: "forward", id })}>
             <ArrowRight size={14} />
           </button>
-          <button type="button" aria-label="Reload page" title="Reload page" disabled={!url}
+          <button type="button" aria-label="Reload page" title="Reload page" disabled={browserPaused || !url}
             className="desktop-sidebar-tab-action" onClick={() => send({ operation: "reload", id })}>
             <RotateCw size={14} />
           </button>
         </div>
         <input aria-label="Browser address" placeholder="Enter a URL" value={edit ?? url} type="text"
           inputMode="url" autoCapitalize="off" autoComplete="off" spellCheck={false}
-          aria-invalid={Boolean(inputError)}
+          readOnly={browserPaused} aria-invalid={Boolean(inputError)}
           onFocus={(event) => event.currentTarget.select()}
           onChange={(event) => { setEdit(event.target.value); setInputError(null); }} />
+        <div className="desktop-browser-capture-actions">
+          <button ref={annotationButton} type="button" className="desktop-sidebar-tab-action"
+            aria-label="Annotate preview" title="Annotate preview" disabled={captureDisabled}
+            onClick={() => void capture("annotate")}><Crop size={15} /></button>
+          <button type="button" className="desktop-sidebar-tab-action"
+            aria-label="Save screenshot" title="Save screenshot" disabled={captureDisabled}
+            onClick={() => void capture("save")}><Camera size={15} /></button>
+        </div>
         <div className="desktop-browser-options-anchor" ref={optionsArea}>
           <button ref={optionsButton} type="button" className="desktop-sidebar-tab-action"
-            aria-label="Browser options" title="Browser options" aria-expanded={Boolean(options)} aria-controls={optionsId}
+            aria-label="Browser options" title="Browser options" disabled={browserPaused} aria-expanded={Boolean(options)} aria-controls={optionsId}
             onClick={() => void toggleOptions()} onKeyDown={(event) => {
               if (event.key === "Escape" && options) {
                 event.stopPropagation();
@@ -195,9 +238,20 @@ export function DesktopBrowserPanel({
             onZoom={(percent) => void zoomTo(percent)} /> : null}
         </div>
       </form>
+      {captureMessage ? <p className="desktop-browser-capture-message" role="status">{captureMessage}</p> : null}
       {inputError ? <p className="desktop-sidebar-browser-input-error" role="alert">{inputError}</p> : null}
       <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}>
-        {connectionError || error ? (
+        {annotation ? (
+          <DesktopBrowserAnnotation png={annotation} onCancel={dismissAnnotation}
+            onSave={async (png) => {
+              const saved = await window.desktop.saveBrowserScreenshot(id, png);
+              if (saved) {
+                dismissAnnotation();
+                setCaptureMessage("Annotated screenshot saved.");
+              }
+              return saved;
+            }} />
+        ) : connectionError || error ? (
           <div className="desktop-sidebar-browser-error" role="status">
             <p>{error === "crash" ? "This page stopped responding." : "This page could not be loaded."}</p>
             <p>Check the address or make sure the server is running.</p>
