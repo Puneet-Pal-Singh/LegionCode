@@ -830,3 +830,83 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
     max-width: calc(100vw - var(--lc-workspace-panel-width, 320px) - 24px);
   }
 }
+
+.desktop-changes-toolbar {
+  position: relative;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 42px;
+  padding: 4px 7px;
+  border-bottom: 1px solid var(--lc-color-border);
+  color: var(--lc-color-text-secondary);
+  font-size: 12px;
+  container-type: inline-size;
+}
+
+.desktop-changes-source,
+.desktop-changes-actions,
+.desktop-changes-layout,
+.desktop-changes-totals {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.desktop-changes-source { min-width: 0; }
+.desktop-changes-source label { position: relative; min-width: 0; color: var(--lc-color-text-primary); }
+.desktop-changes-source label svg { position: absolute; right: 7px; top: 7px; pointer-events: none; }
+.desktop-changes-source select {
+  max-width: 100%;
+  min-height: 27px;
+  padding: 0 24px 0 7px;
+  appearance: none;
+  border-radius: 6px;
+  background: var(--lc-color-surface-elevated);
+}
+
+.desktop-changes-base { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-changes-totals { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.desktop-changes-totals span:first-child { color: #36c497; }
+.desktop-changes-totals span:last-child { color: #ed7379; }
+.desktop-changes-actions { flex: none; }
+.desktop-changes-layout { gap: 1px; border-radius: 7px; background: var(--lc-color-surface); }
+.desktop-changes-actions button[aria-pressed="true"] {
+  color: var(--lc-color-text-primary);
+  background: var(--lc-color-surface-elevated);
+}
+
+.desktop-changes-menu { position: relative; }
+.desktop-changes-options {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 9px;
+  background: var(--lc-color-surface-elevated);
+  box-shadow: 0 8px 24px #0006;
+}
+
+.desktop-changes-options > button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 5px;
+  text-align: left;
+}
+.desktop-changes-options > button:hover,
+.desktop-changes-options > button[aria-pressed="true"] { background: var(--lc-color-border-subtle); }
+
+@container (max-width: 390px) {
+  .desktop-changes-base { display: none; }
+}
+
+@container (max-width: 300px) {
+  .desktop-changes-totals { display: none; }
+}

@@ -1,96 +1,70 @@
-import type { AppServerClient } from "@legioncode/sdk";
+import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import type { WorkspaceId } from "@repo/platform-protocol";
-import type { DiffContent, FileStatus, GitStatusReady } from "@repo/shared-types";
+import type { DiffContent, GitStatusReady } from "@repo/shared-types";
 import { useEffect, useState } from "react";
 import { DesktopReview, type DesktopReviewProps } from "./DesktopReview";
-import {
-  DesktopReviewPresentation,
-  type DesktopReviewScopeControls,
-} from "./DesktopReviewPresentation";
+import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./DesktopReviewPresentation";
 
-type LiveRead =
-  | { status: "loading" }
-  | { status: "error" }
-  | {
-      status: "ready";
-      git: GitStatusReady;
-      selectedFile: FileStatus | null;
-      diffs: { label: string; diff: DiffContent }[];
-    };
+type GitReviewClient = Pick<AppServerClient, "getGitStatus" | "getGitDiff">;
+type WorkspaceRead = { git: GitStatusReady } | { error: string };
+type FileRead = { path: string; sections: { label: string; diff: DiffContent }[]; error?: boolean };
 
-/** Explicit workspace observations never replace or repair immutable saved Turn reads. */
-export function DesktopWorkspaceReview({
-  client,
-  workspaceId,
-  liveAvailable,
-  saved,
-  controls,
-  scopeControls,
-}: {
-  client: Pick<AppServerClient, "getGitStatus" | "getGitDiff">;
+/** Live Git observations and saved Turn review keep their own read owners. */
+export function DesktopWorkspaceReview({ client, workspaceId, liveAvailable, saved, controls, scopeControls }: {
+  client: GitReviewClient;
   workspaceId: WorkspaceId;
   liveAvailable: boolean;
   saved: Omit<DesktopReviewProps, "controls" | "scopeControls">;
   controls: DesktopReviewProps["controls"];
   scopeControls: DesktopReviewScopeControls;
 }) {
-  if (scopeControls.value === "turn-diff")
+  const source = scopeControls.value;
+  if (source === "turn-diff" || source === "latest-turn")
     return <DesktopReview {...saved} controls={controls} scopeControls={scopeControls} />;
   if (!liveAvailable)
-    return <DesktopReviewPresentation controls={controls} scopeControls={scopeControls} message="Live workspace Git changes are unavailable in this environment." />;
-  return <LiveWorkspaceReview client={client} workspaceId={workspaceId} controls={controls} scopeControls={scopeControls} />;
+    return <DesktopReviewPresentation controls={controls} scopeControls={scopeControls} message="Live workspace changes are unavailable in this environment." />;
+  return <LiveWorkspaceReview key={source} client={client} workspaceId={workspaceId} controls={controls} scopeControls={scopeControls} />;
 }
 
 function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
-  client: Pick<AppServerClient, "getGitStatus" | "getGitDiff">;
+  client: GitReviewClient;
   workspaceId: WorkspaceId;
   controls: DesktopReviewProps["controls"];
   scopeControls: DesktopReviewScopeControls;
 }) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<{
-    client: typeof client;
-    workspaceId: WorkspaceId;
-    requestedPath: string | null;
-    value: LiveRead;
-  } | null>(null);
-  const read: LiveRead = result?.client === client && result.workspaceId === workspaceId && result.requestedPath === selectedPath
-    ? result.value : { status: "loading" };
+  const [result, setResult] = useState<WorkspaceRead | null>(null);
+  const [fileRead, setFileRead] = useState<FileRead | null>(null);
   const visible = controls.isReviewVisible !== false;
+  const comparison = scopeControls.value === "branch-changes" ? "branch" : undefined;
+  const git = result && "git" in result ? result.git : null;
+  const selectedFile = git?.files.find((file) => file.path === selectedPath) ?? git?.files[0] ?? null;
+  const path = selectedFile?.path;
+  const staged = selectedFile?.isStaged;
+  const refresh = () => setRevision((value) => value + 1);
+
   useEffect(() => {
     if (!visible) return;
     let active = true;
     let inFlight = false;
-    const refresh = async () => {
+    const read = async () => {
       if (!active || inFlight || document.visibilityState === "hidden") return;
       inFlight = true;
       try {
-        const git = await client.getGitStatus({ workspaceId });
+        const status = await client.getGitStatus({ workspaceId, comparison });
+        if (!status.gitAvailable) throw new Error("Workspace is not a Git repository.");
+        if (active) setResult({ git: status });
+      } catch (error) {
         if (!active) return;
-        if (!git.gitAvailable) throw new Error("Workspace is not a Git repository.");
-        const selectedFile = git.files.find((file) => file.path === selectedPath) ?? git.files[0] ?? null;
-        const diffs: { label: string; diff: DiffContent }[] = [];
-        if (selectedFile) {
-          const unstaged = await client.getGitDiff({ workspaceId, path: selectedFile.path, staged: false });
-          if (!active) return;
-          if (unstaged.hunks.length || unstaged.isBinary || unstaged.isNewFile || unstaged.isDeleted)
-            diffs.push({ label: "Unstaged changes", diff: unstaged });
-          if (selectedFile.isStaged) {
-            const staged = await client.getGitDiff({ workspaceId, path: selectedFile.path, staged: true });
-            if (!active) return;
-            if (staged.hunks.length || staged.isBinary || staged.isNewFile || staged.isDeleted)
-              diffs.push({ label: "Staged changes", diff: staged });
-          }
-        }
-        setResult({ client, workspaceId, requestedPath: selectedPath, value: { status: "ready", git, selectedFile, diffs } });
-      } catch {
-        if (active) setResult({ client, workspaceId, requestedPath: selectedPath, value: { status: "error" } });
+        const noBase = error instanceof AppServerClientError && error.serverCode === "workspace_git_no_base";
+        setResult({ error: noBase ? "No base branch found. Use Uncommitted to review this checkout."
+          : "Workspace changes could not be loaded." });
       } finally {
         inFlight = false;
       }
     };
-    const onRefresh = () => { void refresh(); };
+    const onRefresh = () => { void read(); };
     onRefresh();
     window.addEventListener("focus", onRefresh);
     document.addEventListener("visibilitychange", onRefresh);
@@ -101,24 +75,44 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
       window.removeEventListener("focus", onRefresh);
       document.removeEventListener("visibilitychange", onRefresh);
     };
-  }, [client, workspaceId, selectedPath, revision, visible]);
-  const ready = read.status === "ready" ? read : null;
-  return (
-    <DesktopReviewPresentation
-      controls={controls}
-      scopeControls={scopeControls}
-      files={ready?.git.files}
-      selectedFile={ready?.selectedFile}
-      onSelectFile={(file) => setSelectedPath(file.path)}
-      diffSections={ready?.diffs.length ? ready.diffs : undefined}
-      branch={ready?.git.branch}
-      message={read.status === "loading"
-        ? "Loading live workspace changes…"
-        : read.status === "error" ? "Live workspace changes could not be loaded." : undefined}
-      error={read.status === "error"}
-      onRetry={read.status === "error" ? () => { setResult(null); setRevision((value) => value + 1); } : undefined}
-      emptyLabel="No live workspace changes."
-      missingDiffLabel="No patch content is available for this file."
-    />
-  );
+  }, [client, workspaceId, revision, comparison, visible]);
+
+  useEffect(() => {
+    if (!visible || !path || !git) return;
+    let active = true;
+    const read = async () => {
+      try {
+        const unstaged = await client.getGitDiff({ workspaceId, path, comparison, staged: false });
+        if (!active) return;
+        const sections = [{ label: "Unstaged changes", diff: unstaged }].filter(({ diff }) => hasPatch(diff));
+        if (!comparison && staged) {
+          const stagedDiff = await client.getGitDiff({ workspaceId, path, staged: true });
+          if (hasPatch(stagedDiff)) sections.push({ label: "Staged changes", diff: stagedDiff });
+        }
+        if (active) setFileRead({ path, sections });
+      } catch {
+        if (active) setFileRead({ path, sections: [], error: true });
+      }
+    };
+    void read();
+    return () => { active = false; };
+  }, [client, workspaceId, comparison, visible, git, path, staged]);
+
+  const error = result && "error" in result ? result.error : undefined;
+  const currentFile = fileRead?.path === path ? fileRead : null;
+  return <DesktopReviewPresentation controls={controls} scopeControls={scopeControls}
+    files={git?.files} selectedFile={selectedFile} onSelectFile={(file) => setSelectedPath(file.path)}
+    diff={comparison ? currentFile?.sections[0]?.diff : undefined}
+    diffSections={!comparison && currentFile?.sections.length ? currentFile.sections : undefined}
+    comparisonBase={git?.comparisonBase} onRefresh={refresh}
+    notice={git?.comparisonTruncated ? `Showing the first ${git.files.length.toLocaleString()} changed files.` : undefined}
+    message={!result ? "Loading workspace changes…" : error} error={Boolean(error)}
+    onRetry={error ? refresh : undefined}
+    emptyLabel={comparison ? "No changes against the base branch." : "No uncommitted changes."}
+    missingDiffLabel={currentFile?.error ? "This file’s patch could not be loaded."
+      : !currentFile ? "Loading file diff…" : "No patch content is available for this file."} />;
+}
+
+function hasPatch(diff: DiffContent): boolean {
+  return diff.hunks.length > 0 || diff.isBinary || diff.isNewFile || diff.isDeleted;
 }

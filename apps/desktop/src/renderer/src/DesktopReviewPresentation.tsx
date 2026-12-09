@@ -1,21 +1,17 @@
 import {
   ChangesList,
   DiffViewer,
-  ReviewDiffToolbar,
   ReviewFileStack,
   ReviewPanelLayout,
   useChangesPanelViewState,
-  type ReviewScope,
 } from "@legioncode/client-ui";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
+import { useEffect, useMemo, useState } from "react";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
+import { DesktopChangesToolbar, type DesktopReviewScopeControls } from "./DesktopChangesToolbar";
+import { hideWhitespaceOnlyChanges, isReviewTestFile } from "./desktop-diff-display";
 
-export type DesktopReviewSource = Extract<ReviewScope, "turn-diff" | "git-changes">;
-export interface DesktopReviewScopeControls {
-  value: DesktopReviewSource;
-  onChange: (scope: DesktopReviewSource) => void;
-  availableScopes: readonly DesktopReviewSource[];
-}
+export type { DesktopReviewSource, DesktopReviewScopeControls } from "./DesktopChangesToolbar";
 type ReviewFile = Omit<FileStatus, "additions" | "deletions"> & {
   additions: number | null;
   deletions: number | null;
@@ -34,9 +30,11 @@ export function DesktopReviewPresentation({
   message,
   error = false,
   onRetry,
+  onRefresh,
   emptyLabel = "No changes",
   missingDiffLabel,
-  branch,
+  comparisonBase,
+  notice,
 }: {
   controls: DesktopRightPanelControls;
   scopeControls?: DesktopReviewScopeControls;
@@ -49,14 +47,37 @@ export function DesktopReviewPresentation({
   message?: string;
   error?: boolean;
   onRetry?: () => void;
+  onRefresh?: () => void;
   emptyLabel?: string;
   missingDiffLabel?: string;
-  branch?: string;
+  comparisonBase?: string;
+  notice?: string;
 }) {
   const viewState = useChangesPanelViewState();
-  const scope = scopeControls?.value ?? "turn-diff";
-  const onScopeChange = (next: ReviewScope) => {
-    if (next === "turn-diff" || next === "git-changes") scopeControls?.onChange(next);
+  const [hideTests, setHideTests] = useState(false);
+  const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
+  const scope = scopeControls ?? { value: "latest-turn", onChange: () => {}, availableScopes: ["latest-turn"] } satisfies DesktopReviewScopeControls;
+  const visibleFiles = useMemo(() => hideTests ? files.filter((file) => !isReviewTestFile(file.path)) : files, [files, hideTests]);
+  const visibleSelection = selectedFile && visibleFiles.some((file) => file.path === selectedFile.path) ? selectedFile : null;
+  useEffect(() => {
+    if (hideTests && !visibleSelection && visibleFiles[0]) onSelectFile(visibleFiles[0]);
+  }, [hideTests, visibleSelection, visibleFiles, onSelectFile]);
+  const counts = visibleFiles.length && visibleFiles.every((file) => file.additions !== null && file.deletions !== null)
+    ? visibleFiles.reduce((total, file) => ({
+      additions: total.additions + (file.additions ?? 0),
+      deletions: total.deletions + (file.deletions ?? 0),
+    }), { additions: 0, deletions: 0 }) : null;
+  const filteredEmptyLabel = hideTests && visibleFiles.length === 0 && files.length > 0 ? "Test files are hidden." : emptyLabel;
+
+  const renderDiff = (patch: DiffContent) => {
+    const displayed = ignoreWhitespace ? hideWhitespaceOnlyChanges(patch) : patch;
+    if (ignoreWhitespace && patch.hunks.length > 0 && displayed.hunks.length === 0) {
+      return <p className="p-4 text-sm text-zinc-500" role="status">Only whitespace changed.</p>;
+    }
+    return <DiffViewer diff={displayed} className="min-h-[200px] w-full overflow-hidden"
+      layout={viewState.diffLayout} onLayoutChange={viewState.setDiffLayout}
+      wordWrap={viewState.wordWrap} onWordWrapChange={viewState.setWordWrap}
+      showHeader={false} showFileSummary={false} />;
   };
   return (
     <ReviewPanelLayout
@@ -65,35 +86,28 @@ export function DesktopReviewPresentation({
       canonicalTurn={canonicalTurn}
       isChangesOpen={controls.isChangesOpen}
       toolbar={
-        <ReviewDiffToolbar
-          reviewScope={scope}
-          onReviewScopeChange={onScopeChange}
-          canonicalAvailable
-          availableScopes={scopeControls?.availableScopes ?? ["turn-diff"]}
-          branch={branch}
-          layout={viewState.diffLayout}
-          onLayoutChange={viewState.setDiffLayout}
-          wordWrap={viewState.wordWrap}
-          onWordWrapChange={viewState.setWordWrap}
-          allDiffsCollapsed={viewState.allDiffsCollapsed}
-          onToggleAllDiffs={viewState.toggleAllDiffs}
-          isChangesOpen={controls.isChangesOpen}
-          onToggleChanges={controls.onToggleChanges}
-          isFilesOpen={controls.isFilesOpen}
-          onToggleFiles={controls.onToggleFiles}
-        />
+        <>
+          <DesktopChangesToolbar scope={scope} base={comparisonBase} counts={counts}
+            layout={viewState.diffLayout} onLayout={viewState.setDiffLayout}
+            treeOpen={controls.isChangesOpen} onToggleTree={controls.onToggleChanges} onRefresh={onRefresh}
+            wordWrap={viewState.wordWrap} onToggleWrap={() => viewState.setWordWrap(!viewState.wordWrap)}
+            collapsed={viewState.allDiffsCollapsed} onToggleDiff={viewState.toggleAllDiffs}
+            ignoreWhitespace={ignoreWhitespace} onToggleWhitespace={() => setIgnoreWhitespace(!ignoreWhitespace)}
+            hideTests={hideTests} onToggleTests={() => setHideTests(!hideTests)} />
+          {notice ? <p className="px-3 py-1 text-xs text-zinc-400" role="status">{notice}</p> : null}
+        </>
       }
       changesList={
         <ChangesList
-          files={files}
-          selectedFile={selectedFile}
+          files={visibleFiles}
+          selectedFile={visibleSelection}
           onSelectFile={onSelectFile}
-          reviewScope={scope}
-          onReviewScopeChange={onScopeChange}
+          reviewScope="turn-diff"
+          onReviewScopeChange={() => {}}
           showToolbar={false}
           searchable
           canonicalAvailable
-          emptyLabel={message ?? emptyLabel}
+          emptyLabel={message ?? filteredEmptyLabel}
         />
       }
     >
@@ -104,40 +118,21 @@ export function DesktopReviewPresentation({
         </div>
       ) : (
         <ReviewFileStack
-          files={files}
-          selectedFile={selectedFile}
-          emptyLabel={emptyLabel}
+          files={visibleFiles}
+          selectedFile={visibleSelection}
+          emptyLabel={filteredEmptyLabel}
           onSelectFile={onSelectFile}
           allCollapsed={viewState.allDiffsCollapsed}
         >
-          {selectedFile && diffSections ? (
+          {visibleSelection && diffSections ? (
             diffSections.map((section) => (
               <section key={section.label} aria-label={section.label}>
                 <p className="border-b border-zinc-800 px-4 py-2 text-xs text-zinc-400">{section.label}</p>
-                <DiffViewer
-                  diff={section.diff}
-                  className="min-h-[200px] w-full overflow-hidden"
-                  layout={viewState.diffLayout}
-                  onLayoutChange={viewState.setDiffLayout}
-                  wordWrap={viewState.wordWrap}
-                  onWordWrapChange={viewState.setWordWrap}
-                  showHeader={false}
-                  showFileSummary={false}
-                />
+                {renderDiff(section.diff)}
               </section>
             ))
-          ) : selectedFile && diff ? (
-            <DiffViewer
-              key={selectedFile.path}
-              diff={diff}
-              className="min-h-[420px] w-full overflow-hidden"
-              layout={viewState.diffLayout}
-              onLayoutChange={viewState.setDiffLayout}
-              wordWrap={viewState.wordWrap}
-              onWordWrapChange={viewState.setWordWrap}
-              showHeader={false}
-              showFileSummary={false}
-            />
+          ) : visibleSelection && diff ? (
+            <div key={visibleSelection.path}>{renderDiff(diff)}</div>
           ) : (
             <p role="status" className="flex flex-1 items-center justify-center p-4 text-sm text-zinc-500">
               {missingDiffLabel ?? emptyLabel}
