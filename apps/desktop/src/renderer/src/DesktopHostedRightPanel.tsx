@@ -82,6 +82,7 @@ export function DesktopHostedRightPanel({
   };
   const content = (
     <DesktopReviewPresentation
+      key={review?.turnId}
       controls={controls}
       scopeControls={{
         value: selectedTurn ? "turn-diff" : "latest-turn",

@@ -1,8 +1,9 @@
-import { processFile } from "@pierre/diffs";
+import { processFile, type AnnotationSide, type DiffLineAnnotation } from "@pierre/diffs";
 import { File, FileDiff, Virtualizer } from "@pierre/diffs/react";
 import type { DiffContent, DiffHunk, DiffLine } from "@repo/shared-types";
 import { useMemo, useState, type ReactNode } from "react";
 import { foldUnchangedLines, hideWhitespaceOnlyChanges } from "./desktop-diff-display";
+import { DesktopDiffComment, type DiffCommentThread } from "./DesktopDiffComment";
 
 const codeOptions = {
   theme: "github-dark-high-contrast",
@@ -53,12 +54,16 @@ function parsePatch(diff: DiffContent, hunks: readonly DiffHunk[], fullHunk?: Di
   };
 }
 
-export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace, fullContext = false }: {
+export function DesktopDiffPatch({
+  diff, split, wordWrap, ignoreWhitespace, fullContext = false, threads, onThreadChange,
+}: {
   diff: DiffContent;
   split: boolean;
   wordWrap: boolean;
   ignoreWhitespace: boolean;
   fullContext?: boolean;
+  threads: readonly DiffCommentThread[];
+  onThreadChange: (thread: DiffCommentThread) => void;
 }) {
   const [expandedContext, setExpandedContext] = useState(false);
   const [contextReset, setContextReset] = useState(0);
@@ -72,6 +77,17 @@ export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace, full
     if (diff.isBinary || !visible.hunks.length) return undefined;
     return parsePatch(diff, expandedContext ? visible.hunks : folded.hunks, fullHunk);
   }, [diff, visible, folded, fullHunk, expandedContext]);
+
+  const [composer, setComposer] = useState<Omit<DiffLineAnnotation, "metadata"> | null>(null);
+  const annotations = useMemo(() => {
+    const comments = threads.map((thread) => ({
+      side: thread.side, lineNumber: thread.lineNumber, metadata: thread,
+    }));
+    if (!composer || comments.some(({ side, lineNumber }) =>
+      side === composer.side && lineNumber === composer.lineNumber)) return comments;
+    return [...comments, { ...composer, metadata: { ...composer, notes: [], resolved: false } }];
+  }, [threads, composer]);
+  const openComment = (lineNumber: number, side: AnnotationSide) => setComposer({ lineNumber, side });
 
   if (!patch) {
     const message = diff.isBinary ? "Binary file changed."
@@ -101,6 +117,16 @@ export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace, full
       <FileDiff
         key={contextReset}
         fileDiff={patch}
+        lineAnnotations={annotations}
+        renderAnnotation={({ metadata, lineNumber, side }) => (
+          <DesktopDiffComment
+            thread={metadata}
+            composing={composer?.lineNumber === lineNumber && composer.side === side}
+            onReply={() => openComment(lineNumber, side)}
+            onDismiss={() => setComposer(null)}
+            onChange={onThreadChange}
+          />
+        )}
         className="block min-w-0"
         options={{
           ...codeOptions,
@@ -108,6 +134,9 @@ export function DesktopDiffPatch({ diff, split, wordWrap, ignoreWhitespace, full
           diffStyle: split ? "split" : "unified",
           overflow: wordWrap ? "wrap" : "scroll",
           hunkSeparators: fullHunk ? "line-info" : "metadata",
+          enableGutterUtility: true,
+          onGutterUtilityClick: ({ start, side }) => { if (side) openComment(start, side); },
+          onLineNumberClick: ({ lineNumber, annotationSide }) => openComment(lineNumber, annotationSide),
           onPostRender: applyRenderedCodeStyles,
         }}
       />

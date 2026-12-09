@@ -10,6 +10,9 @@ import { DesktopChangesToolbar, type DesktopReviewScopeControls } from "./Deskto
 import type { DesktopComparisonControls } from "./DesktopComparisonRefPicker";
 import { DesktopChangedFilesTree } from "./DesktopChangedFilesTree";
 import { isReviewTestFile } from "./desktop-diff-display";
+import type { DiffCommentThread } from "./DesktopDiffComment";
+
+const noThreads: readonly DiffCommentThread[] = [];
 
 const loadDiffSurface = () => import("./DesktopDiffSurface");
 const DiffScroll = lazy(async () => ({ default: (await loadDiffSurface()).DesktopDiffScroll }));
@@ -70,6 +73,7 @@ export function DesktopReviewPresentation({
   const viewState = useChangesPanelViewState();
   const [hideTests, setHideTests] = useState(false);
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
+  const [threadsByPatch, setThreadsByPatch] = useState(new Map<string, DiffCommentThread[]>());
   const lastPath = useRef<string | null>(null);
   useEffect(() => { if (controls.isReviewVisible) void loadDiffSurface(); }, [controls.isReviewVisible]);
   const scope = scopeControls ?? { value: "latest-turn", onChange: () => {}, availableScopes: ["latest-turn"] } satisfies DesktopReviewScopeControls;
@@ -93,10 +97,35 @@ export function DesktopReviewPresentation({
     }), { additions: 0, deletions: 0 }) : null;
   const filteredEmptyLabel = hideTests && visibleFiles.length === 0 && files.length > 0 ? "Test files are hidden." : emptyLabel;
 
-  const renderDiff = (patch: DiffContent) => (
-    <DiffPatch diff={patch} split={viewState.diffLayout === "split"} wordWrap={viewState.wordWrap}
-      ignoreWhitespace={ignoreWhitespace} fullContext={fullContext} />
-  );
+  const patchKeys = useMemo(() => {
+    const key = (patch: DiffContent, section = "") =>
+      JSON.stringify([section, patch]);
+    return new Map([
+      ...(diff ? [[diff, key(diff)] as const] : []),
+      ...(diffSections?.map(({ diff, label }) => [diff, key(diff, label)] as const) ?? []),
+    ]);
+  }, [diff, diffSections]);
+  const renderDiff = (patch: DiffContent) => {
+    const key = patchKeys.get(patch)!;
+    return <DiffPatch
+      key={key}
+      diff={patch}
+      split={viewState.diffLayout === "split"}
+      wordWrap={viewState.wordWrap}
+      ignoreWhitespace={ignoreWhitespace}
+      fullContext={fullContext}
+      threads={threadsByPatch.get(key) ?? noThreads}
+      onThreadChange={(thread) => setThreadsByPatch((previous) => {
+        const next = new Map(previous);
+        const others = (previous.get(key) ?? []).filter(({ side, lineNumber }) =>
+          side !== thread.side || lineNumber !== thread.lineNumber);
+        if (thread.notes.length) others.push(thread);
+        if (others.length) next.set(key, others);
+        else next.delete(key);
+        return next;
+      })}
+    />;
+  };
   return (
     <ReviewPanelLayout
       mode="modal"
