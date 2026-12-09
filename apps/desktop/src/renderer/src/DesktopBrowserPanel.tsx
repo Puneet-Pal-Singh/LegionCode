@@ -24,7 +24,7 @@ function visibleBrowserBounds(viewport: HTMLElement): ViewBounds {
 
   // A native guest is drawn above the renderer, so yield its rectangle to open menus and dialogs.
   const overlays = document.querySelectorAll<HTMLElement>(
-    '[role="dialog"], [role="menu"], .ui-overlay, .lc-picker-backdrop, .lc-workspace-sidebar-backdrop, .desktop-sidebar-panel[data-expanded="true"]',
+    '[role="dialog"], [role="menu"], .ui-overlay, .lc-picker-backdrop, .lc-workspace-sidebar-backdrop',
   );
   for (const overlay of overlays) {
     if (overlay.contains(viewport) || !overlay.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
