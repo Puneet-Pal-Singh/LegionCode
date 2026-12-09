@@ -50,6 +50,8 @@ export const BrowserCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("hard-reload"), id }).strict(),
   z.object({ operation: z.literal("devtools"), id }).strict(),
   z.object({ operation: z.literal("zoom"), id, percent: zoomPercent }).strict(),
+  z.object({ operation: z.literal("find"), id, query: z.string().min(1).max(256), direction: z.enum(["start", "previous", "next"]) }).strict(),
+  z.object({ operation: z.literal("stop-find"), id }).strict(),
   z.object({ operation: z.literal("capture"), id }).strict(),
   z.object({ operation: z.literal("inspect-element"), id, point: BrowserPointSchema, url: BrowserUrlSchema }).strict(),
   z.object({ operation: z.literal("save-screenshot"), id, png: BrowserScreenshotSchema }).strict(),
@@ -62,6 +64,8 @@ export const BrowserEventSchema = z.object({
   id, url: BrowserUrlSchema.nullable(), title: z.string().max(500),
   loading: z.boolean(), canGoBack: z.boolean(), canGoForward: z.boolean(),
   error: z.enum(["load", "crash"]).nullable(), zoom: zoomPercent,
+  find: z.object({ query: z.string().max(256), active: z.number().int().nonnegative(), matches: z.number().int().nonnegative() }).nullable(),
+  findShortcut: z.number().int().nonnegative(),
 }).strict();
 
 export type BrowserCommand = z.infer<typeof BrowserCommandSchema>;

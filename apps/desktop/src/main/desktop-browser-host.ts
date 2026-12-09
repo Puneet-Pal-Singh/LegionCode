@@ -27,6 +27,9 @@ class BrowserTab {
   private bounds: BrowserBounds = null;
   private closed = false;
   private zoom = 100;
+  private findRequest: { id: number; query: string } | null = null;
+  private findResult: BrowserEvent["find"] = null;
+  private findShortcut = 0;
   private savedScreenshotPath: string | null = null;
 
   constructor(
@@ -53,8 +56,24 @@ class BrowserTab {
       if (event.isMainFrame && !BrowserUrlSchema.safeParse(event.url).success) event.preventDefault();
     });
     contents.on("page-title-updated", () => this.publish());
+    contents.on("found-in-page", (_event, result) => {
+      if (!result.finalUpdate || this.findRequest?.id !== result.requestId) return;
+      this.findResult = { query: this.findRequest.query, active: Math.max(0, result.activeMatchOrdinal), matches: Math.max(0, result.matches) };
+      this.publish();
+    });
+    contents.on("before-input-event", (event, input) => {
+      if (!this.url || this.error || input.type !== "keyDown" || input.isAutoRepeat) return;
+      const modifier = process.platform === "darwin" ? input.meta : input.control;
+      if (modifier && !input.alt && !input.shift && input.key.toLowerCase() === "f") {
+        event.preventDefault();
+        this.findShortcut += 1;
+        this.publish();
+      }
+    });
     contents.on("did-start-navigation", (event) => {
       if (!event.isMainFrame || event.isSameDocument || !BrowserUrlSchema.safeParse(event.url).success) return;
+      this.findRequest = null;
+      this.findResult = null;
       this.url = event.url;
       this.error = null;
       this.loading = true;
@@ -95,6 +114,7 @@ class BrowserTab {
       id: this.id, url: this.url, title: (this.error ? "" : webContents.getTitle()).slice(0, 500),
       loading: this.loading, canGoBack: webContents.navigationHistory.canGoBack(),
       canGoForward: webContents.navigationHistory.canGoForward(), error: this.error, zoom: this.zoom,
+      find: this.findResult, findShortcut: this.findShortcut,
     });
   }
 
@@ -125,6 +145,21 @@ class BrowserTab {
     if (this.error) this.navigate(this.url);
     else if (ignoreCache) this.view.webContents.reloadIgnoringCache();
     else this.view.webContents.reload();
+  }
+
+  find(query: string, direction: Extract<BrowserCommand, { operation: "find" }>["direction"]): void {
+    if (!this.url || this.loading || this.error) return;
+    const request = this.view.webContents.findInPage(query, {
+      forward: direction !== "previous", findNext: direction === "start" || this.findRequest?.query !== query,
+    });
+    this.findRequest = { id: request, query };
+  }
+
+  stopFind(): void {
+    this.findRequest = null;
+    this.findResult = null;
+    this.view.webContents.stopFindInPage("clearSelection");
+    this.publish();
   }
 
   openDevTools(): void {
@@ -244,6 +279,8 @@ export class DesktopBrowserHost {
       case "hard-reload": tab.reload(true); break;
       case "devtools": tab.openDevTools(); break;
       case "zoom": tab.setZoom(command.percent); break;
+      case "find": tab.find(command.query, command.direction); break;
+      case "stop-find": tab.stopFind(); break;
       case "capture": return tab.capture();
       case "inspect-element": return tab.inspectElement(command.url, command.point);
       case "save-screenshot": return tab.saveScreenshot(command.png);
