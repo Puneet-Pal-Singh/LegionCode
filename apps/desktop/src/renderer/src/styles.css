@@ -878,12 +878,29 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   background: var(--lc-color-surface-elevated);
 }
 
+.desktop-changes-actions .desktop-changes-tree-toggle[aria-pressed="true"] {
+  color: var(--lc-color-accent);
+}
+
+.desktop-changes-tree-icon { position: relative; display: flex; }
+.desktop-changes-tree-icon .desktop-changes-tree-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  border-radius: 3px;
+  background: var(--lc-color-background);
+}
+.desktop-changes-tree-toggle:hover .desktop-changes-tree-badge,
+.desktop-changes-tree-toggle[aria-pressed="true"] .desktop-changes-tree-badge {
+  background: var(--lc-color-surface-elevated);
+}
+
 .desktop-changes-menu { position: relative; }
 .desktop-changes-options {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  min-width: 180px;
+  min-width: 210px;
   padding: 4px;
   border: 1px solid var(--lc-color-border);
   border-radius: 9px;
@@ -894,14 +911,17 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-changes-options > button {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
   padding: 6px 8px;
   border-radius: 5px;
   text-align: left;
 }
 .desktop-changes-options > button:hover,
-.desktop-changes-options > button[aria-pressed="true"] { background: var(--lc-color-border-subtle); }
+.desktop-changes-options > button:focus-visible { background: var(--lc-color-border-subtle); }
+.desktop-changes-options > button > svg { flex: none; }
+.desktop-changes-option-check { margin-left: auto; color: var(--lc-color-text-secondary); }
+
 
 @container (max-width: 390px) {
   .desktop-changes-base { display: none; }

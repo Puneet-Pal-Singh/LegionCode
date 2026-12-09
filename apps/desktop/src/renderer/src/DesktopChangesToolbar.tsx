@@ -1,5 +1,8 @@
 import { useOutsideDismiss } from "@legioncode/client-ui";
-import { ChevronDown, Ellipsis, FolderTree, RotateCw, Rows3, SquareSplitHorizontal } from "lucide-react";
+import {
+  Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, Folders, FlaskConicalOff,
+  GitBranch, Pilcrow, RefreshCw, Rows3, SquareSplitHorizontal, WrapText,
+} from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 
 const sourceLabels = {
@@ -72,12 +75,24 @@ export function DesktopChangesToolbar({
           {open ? (
             <div className="desktop-changes-options" role="group" aria-label="Diff view options">
               {onRefresh ? <button type="button" onClick={() => { onRefresh(); close(); trigger.current?.focus(); }}>
-                <RotateCw size={14} /> Refresh
+                <RefreshCw size={15} aria-hidden="true" /> Refresh
               </button> : null}
-              <button type="button" onClick={onToggleDiff}>{collapsed ? "Expand diff" : "Collapse diff"}</button>
-              <button type="button" aria-pressed={wordWrap} onClick={onToggleWrap}>Word wrap</button>
-              <button type="button" aria-pressed={ignoreWhitespace} onClick={onToggleWhitespace}>Hide whitespace changes</button>
-              <button type="button" aria-pressed={hideTests} onClick={onToggleTests}>Hide test files</button>
+              <button type="button" aria-pressed={wordWrap} onClick={onToggleWrap}>
+                <WrapText size={15} aria-hidden="true" /> Word wrap
+                {wordWrap && <Check className="desktop-changes-option-check" size={14} aria-hidden="true" />}
+              </button>
+              <button type="button" onClick={onToggleDiff}>
+                {collapsed ? <ChevronsUpDown size={15} aria-hidden="true" /> : <ChevronsDownUp size={15} aria-hidden="true" />}
+                {collapsed ? "Expand diff" : "Collapse diff"}
+              </button>
+              <button type="button" aria-pressed={ignoreWhitespace} onClick={onToggleWhitespace}>
+                <Pilcrow size={15} aria-hidden="true" /> Hide whitespace changes
+                {ignoreWhitespace && <Check className="desktop-changes-option-check" size={14} aria-hidden="true" />}
+              </button>
+              <button type="button" aria-pressed={hideTests} onClick={onToggleTests}>
+                <FlaskConicalOff size={15} aria-hidden="true" /> Hide test files
+                {hideTests && <Check className="desktop-changes-option-check" size={14} aria-hidden="true" />}
+              </button>
             </div>
           ) : null}
         </div>
@@ -87,8 +102,13 @@ export function DesktopChangesToolbar({
           <button type="button" className="desktop-sidebar-tab-action" aria-label="Split diff" title="Split diff"
             aria-pressed={layout === "split"} onClick={() => onLayout("split")}><SquareSplitHorizontal size={15} /></button>
         </div>
-        <button type="button" className="desktop-sidebar-tab-action" aria-label="Changed files" title="Changed files"
-          aria-pressed={treeOpen} onClick={onToggleTree}><FolderTree size={17} /></button>
+        <button type="button" className="desktop-sidebar-tab-action desktop-changes-tree-toggle"
+          aria-label="Changed files" title="Changed files" aria-pressed={treeOpen} onClick={onToggleTree}>
+          <span className="desktop-changes-tree-icon" aria-hidden="true">
+            <Folders size={17} />
+            <GitBranch className="desktop-changes-tree-badge" size={11} strokeWidth={2.5} />
+          </span>
+        </button>
       </div>
     </div>
   );
