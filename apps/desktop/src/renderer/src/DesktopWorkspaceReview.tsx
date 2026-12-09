@@ -8,6 +8,7 @@ import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./De
 type GitReviewClient = Pick<AppServerClient, "getGitStatus" | "getGitDiff">;
 type WorkspaceRead = { git: GitStatusReady } | { error: string };
 type FileRead = { path: string; sections: { label: string; diff: DiffContent }[]; error?: boolean };
+const REVIEW_POLL_MS = 10_000;
 const PATCH_CACHE_LIMIT = 24;
 const PATCH_REUSE_MS = 12_000;
 
@@ -40,6 +41,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
   const [fileRead, setFileRead] = useState<FileRead | null>(null);
   const statusFingerprint = useRef<string | undefined>(undefined);
   const patches = useRef(new Map<string, { read: FileRead; fetchedAt: number }>());
+  const pendingPatchReads = useRef(0);
   const visible = controls.isReviewVisible !== false;
   const comparison = scopeControls.value === "branch-changes" ? "branch" : undefined;
   const git = result && "git" in result ? result.git : null;
@@ -56,7 +58,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
     let active = true;
     let inFlight = false;
     const read = async () => {
-      if (!active || inFlight || document.visibilityState === "hidden") return;
+      if (!active || inFlight || pendingPatchReads.current > 0 || document.visibilityState === "hidden") return;
       inFlight = true;
       try {
         const status = await client.getGitStatus({ workspaceId, comparison });
@@ -69,9 +71,11 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
         setResult({ git: status });
       } catch (error) {
         if (!active) return;
+        const serverCode = error instanceof AppServerClientError ? error.serverCode : undefined;
+        if (serverCode === "workspace_git_busy" && statusFingerprint.current !== undefined) return;
         statusFingerprint.current = undefined;
         patches.current.clear();
-        const noBase = error instanceof AppServerClientError && error.serverCode === "workspace_git_no_base";
+        const noBase = serverCode === "workspace_git_no_base";
         setResult({ error: noBase ? "No base branch found. Use Uncommitted to review this checkout."
           : "Workspace changes could not be loaded." });
       } finally {
@@ -82,7 +86,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
     onRefresh();
     window.addEventListener("focus", onRefresh);
     document.addEventListener("visibilitychange", onRefresh);
-    const interval = window.setInterval(onRefresh, 5_000);
+    const interval = window.setInterval(onRefresh, REVIEW_POLL_MS);
     return () => {
       active = false;
       window.clearInterval(interval);
@@ -104,6 +108,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
         schedule(PATCH_REUSE_MS);
         return;
       }
+      pendingPatchReads.current += 1;
       try {
         const [unstaged, stagedDiff] = await Promise.all([
           client.getGitDiff({ workspaceId, path, comparison, staged: false }),
@@ -125,6 +130,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls }: {
       } catch {
         if (active) setFileRead({ path, sections: [], error: true });
       } finally {
+        pendingPatchReads.current -= 1;
         if (active) schedule(PATCH_REUSE_MS);
       }
     };
