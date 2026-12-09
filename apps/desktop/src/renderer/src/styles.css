@@ -1064,7 +1064,6 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-files-toolbar { padding-inline: 10px; }
 .desktop-files-toolbar > div:first-child { font-size: var(--desktop-tool-font-size); }
 .desktop-files-toolbar svg { stroke-width: 1.65; }
-.desktop-files-toolbar > div:first-child > div:last-child { flex-shrink: 0; max-width: 100%; }
 .desktop-files-toolbar > div:last-child,
 .desktop-files-inline-actions { display: flex; gap: 4px; }
 .desktop-files-toolbar button[aria-pressed="true"] { background: var(--lc-color-surface-elevated); }

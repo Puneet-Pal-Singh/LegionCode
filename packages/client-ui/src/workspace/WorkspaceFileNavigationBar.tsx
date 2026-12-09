@@ -34,7 +34,7 @@ export function WorkspaceFileNavigationBar({
 }: FileNavigationBarProps) {
   return (
     <div className={`relative z-40 flex h-[var(--lc-workspace-file-bar-height,60px)] shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-[var(--lc-workspace-view-bg,#000)] px-4 py-3${inlineFileActions ? " desktop-files-toolbar" : ""}`}>
-      <FileBreadcrumbs path={path} workspaceName={workspaceName} />
+      <FileBreadcrumbs path={path} workspaceName={workspaceName} scrollable={inlineFileActions} />
 
       <div className="flex shrink-0 items-center gap-2">
         {primaryFileActions}
