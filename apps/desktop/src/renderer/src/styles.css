@@ -11,6 +11,7 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-sidebar-panel {
   --lc-workspace-view-bg: var(--lc-color-surface);
   --desktop-tool-font-size: 13px;
+  --desktop-editor-bg: #151517;
   --lc-code-font-size: 14px;
   --lc-code-line-height: 20px;
   position: relative;
@@ -980,12 +981,14 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   font-family: inherit;
   direction: ltr !important;
 }
+.desktop-file-code { background: var(--desktop-editor-bg); }
+
 .desktop-diff-scroll diffs-container,
 .desktop-file-code diffs-container {
   color-scheme: only dark;
-  --diffs-dark-bg: var(--lc-color-background);
+  --diffs-dark-bg: var(--desktop-editor-bg);
   --diffs-dark: var(--lc-color-text-primary);
-  --diffs-bg-context-override: var(--lc-color-background);
+  --diffs-bg-context-override: var(--desktop-editor-bg);
   --diffs-font-size: var(--lc-code-font-size);
   --diffs-line-height: var(--lc-code-line-height);
   --diffs-fg-number-override: #fff;
