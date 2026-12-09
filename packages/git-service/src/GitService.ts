@@ -1,5 +1,6 @@
 import { RunIdSchema } from "@repo/platform-protocol";
 
+import { readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
 import type { GitCommandExecutor } from "./executor.js";
 import { readGitRepositoryHead } from "./repository-head.js";
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS } from "./executor.js";
@@ -101,13 +102,26 @@ export class DefaultGitService {
     return parsePorcelainV2Status(result.stdout);
   }
 
+  resolveBranchReviewBase(workspace: GitReadFilesystemContext, head: string | null) {
+    return resolveReviewBase((args) => this.executeReadGit(workspace, [...args]), head);
+  }
+
+  getBranchReviewFiles(workspace: GitReadFilesystemContext, baseCommit: string) {
+    return readBranchReviewFiles((args) => this.executeReadGit(workspace, [...args]), baseCommit);
+  }
+
   async getDiff(input: GitDiffInput): Promise<GitDiffResult> {
     const runId = readRunId(input.workspace.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths =
       input.paths.length > 0 ? validateExplicitRepoPaths(input.paths) : [];
     const args: string[] = [...GIT_DIFF_ARGS];
-    if (input.staged) {
+    if (input.baseCommit) {
+      if (input.staged || !GIT_OBJECT_ID_PATTERN.test(input.baseCommit)) {
+        throw new GitServiceError("malformed_status_output", "Invalid comparison commit");
+      }
+      args.push("--no-renames", input.baseCommit);
+    } else if (input.staged) {
       args.push("--cached");
     }
     if (paths.length > 0) {

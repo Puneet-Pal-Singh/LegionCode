@@ -36,6 +36,7 @@ export interface GitDiffInput {
   readonly workspace: GitReadFilesystemContext;
   readonly paths: readonly string[];
   readonly staged: boolean;
+  readonly baseCommit?: string;
 }
 
 export interface GitDiffFile {
