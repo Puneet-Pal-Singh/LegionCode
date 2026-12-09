@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { BrowserWindow, clipboard, dialog, session, shell, WebContentsView, type IpcMainInvokeEvent, type Session } from "electron";
 import {
   BROWSER_EVENT_CHANNEL, BROWSER_TAB_LIMIT, BrowserCommandSchema, BrowserScreenshotSchema, BrowserUrlSchema,
-  type BrowserCommand, type BrowserEvent,
+  type BrowserCommand, type BrowserDeviceViewport, type BrowserEvent,
 } from "../shared/desktop-browser";
 
 type BrowserBounds = Extract<BrowserCommand, { operation: "layout" }>["bounds"];
@@ -25,6 +25,8 @@ class BrowserTab {
   private loading = false;
   private error: BrowserEvent["error"] = null;
   private bounds: BrowserBounds = null;
+  private device: BrowserDeviceViewport | null = null;
+  private appliedDevice: string | null = null;
   private closed = false;
   private zoom = 100;
   private findRequest: { id: number; query: string } | null = null;
@@ -88,7 +90,10 @@ class BrowserTab {
     contents.on("did-fail-load", (_event, code, _description, url, isMainFrame) => {
       if (isMainFrame && code !== -3 && url === this.url) this.fail("load");
     });
-    contents.on("render-process-gone", () => this.fail("crash"));
+    contents.on("render-process-gone", () => {
+      this.appliedDevice = null;
+      this.fail("crash");
+    });
     this.publish();
   }
 
@@ -214,8 +219,9 @@ class BrowserTab {
     else shell.showItemInFolder(this.savedScreenshotPath);
   }
 
-  layout(bounds: BrowserBounds): void {
+  layout(bounds: BrowserBounds, device = this.device): void {
     this.bounds = bounds;
+    this.device = device;
     if (this.closed || this.window.isDestroyed() || !bounds || this.error || !this.url) {
       this.view.setVisible(false);
       return;
@@ -228,8 +234,29 @@ class BrowserTab {
     const height = Math.max(0, Math.min(area.height - y, Math.round(bounds.height * zoom)));
     this.view.setBounds({ x, y, width, height });
     const visible = width > 0 && height > 0;
-    if (visible && !this.view.getVisible()) this.applyZoom();
+    if (visible) {
+      this.applyDevice(width, height);
+      if (!this.view.getVisible()) this.applyZoom();
+    }
     this.view.setVisible(visible);
+  }
+
+  private applyDevice(width: number, height: number): void {
+    const contents = this.view.webContents;
+    if (!this.device) {
+      if (this.appliedDevice !== null) contents.disableDeviceEmulation();
+      this.appliedDevice = null;
+      return;
+    }
+    const viewSize = { width: this.device.width, height: this.device.height };
+    const scale = Math.min(1, width / viewSize.width, height / viewSize.height);
+    const key = JSON.stringify([this.device, scale]);
+    if (this.appliedDevice === key) return;
+    contents.enableDeviceEmulation({
+      screenPosition: this.device.mobile ? "mobile" : "desktop", screenSize: viewSize,
+      viewSize, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 0, scale,
+    });
+    this.appliedDevice = key;
   }
 
   close(): void {
@@ -271,7 +298,7 @@ export class DesktopBrowserHost {
         if (command.bounds) {
           for (const [id, other] of state.tabs) if (id !== command.id) other.layout(null);
         }
-        tab.layout(command.bounds);
+        tab.layout(command.bounds, command.device);
         break;
       case "back": tab.back(); break;
       case "forward": tab.forward(); break;

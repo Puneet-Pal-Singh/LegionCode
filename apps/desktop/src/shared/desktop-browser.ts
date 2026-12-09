@@ -6,6 +6,8 @@ export const BROWSER_EVENT_CHANNEL = "desktop:browser-event";
 export const BROWSER_TAB_LIMIT = 8;
 export const BROWSER_ZOOM_MIN = 50;
 export const BROWSER_ZOOM_MAX = 200;
+export const BROWSER_DEVICE_MIN = 160;
+export const BROWSER_DEVICE_MAX = 2560;
 
 const zoomPercent = z.number().int().min(BROWSER_ZOOM_MIN).max(BROWSER_ZOOM_MAX);
 
@@ -40,10 +42,14 @@ export function isSidebarBrowserAddress(input: string): boolean {
 const coordinate = z.number().finite().min(0).max(16_384);
 const bounds = z.object({ x: coordinate, y: coordinate, width: coordinate, height: coordinate }).strict();
 
+const deviceDimension = z.number().int().min(BROWSER_DEVICE_MIN).max(BROWSER_DEVICE_MAX);
+const deviceViewport = z.object({ width: deviceDimension, height: deviceDimension, mobile: z.boolean() }).strict();
+export type BrowserDeviceViewport = z.infer<typeof deviceViewport>;
+
 export const BrowserCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("open"), id, url: BrowserUrlSchema.optional() }).strict(),
   z.object({ operation: z.literal("navigate"), id, url: BrowserUrlSchema }).strict(),
-  z.object({ operation: z.literal("layout"), id, bounds: bounds.nullable() }).strict(),
+  z.object({ operation: z.literal("layout"), id, bounds: bounds.nullable(), device: deviceViewport.nullable().optional() }).strict(),
   z.object({ operation: z.literal("back"), id }).strict(),
   z.object({ operation: z.literal("forward"), id }).strict(),
   z.object({ operation: z.literal("reload"), id }).strict(),
