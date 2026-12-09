@@ -35,8 +35,13 @@ export function browserAddress(value: string): string | null {
   return new URL(candidate).href;
 }
 
+// In the combined launcher, common filenames keep their Files behavior.
+const workspaceFilename = /\.(?:css|csv|env|go|html|java|js|json|jsx|lock|md|mdx|png|py|rs|sh|sql|svg|toml|ts|tsx|txt|vue|yaml|yml)$/i;
+
 export function isSidebarBrowserAddress(input: string): boolean {
-  return explicitWebUrl.test(input) || localAddress.test(input);
+  if (explicitWebUrl.test(input) || localAddress.test(input)) return true;
+  const host = domainAddress.exec(input)?.[0];
+  return Boolean(host && (input.length > host.length || !workspaceFilename.test(host)) && browserAddress(input));
 }
 
 const coordinate = z.number().finite().min(0).max(16_384);

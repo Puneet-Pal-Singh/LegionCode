@@ -32,6 +32,7 @@ export function DesktopSidebarFrame({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [invalidAddressTab, setInvalidAddressTab] = useState<string | null>(null);
+  const launcherSearch = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
   const tablist = useRef<HTMLDivElement>(null);
   const baseId = useId();
@@ -60,6 +61,12 @@ export function DesktopSidebarFrame({
       onSelectTab(id);
       document.getElementById(baseId + "-tab-" + id)?.focus();
     }
+  };
+
+  const launchBrowser = (input: string, tabId: string) => {
+    const url = browserAddress(input);
+    if (url) onOpenBrowser?.(url);
+    else setInvalidAddressTab(tabId);
   };
 
   return (
@@ -135,16 +142,15 @@ export function DesktopSidebarFrame({
                     if (typeof query !== "string") return;
                     const value = query.trim();
                     if (onOpenBrowser && (isSidebarBrowserAddress(value) || !onSearchFiles)) {
-                      const url = browserAddress(value);
-                      if (url) onOpenBrowser(url);
-                      else setInvalidAddressTab(tab.id);
+                      if (value) launchBrowser(value, tab.id);
                     } else {
                       onSearchFiles?.(value);
                     }
                   }}>
                     <Search size={15} strokeWidth={1.65} aria-hidden="true" />
-                    <input type="search" name="query" disabled={!onSearchFiles && !onOpenBrowser}
-                      aria-label={onSearchFiles ? "Search workspace files" : "Enter a URL"}
+                    <input ref={launcherSearch} type="search" name="query" disabled={!onSearchFiles && !onOpenBrowser}
+                      aria-label={onSearchFiles && onOpenBrowser ? "Search files or enter a URL"
+                        : onOpenBrowser ? "Enter a URL" : "Search workspace files"}
                       aria-invalid={invalidAddressTab === tab.id}
                       onChange={() => setInvalidAddressTab(null)}
                       placeholder={onSearchFiles && onOpenBrowser ? "Search files or enter a URL"
@@ -155,7 +161,11 @@ export function DesktopSidebarFrame({
                 </p> : null}
                 <div className="desktop-sidebar-tools" aria-label="Open a workspace tool">
                   {tools.map(({ id, title, Icon }) => (
-                    <button key={id} type="button" disabled={!actions[id]} onClick={() => actions[id]?.()}
+                    <button key={id} type="button" disabled={!actions[id]} onClick={() => {
+                      const input = launcherSearch.current?.value.trim();
+                      if (id === "browser" && onOpenBrowser && input) launchBrowser(input, tab.id);
+                      else actions[id]?.();
+                    }}
                       title={actions[id] ? undefined : `${title} is unavailable`}>
                       <Icon size={17} strokeWidth={1.65} aria-hidden="true" />
                       {title}
