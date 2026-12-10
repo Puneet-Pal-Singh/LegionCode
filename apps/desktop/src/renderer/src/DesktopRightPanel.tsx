@@ -1,6 +1,6 @@
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding, ReviewDraftBinding } from "./DesktopBrowserDraft";
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
@@ -102,7 +102,6 @@ function ScopedRightPanel({
   }
 
   const [dockedTerminal, setDockedTerminal] = useState<string | null>(null);
-  const terminalCount = useRef(0);
   const [terminalGroups, setTerminalGroups] = useState<Record<string, TerminalPanes>>({});
   const selectSidebarTab = (id: string) => {
     if (id === dockedTerminal) setDockedTerminal(null);
@@ -119,8 +118,9 @@ function ScopedRightPanel({
     if (background) selectTab(background.id);
     else openChanges();
   };
-  const terminals = tabs.reduce((count, tab) =>
-    count + (tab.kind === "terminal" ? terminalPaneCount(terminalGroups[tab.id] ?? tab.id) : 0), 0);
+  const terminalTabs = tabs.filter((tab) => tab.kind === "terminal");
+  const terminals = terminalTabs.reduce((count, tab) =>
+    count + terminalPaneCount(terminalGroups[tab.id] ?? tab.id), 0);
   const canOpenTerminal = workspaceReady && terminals < LOCAL_TERMINAL_LIMIT;
   const closeSidebarTab = (id: string) => {
     if (id === dockedTerminal) setDockedTerminal(null);
@@ -138,9 +138,15 @@ function ScopedRightPanel({
     closeTab(id);
   };
   const openTerminal = canOpenTerminal ? () => {
-    const index = ++terminalCount.current;
-    openTool({ id: crypto.randomUUID(), kind: "terminal", title: index === 1 ? "Terminal" : `Terminal ${index}` });
+    openTool({ id: crypto.randomUUID(), kind: "terminal", title: "Terminal" });
   } : undefined;
+  const visibleTabs = tabs.map((tab) => {
+    if (tab.kind === "files" && selectedPath) return { ...tab, title: selectedPath.split("/").at(-1) ?? "Files" };
+    if (tab.kind === "terminal" && terminalTabs.length > 1) {
+      return { ...tab, title: `Terminal ${terminalTabs.indexOf(tab) + 1}` };
+    }
+    return tab;
+  });
   const viewingFiles = activeId === "files";
   const controls: DesktopRightPanelControls = {
     isReviewVisible: visible && activeId === "changes",
@@ -162,9 +168,7 @@ function ScopedRightPanel({
 
   return (
     <DesktopSidebarFrame
-      tabs={tabs.map((tab) => tab.kind === "files" && selectedPath
-        ? { ...tab, title: selectedPath.split("/").at(-1) ?? "Files" }
-        : tab)}
+      tabs={visibleTabs}
       activeId={activeId}
       dockedTabId={dockedTerminal}
       onSelectTab={selectSidebarTab}
