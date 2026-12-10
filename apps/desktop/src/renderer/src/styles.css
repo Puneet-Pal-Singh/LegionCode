@@ -111,6 +111,12 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-sidebar-window-actions { display: flex; gap: 3px; margin-left: auto; }
 .desktop-sidebar-tab-panel { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .desktop-sidebar-tab-panel[hidden] { display: none; }
+.desktop-sidebar-tab-panel[data-docked="true"] {
+  order: 1;
+  flex: none;
+  max-height: 60%;
+  border-top: 1px solid var(--lc-color-border);
+}
 
 .desktop-sidebar-launcher {
   container-type: inline-size;
@@ -267,6 +273,25 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   .desktop-sidebar-tab-bar { min-height: 3rem; }
 }
 
+.desktop-terminal-group {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.desktop-terminal-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 3px 12px;
+  border-bottom: 1px solid var(--lc-color-border-subtle);
+}
+.desktop-terminal-toolbar > span {
+  flex: 1;
+  color: var(--lc-color-text-secondary);
+  font-size: 12px;
+}
+.desktop-terminal-panes { position: relative; flex: 1; min-height: 0; }
 .desktop-sidebar-terminal {
   --desktop-terminal-bg: #09090b;
   display: flex;

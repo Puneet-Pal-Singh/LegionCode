@@ -1,3 +1,4 @@
+import { PanelBottom, SquareTerminal } from "lucide-react";
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
@@ -99,7 +100,23 @@ function ScopedRightPanel({
     setFilesOpen(true);
   }
 
+  const [dockedTerminal, setDockedTerminal] = useState<string | null>(null);
   const terminalCount = useRef(0);
+  const selectSidebarTab = (id: string) => {
+    if (id === dockedTerminal) setDockedTerminal(null);
+    selectTab(id);
+  };
+  const toggleTerminalDock = (id: string) => {
+    if (dockedTerminal === id) {
+      setDockedTerminal(null);
+      selectTab(id);
+      return;
+    }
+    setDockedTerminal(id);
+    const background = tabs.find((tab) => tab.kind === "changes" || tab.kind === "files" || tab.kind === "browser");
+    if (background) selectTab(background.id);
+    else openChanges();
+  };
   const canOpenTerminal = workspaceReady && tabs.filter((tab) => tab.kind === "terminal").length < LOCAL_TERMINAL_LIMIT;
   const openTerminal = canOpenTerminal ? () => {
     const index = ++terminalCount.current;
@@ -129,9 +146,11 @@ function ScopedRightPanel({
         ? { ...tab, title: selectedPath.split("/").at(-1) ?? "Files" }
         : tab)}
       activeId={activeId}
-      onSelectTab={selectTab}
+      dockedTabId={dockedTerminal}
+      onSelectTab={selectSidebarTab}
       onAddTab={addTab}
       onCloseTab={(id) => {
+        if (id === dockedTerminal) setDockedTerminal(null);
         if (id === "files") {
           setSelectedPath(null);
           setFileQuery("");
@@ -153,9 +172,22 @@ function ScopedRightPanel({
           onHideFloating={hideFloatingBrowser}
           onTitle={renameTab} browserDraft={browserDraft} browserImageDraft={browserImageDraft} />;
         if (tab.kind === "terminal" && workspaceReady) {
-          return <Suspense fallback={status("Loading terminal…")}>
-            <DesktopTerminalPanel workspace={workspace} />
-          </Suspense>;
+          const docked = tab.id === dockedTerminal;
+          const dockLabel = docked ? "Move terminal to tab" : "Dock terminal below workspace tools";
+          return <div className="desktop-terminal-group">
+            <div className="desktop-terminal-toolbar">
+              <span>{tab.title}</span>
+              <button type="button" className="desktop-sidebar-tab-action" aria-label={dockLabel}
+                title={dockLabel} onClick={() => toggleTerminalDock(tab.id)}>
+                {docked ? <SquareTerminal size={15} /> : <PanelBottom size={15} />}
+              </button>
+            </div>
+            <div className="desktop-terminal-panes">
+              <Suspense fallback={status("Loading terminal…")}>
+                <DesktopTerminalPanel workspace={workspace} />
+              </Suspense>
+            </div>
+          </div>;
         }
         if (tab.kind === "files") {
           return matchingFiles?.content(controls) ?? status(workspaceStatus ?? filesUnavailableReason);
