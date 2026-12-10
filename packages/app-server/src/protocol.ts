@@ -109,7 +109,8 @@ const GitCommitIdentitySchema = z.object({
 const GitStatusResponseSchema = z.union([
   z.object({
     files: z.array(GitFileStatusSchema), ahead: z.number(), behind: z.number(),
-    branch: z.string(), comparisonBase: z.string().optional(), comparisonSnapshot: z.string().uuid().optional(), comparisonTruncated: z.boolean().optional(), repoIdentity: z.string().nullable().optional(),
+    branch: z.string(), comparisonBase: z.string().optional(), comparisonSnapshot: z.string().uuid().optional(), comparisonTruncated: z.boolean().optional(),
+    lineCountsPartial: z.literal(true).optional(), repoIdentity: z.string().nullable().optional(),
     commitIdentity: GitCommitIdentitySchema.nullable().optional(),
     hasStaged: z.boolean(), hasUnstaged: z.boolean(), gitAvailable: z.literal(true),
   }).strict(),

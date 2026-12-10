@@ -157,6 +157,8 @@ export interface GitStatusReady {
   comparisonBase?: string;
   comparisonSnapshot?: string;
   comparisonTruncated?: boolean;
+  /** Untracked files are listed before their individual patches are read. */
+  lineCountsPartial?: true;
   ahead: number;
   behind: number;
   branch: string;

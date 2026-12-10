@@ -88,14 +88,18 @@ export class LocalWorkspaceGitReads {
         ...status, entries: branch ? entries.filter((entry) => entry.kind === "untracked") : entries,
       }, null, null);
       if (!branch && result.files.length > MAX_FILES) throw oversized();
-      if (result.files.length && result.files.length <= MAX_FILES) {
+      // Listing changed paths must not wait on a pair of Git processes for
+      // every untracked file. Their patches are read when selected.
+      const tracked = result.files.filter((file) => file.status !== "untracked");
+      if (tracked.length < result.files.length) result.lineCountsPartial = true;
+      if (tracked.length) {
         const counts = await git.getFileLineCounts({
-          workspace: { filesystemRoot: binding.filesystemRoot },
-          paths: result.files.map((file) => file.path),
+          workspace,
+          paths: tracked.map((file) => file.path),
         });
         await check();
         const byPath = new Map(counts.map((count) => [count.path, count]));
-        for (const file of result.files) {
+        for (const file of tracked) {
           const count = byPath.get(file.path);
           if (count) { file.additions = count.additions; file.deletions = count.deletions; }
         }

@@ -1,7 +1,7 @@
 import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import type { WorkspaceId } from "@repo/platform-protocol";
 import type { DiffContent, GitStatusReady } from "@repo/shared-types";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopReview, type DesktopReviewProps } from "./DesktopReview";
 import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./DesktopReviewPresentation";
 
@@ -50,7 +50,11 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls, com
   const visible = controls.isReviewVisible !== false;
   const comparison = scopeControls.value === "branch-changes" ? "branch" : undefined;
   const git = result && "git" in result ? result.git : null;
-  const selectedFile = git?.files.find((file) => file.path === selectedPath) ?? null;
+  const files = useMemo(() => git?.files.map((file) =>
+    git.lineCountsPartial && file.status === "untracked"
+      ? { ...file, additions: null, deletions: null }
+      : file), [git]);
+  const selectedFile = files?.find((file) => file.path === selectedPath) ?? null;
   const path = selectedFile?.path;
   const staged = selectedFile?.isStaged;
   const refresh = () => {
@@ -157,7 +161,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls, com
   const error = result && "error" in result ? result.error : undefined;
   const currentFile = fileRead?.path === path ? fileRead : null;
   return <DesktopReviewPresentation controls={controls} scopeControls={scopeControls} fullContext
-    files={git?.files} selectedFile={selectedFile} onSelectFile={(file) => setSelectedPath(file?.path ?? null)}
+    files={files} selectedFile={selectedFile} onSelectFile={(file) => setSelectedPath(file?.path ?? null)}
     diff={comparison ? currentFile?.sections[0]?.diff : undefined}
     diffSections={!comparison && currentFile?.sections.length ? currentFile.sections : undefined}
     comparison={comparison ? {

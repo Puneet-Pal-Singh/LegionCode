@@ -37,7 +37,7 @@ export function DesktopChangesToolbar({
   scope: DesktopReviewScopeControls;
   comparison?: DesktopComparisonControls;
   checkoutBranch?: string;
-  counts: { additions: number; deletions: number } | null;
+  counts: { additions: number; deletions: number; partial: boolean } | null;
   layout: Layout;
   onLayout: (layout: Layout) => void;
   treeOpen: boolean;
@@ -101,7 +101,9 @@ export function DesktopChangesToolbar({
         ) : null}
       </div>
       <div className="desktop-changes-actions">
-        {counts ? <span className="desktop-changes-totals" aria-label={`${counts.additions} additions, ${counts.deletions} deletions`}>
+        {counts ? <span className="desktop-changes-totals"
+          title={counts.partial ? "Line totals for files with available counts" : undefined}
+          aria-label={`${counts.additions} additions, ${counts.deletions} deletions${counts.partial ? ", files with available counts only" : ""}`}>
           <span>+{counts.additions.toLocaleString()}</span><span>−{counts.deletions.toLocaleString()}</span>
         </span> : null}
         <div className="desktop-changes-inline">{quickActions([refresh, expand])}</div>

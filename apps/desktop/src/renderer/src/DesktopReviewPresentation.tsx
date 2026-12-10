@@ -94,11 +94,14 @@ export function DesktopReviewPresentation({
       if (next) selectFile(next);
     }
   };
-  const counts = visibleFiles.length && visibleFiles.every((file) => file.additions !== null && file.deletions !== null)
-    ? visibleFiles.reduce((total, file) => ({
+  const countedFiles = visibleFiles.filter((file) => file.additions !== null && file.deletions !== null);
+  const counts = countedFiles.length ? {
+    ...countedFiles.reduce((total, file) => ({
       additions: total.additions + (file.additions ?? 0),
       deletions: total.deletions + (file.deletions ?? 0),
-    }), { additions: 0, deletions: 0 }) : null;
+    }), { additions: 0, deletions: 0 }),
+    partial: countedFiles.length < visibleFiles.length,
+  } : null;
   const filteredEmptyLabel = hideTests && visibleFiles.length === 0 && files.length > 0 ? "Test files are hidden." : emptyLabel;
 
   const patchKeys = useMemo(() => {
@@ -158,6 +161,7 @@ export function DesktopReviewPresentation({
           key={files.length > 0 ? "loaded" : "empty"}
           files={visibleFiles}
           truncated={truncated}
+          showCount={!message || visibleFiles.length > 0}
           selectedPath={visibleSelection?.path ?? null}
           onSelect={selectFile}
           emptyLabel={message ?? filteredEmptyLabel}

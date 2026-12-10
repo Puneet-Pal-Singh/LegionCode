@@ -6,12 +6,13 @@ import { Search } from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopReviewFile } from "./DesktopReviewPresentation";
 
-export function DesktopChangedFilesTree({ files, selectedPath, onSelect, emptyLabel, truncated = false }: {
+export function DesktopChangedFilesTree({ files, selectedPath, onSelect, emptyLabel, truncated = false, showCount = true }: {
   files: readonly DesktopReviewFile[];
   selectedPath: string | null;
   onSelect: (file: DesktopReviewFile) => void;
   emptyLabel: string;
   truncated?: boolean;
+  showCount?: boolean;
 }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const searchButton = useRef<HTMLButtonElement>(null);
@@ -77,9 +78,11 @@ export function DesktopChangedFilesTree({ files, selectedPath, onSelect, emptyLa
     <section className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Changes file tree">
       <div className="desktop-changed-files-header">
         <span>Changed files</span>
-        <span className="desktop-changed-files-count" aria-label={`${truncated ? "At least " : ""}${count} changed ${files.length === 1 ? "file" : "files"}`}>
-          {count}{truncated ? "+" : ""}
-        </span>
+        {showCount ? (
+          <span className="desktop-changed-files-count" title={`${truncated ? "At least " : ""}${count} changed ${files.length === 1 ? "file" : "files"}`}>
+            {count}{truncated ? "+" : ""}
+          </span>
+        ) : null}
         <button ref={searchButton} type="button" className="desktop-sidebar-tab-action"
           title="Search changed files" aria-label="Search changed files" aria-expanded={searchOpen}
           onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}>
