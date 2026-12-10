@@ -2,7 +2,7 @@ import { DesktopComparisonRefPicker, type DesktopComparisonControls } from "./De
 import { useOutsideDismiss } from "@legioncode/client-ui";
 import {
   Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, Folders, FlaskConicalOff,
-  GitBranch, Pilcrow, RefreshCw, Rows3, SquareSplitHorizontal, WrapText, type LucideIcon,
+  GitBranch, Pilcrow, RefreshCw, Rows3, Search, SquareSplitHorizontal, WrapText, type LucideIcon,
 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 
@@ -32,7 +32,7 @@ type DiffAction = {
 export function DesktopChangesToolbar({
   scope, comparison, checkoutBranch, counts, layout, onLayout, treeOpen, onToggleTree, onRefresh,
   wordWrap, onToggleWrap, collapsed, canToggleDiff, onToggleDiff, ignoreWhitespace, onToggleWhitespace,
-  hideTests, onToggleTests,
+  hideTests, onToggleTests, onFind, findOpen, canFind,
 }: {
   scope: DesktopReviewScopeControls;
   comparison?: DesktopComparisonControls;
@@ -52,6 +52,9 @@ export function DesktopChangesToolbar({
   onToggleWhitespace: () => void;
   hideTests: boolean;
   onToggleTests: () => void;
+  onFind: () => void;
+  findOpen: boolean;
+  canFind: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
@@ -67,6 +70,7 @@ export function DesktopChangesToolbar({
     disabled: !canToggleDiff,
   };
   const toggles: DiffAction[] = [
+    { label: "Find in diff", Icon: Search, action: onFind, pressed: findOpen, disabled: !canFind },
     { label: "Word wrap", Icon: WrapText, pressed: wordWrap, action: onToggleWrap },
     { label: "Hide whitespace changes", Icon: Pilcrow, pressed: ignoreWhitespace, action: onToggleWhitespace },
     { label: "Hide test files", Icon: FlaskConicalOff, pressed: hideTests, action: onToggleTests },

@@ -11,6 +11,7 @@ import type { DesktopComparisonControls } from "./DesktopComparisonRefPicker";
 import { DesktopChangedFilesTree } from "./DesktopChangedFilesTree";
 import { isReviewTestFile } from "./desktop-diff-display";
 import type { DiffCommentThread } from "./DesktopDiffComment";
+import { useDesktopDiffFind, type SearchableDiff } from "./DesktopDiffFind";
 
 const noThreads: readonly DiffCommentThread[] = [];
 
@@ -112,7 +113,14 @@ export function DesktopReviewPresentation({
       ...(diffSections?.map(({ diff, label }) => [diff, key(diff, label)] as const) ?? []),
     ]);
   }, [diff, diffSections]);
-  const renderDiff = (patch: DiffContent) => {
+  const searchPatches = useMemo((): SearchableDiff[] => {
+    if (!visibleSelection) return [];
+    const path = visibleSelection.path;
+    if (diffSections) return diffSections.map((section) => ({ path, section: section.label, diff: section.diff }));
+    return diff ? [{ path, diff }] : [];
+  }, [visibleSelection, diffSections, diff]);
+  const find = useDesktopDiffFind(searchPatches, ignoreWhitespace);
+  const renderDiff = (patch: DiffContent, section?: string) => {
     const key = patchKeys.get(patch)!;
     return <DiffPatch
       key={key}
@@ -121,6 +129,7 @@ export function DesktopReviewPresentation({
       wordWrap={viewState.wordWrap}
       ignoreWhitespace={ignoreWhitespace}
       fullContext={fullContext}
+      searchMatch={find.match && find.match.path === visibleSelection?.path && find.match.section === section ? find.match : undefined}
       threads={threadsByPatch.get(key) ?? noThreads}
       onThreadChange={(thread) => setThreadsByPatch((previous) => {
         const next = new Map(previous);
@@ -134,6 +143,12 @@ export function DesktopReviewPresentation({
     />;
   };
   return (
+    <div className="h-full min-h-0" onKeyDown={(event) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" && visibleFiles.length) {
+        event.preventDefault();
+        find.show();
+      }
+    }}>
     <ReviewPanelLayout
       mode="modal"
       layout="stacked"
@@ -149,10 +164,12 @@ export function DesktopReviewPresentation({
             wordWrap={viewState.wordWrap} onToggleWrap={() => viewState.setWordWrap(!viewState.wordWrap)}
             collapsed={!visibleSelection} canToggleDiff={visibleFiles.length > 0} onToggleDiff={toggleDiff}
             ignoreWhitespace={ignoreWhitespace} onToggleWhitespace={() => setIgnoreWhitespace(!ignoreWhitespace)}
+            onFind={find.show} findOpen={find.open} canFind={visibleFiles.length > 0}
             hideTests={hideTests} onToggleTests={() => {
               if (!hideTests && selectedFile && isReviewTestFile(selectedFile.path)) onSelectFile(null);
               setHideTests(!hideTests);
             }} />
+          {find.bar}
           {notice ? <p className="px-3 py-1 text-xs text-zinc-400" role="status">{notice}</p> : null}
         </>
       }
@@ -188,7 +205,7 @@ export function DesktopReviewPresentation({
             diffSections.map((section) => (
               <section key={section.label} aria-label={section.label}>
                 <p className="border-b border-zinc-800 px-4 py-2 text-xs text-zinc-400">{section.label}</p>
-                {renderDiff(section.diff)}
+                {renderDiff(section.diff, section.label)}
               </section>
             ))
           ) : visibleSelection && diff ? (
@@ -202,5 +219,6 @@ export function DesktopReviewPresentation({
         </ReviewFileStack>
       )}
     </ReviewPanelLayout>
+    </div>
   );
 }

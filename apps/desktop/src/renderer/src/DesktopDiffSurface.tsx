@@ -1,9 +1,11 @@
-import { processFile, type AnnotationSide, type DiffLineAnnotation } from "@pierre/diffs";
+import { processFile, type AnnotationSide, type DiffLineAnnotation, type FileDiff as DiffViewer } from "@pierre/diffs";
 import { File, FileDiff, Virtualizer } from "@pierre/diffs/react";
 import type { DiffContent, DiffHunk, DiffLine } from "@repo/shared-types";
-import { useMemo, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { foldUnchangedLines, hideWhitespaceOnlyChanges } from "./desktop-diff-display";
 import { DesktopDiffComment, type DiffCommentThread } from "./DesktopDiffComment";
+import type { DiffMatch } from "./DesktopDiffFind";
+import { clearDiffHighlight, revealDiffMatch } from "./desktop-diff-find-render";
 
 const codeOptions = {
   theme: "pierre-dark",
@@ -44,6 +46,10 @@ function applyRenderedDiffStyles(container: HTMLElement) {
         [data-background] :is([data-line-type="change-addition"], [data-line-type="change-deletion"]) {
           --mix-dark: 0%;
         }
+        ::highlight(legion-diff-match) {
+          background-color: #dfab44;
+          color: #18130a;
+        }
       `);
     }
     if (!root.adoptedStyleSheets.includes(diffRowColors)) {
@@ -77,13 +83,14 @@ function parsePatch(diff: DiffContent, hunks: readonly DiffHunk[], fullHunk?: Di
 }
 
 export function DesktopDiffPatch({
-  diff, split, wordWrap, ignoreWhitespace, fullContext = false, threads, onThreadChange,
+  diff, split, wordWrap, ignoreWhitespace, fullContext = false, searchMatch, threads, onThreadChange,
 }: {
   diff: DiffContent;
   split: boolean;
   wordWrap: boolean;
   ignoreWhitespace: boolean;
   fullContext?: boolean;
+  searchMatch?: DiffMatch;
   threads: readonly DiffCommentThread[];
   onThreadChange: (thread: DiffCommentThread) => void;
 }) {
@@ -97,8 +104,22 @@ export function DesktopDiffPatch({
     ? firstHunk : undefined;
   const patch = useMemo(() => {
     if (diff.isBinary || !visible.hunks.length) return undefined;
-    return parsePatch(diff, expandedContext ? visible.hunks : folded.hunks, fullHunk);
-  }, [diff, visible, folded, fullHunk, expandedContext]);
+    return parsePatch(diff, expandedContext || searchMatch ? visible.hunks : folded.hunks, fullHunk);
+  }, [diff, visible, folded, fullHunk, expandedContext, Boolean(searchMatch)]);
+  const rendered = useRef<{ node: HTMLElement; viewer: DiffViewer<DiffCommentThread> } | null>(null);
+  const activeMatch = useRef(searchMatch);
+  const revealed = useRef<DiffMatch>(undefined);
+  useLayoutEffect(() => {
+    activeMatch.current = searchMatch;
+    if (!searchMatch) return;
+    const frame = requestAnimationFrame(() => {
+      const current = rendered.current;
+      if (current && revealDiffMatch(current.node, current.viewer, searchMatch, revealed.current !== searchMatch)) {
+        revealed.current = searchMatch;
+      }
+    });
+    return () => { cancelAnimationFrame(frame); clearDiffHighlight(); };
+  }, [searchMatch, patch, split, wordWrap]);
 
   const [composer, setComposer] = useState<Omit<DiffLineAnnotation, "metadata"> | null>(null);
   const annotations = useMemo(() => {
@@ -124,7 +145,7 @@ export function DesktopDiffPatch({
         node instanceof Element && (node.hasAttribute("data-expand-button") || node.hasAttribute("data-unmodified-lines"))
       )) setExpandedBlock(true);
     }}>
-      {folded.hiddenLines > 0 ? (
+      {folded.hiddenLines > 0 && !searchMatch ? (
         <div className="flex justify-end px-3 py-1">
           <button type="button" className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
             onClick={() => {
@@ -158,7 +179,15 @@ export function DesktopDiffPatch({
           enableGutterUtility: true,
           onGutterUtilityClick: ({ start, side }) => { if (side) openComment(start, side); },
           onLineNumberClick: ({ lineNumber, annotationSide }) => openComment(lineNumber, annotationSide),
-          onPostRender: applyRenderedDiffStyles,
+          onPostRender: (node, viewer, phase) => {
+            if (phase === "unmount") return;
+            applyRenderedDiffStyles(node);
+            rendered.current = { node, viewer };
+            const match = activeMatch.current;
+            if (match && revealDiffMatch(node, viewer, match, revealed.current !== match)) {
+              revealed.current = match;
+            }
+          },
         }}
       />
     </div>
