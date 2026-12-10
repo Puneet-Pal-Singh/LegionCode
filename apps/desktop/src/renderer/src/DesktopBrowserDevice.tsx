@@ -1,4 +1,4 @@
-import { ChevronDown, Link2, RotateCw, X } from "lucide-react";
+import { ChevronDown, LockKeyhole, LockKeyholeOpen, X } from "lucide-react";
 import { useState } from "react";
 import { BROWSER_DEVICE_MAX, BROWSER_DEVICE_MIN, type BrowserDeviceViewport } from "../../shared/desktop-browser";
 
@@ -108,10 +108,19 @@ export function DesktopBrowserDevice({ device, disabled, linked, onLinked, onDev
       <span aria-hidden="true">×</span>
       <Dimension label="Viewport height" value={device.height} onResize={(value) => resize("height", value)} />
     </div>
-    <button type="button" className="desktop-sidebar-tab-action" aria-label="Lock aspect ratio" title="Lock aspect ratio"
-      aria-pressed={linked} onClick={() => onLinked(!linked)}><Link2 size={16} /></button>
+    <button type="button" className="desktop-sidebar-tab-action" aria-label="Lock aspect ratio"
+      title={linked ? "Unlock width and height" : "Keep width and height in proportion"}
+      aria-pressed={linked} onClick={() => onLinked(!linked)}>
+      {linked ? <LockKeyhole size={16} aria-hidden="true" /> : <LockKeyholeOpen size={16} aria-hidden="true" />}
+    </button>
     <button type="button" className="desktop-sidebar-tab-action" aria-label="Rotate viewport" title="Rotate viewport"
-      onClick={() => onDevice({ ...device, width: device.height, height: device.width })}><RotateCw size={16} /></button>
+      onClick={() => onDevice({ ...device, width: device.height, height: device.width })}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M11 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v4M8 6h2" />
+        <path d="M13 10l-3 3 3 3m-3-3h7a4 4 0 0 1 0 8h-2" />
+      </svg>
+    </button>
     <button type="button" className="desktop-sidebar-tab-action desktop-browser-device-close"
       aria-label="Close device toolbar" title="Close device toolbar" onClick={onClose}><X size={16} /></button>
   </fieldset>;
