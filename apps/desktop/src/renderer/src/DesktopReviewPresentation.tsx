@@ -49,6 +49,7 @@ export function DesktopReviewPresentation({
   emptyLabel = "No changes",
   missingDiffLabel,
   comparison,
+  checkoutBranch,
   notice,
   fullContext = false,
   truncated = false,
@@ -68,6 +69,7 @@ export function DesktopReviewPresentation({
   emptyLabel?: string;
   missingDiffLabel?: string;
   comparison?: DesktopComparisonControls;
+  checkoutBranch?: string;
   notice?: string;
   fullContext?: boolean;
   truncated?: boolean;
@@ -138,7 +140,7 @@ export function DesktopReviewPresentation({
       changesRailClassName="desktop-changes-review-rail"
       toolbar={
         <>
-          <DesktopChangesToolbar scope={scope} comparison={comparison} counts={counts}
+          <DesktopChangesToolbar scope={scope} comparison={comparison} checkoutBranch={checkoutBranch} counts={counts}
             layout={viewState.diffLayout} onLayout={viewState.setDiffLayout}
             treeOpen={controls.isChangesOpen} onToggleTree={controls.onToggleChanges} onRefresh={onRefresh}
             wordWrap={viewState.wordWrap} onToggleWrap={() => viewState.setWordWrap(!viewState.wordWrap)}

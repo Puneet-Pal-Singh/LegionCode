@@ -167,6 +167,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls, com
       onSelect: onComparisonRef,
       loadRefs: () => client.listGitComparisonRefs({ workspaceId }),
     } : undefined}
+    checkoutBranch={comparison ? undefined : git?.branch}
     onRefresh={refresh}
     truncated={git?.comparisonTruncated}
     notice={git?.comparisonTruncated ? `Showing the first ${git.files.length.toLocaleString()} changed files.` : undefined}

@@ -30,12 +30,13 @@ type DiffAction = {
 };
 
 export function DesktopChangesToolbar({
-  scope, comparison, counts, layout, onLayout, treeOpen, onToggleTree, onRefresh,
+  scope, comparison, checkoutBranch, counts, layout, onLayout, treeOpen, onToggleTree, onRefresh,
   wordWrap, onToggleWrap, collapsed, canToggleDiff, onToggleDiff, ignoreWhitespace, onToggleWhitespace,
   hideTests, onToggleTests,
 }: {
   scope: DesktopReviewScopeControls;
   comparison?: DesktopComparisonControls;
+  checkoutBranch?: string;
   counts: { additions: number; deletions: number } | null;
   layout: Layout;
   onLayout: (layout: Layout) => void;
@@ -93,6 +94,11 @@ export function DesktopChangesToolbar({
           </label>
         ) : <span>{sourceLabels[scope.value]}</span>}
         {comparison ? <DesktopComparisonRefPicker {...comparison} /> : null}
+        {checkoutBranch ? (
+          <span className="desktop-comparison-branch" title={`Working tree on ${checkoutBranch}`}>
+            {checkoutBranch}
+          </span>
+        ) : null}
       </div>
       <div className="desktop-changes-actions">
         {counts ? <span className="desktop-changes-totals" aria-label={`${counts.additions} additions, ${counts.deletions} deletions`}>
