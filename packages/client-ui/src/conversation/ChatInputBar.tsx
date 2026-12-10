@@ -717,69 +717,61 @@ function ChatInputBarView({
             <ChatImageDropOverlay testId="chat-composer-drop-overlay" />
           ) : null}
           {hasReviewComments ? (
-            <div className="mb-3 space-y-2">
-              <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">
-                <span>
-                  {reviewComments.length} local review comment
-                  {reviewComments.length === 1 ? "" : "s"}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {reviewComments.map((comment) => {
-                  const isExpanded = expandedReviewCommentId === comment.id;
-                  return (
-                    <div
-                      key={comment.id}
-                      className="relative inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/90 pr-1"
+            <div role="group" aria-label="Review comments" className="mb-3 flex flex-wrap gap-2">
+              {reviewComments.map((comment) => {
+                const isExpanded = expandedReviewCommentId === comment.id;
+                return (
+                  <div
+                    key={comment.id}
+                    className="relative inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/90 pr-1"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedReviewCommentId((current) =>
+                          current === comment.id ? null : comment.id,
+                        )
+                      }
+                      className="rounded-full px-3 py-1.5 text-xs text-zinc-200 transition-colors hover:bg-zinc-800"
                     >
+                      {getReviewCommentDisplayLabel(comment)}
+                    </button>
+                    {onRemoveReviewComment ? (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          onRemoveReviewComment(comment.id);
                           setExpandedReviewCommentId((current) =>
-                            current === comment.id ? null : comment.id,
-                          )
-                        }
-                        className="rounded-full px-3 py-1.5 text-xs text-zinc-200 transition-colors hover:bg-zinc-800"
+                            current === comment.id ? null : current,
+                          );
+                        }}
+                        className="rounded-full p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                        aria-label={`Remove ${getReviewCommentDisplayLabel(comment)} from review request`}
                       >
-                        {getReviewCommentDisplayLabel(comment)}
+                        <X size={12} />
                       </button>
-                      {onRemoveReviewComment ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onRemoveReviewComment(comment.id);
-                            setExpandedReviewCommentId((current) =>
-                              current === comment.id ? null : current,
-                            );
-                          }}
-                          className="rounded-full p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-                          aria-label={`Remove ${getReviewCommentDisplayLabel(comment)} from review request`}
-                        >
-                          <X size={12} />
-                        </button>
-                      ) : null}
-                      {isExpanded ? (
-                        <div className="ui-surface-popover absolute left-0 top-full z-20 mt-2 w-80 max-w-[80vw] p-3 text-left">
-                          <div className="text-xs font-semibold text-zinc-100">
-                            {comment.filePath}
-                          </div>
-                          <div className="mt-1 text-[11px] uppercase tracking-[0.16em] text-zinc-500">
-                            {comment.lineSide ? `${comment.lineSide} line` : "Line"} {comment.line}
-                          </div>
-                          {comment.linePreview ? (
-                            <div className="mt-2 rounded-md border border-zinc-800 bg-black/40 px-2 py-1 font-mono text-[11px] text-zinc-400">
-                              {comment.linePreview}
-                            </div>
-                          ) : null}
-                          <p className="mt-2 text-sm leading-6 text-zinc-200">
-                            {comment.note}
-                          </p>
+                    ) : null}
+                    {isExpanded ? (
+                      <div className="ui-surface-popover absolute left-0 top-full z-20 mt-2 w-80 max-w-[80vw] p-3 text-left">
+                        <div className="text-xs font-semibold text-zinc-100">
+                          {comment.filePath}
                         </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
+                        <div className="mt-1 text-[11px] uppercase tracking-[0.16em] text-zinc-500">
+                          {comment.lineSide ? `${comment.lineSide} line` : "Line"} {comment.line}
+                        </div>
+                        {comment.linePreview ? (
+                          <div className="mt-2 rounded-md border border-zinc-800 bg-black/40 px-2 py-1 font-mono text-[11px] text-zinc-400">
+                            {comment.linePreview}
+                          </div>
+                        ) : null}
+                        <p className="mt-2 text-sm leading-6 text-zinc-200">
+                          {comment.note}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           ) : null}
 
