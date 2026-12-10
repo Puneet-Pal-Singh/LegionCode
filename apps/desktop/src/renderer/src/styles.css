@@ -755,11 +755,35 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   color: var(--lc-color-text-secondary);
   font-size: 12px;
 }
-.desktop-browser-device-toolbar select {
-  max-width: 105px;
-  padding: 4px 3px;
+.desktop-browser-device-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.desktop-browser-device-select {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+.desktop-browser-device-select select {
+  width: 134px;
+  min-width: 0;
+  appearance: none;
+  padding: 4px 21px 4px 6px;
+  overflow: hidden;
   border-radius: 5px;
-  background: var(--lc-color-surface);
+  background: var(--lc-color-surface-elevated);
+  color: var(--lc-color-text-primary);
+  color-scheme: dark;
+  text-overflow: ellipsis;
+}
+.desktop-browser-device-select svg {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  pointer-events: none;
+  transform: translateY(-50%);
 }
 .desktop-browser-device-dimensions { display: flex; align-items: center; gap: 3px; }
 .desktop-browser-device-dimensions input {

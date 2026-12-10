@@ -1,15 +1,36 @@
-import { Link2, RotateCw, X } from "lucide-react";
+import { ChevronDown, Link2, RotateCw, X } from "lucide-react";
 import { useState } from "react";
 import { BROWSER_DEVICE_MAX, BROWSER_DEVICE_MIN, type BrowserDeviceViewport } from "../../shared/desktop-browser";
 
-const devices = {
+const standardDevices = {
+  "iPhone SE": { width: 375, height: 667, mobile: true },
+  "iPhone XR": { width: 414, height: 896, mobile: true },
+  "iPhone 12 Pro": { width: 390, height: 844, mobile: true },
+  "iPhone 14 Pro Max": { width: 430, height: 932, mobile: true },
+  "Pixel 7": { width: 412, height: 915, mobile: true },
+  "Samsung Galaxy S8+": { width: 360, height: 740, mobile: true },
+  "Samsung Galaxy S20 Ultra": { width: 412, height: 915, mobile: true },
+  "iPad Mini": { width: 768, height: 1024, mobile: true },
+  "iPad Air": { width: 820, height: 1180, mobile: true },
+  "iPad Pro": { width: 1024, height: 1366, mobile: true },
+  "Surface Pro 7": { width: 912, height: 1368, mobile: false },
+  "Surface Duo": { width: 540, height: 720, mobile: true },
+  "Galaxy Z Fold 5": { width: 344, height: 882, mobile: true },
+  "Asus Zenbook Fold": { width: 853, height: 1280, mobile: false },
+  "Samsung Galaxy A51/71": { width: 412, height: 914, mobile: true },
+  "Nest Hub": { width: 1024, height: 600, mobile: true },
+  "Nest Hub Max": { width: 1280, height: 800, mobile: true },
+} satisfies Record<string, BrowserDeviceViewport>;
+
+const quickSizes = {
   Phone: { width: 390, height: 844, mobile: true },
   Tablet: { width: 768, height: 1024, mobile: true },
   Desktop: { width: 1280, height: 800, mobile: false },
 } satisfies Record<string, BrowserDeviceViewport>;
+const devices = { ...quickSizes, ...standardDevices };
 
 export type BrowserViewportPreset = keyof typeof devices | "Fit sidebar";
-export const browserViewportPresets: readonly BrowserViewportPreset[] = ["Fit sidebar", "Phone", "Tablet", "Desktop"];
+export const browserViewportPresets = ["Fit sidebar", ...Object.keys(devices)] as readonly BrowserViewportPreset[];
 type DevicePreset = keyof typeof devices | "Responsive";
 export type DevicePreview = BrowserDeviceViewport & { preset: DevicePreset };
 
@@ -48,15 +69,24 @@ export function DesktopBrowserDevice({ device, disabled, onDevice, onClose }: {
     onDevice({ ...device, preset: "Responsive", mobile: false, [axis]: value, [other]: next });
   };
   return <fieldset className="desktop-browser-device-toolbar" aria-label="Device toolbar" disabled={disabled}>
-    <select aria-label="Device preset" value={device.preset} onChange={(event) => {
-      const preset = event.currentTarget.value as DevicePreset;
-      onDevice(preset === "Responsive" ? { ...device, preset, mobile: false } : { ...devices[preset], preset });
-    }}>
-      <option>Responsive</option>
-      <option>Phone</option>
-      <option>Tablet</option>
-      <option>Desktop</option>
-    </select>
+    <label className="desktop-browser-device-picker">
+      <span>Dimensions</span>
+      <span className="desktop-browser-device-select">
+        <select aria-label="Device preset" value={device.preset} onChange={(event) => {
+          const preset = event.currentTarget.value as DevicePreset;
+          onDevice(preset === "Responsive" ? { ...device, preset, mobile: false } : { ...devices[preset], preset });
+        }}>
+          <option>Responsive</option>
+          {Object.keys(quickSizes).map((name) => <option key={name}>{name}</option>)}
+          <optgroup label="Device presets">
+            {Object.entries(standardDevices).map(([name, { width, height }]) => (
+              <option key={name} value={name}>{name} · {width} × {height}</option>
+            ))}
+          </optgroup>
+        </select>
+        <ChevronDown size={13} aria-hidden="true" />
+      </span>
+    </label>
     <div className="desktop-browser-device-dimensions">
       <Dimension label="Viewport width" value={device.width} onResize={(value) => resize("width", value)} />
       <span aria-hidden="true">×</span>
