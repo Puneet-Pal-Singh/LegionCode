@@ -4,7 +4,7 @@ import {
   useChangesPanelViewState,
 } from "@legioncode/client-ui";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import { DesktopChangesToolbar, type DesktopReviewScopeControls } from "./DesktopChangesToolbar";
 import type { DesktopComparisonControls } from "./DesktopComparisonRefPicker";
@@ -13,6 +13,7 @@ import { isReviewTestFile } from "./desktop-diff-display";
 import type { DiffCommentThread } from "./DesktopDiffComment";
 import { useDesktopDiffFind, type SearchableDiff } from "./DesktopDiffFind";
 
+const noFiles: DesktopReviewFile[] = [];
 const noThreads: readonly DiffCommentThread[] = [];
 
 const loadDiffSurface = () => import("./DesktopDiffSurface");
@@ -38,11 +39,14 @@ export function DesktopReviewPresentation({
   controls,
   scopeControls,
   canonicalTurn = false,
-  files = [],
+  files = noFiles,
   selectedFile = null,
   onSelectFile = () => {},
   diff = null,
   diffSections,
+  getSearchPatches,
+  onSearchOpen,
+  searchLoading = false,
   message,
   error = false,
   onRetry,
@@ -63,6 +67,9 @@ export function DesktopReviewPresentation({
   onSelectFile?: (file: DesktopReviewFile | null) => void;
   diff?: DiffContent | null;
   diffSections?: readonly { label: string; diff: DiffContent }[];
+  getSearchPatches?: (paths: readonly string[]) => readonly SearchableDiff[];
+  onSearchOpen?: () => void;
+  searchLoading?: boolean;
   message?: string;
   error?: boolean;
   onRetry?: () => void;
@@ -84,10 +91,10 @@ export function DesktopReviewPresentation({
   const scope = scopeControls ?? { value: "latest-turn", onChange: () => {}, availableScopes: ["latest-turn"] } satisfies DesktopReviewScopeControls;
   const visibleFiles = useMemo(() => hideTests ? files.filter((file) => !isReviewTestFile(file.path)) : files, [files, hideTests]);
   const visibleSelection = selectedFile && visibleFiles.some((file) => file.path === selectedFile.path) ? selectedFile : null;
-  const selectFile = (file: DesktopReviewFile) => {
+  const selectFile = useCallback((file: DesktopReviewFile) => {
     lastPath.current = file.path;
     onSelectFile(file);
-  };
+  }, [onSelectFile]);
   const toggleDiff = () => {
     if (visibleSelection) onSelectFile(null);
     else {
@@ -113,13 +120,25 @@ export function DesktopReviewPresentation({
       ...(diffSections?.map(({ diff, label }) => [diff, key(diff, label)] as const) ?? []),
     ]);
   }, [diff, diffSections]);
-  const searchPatches = useMemo((): SearchableDiff[] => {
+  const searchPaths = useMemo(() => visibleFiles.map(({ path }) => path), [visibleFiles]);
+  const searchPatches = useCallback((): readonly SearchableDiff[] => {
+    if (getSearchPatches) return getSearchPatches(searchPaths);
     if (!visibleSelection) return [];
     const path = visibleSelection.path;
     if (diffSections) return diffSections.map((section) => ({ path, section: section.label, diff: section.diff }));
     return diff ? [{ path, diff }] : [];
-  }, [visibleSelection, diffSections, diff]);
-  const find = useDesktopDiffFind(searchPatches, ignoreWhitespace);
+  }, [getSearchPatches, searchPaths, visibleSelection, diffSections, diff]);
+  const find = useDesktopDiffFind(searchPatches, ignoreWhitespace, searchLoading);
+  const lastSearchMatch = useRef<string>(undefined);
+  const searchPath = find.match?.path;
+  const searchTarget = find.match ? JSON.stringify(find.match) : undefined;
+  useEffect(() => {
+    if (lastSearchMatch.current === searchTarget) return;
+    lastSearchMatch.current = searchTarget;
+    const file = visibleFiles.find(({ path }) => path === searchPath);
+    if (file && file.path !== visibleSelection?.path) selectFile(file);
+  }, [searchPath, searchTarget, visibleFiles, visibleSelection?.path, selectFile]);
+  const openFind = () => { onSearchOpen?.(); find.show(); };
   const renderDiff = (patch: DiffContent, section?: string) => {
     const key = patchKeys.get(patch)!;
     return <DiffPatch
@@ -146,7 +165,7 @@ export function DesktopReviewPresentation({
     <div className="h-full min-h-0" onKeyDown={(event) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" && visibleFiles.length) {
         event.preventDefault();
-        find.show();
+        openFind();
       }
     }}>
     <ReviewPanelLayout
@@ -164,7 +183,7 @@ export function DesktopReviewPresentation({
             wordWrap={viewState.wordWrap} onToggleWrap={() => viewState.setWordWrap(!viewState.wordWrap)}
             collapsed={!visibleSelection} canToggleDiff={visibleFiles.length > 0} onToggleDiff={toggleDiff}
             ignoreWhitespace={ignoreWhitespace} onToggleWhitespace={() => setIgnoreWhitespace(!ignoreWhitespace)}
-            onFind={find.show} findOpen={find.open} canFind={visibleFiles.length > 0}
+            onFind={openFind} findOpen={find.open} canFind={visibleFiles.length > 0}
             hideTests={hideTests} onToggleTests={() => {
               if (!hideTests && selectedFile && isReviewTestFile(selectedFile.path)) onSelectFile(null);
               setHideTests(!hideTests);

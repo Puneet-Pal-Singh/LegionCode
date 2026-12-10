@@ -1,7 +1,7 @@
 import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import type { WorkspaceId } from "@repo/platform-protocol";
 import type { DiffContent, GitStatusReady } from "@repo/shared-types";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopReview, type DesktopReviewProps } from "./DesktopReview";
 import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./DesktopReviewPresentation";
 
@@ -160,8 +160,20 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls, com
 
   const error = result && "error" in result ? result.error : undefined;
   const currentFile = fileRead?.path === path ? fileRead : null;
+  const loadedPatches = useMemo(() => {
+    const loaded = new Map<string, FileRead>();
+    for (const [filePath, { read }] of patches.current) loaded.set(filePath, read);
+    if (currentFile) loaded.set(currentFile.path, currentFile);
+    return loaded;
+  }, [currentFile, fileRead, git, revision]);
+  const getSearchPatches = useCallback((paths: readonly string[]) => paths.flatMap((filePath) => {
+    const sections = loadedPatches.get(filePath)?.sections ?? [];
+    if (comparison) return sections[0] ? [{ path: filePath, diff: sections[0].diff }] : [];
+    return sections.map(({ label, diff: patch }) => ({ path: filePath, section: label, diff: patch }));
+  }), [loadedPatches, comparison]);
   return <DesktopReviewPresentation controls={controls} scopeControls={scopeControls} fullContext
     files={files} selectedFile={selectedFile} onSelectFile={(file) => setSelectedPath(file?.path ?? null)}
+    getSearchPatches={getSearchPatches}
     diff={comparison ? currentFile?.sections[0]?.diff : undefined}
     diffSections={!comparison && currentFile?.sections.length ? currentFile.sections : undefined}
     comparison={comparison ? {

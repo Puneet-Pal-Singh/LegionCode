@@ -1,6 +1,6 @@
+import { createDiffContentReader } from "@repo/shared-types";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import {
-  buildDiffContentFromTurnDiff,
   type LifecycleProjection,
 } from "@legioncode/sdk";
 import type {
@@ -8,7 +8,7 @@ import type {
   TurnId,
   WorkspaceId,
 } from "@repo/platform-protocol";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./DesktopReviewPresentation";
 import type { DesktopSavedReviewRead } from "./useDesktopSavedReviewSelection";
 
@@ -114,8 +114,17 @@ function SelectedTurnReview({
     isStaged: false,
   })) ?? [], [savedDiff]);
   const selectedFile = files.find((file) => file.path === selectedPath) ?? null;
-  const diff = useMemo(() => savedDiff && selectedPath
-    ? buildDiffContentFromTurnDiff(savedDiff, selectedPath) : null, [savedDiff, selectedPath]);
+  const readPatch = useMemo(() => {
+    if (!savedDiff) return null;
+    let read: ReturnType<typeof createDiffContentReader> | undefined;
+    return (path: string) => (read ??= createDiffContentReader(savedDiff.patch))(path);
+  }, [savedDiff]);
+  const diff = readPatch && selectedPath ? readPatch(selectedPath) : null;
+  const getSearchPatches = useCallback((paths: readonly string[]) => readPatch
+    ? paths.flatMap((path) => {
+      const patch = readPatch(path);
+      return patch ? [{ path, diff: patch }] : [];
+    }) : [], [readPatch]);
   const message = read.status === "idle" || read.status === "loading"
     ? "Loading saved turn changes…"
     : read.status === "error" ? "Saved turn changes could not be loaded."
@@ -129,6 +138,7 @@ function SelectedTurnReview({
       selectedFile={selectedFile}
       onSelectFile={(file) => setSelectedPath(file?.path ?? null)}
       diff={diff}
+      getSearchPatches={getSearchPatches}
       message={message}
       error={read.status === "error"}
       onRetry={read.status === "error" ? onRetry : undefined}

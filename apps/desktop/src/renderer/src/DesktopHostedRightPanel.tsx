@@ -1,10 +1,11 @@
+import { createDiffContentReader } from "@repo/shared-types";
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
 import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
-import { buildDiffContentFromTurnDiff, type TurnDiffPayload } from "@legioncode/sdk";
+import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { DesktopHostedReviewTurn } from "./DesktopHostedConversation";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import { DesktopReviewPresentation } from "./DesktopReviewPresentation";
@@ -36,12 +37,14 @@ export function DesktopHostedRightPanel({
   const selectedFile = review?.files.find((file) => selection?.review === review && file.path === selection.path)
     ?? null;
   const [revision, setRevision] = useState(0);
+  const [searchReview, setSearchReview] = useState<DesktopHostedReviewTurn | null>(null);
+  const wantsDiff = Boolean(selectedFile || (review && searchReview === review));
   const [read, setRead] = useState<TurnRead | null>(null);
   const current = useRef({ review, active: visible });
   current.current = { review, active: visible };
   useEffect(() => { if (selectedTurn && review) openChanges(); }, [selectedTurn, review, openChanges]);
   useEffect(() => {
-    if (!visible || activeId !== "changes" || !review || review.error || !selectedFile) return;
+    if (!visible || activeId !== "changes" || !review || review.error || !wantsDiff) return;
     let reading = true;
     const isCurrent = () => reading && current.current.active && current.current.review === review;
     setRead({ review, status: "loading", diff: null });
@@ -53,14 +56,22 @@ export function DesktopHostedRightPanel({
       if (isCurrent()) setRead({ review, status: "error", diff: null });
     });
     return () => { reading = false; };
-  }, [visible, activeId, review, revision, Boolean(selectedFile)]);
+  }, [visible, activeId, review, revision, wantsDiff]);
 
   const result = read?.review === review ? read : null;
   const turnDiff = result?.diff ?? null;
   const selectedPath = selectedFile?.path ?? null;
-  const diff = useMemo(() => turnDiff && selectedPath
-    ? buildDiffContentFromTurnDiff(turnDiff, selectedPath)
-    : null, [turnDiff, selectedPath]);
+  const readPatch = useMemo(() => {
+    if (!turnDiff) return null;
+    let read: ReturnType<typeof createDiffContentReader> | undefined;
+    return (path: string) => (read ??= createDiffContentReader(turnDiff.patch))(path);
+  }, [turnDiff]);
+  const diff = readPatch && selectedPath ? readPatch(selectedPath) : null;
+  const getSearchPatches = useCallback((paths: readonly string[]) => readPatch
+    ? paths.flatMap((path) => {
+      const patch = readPatch(path);
+      return patch ? [{ path, diff: patch }] : [];
+    }) : [], [readPatch]);
   const readError = result?.status === "error";
 
   const message = !review ? "Select a settled reply to review its saved changes."
@@ -94,6 +105,9 @@ export function DesktopHostedRightPanel({
       selectedFile={selectedFile}
       onSelectFile={(file) => selectPath(file?.path ?? null)}
       diff={diff}
+      getSearchPatches={getSearchPatches}
+      onSearchOpen={() => setSearchReview(review)}
+      searchLoading={wantsDiff && (!result || result.status === "loading")}
       message={message}
       error={Boolean(review?.error || readError)}
       onRetry={readError ? () => setRevision((value) => value + 1) : undefined}

@@ -19,7 +19,7 @@ export type DiffMatch = Omit<SearchableDiff, "diff"> & {
 
 const MAX_MATCHES = 10_000;
 
-export function useDesktopDiffFind(patches: readonly SearchableDiff[], ignoreWhitespace: boolean) {
+export function useDesktopDiffFind(getPatches: () => readonly SearchableDiff[], ignoreWhitespace: boolean, loading: boolean) {
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -29,7 +29,7 @@ export function useDesktopDiffFind(patches: readonly SearchableDiff[], ignoreWhi
     if (!open || !deferred.trim()) return [];
     const expression = new RegExp(deferred.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
     const hits: DiffMatch[] = [];
-    for (const { path, section, diff } of patches) {
+    for (const { path, section, diff } of getPatches()) {
       const content = ignoreWhitespace ? hideWhitespaceOnlyChanges(diff) : diff;
       for (const hunk of content.hunks) {
         for (const row of hunk.lines) {
@@ -44,7 +44,7 @@ export function useDesktopDiffFind(patches: readonly SearchableDiff[], ignoreWhi
       }
     }
     return hits;
-  }, [open, deferred, patches, ignoreWhitespace]);
+  }, [open, deferred, getPatches, ignoreWhitespace]);
   const current = matches.length ? Math.min(index, matches.length - 1) : 0;
   return {
     open,
@@ -63,7 +63,7 @@ export function useDesktopDiffFind(patches: readonly SearchableDiff[], ignoreWhi
             if (event.key === "Enter") { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
           }} />
         <output aria-live="polite">
-          {query !== deferred ? "Searching…" : matches.length
+          {query !== deferred || (loading && query.trim()) ? "Searching…" : matches.length
             ? `${current + 1} of ${matches.length.toLocaleString()}${matches.length === MAX_MATCHES ? "+" : ""}`
             : query.trim() ? "No matches" : ""}
         </output>
