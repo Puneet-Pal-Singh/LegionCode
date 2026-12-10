@@ -35,18 +35,19 @@ const empty: readonly Entry[] = [];
 const isBrowser = (entry: Entry): entry is BrowserEntry => entry.kind === "browser";
 const isReview = (entry: Entry): entry is ReviewEntry => entry.kind === "review";
 
-export function useDesktopBrowserDraft(scope: string) {
+export function useDesktopBrowserDraft(scope: string, reviewScope = scope) {
   const current = useRef<Record<string, readonly Entry[]>>({});
   const [drafts, setDrafts] = useState(current.current);
   const publish = (next: typeof drafts) => {
     current.current = next;
     setDrafts(next);
   };
-  const entries = drafts[scope] ?? empty;
+  const scopedEntries = drafts[scope] ?? empty;
+  const reviewComments = (drafts[reviewScope] ?? empty).filter(isReview);
   const draft: BrowserDraftBinding = {
     scope,
-    entries,
-    reviewComments: entries.filter(isReview),
+    entries: scope === reviewScope ? scopedEntries : [...scopedEntries.filter(isBrowser), ...reviewComments],
+    reviewComments,
     add(annotation) {
       const entries = current.current[scope] ?? empty;
       if (entries.filter(isBrowser).length >= limit) return false;
@@ -54,30 +55,46 @@ export function useDesktopBrowserDraft(scope: string) {
       return true;
     },
     addReview(comments) {
-      const entries = current.current[scope] ?? empty;
+      const entries = current.current[reviewScope] ?? empty;
       const ids = new Set(entries.map(({ id }) => id));
       const added = comments.filter(({ id }) => !ids.has(id)).map((comment): ReviewEntry => ({ ...comment, kind: "review" }));
       if (!added.length) return true;
       const next = [...entries, ...added];
       if (!validateReviewPromptBudget(next.filter(isReview), "").ok) return false;
-      publish({ ...current.current, [scope]: next });
+      publish({ ...current.current, [reviewScope]: next });
       return true;
     },
     remove(ids) {
-      const entries = current.current[scope];
-      if (!entries?.length || !ids.length) return;
-      const remaining = entries.filter((item) => !ids.includes(item.id));
-      publish({ ...current.current, [scope]: remaining });
+      if (!ids.length) return;
+      const next = { ...current.current };
+      let changed = false;
+      for (const key of new Set([scope, reviewScope])) {
+        const entries = next[key] ?? empty;
+        const remaining = entries.filter(({ id }) => !ids.includes(id));
+        if (remaining.length === entries.length) continue;
+        next[key] = remaining;
+        changed = true;
+      }
+      if (changed) publish(next);
     },
   };
-  const move = (source: string, destination: string) => {
-    if (source === destination) return;
-    const entries = current.current[source];
-    const existing = current.current[destination] ?? empty;
-    if (!entries?.length) return;
-    const merged = [...existing, ...entries];
+  const move = (source: string, destination: string, sourceReviewScope = source) => {
+    if (source === destination || sourceReviewScope === destination) return;
+    const sourceEntries = current.current[source] ?? empty;
+    const sourceReviews = current.current[sourceReviewScope] ?? empty;
+    const entries = source === sourceReviewScope
+      ? sourceEntries
+      : [...sourceEntries.filter(isBrowser), ...sourceReviews.filter(isReview)];
+    if (!entries.length) return;
+    const merged = [...(current.current[destination] ?? empty), ...entries];
     if (merged.filter(isBrowser).length > limit || !validateReviewPromptBudget(merged.filter(isReview), "").ok) return;
-    publish({ ...current.current, [source]: empty, [destination]: merged });
+    const next = { ...current.current, [destination]: merged };
+    if (source === sourceReviewScope) next[source] = empty;
+    else {
+      next[source] = sourceEntries.filter(isReview);
+      next[sourceReviewScope] = sourceReviews.filter(isBrowser);
+    }
+    publish(next);
   };
   return { draft, move };
 }

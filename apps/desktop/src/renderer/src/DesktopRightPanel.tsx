@@ -150,7 +150,7 @@ function ScopedRightPanel({
   const viewingFiles = activeId === "files";
   const controls: DesktopRightPanelControls = {
     isReviewVisible: visible && activeId === "changes",
-    reviewDraft: threadId ? browserDraft : undefined,
+    reviewDraft: matchingReview ? browserDraft : undefined,
     selectedPath,
     onSelectFile: (path) => {
       if (viewingFiles) setSelectedPath(path);

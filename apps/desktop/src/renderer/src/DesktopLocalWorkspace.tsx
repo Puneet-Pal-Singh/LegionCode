@@ -64,6 +64,10 @@ const localPublication: DesktopSavedPublication = {
   },
 };
 
+function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: string }) {
+  return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
+}
+
 export function DesktopLocalWorkspace({ active = true, onPlacementChange, hostedAccount, nativeOpenRequestId = 0 }: {
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
@@ -192,7 +196,9 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
 
   const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;
   const draftScope = boundDraft ? `${boundDraft.workspaceId}:${workspace.grantedAt}:${boundDraft.id}` : "welcome";
-  const browserDrafts = useDesktopBrowserDraft(draftScope);
+  const reviewDraftScope = !boundDraft && workspace?.readiness === "ready"
+    ? unboundReviewDraftScope(workspace) : draftScope;
+  const browserDrafts = useDesktopBrowserDraft(draftScope, reviewDraftScope);
   const imageDraft = useChatImageAttachmentDraft(false, [], { scopeKey: draftScope, viewActive: active });
   const workspaceAvailability = desktopWorkspaceAvailability(environment, workspace, sdkReady, serverTurnConfiguration);
   const turnConfigurationOptions = workspaceAvailability.folderPlan && serverTurnConfiguration
@@ -393,7 +399,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         if (ticket && !drafts.adoptCreatedThread(ticket, created)) return;
         if (ticket) {
           const destination = `${created.workspaceId}:${granted.grantedAt}:${created.id}`;
-          browserDrafts.move("welcome", destination);
+          browserDrafts.move("welcome", destination, unboundReviewDraftScope(granted));
           if (draftScope === "welcome") imageDraft.moveToScope(destination);
         }
         setNewDraftRequested(false);
