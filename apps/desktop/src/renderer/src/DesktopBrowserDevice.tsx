@@ -1,6 +1,6 @@
 import { ChevronDown, Link2, X } from "lucide-react";
 import { useState } from "react";
-import { BROWSER_DEVICE_MAX, BROWSER_DEVICE_MIN, type BrowserDeviceViewport } from "../../shared/desktop-browser";
+import { BROWSER_DEVICE_MAX, BROWSER_DEVICE_MIN, BROWSER_DEVICE_SCALE_PERCENTS, type BrowserDeviceViewport } from "../../shared/desktop-browser";
 
 const standardDevices = {
   "iPhone SE": { width: 375, height: 667, mobile: true },
@@ -74,11 +74,15 @@ function Dimension({ label, value, onResize }: { label: string; value: number; o
     }} />;
 }
 
-export function DesktopBrowserDevice({ device, disabled, linked, onLinked, onDevice, onClose }: {
+export function DesktopBrowserDevice({
+  device, disabled, linked, scalePercent, onLinked, onScale, onDevice, onClose,
+}: {
   device: DevicePreview;
   disabled: boolean;
   linked: boolean;
+  scalePercent: number | null;
   onLinked: (linked: boolean) => void;
+  onScale: (percent: number | null) => void;
   onDevice: (device: DevicePreview) => void;
   onClose: () => void;
 }) {
@@ -121,6 +125,17 @@ export function DesktopBrowserDevice({ device, disabled, linked, onLinked, onDev
         <path d="M13 10l-3 3 3 3m-3-3h7a4 4 0 0 1 0 8h-2" />
       </svg>
     </button>
+    <span className="desktop-browser-device-select desktop-browser-device-scale">
+      <select aria-label="Preview scale" title="Scale device preview" value={scalePercent ?? "fit"}
+        onChange={(event) => {
+          const value = event.currentTarget.value;
+          onScale(value === "fit" ? null : Number(value));
+        }}>
+        <option value="fit">Fit</option>
+        {BROWSER_DEVICE_SCALE_PERCENTS.map((percent) => <option key={percent} value={percent}>{percent}%</option>)}
+      </select>
+      <ChevronDown size={13} aria-hidden="true" />
+    </span>
     <button type="button" className="desktop-sidebar-tab-action desktop-browser-device-close"
       aria-label="Close device toolbar" title="Close device toolbar" onClick={onClose}><X size={16} /></button>
   </fieldset>;

@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, P
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { BrowserCommand, BrowserEvent } from "../../shared/desktop-browser";
+import type { BrowserCommand, BrowserDeviceViewport, BrowserEvent } from "../../shared/desktop-browser";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { DesktopBrowserAnnotateIcon } from "./DesktopBrowserAnnotateIcon";
 import { DesktopBrowserAnnotation } from "./DesktopBrowserAnnotation";
@@ -14,13 +14,14 @@ import { browserDestination, readBrowserPreferences } from "./browserPreferences
 
 type ViewBounds = Extract<BrowserCommand, { operation: "layout" }>["bounds"];
 
-function visibleBrowserBounds(viewport: HTMLElement): ViewBounds {
+function visibleBrowserBounds(viewport: HTMLElement, stage?: HTMLElement | null): ViewBounds {
   if (viewport.closest("[inert]")) return null;
   const area = viewport.getBoundingClientRect();
-  const x = Math.max(area.left, 0);
-  const y = Math.max(area.top, 0);
-  const right = Math.min(area.right, window.innerWidth);
-  const bottom = Math.min(area.bottom, window.innerHeight);
+  const clip = stage?.getBoundingClientRect();
+  const x = Math.max(area.left, clip?.left ?? 0, 0);
+  const y = Math.max(area.top, clip?.top ?? 0, 0);
+  const right = Math.min(area.right, clip?.right ?? window.innerWidth, window.innerWidth);
+  const bottom = Math.min(area.bottom, clip?.bottom ?? window.innerHeight, window.innerHeight);
   if (right <= x || bottom <= y) return null;
 
   // A native guest is drawn above the renderer, so yield its rectangle to open menus and dialogs.
@@ -59,12 +60,15 @@ export function DesktopBrowserPanel({
   const [defaults] = useState(readBrowserPreferences);
   const [device, setDevice] = useState<DevicePreview | null>(() => browserDevicePreset(defaults.viewport));
   const [linked, setLinked] = useState(false);
+  const [scalePercent, setScalePercent] = useState<number | null>(null);
+  const manualScale = floating ? null : scalePercent;
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
-  const layoutDevice = useRef(device);
+  const layoutDevice = useRef<BrowserDeviceViewport | null>(null);
   const scheduleLayout = useRef<(() => void) | null>(null);
   const deviceEnabled = device !== null;
   const fittedScale = device && stageSize.width && stageSize.height
     ? Math.min(1, stageSize.width / device.width, stageSize.height / device.height) : 1;
+  const previewScale = manualScale === null ? fittedScale : manualScale / 100;
   const optionsButton = useRef<HTMLButtonElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
   const lastFindShortcut = useRef(0);
@@ -157,9 +161,12 @@ export function DesktopBrowserPanel({
     return () => observer.disconnect();
   }, [showing, floating, deviceEnabled]);
   useLayoutEffect(() => {
-    layoutDevice.current = device;
+    layoutDevice.current = device ? {
+      width: device.width, height: device.height, mobile: device.mobile,
+      scalePercent: manualScale ?? undefined,
+    } : null;
     scheduleLayout.current?.();
-  }, [device]);
+  }, [device, manualScale]);
   useEffect(() => {
     const element = viewport.current;
     if (!showing || !element) return;
@@ -168,9 +175,9 @@ export function DesktopBrowserPanel({
     const sync = () => {
       cancelAnimationFrame(request);
       request = requestAnimationFrame(() => {
-        const bounds = covered ? null : visibleBrowserBounds(element);
-        const current = layoutDevice.current;
-        const viewportSize = current ? { width: current.width, height: current.height, mobile: current.mobile } : null;
+        const viewportSize = layoutDevice.current;
+        const stage = viewportSize ? deviceStage.current : null;
+        const bounds = covered ? null : visibleBrowserBounds(element, stage);
         const key = JSON.stringify([bounds, viewportSize]);
         if (key === previous) return;
         previous = key;
@@ -180,6 +187,7 @@ export function DesktopBrowserPanel({
     const resize = new ResizeObserver(sync);
     const overlays = new MutationObserver(sync);
     resize.observe(element);
+    if (deviceStage.current) resize.observe(deviceStage.current);
     overlays.observe(document.body, {
       childList: true, subtree: true, attributes: true,
       attributeFilter: ["hidden", "open", "style", "class", "aria-hidden", "aria-modal", "data-state", "inert", "data-expanded"],
@@ -221,6 +229,7 @@ export function DesktopBrowserPanel({
     setOptions(null);
     if (device) {
       setLinked(false);
+      setScalePercent(null);
       setDevice(null);
       return;
     }
@@ -414,7 +423,7 @@ export function DesktopBrowserPanel({
       </form>}
       {device && !floating ? (
         <DesktopBrowserDevice device={device} disabled={browserPaused || Boolean(saved)} linked={linked}
-          onLinked={setLinked} onDevice={setDevice} onClose={toggleDevice} />
+          scalePercent={scalePercent} onScale={setScalePercent} onLinked={setLinked} onDevice={setDevice} onClose={toggleDevice} />
       ) : null}
       {findOpen && !annotation ? <DesktopBrowserFind inputRef={findInput} query={findQuery}
         result={page?.find ?? null} onQuery={setFindQuery} onClose={closeFind}
@@ -423,7 +432,7 @@ export function DesktopBrowserPanel({
       {inputError ? <p className="desktop-sidebar-browser-input-error" role="alert">{inputError}</p> : null}
       <div ref={deviceStage} className="desktop-browser-device-stage" data-device={Boolean(device)}>
         <div className="desktop-browser-device-frame"
-          style={device ? { width: Math.max(1, Math.floor(fittedScale * device.width)), height: Math.max(1, Math.floor(fittedScale * device.height)) } : undefined}>
+          style={device ? { width: Math.max(1, Math.floor(previewScale * device.width)), height: Math.max(1, Math.floor(previewScale * device.height)) } : undefined}>
           <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}>
             {annotation ? (
               <DesktopBrowserAnnotation png={annotation.png} url={annotation.url} onCancel={dismissAnnotation} screenshotRef={annotationScreenshot}
@@ -481,7 +490,7 @@ export function DesktopBrowserPanel({
             ) : null}
           </div>
           {device && !floating && !browserPaused && !saved && !optionsOpen ? (
-            <DesktopBrowserResizeHandles device={device} scale={fittedScale} linked={linked} onDevice={setDevice} />
+            <DesktopBrowserResizeHandles device={device} scale={previewScale} linked={linked} onDevice={setDevice} />
           ) : null}
         </div>
       </div>

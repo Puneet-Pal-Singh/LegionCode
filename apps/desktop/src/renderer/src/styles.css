@@ -778,6 +778,10 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   color-scheme: dark;
   text-overflow: ellipsis;
 }
+.desktop-browser-device-scale select {
+  width: 65px;
+  font-variant-numeric: tabular-nums;
+}
 .desktop-browser-device-select svg {
   position: absolute;
   top: 50%;
@@ -810,7 +814,8 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   flex-direction: column;
 }
 .desktop-browser-device-stage[data-device="true"] {
-  align-items: center;
+  align-items: safe center;
+  overflow: hidden;
   padding: 12px;
   background: var(--lc-color-surface-elevated);
 }
