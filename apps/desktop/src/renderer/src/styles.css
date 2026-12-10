@@ -100,7 +100,21 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   margin: 3px 3px 3px 0;
 }
 
-.desktop-sidebar-tab[data-active="false"] .desktop-sidebar-tab-close { display: none; }
+.desktop-sidebar-tab[data-active="false"] .desktop-sidebar-tab-close {
+  position: absolute;
+  inset-inline-start: 4px;
+  top: 50%;
+  height: 21px;
+  margin: 0;
+  transform: translateY(-50%);
+  visibility: hidden;
+}
+.desktop-sidebar-tab[data-active="false"]:is(:hover, :focus-within) .desktop-sidebar-tab-close {
+  visibility: visible;
+}
+.desktop-sidebar-tab[data-active="false"]:is(:hover, :focus-within) .desktop-sidebar-tab-label > svg {
+  visibility: hidden;
+}
 
 .desktop-sidebar-tab-close:hover,
 .desktop-sidebar-tab-action:hover {

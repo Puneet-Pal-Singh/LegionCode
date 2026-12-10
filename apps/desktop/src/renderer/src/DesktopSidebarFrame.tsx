@@ -103,7 +103,7 @@ export function DesktopSidebarFrame({
                   tabIndex={active ? 0 : -1} aria-label={`Close ${tab.title} tab`}
                   onClick={() => {
                     onCloseTab(tab.id);
-                    if (active) requestAnimationFrame(() => tablist.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus());
+                    requestAnimationFrame(() => tablist.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus());
                   }}>
                   <X size={12} aria-hidden="true" />
                 </button>
