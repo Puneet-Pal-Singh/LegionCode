@@ -1,8 +1,8 @@
 import {
   Check,
+  ClipboardCopy,
   Copy,
   Ellipsis,
-  Folder,
   Image,
   WrapText,
   type LucideIcon,
@@ -47,7 +47,7 @@ export function FileOptionsMenu({
   }
 
   const options: FileAction[] = [
-    { label: "Copy path", icon: copied === path ? Check : Folder, onClick: () => void copy(path, true) },
+    { label: "Copy path", icon: copied === path ? Check : ClipboardCopy, onClick: () => void copy(path, true) },
   ];
   if (content !== undefined) options.push({
     label: "Copy file contents", icon: Copy, onClick: () => void copy(content),
