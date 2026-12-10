@@ -143,11 +143,17 @@ export function DesktopDiffPatch({
   }
   const canCollapse = expandedContext || expandedBlock;
   return (
-    <div onClickCapture={(event) => {
-      if (fullHunk && event.nativeEvent.composedPath().some((node) =>
-        node instanceof Element && (node.hasAttribute("data-expand-button") || node.hasAttribute("data-unmodified-lines"))
-      )) setExpandedBlock(true);
-    }}>
+    <div tabIndex={0} aria-label="File diff" role="region"
+      onPointerDownCapture={(event) => {
+        if (event.nativeEvent.composedPath().some((node) => node instanceof HTMLElement && node.hasAttribute("data-line"))) {
+          event.currentTarget.focus({ preventScroll: true });
+        }
+      }}
+      onClickCapture={(event) => {
+        if (fullHunk && event.nativeEvent.composedPath().some((node) =>
+          node instanceof Element && (node.hasAttribute("data-expand-button") || node.hasAttribute("data-unmodified-lines"))
+        )) setExpandedBlock(true);
+      }}>
       {folded.hiddenLines > 0 && !searchMatch ? (
         <div className="flex justify-end px-3 py-1">
           <button type="button" className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"

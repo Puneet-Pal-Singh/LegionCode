@@ -69,8 +69,9 @@ export function DesktopChangesToolbar({
     action: onToggleDiff,
     disabled: !canToggleDiff,
   };
+  const find: DiffAction = { label: "Find in diff", Icon: Search, action: onFind, pressed: findOpen, disabled: !canFind };
   const toggles: DiffAction[] = [
-    { label: "Find in diff", Icon: Search, action: onFind, pressed: findOpen, disabled: !canFind },
+    find,
     { label: "Word wrap", Icon: WrapText, pressed: wordWrap, action: onToggleWrap },
     { label: "Hide whitespace changes", Icon: Pilcrow, pressed: ignoreWhitespace, action: onToggleWhitespace },
     { label: "Hide test files", Icon: FlaskConicalOff, pressed: hideTests, action: onToggleTests },
@@ -121,7 +122,8 @@ export function DesktopChangesToolbar({
               {[refresh, expand, ...toggles].map((item) => item && (
                 <button key={item.label} type="button" onClick={() => {
                   item.action();
-                  if (item === refresh) { close(); trigger.current?.focus(); }
+                  if (item === find || item === refresh) close();
+                  if (item === refresh) trigger.current?.focus();
                 }} aria-pressed={item.pressed} disabled={item.disabled}>
                   <item.Icon size={15} aria-hidden="true" /> {item.label}
                   {item.pressed ? <Check className="desktop-changes-option-check" size={14} aria-hidden="true" /> : null}
