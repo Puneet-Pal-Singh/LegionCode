@@ -1,4 +1,4 @@
-import { ChevronDown, LockKeyhole, LockKeyholeOpen, X } from "lucide-react";
+import { ChevronDown, Link2, X } from "lucide-react";
 import { useState } from "react";
 import { BROWSER_DEVICE_MAX, BROWSER_DEVICE_MIN, type BrowserDeviceViewport } from "../../shared/desktop-browser";
 
@@ -111,7 +111,7 @@ export function DesktopBrowserDevice({ device, disabled, linked, onLinked, onDev
     <button type="button" className="desktop-sidebar-tab-action" aria-label="Lock aspect ratio"
       title={linked ? "Unlock width and height" : "Keep width and height in proportion"}
       aria-pressed={linked} onClick={() => onLinked(!linked)}>
-      {linked ? <LockKeyhole size={16} aria-hidden="true" /> : <LockKeyholeOpen size={16} aria-hidden="true" />}
+      <Link2 size={16} aria-hidden="true" />
     </button>
     <button type="button" className="desktop-sidebar-tab-action" aria-label="Rotate viewport" title="Rotate viewport"
       onClick={() => onDevice({ ...device, width: device.height, height: device.width })}>
