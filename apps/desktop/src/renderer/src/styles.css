@@ -268,12 +268,14 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 }
 
 .desktop-sidebar-terminal {
+  --desktop-terminal-bg: #09090b;
   display: flex;
   flex-direction: column;
   gap: 6px;
   height: 100%;
   min-height: 0;
-  padding: 8px;
+  padding: 9px 12px;
+  background: var(--desktop-terminal-bg);
 }
 
 .desktop-sidebar-terminal-screen { flex: 1; min-width: 0; min-height: 0; }

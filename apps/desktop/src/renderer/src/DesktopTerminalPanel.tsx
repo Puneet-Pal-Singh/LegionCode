@@ -7,6 +7,60 @@ import { TERMINAL_CHUNK_SIZE } from "../../shared/desktop-terminal";
 
 type TerminalWorkspace = Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">;
 
+const terminalPalette = {
+  foreground: "#e4e4e7",
+  cursor: "#d0d5e0",
+  selectionBackground: "#284465",
+  black: "#1c1c20",
+  red: "#ea5d68",
+  green: "#51c590",
+  yellow: "#e6be64",
+  blue: "#6aa9fa",
+  magenta: "#c592eb",
+  cyan: "#42c4d7",
+  white: "#d4d4d8",
+  brightBlack: "#71717a",
+  brightRed: "#fb8190",
+  brightGreen: "#7fe0aa",
+  brightYellow: "#f8d989",
+  brightBlue: "#94c1fc",
+  brightMagenta: "#dcb8f5",
+  brightCyan: "#74e0ee",
+  brightWhite: "#fafafa",
+};
+
+function adoptTerminalStyles(element: HTMLElement) {
+  const document = element.ownerDocument;
+  const sheets = new Map<HTMLStyleElement, CSSStyleSheet>();
+  const refresh = (style: HTMLStyleElement, sheet: CSSStyleSheet) => {
+    sheet.replaceSync(style.textContent ?? "");
+  };
+  // xterm 6 writes its renderer CSS into direct children of the screen.
+  // Copy only those library-owned styles; terminal output is rendered as text.
+  const observer = new MutationObserver((records) => {
+    for (const { target } of records) {
+      const style = target instanceof HTMLStyleElement ? target : target.parentElement;
+      if (!(style instanceof HTMLStyleElement)) continue;
+      const sheet = sheets.get(style);
+      if (sheet) refresh(style, sheet);
+    }
+  });
+  const screen = element.querySelector(".xterm-screen");
+  for (const style of screen?.querySelectorAll<HTMLStyleElement>(":scope > style") ?? []) {
+    const sheet = new CSSStyleSheet();
+    sheets.set(style, sheet);
+    refresh(style, sheet);
+    style.remove();
+    observer.observe(style, { childList: true, characterData: true, subtree: true });
+  }
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, ...sheets.values()];
+  return () => {
+    observer.disconnect();
+    const adopted = new Set(sheets.values());
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => !adopted.has(sheet));
+  };
+}
+
 export function DesktopTerminalPanel({ workspace }: { workspace: TerminalWorkspace }) {
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string | null>("Starting terminal…");
@@ -16,21 +70,19 @@ export function DesktopTerminalPanel({ workspace }: { workspace: TerminalWorkspa
     const host = container.current;
     if (!host) return;
     const id = crypto.randomUUID();
-    const theme = getComputedStyle(host);
+    const background = getComputedStyle(host).getPropertyValue("--desktop-terminal-bg").trim();
     const terminal = new Terminal({
       scrollback: 5000,
-      fontSize: 12,
-      fontFamily: 'ui-monospace, Menlo, Consolas, monospace',
+      fontSize: 13,
+      fontFamily: '"SF Mono", Menlo, Consolas, monospace',
+      lineHeight: 1.2,
       cursorBlink: true,
-      theme: {
-        background: theme.getPropertyValue("--lc-workspace-view-bg").trim(),
-        foreground: theme.getPropertyValue("--lc-color-text-primary").trim(),
-        cursor: theme.getPropertyValue("--lc-color-text-primary").trim(),
-      },
+      theme: { ...terminalPalette, background, cursorAccent: background },
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
+    const releaseStyles = terminal.element && adoptTerminalStyles(terminal.element);
     let started = false;
     let ready = false;
     let disposed = false;
@@ -100,6 +152,7 @@ export function DesktopTerminalPanel({ workspace }: { workspace: TerminalWorkspa
       input.dispose();
       dimensions.dispose();
       terminal.dispose();
+      releaseStyles?.();
       if (started) void window.desktop.terminal({ operation: "close", id }).catch(() => {});
     };
   }, [workspaceId, grantedAt]);
