@@ -292,6 +292,8 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   font-size: 12px;
 }
 .desktop-terminal-panes { position: relative; flex: 1; min-height: 0; }
+.desktop-terminal-pane { position: absolute; overflow: hidden; border: 1px solid var(--lc-color-border-subtle); }
+.desktop-terminal-pane[data-current="true"] { border-color: var(--lc-color-border); }
 .desktop-sidebar-terminal {
   --desktop-terminal-bg: #09090b;
   display: flex;

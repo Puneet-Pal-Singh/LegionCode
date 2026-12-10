@@ -61,7 +61,7 @@ function adoptTerminalStyles(element: HTMLElement) {
   };
 }
 
-export function DesktopTerminalPanel({ workspace }: { workspace: TerminalWorkspace }) {
+export function DesktopTerminalPanel({ workspace, label }: { workspace: TerminalWorkspace; label: string }) {
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string | null>("Starting terminal…");
   const { workspaceId, grantedAt } = workspace;
@@ -159,7 +159,7 @@ export function DesktopTerminalPanel({ workspace }: { workspace: TerminalWorkspa
 
   return (
     <div className="desktop-sidebar-terminal">
-      <div ref={container} className="desktop-sidebar-terminal-screen" aria-label="Terminal" />
+      <div ref={container} className="desktop-sidebar-terminal-screen" aria-label={label} />
       {status ? <p role="status" className="desktop-sidebar-terminal-status">{status}</p> : null}
     </div>
   );

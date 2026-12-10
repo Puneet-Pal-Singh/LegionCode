@@ -1,4 +1,3 @@
-import { PanelBottom, SquareTerminal } from "lucide-react";
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
@@ -8,9 +7,10 @@ import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
 import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
 import { LOCAL_TERMINAL_LIMIT } from "../../shared/desktop-terminal";
+import { replaceTerminalPane, terminalPaneCount, type TerminalPanes } from "./desktop-terminal-panes";
 
-const DesktopTerminalPanel = lazy(async () => ({
-  default: (await import("./DesktopTerminalPanel")).DesktopTerminalPanel,
+const DesktopTerminalGroup = lazy(async () => ({
+  default: (await import("./DesktopTerminalGroup")).DesktopTerminalGroup,
 }));
 
 export interface DesktopRightPanelControls {
@@ -102,6 +102,7 @@ function ScopedRightPanel({
 
   const [dockedTerminal, setDockedTerminal] = useState<string | null>(null);
   const terminalCount = useRef(0);
+  const [terminalGroups, setTerminalGroups] = useState<Record<string, TerminalPanes>>({});
   const selectSidebarTab = (id: string) => {
     if (id === dockedTerminal) setDockedTerminal(null);
     selectTab(id);
@@ -117,7 +118,24 @@ function ScopedRightPanel({
     if (background) selectTab(background.id);
     else openChanges();
   };
-  const canOpenTerminal = workspaceReady && tabs.filter((tab) => tab.kind === "terminal").length < LOCAL_TERMINAL_LIMIT;
+  const terminals = tabs.reduce((count, tab) =>
+    count + (tab.kind === "terminal" ? terminalPaneCount(terminalGroups[tab.id] ?? tab.id) : 0), 0);
+  const canOpenTerminal = workspaceReady && terminals < LOCAL_TERMINAL_LIMIT;
+  const closeSidebarTab = (id: string) => {
+    if (id === dockedTerminal) setDockedTerminal(null);
+    if (terminalGroups[id]) {
+      setTerminalGroups((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    }
+    if (id === "files") {
+      setSelectedPath(null);
+      setFileQuery("");
+    }
+    closeTab(id);
+  };
   const openTerminal = canOpenTerminal ? () => {
     const index = ++terminalCount.current;
     openTool({ id: crypto.randomUUID(), kind: "terminal", title: index === 1 ? "Terminal" : `Terminal ${index}` });
@@ -149,14 +167,7 @@ function ScopedRightPanel({
       dockedTabId={dockedTerminal}
       onSelectTab={selectSidebarTab}
       onAddTab={addTab}
-      onCloseTab={(id) => {
-        if (id === dockedTerminal) setDockedTerminal(null);
-        if (id === "files") {
-          setSelectedPath(null);
-          setFileQuery("");
-        }
-        closeTab(id);
-      }}
+      onCloseTab={closeSidebarTab}
       visible={visible}
       onClose={onClose}
       onResize={onResize}
@@ -172,22 +183,21 @@ function ScopedRightPanel({
           onHideFloating={hideFloatingBrowser}
           onTitle={renameTab} browserDraft={browserDraft} browserImageDraft={browserImageDraft} />;
         if (tab.kind === "terminal" && workspaceReady) {
-          const docked = tab.id === dockedTerminal;
-          const dockLabel = docked ? "Move terminal to tab" : "Dock terminal below workspace tools";
-          return <div className="desktop-terminal-group">
-            <div className="desktop-terminal-toolbar">
-              <span>{tab.title}</span>
-              <button type="button" className="desktop-sidebar-tab-action" aria-label={dockLabel}
-                title={dockLabel} onClick={() => toggleTerminalDock(tab.id)}>
-                {docked ? <SquareTerminal size={15} /> : <PanelBottom size={15} />}
-              </button>
-            </div>
-            <div className="desktop-terminal-panes">
-              <Suspense fallback={status("Loading terminal…")}>
-                <DesktopTerminalPanel workspace={workspace} />
-              </Suspense>
-            </div>
-          </div>;
+          const panes = terminalGroups[tab.id] ?? tab.id;
+          return <Suspense fallback={status("Loading terminal…")}>
+            <DesktopTerminalGroup workspace={workspace} title={tab.title} panes={panes}
+              docked={tab.id === dockedTerminal} canSplit={canOpenTerminal} onDock={() => toggleTerminalDock(tab.id)}
+              onSplit={(id, direction) => {
+                if (!canOpenTerminal) return;
+                const next = replaceTerminalPane(panes, id, { direction, first: id, second: crypto.randomUUID() });
+                if (next) setTerminalGroups((current) => ({ ...current, [tab.id]: next }));
+              }}
+              onClose={(id) => {
+                const next = replaceTerminalPane(panes, id, null);
+                if (next) setTerminalGroups((current) => ({ ...current, [tab.id]: next }));
+                else closeSidebarTab(tab.id);
+              }} />
+          </Suspense>;
         }
         if (tab.kind === "files") {
           return matchingFiles?.content(controls) ?? status(workspaceStatus ?? filesUnavailableReason);
