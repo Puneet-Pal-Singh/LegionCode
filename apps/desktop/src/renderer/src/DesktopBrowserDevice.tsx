@@ -40,6 +40,25 @@ export function browserDevicePreset(preset: BrowserViewportPreset): DevicePrevie
 
 export const deviceDimension = (value: number) => Math.round(Math.min(BROWSER_DEVICE_MAX, Math.max(BROWSER_DEVICE_MIN, value)));
 
+export function resizeBrowserDevice(
+  device: DevicePreview, size: Partial<Pick<DevicePreview, "width" | "height">>, linked: boolean,
+): DevicePreview {
+  let width = deviceDimension(size.width ?? device.width);
+  let height = deviceDimension(size.height ?? device.height);
+  if (linked) {
+    const widthScale = width / device.width;
+    const heightScale = height / device.height;
+    const requested = Math.abs(widthScale - 1) >= Math.abs(heightScale - 1) ? widthScale : heightScale;
+    const lower = BROWSER_DEVICE_MIN / Math.min(device.width, device.height);
+    const upper = BROWSER_DEVICE_MAX / Math.max(device.width, device.height);
+    const scale = Math.min(upper, Math.max(lower, requested));
+    width = deviceDimension(device.width * scale);
+    height = deviceDimension(device.height * scale);
+  }
+  return width === device.width && height === device.height
+    ? device : { preset: "Responsive", mobile: false, width, height };
+}
+
 function Dimension({ label, value, onResize }: { label: string; value: number; onResize: (value: number) => void }) {
   const [editing, setEditing] = useState<string | null>(null);
   return <input type="text" inputMode="numeric" aria-label={label} value={editing ?? value}
@@ -55,19 +74,16 @@ function Dimension({ label, value, onResize }: { label: string; value: number; o
     }} />;
 }
 
-export function DesktopBrowserDevice({ device, disabled, onDevice, onClose }: {
+export function DesktopBrowserDevice({ device, disabled, linked, onLinked, onDevice, onClose }: {
   device: DevicePreview;
   disabled: boolean;
+  linked: boolean;
+  onLinked: (linked: boolean) => void;
   onDevice: (device: DevicePreview) => void;
   onClose: () => void;
 }) {
-  const [linked, setLinked] = useState(false);
-  const resize = (axis: "width" | "height", value: number) => {
-    if (value === device[axis]) return;
-    const other = axis === "width" ? "height" : "width";
-    const next = linked ? deviceDimension(device[other] * value / device[axis]) : device[other];
-    onDevice({ ...device, preset: "Responsive", mobile: false, [axis]: value, [other]: next });
-  };
+  const resize = (axis: "width" | "height", value: number) =>
+    onDevice(resizeBrowserDevice(device, { [axis]: value }, linked));
   return <fieldset className="desktop-browser-device-toolbar" aria-label="Device toolbar" disabled={disabled}>
     <label className="desktop-browser-device-picker">
       <span>Dimensions</span>
@@ -93,7 +109,7 @@ export function DesktopBrowserDevice({ device, disabled, onDevice, onClose }: {
       <Dimension label="Viewport height" value={device.height} onResize={(value) => resize("height", value)} />
     </div>
     <button type="button" className="desktop-sidebar-tab-action" aria-label="Lock aspect ratio" title="Lock aspect ratio"
-      aria-pressed={linked} onClick={() => setLinked(!linked)}><Link2 size={16} /></button>
+      aria-pressed={linked} onClick={() => onLinked(!linked)}><Link2 size={16} /></button>
     <button type="button" className="desktop-sidebar-tab-action" aria-label="Rotate viewport" title="Rotate viewport"
       onClick={() => onDevice({ ...device, width: device.height, height: device.width })}><RotateCw size={16} /></button>
     <button type="button" className="desktop-sidebar-tab-action desktop-browser-device-close"
