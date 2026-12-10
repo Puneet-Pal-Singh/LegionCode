@@ -31,7 +31,7 @@ export function DesktopHostedRightPanel({
   review, selectedTurn, onLatestTurn, onClose, onShow, onResize, visible, browserDraft, browserImageDraft,
 }: DesktopHostedRightPanelProps) {
   const { tabs, activeId, selectTab, closeTab, addTab, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } = useDesktopSidebarTabs(Boolean(review));
-  const [changesOpen, setChangesOpen] = useState(false);
+  const [changesOpen, setChangesOpen] = useState(true);
   const [selection, setSelection] = useState<{ review: DesktopHostedReviewTurn; path: string } | null>(null);
   const selectedFile = review?.files.find((file) => selection?.review === review && file.path === selection.path)
     ?? null;

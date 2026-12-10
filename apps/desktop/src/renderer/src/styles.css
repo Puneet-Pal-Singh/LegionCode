@@ -912,7 +912,25 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   container-type: inline-size;
 }
 
-.desktop-changes-review-rail { max-width: 48%; }
+.desktop-changes-review-rail {
+  max-width: 48%;
+  background: var(--desktop-diff-bg);
+}
+.desktop-changed-files-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 37px;
+  padding: 4px 7px 4px 11px;
+  font-size: var(--desktop-tool-font-size);
+}
+.desktop-changed-files-header > span:first-child { flex: 1; min-width: 0; }
+.desktop-changed-files-count {
+  color: var(--lc-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.desktop-changed-files-header button:disabled { opacity: .38; }
 
 .desktop-changes-source,
 .desktop-changes-actions,

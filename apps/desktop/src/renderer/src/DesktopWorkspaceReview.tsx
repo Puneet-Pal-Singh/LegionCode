@@ -168,6 +168,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls, com
       loadRefs: () => client.listGitComparisonRefs({ workspaceId }),
     } : undefined}
     onRefresh={refresh}
+    truncated={git?.comparisonTruncated}
     notice={git?.comparisonTruncated ? `Showing the first ${git.files.length.toLocaleString()} changed files.` : undefined}
     message={!result ? "Loading workspace changes…" : error} error={Boolean(error)}
     onRetry={error || currentFile?.error ? refresh : undefined}

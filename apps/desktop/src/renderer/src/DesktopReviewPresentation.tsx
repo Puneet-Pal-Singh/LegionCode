@@ -51,6 +51,7 @@ export function DesktopReviewPresentation({
   comparison,
   notice,
   fullContext = false,
+  truncated = false,
 }: {
   controls: DesktopRightPanelControls;
   scopeControls?: DesktopReviewScopeControls;
@@ -69,6 +70,7 @@ export function DesktopReviewPresentation({
   comparison?: DesktopComparisonControls;
   notice?: string;
   fullContext?: boolean;
+  truncated?: boolean;
 }) {
   const viewState = useChangesPanelViewState();
   const [hideTests, setHideTests] = useState(false);
@@ -151,7 +153,9 @@ export function DesktopReviewPresentation({
       }
       changesList={
         <DesktopChangedFilesTree
+          key={files.length > 0 ? "loaded" : "empty"}
           files={visibleFiles}
+          truncated={truncated}
           selectedPath={visibleSelection?.path ?? null}
           onSelect={selectFile}
           emptyLabel={message ?? filteredEmptyLabel}

@@ -88,7 +88,7 @@ function ScopedRightPanel({
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [fileQuery, setFileQuery] = useState("");
   const [filesOpen, setFilesOpen] = useState(true);
-  const [changesOpen, setChangesOpen] = useState(false);
+  const [changesOpen, setChangesOpen] = useState(true);
 
   useEffect(() => {
     if (changesRequestId === 0) return;
