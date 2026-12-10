@@ -1,4 +1,5 @@
 import { InlineCommentComposer } from "@legioncode/client-ui";
+import { UserRound } from "lucide-react";
 import { useState } from "react";
 import type { AnnotationSide } from "@pierre/diffs";
 
@@ -9,6 +10,14 @@ export interface DiffCommentThread {
   lineNumber: number;
   notes: readonly DiffCommentNote[];
   resolved: boolean;
+}
+
+function CommentHeader({ line }: { line: string }) {
+  return <header className="desktop-review-comment-header">
+    <span className="desktop-review-comment-avatar" aria-hidden="true"><UserRound size={15} /></span>
+    <span>You</span>
+    <span className="desktop-review-comment-line">{line}</span>
+  </header>;
 }
 
 export function DesktopDiffComment({ thread, composing, onReply, onDismiss, onChange, onQueue, queuedIds, onRemoveDraft }: {
@@ -22,6 +31,7 @@ export function DesktopDiffComment({ thread, composing, onReply, onDismiss, onCh
   onRemoveDraft?: (ids: readonly string[]) => void;
 }) {
   const [draftError, setDraftError] = useState(false);
+  const line = `Line ${thread.side === "deletions" ? "L" : "R"}${thread.lineNumber}`;
   const queued = thread.notes.length > 0 && thread.notes.every(({ id }) => queuedIds?.has(id));
   const queue = (notes: readonly DiffCommentNote[]) => {
     if (onQueue) setDraftError(!onQueue(notes));
@@ -31,28 +41,23 @@ export function DesktopDiffComment({ thread, composing, onReply, onDismiss, onCh
     setDraftError(false);
   };
   return (
-    <div className="min-w-0 whitespace-normal px-3 py-2 font-sans text-sm">
+    <div className="desktop-review-comment">
       {thread.notes.length ? (
-        <section aria-label={`Comments on ${thread.side === "deletions" ? "old" : "new"} line ${thread.lineNumber}`}
-          className="max-w-3xl rounded-md border border-zinc-700 bg-[#19191b] p-3 text-zinc-200">
-          {thread.resolved ? <p className="text-zinc-400">Resolved thread</p> : (
-            <ul className="space-y-2">
-              {thread.notes.map((note) => (
-                <li key={note.id}>
-                  <span className="font-medium">You</span>
-                  <p className="whitespace-pre-wrap break-words text-zinc-300">{note.body}</p>
-                </li>
-              ))}
+        <section aria-label={`Comments on ${line}`} className="desktop-review-comment-card">
+          <CommentHeader line={line} />
+          {thread.resolved ? <p className="desktop-review-comment-body text-zinc-400">Resolved thread</p> : (
+            <ul className="desktop-review-comment-body">
+              {thread.notes.map((note) => <li key={note.id}>{note.body}</li>)}
             </ul>
           )}
-          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-zinc-400">
+          <div className="desktop-review-comment-actions">
             {thread.resolved ? null : (
-              <button type="button" className="hover:text-white" onClick={onReply}>Reply</button>
+              <button type="button" onClick={onReply}>Reply</button>
             )}
             {onQueue && !thread.resolved ? queued ? <span>In chat draft</span> : (
-              <button type="button" className="hover:text-white" onClick={() => queue(thread.notes)}>Add to chat</button>
+              <button type="button" onClick={() => queue(thread.notes)}>Add to chat</button>
             ) : null}
-            <button type="button" className="hover:text-white"
+            <button type="button"
               onClick={() => {
                 if (!thread.resolved) discardDraft();
                 onDismiss();
@@ -60,9 +65,9 @@ export function DesktopDiffComment({ thread, composing, onReply, onDismiss, onCh
               }}>
               {thread.resolved ? "Reopen" : "Resolve"}
             </button>
-            <button type="button" className="hover:text-red-300"
+            <button type="button" aria-label="Delete comment thread"
               onClick={() => { discardDraft(); onDismiss(); onChange({ ...thread, notes: [] }); }}>
-              Delete thread
+              Delete
             </button>
           </div>
           {draftError ? <p role="status" className="mt-2 text-xs text-amber-300">
@@ -71,12 +76,13 @@ export function DesktopDiffComment({ thread, composing, onReply, onDismiss, onCh
         </section>
       ) : null}
       {composing && !thread.resolved ? (
-        <InlineCommentComposer selectedCount={1} onCancel={onDismiss} onAddAnnotation={(body) => {
-          const note = { id: crypto.randomUUID(), body, createdAt: new Date().toISOString() };
-          queue([note]);
-          onChange({ ...thread, notes: [...thread.notes, note] });
-          onDismiss();
-        }} />
+        <InlineCommentComposer selectedCount={1} className="desktop-review-comment-card desktop-review-comment-editor"
+          header={<CommentHeader line={line} />} onCancel={onDismiss} onAddAnnotation={(body) => {
+            const note = { id: crypto.randomUUID(), body, createdAt: new Date().toISOString() };
+            queue([note]);
+            onChange({ ...thread, notes: [...thread.notes, note] });
+            onDismiss();
+          }} />
       ) : null}
     </div>
   );

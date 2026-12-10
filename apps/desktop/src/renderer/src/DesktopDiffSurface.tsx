@@ -170,6 +170,7 @@ export function DesktopDiffPatch({
         key={contextReset}
         fileDiff={patch}
         lineAnnotations={annotations}
+        selectedLines={composer && { start: composer.lineNumber, end: composer.lineNumber, side: composer.side }}
         renderAnnotation={({ metadata, lineNumber, side }) => (
           <DesktopDiffComment
             thread={metadata}

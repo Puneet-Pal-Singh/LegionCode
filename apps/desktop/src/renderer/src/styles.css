@@ -287,6 +287,93 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   .desktop-sidebar-tab-bar { min-height: 3rem; }
 }
 
+.desktop-review-comment {
+  display: grid;
+  gap: 8px;
+  padding: 8px 12px 12px;
+  min-width: 0;
+  color: var(--lc-color-text-primary);
+  font-family: var(--lc-font-sans, system-ui);
+  font-size: 13px;
+  white-space: normal;
+}
+.desktop-review-comment-card {
+  width: min(100%, 42rem);
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 12px;
+  background: var(--lc-color-surface-elevated);
+}
+.desktop-review-comment-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--lc-color-text-secondary);
+  font-size: 12px;
+}
+.desktop-review-comment-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #26364a;
+  color: #dbe8fa;
+}
+.desktop-review-comment-line { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.desktop-review-comment-body {
+  display: grid;
+  gap: 6px;
+  margin-block: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.desktop-review-comment-actions,
+.desktop-review-comment-editor [data-comment-actions] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  color: var(--lc-color-text-secondary);
+  font-size: 12px;
+}
+.desktop-review-comment-actions > span { margin-inline-end: auto; }
+.desktop-review-comment-actions button,
+.desktop-review-comment-editor [data-comment-actions] button {
+  padding: 5px 9px;
+  border-radius: 6px;
+}
+.desktop-review-comment-actions button:hover,
+.desktop-review-comment-editor [data-comment-actions] button:hover {
+  background: var(--lc-color-border-subtle);
+  color: var(--lc-color-text-primary);
+}
+.desktop-review-comment-editor { background: var(--lc-color-surface); }
+.desktop-review-comment-editor textarea {
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  margin-block: 10px;
+  padding: 6px 0;
+  resize: vertical;
+  outline-offset: 2px;
+}
+.desktop-review-comment-editor [data-comment-submit] {
+  order: 1;
+  background: var(--lc-color-text-primary);
+  color: var(--lc-color-surface);
+  font-weight: 500;
+}
+.desktop-review-comment-editor [data-comment-actions] [data-comment-submit]:hover {
+  background: var(--lc-color-text-secondary);
+  color: var(--lc-color-surface);
+}
+.desktop-review-comment-editor [data-comment-submit]:disabled { opacity: 0.4; }
+
 .desktop-terminal-group {
   position: relative;
   display: flex;
