@@ -6,7 +6,7 @@ import { foldUnchangedLines, hideWhitespaceOnlyChanges } from "./desktop-diff-di
 import { DesktopDiffComment, type DiffCommentThread } from "./DesktopDiffComment";
 
 const codeOptions = {
-  theme: "github-dark-high-contrast",
+  theme: "pierre-dark",
   themeType: "dark",
   disableFileHeader: true,
 } as const;
@@ -152,7 +152,6 @@ export function DesktopDiffPatch({
         className="block min-w-0"
         options={{
           ...codeOptions,
-          theme: "pierre-dark",
           diffStyle: split ? "split" : "unified",
           overflow: wordWrap ? "wrap" : "scroll",
           hunkSeparators: fullHunk ? "line-info" : "metadata",

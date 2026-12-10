@@ -11,7 +11,8 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-sidebar-panel {
   --lc-workspace-view-bg: var(--lc-color-surface);
   --desktop-tool-font-size: 13px;
-  --desktop-editor-bg: #151517;
+  --desktop-editor-bg: #111112;
+  --desktop-diff-bg: #070708;
   --lc-code-font-size: 13px;
   --lc-code-line-height: 20px;
   position: relative;
@@ -1114,6 +1115,8 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-file-open-menu > button:focus-visible { background: var(--lc-color-surface-elevated); }
 .desktop-file-open-menu[role="alert"] { width: 210px; padding: 8px; color: var(--lc-color-text-secondary); }
 
+.desktop-diff-scroll { background: var(--desktop-diff-bg); }
+
 .desktop-diff-scroll > div > section:not(:has(button[aria-expanded="true"])) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 32px;
@@ -1136,9 +1139,7 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 .desktop-diff-scroll diffs-container,
 .desktop-file-code diffs-container {
   color-scheme: only dark;
-  --diffs-dark-bg: var(--desktop-editor-bg);
   --diffs-dark: var(--lc-color-text-primary);
-  --diffs-bg-context-override: var(--desktop-editor-bg);
   --diffs-font-size: var(--lc-code-font-size);
   --diffs-font-family: "SF Mono", Menlo, Consolas, monospace;
   --diffs-line-height: var(--lc-code-line-height);
@@ -1147,7 +1148,15 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   --diffs-fg-number-deletion-override: #fff;
 }
 
+.desktop-file-code diffs-container {
+  --diffs-dark-bg: var(--desktop-editor-bg);
+  --diffs-bg-context-override: var(--desktop-editor-bg);
+}
+
 .desktop-diff-scroll diffs-container {
+  --diffs-dark-bg: var(--desktop-diff-bg);
+  --diffs-bg-context-override: var(--desktop-diff-bg);
+  --diffs-bg-separator-override: #151517;
   --diffs-bg-addition-override: #05100b;
   --diffs-bg-deletion-override: #150806;
   --diffs-bg-addition-number-override: var(--diffs-bg-addition-override);
