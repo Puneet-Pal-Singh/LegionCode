@@ -288,23 +288,26 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
 }
 
 .desktop-terminal-group {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
 }
 .desktop-terminal-toolbar {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 8px;
+  inset-inline-end: 10px;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px 3px 12px;
-  border-bottom: 1px solid var(--lc-color-border-subtle);
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--lc-color-border);
+  border-radius: 9px;
+  background: var(--lc-color-surface);
 }
-.desktop-terminal-toolbar > span {
-  flex: 1;
-  color: var(--lc-color-text-secondary);
-  font-size: 12px;
-}
+.desktop-terminal-toolbar > button:disabled { opacity: 0.35; cursor: default; }
 .desktop-terminal-panes { position: relative; flex: 1; min-height: 0; }
 .desktop-terminal-pane { position: absolute; overflow: hidden; border: 1px solid var(--lc-color-border-subtle); }
 .desktop-terminal-pane[data-current="true"] { border-color: var(--lc-color-border); }

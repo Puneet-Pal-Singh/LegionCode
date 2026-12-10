@@ -1,13 +1,12 @@
-import { Columns2, PanelBottom, Rows2, SquareTerminal, X } from "lucide-react";
+import { Columns2, PanelBottom, Rows2, SquareTerminal, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import { DesktopTerminalPanel } from "./DesktopTerminalPanel";
 
 import { panePositions, type TerminalPanes, type TerminalSplit } from "./desktop-terminal-panes";
 
-export function DesktopTerminalGroup({ workspace, title, panes, docked, canSplit, onDock, onSplit, onClose }: {
+export function DesktopTerminalGroup({ workspace, panes, docked, canSplit, onDock, onSplit, onClose }: {
   workspace: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">;
-  title: string;
   panes: TerminalPanes;
   docked: boolean;
   canSplit: boolean;
@@ -31,7 +30,6 @@ export function DesktopTerminalGroup({ workspace, title, panes, docked, canSplit
       if (input) { event.preventDefault(); input.focus(); }
     }}>
     <div className="desktop-terminal-toolbar" role="group" aria-label="Terminal controls">
-      <span>{title}</span>
       <button type="button" className="desktop-sidebar-tab-action" aria-label="Split terminal side by side"
         title="Split terminal side by side" disabled={!canSplit} onClick={() => onSplit(current.id, "side-by-side")}>
         <Columns2 size={15} />
@@ -45,7 +43,7 @@ export function DesktopTerminalGroup({ workspace, title, panes, docked, canSplit
       </button>
       <button type="button" className="desktop-sidebar-tab-action" aria-label="Close terminal pane"
         title="Close terminal pane" onClick={() => onClose(current.id)}>
-        <X size={15} />
+        <Trash2 size={15} />
       </button>
     </div>
     <div className="desktop-terminal-panes">
