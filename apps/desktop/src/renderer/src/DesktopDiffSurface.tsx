@@ -3,7 +3,7 @@ import { File, FileDiff, Virtualizer } from "@pierre/diffs/react";
 import type { DiffContent, DiffHunk, DiffLine } from "@repo/shared-types";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { foldUnchangedLines, hideWhitespaceOnlyChanges } from "./desktop-diff-display";
-import { DesktopDiffComment, type DiffCommentThread } from "./DesktopDiffComment";
+import { DesktopDiffComment, type DiffCommentNote, type DiffCommentThread } from "./DesktopDiffComment";
 import type { DiffMatch } from "./DesktopDiffFind";
 import { clearDiffHighlight, revealDiffMatch } from "./desktop-diff-find-render";
 
@@ -83,7 +83,7 @@ function parsePatch(diff: DiffContent, hunks: readonly DiffHunk[], fullHunk?: Di
 }
 
 export function DesktopDiffPatch({
-  diff, split, wordWrap, ignoreWhitespace, fullContext = false, searchMatch, threads, onThreadChange,
+  diff, split, wordWrap, ignoreWhitespace, fullContext = false, searchMatch, threads, onThreadChange, onQueueNotes, queuedIds, onRemoveDraft,
 }: {
   diff: DiffContent;
   split: boolean;
@@ -93,6 +93,9 @@ export function DesktopDiffPatch({
   searchMatch?: DiffMatch;
   threads: readonly DiffCommentThread[];
   onThreadChange: (thread: DiffCommentThread) => void;
+  onQueueNotes?: (thread: DiffCommentThread, notes: readonly DiffCommentNote[]) => boolean;
+  queuedIds?: ReadonlySet<string>;
+  onRemoveDraft?: (ids: readonly string[]) => void;
 }) {
   const [expandedContext, setExpandedContext] = useState(false);
   const [contextReset, setContextReset] = useState(0);
@@ -168,6 +171,9 @@ export function DesktopDiffPatch({
             onReply={() => openComment(lineNumber, side)}
             onDismiss={() => setComposer(null)}
             onChange={onThreadChange}
+            onQueue={onQueueNotes && ((notes) => onQueueNotes(metadata, notes))}
+            queuedIds={queuedIds}
+            onRemoveDraft={onRemoveDraft}
           />
         )}
         className="block min-w-0"

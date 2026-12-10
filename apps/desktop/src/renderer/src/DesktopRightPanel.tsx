@@ -1,5 +1,5 @@
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
-import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
+import type { BrowserDraftBinding, ReviewDraftBinding } from "./DesktopBrowserDraft";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import type { LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
@@ -15,6 +15,7 @@ const DesktopTerminalGroup = lazy(async () => ({
 
 export interface DesktopRightPanelControls {
   isReviewVisible?: boolean;
+  reviewDraft?: ReviewDraftBinding;
   selectedPath: string | null;
   onSelectFile: (path: string) => void;
   isChangesOpen: boolean;
@@ -143,6 +144,7 @@ function ScopedRightPanel({
   const viewingFiles = activeId === "files";
   const controls: DesktopRightPanelControls = {
     isReviewVisible: visible && activeId === "changes",
+    reviewDraft: threadId ? browserDraft : undefined,
     selectedPath,
     onSelectFile: (path) => {
       if (viewingFiles) setSelectedPath(path);

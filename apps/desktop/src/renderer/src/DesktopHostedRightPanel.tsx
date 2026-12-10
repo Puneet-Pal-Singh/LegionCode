@@ -83,7 +83,8 @@ export function DesktopHostedRightPanel({
     setSelection({ review: source.review, path });
   };
   const controls: DesktopRightPanelControls = {
-    isReviewVisible: activeId === "changes",
+    isReviewVisible: visible && activeId === "changes",
+    reviewDraft: review ? browserDraft : undefined,
     selectedPath: selectedFile?.path ?? null,
     onSelectFile: selectPath,
     isChangesOpen: changesOpen,

@@ -29,7 +29,7 @@ import { ChatImageAttachmentStrip } from "./ChatImageAttachmentStrip.js";
 import { ChatImageDropOverlay } from "./ChatImageDropOverlay.js";
 import { useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding } from "./useChatImageAttachmentDraft.js";
 import { useChatComposerTextareaAutosize } from "./useChatComposerTextareaAutosize.js";
-import type { ReviewCommentDraft } from "../review/reviewComments.js";
+import type { ReviewCommentContext } from "../review/reviewComments.js";
 import { getReviewCommentDisplayLabel } from "../review/reviewComments.js";
 import type { ContextBudgetSnapshot, UsageCostSnapshot } from "@legioncode/sdk";
 import {
@@ -85,7 +85,7 @@ export interface ChatInputBarProps {
   ) => boolean | void | Promise<boolean | void>;
   canResume?: boolean;
   onResume?: () => Promise<boolean>;
-  reviewComments?: ReviewCommentDraft[];
+  reviewComments?: readonly ReviewCommentContext[];
   onRemoveReviewComment?: (commentId: string) => void;
   reviewCommentError?: string | null;
   onStop?: () => void;
@@ -764,7 +764,7 @@ function ChatInputBarView({
                             {comment.filePath}
                           </div>
                           <div className="mt-1 text-[11px] uppercase tracking-[0.16em] text-zinc-500">
-                            Line {comment.line}
+                            {comment.lineSide ? `${comment.lineSide} line` : "Line"} {comment.line}
                           </div>
                           {comment.linePreview ? (
                             <div className="mt-2 rounded-md border border-zinc-800 bg-black/40 px-2 py-1 font-mono text-[11px] text-zinc-400">

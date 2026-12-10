@@ -2,6 +2,7 @@ import {
   ReviewFileStack,
   ReviewPanelLayout,
   useChangesPanelViewState,
+  type ReviewCommentContext,
 } from "@legioncode/client-ui";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -139,6 +140,8 @@ export function DesktopReviewPresentation({
     if (file && file.path !== visibleSelection?.path) selectFile(file);
   }, [searchPath, searchTarget, visibleFiles, visibleSelection?.path, selectFile]);
   const openFind = () => { onSearchOpen?.(); find.show(); };
+  const reviewDraft = controls.reviewDraft;
+  const queuedIds = useMemo(() => new Set(reviewDraft?.reviewComments.map(({ id }) => id)), [reviewDraft?.reviewComments]);
   const renderDiff = (patch: DiffContent, section?: string) => {
     const key = patchKeys.get(patch)!;
     return <DiffPatch
@@ -150,6 +153,21 @@ export function DesktopReviewPresentation({
       fullContext={fullContext}
       searchMatch={find.match && find.match.path === visibleSelection?.path && find.match.section === section ? find.match : undefined}
       threads={threadsByPatch.get(key) ?? noThreads}
+      queuedIds={queuedIds}
+      onRemoveDraft={reviewDraft?.remove}
+      onQueueNotes={reviewDraft && ((thread, notes) => {
+        const lineSide = thread.side === "deletions" ? "old" : "new";
+        const lineNumber = lineSide === "old" ? "oldLineNumber" : "newLineNumber";
+        let linePreview: string | undefined;
+        for (const hunk of patch.hunks) {
+          const line = hunk.lines.find((row) => row[lineNumber] === thread.lineNumber);
+          if (line) { linePreview = line.content.trim().slice(0, 240); break; }
+        }
+        const filePath = lineSide === "old" ? patch.oldPath : patch.newPath;
+        return reviewDraft.addReview(notes.map(({ id, body, createdAt }): ReviewCommentContext => ({
+          id, filePath, line: thread.lineNumber, lineSide, linePreview, note: body, createdAt,
+        })));
+      })}
       onThreadChange={(thread) => setThreadsByPatch((previous) => {
         const next = new Map(previous);
         const others = (previous.get(key) ?? []).filter(({ side, lineNumber }) =>
