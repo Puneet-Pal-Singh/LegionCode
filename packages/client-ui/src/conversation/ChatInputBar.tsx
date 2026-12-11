@@ -835,7 +835,7 @@ function ChatInputBarView({
             placeholder={effectivePlaceholder}
             rows={1}
             className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-x-hidden overflow-y-auto min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}
-            style={{ lineHeight: "1.5" }}
+            style={{ lineHeight: "1.5", fieldSizing: "content" }}
           />
           {!composerPreferences.plainTextComposer && input.trim() ? (
             <details open className="mt-2 border-t border-zinc-800/70 pt-2">
