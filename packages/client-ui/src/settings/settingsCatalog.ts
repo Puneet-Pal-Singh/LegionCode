@@ -1,5 +1,5 @@
 import {
-  Archive, Bell, BookOpenText, Bot, Cable, Cpu, CircleUserRound,
+  Anchor, Archive, Bell, BookOpenText, Bot, CircleUserRound, Cpu,
   Files, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
@@ -19,7 +19,7 @@ export const sections = {
   skills: { title: "Skills", icon: BookOpenText, terms: "agent skill.md instructions $ mention project personal" },
   hooks: {
     title: "Hooks",
-    icon: Cable,
+    icon: Anchor,
     terms: "audit events activity workspace observers entire.com git checkpoints tools approvals permissions compaction prompts session start stop",
   },
   connect: { title: "Providers", icon: Cpu, terms: "connect disconnect api keys credentials" },

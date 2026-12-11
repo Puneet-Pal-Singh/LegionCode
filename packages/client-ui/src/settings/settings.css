@@ -1,3 +1,5 @@
+@import "./hooks.css";
+
 .lc-settings-backdrop {
   position: fixed;
   inset: 0;
