@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength } from "@repo/platform-protocol";
 import type Database from "better-sqlite3";
 import { EVENT_SCHEMA_VERSION, EventCursorSchema, type EventCursor, PlatformEventSchema, ThreadIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, type PlatformEvent } from "@repo/platform-protocol";
-import { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
+import { ThreadSchema, type Thread, TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
 import { LifecycleEventSchema, type LifecycleEvent } from "@repo/platform-protocol/lifecycle";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
@@ -73,6 +73,20 @@ export class LocalTurnAdmissions {
     }
   }
 
+  createChildWithin(thread: Thread, admission: TurnAdmission, parent: LocalTurnArtifactScope) {
+    if (!this.database.inTransaction) throw new LocalPersistenceError("unavailable", "Child creation requires the admission transaction");
+    const credential = this.readCredentialAcquisition(parent);
+    if (!credential || admission.run.threadId !== thread.id || admission.run.mode !== "plan" ||
+        thread.userId !== parent.userId || thread.workspaceId !== parent.workspaceId)
+      throw new EventStoreError("idempotency_conflict", "Child admission must inherit its Native parent");
+    this.append({
+      threadId: thread.id, workspaceId: thread.workspaceId, runId: null, scopeType: "thread", scopeId: thread.id,
+      type: "thread.created", payload: { thread: ThreadSchema.parse(thread) }, idempotencyKey: `thread-created:${thread.id}`,
+      producer: { kind: "runtime_kernel", id: "local-subagent" }, schemaVersion: EVENT_SCHEMA_VERSION,
+    });
+    return this.admitWithin(admission, credential);
+  }
+
   admit(input: TurnAdmission, credentialAcquisition?: RuntimeCredentialReference | null): { admission: TurnAdmission; newlyAdmitted: boolean } {
     return this.database.transaction(() => this.admitWithin(input, credentialAcquisition)).immediate();
   }
@@ -97,6 +111,9 @@ export class LocalTurnAdmissions {
     if (credential && (isDelegated(candidate) || credential.providerId !== candidate.run.providerId))
       throw new EventStoreError("idempotency_conflict", "Credential reference does not match the Native admission");
     const prior = this.database.prepare("SELECT * FROM turn_admissions WHERE thread_id = ?").all(candidate.run.threadId) as AdmissionRow[];
+    if (prior.length && this.database.prepare(`SELECT 1 FROM events WHERE family='platform' AND stream_type='thread'
+        AND stream_id=? AND sequence=1 AND json_extract(event_json,'$.producer.id')='local-subagent'`).get(candidate.run.threadId))
+      throw new EventStoreError("idempotency_conflict", "An attached thread accepts only its original task");
     for (const row of prior) {
       const last = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1").get(row.turn_id) as { event_json: string } | undefined;
       const event = last ? LifecycleEventSchema.parse(JSON.parse(last.event_json)) : null;

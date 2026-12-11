@@ -1,3 +1,4 @@
+import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { PlatformEventSchema, LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
@@ -44,7 +45,6 @@ type Terminal = Extract<LifecycleEvent, { type: "turn.completed" | "turn.failed"
 type BindingInput = z.infer<typeof LocalChildResultBindingRequestSchema>;
 type BindingReceipt = { status: "registered" | "existing"; binding: LocalChildResultBinding };
 type StoredValue = { value: string };
-// Reserved lineage name, used only by the private writer until Native registers the tool.
 const SPAWN_TOOL = "subagent_spawn";
 const MAX_WAIT_MS = 30_000;
 const MAX_WAITERS = 64;
@@ -109,6 +109,37 @@ export class LocalChildResults {
     if (reason === "stopped") this.wakeTurn(input.root.turnId);
   }
 
+  /** A tool call can publish one thread and one binding. Replays can inspect
+   * the original handle but must never start a second provider operation. */
+  admitChild(scope: RootInput, parentToolCallId: ToolCallId, delegationId: LocalChildResultBinding["delegationId"],
+    thread: Parameters<LocalTurnAdmissions["createChildWithin"]>[0],
+    candidate: Parameters<LocalTurnAdmissions["createChildWithin"]>[1]): BindingReceipt {
+    const { root, rootEpoch } = RootInputSchema.parse(scope);
+    return this.write(() => {
+      this.requireRoot(scope);
+      this.requireSpawnCall(root, parentToolCallId);
+      const row = this.database.prepare(`SELECT value FROM metadata WHERE substr(key,1,?)=?
+        AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.parent.turnId')=?
+        AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.parentToolCallId')=?`)
+        .get(BINDING_PREFIX.length, BINDING_PREFIX, root.turnId, parentToolCallId) as StoredValue | undefined;
+      if (row) {
+        const binding = this.requireBinding(LocalChildResultBindingSchema.parse(JSON.parse(row.value)));
+        if (!same(binding.parent, root) || binding.rootEpoch !== rootEpoch) throw conflict("Spawn belongs to another attempt");
+        return { status: "existing", binding };
+      }
+      const { admission, newlyAdmitted } = this.admissions.createChildWithin(thread, candidate, root);
+      if (!newlyAdmitted) throw conflict("Child admission already exists without this binding");
+      const child = { userId: admission.run.userId, workspaceId: admission.run.workspaceId, threadId: admission.run.threadId,
+        runId: admission.run.id, turnId: admission.turn.id, runAttemptId: admission.runAttemptId };
+      return this.bindWithin({ root, rootEpoch, parent: root, child, parentToolCallId, delegationId });
+    });
+  }
+
+  lifecycleForRecovery(turnId: LocalTurnArtifactScope["turnId"]): LifecycleEventStore | null {
+    const binding = this.guard(() => this.readBinding(bindingKey(turnId)));
+    return binding ? this.forBinding(binding) : null;
+  }
+
   async bind(input: BindingInput): Promise<BindingReceipt> {
     const requested = LocalChildResultBindingRequestSchema.parse(input);
     return this.write(() => this.bindWithin(requested));
@@ -163,6 +194,24 @@ export class LocalChildResults {
       const events = values.map((value) => LifecycleEventSchema.parse(value));
       const terminal = events.at(-1);
       if (isTerminal(terminal)) {
+        // Process-loss recovery also closes any open tools and items. Preserve
+        // those events and the terminal pair in the same writer transaction.
+        if (events.length > 2 && terminal.type !== "turn.completed") {
+          const recovered = this.write(() => {
+            const saved = this.requireBinding(binding);
+            this.assertEvents(saved.child, events);
+            const prefix = events.slice(0, -2);
+            if (prefix.some((event) => isTerminal(event) || isAttemptTerminal(event)))
+              throw conflict("Child recovery cannot contain a second terminal");
+            const pair = events.slice(-2);
+            this.requireTerminalBatch(saved, pair);
+            const appended = prefix.map((event) => this.appendWithin(event, saved.bindingId));
+            const artifact = putChildResultArtifactWithin(this.database, saved, terminal.eventId, "");
+            return [...appended, ...this.appendTerminalWithin({ binding: saved, artifact, events: pair })];
+          });
+          this.wakeTurn(binding.parent.turnId);
+          return recovered;
+        }
         const output = this.guard(() => {
           const saved = this.requireBinding(binding);
           const validated = this.requireTerminalBatch(saved, events);
@@ -204,7 +253,12 @@ export class LocalChildResults {
     artifact: LocalChildResultArtifact;
     events: readonly LifecycleEvent[];
   }): Promise<readonly LifecycleEvent[]> {
-    const result = this.write(() => {
+    const result = this.write(() => this.appendTerminalWithin(input));
+    this.wakeTurn(input.binding.parent.turnId);
+    return result;
+  }
+
+  private appendTerminalWithin(input: { binding: LocalChildResultBinding; artifact: LocalChildResultArtifact; events: readonly LifecycleEvent[] }) {
       const binding = this.requireBinding(input.binding);
       const artifact = LocalChildResultArtifactSchema.parse(input.artifact);
       const events = input.events.map((event) => LifecycleEventSchema.parse(event));
@@ -224,9 +278,6 @@ export class LocalChildResults {
       this.inputs.admitChildResultWithin({ kind: "child_result", binding, artifact, status }, disposition);
       this.graph.recordResult(binding.child.turnId, artifact.artifactId);
       return appended;
-    });
-    this.wakeTurn(input.binding.parent.turnId);
-    return result;
   }
 
   private requireTerminalBatch(binding: LocalChildResultBinding, events: readonly LifecycleEvent[]) {
@@ -343,7 +394,9 @@ export class LocalChildResults {
           const result = row.result_id ? this.inputs.readChildResultStateWithin(row.result_id) : null;
           if (row.result_id && (!result || !same(result.input.binding, binding)))
             throw conflict("Graph result has no exact canonical input");
-          return { binding, ...readMember(row, binding.child, childWorkerId), result };
+          const thread = readLocalOwnedThread(this.database, binding.child, false);
+          const { modelId } = this.requireAdmission(binding.child).run;
+          return { binding, name: thread.title, modelId, ...readMember(row, binding.child, childWorkerId), result };
         }),
         next: graph.next,
       } as const;

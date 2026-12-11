@@ -352,7 +352,7 @@ export class LocalThreadService {
     const threadIds = new Set<ThreadId>();
     const grouped = new Map<ThreadId, { event: PlatformEvent; projectionSequence: number }[]>();
     for (const event of events) {
-      if (event.type === "thread.created") threadIds.add(event.threadId);
+      if (event.type === "thread.created" && event.producer.id !== "local-subagent") threadIds.add(event.threadId);
       let inputs = grouped.get(event.threadId);
       if (!inputs) { inputs = []; grouped.set(event.threadId, inputs); }
       inputs.push({ event, projectionSequence: inputs.length + 1 });
