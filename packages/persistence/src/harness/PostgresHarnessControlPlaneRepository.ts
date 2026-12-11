@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  HarnessKindSchema,
   HarnessSetupRequestSchema,
   HarnessStatusRequestSchema,
   HarnessSelectRequestSchema,
@@ -157,7 +158,7 @@ export class PostgresHarnessControlPlaneRepository {
       readonly scope: Readonly<HarnessControlPlaneScope>;
       readonly expectedEnvironmentId: string;
       readonly connectionId: string;
-      readonly harness?: "claude" | "opencode";
+      readonly harness?: HarnessKind;
     },
   ): Promise<SetupConnectionMetadata | null> {
     const { scope, expectedEnvironmentId, connectionId, harness } = structuredClone(input);
@@ -169,7 +170,7 @@ export class PostgresHarnessControlPlaneRepository {
               auth_owner_generation, token_material_version
        FROM provider_credentials
        WHERE user_id = $1 AND id = $2 AND ${harness ? configuredConnectionPredicate(harness, "$3") : CONNECTED_CREDENTIAL_PREDICATE}`,
-      harness === "opencode" ? [scope.userId, connectionId, scope.workspaceId] : [scope.userId, connectionId],
+      scopedKey(harness) ? [scope.userId, connectionId, scope.workspaceId] : [scope.userId, connectionId],
     );
     const credential = result.rows[0];
     if (!credential) return null;
@@ -473,8 +474,9 @@ export class PostgresHarnessControlPlaneRepository {
     const result = await tx.query<SqlRow>(
       `SELECT id::text AS connection_id,provider_id,credential_kind,auth_owner_generation,token_material_version
        FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2
-       AND auth_owner_generation=$3 AND ${directHarnessKeyPredicate(stored.harness)} FOR UPDATE`,
-      [selection.connectionId, scope.userId, stored.authOwnerGeneration],
+       AND auth_owner_generation=$3 AND ${admissionPredicate(stored.harness, "$4")} FOR UPDATE`,
+      [selection.connectionId, scope.userId, stored.authOwnerGeneration,
+        ...(scopedKey(stored.harness) ? [scope.workspaceId] : [])],
     );
     const credential = result.rows[0];
     if (!credential || credential.connection_id !== selection.connectionId)
@@ -622,17 +624,24 @@ const CONNECTED_CREDENTIAL_PREDICATE =
 // Persisted Claude configuration predates direct key discovery. A connected
 // same-provider record can remain configured without qualifying for admission.
 function configuredConnectionPredicate(harness: HarnessKind, workspaceParameter: "$3" | "$4"): string {
-  if (harness === "opencode") {
-    return `(${directHarnessKeyPredicate(harness)} OR
-      (workspace_id::text = ${workspaceParameter} AND ${OPEN_CODE_GO_API_KEY_PREDICATE}))`;
-  }
   return harness === "claude"
     ? `provider_id = 'anthropic' AND ${CONNECTED_CREDENTIAL_PREDICATE}`
-    : directHarnessKeyPredicate(harness);
+    : admissionPredicate(harness, workspaceParameter);
 }
-function directHarnessKeyPredicate(harness: HarnessKind): string {
-  const providerId = harness === "claude" ? "anthropic" : "openai";
-  return `provider_id = '${providerId}' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`;
+
+function scopedKey(harness?: HarnessKind) {
+  return harness === "opencode" || harness === "antigravity";
+}
+
+function admissionPredicate(harness: HarnessKind, workspace: "$3" | "$4"): string {
+  const provider = {
+    claude: "anthropic", codex: "openai", opencode: "openai", antigravity: "google",
+  } satisfies Record<HarnessKind, string>;
+  const direct = `provider_id = '${provider[harness]}' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`;
+  if (harness === "opencode")
+    return `((${direct}) OR (workspace_id::text = ${workspace} AND ${OPEN_CODE_GO_API_KEY_PREDICATE}))`;
+  if (harness === "antigravity") return `workspace_id::text = ${workspace} AND ${direct}`;
+  return direct;
 }
 async function assertConnectedCredential(
   tx: SqlClient,
@@ -643,11 +652,11 @@ async function assertConnectedCredential(
   existing: boolean,
   expected?: { providerId: ProviderId; credentialKind: CredentialSecret["type"]; tokenMaterialVersion: number },
 ): Promise<void> {
-  const predicate = existing || harness === "opencode"
+  const predicate = existing
     ? configuredConnectionPredicate(harness, "$4")
-    : directHarnessKeyPredicate(harness);
+    : admissionPredicate(harness, "$4");
   const args: (string | number)[] = [id, scope.userId, generation];
-  if (harness === "opencode") args.push(scope.workspaceId);
+  if (scopedKey(harness)) args.push(scope.workspaceId);
   const parameter = args.length + 1;
   if (expected) args.push(expected.providerId, expected.credentialKind, expected.tokenMaterialVersion);
   const result = await tx.query(
@@ -671,14 +680,15 @@ async function readInstance(
   return r.rows[0] ? mapInstance(r.rows[0]) : null;
 }
 function mapInstance(r: InstanceRow): StoredHarnessInstance {
-  if (!["codex", "claude", "opencode"].includes(r.harness))
+  const kind = HarnessKindSchema.safeParse(r.harness);
+  if (!kind.success)
     fail("instance_binding_conflict", "Stored harness kind is invalid");
   return {
     userId: r.user_id,
     workspaceId: r.workspace_id,
     environmentId: r.environment_id,
     instanceId: r.instance_id,
-    harness: r.harness as HarnessKind,
+    harness: kind.data,
     connectionId: r.connection_id,
     authOwnerGeneration: number(r.auth_owner_generation),
     createdAt:
