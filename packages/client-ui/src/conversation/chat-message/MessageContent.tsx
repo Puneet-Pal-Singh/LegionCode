@@ -1,6 +1,5 @@
 import { memo, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { DeferredMarkdown } from "../../DeferredMarkdown.js";
 import { cn } from "../../classnames.js";
 import {
   shortenTextMentions,
@@ -18,10 +17,6 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
   content: string;
   isUser?: boolean;
 }) {
-  const remarkPlugins = isUser
-    ? [remarkGfm, remarkShortenUserFileMentions]
-    : [remarkGfm];
-
   return (
     <div
       className={cn(
@@ -37,8 +32,8 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
     >
       {plainParagraph.test(content) && !content.endsWith(" ") && !/www\./i.test(content) ? (
         <p>{content}</p>
-      ) : <ReactMarkdown
-        remarkPlugins={remarkPlugins}
+      ) : <DeferredMarkdown
+        remarkPlugins={isUser ? [remarkShortenUserFileMentions] : undefined}
         disallowedElements={["img"]}
         components={{
           a: ({ node, className, ...props }) => {
@@ -61,7 +56,7 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
         }}
       >
         {content}
-      </ReactMarkdown>}
+      </DeferredMarkdown>}
     </div>
   );
 });

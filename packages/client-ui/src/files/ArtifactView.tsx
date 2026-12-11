@@ -1,6 +1,5 @@
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { DeferredMarkdown } from "../DeferredMarkdown.js";
 import { cn } from "../classnames.js";
 import { CODE_TYPOGRAPHY_STYLE } from "../review/codeTypography.js";
 
@@ -43,7 +42,7 @@ export function ArtifactView({
             "[&_img]:my-4 [&_img]:max-w-full [&_img]:rounded-lg",
           )}
         >
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+          <DeferredMarkdown>{content}</DeferredMarkdown>
         </article>
       </div>
     );

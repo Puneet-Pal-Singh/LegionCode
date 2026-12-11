@@ -9,7 +9,8 @@ import type { ChatMessageProps } from "../ChatMessage.js";
 import type { ChatMessageMetadata } from "../chat-message/types.js";
 
 import { conversationDateMarkers } from "./conversationDateMarkers.js";
-import { Fragment, forwardRef, useMemo, type ReactNode } from "react";
+import { Fragment, forwardRef, useEffect, useMemo, type ReactNode } from "react";
+import { warmMarkdown } from "../../DeferredMarkdown.js";
 import {
   ConversationTimeMarker,
   ConversationTerminalMarker,
@@ -119,6 +120,10 @@ export const ChatInterfaceView = forwardRef<
   HTMLDivElement,
   ChatInterfaceViewProps
 >(function ChatInterfaceView(props, scrollRef) {
+  const preparingTranscript = props.hydrationStatus === "loading" || props.canStopPendingTurn;
+  useEffect(() => {
+    if (preparingTranscript) warmMarkdown();
+  }, [preparingTranscript]);
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-color-background)]"
