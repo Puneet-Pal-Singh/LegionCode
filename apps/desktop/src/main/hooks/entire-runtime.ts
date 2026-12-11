@@ -22,7 +22,7 @@ export const connectEntireHooks: LocalBuildHookConnection = async binding => {
   }
   if (!connection) return null;
   let pending: Promise<void> | undefined;
-  let promptAccepted = false;
+  let prompt: "idle" | "attempted" | "recorded" = "idle";
   const verify = async (signal: AbortSignal) => {
     const [current, named, held] = await Promise.all([
       activeConnection(root), lstat(root), binding.rootDirectory.stat(),
@@ -45,6 +45,9 @@ export const connectEntireHooks: LocalBuildHookConnection = async binding => {
     const timestamp = new Date().toISOString();
     const send = async () => {
       const target = await verify(signal);
+      // A timeout can occur after Entire has accepted the event. Remember
+      // that we owe the session a Stop even if writing the transcript fails.
+      if (event.name === "UserPromptSubmit") prompt = "attempted";
       await invoke(target, event, timestamp, AbortSignal.any([signal, binding.signal]));
     };
     if (event.name === "SessionStart") {
@@ -56,13 +59,19 @@ export const connectEntireHooks: LocalBuildHookConnection = async binding => {
       await appendTranscript(current.dir, event.threadId, [{
         type: "user", timestamp, message: { role: "user", content: event.prompt },
       }]);
-      promptAccepted = true;
-    } else if (promptAccepted) {
-      await appendTranscript(current.dir, event.threadId, [{
-        type: "assistant", timestamp, stop_reason: event.reason, modified_files: event.files,
-        message: { role: "assistant", id: event.turnId, content: [{ type: "text", text: event.output }] },
-      }]);
-      await send();
+      prompt = "recorded";
+    } else {
+      if (prompt === "idle") throw new Error("No prompt was delivered to Entire.");
+      try {
+        if (prompt !== "recorded") throw new Error("Entire prompt capture was incomplete.");
+        await appendTranscript(current.dir, event.threadId, [{
+          type: "assistant", timestamp, stop_reason: event.reason, modified_files: event.files,
+          message: { role: "assistant", id: event.turnId, content: [{ type: "text", text: event.output }] },
+        }]);
+      } finally {
+        // Recheck consent and stay within the Stop handler's timeout.
+        await send();
+      }
     }
   }
   return {
