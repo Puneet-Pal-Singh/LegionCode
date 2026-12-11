@@ -145,8 +145,11 @@ export class ThreadInputCommandService {
       throw unknownDelivery();
     }
     if ("status" in delivered) {
+      // A proven pre-acceptance rejection only releases a claimed queue item.
+      // A direct steer has no saved queue configuration and stays rejected.
+      const release = operation === "thread.input.steer" && item.state === "consuming";
       const changed = await this.ports.repository.recordReceipt({ ...scope, itemId: item.itemId, expectedVersion: item.version,
-        receipt: delivered, state: "cancelled" });
+        receipt: delivered, state: release ? "pending" : "cancelled" });
       if (changed.status === "conflict") {
         const current = await this.requiredItem(scope, item.itemId);
         if (isDeliveryReceipt(current.receipt)) return { statusCode: 200, result: current.receipt };
