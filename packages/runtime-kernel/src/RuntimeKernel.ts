@@ -658,44 +658,31 @@ export class RuntimeKernel {
     Omit<StartTurnResult, "workspace"> & { finalItemId: ProviderStepItemId }
   > {
     const toolResults: ToolResult[] = [];
+    const refreshContext = async () => {
+      const context = await this.assembleContext(
+        run, turn, workspace, toolResults, prepared.executionSignal,
+      );
+      if (!this.compactedContexts.has(turn.id)) {
+        await this.maybeAutomaticallyCompact(prepared, context);
+      }
+      return this.activeContexts.get(turn.id) ?? context;
+    };
     for (
       let toolCallCount = 0;
       toolCallCount <= this.maxToolCalls;
       toolCallCount += 1
     ) {
       prepared.executionSignal.throwIfAborted();
-      const currentContext = this.activeContexts.get(turn.id);
-      const effectiveContext = currentContext && this.compactedContexts.has(turn.id)
-        ? currentContext
-        : await this.assembleContext(
-            run,
-            turn,
-            workspace,
-            toolResults,
-            prepared.executionSignal,
-          );
-      this.activeContexts.set(turn.id, effectiveContext);
-      await this.maybeAutomaticallyCompact(prepared, effectiveContext);
+      const effectiveContext = await refreshContext();
       const providerInput = {
         run,
         runAttemptId,
         turn,
         workspace,
-        context: this.activeContexts.get(turn.id) ?? effectiveContext,
+        context: effectiveContext,
         toolResults,
         signal: prepared.executionSignal,
-        refreshContext: async () => {
-          const refreshed = await this.assembleContext(
-            run,
-            turn,
-            workspace,
-            toolResults,
-            prepared.executionSignal,
-          );
-          this.activeContexts.set(turn.id, refreshed);
-          await this.maybeAutomaticallyCompact(prepared, refreshed);
-          return this.activeContexts.get(turn.id) ?? refreshed;
-        },
+        refreshContext,
         onThreadInputsApplied: async (inputs: readonly import("./types.js").AppliedThreadInput[]) => {
           for (const input of inputs) {
             await prepared.lifecycle.applyThreadInput({
@@ -850,13 +837,23 @@ export class RuntimeKernel {
     toolResults: readonly ToolResult[],
     signal: AbortSignal,
   ): Promise<Awaited<ReturnType<ContextAssemblyPort["assemble"]>>> {
-    const context = await this.requireNativePorts().contextAssembly.assemble({
-      run,
-      turn,
-      workspace,
-      toolResults,
-      signal,
-    });
+    const pending = this.compactions.get(turn.id);
+    if (pending) await pending;
+    const previous = this.activeContexts.get(turn.id);
+    const compacted = this.compactedContexts.has(turn.id) && previous;
+    const compaction = this.dependencies.contextCompaction;
+    if (compacted && !compaction?.refresh) return compacted;
+    const context = compacted && compaction?.refresh
+      ? await compaction.refresh(compacted, toolResults)
+      : await this.requireNativePorts().contextAssembly.assemble({
+          run, turn, workspace, toolResults, signal,
+        });
+    // Manual compaction can finish while the provider transcript is being read.
+    const concurrent = this.compactions.get(turn.id);
+    if (concurrent) await concurrent;
+    const latest = this.activeContexts.get(turn.id);
+    if (latest && latest !== previous) return latest;
+    this.activeContexts.set(turn.id, context);
     const lifecycle = this.lifecycles.get(turn.id);
     if (!lifecycle) {
       throw new RuntimeKernelError(

@@ -6,6 +6,7 @@ import {
 import type {
   ContextAssemblyPort,
   ContextCompactionPort,
+  RuntimeContext,
   ToolResult,
 } from "@repo/runtime-kernel";
 import type { RunInput } from "../types.js";
@@ -117,7 +118,52 @@ export function createNativeContextCompaction(
     readonly activeTaskStartIndex: number;
   }>,
 ): ContextCompactionPort {
+  function withLiveBudget(
+    context: RuntimeContext,
+    taskContext: Awaited<ReturnType<typeof readTaskContext>>,
+    summary: string,
+  ): RuntimeContext {
+    const budget = context.budgetSnapshot;
+    const compactedMessages = buildProviderContextMessages({
+      messages: taskContext.messages,
+      compactedContext: summary,
+      activeTaskStartIndex: taskContext.activeTaskStartIndex,
+    });
+    const conversationTokens = estimateConversationTokens(compactedMessages);
+    const attachmentTokens = estimateAttachmentTokens(compactedMessages);
+    const compactedTokens =
+      conversationTokens +
+      attachmentTokens +
+      (budget?.systemTokens ?? 0) +
+      (budget?.toolDefinitionTokens ?? 0) +
+      (budget?.repositoryContextTokens ?? 0);
+    const compactedBudget = budget
+      ? ContextBudgetSnapshotSchema.parse({
+          ...budget,
+          conversationTokens,
+          attachmentTokens,
+          measurementSource: "estimate",
+          tokensUsed: compactedTokens,
+          tokensRemaining: Math.max(
+            0,
+            budget.effectiveInputBudget - compactedTokens,
+          ),
+          utilizationPercent: Math.min(
+            100,
+            (compactedTokens / budget.effectiveInputBudget) * 100,
+          ),
+        })
+      : undefined;
+    return { ...context, ...(compactedBudget ? { budgetSnapshot: compactedBudget } : {}) };
+  }
+
   return {
+    async refresh(context, toolResults) {
+      const summary = context.metadata.compactedContext;
+      if (typeof summary !== "string") throw new Error("Compacted context is missing its summary");
+      await readMessages(toolResults);
+      return withLiveBudget(context, await readTaskContext(), summary);
+    },
     compact: async ({ context, turn }) => {
       await readMessages();
       const taskContext = await readTaskContext();
@@ -126,48 +172,15 @@ export function createNativeContextCompaction(
         input.prompt,
         taskContext.activeTaskStartIndex,
       );
-      const budget = context.budgetSnapshot;
-      const compactedMessages = buildProviderContextMessages({
-        messages: taskContext.messages,
-        compactedContext: summary,
-        activeTaskStartIndex: taskContext.activeTaskStartIndex,
-      });
-      const conversationTokens = estimateConversationTokens(compactedMessages);
-      const attachmentTokens = estimateAttachmentTokens(compactedMessages);
-      const compactedTokens =
-        conversationTokens +
-        attachmentTokens +
-        (budget?.systemTokens ?? 0) +
-        (budget?.toolDefinitionTokens ?? 0) +
-        (budget?.repositoryContextTokens ?? 0);
-      const compactedBudget = budget
-        ? ContextBudgetSnapshotSchema.parse({
-            ...budget,
-            conversationTokens,
-            attachmentTokens,
-            measurementSource: "estimate",
-            tokensUsed: compactedTokens,
-            tokensRemaining: Math.max(
-              0,
-              budget.effectiveInputBudget - compactedTokens,
-            ),
-            utilizationPercent: Math.min(
-              100,
-              (compactedTokens / budget.effectiveInputBudget) * 100,
-            ),
-          })
-        : undefined;
       return {
-        context: {
-          instructions: context.instructions,
+        context: withLiveBudget({
+          ...context,
           metadata: JsonRecordSchema.parse({
             ...context.metadata,
             compactedContext: summary,
             compactedTurnId: turn.id,
           }),
-          ...(compactedBudget ? { budgetSnapshot: compactedBudget } : {}),
-          ...(context.usage ? { usage: context.usage } : {}),
-        },
+        }, taskContext, summary),
         preservedContextReference: `context:${turn.id}:compacted`,
         summary,
       };

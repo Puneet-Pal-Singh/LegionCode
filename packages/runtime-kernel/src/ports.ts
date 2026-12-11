@@ -26,6 +26,8 @@ import type {
 export type ContextCompactionMode = "automatic" | "manual";
 
 export interface ContextCompactionPort {
+  /** Rebudget the live task against the existing summary without compacting again. */
+  refresh?(context: RuntimeContext, toolResults: readonly import("./types.js").ToolResult[]): Promise<RuntimeContext>;
   compact(input: {
     run: Run;
     turn: Turn;
