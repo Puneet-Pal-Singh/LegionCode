@@ -318,6 +318,7 @@ export class LocalTurnService {
     const configuration = LocalTurnConfigurationSchema.parse({
       mode: params.mode,
       productMode: params.productMode,
+      ...(params.contextAction ? { contextAction: params.contextAction } : {}),
       ...(params.mcpTools !== undefined ? { mcpTools: params.mcpTools } : {}),
       ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
     });
@@ -626,7 +627,7 @@ function validateSavedAdmission(
 ): TurnAdmission {
   const configuration = LocalTurnConfigurationSchema.parse({
     mode: params.mode, productMode: params.productMode, reasoningEffort: params.reasoningEffort,
-    mcpTools: params.mcpTools,
+    mcpTools: params.mcpTools, contextAction: params.contextAction,
   });
   const saved = admission.userMessage.type === "user_message"
     ? admission.userMessage.content.configuration
@@ -638,6 +639,7 @@ function validateSavedAdmission(
     admission.userMessage.type !== "user_message" ||
     admission.userMessage.content.text !== params.prompt ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
+    savedConfiguration?.contextAction !== configuration.contextAction ||
     !isDeepStrictEqual(savedConfiguration?.mcpTools, configuration.mcpTools) ||
     (params.harnessSelection !== undefined &&
       !isDeepStrictEqual(admission.run.harnessSelection, params.harnessSelection)) ||

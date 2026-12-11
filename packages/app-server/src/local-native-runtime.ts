@@ -52,7 +52,7 @@ import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtim
 import { LocalTurnExecutor } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnAttemptIdentity } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnExecutionCapability } from "@legioncode/execution-engine/runtime/desktop/LocalTurnExecutionCapability";
-import { createLocalNativeProviderPorts } from "@legioncode/execution-engine/runtime/desktop/LocalNativeProviderPorts";
+import { applyContextAction, createLocalNativeProviderPorts } from "@legioncode/execution-engine/runtime/desktop/LocalNativeProviderPorts";
 import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
 import { NativeFilesystemBridge } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import {
@@ -282,6 +282,7 @@ export function createLocalNativeRuntime(
             admittedConfiguration.mode !== configuration.mode ||
             admittedConfiguration.productMode !== configuration.productMode ||
             admittedConfiguration.reasoningEffort !== configuration.reasoningEffort ||
+            admittedConfiguration.contextAction !== configuration.contextAction ||
             !isDeepStrictEqual(admittedConfiguration.mcpTools, configuration.mcpTools) ||
             admission.run.mode !== (configuration.mode === "build" ? "auto_edit" : "plan")
           ) {
@@ -677,7 +678,7 @@ async function readConversation(
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
 ): Promise<NativeMessages> {
-  const messages: NativeMessages = [];
+  let messages: NativeMessages = [];
   let afterCursor: EventCursor | null = null;
   do {
     signal.throwIfAborted();
@@ -689,11 +690,17 @@ async function readConversation(
     for (const admission of page.admissions) {
       if (admission.run.workspaceId !== current.run.workspaceId)
         throw new Error("Native history crosses a workspace boundary");
-      if (admission.turn.id === current.turn.id) {
-        messages.push(await localUserProviderMessage(current, media, signal));
-        return messages;
+      const next = admission.turn.id === current.turn.id ? current : admission;
+      messages.push(await localUserProviderMessage(next, media, signal));
+      // Reapply the boundary from durable admission. The visible transcript
+      // and all earlier artifacts remain available in the conversation.
+      if (next.userMessage.type === "user_message" && !next.userMessage.content.harnessSelection) {
+        const config = LocalTurnConfigurationSchema.safeParse(next.userMessage.content.configuration);
+        if (config.success && config.data.contextAction) {
+          messages = applyContextAction(messages, config.data.contextAction, next.userMessage.content.text ?? "");
+        }
       }
-      messages.push(await localUserProviderMessage(admission, media, signal));
+      if (next === current) return messages;
       const events = await readLifecycle(
         persistence.lifecycleEvents,
         admission.turn.id,

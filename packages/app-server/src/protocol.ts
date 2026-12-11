@@ -234,6 +234,7 @@ export const LocalTurnStartParamsSchema = z.object({
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
   harnessSelection: HarnessAdmissionSelectionSchema.optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
+  contextAction: LocalTurnConfigurationSchema.shape.contextAction,
   mcpTools: LocalTurnConfigurationSchema.shape.mcpTools,
   expectedSelection: z.object({
     providerId: ProviderIdSchema,

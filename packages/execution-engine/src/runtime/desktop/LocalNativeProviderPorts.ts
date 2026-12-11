@@ -1,5 +1,6 @@
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
 import type { LocalCapturedExecutionPorts } from "./LocalTurnExecutionCapability.js";
+import { buildProviderContextMessages, summarizeConversationForCompaction } from "../engine/NativeProviderContextMessages.js";
 import type { CoreMessage, CoreTool } from "ai";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
 import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
@@ -113,4 +114,17 @@ export function createLocalNativeProviderPorts(options: {
       provider.readTaskContextProjection.bind(provider),
     ),
   };
+}
+
+// The last message is always the newly admitted user request.
+export function applyContextAction(messages: CoreMessage[], action: "clear" | "compact", prompt: string) {
+  if (messages.length < 2) return messages;
+  if (action === "clear") return messages.slice(-1);
+  const activeTaskStartIndex = messages.length - 1;
+  const compactedContext = summarizeConversationForCompaction(messages, prompt, activeTaskStartIndex);
+  // Prior turns may already contain a summary. Replace it on re-compaction
+  // and keep the excerpt at user authority.
+  return buildProviderContextMessages({ messages, compactedContext, activeTaskStartIndex }).map(
+    (message): CoreMessage => message.role === "system" ? { role: "user", content: message.content } : message,
+  );
 }
