@@ -29,6 +29,7 @@ const schema = z.object({
   showTimeMarkers: z.boolean().catch(true),
   diffLayout: z.enum(["stacked", "split"]).catch("stacked"),
   diffWrap: z.boolean().catch(true),
+  richMarkdown: z.boolean().catch(true),
   diffColors: z.enum(["classic", "accessible"]).catch("classic"),
   ignoreWhitespace: z.boolean().catch(false),
   hideTests: z.boolean().catch(false),

@@ -21,8 +21,8 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   --desktop-tool-font-size: 13px;
   --desktop-editor-bg: #111112;
   --desktop-diff-bg: #070708;
-  --lc-code-font-size: 13px;
-  --lc-code-line-height: 20px;
+  --lc-code-font-size: var(--lc-preferred-code-size, 13px);
+  --lc-code-line-height: calc(var(--lc-code-font-size) + 7px);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1388,7 +1388,7 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   color-scheme: only dark;
   --diffs-dark: var(--lc-color-text-primary);
   --diffs-font-size: var(--lc-code-font-size);
-  --diffs-font-family: "SF Mono", Menlo, Consolas, monospace;
+  --diffs-font-family: var(--lc-code-face, "SF Mono", Menlo, Consolas, monospace);
   --diffs-line-height: var(--lc-code-line-height);
   --diffs-fg-number-override: #fff;
   --diffs-fg-number-addition-override: #fff;
@@ -1404,12 +1404,12 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   --diffs-dark-bg: var(--desktop-diff-bg);
   --diffs-bg-context-override: var(--desktop-diff-bg);
   --diffs-bg-separator-override: #151517;
-  --diffs-bg-addition-override: #05100b;
-  --diffs-bg-deletion-override: #150806;
+  --diffs-bg-addition-override: var(--lc-diff-add-bg, #05100b);
+  --diffs-bg-deletion-override: var(--lc-diff-delete-bg, #150806);
   --diffs-bg-addition-number-override: var(--diffs-bg-addition-override);
   --diffs-bg-deletion-number-override: var(--diffs-bg-deletion-override);
-  --diffs-bg-addition-emphasis-override: #163324;
-  --diffs-bg-deletion-emphasis-override: #401413;
+  --diffs-bg-addition-emphasis-override: var(--lc-diff-add-strong, #163324);
+  --diffs-bg-deletion-emphasis-override: var(--lc-diff-delete-strong, #401413);
 }
 
 @container (min-width: 640px) {
