@@ -1,0 +1,22 @@
+{
+  "name": "@repo/harness-antigravity",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./src/server.ts"
+  },
+  "scripts": {
+    "build": "tsc",
+    "check-types": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@repo/harness-core": "workspace:*",
+    "tar": "7.5.16",
+    "zod": "3.25.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "5.9.2"
+  }
+}

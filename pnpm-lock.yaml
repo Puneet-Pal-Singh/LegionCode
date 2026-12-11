@@ -949,6 +949,25 @@ importers:
         specifier: ~5.9.3
         version: 5.9.3
 
+  packages/harness-antigravity:
+    dependencies:
+      '@repo/harness-core':
+        specifier: workspace:*
+        version: link:../harness-core
+      tar:
+        specifier: 7.5.16
+        version: 7.5.16
+      zod:
+        specifier: 3.25.1
+        version: 3.25.1
+    devDependencies:
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.30
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
   packages/harness-claude:
     dependencies:
       '@anthropic-ai/claude-agent-sdk':
