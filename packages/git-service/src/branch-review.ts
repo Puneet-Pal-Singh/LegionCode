@@ -35,10 +35,15 @@ export async function resolveReviewBase(read: ReadGit, head: string | null, comp
   } else {
     const defaultRemote = await read(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
     const defaultRef = defaultRemote.stdout.trim();
-    refs = [
-      ...(defaultRemote.exitCode === 0 && /^refs\/remotes\/origin\/[^\s\u0000-\u001f]+$/u.test(defaultRef) ? [defaultRef] : []),
-      "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master",
-    ];
+    refs = ["refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"];
+    if (defaultRemote.exitCode === 0 && defaultRef.startsWith("refs/remotes/origin/")) {
+      try {
+        refs.unshift(validateReviewRef(defaultRef));
+      } catch (error) {
+        // A malformed optional default must not prevent trying the conventional branches.
+        if (!(error instanceof GitServiceError)) throw error;
+      }
+    }
   }
   for (const ref of new Set(refs)) {
     const resolved = await read(["rev-parse", "--verify", "--quiet", `${validateReviewRef(ref)}^{commit}`]);
