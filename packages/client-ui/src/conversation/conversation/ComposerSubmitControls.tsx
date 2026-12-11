@@ -9,6 +9,7 @@ interface ComposerSubmitControlsProps {
   readonly canResume: boolean;
   readonly onResume?: () => Promise<boolean>;
   readonly canSubmit: boolean;
+  readonly sendingFollowUp: boolean;
   readonly canSendMessage: boolean;
   readonly unavailableReason?: string;
   readonly canStop: boolean;
@@ -28,6 +29,7 @@ export function ComposerSubmitControls({
   canResume,
   onResume,
   canSubmit,
+  sendingFollowUp,
   canSendMessage,
   unavailableReason,
   canStop,
@@ -40,7 +42,7 @@ export function ComposerSubmitControls({
 }: ComposerSubmitControlsProps) {
   const [resumePending, setResumePending] = useState(false);
   if (isActive) {
-    const send = followUpAvailable && canSubmit;
+    const send = sendingFollowUp || (followUpAvailable && canSubmit);
     if (!send && (!canStop || !onStop)) return null;
     const { steer, queue } = followUpShortcuts(preferences);
     const label = preferences.followUpBehavior === "queue" ? "Queue follow-up message" : "Steer active task";
@@ -48,12 +50,17 @@ export function ComposerSubmitControls({
       <motion.button
         key={send ? "follow-up" : "stop"}
         type="button"
-        onClick={send ? () => onFollowUp(preferences.followUpBehavior) : onStop}
+        disabled={sendingFollowUp}
+        aria-busy={sendingFollowUp}
+        onClick={(event) => {
+          if (send) onFollowUp(preferences.followUpBehavior);
+          else if (event.detail < 2) onStop?.();
+        }}
         aria-label={send ? label : "Stop generation"}
         title={send ? `Steer · ${steer.join("+")}  /  Queue · ${queue.join("+")}` : "Stop generation"}
         whileHover={{ scale: 1.05 }}
         whileTap={{ scale: 0.95 }}
-        className="flex size-[34px] shrink-0 items-center justify-center rounded-full bg-white text-zinc-900 hover:bg-zinc-200 focus-visible:ring-2 focus-visible:ring-zinc-400"
+        className="flex size-[34px] shrink-0 items-center justify-center rounded-full bg-white text-zinc-900 hover:bg-zinc-200 disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-zinc-400"
       >
         {send ? <ArrowUp size={20} /> : <Square size={13} fill="currentColor" />}
       </motion.button>

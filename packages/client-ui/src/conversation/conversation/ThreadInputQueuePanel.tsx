@@ -113,7 +113,8 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
   const items =
     props.snapshot?.items.filter(
       (item) =>
-        (item.delivery === "queue" && (item.state === "pending" || item.state === "consuming")) ||
+        ((item.delivery === "queue" || !item.receipt) &&
+          (item.state === "pending" || item.state === "consuming")) ||
         item.receipt?.status === "unconfirmed" || item.receipt?.status === "conflict",
     ) ?? [];
   const queuedCount = items.filter(
@@ -132,12 +133,9 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
 
   return (
     <div className="lc-queue relative mx-auto w-full lc-chat-width">
-    <section
-      aria-busy={Boolean(pending)}
-      aria-label={`Queued follow-ups${queuedCount ? ` (${queuedCount})` : ""}`}
-      title={props.mutationUnavailableReason}
-      className="lc-queue-strip"
-    >
+      <section className="lc-queue-strip" title={props.mutationUnavailableReason}
+        aria-busy={Boolean(pending)}
+        aria-label={`Queued follow-ups${queuedCount ? ` (${queuedCount})` : ""}`}>
       {props.snapshot?.paused && queuedCount > 0 ? (
         <p role="status" className="px-1 pt-2 text-[12px] text-amber-200">
           Queue paused. Start a message when you’re ready.
@@ -167,7 +165,9 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
           const status =
             item.receipt?.status === "conflict" ? item.receipt.message : item.receipt?.status === "unconfirmed"
               ? "Input delivery could not be confirmed."
-              : item.state === "consuming" ? "Starting…" : null;
+              : item.delivery === "steer"
+                ? props.snapshot?.paused ? "Delivery uncertain. Refresh to check this message." : "Sending…"
+                : item.state === "consuming" ? "Starting…" : null;
           const canSave = canEditOrRemove && !editVersionChanged && !mutationsDisabled &&
             Boolean(editing?.draft.trim() || item.mediaRefs.length);
           const cancelEdit = () => {
@@ -364,7 +364,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
           </button>
         </div>
       ) : null}
-    </section>
+      </section>
     </div>
   );
 }
