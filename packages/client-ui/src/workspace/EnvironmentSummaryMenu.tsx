@@ -481,17 +481,22 @@ function PullRequestRows({
         <PullRequestLink key={pullRequest.url} pullRequest={pullRequest} />
       ))}
       {merged.length ? (
-        <SummaryButton
-          icon={<GitMerge size={16} />}
-          label="Merged PRs"
-          expanded={showMerged}
-          chevron
+        <button
+          type="button"
+          aria-expanded={showMerged}
+          className={cn(summaryRowClass, summaryActionClass, "text-neutral-400")}
           onClick={() => setShowMerged((open) => !open)}
-        />
+        >
+          <GitMerge className={summaryIconClass} aria-hidden="true" />
+          Merged PRs
+          <ChevronDown size={15} aria-hidden="true" className={cn("transition-transform", !showMerged && "-rotate-90")} />
+        </button>
       ) : null}
       {showMerged
         ? merged.map((pullRequest) => (
-            <div key={pullRequest.url} className="pl-6"><PullRequestLink pullRequest={pullRequest} /></div>
+            <div key={pullRequest.url} className="pl-7">
+              <PullRequestLink pullRequest={pullRequest} />
+            </div>
           ))
         : null}
     </>
@@ -513,10 +518,10 @@ function PullRequestLink({
   const { number, title, url, state, draft } = pullRequest;
   const { Icon, label, color } =
     pullRequestStates[state === "open" && draft ? "draft" : state];
+  // Desktop opens verified PRs through its native link handler.
   return (
     <a
       href={url}
-      data-conversation-link=""
       target="_blank"
       rel="noreferrer"
       title={`${label} · #${number} ${title}`}
@@ -571,7 +576,7 @@ function SummaryButton({
           size={15}
           className={cn(
             "shrink-0 text-zinc-400 transition-transform",
-            expanded ? "" : "-rotate-90",
+            expanded && "rotate-180",
           )}
           aria-hidden="true"
         />
