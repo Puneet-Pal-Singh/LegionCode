@@ -13,16 +13,20 @@ import { ProviderIdSchema, type LocalWorkspaceGrant, type WorkspaceId } from "@r
 import type { LocalProviderService } from "./local-providers.js";
 import { LOCAL_PROVIDER_MODEL_INVENTORY_MAX_MODELS } from "./local-provider-model-catalog.js";
 
+type ModelVisibility = Record<string, string[]>;
+
 export interface LocalProviderPreferencesOptions {
   getWorkspace(workspaceId?: WorkspaceId): Promise<LocalWorkspaceGrant | null>;
   store: {
     read(workspaceId: WorkspaceId): Promise<unknown | null>;
     write(workspaceId: WorkspaceId, preferences: unknown): Promise<void>;
+    readProfileVisibility(): Promise<ModelVisibility>;
+    writeProfileVisibility(visibleModelIds: ModelVisibility): Promise<void>;
   };
   providers: Pick<LocalProviderService, "listCatalog" | "getModel">;
 }
 
-/** Canonical workspace-scoped preferences; never credentials or runtime resolution. */
+/** Canonical profile visibility and workspace preferences; never credentials or runtime resolution. */
 export class LocalProviderPreferences {
   private queue: Promise<void> = Promise.resolve();
   constructor(private readonly options: LocalProviderPreferencesOptions) {}
@@ -54,6 +58,49 @@ export class LocalProviderPreferences {
       return next;
     });
   }
+  readModelVisibility(scope?: LocalProviderPreferenceScope): Promise<ModelVisibility> {
+    return this.withVisibilityScope(scope, async (grant) => {
+      const profile = await this.readProfileVisibility();
+      if (!grant) return profile;
+      const project = await this.readCurrent(grant, false);
+      return { ...profile, ...project.visibleModelIds };
+    });
+  }
+  setProviderVisibleModels(
+    providerId: string,
+    modelIds: string[],
+    scope?: LocalProviderPreferenceScope,
+  ): Promise<ModelVisibility> {
+    return this.withVisibilityScope(scope, async (grant) => {
+      const profile = await this.readProfileVisibility();
+      const project = grant ? await this.readCurrent(grant, false) : null;
+      const current = project?.visibleModelIds ?? profile;
+      const visibleModelIds = { ...current, [providerId]: modelIds };
+      this.validateVisibility(visibleModelIds);
+      await this.validateIntroducedVisibility(providerId, current[providerId] ?? profile[providerId], modelIds);
+      if (!grant || !project) {
+        await this.options.store.writeProfileVisibility(visibleModelIds);
+        return visibleModelIds;
+      }
+      await this.assertCurrent(grant);
+      await this.options.store.write(grant.workspaceId, {
+        ...project, visibleModelIds, updatedAt: new Date().toISOString(),
+      });
+      return { ...profile, ...visibleModelIds };
+    });
+  }
+  private withVisibilityScope<T>(
+    scope: LocalProviderPreferenceScope | undefined,
+    operation: (grant: LocalWorkspaceGrant | null) => Promise<T>,
+  ): Promise<T> {
+    if (scope !== undefined) return this.withGrant(undefined, scope, operation);
+    return this.track(this.queue.then(() => operation(null)));
+  }
+  private async readProfileVisibility(): Promise<ModelVisibility> {
+    const visibility = await this.options.store.readProfileVisibility();
+    this.validateVisibility(visibility);
+    return visibility;
+  }
   private withGrant<T>(
     runId: string | undefined,
     inputScope: LocalProviderPreferenceScope | undefined,
@@ -73,7 +120,7 @@ export class LocalProviderPreferences {
         ),
       );
     const captured = this.requireWorkspace(expected.data.workspaceId);
-    const result = Promise.allSettled([this.queue, captured] as const).then(
+    return this.track(Promise.allSettled([this.queue, captured] as const).then(
       async ([, grant]) => {
         if (grant.status === "rejected") throw grant.reason;
         if (
@@ -88,7 +135,9 @@ export class LocalProviderPreferences {
         await this.assertCurrent(grant.value);
         return value;
       },
-    );
+    ));
+  }
+  private track<T>(result: Promise<T>): Promise<T> {
     this.queue = result.then(
       () => undefined,
       () => undefined,
@@ -97,6 +146,7 @@ export class LocalProviderPreferences {
   }
   private async readCurrent(
     grant: LocalWorkspaceGrant,
+    initialize = true,
   ): Promise<BYOKPreference> {
     const stored = await this.options.store.read(grant.workspaceId);
     const preference = BYOKPreferenceSchema.parse(
@@ -115,7 +165,7 @@ export class LocalProviderPreferences {
       throw new Error("Stored provider preferences identity is invalid");
     this.validateShape(preference);
     await this.assertCurrent(grant);
-    if (stored === null)
+    if (stored === null && initialize)
       await this.options.store.write(grant.workspaceId, preference);
     return preference;
   }
@@ -123,18 +173,7 @@ export class LocalProviderPreferences {
     const providers = new Set(
       this.options.providers.listCatalog().map((entry) => entry.providerId),
     );
-    if (Object.keys(preference.visibleModelIds).length > 64)
-      throw new Error("Too many provider visibility records");
-    for (const [providerId, models] of Object.entries(
-      preference.visibleModelIds,
-    )) {
-      if (
-        !providers.has(providerId) ||
-        models.length > LOCAL_PROVIDER_MODEL_INVENTORY_MAX_MODELS ||
-        new Set(models).size !== models.length
-      )
-        throw new Error("Provider model visibility is invalid");
-    }
+    this.validateVisibility(preference.visibleModelIds, providers);
     if (
       preference.defaultProviderId &&
       !providers.has(preference.defaultProviderId)
@@ -143,20 +182,23 @@ export class LocalProviderPreferences {
     if (preference.defaultModelId && !preference.defaultProviderId)
       throw new Error("Default provider model is unavailable");
   }
+  private validateVisibility(visibility: ModelVisibility, providers = new Set(
+    this.options.providers.listCatalog().map((entry) => entry.providerId),
+  )): void {
+    if (Object.keys(visibility).length > 64)
+      throw new Error("Too many provider visibility records");
+    for (const [providerId, models] of Object.entries(visibility)) {
+      if (!providers.has(providerId) || models.length > LOCAL_PROVIDER_MODEL_INVENTORY_MAX_MODELS ||
+          new Set(models).size !== models.length)
+        throw new Error("Provider model visibility is invalid");
+    }
+  }
   private async validateIntroducedModels(
     current: BYOKPreference,
     next: BYOKPreference,
   ): Promise<void> {
-    // Existing saved references remain readable and removable while a provider
-    // is disconnected. Discovery authorizes newly introduced model references.
     for (const [providerId, models] of Object.entries(next.visibleModelIds)) {
-      const saved = new Set(current.visibleModelIds[providerId] ?? []);
-      const introduced = models.filter((model) => !saved.has(model));
-      if (introduced.length === 0) continue;
-      const id = ProviderIdSchema.parse(providerId);
-      const declared = await Promise.all(introduced.map((model) => this.options.providers.getModel(id, model)));
-      if (declared.some((model) => model === null))
-        throw new Error("Provider model visibility names an unavailable model");
+      await this.validateIntroducedVisibility(providerId, current.visibleModelIds[providerId], models);
     }
     if (next.defaultModelId && (
       next.defaultProviderId !== current.defaultProviderId ||
@@ -166,6 +208,18 @@ export class LocalProviderPreferences {
         ProviderIdSchema.parse(next.defaultProviderId), next.defaultModelId,
       )) throw new Error("Default provider model is unavailable");
     }
+  }
+  private async validateIntroducedVisibility(
+    providerId: string, savedIds: string[] | undefined, modelIds: string[],
+  ): Promise<void> {
+    // Saved references remain readable and removable if a provider disconnects.
+    const saved = new Set(savedIds);
+    const introduced = modelIds.filter((model) => !saved.has(model));
+    if (introduced.length === 0) return;
+    const id = ProviderIdSchema.parse(providerId);
+    const declared = await Promise.all(introduced.map((model) => this.options.providers.getModel(id, model)));
+    if (declared.some((model) => model === null))
+      throw new Error("Provider model visibility names an unavailable model");
   }
   private async requireWorkspace(workspaceId?: WorkspaceId): Promise<LocalWorkspaceGrant> {
     const grant = await this.options.getWorkspace(workspaceId);

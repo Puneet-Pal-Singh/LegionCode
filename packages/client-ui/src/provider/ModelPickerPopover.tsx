@@ -72,6 +72,7 @@ export interface ModelPickerPopoverProps {
   ) => Promise<ProviderModelOption[]>;
   onEnsureSelectedProviderModels?: (providerId: string) => Promise<unknown>;
   onRefreshSelectedProviderModels?: (providerId: string) => Promise<void>;
+  hasSavedProviders?: boolean;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
@@ -246,6 +247,7 @@ export function ModelPickerPopover({
   reasoning: nativeReasoning,
   onLoadMoreSelectedProviderModels,
   onEnsureSelectedProviderModels,
+  hasSavedProviders,
   onConnectProvider,
   onManageAgents,
   onManageModels,
@@ -331,10 +333,12 @@ export function ModelPickerPopover({
     ? reasoning.value
     : "default";
   const loadingLabel = isHydratingVisibleModels ? "Loading selected models…" : "Loading models…";
+  const needsProvider = connectedProviderIds.size === 0 &&
+    (policy.isByokFirstProduction || !providerModels[AXIS_PROVIDER_ID]?.length);
   const triggerLabel = isLoading
     ? loadingLabel
-    : compactModelLabel ?? (policy.isByokFirstProduction && connectedProviderIds.size === 0
-      ? "Connect Provider"
+    : compactModelLabel ?? (needsProvider
+      ? hasSavedProviders ? "Saved providers" : "Connect Provider"
       : "Select model");
   const modelEffortLabel = !isLoading && effort !== "default" ? formatEffort(effort) : null;
   const tooltipLabel = isLoading ? loadingLabel : activeModelLabel ?? triggerLabel;
@@ -574,8 +578,10 @@ export function ModelPickerPopover({
                         <p className="px-2 py-3 text-zinc-400">
                           {searchQuery.trim()
                             ? "No models match your search."
-                            : policy.isByokFirstProduction && connectedProviderIds.size === 0
-                              ? "Connect an API provider to choose models."
+                            : needsProvider
+                              ? hasSavedProviders
+                                ? "Open saved providers to reconnect and load models."
+                                : "Connect an API provider to choose models."
                               : "No models available yet."}
                         </p>
                       ) : null}
@@ -709,8 +715,8 @@ export function ModelPickerPopover({
                     className="ui-popover-item w-auto! disabled:opacity-50"
                     disabled={selecting}
                     onClick={() => openSettings(onConnectProvider)}
-                    aria-label="Connect provider"
-                    title="Connect an API provider"
+                    aria-label={hasSavedProviders ? "Manage saved providers" : "Connect provider"}
+                    title={hasSavedProviders ? "Manage saved providers" : "Connect an API provider"}
                   >
                     <Plus size={15} aria-hidden="true" />
                   </button>

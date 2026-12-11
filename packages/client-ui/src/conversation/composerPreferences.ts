@@ -3,7 +3,7 @@ import { preferenceStore } from "../settings/preferenceStore.js";
 
 const schema = z.object({
   plainTextComposer: z.boolean().catch(true),
-  showContextWindowUsage: z.boolean().catch(true),
+  showContextWindowUsage: z.boolean().catch(false),
   sendShortcut: z.enum(["enter", "modifier_enter"]).catch("enter"),
   followUpBehavior: z.enum(["queue", "steer"]).catch("queue"),
 });

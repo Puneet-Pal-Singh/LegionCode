@@ -38,7 +38,7 @@ export function ComposerSettingsSection({
 
         <PreferenceSwitchRow
           label="Show context window usage"
-          description="Show the usage ring and context details."
+          description="Show how close the current chat is to its context limit."
           checked={preferences.showContextWindowUsage}
           onCheckedChange={(checked) =>
             onChange({ showContextWindowUsage: checked })

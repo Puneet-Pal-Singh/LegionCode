@@ -22,7 +22,7 @@ export function WebComposerWorkspaceBar({
     <ComposerWorkspaceBar
       scopeKey={scopeKey}
       project={{
-        label: projectName || "Select project",
+        label: projectName || "Choose project",
         onOpen: onProjectClick,
         unavailableReason: projectUnavailableReason,
       }}
@@ -35,10 +35,6 @@ export function WebComposerWorkspaceBar({
         },
         { value: "cloud" },
       ]}
-      cloudEnvironment={{
-        label: "Environment",
-        unavailableReason: "Cloud environment setup is not available yet.",
-      }}
       disabledReason={disabledReason}
     />
   );
