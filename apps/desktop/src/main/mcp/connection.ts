@@ -9,22 +9,26 @@ export class McpProblem extends Error {}
 
 function connectOptions(config: Configuration, signal: AbortSignal) {
   const secrets = new Set<string>();
-  function expand(template: string) {
-    return template.replace(variable, (_, first, fallback, second) => {
+  const sensitive = /token|password|secret|key|auth|credential|passwd|cookie|pin/i;
+  function expand(template: string, envName?: string) {
+    return template.replace(variable, (reference, first, fallback, second) => {
       const key = first ?? second;
       const resolved = (Object.hasOwn(process.env, key) && process.env[key]) || fallback;
       if (resolved === undefined)
         throw new McpProblem(`Set ${key} before launching Desktop or supply the value in this server’s settings.`);
-      secrets.add(resolved);
+      // A standalone process switch follows the same rule as a literal value.
+      // Keep credentials, headers and parts of interpolated strings protected.
+      if (!envName || reference !== template || sensitive.test(key) || sensitive.test(envName) ||
+          !/^(?:[0-9]{1,5}|true|false|off|on)$/i.test(resolved)) secrets.add(resolved);
       return resolved;
     });
   }
   function values(entries: Record<string, string>) {
     return Object.fromEntries(Object.entries(entries).map(([key, template]) => {
-      const value = expand(template);
+      const value = expand(template, config.type === "stdio" ? key : undefined);
       // Avoid treating short non-sensitive process switches (e.g. DEBUG=1)
       // as substrings of every tool schema.
-      if (config.type === "http" || value.length >= 6 || /token|password|secret|key|auth/i.test(key))
+      if (config.type === "http" || value.length >= 6 || sensitive.test(key))
         secrets.add(value);
       if (/^Bearer /i.test(value)) secrets.add(value.slice(7));
       return [key, value];
@@ -45,7 +49,7 @@ function connectOptions(config: Configuration, signal: AbortSignal) {
     }
     // SDK adds its minimal OS allowlist. Never inherit Desktop's full environment.
     const transport = new StdioClientTransport({
-      command: expand(config.command), args: config.args.map(expand), env: values(config.env),
+      command: expand(config.command), args: config.args.map(arg => expand(arg)), env: values(config.env),
       cwd: tmpdir(), stderr: "ignore", maxBufferSize: 1024 * 1024,
     });
     return { transport, redact };
