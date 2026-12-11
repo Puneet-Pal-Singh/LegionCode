@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useCallback, useContext, useState } from "react";
+import { McpAccount } from "../mcp/account";
 import { McpDialog } from "../mcp/McpDialog";
 import type { ProviderId } from "@repo/shared-types";
 import { ChatInputBar, type ChatInputBarProps } from "@legioncode/client-ui";
@@ -26,7 +27,14 @@ export function WebChatInputBar({
   onModelSelect,
   ...props
 }: WebChatInputBarProps) {
-  const [mcpSession, openMcp] = useState<string | null>(null);
+  const account = useContext(McpAccount);
+  const [mcp, openMcp] = useState<{ session: string; serverId?: string } | null>(null);
+  // Typing a command never contacts a server. Select the endpoint first,
+  // then explicitly load and approve its operation in the existing dialog.
+  const servers = account?.servers;
+  const listServers = useCallback(async () => (servers ?? []).filter(s => s.enabled).map(s => ({
+    server: s.name, revision: s.id, tool: "browse", description: "Browse tools, prompts and resources",
+  })), [servers]);
   const preferences = useComposerPreferences();
   const { hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
     runId,
@@ -41,7 +49,15 @@ export function WebChatInputBar({
     <ChatInputBar
       {...props}
       {...providerControls}
-      onOpenMcp={() => openMcp(props.sessionId)}
+      onOpenMcp={() => openMcp({ session: props.sessionId })}
+      loadMcpTools={servers?.some(s => s.enabled) ? listServers : undefined}
+      onAttachMcpTool={({ revision }) => openMcp({ session: props.sessionId, serverId: revision })}
+      composerCommands={[
+        ...providerControls.composerCommands,
+        ...(props.composerCommands ?? []),
+        ...(props.onCompact ? [{ name: "compact", description: "Compact the active conversation", run: props.onCompact }] : []),
+        ...(props.onContextOpen ? [{ name: "usage-limits", description: "Show usage and context limits", run: props.onContextOpen }] : []),
+      ]}
       submissionUnavailableReason={props.submissionUnavailableReason ?? (needsProvider
         ? "Connect a provider to start." : undefined)}
       showSubmissionUnavailableNotice={props.showSubmissionUnavailableNotice ?? !needsProvider}
@@ -53,8 +69,8 @@ export function WebChatInputBar({
   return (
     <>
       {inputBar}
-      {!props.isHidden && mcpSession === props.sessionId && (
-        <McpDialog key={props.sessionId} close={() => openMcp(null)} attach={context => {
+      {!props.isHidden && mcp?.session === props.sessionId && (
+        <McpDialog key={props.sessionId} serverId={mcp.serverId} close={() => openMcp(null)} attach={context => {
           props.onChange(props.input ? props.input + "\n\n" + context : context);
           openMcp(null);
         }} />

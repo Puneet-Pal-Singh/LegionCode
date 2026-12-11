@@ -12,11 +12,11 @@ import { notice, useMcpRequest } from "./useMcpRequest";
 type Attach = (value: string) => void;
 type Result = Awaited<ReturnType<Catalog["execute"]>>;
 
-export function McpDialog({ close, attach }: { close: () => void; attach: Attach }) {
+export function McpDialog({ close, attach, serverId }: { serverId?: string; close: () => void; attach: Attach }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const account = useContext(McpAccount);
   const servers = account?.servers.filter(server => server.enabled) ?? [];
-  const [selection, select] = useState<McpServer>();
+  const [selection, select] = useState<McpServer | undefined>(() => servers.find(s => s.id === serverId));
   const server = selection && servers.includes(selection) ? selection : undefined;
   useLayoutEffect(() => {
     const element = dialog.current!;
