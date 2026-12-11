@@ -137,7 +137,18 @@ export interface RuntimeHookAuditAppender {
   ): Promise<void>;
 }
 
+export type RuntimeHookObservation =
+  | { eventName: "PermissionRequest"; permissionRequestId: string; toolName: string }
+  | { eventName: "PreToolUse"; toolCallId: string; toolName: string }
+  | { eventName: "PostToolUse"; toolCallId: string; toolName: string;
+      status: "completed" | "failed" | "declined" | "interrupted" }
+  | { eventName: "PreCompact"; mode: ContextCompactionMode }
+  | { eventName: "PostCompact"; mode: ContextCompactionMode; status: "completed" | "failed" }
+  | { eventName: "Stop"; status: "completed" | "failed" | "interrupted";
+      output: string; changedFiles: readonly string[] };
+
 export interface RuntimeHookTriggerInput {
+  readonly signal?: AbortSignal;
   readonly run: Run;
   readonly turn: Turn;
   readonly runAttemptId: RunAttemptId;
@@ -154,6 +165,7 @@ export interface RuntimeHookTriggerInput {
 export interface RuntimeHookOrchestrationPort {
   runSessionStart(input: RuntimeHookTriggerInput): Promise<void>;
   runUserPromptSubmit(input: RuntimeHookTriggerInput): Promise<void>;
+  observe?(input: RuntimeHookTriggerInput, event: RuntimeHookObservation): Promise<void>;
 }
 
 export type RuntimeLifecycleEventStore = LifecycleEventStore;

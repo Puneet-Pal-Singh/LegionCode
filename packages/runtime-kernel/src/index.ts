@@ -22,6 +22,7 @@ export {
   type RuntimeHookAuditEventType,
   type RuntimeHookOrchestrationPort,
   type RuntimeHookTriggerInput,
+  type RuntimeHookObservation,
   type ToolAuthorizationPort,
   type WorkerProtocolPort,
 } from "./ports.js";

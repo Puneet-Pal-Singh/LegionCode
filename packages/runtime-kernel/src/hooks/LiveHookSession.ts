@@ -1,0 +1,87 @@
+import { TurnDiffPayloadSchema, type LifecycleEvent, type EventId } from "@repo/platform-protocol";
+import type {
+  RuntimeHookAuditAppender, RuntimeHookOrchestrationPort, RuntimeHookTriggerInput,
+  RuntimeHookObservation,
+} from "../ports.js";
+
+type HookScope = Omit<RuntimeHookTriggerInput, "triggerEventId" | "auditAppender">;
+
+/** One live attempt only. Drafts, replay, recovery and model retries never attach. */
+export class LiveHookSession {
+  private changedFiles: string[] = [];
+  private lastEventId: EventId;
+
+  constructor(
+    private readonly port: RuntimeHookOrchestrationPort,
+    private readonly scope: HookScope,
+    private readonly auditAppender: RuntimeHookAuditAppender,
+    private readonly start: { sessionStart: LifecycleEvent; userPromptSubmit: LifecycleEvent },
+  ) {
+    this.lastEventId = start.userPromptSubmit.eventId;
+  }
+
+  async begin(): Promise<void> {
+    await this.port.runSessionStart(this.input(this.start.sessionStart.eventId));
+    this.scope.signal?.throwIfAborted();
+    await this.port.runUserPromptSubmit(this.input(this.start.userPromptSubmit.eventId));
+    this.scope.signal?.throwIfAborted();
+  }
+
+  async committed(event: LifecycleEvent): Promise<void> {
+    if (!this.port.observe || event.type.startsWith("hook.")) return;
+    this.lastEventId = event.eventId;
+    if (event.type === "turn.diff_updated") {
+      const diff = TurnDiffPayloadSchema.safeParse(event.payload.diff);
+      if (diff.success && diff.data.turnId === this.scope.turn.id) {
+        this.changedFiles = diff.data.files.flatMap(file =>
+          file.status === "unchanged" ? [] :
+          file.status === "renamed" && file.previousPath ? [file.previousPath, file.path] : [file.path]);
+      }
+      return;
+    }
+    const observation = describe(event);
+    if (observation) await this.port.observe(this.input(event.eventId), observation);
+  }
+
+  async stop(status: "completed" | "failed" | "interrupted", output: string): Promise<void> {
+    // Cleanup must be allowed to finish even when the model was interrupted.
+    await this.port.observe?.({ ...this.input(this.lastEventId), signal: undefined }, {
+      eventName: "Stop", status, output, changedFiles: this.changedFiles,
+    });
+  }
+
+  private input(triggerEventId: EventId): RuntimeHookTriggerInput {
+    return { ...this.scope, auditAppender: this.auditAppender, triggerEventId };
+  }
+}
+
+function describe(event: LifecycleEvent): RuntimeHookObservation | undefined {
+  switch (event.type) {
+    case "tool_call.started":
+      return { eventName: "PreToolUse", toolName: event.payload.toolName, toolCallId: event.toolCallId };
+    case "tool_call.completed":
+    case "tool_call.failed":
+    case "tool_call.interrupted":
+    case "tool_call.declined":
+      if (!event.payload.toolName) return;
+      return {
+        eventName: "PostToolUse", toolName: event.payload.toolName, toolCallId: event.toolCallId,
+        status: event.type === "tool_call.completed" ? "completed" :
+          event.type === "tool_call.failed" ? "failed" :
+          event.type === "tool_call.declined" ? "declined" : "interrupted",
+      };
+    case "approval.requested": {
+      const metadata = event.payload.metadata;
+      const toolName = metadata && typeof metadata === "object" && !Array.isArray(metadata)
+        ? metadata.toolName : undefined;
+      if (typeof toolName !== "string" || !toolName) return;
+      return { eventName: "PermissionRequest", permissionRequestId: event.approvalId, toolName };
+    }
+    case "context_compaction.started":
+      return { eventName: "PreCompact", mode: event.payload.mode };
+    case "context_compaction.completed":
+    case "context_compaction.failed":
+      return { eventName: "PostCompact", mode: event.payload.mode,
+        status: event.type === "context_compaction.completed" ? "completed" : "failed" };
+  }
+}
