@@ -333,9 +333,11 @@ export function ModelPickerPopover({
     ? reasoning.value
     : "default";
   const loadingLabel = isHydratingVisibleModels ? "Loading selected models…" : "Loading models…";
+  const needsProvider = connectedProviderIds.size === 0 &&
+    (policy.isByokFirstProduction || !providerModels[AXIS_PROVIDER_ID]?.length);
   const triggerLabel = isLoading
     ? loadingLabel
-    : compactModelLabel ?? (policy.isByokFirstProduction && connectedProviderIds.size === 0
+    : compactModelLabel ?? (needsProvider
       ? hasSavedProviders ? "Saved providers" : "Connect Provider"
       : "Select model");
   const modelEffortLabel = !isLoading && effort !== "default" ? formatEffort(effort) : null;
@@ -576,8 +578,10 @@ export function ModelPickerPopover({
                         <p className="px-2 py-3 text-zinc-400">
                           {searchQuery.trim()
                             ? "No models match your search."
-                            : policy.isByokFirstProduction && connectedProviderIds.size === 0
-                              ? "Connect an API provider to choose models."
+                            : needsProvider
+                              ? hasSavedProviders
+                                ? "Open saved providers to reconnect and load models."
+                                : "Connect an API provider to choose models."
                               : "No models available yet."}
                         </p>
                       ) : null}
