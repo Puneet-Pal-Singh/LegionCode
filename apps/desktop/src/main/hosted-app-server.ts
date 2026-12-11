@@ -1,5 +1,6 @@
 import { AppServerResponseSchema } from "@legioncode/app-server/protocol";
 import { AppServerTransportError, createAppServerHttpTransport } from "@legioncode/sdk";
+import { WorkspaceScopeIdSchema } from "@repo/platform-protocol";
 import {
   HostedRequestSchema,
   HostedRequestResultSchema,
@@ -25,6 +26,16 @@ export class DesktopHostedAppServer {
     const input = HostedRequestSchema.parse(value);
     const request = parseHostedEnvelope(input.serializedEnvelope);
     const expectedWorkspaceId = input.scope.expectedWorkspaceId;
+    switch (request.method) {
+      case "harness/connections/list":
+      case "harness/setup":
+      case "harness/status":
+      case "harness/models":
+        if (request.params.workspaceId !== expectedWorkspaceId || !WorkspaceScopeIdSchema.safeParse(expectedWorkspaceId).success) {
+          throw new Error("Hosted agent settings require the current workspace");
+        }
+        break;
+    }
     let metadata: HostedResponseMetadata | null = null;
     let invalidMetadata = false;
     if (this.pending.has(input.requestId) || this.pending.size >= 64) throw new Error("Hosted request is already pending or unavailable");
