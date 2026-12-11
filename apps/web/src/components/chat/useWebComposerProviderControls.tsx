@@ -4,6 +4,7 @@ import {
   AXIS_PROVIDER_ID,
   canShowProviderInPrimaryUi,
 } from "@repo/shared-types";
+import { dispatchOpenSettingsDialog } from "../../lib/settings-dialog-events.js";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import { findCredentialByProviderId } from "../../lib/provider-helpers.js";
 import { ProviderDialog, ModelPickerPopover } from "../provider/index.js";
@@ -201,12 +202,8 @@ export function useWebComposerProviderControls({
               ensureProviderModelsFresh(providerId)
             }
             onRefreshSelectedProviderModels={refreshProviderModels}
-            onConnectProvider={() => {
-              setProviderDialogInitialTab("available");
-              setProviderDialogInitialView("default");
-              setProviderDialogVariant("connect-only");
-              setShowProviderDialog(true);
-            }}
+            onConnectProvider={() => dispatchOpenSettingsDialog("connect")}
+            onManageAgents={() => dispatchOpenSettingsDialog("agents")}
             onManageModels={() => {
               setProviderDialogInitialTab("connected");
               setProviderDialogInitialView("manage-models");

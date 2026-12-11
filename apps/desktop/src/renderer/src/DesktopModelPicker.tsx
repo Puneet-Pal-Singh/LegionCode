@@ -378,6 +378,7 @@ export function useDesktopModelPicker(
 export function DesktopModelPicker({
   controls,
   onConnectProvider,
+  onManageAgents,
   onManageModels,
   onModelSwitchWarning,
   disabled = false,
@@ -385,6 +386,7 @@ export function DesktopModelPicker({
 }: {
   controls: ReturnType<typeof useDesktopModelPicker>;
   onConnectProvider: () => void;
+  onManageAgents?: () => void;
   onManageModels: () => void;
   onModelSwitchWarning?: () => void;
   disabled?: boolean;
@@ -414,6 +416,7 @@ export function DesktopModelPicker({
       onEnsureSelectedProviderModels={controls.ensureModels}
       onRefreshSelectedProviderModels={controls.refreshModels}
       onConnectProvider={onConnectProvider}
+      onManageAgents={onManageAgents}
       onManageModels={onManageModels}
       isLoading={controls.loading}
     />

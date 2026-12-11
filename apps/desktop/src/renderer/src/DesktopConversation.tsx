@@ -42,6 +42,7 @@ interface Props {
   execution: DesktopExecutionAvailability;
   environmentId: string | null;
   onConnectProvider: () => void;
+  onManageAgents?: () => void;
   onManageModels: () => void;
   providerRevision: number;
   configurationOptions: LocalTurnConfigurationOptions | null;
@@ -81,6 +82,7 @@ function SelectedConversation({
   execution,
   environmentId,
   onConnectProvider,
+  onManageAgents,
   onManageModels,
   providerRevision,
   configurationOptions,
@@ -361,6 +363,7 @@ function SelectedConversation({
                   : undefined
               }
               onConnectProvider={onConnectProvider}
+              onManageAgents={onManageAgents}
               onManageModels={onManageModels}
               providerRevision={providerRevision}
               configurationOptions={configurationOptions}

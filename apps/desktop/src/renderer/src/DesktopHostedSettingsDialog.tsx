@@ -1,8 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { WorkspaceScopeIdSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArchivedChatsSettingsView,
   ComposerSettingsSection,
   HooksSettingsView,
+  HarnessConnectionSettings,
+  useCloudHarnessConnectionLoader,
   SharedProviderDialog,
   SharedSettingsDialog,
   updateComposerPreferences,
@@ -15,6 +19,16 @@ import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 
 type ArchivedClient = Pick<AppServerClient, "listArchivedSessions" | "unarchiveSession" | "deleteArchivedSession">;
+type AgentTarget = {
+  client: AppServerClient;
+  workspaceId: HarnessStatusRequest["workspaceId"];
+  accountKey: string;
+};
+type AgentHandshake = { target: AgentTarget; attempt: number } & (
+  | { state: "ready"; scope: HarnessStatusRequest }
+  | { state: "error" }
+);
+
 export interface DesktopHostedSettingsDialogProps {
   readonly open: boolean;
   readonly active: boolean;
@@ -23,6 +37,8 @@ export interface DesktopHostedSettingsDialogProps {
   readonly hostedAccount: DesktopHostedAccountControls;
   /** Account-scoped hosted client, independent of the selected provider workspace. */
   readonly client: ArchivedClient | null;
+  readonly workspaceClient?: AppServerClient | null;
+  readonly workspaceId?: string | null;
   readonly initialSection?: SettingsSection;
   readonly providerDialogVariant?: "connect-only" | "manage-models-only" | null;
   readonly onSessionsChanged?: () => void | Promise<void>;
@@ -30,22 +46,87 @@ export interface DesktopHostedSettingsDialogProps {
 
 /** Shared settings presentation over hosted commands; local keys are never consulted. */
 export function DesktopHostedSettingsDialog({ open, active, onClose, provider, hostedAccount,
-  client, initialSection = "general", providerDialogVariant, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
+  client, workspaceClient = null, workspaceId = null, initialSection = "general", providerDialogVariant, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
   const preferences = useComposerPreferences();
   const isOpen = open && active;
-  if (providerDialogVariant) return <SharedProviderDialog
+  const [container] = useState(() => document.createElement("div"));
+  const [attached, setAttached] = useState(false);
+  const [handshake, setHandshake] = useState<AgentHandshake | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const snapshot = hostedAccount.snapshot;
+  const accountKey = snapshot?.state === "signed_in" && snapshot.account
+    ? JSON.stringify([snapshot.target, snapshot.account.id, snapshot.generation])
+    : null;
+  const target = useMemo<AgentTarget | null>(() => {
+    const workspace = WorkspaceScopeIdSchema.safeParse(workspaceId);
+    return accountKey && workspaceClient && workspace.success
+      ? { client: workspaceClient, workspaceId: workspace.data, accountKey }
+      : null;
+  }, [accountKey, workspaceClient, workspaceId]);
+  const result = handshake && handshake.target === target && handshake.attempt === attempt ? handshake : null;
+  const scope = result?.state === "ready" ? result.scope : null;
+  const agentsActive = attached && isOpen && !providerDialogVariant;
+  const mountAgents = useCallback((slot: HTMLDivElement | null) => {
+    if (slot) slot.appendChild(container);
+    else container.remove();
+    setAttached(Boolean(slot));
+  }, [container]);
+  useEffect(() => {
+    // Keep a confirmed scope while the panel is hidden so a pending setup can settle.
+    if (!agentsActive || !target || scope) return;
+    let current = true;
+    void target.client.initialize().then((initialization) => {
+      if (!current) return;
+      if (initialization.environment !== "hosted" || !initialization.environmentId) {
+        setHandshake({ target, attempt, state: "error" });
+        return;
+      }
+      setHandshake({ target, attempt, state: "ready", scope: {
+        workspaceId: target.workspaceId,
+        environmentId: initialization.environmentId,
+      } });
+    }).catch(() => { if (current) setHandshake({ target, attempt, state: "error" }); });
+    return () => { current = false; };
+  }, [agentsActive, attempt, scope, target]);
+  const loadConnections = useCloudHarnessConnectionLoader(target?.client ?? null, scope);
+  const agents = createPortal(target && scope ? (
+    <HarnessConnectionSettings
+      key={JSON.stringify([target.accountKey, scope.workspaceId, scope.environmentId])}
+      client={target.client}
+      scope={scope}
+      placement="cloud"
+      active={agentsActive}
+      loadConnections={loadConnections}
+    />
+  ) : result?.state === "error" ? (
+    <div className="grid gap-3 text-sm">
+      <p role="alert">Cloud agent settings could not connect to this workspace.</p>
+      <button type="button" className="ui-popover-item justify-self-start" onClick={() => setAttempt((value) => value + 1)}>
+        Try again
+      </button>
+    </div>
+  ) : (
+    <p role="status" className="text-sm text-zinc-400">
+      {target ? "Loading Cloud agent settings…" : accountKey
+        ? "Open a Cloud workspace to manage its agent connections."
+        : "Sign in to manage Cloud agent connections."}
+    </p>
+  ), container);
+  if (providerDialogVariant) return <>{agents}<SharedProviderDialog
     isOpen={isOpen}
     onClose={onClose}
     variant={providerDialogVariant}
     provider={provider}
     recoveryAdvice={(message) => ({ message: message ?? "Hosted provider configuration is unavailable.",
       remediation: "Check your hosted account and workspace access, then reconnect or select a provider." })}
-  />;
-  return <SharedSettingsDialog
+  /></>;
+  return <>{agents}<SharedSettingsDialog
     isOpen={isOpen}
     onClose={onClose}
     initialSection={initialSection}
     provider={provider}
+    agentConnections={<div ref={mountAgents} />}
+    agentSetupAvailable={target !== null}
     generalScopeDescription="Provider connections and model visibility belong to the selected hosted workspace. Keys saved on this computer are not uploaded to Cloud."
     composerSettings={<>
       <DesktopHostedAccount controls={hostedAccount} />
@@ -54,7 +135,7 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     archivedContent={<HostedArchivedSettings client={client} account={hostedAccount}
       enabled={isOpen} onSessionsChanged={onSessionsChanged} />}
     hooksContent={<HooksSettingsView unavailableReason="Hook definition management is not connected in Desktop Cloud settings. This panel does not enable or execute hooks." />}
-  />;
+  /></>;
 }
 
 interface ArchiveScope {

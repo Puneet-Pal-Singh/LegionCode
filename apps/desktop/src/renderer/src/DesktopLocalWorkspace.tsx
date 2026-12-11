@@ -83,7 +83,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [threadLoadState, setThreadLoadState] =
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
-  const [settingsTarget, setSettingsTarget] = useState<"general" | "connect-only" | "manage-models-only" | null>(null);
+  const [settingsTarget, setSettingsTarget] = useState<"general" | "connect" | "agents" | "manage-models-only" | null>(null);
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
   const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
@@ -1055,7 +1055,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               projectChangeUnavailableReason={projectChangeUnavailableReason}
               onProjectClick={() => void chooseWorkspace()}
               execution={workspaceAvailability.execution}
-              onConnectProvider={() => setSettingsTarget("connect-only")}
+              onConnectProvider={() => setSettingsTarget("connect")}
+              onManageAgents={() => setSettingsTarget("agents")}
               onManageModels={() => setSettingsTarget("manage-models-only")}
               providerRevision={providerRevision}
               configurationOptions={turnConfigurationOptions}
@@ -1116,7 +1117,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                     ? "Open or create a task to send your message."
                     : workspaceAvailability.execution.reason
                   : "Choose or restore a project to send your message."}
-                onConnectProvider={() => setSettingsTarget("connect-only")}
+                onConnectProvider={() => setSettingsTarget("connect")}
+                onManageAgents={() => setSettingsTarget("agents")}
                 onManageModels={() => setSettingsTarget("manage-models-only")}
                 providerRevision={providerRevision}
                 configurationOptions={turnConfigurationOptions}
@@ -1149,7 +1151,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       <DesktopSettingsDialog
         open={active && settingsTarget !== null}
         hostedAccount={hostedAccount}
-        providerDialogVariant={settingsTarget === "general" ? null : settingsTarget}
+        initialSection={settingsTarget === "agents" || settingsTarget === "connect" ? settingsTarget : "general"}
+        providerDialogVariant={settingsTarget === "manage-models-only" ? settingsTarget : null}
         onUnarchiveThread={unarchiveThread}
         onClose={() => {
           setSettingsTarget(null);

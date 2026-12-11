@@ -1,10 +1,10 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   HarnessConnectionSettings,
   OpenCodeGoAllowance,
   SharedSettingsDialog,
-  type HarnessConnectionLoader,
+  useCloudHarnessConnectionLoader,
   type HarnessConnectionSettingsProps,
 } from "@legioncode/client-ui";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
@@ -47,48 +47,14 @@ export function SettingsDialog({
   onClose,
 }: SettingsDialogProps) {
   const store = useProviderStore(runId, undefined, workspaceId);
-  // Retain an in-flight setup's identity when General is hidden or closed.
+  // Retain an in-flight setup's identity when agent settings are hidden or closed.
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
   const [harnessAttached, setHarnessAttached] = useState(false);
-  const harnessWorkspaceId = harnessScope?.workspaceId;
-  const harnessEnvironmentId = harnessScope?.environmentId;
-  const loadHarnessConnections = useMemo((): HarnessConnectionLoader | undefined => {
-    const client = harnessClient;
-    const list = client?.listHarnessConnections;
-    if (!client || !list || !harnessAccountId || !harnessWorkspaceId || !harnessEnvironmentId) return undefined;
-    return async (scope) => {
-      if (scope.placement !== "cloud" || scope.workspaceId !== harnessWorkspaceId ||
-          scope.environmentId !== harnessEnvironmentId) {
-        throw new Error("Cloud connection inventory scope changed");
-      }
-      const result = await list.call(client, {
-        workspaceId: scope.workspaceId,
-        environmentId: scope.environmentId,
-        harness: scope.harness,
-      });
-      if (result.workspaceId !== scope.workspaceId || result.environmentId !== scope.environmentId ||
-          result.harness !== scope.harness) {
-        throw new Error("Cloud connection inventory scope changed");
-      }
-      if (result.availability === "unavailable") {
-        return {
-          scope,
-          availability: "unavailable",
-          reason: result.reason ?? "Cloud connections are unavailable for this harness.",
-        };
-      }
-      return {
-        scope,
-        connections: result.connections.filter((connection) => connection.status === "saved").map((connection) => ({
-          connectionId: connection.connectionId,
-          label: connection.label,
-          provider: connection.providerId,
-          authKind: connection.credentialKind,
-        })),
-      };
-    };
-  }, [harnessAccountId, harnessClient, harnessEnvironmentId, harnessWorkspaceId]);
+  const loadHarnessConnections = useCloudHarnessConnectionLoader(
+    harnessAccountId ? harnessClient : null,
+    harnessScope,
+  );
   const mountHarnessSettings = useCallback((slot: HTMLDivElement | null) => {
     if (slot) slot.appendChild(harnessContainer);
     else if (harnessContainer.parentNode === harnessSlot.current) harnessContainer.remove();
@@ -115,7 +81,8 @@ export function SettingsDialog({
         initialSection={initialSection}
         provider={providerSettingsAdapter(store)}
         isProviderVisible={isProviderVisible}
-        generalContent={
+        agentSetupAvailable={Boolean(harnessClient && harnessScope && harnessAccountId)}
+        agentConnections={
           <>
             <div ref={mountHarnessSettings} />
             {harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota &&

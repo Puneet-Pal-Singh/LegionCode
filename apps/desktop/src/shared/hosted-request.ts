@@ -88,6 +88,7 @@ const HOSTED_METHODS: ReadonlySet<AppServerRequest["method"]> = new Set([
   "provider/credentials/connect", "provider/credentials/update", "provider/credentials/disconnect",
   "provider/credentials/validate",
   "media/readImage",
+  "harness/connections/list", "harness/setup", "harness/status", "harness/models",
 ]);
 
 /** These are the existing hosted ingress hints, derived only from a validated method. */

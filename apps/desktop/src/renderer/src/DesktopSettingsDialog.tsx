@@ -89,6 +89,14 @@ export function DesktopSettingsDialog({
               : null
           }
           placement="local"
+          runtimeSetup={build.platform === "darwin" ? (
+            <details className="group rounded-lg border ui-muted-divider">
+              <summary className="cursor-pointer px-4 py-3 font-medium">Codex setup on this Mac</summary>
+              <div className="border-t ui-muted-divider p-3">
+                <DesktopCodexOnboarding arch={build.arch} />
+              </div>
+            </details>
+          ) : undefined}
           active={harnessAttached && open && ready && !providerDialogVariant}
         />,
         harnessContainer,
@@ -106,11 +114,12 @@ export function DesktopSettingsDialog({
           onClose={onClose}
           initialSection={initialSection}
           provider={provider}
+          agentSetupAvailable={build.platform === "darwin" || Boolean(currentHarnessScope)}
+          agentConnections={<div ref={mountHarnessSettings} />}
           generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and protected credentials stay in protected storage."
           composerSettings={
             <>
               <DesktopHostedAccount controls={hostedAccount} />
-              <div ref={mountHarnessSettings} />
               <ComposerSettingsSection
                 preferences={preferences}
                 onChange={updateComposerPreferences}

@@ -4,10 +4,11 @@ import type { useDesktopHostedProviderSettings } from "./useDesktopHostedProvide
 
 const policy = createProviderProductPolicy("production");
 
-export function DesktopHostedModelPicker({ controls, disabled = false, onConnectProvider, onManageModels }: {
+export function DesktopHostedModelPicker({ controls, disabled = false, onConnectProvider, onManageAgents, onManageModels }: {
   controls: ReturnType<typeof useDesktopHostedProviderSettings>;
   disabled?: boolean;
   onConnectProvider: () => void;
+  onManageAgents?: () => void;
   onManageModels: () => void;
 }) {
   const { provider, picker } = controls;
@@ -28,6 +29,7 @@ export function DesktopHostedModelPicker({ controls, disabled = false, onConnect
     onEnsureSelectedProviderModels={picker.ensureModels}
     onRefreshSelectedProviderModels={picker.refreshModels}
     onConnectProvider={onConnectProvider}
+    onManageAgents={onManageAgents}
     onManageModels={onManageModels}
     isLoading={provider.status === "loading"}
     disabled={disabled || provider.status !== "ready"}

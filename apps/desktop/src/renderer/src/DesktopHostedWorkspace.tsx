@@ -154,7 +154,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const [rightOpen, setRightOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [settings, setSettings] = useState<"general" | "connect-only" | "manage-models-only" | null>(null);
+  const [settings, setSettings] = useState<"general" | "connect" | "agents" | "manage-models-only" | null>(null);
   const [review, setReview] = useState<{ key: string; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -238,7 +238,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     { key: draftKey, revision: draftRevisions.current.get(draftKey) ?? 0, imageDraft,
       images: outgoing.imageAttachments?.map((image) => image.id) ?? [], input: draft.input,
       annotationIds, browserDraft: browserDrafts.draft, moveBrowserDraft: browserDrafts.move });
-  const connectProvider = () => setSettings("connect-only");
+  const connectProvider = () => setSettings("connect");
+  const manageAgents = () => setSettings("agents");
   const manageModels = () => setSettings("manage-models-only");
   const metadataReads = useRef<{ owner: string | null; seen: Set<string> }>({ owner: accountKey, seen: new Set() });
   if (metadataReads.current.owner !== accountKey) metadataReads.current = { owner: accountKey, seen: new Set() };
@@ -326,7 +327,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                   workspaceBar={layout === "hero" ? renderWorkspaceBar() : undefined}
                   configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}
                   busy={controller.isSubmitting || controller.isStopping || controller.canStop} canStop={controller.canStop} onStop={controller.stop}
-                  onConnectProvider={connectProvider} onManageModels={manageModels}
+                  onConnectProvider={connectProvider} onManageAgents={manageAgents} onManageModels={manageModels}
                   unavailableReason={pendingDelivery ? "Confirm the unchanged queued input before sending another."
                     : !controller.canSubmit && !canFollowUp ? "Read the current cloud task's saved status before sending." : undefined}
                   onFollowUpSubmit={canFollowUp ? (outgoing, selection, delivery, annotationIds) => {
@@ -344,7 +345,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                 <DesktopHostedComposer draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
                   configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}
-                  onConnectProvider={connectProvider} onManageModels={manageModels}
+                  onConnectProvider={connectProvider} onManageAgents={manageAgents} onManageModels={manageModels}
                   unavailableReason={!binding ? "Connect your hosted account before sending."
                     : session ? "This saved task needs a valid hosted run. Choose another task or start a new chat."
                     : !workspaceId ? "Choose a hosted project before sending."
@@ -373,7 +374,9 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     </PickerModal> : null}
     <DesktopHostedSettingsDialog open={active && settings !== null} active={active}
       onClose={() => setSettings(null)} provider={provider.provider} hostedAccount={account}
-      client={metadataClient} providerDialogVariant={settings === "general" ? null : settings}
+      client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
+      initialSection={settings === "agents" || settings === "connect" ? settings : "general"}
+      providerDialogVariant={settings === "manage-models-only" ? settings : null}
       onSessionsChanged={sessions.reload} />
   </>;
 }

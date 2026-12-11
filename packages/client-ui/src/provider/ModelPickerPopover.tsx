@@ -70,6 +70,7 @@ export interface ModelPickerPopoverProps {
   onEnsureSelectedProviderModels?: (providerId: string) => Promise<unknown>;
   onRefreshSelectedProviderModels?: (providerId: string) => Promise<void>;
   onConnectProvider: () => void;
+  onManageAgents?: () => void;
   onManageModels: () => void;
   isLoading?: boolean;
   disabled?: boolean;
@@ -286,6 +287,7 @@ export function ModelPickerPopover({
   onLoadMoreSelectedProviderModels,
   onEnsureSelectedProviderModels,
   onConnectProvider,
+  onManageAgents,
   onManageModels,
   isLoading = false,
   disabled = false,
@@ -637,6 +639,15 @@ export function ModelPickerPopover({
                 : `min(24rem, ${popoverPosition.maxHeight}px)`,
             }}
           >
+            {onManageAgents ? (
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b ui-muted-divider px-3 py-2">
+                <span className="text-xs font-medium text-zinc-300">LegionCode Native</span>
+                <button type="button" className="ui-popover-item px-2 py-1 text-xs"
+                  onClick={() => { setIsOpen(false); onManageAgents(); }}>
+                  Coding agents
+                </button>
+              </div>
+            ) : null}
             {!isLoading && (
               <>
                 <div className="shrink-0 border-b border-neutral-800 p-2">
@@ -928,7 +939,7 @@ export function ModelPickerPopover({
                     }}
                     className="flex size-9 items-center justify-center rounded-md text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
                     aria-label="Connect provider"
-                    title="Connect provider"
+                    title="Connect an API provider"
                   >
                     <Plus size={15} />
                   </button>
