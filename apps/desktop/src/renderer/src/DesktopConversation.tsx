@@ -22,6 +22,7 @@ import { harnessLabels } from "@legioncode/client-ui";
 import type { Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
+import { useDesktopThreadInputs } from "./useDesktopThreadInputs";
 import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
 import {
@@ -42,6 +43,7 @@ interface Props {
   client: AppServerClient;
   thread: Thread;
   execution: DesktopExecutionAvailability;
+  threadInputsAvailable: boolean;
   environmentId: string | null;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
@@ -80,6 +82,7 @@ function SelectedConversation({
   client,
   thread,
   execution,
+  threadInputsAvailable,
   environmentId,
   onConnectProvider,
   onManageAgents,
@@ -156,6 +159,13 @@ function SelectedConversation({
         : conversation.submissionUnavailableReason ??
           (agent.changing ? "Saving the agent selection…" : undefined) ??
           routeUnavailable ?? undefined);
+
+  const inputs = useDesktopThreadInputs({
+    client, thread, conversation,
+    enabled: threadInputsAvailable && showAgentSelection,
+    editable: active && !isApprovalVisible && !unavailableReason && !conversation.interrupting &&
+      !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
+  });
 
   const admittedConfiguration =
     admission?.userMessage.type === "user_message" &&
@@ -334,7 +344,9 @@ function SelectedConversation({
                 {agent.changeError ? <span role="alert">{agent.changeError}</span> : null}
               </section>
             ) : null}
+            {inputs.panel}
             <DesktopComposer
+              canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar
                   localMachine={localMachine}
@@ -364,8 +376,9 @@ function SelectedConversation({
               providerReady={providerReady}
               busy={execution.available && conversation.executionActive}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={(prompt, configuration, provider, images) => {
+              onSubmit={(prompt, configuration, provider, images, delivery) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
+                if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
                 return conversation.submit(prompt, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
