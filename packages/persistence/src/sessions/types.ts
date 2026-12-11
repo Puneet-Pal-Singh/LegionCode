@@ -215,7 +215,14 @@ export interface ListSessionsResult {
   sessions: SessionRecord[];
 }
 
+export type SessionScopeLookup =
+  | { sessionId: string; includeArchived?: boolean }
+  | { threadId: string };
+export type SessionScope = Pick<SessionRecord,
+  "id" | "userId" | "workspaceId" | "threadId" | "taskId" | "repository" | "activeRunId">;
+
 export interface TranscriptRepository {
+  findSessionScope(userId: string, lookup: SessionScopeLookup): Promise<SessionScope | null>;
   ensureSession(input: EnsureTranscriptSessionInput): Promise<SessionRecord>;
   updateSessionStatus(input: {
     userId: string;

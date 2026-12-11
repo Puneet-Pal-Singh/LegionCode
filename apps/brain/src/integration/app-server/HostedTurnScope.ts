@@ -66,12 +66,9 @@ async function reserve(
       );
     const session = await withTranscriptRepository(
       env,
-      async (repository) =>
-        (await repository.listSessions(scope.userId, params.sessionId)).sessions.find(
-          (candidate) => candidate.id === params.sessionId,
-        ) ?? null,
+      (repository) => repository.findSessionScope(scope.userId, { sessionId: params.sessionId }),
     );
-    if (!session)
+    if (!session || session.id !== params.sessionId || session.userId !== scope.userId)
       throw new AppServerOperationError(
         404,
         "not_found",

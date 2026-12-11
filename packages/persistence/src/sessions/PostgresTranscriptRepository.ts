@@ -18,6 +18,8 @@ import type {
   LegacyHistoryImportRecord,
   LegacyHistoryImportResult,
   SessionRecord,
+  SessionScope,
+  SessionScopeLookup,
   TaskRecord,
   TranscriptMessagePartRecord,
   TranscriptMessagePartType,
@@ -533,6 +535,21 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     ]);
     const id = result.rows[0]?.message_id;
     return typeof id === "string" ? id : null;
+  }
+
+  async findSessionScope(userId: string, lookup: SessionScopeLookup): Promise<SessionScope | null> {
+    const byId = "sessionId" in lookup;
+    if (byId && !sessionIdSchema.safeParse(lookup.sessionId).success) return null;
+    // Ownership checks need no sidebar status, title or lifecycle joins.
+    const result = await this.client.query<SessionScope>(`
+      SELECT s.id, s.user_id AS "userId", s.workspace_id AS "workspaceId", s.thread_id AS "threadId",
+             s.task_id AS "taskId", s.repository, s.active_run_id AS "activeRunId"
+      FROM sessions s JOIN tasks t ON t.id = s.task_id
+      WHERE s.user_id = $1 AND t.user_id = $1
+        AND ${byId ? "s.id" : "s.thread_id"} = $2
+        ${byId && lookup.includeArchived ? "" : "AND s.archived_at IS NULL AND t.archived_at IS NULL"}
+    `, [userId, byId ? lookup.sessionId : lookup.threadId]);
+    return result.rows[0] ?? null;
   }
 
   async listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult> {

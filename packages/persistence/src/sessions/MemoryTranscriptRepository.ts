@@ -7,6 +7,8 @@ import type {
   ListTranscriptInput,
   ListTranscriptResult,
   SessionRecord,
+  SessionScope,
+  SessionScopeLookup,
   TaskRecord,
   TranscriptMessageRecord,
   TranscriptRepository,
@@ -298,6 +300,19 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
       }),
     );
     return found?.id ?? null;
+  }
+
+  async findSessionScope(userId: string, lookup: SessionScopeLookup): Promise<SessionScope | null> {
+    const byId = "sessionId" in lookup;
+    const session = byId
+      ? this.sessions.get(lookup.sessionId)
+      : Array.from(this.sessions.values()).find(row => row.threadId === lookup.threadId && row.userId === userId);
+    if (!session || session.userId !== userId) return null;
+    const task = this.tasks.get(session.taskId);
+    if (!task || task.userId !== userId) return null;
+    if (!(byId && lookup.includeArchived) && (session.archivedAt !== null || task.archivedAt !== null)) return null;
+    const { id, workspaceId, threadId, taskId, repository, activeRunId } = session;
+    return { id, userId, workspaceId, threadId, taskId, repository, activeRunId };
   }
 
   async listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult> {
