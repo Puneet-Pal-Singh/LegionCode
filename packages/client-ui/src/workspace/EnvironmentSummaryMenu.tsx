@@ -108,7 +108,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     triggerRef.current = element;
     registerTrigger?.(element);
   }, [registerTrigger]);
-  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 12 });
+  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 12, keepTriggerVisible: true });
   const branchPanelPosition = useViewportPopoverPosition(
     isBranchOpen && Boolean(props.repo), branchTriggerRef, branchPanelRef,
   );
@@ -162,7 +162,9 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
       }
       if (event.key !== "Escape") return;
       setTooltipOpen(false);
-      if (!isOpen && !isBranchOpen && !(inline && panelRef.current?.contains(document.activeElement))) return;
+      const focusInside = panelRef.current?.contains(document.activeElement) ||
+        triggerRef.current === document.activeElement;
+      if (!isOpen && !isBranchOpen && !(inline && focusInside)) return;
       event.preventDefault();
       if (isBranchOpen) {
         setIsBranchOpen(false);
