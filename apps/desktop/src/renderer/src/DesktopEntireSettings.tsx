@@ -1,4 +1,4 @@
-import { Check, ChevronDown, CircleStop, Clipboard, GitBranch, MessageSquareText, RotateCw } from "lucide-react";
+import { Check, ChevronRight, CircleStop, Clipboard, GitBranch, MessageSquareText, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HooksSettingsView } from "@legioncode/client-ui";
 import type { HookDefinition, HookDefinitionsClient } from "@legioncode/sdk";
@@ -82,7 +82,7 @@ function LocalHooks({ workspaceId, grantedAt, projectName }: LocalScope & { proj
   const content = (
     <section className="space-y-5 text-sm">
       <div className="flex flex-wrap items-center gap-3">
-        <h3 className="text-base font-semibold">Entire checkpoints</h3>
+        <h3 className="text-base font-semibold">Capture status</h3>
         <span role="status" className={connected ? "text-emerald-300" : "text-zinc-400"}>
           {status ? statusText[status] : busy ? "Checking…" : "Check failed"}
         </span>
@@ -98,21 +98,21 @@ function LocalHooks({ workspaceId, grantedAt, projectName }: LocalScope & { proj
           [MessageSquareText, "UserPromptSubmit", "Send the prompt to Entire before the agent edits files."],
           [CircleStop, "Stop", "Save the final answer and changed paths for the next Git commit."],
         ] as const).map(([Icon, event, detail]) =>
-          <section key={event}>
-            <header><Icon size={18} /><div><strong>{event}</strong><small>{detail}</small></div></header>
-            <div className="lc-hook-row">
-              <details>
-                <summary><span>Entire</span><ChevronDown size={16} /></summary>
-                <div className="lc-hook-properties"><dl>
-                  <dt>Hook type</dt><dd>{event}</dd>
-                  <dt>Command</dt><dd><code>entire hooks legioncode {entireCommands[event]}</code></dd>
-                  <dt>Timeout</dt><dd>10s</dd>
-                </dl></div>
-              </details>
-            </div>
-          </section>)}
+          <div className="lc-hook-row ui-surface-section" key={event}>
+            <details>
+              <summary>
+                <Icon size={16} />
+                <span><strong>{event}</strong><small>{detail}</small></span>
+                <ChevronRight size={15} />
+              </summary>
+              <div className="lc-hook-properties"><dl>
+                <dt>Command</dt><dd><code>entire hooks legioncode {entireCommands[event]}</code></dd>
+                <dt>Timeout</dt><dd>10s</dd>
+              </dl></div>
+            </details>
+          </div>)}
       </div>
-      <div className="space-y-3 rounded-xl border border-zinc-700/70 p-4">
+      <div className="ui-surface-section space-y-3 p-4">
         {status !== "unavailable" && (
           <p className="text-xs leading-5 text-zinc-300">
             Entire installs Git hooks. Commit from the terminal while they’re enabled.

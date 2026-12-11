@@ -1,96 +1,84 @@
-.lc-hooks {
-  --panel: var(--lc-color-surface-elevated);
-  --stroke: var(--lc-color-border-subtle);
-  --muted: var(--lc-color-text-secondary);
-  --hover: rgb(255 255 255 / 5%);
-  line-height: 1.45;
-}
-.lc-hooks :is(button, select, input, summary):focus-visible {
+.lc-hooks, .lc-hook-dialog { line-height: 1.45; }
+:is(.lc-hooks, .lc-hook-dialog) :is(button, summary):focus-visible {
   outline: 2px solid var(--lc-color-focus);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
-.lc-hooks .lc-settings-note { color: var(--muted); font-size: .96rem; line-height: 1.5; }
-.lc-hooks > header, .lc-hook-dialog > header, .lc-hook-dialog h3,
-.lc-hook-groups header, .lc-hook-row summary, .lc-hook-source {
+.lc-hooks > header, .lc-hook-source, .lc-hook-row summary {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: .8rem;
 }
-.lc-hooks > header, .lc-hook-dialog > header { justify-content: space-between; }
-.lc-hooks > header h3 { font-size: 1.55rem; font-weight: 500; letter-spacing: -0.02em; }
-.lc-hooks > header button, .lc-hook-dialog > header button {
-  padding: 6px;
-  border-radius: 8px;
-  color: var(--muted);
+.lc-hooks > header { justify-content: space-between; }
+.lc-hooks > header h3 { font-size: 1.35rem; font-weight: 600; letter-spacing: -.02em; }
+.lc-hooks > header button {
+  padding: .5rem;
+  border-radius: .5rem;
+  color: var(--lc-color-text-secondary);
 }
-.lc-hooks > p, .lc-hook-dialog > p { color: var(--muted); font-size: .95rem; line-height: 1.55; }
-.lc-hooks > p button { color: #9bc6ef; }
+.lc-hooks > p, .lc-hooks .lc-settings-note { color: var(--lc-color-text-secondary); }
+.lc-hooks > p button { color: var(--lc-color-text-primary); text-underline-offset: 3px; }
 .lc-hooks > p button:hover { text-decoration: underline; }
-.lc-hooks > section { margin-top: clamp(20px, 4vh, 42px); }
-.lc-hooks > section h4 {
-  margin-bottom: .8rem;
-  font-size: .98rem;
-  font-weight: 500;
+.lc-hook-source { width: 100%; padding: 1rem 1.25rem; text-align: left; }
+.lc-hook-source:first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+.lc-hook-source:last-of-type { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
+.lc-hook-source + .lc-hook-source { border-top: 1px solid var(--lc-color-border-subtle); }
+.lc-hook-source > span:first-of-type, .lc-hook-row summary span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.lc-hook-source {
-  width: 100%;
-  padding: 17px 6px;
-  text-align: left;
-  border-top: 1px solid var(--stroke);
+.lc-hook-source > svg, .lc-hook-row summary svg { flex: none; color: var(--lc-color-text-secondary); }
+.lc-hook-source strong, .lc-hook-groups strong { font-size: 1rem; font-weight: 500; }
+.lc-hook-source small, .lc-hook-groups small {
+  display: block;
+  margin-top: .15rem;
+  color: var(--lc-color-text-secondary);
+  font-size: .875rem;
 }
-.lc-hook-source > span, .lc-hook-row summary span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.lc-hook-source > svg:first-child, .lc-hook-dialog h3 svg { color: var(--muted); }
-.lc-hooks svg { flex: none; }
-.lc-hook-source strong, .lc-hook-groups strong { font-size: .95rem; font-weight: 500; }
-.lc-hook-source small, .lc-hook-groups small { display: block; color: var(--muted); font-size: .87rem; margin-top: 4px; }
-.lc-hook-source:hover, .lc-hook-row summary:hover,
-.lc-hooks > header button:hover, .lc-hook-dialog > header button:hover { background: var(--hover); color: white; }
-.lc-hook-dialog {
-  margin: auto;
-  width: min(816px, 94vw);
-  max-height: 90dvh;
-  padding: clamp(14px, 3vw, 24px);
-  border-radius: 22px;
-  color: #f4f4f5;
-  background: color-mix(in srgb, var(--panel) 85%, #444);
-  box-shadow: 0 18px 65px rgb(0 0 0 / 22%);
-  overflow: hidden;
+.lc-hook-source:hover, .lc-hook-row summary:hover, .lc-hooks > header button:hover {
+  background: rgb(255 255 255 / 4%);
+  color: white;
 }
-.lc-hook-dialog[open] { display: flex; flex-direction: column; }
-.lc-hook-dialog::backdrop { background: rgb(0 0 0 / 52%); }
-.lc-hook-dialog h3 { font-size: 1.38rem; font-weight: 600; letter-spacing: -.015em; overflow-wrap: anywhere; }
-.lc-hook-dialog > p { margin: .55rem 0 1.15rem; }
-.lc-hook-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 3px; }
-.lc-hook-groups { border: 1px solid var(--stroke); background: rgb(0 0 0 / 16%); border-radius: 18px; }
-.lc-hook-groups header { padding: 15px 20px; border-bottom: 1px solid var(--stroke); }
-.lc-hook-groups section + section header { border-top: 1px solid var(--stroke); }
-.lc-hook-row { position: relative; margin: 0 16px 0 38px; }
-.lc-hook-row + .lc-hook-row { border-top: 1px solid var(--stroke); }
-.lc-hook-row > [role=switch] { position: absolute; right: 0; top: 12px; }
+.lc-hook-body { scrollbar-width: thin; }
+.lc-hook-groups > section + section { margin-top: 1.4rem; }
+.lc-hook-groups header { margin-bottom: .6rem; }
+.lc-hook-row { position: relative; }
+.lc-hook-row + .lc-hook-row { margin-top: .5rem; }
+.lc-hook-row > [role=switch] { position: absolute; right: 1rem; top: 1.075rem; }
+.lc-hook-row > [role=switch][aria-checked=true] {
+  border-color: var(--lc-color-accent);
+  background: var(--lc-color-accent);
+}
+.lc-hook-row > [role=switch][aria-checked=true] > span { translate: calc(100% + 1px); }
+.lc-hook-row:has(> [role=switch]) summary { padding-right: 4.25rem; }
 .lc-hook-row summary {
-  width: calc(100% - 46px);
-  min-height: 44px;
-  padding: 6px 10px;
-  border-radius: 8px;
+  min-height: 3.4rem;
+  padding: .8rem 1rem;
+  border-radius: inherit;
   cursor: pointer;
-  font-size: .95rem;
   list-style: none;
 }
+.lc-hook-row details { border-radius: inherit; }
 .lc-hook-row summary::-webkit-details-marker { display: none; }
-.lc-hook-row summary svg { color: var(--muted); }
-.lc-hook-row summary code { max-width: 44%; overflow-wrap: anywhere; color: var(--muted); font-size: .85em; }
-.lc-hook-row details[open] summary svg { transform: rotate(180deg); }
-.lc-hook-properties { margin: 6px 0 15px 10px; padding: 14px; border: 1px solid var(--stroke); border-radius: 10px; }
-.lc-hook-properties dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 18px; font-size: .86rem; }
-.lc-hook-properties dt { color: var(--muted); }
-.lc-hook-properties dd { overflow-wrap: anywhere; }
-@media (max-height: 700px) {
-  .lc-hook-source { padding-block: 11px; }
-  .lc-hooks > section { margin-top: 20px; }
+.lc-hook-row summary code {
+  max-width: 40%;
+  overflow-wrap: anywhere;
+  color: var(--lc-color-text-secondary);
+  font-size: .875rem;
 }
-@media (max-width: 600px) {
-  .lc-hook-row { margin-inline: 10px; }
-  .lc-hook-groups header { padding: 12px; }
-  .lc-hook-properties { margin-left: 0; padding: 10px; }
-  .lc-hook-properties dl { gap: 6px 10px; }
+.lc-hook-row details[open] summary svg:last-child { transform: rotate(90deg); }
+.lc-hook-properties { padding: 1rem; border-top: 1px solid var(--lc-color-border-subtle); }
+.lc-hook-properties dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .5rem 1.25rem;
+  font-size: .875rem;
+}
+.lc-hook-properties dt { color: var(--lc-color-text-secondary); }
+.lc-hook-properties dd { overflow-wrap: anywhere; }
+@media (max-width: 500px) {
+  .lc-hook-source { padding-inline: .8rem; gap: .5rem; }
+  .lc-hook-source > span:last-of-type { max-width: 37%; text-align: right; }
+  .lc-hook-properties dl { column-gap: .7rem; }
+  .lc-hook-row summary code { display: none; }
 }

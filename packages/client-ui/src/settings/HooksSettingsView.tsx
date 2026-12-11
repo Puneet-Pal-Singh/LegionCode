@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Folder, Plus, Puzzle, RotateCw, Settings } from "lucide-react";
+import { Folder, Plus, Puzzle, RotateCw, UserRound } from "lucide-react";
 import {
   HookDefinitionsClientError, type HookDefinition, type HookDefinitionsClient,
   type HookSettingsAuditReadModel,
@@ -36,31 +36,25 @@ export function HooksSettingsView({
       <button type="button" title="Refresh hooks" aria-label="Refresh hooks"
         onClick={() => { setRefresh(value => value + 1); plugin?.refresh(); }}><RotateCw size={17} /></button>
     </header>
-    <p>Manage lifecycle hooks from {plugin ? "config and enabled plugins" : "this workspace"}.{" "}
-      <button type="button" aria-expanded={learn} onClick={() => setLearn(!learn)}>Learn more</button>
+    <p>Choose what runs during Build turns.{" "}
+      <button type="button" aria-expanded={learn} onClick={() => setLearn(!learn)}>How hooks work</button>
     </p>
     {learn && <p className="mt-3">
       Build turns run matching hooks in order. Expand a hook to see its action, filters and timeout.
-      Open Hook stats in a conversation to inspect its runs. Changes apply to the next turn.{" "}
+      Open Hook activity in a conversation to inspect its runs. Changes apply to the next turn.{" "}
       {profileClient ? "User config applies to all local projects on this device. Project hooks apply only to the current repository."
         : "Hosted hooks record activity. Use local Desktop settings to connect Entire."}
     </p>}
-    {profileClient && <section>
-      <h4>From Config</h4>
+    <section className="ui-surface-section mt-5 overflow-hidden" aria-label="Hook sources">
+      {profileClient &&
       <HookSource key={"user-" + workspaceId} title="User config" profile client={profileClient}
-        workspaceId={workspaceId} refresh={refresh} />
-    </section>}
-    <section>
-      <h4>From Projects</h4>
+        workspaceId={workspaceId} refresh={refresh} />}
       <HookSource key={workspaceId} title={projectName || (location === "local" ? "Current project" : "Cloud workspace")}
         client={client} workspaceId={workspaceId} refresh={refresh} audits={audits} />
-    </section>
-    {plugin && <section>
-      <h4>From Plugins</h4>
-      <HookSourceDialog title={plugin.name} subtitle={projectName ?? "Current project"} summary={plugin.summary} icon={Puzzle} onClose={plugin.onClose}>
+      {plugin && <HookSourceDialog title={plugin.name} subtitle={"Git checkpoints · " + (projectName ?? "Current project")} summary={plugin.summary} icon={Puzzle} onClose={plugin.onClose}>
         {plugin.content}
-      </HookSourceDialog>
-    </section>}
+      </HookSourceDialog>}
+    </section>
   </div>;
 }
 
@@ -114,7 +108,7 @@ function HookSource({ client, workspaceId, title, profile, audits, refresh }: {
   }
 
   const count = rows.length + (rows.length === 1 ? " hook" : " hooks");
-  return <HookSourceDialog title={title} icon={profile ? Settings : Folder}
+  return <HookSourceDialog title={title} icon={profile ? UserRound : Folder}
     subtitle={profile ? "All local projects" : client.chooseCommand ? "This project on this device" : "Current cloud workspace"}
     summary={busy === "loading" ? "Loading…" : loaded ? count : "Could not load hooks"}
     onClose={() => { if (busy !== "saving") reset(); }}>
@@ -129,7 +123,7 @@ function HookSource({ client, workspaceId, title, profile, audits, refresh }: {
           toggle={row => void save(row, "update")} remove={row => void save(row, "delete")} />
           : <p className="lc-settings-note">No hooks yet. Choose an event to start recording activity during Build turns.</p>}
         <div className="mt-4 flex justify-end">
-          <button type="button" className={hookButton} disabled={!!busy} onClick={() => setEditing("new")}>
+          <button type="button" className={hookButton + " bg-zinc-100 text-zinc-950 hover:!bg-zinc-300"} disabled={!!busy} onClick={() => setEditing("new")}>
             <Plus size={15} />Add hook
           </button>
         </div>
