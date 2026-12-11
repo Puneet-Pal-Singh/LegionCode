@@ -436,7 +436,12 @@ export const GREP_TOOL_INPUT_SCHEMA = createToolInputSchema({
   caseSensitive: z.boolean().optional(),
 });
 
+const SPAWN_INPUT = z.object({ role: z.enum(["explore", "review", "plan"]) }).strict();
+const WAIT_INPUT = z.object({}).strict();
+
 export const CODING_TOOL_IDS = [
+  "subagent_spawn",
+  "subagent_wait",
   "read_file",
   "list_files",
   "write_file",
@@ -474,6 +479,8 @@ export const CODING_TOOL_IDS = [
 export type CodingToolId = (typeof CODING_TOOL_IDS)[number];
 
 export type CodingToolInputByName = {
+  subagent_spawn: z.infer<typeof SPAWN_INPUT>;
+  subagent_wait: z.infer<typeof WAIT_INPUT>;
   read_file: z.infer<typeof READ_FILE_TOOL_INPUT_SCHEMA>;
   list_files: z.infer<typeof LIST_FILES_TOOL_INPUT_SCHEMA>;
   write_file: z.infer<typeof WRITE_FILE_TOOL_INPUT_SCHEMA>;
@@ -878,6 +885,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
+  ...(["subagent_spawn", "subagent_wait"] as const).map((id) => {
+    const spawn = id === "subagent_spawn";
+    return createRoutedToolDefinition({
+      id,
+      title: spawn ? "Start subagent" : "Collect subagent result",
+      description: spawn ? "Start an explicitly requested read-only task." : "Collect the next attached result.",
+      inputSchema: spawn ? SPAWN_INPUT : WAIT_INPUT,
+      permission: WORKSPACE_READ_PERMISSION,
+      sandboxClass: "read",
+      tokenPolicy: READ_TOKEN_POLICY,
+      outputRenderer: "text",
+      preferredFor: ["explicit local delegation"],
+      route: { plugin: "internal", action: id },
+    });
+  }),
   createRoutedToolDefinition({
     id: "read_file",
     title: "Read File",
@@ -1275,6 +1297,7 @@ export class CodingToolRegistry {
   ): Record<string, CoreTool> {
     const registry: Record<string, CoreTool> = {};
     for (const tool of this.definitionsById.values()) {
+      if (tool.route.plugin === "internal") continue;
       if (
         tool.requiredBackendCapabilities.includes("single_executable_nofork") &&
         !tool.requiredBackendCapabilities.every((required) =>

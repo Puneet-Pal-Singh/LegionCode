@@ -111,6 +111,8 @@ const TOOL_PRESENTERS: Record<
   ToolPresentationToolName,
   ToolPresentationDispatcher
 > = {
+  subagent_spawn: () => presentDefaultTool("subagent_spawn"),
+  subagent_wait: () => presentDefaultTool("subagent_wait"),
   read_file: (input) =>
     presentReadFile(validateToolPresentationInput("read_file", input)),
   list_files: (input) =>
