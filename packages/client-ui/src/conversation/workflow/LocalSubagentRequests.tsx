@@ -1,55 +1,34 @@
 import type { AppServerClient } from "@legioncode/sdk";
+import type { Member } from "./LocalSubagentInspector.js";
 
 type ReadRequests = AppServerClient["readLocalSubagentRequests"];
 type Params = Parameters<ReadRequests>[0];
 type Page = Extract<Awaited<ReturnType<ReadRequests>>, { status: "available" }>;
 
-export function LocalSubagentRequests({ page, suppressed, rootTurnId, loading, buttonClassName, load }: {
+export function LocalSubagentRequests({ page, members, rootTurnId, loading, load, open }: {
   page: Page | null;
-  suppressed: boolean;
+  members: readonly Member[];
   rootTurnId: Params["turnId"];
   loading: boolean;
-  buttonClassName: string;
   load: (after: Params["after"]) => void;
+  open: (member: Member, row: HTMLButtonElement) => void;
 }) {
-  const childRequests = page?.requests.filter((request) => request.turnId !== rootTurnId) ?? [];
-  const next = page?.next;
+  const requests = page?.requests.filter((request) => request.turnId !== rootTurnId) ?? [];
+  if (!page || (!requests.length && !page.next)) return null;
   return (
-    <section aria-label="Saved child requests" className="space-y-2">
-      <h4 className="text-sm font-medium">Saved child requests</h4>
-      {!suppressed ? (
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={buttonClassName} aria-disabled={loading}
-            onClick={() => { if (!loading) load(null); }}>
-            Reload requests
-          </button>
-          {page ? (
-            <button type="button" className={buttonClassName} aria-disabled={loading || !next}
-              onClick={() => { if (!loading && next) load(next); }}>
-              Next requests
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      <p role="status" className="text-sm text-zinc-400">
-        {suppressed ? "This parent no longer exposes actionable child requests." :
-          loading ? "Loading saved requests…" :
-          !page ? "Current child request coverage is unavailable." :
-          next ? "More saved requests are available on the next page." :
-          childRequests.length === 0 ? "No child requests on this page." : ""}
-      </p>
-      {childRequests.length > 0 ? (
-        <ul className="space-y-1">
-          {childRequests.map((request) => (
-            <li key={request.eventId} className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="rounded border border-zinc-700 px-2 py-0.5">
-                {request.kind === "approval" ? "Approval requested" : "Input requested"}
-              </span>
-              <span className="break-all font-mono text-zinc-400">{request.turnId}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+    <section aria-label="Subagents needing attention" className="mt-2 space-y-1 text-xs text-amber-200">
+      {requests.map((request) => {
+        const member = members.find((item) => item.scope.turnId === request.turnId);
+        return (
+          <div key={request.eventId} className="flex items-center justify-between gap-2 rounded-lg bg-amber-300/5 px-3 py-2">
+            <span>{member?.name ?? "A subagent"} needs {request.kind === "approval" ? "approval" : "input"}</span>
+            {member ? <button type="button" className="font-medium underline underline-offset-4"
+              onClick={(event) => open(member, event.currentTarget)}>View request</button> : null}
+          </div>
+        );
+      })}
+      {page.next ? <button type="button" disabled={loading} onClick={() => load(page.next)}>More requests</button> : null}
+      {page.coverage.rootAfterSequence > 0 ? <button type="button" disabled={loading} onClick={() => load(null)}>First requests</button> : null}
     </section>
   );
 }

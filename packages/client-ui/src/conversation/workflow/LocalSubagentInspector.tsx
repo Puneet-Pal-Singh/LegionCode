@@ -1,82 +1,64 @@
-import { useCallback, useLayoutEffect, useId, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useId, useMemo, type ReactNode, useRef, useState } from "react";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
-  createLocalSubagentGraphReadOwner, followLocalSubagentGraph, type AppServerClient,
+  createLocalSubagentGraphReadOwner, followLocalSubagentGraph, type AppServerClient, type LifecycleProjection,
 } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
+import { ArrowLeft, ChevronDown, ChevronRight, GitFork } from "lucide-react";
+import { SubagentMark } from "../SubagentPicker.js";
+import { SubagentRow, isActive } from "./SubagentRow.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
-type Client = Pick<AppServerClient, "readLocalSubagentGraph" | "readLocalSubagentRequests" | "replayLocalSubagentLifecycleEvents">;
+type Client = Pick<AppServerClient, "interruptLocalTurn" | "readLocalSubagentGraph" | "readLocalSubagentRequests" | "replayLocalSubagentLifecycleEvents">;
 type GraphParams = Parameters<Client["readLocalSubagentGraph"]>[0];
 type RequestPage = Extract<Awaited<ReturnType<Client["readLocalSubagentRequests"]>>, { status: "available" }>;
 type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
-type Member = Extract<Graph, { status: "available" }>["children"][number];
-type Scope = Omit<GraphParams, "after" | "limit" | "validator">;
+export type Member = Extract<Graph, { status: "available" }>["children"][number];
+type Scope = Omit<GraphParams, "after" | "limit" | "validator" | "includeRequests">;
 type TranscriptDrain = { current: Promise<void> | null };
 
-const button = "rounded border border-zinc-700 px-2 py-1 text-sm text-zinc-200 hover:border-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50";
-const evidence: Record<Member["executionEvidence"], string> = {
-  bound: "Attached",
-  started: "Started",
-  attempt_terminal: "Attempt ended",
-  completed: "Completed",
-  failed: "Failed",
-  interrupted: "Interrupted",
-};
+const button = "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-400 hover:bg-white/5 hover:text-zinc-100 disabled:opacity-50";
 
-const resultDelivery: Record<NonNullable<Member["resultState"]>, string> = {
-  pending: "Result queued",
-  consuming: "Result claimed",
-  consumed: "Result delivered",
-  cancelled: "Result delivery cancelled",
-};
-
-export function LocalSubagentInspector({ client, scope }: { client: Client; scope: Scope }) {
-  const [opened, setOpened] = useState<{ client: Client; scope: Scope } | null>(null);
-  const [owner] = useState(createLocalSubagentGraphReadOwner);
-  const transcriptDrain = useRef<Promise<void> | null>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const id = useId();
-  const current = opened?.client === client && sameScope(opened.scope, scope) ? opened : null;
-  if (opened && !current) setOpened(null);
-
-  function close() {
-    setOpened(null);
-    trigger.current?.focus();
-  }
-
-  return (
-    <section aria-label="Local subagents" className="space-y-2">
-      <button ref={trigger} type="button" aria-expanded={current !== null} aria-controls={id} className={button}
-        onClick={() => current ? close() : setOpened({ client, scope })}>
-        {current ? "Close local subagents" : "Inspect local subagents"}
-      </button>
-      <div id={id} hidden={!current}>
-        {current ? <GraphPage client={current.client} scope={current.scope} owner={owner} transcriptDrain={transcriptDrain} onClose={close} /> : null}
-      </div>
-    </section>
-  );
-}
-
-function GraphPage({ client, scope, owner, transcriptDrain, onClose }: {
+type Props = {
   client: Client;
   scope: Scope;
+  renderApproval?: (context: {
+    scope: Scope;
+    projection: LifecycleProjection;
+    refresh: () => void;
+    stop: () => Promise<void>;
+  }) => ReactNode;
+};
+
+export function LocalSubagentInspector({ client, scope, renderApproval }: Props) {
+  const { workspaceId, threadId, runId, turnId, runAttemptId } = scope;
+  const stable = useMemo(() => ({ workspaceId, threadId, runId, turnId, runAttemptId }),
+    [workspaceId, threadId, runId, turnId, runAttemptId]);
+  const [owner] = useState(createLocalSubagentGraphReadOwner);
+  const transcriptDrain = useRef<Promise<void> | null>(null);
+  return <GraphPage key={JSON.stringify(stable)} client={client} scope={stable}
+    owner={owner} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
+}
+
+function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Props & {
   owner: ReturnType<typeof createLocalSubagentGraphReadOwner>;
   transcriptDrain: TranscriptDrain;
-  onClose: () => void;
 }) {
   const [page, setPage] = useState<Exclude<Graph, { status: "unchanged" }> | null>(null);
   const [requests, setRequests] = useState<RequestPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<{ member: Member; row: HTMLButtonElement } | null>(null);
+  const [expanded, setExpanded] = useState<boolean>();
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+  const [error, setError] = useState<string>();
   const following = useRef<ReturnType<typeof followLocalSubagentGraph> | null>(null);
   const selection = useRef<typeof selected>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-
+  const heading = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const [laterPage, setLaterPage] = useState(false);
   useLayoutEffect(() => {
-    heading.current?.focus();
     const continuation = followLocalSubagentGraph({
       client, scope, owner,
       visible: () => document.visibilityState !== "hidden",
@@ -86,7 +68,7 @@ function GraphPage({ client, scope, owner, transcriptDrain, onClose }: {
         setRequests(pending);
         setLoading(busy);
         const member = selection.current?.member;
-        if (member && (!graph || graph.status === "unavailable" ||
+        if (member && (graph?.status !== "available" ||
             (completeFirstPage && graph.status === "available" && !graph.children.some((child) =>
               child.delegationId === member.delegationId && sameScope(child.scope, member.scope))))) {
           selection.current = null;
@@ -105,97 +87,122 @@ function GraphPage({ client, scope, owner, transcriptDrain, onClose }: {
     };
   }, [client, scope, owner]);
 
+
   function closeChild() {
     if (!selected) return;
     selection.current = null;
     setSelected(null);
     if (selected.row.isConnected) selected.row.focus();
     else heading.current?.focus();
-    following.current?.refresh();
   }
 
+  function openChild(member: Member, row: HTMLButtonElement) {
+    setExpanded(true);
+    selection.current = { member, row };
+    setSelected(selection.current);
+  }
+
+  async function stop(member: Member) {
+    const target = member.scope;
+    const controller = following.current;
+    if (!controller || stopping.has(target.turnId)) return;
+    setError(undefined);
+    setStopping((prior) => new Set(prior).add(target.turnId));
+    try {
+      const receipt = await client.interruptLocalTurn({ ...target, reason: "Stopped from parent conversation." });
+      const terminal = receipt.terminalEvent;
+      if (receipt.runId !== target.runId || (!receipt.accepted && receipt.status !== "settled") ||
+        (terminal && (terminal.threadId !== target.threadId || terminal.turnId !== target.turnId ||
+          terminal.runAttemptId !== target.runAttemptId))) throw new Error("Unconfirmed subagent stop");
+    } catch {
+      if (following.current !== controller) return;
+      setError("Couldn’t confirm that " + member.name + " stopped. Check its status and try again.");
+      setStopping((prior) => { const next = new Set(prior); next.delete(target.turnId); return next; });
+    } finally {
+      controller.refresh();
+    }
+  }
+
+  const graph = page?.status === "available" ? page : null;
+  const members = graph?.children ?? [];
+  const active = members.filter(isActive).length;
+  const completed = members.filter((item) => item.executionEvidence === "completed").length;
+  const live = !!graph && isActive(graph.root) && graph.root.seal !== "stopped";
+  const show = expanded ?? (live || active > 0 || !members.length);
+  const current = selected && members.find((item) => item.delegationId === selected.member.delegationId &&
+    sameScope(item.scope, selected.member.scope));
+  const label = members.length ? members.length + (members.length === 1 ? " subagent" : " subagents") : "Subagents";
+  const summary = active ? active + " running" : !members.length ? "" :
+    completed === members.length ? (live ? "Combining findings" : "Completed") :
+    completed + " of " + members.length + " completed";
   return (
-    <div className="space-y-3 border-l border-zinc-700 pl-3"
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }}>
-      <h3 ref={heading} tabIndex={-1} className="text-sm font-medium">Local subagents</h3>
-      <button type="button" className={button} aria-disabled={loading} onClick={() => { if (!loading) void following.current?.graph(null); }}>
-        Reload subagents
+    <section aria-label="Subagents" className="min-w-0" onKeyDown={(event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || !show) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (selected) closeChild();
+      else { setExpanded(false); heading.current?.focus(); }
+    }}>
+      <button ref={heading} type="button" className="flex w-full items-center gap-2 rounded-lg py-1.5 text-sm text-zinc-300 hover:text-white"
+        aria-controls={id} aria-expanded={show} onClick={() => { if (show) closeChild(); setExpanded(!show); }}>
+        <GitFork size={16} className="rotate-180 text-zinc-400" />
+        <span className="font-medium">{label}</span>
+        <span role="status" className="text-xs text-zinc-400">{summary}</span>
+        {show ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
       </button>
-      <p role="status" className="text-sm text-zinc-400">
-        {loading ? "Loading local subagents…" :
-          page?.status === "stale" ? "The subagent graph changed. Reload to continue." :
-          page?.status === "unavailable" ? "The local subagent graph is unavailable." :
-          page?.status === "available" && page.children.length === 0 ? "No attached subagents in this page." : ""}
-      </p>
-      {page ? (
-        <button type="button" className={button}
-          aria-disabled={loading || page.status !== "available" || !page.next}
-          onClick={() => { if (!loading && page.status === "available" && page.next) void following.current?.graph(page.next); }}>
-          Next subagents
-        </button>
+      {live && requests?.revision === graph?.revision ? (
+        <LocalSubagentRequests page={requests} members={members} rootTurnId={scope.turnId}
+          loading={loading} open={openChild} load={(after) => { void following.current?.requests(after); }} />
       ) : null}
-      {page?.status === "available" ? (
-        <>
-          {page.root.seal === "stopped" ? (
-            <p className="text-sm text-zinc-400">Stop requested. New subagent admissions are closed.</p>
-          ) : null}
-          <ul aria-label="Attached local subagents" className="space-y-2">
-            {page.children.map((member) => (
-              <li key={member.delegationId} className="flex flex-wrap items-center gap-2">
-                <button type="button" className={button} disabled={loading}
-                  aria-pressed={selected?.member.delegationId === member.delegationId && sameScope(selected.member.scope, member.scope)}
-                  onClick={(event) => {
-                    if (selected?.member.delegationId === member.delegationId && sameScope(selected.member.scope, member.scope)) closeChild();
-                    else {
-                      const childSelection = { member, row: event.currentTarget };
-                      selection.current = childSelection;
-                      setSelected(childSelection);
-                    }
-                  }}>
-                  Transcript <span className="break-all font-mono">{member.scope.turnId}</span>
-                </button>
-                <span className="text-xs text-zinc-400">{evidence[member.executionEvidence]}</span>
-                {member.resultState !== null ? (
-                  <span className="text-xs text-zinc-400">{resultDelivery[member.resultState]}</span>
-                ) : null}
-              </li>
+      {error ? <p role="alert" className="py-1 text-xs text-amber-200">{error}</p> : null}
+      <div id={id} hidden={!show}>
+        {!graph || !members.length ? (
+          <p role="status" className="ml-6 text-xs text-zinc-400">
+            {loading || live ? "Starting subagents…" : page?.status === "stale" ? "Assignments changed." :
+              graph ? "No subagents started." : "Couldn’t load subagents."}
+            {!loading && !live ? <button className={button} type="button" onClick={() => {
+              setLaterPage(false); void following.current?.graph(null);
+            }}>Retry</button> : null}
+          </p>
+        ) : (
+          <ul aria-label="Assignments" className="ml-[7px]">
+            {members.map((member) => (
+              <SubagentRow member={member} key={member.delegationId} selected={current === member}
+                stopping={stopping.has(member.scope.turnId) || graph.root.seal === "stopped"}
+                canStop={live} onStop={() => { void stop(member); }}
+                onSelect={(row) => current === member ? closeChild() : openChild(member, row)} />
             ))}
           </ul>
-        </>
-      ) : null}
-      {selected ? (
-        <ChildTranscript key={JSON.stringify([selected.member.delegationId, selected.member.scope])}
-          client={client} root={scope} child={selected.member} drain={transcriptDrain}
-          sequenceHint={page?.status === "available" ? page.children.find((child) =>
-            child.delegationId === selected.member.delegationId && sameScope(child.scope, selected.member.scope))?.sequence : undefined}
-          onClose={closeChild} />
-      ) : null}
-      <LocalSubagentRequests page={page?.status === "available" && requests?.revision === page.revision ? requests : null}
-        suppressed={page?.status === "available" && (page.root.seal === "stopped" ||
-          ["attempt_terminal", "completed", "failed", "interrupted"].includes(page.root.executionEvidence))}
-        rootTurnId={scope.turnId} loading={loading} buttonClassName={button}
-        load={(after) => { void following.current?.requests(after); }} />
-    </div>
+        )}
+        {laterPage ? <button type="button" className={button} disabled={loading}
+          onClick={() => { closeChild(); setLaterPage(false); void following.current?.graph(null); }}>First assignments</button> : null}
+        {graph?.next ? <button type="button" className={button} disabled={loading}
+          onClick={() => { closeChild(); setLaterPage(true); void following.current?.graph(graph.next); }}>More assignments</button> : null}
+        {current && selected ? (
+          <ChildTranscript key={current.delegationId} client={client} root={scope} child={selected.member}
+            drain={transcriptDrain} sequenceHint={current.sequence} onClose={closeChild}
+            renderApproval={live ? (projection) => renderApproval?.({
+              scope: current.scope, projection, stop: () => stop(current), refresh: () => following.current?.refresh(),
+            }) : undefined} />
+        ) : null}
+      </div>
+    </section>
   );
 }
 
-function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: {
+function ChildTranscript({ client, root, child, drain, sequenceHint, onClose, renderApproval }: {
   client: Client;
   root: Scope;
   child: Member;
   drain: TranscriptDrain;
   sequenceHint: number | undefined;
   onClose: () => void;
+  renderApproval?: (projection: LifecycleProjection) => ReactNode;
 }) {
   const [projection, setProjection] = useState(() => createLifecycleProjection(child.scope.turnId));
   const accepted = useRef(projection);
   const attempted = useRef({ hint: 0, afterSequence: 0 });
-  const [atEnd, setAtEnd] = useState(false);
+
   const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
   const active = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -240,7 +247,6 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: 
             throw new Error("Child transcript projection did not accept the page");
           accepted.current = next;
           setProjection(next);
-          setAtEnd(page.nextSequence === null);
           if (page.nextSequence === null || hint === undefined || next.lastSequence >= hint) break;
         }
         outcome = "ready";
@@ -248,7 +254,6 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: 
         if (!request.signal.aborted) {
           accepted.current = createLifecycleProjection(turnId);
           setProjection(accepted.current);
-          setAtEnd(false);
         }
       } finally {
         if (active.current === request) active.current = null;
@@ -290,33 +295,28 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose }: 
   const loading = state === "idle" || state === "loading";
 
   return (
-    <section aria-label="Child transcript" className="space-y-3 border-l border-zinc-700 pl-3"
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }}>
-      <h4 ref={heading} tabIndex={-1} className="text-sm font-medium">Child transcript</h4>
-      <button type="button" className={button} onClick={onClose}>Back to subagents</button>
-      <button type="button" className={button} aria-disabled={loading}
-        onClick={() => { if (!loading) load(sequenceHint); }}>
-        {state === "unavailable" ? "Retry transcript" : atEnd ? "Refresh transcript" : "Load more transcript"}
-      </button>
-      <p role="status" className="text-sm text-zinc-400">
-        {loading ? "Loading child transcript…" :
-          state === "unavailable" ? "The child transcript is unavailable." :
-          state === "ready" && sequenceHint !== undefined && sequenceHint > projection.lastSequence
-            ? "More saved child events remain to load." :
-          state === "ready" && atEnd ? projection.lastSequence === 0
-            ? "No saved child events yet." : "End of saved child events." : ""}
-      </p>
+    <section aria-label={child.name + " transcript"} className="mt-2 space-y-3 rounded-xl bg-white/[0.025] px-3 py-3 ring-1 ring-inset ring-white/[0.07]">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={button} onClick={onClose}><ArrowLeft size={14} /> Back to subagents</button>
+        <h4 ref={heading} tabIndex={-1} className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-zinc-100 outline-none">
+          <SubagentMark name={child.name} /><span className="truncate">{child.name}</span>
+        </h4>
+        <span className="max-w-full truncate text-xs text-zinc-400">{child.modelId} · Read only</span>
+      </div>
+      {state === "unavailable" ? (
+        <p role="status" className="text-sm text-zinc-400">
+          Couldn’t load this conversation. <button type="button" className={button} onClick={() => load(sequenceHint)}>Retry</button>
+        </p>
+      ) : !projection.lastSequence ? (
+        <p role="status" className="text-sm text-zinc-400">{loading ? "Opening conversation…" : "Waiting for the first update…"}</p>
+      ) : null}
+      {projection.pendingApproval && !projection.terminal ? renderApproval?.(projection) : null}
       {projection.lastSequence > 0 ? <CanonicalWorkflowSurface projection={projection} /> : null}
       {assistantText ? (
         <ChatMessage message={{ id: child.scope.turnId, role: "assistant", content: assistantText }} />
       ) : null}
       {terminal && terminal.state !== "completed" ? (
-        <p role="status">{terminal.content || (terminal.state === "failed_runtime" ? "Child turn failed." : "Child turn interrupted.")}</p>
+        <p role="status">{terminal.content || (terminal.state === "failed_runtime" ? "This subagent failed." : "This subagent was stopped.")}</p>
       ) : null}
     </section>
   );
