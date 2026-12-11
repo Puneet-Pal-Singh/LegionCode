@@ -855,30 +855,6 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   useEffect(() => {
     if (!canBrowseWorktrees) setWorktreePickerScope(null);
   }, [canBrowseWorktrees]);
-  const canShowUnboundSummary = active && !selectedThread &&
-    Boolean(commandExecution?.plan || commandExecution?.build);
-  const summaryRead = useMemo(() => canShowUnboundSummary && appServerClient && workspace
-    ? { client: appServerClient, workspace, scope: renderedThreadScope, commandExecution }
-    : null, [canShowUnboundSummary, appServerClient, workspace, renderedThreadScope, commandExecution]);
-  const [confirmedSummary, setConfirmedSummary] = useState<typeof summaryRead>(null);
-  const currentProjectIntent = projects.currentIntent;
-  useEffect(() => {
-    if (!summaryRead) return;
-    let cancelled = false;
-    const isCurrent = () => !cancelled && threadScope.current === summaryRead.scope &&
-      !workspaceCommand.current && !workspacePickerActive.current && !currentProjectIntent.current;
-    if (!isCurrent()) return;
-    void summaryRead.client.getWorkspaceGrant().then((grant) => {
-      if (isCurrent() && grant?.readiness === "ready" && grant.capabilities.includes("git") &&
-          grant.workspaceId === summaryRead.workspace.workspaceId &&
-          grant.grantedAt === summaryRead.workspace.grantedAt &&
-          grant.repositoryIdentity === summaryRead.workspace.repositoryIdentity) {
-        setConfirmedSummary(summaryRead);
-      }
-    }).catch(() => { /* Keep the Summary hidden without a confirmed current grant. */ });
-    return () => { cancelled = true; };
-  }, [summaryRead, currentProjectIntent]);
-
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
   }
@@ -904,21 +880,13 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   };
 
   const environmentSummary = (onOpenChanges: () => void) => {
-    if (!active) return null;
-    if (!selectedThread) {
-      return summaryRead && confirmedSummary === summaryRead ? (
-        <EnvironmentSummaryMenu
-          repo={null}
-          branch=""
-          commandExecution={summaryRead.commandExecution}
-          pullRequestResult={null}
-        />
-      ) : null;
-    }
+    if (!active || !sdkReady || !selectedThread ||
+        !(selectedThread.activeRunId || selectedThread.activeLeafItemId || selectedThread.lastTerminalTurnId)) return null;
     if (selectedThread.workspaceId !== workspace?.workspaceId ||
         workspace.readiness !== "ready" || projects.intent || workspaceBusy || workspacePickerOpen || workspaceError) return null;
     return (
       <EnvironmentSummaryMenu
+        key={reviewSourceKey}
         commandExecution={commandExecution}
         repo={{ default_branch: workspace.branch ?? "" }}
         branch={workspace.branch ?? ""}
@@ -933,7 +901,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
             ? () => setCommitOpen(true)
             : undefined
         }
-        pullRequestResult={{ status: "unavailable", sessionId: selectedThread.id }}
+        pullRequestResult={null}
       />
     );
   };

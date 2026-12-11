@@ -85,8 +85,11 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   const dismissPopup = layout?.dismissPopup;
   useLayoutEffect(() => {
     setHasSummary?.(true);
-    return () => { setHasSummary?.(false); };
-  }, [setHasSummary]);
+    return () => {
+      setHasSummary?.(false);
+      dismissPopup?.();
+    };
+  }, [setHasSummary, dismissPopup]);
   const bindTrigger = useCallback((element: HTMLButtonElement | null) => {
     triggerRef.current = element;
     registerTrigger?.(element);
