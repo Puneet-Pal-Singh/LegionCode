@@ -81,8 +81,14 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
       const item = event.payload.item;
       if (item.type !== "user_message" || item.role !== "user" || item.status !== "completed" ||
           item.threadId !== input.threadId || item.runId !== admission.run.id || item.turnId !== admission.turn.id ||
-          item.eventSequence !== event.sequence || typeof item.content.text !== "string") throw corrupt();
+          typeof item.content.text !== "string") throw corrupt();
       const initial = item.id === admission.userMessage.id;
+      // A local prompt is constructed before append with sequence zero. Only the
+      // admission's own third event may carry that placeholder. Follow-ups have
+      // their final sequence when written. Project the envelope sequence below.
+      if (item.eventSequence !== event.sequence &&
+          !(initial && item.eventSequence === 0 && event.sequence === 3 &&
+            event.idempotencyKey === `admission:${admission.run.id}:prompt`)) throw corrupt();
       const native = admission.run.harnessSelection?.selection == null &&
         admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
       if (initial) {
