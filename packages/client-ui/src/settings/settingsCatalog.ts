@@ -22,9 +22,9 @@ export const sections = {
     icon: Anchor,
     terms: "audit events activity workspace observers entire.com git checkpoints tools approvals permissions compaction prompts session start stop",
   },
-  connect: { title: "Providers", icon: Cpu, terms: "connect disconnect api keys credentials" },
-  agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness" },
-  models: { title: "Models", icon: Sparkles, terms: "visibility show hide" },
+  connect: { title: "Providers", icon: Cpu, terms: "connect disconnect api keys credentials BYOK LegionCode OpenAI Claude Anthropic Google Gemini OpenRouter" },
+  agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections" },
+  models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
   account: { title: "Account", icon: CircleUserRound, terms: "cloud sign in sign out github" },
 };
@@ -33,7 +33,7 @@ export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Preferences", items: ["general", "appearance", "chat", "notifications", "shortcuts"] },
   { title: "Workspace", items: ["files", "terminal", "browser", "archived"] },
-  { title: "Connections", items: ["connect", "agents", "models", "mcp", "skills", "hooks", "account"] },
+  { title: "Connections", items: ["connect", "models", "agents", "mcp", "skills", "hooks", "account"] },
 ];
 
 export type PreferenceValues = DevicePreferences & ComposerPreferences & { sidebarView: SidebarView };

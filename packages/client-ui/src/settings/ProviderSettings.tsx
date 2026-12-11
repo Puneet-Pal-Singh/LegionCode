@@ -1,0 +1,135 @@
+import { useState } from "react";
+import { Bot, ChevronRight, Cloud, HardDrive, Search } from "lucide-react";
+import { getLaunchSupportedProviders } from "@repo/shared-types";
+import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
+import { ProviderIcon } from "../provider/ProviderIcon.js";
+import { providerCredentialKey, type ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
+import { PreferenceGroupView } from "./PreferenceControls.js";
+
+const popular = ["openai", "anthropic", "google", "openrouter"];
+const families: Record<string, string> = {
+  openai: "GPT", anthropic: "Claude", google: "Gemini",
+  openrouter: "Multi-provider gateway",
+};
+
+export function ProviderSettings({ provider, isVisible, onAgents, onModels, selected, onSelect }: {
+  provider: ProviderSettingsPort;
+  isVisible: (id: string) => boolean;
+  onAgents?: () => void;
+  onModels: (id: string) => void;
+  selected?: string;
+  onSelect: (id?: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [pending, setPending] = useState(false);
+  const [confirm, setConfirm] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState("");
+  const cloud = provider.credentialStorage === "cloud";
+  const { credentials, catalog, status } = provider;
+  const locked = (provider.savedProviderAccess?.providerIds ?? [])
+    .filter(id => !credentials.some(c => c.providerId === id));
+  const connected = new Set([...locked, ...credentials.map(c => c.providerId)]);
+  const name = (id: string) => catalog.find(entry => entry.providerId === id)?.displayName ?? id;
+  const matches = (id: string, label: string) => [id, label, families[id]].join(" ").toLowerCase().includes(query.trim().toLowerCase());
+  // The built-in registry is browse-only until the host supplies its own catalog.
+  const browseOnly = !catalog.length && status !== "ready";
+  const available = getLaunchSupportedProviders(browseOnly ? undefined : catalog).filter(entry =>
+    entry.providerId !== "axis" && isVisible(entry.providerId) && entry.authModes.includes("api_key") &&
+    !connected.has(entry.providerId));
+  const find = (id: string) => matches(id, name(id));
+  const keys = credentials.filter(c => find(c.providerId) || (c.label && matches(c.providerId, c.label)));
+  const saved = locked.filter(find);
+  const providers = available.filter(entry => matches(entry.providerId, entry.displayName));
+  const top = providers.filter(entry => popular.includes(entry.providerId))
+    .sort((a, b) => popular.indexOf(a.providerId) - popular.indexOf(b.providerId));
+  const other = providers.filter(entry => !popular.includes(entry.providerId))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+
+  function reset() {
+    setConfirm(undefined);
+    setNotice("");
+    setError(undefined);
+  }
+  async function change(action: () => Promise<void>, message: string) {
+    if (pending) return;
+    reset();
+    setPending(true);
+    try {
+      await action();
+      setNotice(message);
+      setQuery("");
+      onSelect();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update the provider. Try again.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (selected && !browseOnly && available.some(entry => entry.providerId === selected)) {
+    return <ConnectProviderChooser key={selected} catalog={available} initialSelectedProviderId={selected}
+      presentation="plain" showTitle={false} credentialStorage={provider.credentialStorage}
+      isConnecting={pending} error={error} onErrorClear={() => setError(undefined)}
+      onBackToProviders={() => { reset(); onSelect(); }}
+      onConnect={(providerId, secret, label, config, cloudStorageConsent) =>
+        change(() => provider.connectCredential({ providerId, secret, label, config, cloudStorageConsent }),
+          name(providerId) + " connected. Choose which models to show in Models.")} />;
+  }
+
+  return <div className="lc-connections">
+    <div className="lc-connection-heading">
+      <div><h3>LegionCode API keys</h3>
+        <p>Use your provider’s models and pay the provider directly.</p></div>
+      <span className="lc-source-tag">{cloud ? <Cloud size={14} /> : <HardDrive size={14} />}{cloud ? "Cloud workspace" : "This device"}</span>
+    </div>
+    {onAgents && <button type="button" className="lc-agent-link" onClick={onAgents}>
+      <Bot size={18} /><span>Using a subscription, CLI or ACP agent?</span> <strong>Coding agents</strong><ChevronRight size={15} />
+    </button>}
+    <label className="lc-catalog-search"><Search size={16} />
+      <input type="search" aria-label="Search providers" placeholder="Search providers or model families" value={query}
+        onChange={e => { setQuery(e.target.value); setConfirm(undefined); }} />
+    </label>
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert">{error}</p>}
+    {browseOnly && <p className="lc-settings-note">{status === "loading" ? "Loading connections…" : "Open a workspace to connect a provider."}</p>}
+    {(keys.length > 0 || saved.length > 0) && <PreferenceGroupView title="Connected">
+      {keys.map(credential => {
+        const id = credential.providerId;
+        const key = providerCredentialKey(credential);
+        const label = name(id);
+        return <div className="lc-catalog-row" key={key}>
+          <ProviderIcon providerId={id} />
+          <div className="lc-connection-label"><strong>{label}</strong>
+            <small>{[credential.label, credential.keyFingerprint, credential.status || "API key"].filter(Boolean).join(" · ")}</small></div>
+          {confirm === key ? <>
+            <span>Remove this key?</span>
+            <button type="button" className="lc-key-action" onClick={() => setConfirm(undefined)}>Cancel</button>
+            <button type="button" className="lc-key-action lc-remove" onClick={() => void change(
+              () => provider.disconnectCredential(credential), label + " key removed.")}>Remove key</button>
+          </> : <>
+            <button type="button" className="lc-key-action" disabled={pending} onClick={() => onModels(id)}>Manage models</button>
+            <button type="button" className="lc-key-action" disabled={pending} onClick={() => setConfirm(key)}>Disconnect</button>
+          </>}
+        </div>;
+      })}
+      {saved.map(id => <div className="lc-catalog-row" key={id}>
+        <ProviderIcon providerId={id} /><strong className="lc-connection-label">{name(id)}</strong><span>Saved · Locked</span>
+      </div>)}
+    </PreferenceGroupView>}
+    {[top, other].map((entries, index) => entries.length > 0 && (
+      <PreferenceGroupView key={index} title={index ? "More providers" : "Popular providers"}>
+        {entries.map(entry => <div className="lc-catalog-row" key={entry.providerId}>
+          <ProviderIcon providerId={entry.providerId} />
+          <div className="lc-connection-label"><strong>{entry.displayName}</strong>
+            {families[entry.providerId] && <span>{families[entry.providerId]}</span>}</div>
+          <button type="button" className="lc-key-action" aria-label={"Connect " + entry.displayName}
+            disabled={browseOnly || pending}
+            onClick={() => { reset(); onSelect(entry.providerId); }}>Connect</button>
+        </div>)}
+      </PreferenceGroupView>
+    ))}
+    {!providers.length && !keys.length && !saved.length && <p className="lc-settings-note">
+      {query.trim() ? "No providers match your search." : "No API providers available."}</p>}
+  </div>;
+}
