@@ -336,16 +336,14 @@ export function createLocalNativeRuntime(
               providerRequests.track(() => {
                 signal.throwIfAborted();
                 request.signal?.throwIfAborted();
-                // Provider-only user context stays outside replay, compaction and tool events.
                 bound.assertCurrent();
-                return protectedGateway.generateText(context ? {
-                  ...request, messages: [{ role: "user", content: context }, ...request.messages],
-                } : request);
+                return protectedGateway.generateText(request);
               }),
           };
           const provider = createLocalNativeProviderPorts({
             admission,
             messages,
+            skillContext: context,
             gateway,
             ...(modelSnapshot.contextWindow !== undefined || configuration.reasoningEffort !== undefined ? {
               metadata: {
