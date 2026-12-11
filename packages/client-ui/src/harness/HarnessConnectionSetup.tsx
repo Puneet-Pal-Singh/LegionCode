@@ -79,6 +79,7 @@ export const harnessLabels: Record<HarnessKind, string> = {
   codex: "Codex",
   opencode: "OpenCode",
   claude: "Claude Code",
+  antigravity: "Antigravity (Gemini)",
 };
 
 const authLabels: Record<HarnessConnectionOption["authKind"], string> = {

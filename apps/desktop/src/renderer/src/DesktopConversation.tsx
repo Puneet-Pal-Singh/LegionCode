@@ -17,7 +17,8 @@ import {
   buildConversationTurns,
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
-import type { HarnessKind, Thread, TurnAdmission } from "@repo/platform-protocol";
+import { harnessLabels } from "@legioncode/client-ui";
+import type { Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer } from "./DesktopComposer";
@@ -60,12 +61,6 @@ interface Props {
   providerReady?: boolean;
 }
 
-const harnessNames: Record<HarnessKind, string> = {
-  codex: "Codex",
-  opencode: "OpenCode",
-  claude: "Claude Code",
-};
-
 export function DesktopConversation(props: Props) {
   return (
     <SelectedConversation
@@ -106,7 +101,7 @@ function SelectedConversation({
   const agent = useDesktopHarnessSelection(client, thread, environmentId, showAgentSelection);
   const selectedHarness = agent.selection?.selection;
   const routeUnavailable = agent.state === "ready"
-    ? selectedHarness && `${harnessNames[selectedHarness.harness]} is unavailable for Local execution.`
+    ? selectedHarness && `${harnessLabels[selectedHarness.harness]} is unavailable for Local execution.`
     : agent.state === "loading"
       ? "Loading the saved agent selection…"
       : "The saved agent selection is unavailable.";
@@ -317,7 +312,7 @@ function SelectedConversation({
                 <span role="status">
                   {agent.state === "ready"
                     ? selectedHarness
-                      ? `${harnessNames[selectedHarness.harness]} · ${selectedHarness.modelId}`
+                      ? `${harnessLabels[selectedHarness.harness]} · ${selectedHarness.modelId}`
                       : "LegionCode Native"
                     : routeUnavailable}
                 </span>

@@ -21,12 +21,11 @@ export const HarnessScopeSchema = z.object({
 const InventoryReference = z.string().min(1).max(256)
   .refine((value) => value.trim() === value, "Stored identities must not be normalized")
   .pipe(Reference);
-const InventoryHarness = HarnessKindSchema.or(z.literal("antigravity"));
 const OpenCodeGoProvider = z.literal("opencode-go");
 export const HarnessConnectionsListRequestSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
-  harness: InventoryHarness.optional(),
+  harness: HarnessKindSchema.optional(),
   providerId: OpenCodeGoProvider.optional(),
 }).strict().refine(
   (input) => input.providerId
@@ -44,7 +43,7 @@ export const HarnessConnectionMetadataSchema = z.object({
 export const HarnessConnectionsListResponseSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
-  harness: InventoryHarness.nullable(),
+  harness: HarnessKindSchema.nullable(),
   providerId: OpenCodeGoProvider.optional(),
   connections: z.array(HarnessConnectionMetadataSchema).max(200),
   availability: z.enum(["available", "unavailable"]),
