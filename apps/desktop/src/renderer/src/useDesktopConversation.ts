@@ -254,6 +254,7 @@ export function useDesktopConversation(
     if (
       pendingRequest.current &&
       (pendingRequest.current.prompt !== params.data.prompt ||
+        JSON.stringify(pendingRequest.current.mcpTools) !== JSON.stringify(params.data.mcpTools) ||
         JSON.stringify(pendingRequest.current.images ?? []) !==
           JSON.stringify(params.data.images ?? []))
     ) {
@@ -465,6 +466,7 @@ export function useDesktopConversation(
           mode: pendingRequest.current.mode,
           productMode: pendingRequest.current.productMode,
           reasoningEffort: pendingRequest.current.reasoningEffort,
+          mcpTools: pendingRequest.current.mcpTools,
         })
       : null,
     recoveredPrompt: scopeReadable ? recoveredPrompt : null,
@@ -485,6 +487,8 @@ function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurn
       admission.clientRequestId !== request.clientRequestId ||
       admission.userMessage.type !== "user_message" ||
       admission.userMessage.content.text !== request.prompt ||
+      JSON.stringify(LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools)
+        !== JSON.stringify(request.mcpTools) ||
       admission.run.providerId !== request.expectedSelection?.providerId ||
       admission.run.modelId !== request.expectedSelection?.modelId) {
     throw new Error("Saved admission does not match the submitted prompt and route");

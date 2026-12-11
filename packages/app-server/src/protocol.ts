@@ -234,11 +234,16 @@ export const LocalTurnStartParamsSchema = z.object({
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
   harnessSelection: HarnessAdmissionSelectionSchema.optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
+  mcpTools: LocalTurnConfigurationSchema.shape.mcpTools,
   expectedSelection: z.object({
     providerId: ProviderIdSchema,
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
+  if (value.mcpTools !== undefined && value.mode !== "build") {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["mcpTools"],
+      message: "MCP tools are available only in local Build mode." });
+  }
   if (value.reasoningEffort !== undefined && value.expectedSelection === undefined) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["expectedSelection"],
       message: "Reasoning effort requires an explicit provider and model" });

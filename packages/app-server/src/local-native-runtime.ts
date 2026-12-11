@@ -269,6 +269,7 @@ export function createLocalNativeRuntime(
             admittedConfiguration.mode !== configuration.mode ||
             admittedConfiguration.productMode !== configuration.productMode ||
             admittedConfiguration.reasoningEffort !== configuration.reasoningEffort ||
+            !isDeepStrictEqual(admittedConfiguration.mcpTools, configuration.mcpTools) ||
             admission.run.mode !== (configuration.mode === "build" ? "auto_edit" : "plan")
           ) {
             throw new Error(
