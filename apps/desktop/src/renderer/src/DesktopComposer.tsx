@@ -7,6 +7,8 @@ import {
   type ModelPickerHarness,
 } from "@legioncode/client-ui";
 import {
+  isSubagentSource,
+  parseLocalSubagents,
   type LocalWorkspaceGrant,
   type ThreadId,
   type WorkspaceId,
@@ -209,7 +211,32 @@ function ThreadComposer({
     : "Select a model that supports images to send these attachments.";
   const localChoice = draft.value.harnessChoice;
   const localExecutionNotice = localChoice ? "Local harness execution is unavailable in this build." : undefined;
+  const delegation = parseLocalSubagents(input);
+  const capability = showNativeRoute && !localChoice ? configurationOptions?.subagents : undefined;
+  const supported = !!capability && selectedRoute?.providerId === capability.providerId;
+  const switchToPlan = capability && configuration.mode !== capability.mode && !configurationLocked ? () => {
+    const allowed = configurationOptions?.productModesByMode?.plan ?? configurationOptions?.productModes;
+    updateDraft((current) => ({
+      ...current, configurationTouched: true,
+      configuration: {
+        ...current.configuration, mode: "plan",
+        productMode: allowed?.includes(current.configuration.productMode) ? current.configuration.productMode
+          : LocalTurnConfigurationSchema.parse({ mode: "plan" }).productMode,
+      },
+    }));
+  } : undefined;
+  const { roles, files, task } = delegation;
+  const issue = !roles.length ? undefined :
+    !capability ? "Subagents require a Git workspace and LegionCode Native." :
+    !supported ? "Choose an OpenAI model to use subagents." :
+    configuration.mode !== capability.mode ? "Subagents work in read-only Plan mode." :
+    imageDraft?.attachments.length || browserDraft?.entries.length ? "Remove attachments before sending this task to subagents." :
+    !task.trim() ? "Describe the task to share with your subagents." :
+    task.length > 100_000 ? "Shorten this task to 100,000 characters." :
+    files.length > 8 ? "Mention up to eight source files." :
+    files.some((path) => !isSubagentSource(path)) ? "Only project source files can be shared." : undefined;
   const unavailable =
+    issue ??
     localExecutionNotice ??
     submissionUnavailableReason ??
     (!scopeReady
@@ -236,6 +263,7 @@ function ThreadComposer({
         />
       ) : null}
       <ChatInputBar
+        subagents={capability ? { available: supported, switchToPlan, openSettings: onManageModels } : undefined}
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
         draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
@@ -328,7 +356,15 @@ function ThreadComposer({
               />
             )
         }
-        providerNotice={localExecutionNotice ? <p role="status" className="mt-2 text-sm text-zinc-400">{localExecutionNotice} <button type="button" className="underline" onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>Use LegionCode</button></p> : pendingEffort && !showReasoningPicker ? (
+        providerNotice={roles.length && !localExecutionNotice ? (
+          <div role="status" className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-400">
+            {issue ?? (files.length
+              ? `Read only · ${files.length} source ${files.length === 1 ? "file" : "files"} shared`
+              : "Task text only · Mention @files to share code")}
+            {capability && !supported ? <button type="button" className="font-medium text-zinc-200 hover:underline" onClick={onManageModels}>Choose model</button> :
+              switchToPlan ? <button type="button" className="font-medium text-emerald-300 hover:underline" onClick={switchToPlan}>Use Plan</button> : null}
+          </div>
+        ) : localExecutionNotice ? <p role="status" className="mt-2 text-sm text-zinc-400">{localExecutionNotice} <button type="button" className="underline" onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>Use LegionCode</button></p> : pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
         ) : !pendingConfiguration && requestedReasoning && !selectedEffort && reasoningKey ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Reasoning is Default for this model.</p>

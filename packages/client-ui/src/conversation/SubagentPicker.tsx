@@ -1,6 +1,8 @@
 import { Check, ChevronDown, Compass, GitFork, ListTree, ScanSearch, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { LOCAL_SUBAGENT_ROLES, parseLocalSubagents, type LocalSubagentRole } from "@repo/platform-protocol";
+import { createPortal } from "react-dom";
+import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 import { cn } from "../classnames.js";
 
 const marks = {
@@ -18,21 +20,33 @@ export function SubagentMark({ name }: { name: string }) {
 
 export interface SubagentPickerOptions {
   available: boolean;
+  switchToPlan?: () => void;
   openSettings: () => void;
 }
 
-export function SubagentPicker({ input, disabled, update, focusComposer, available, openSettings }: SubagentPickerOptions & {
+export function SubagentPicker({ input, disabled, update, focusComposer, available, switchToPlan, openSettings }: SubagentPickerOptions & {
   input: string; disabled: boolean; update: (value: string) => void; focusComposer: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useId();
+  const menu = useRef<HTMLDivElement>(null);
+  const position = useViewportPopoverPosition(open && !disabled, container, menu, {
+    align: "start", placement: "above",
+  });
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+  useEffect(() => {
+    if (open && position.visibility === "visible")
+      menu.current?.querySelector<HTMLButtonElement>("button[aria-pressed]")?.focus({ preventScroll: true });
+  }, [open, position.visibility]);
   const { roles: selected, task } = parseLocalSubagents(input);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
-      if (!container.current?.contains(event.target as Node)) setOpen(false);
+      if (!container.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) setOpen(false);
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
@@ -43,7 +57,7 @@ export function SubagentPicker({ input, disabled, update, focusComposer, availab
   }
   return (
     <div ref={container} className="shrink-0" onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      if (!event.currentTarget.contains(event.relatedTarget) && !menu.current?.contains(event.relatedTarget)) setOpen(false);
     }} onKeyDown={(event) => {
       if (event.key === "Escape" && open) {
         event.preventDefault();
@@ -59,9 +73,9 @@ export function SubagentPicker({ input, disabled, update, focusComposer, availab
         <GitFork size={14} className="rotate-180" /> Subagents
         {selected.length ? <span className="font-mono">{selected.length}</span> : <ChevronDown size={12} className="text-zinc-500" />}
       </button>
-      {open && !disabled ? (
-        <div id={panel} role="group" aria-label="Choose subagents"
-          className="absolute bottom-full left-0 z-40 mb-2 max-h-[min(24rem,60dvh)] w-[min(23rem,100%)] overflow-y-auto rounded-2xl border border-white/10 bg-[#18181b] p-1.5 text-left shadow-2xl shadow-black/50">
+      {open && !disabled ? createPortal(
+        <div ref={menu} id={panel} style={position} role="group" aria-label="Choose subagents"
+          className="ui-surface-popover fixed z-50 w-[min(23rem,calc(100vw-1.5rem))] overflow-y-auto p-1.5 text-left">
           <div className="flex items-center justify-between px-2.5 py-2">
             <span className="text-sm font-medium text-zinc-100">Subagents</span>
             <button type="button" aria-label="Close subagent picker" onClick={() => { setOpen(false); trigger.current?.focus(); }}
@@ -90,14 +104,14 @@ export function SubagentPicker({ input, disabled, update, focusComposer, availab
           })}
           <div className="mt-1 flex items-center gap-3 border-t border-white/10 px-2.5 pb-1.5 pt-3">
             <p className="flex-1 text-xs leading-4 text-zinc-400">{available
-              ? "Agents work in parallel on your task and @files. Each uses additional tokens."
+              ? switchToPlan ? "Use Plan mode to run read-only subagents. Each uses additional tokens." : "Agents share your task and @files. Each runs in parallel and uses additional tokens."
               : "Choose an OpenAI model to run read-only subagents."}</p>
             <button type="button" className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white"
-              onClick={() => { setOpen(false); if (available) focusComposer(); else openSettings(); }}>
-              {available ? "Done" : "Settings"}
+              onClick={() => { setOpen(false); if (available) { if (selected.length) switchToPlan?.(); focusComposer(); } else openSettings(); }}>
+              {!available ? "Models" : switchToPlan && selected.length ? "Use Plan" : "Done"}
             </button>
           </div>
-        </div>
+        </div>, document.body,
       ) : null}
     </div>
   );

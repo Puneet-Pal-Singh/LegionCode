@@ -282,7 +282,7 @@ function ChatInputBarView({
   );
   const shouldShowFilePicker =
     activeMention !== null && dismissedMentionKey !== activeMentionKey;
-  useEffect(() => { onFileMentionQueryChange?.(!isHidden && shouldShowFilePicker ? activeMention?.query ?? null : null); }, [isHidden, shouldShowFilePicker, activeMention?.query, onFileMentionQueryChange]);
+  useEffect(() => { onFileMentionQueryChange?.(!isHidden && shouldShowFilePicker && !agentSuggestions.length ? activeMention?.query ?? null : null); }, [isHidden, shouldShowFilePicker, agentSuggestions.length, activeMention?.query, onFileMentionQueryChange]);
   const canCompactContext =
     Boolean(onCompact) &&
     contextBudget !== null &&
@@ -480,7 +480,7 @@ function ChatInputBarView({
       return;
     }
 
-    const insertedPath = subagents ? filePath : getPreferredMentionPath(
+    const insertedPath = subagents && (agentSuggestions.length || parseLocalSubagents(input).roles.length) ? filePath : getPreferredMentionPath(
       filePath,
       suggestionEntries.map((entry) => entry.path),
     );
@@ -661,7 +661,7 @@ function ChatInputBarView({
                         <span className="truncate text-[13px] font-medium text-zinc-100">
                           {agent ? agent.name : entry.path}
                         </span>
-                        {agent ? <span className="truncate text-xs text-zinc-400">{agent.description}</span> : null}
+                        {agent ? <span className="ml-1 truncate text-xs text-zinc-400">@{entry.path} · {agent.description}</span> : null}
                         {directory ? (
                           <span className="truncate text-[11px] text-zinc-600">
                             {directory}

@@ -218,7 +218,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const imageDraft = useChatImageAttachmentDraft(false, [], { scopeKey: draftScope, viewActive: active });
   const workspaceAvailability = desktopWorkspaceAvailability(environment, workspace, sdkReady, serverTurnConfiguration);
   const turnConfigurationOptions = workspaceAvailability.folderPlan && serverTurnConfiguration
-    ? { ...serverTurnConfiguration, modes: ["plan" as const],
+    ? { ...serverTurnConfiguration, subagents: undefined, modes: ["plan" as const],
         commandExecution: { plan: "unavailable" as const } }
     : serverTurnConfiguration;
 
