@@ -17,6 +17,11 @@ import {
 } from "./OpenCodeClient.js";
 
 const openAI = "openai";
+const openCodeGo = "opencode-go";
+const nativeIntegrations = {
+  [openAI]: openAI,
+  [openCodeGo]: "opencode",
+} as const;
 const validIntegrations = Schema.is(
   Schema.toEncoded(Location.response(Schema.Array(Integration.Info))),
 );
@@ -26,12 +31,17 @@ const validProviders = Schema.is(
 const validModels = Schema.is(
   Schema.toEncoded(Location.response(Schema.Array(Model.Info))),
 );
-const directConfigurationFingerprint = sha256(
-  JSON.stringify({
+function configurationFingerprint(configuration: { providerId: typeof openCodeGo } | null) {
+  return sha256(JSON.stringify({
     source: "legioncode-selected-provider-config-v1",
-    configuration: null,
-  }),
-);
+    configuration,
+  }));
+}
+
+const directConfigurationFingerprint = configurationFingerprint(null);
+const openCodeGoConfigurationFingerprint = configurationFingerprint({
+  providerId: openCodeGo,
+});
 
 /** The placement's vault hands out one attempt-scoped lease after admission.
  * The final synchronous check must be fenced by the same credential authority. */
@@ -60,6 +70,7 @@ export class OpenCodeSelectedApiKey {
     this.resolveSwitch = resolve;
   });
   private readonly fingerprint: string;
+  private readonly integrationID: (typeof nativeIntegrations)[keyof typeof nativeIntegrations];
 
   constructor(
     private readonly lease: OpenCodeSelectedApiKeyLease,
@@ -70,22 +81,26 @@ export class OpenCodeSelectedApiKey {
     const reference = RuntimeCredentialReferenceSchema.safeParse(
       lease.reference,
     );
+    const providerID = model.providerID;
     this.fingerprint = lease.keyMaterialSha256;
     this.revocationSignal = lease.revocationSignal;
     if (
       !(this.revocationSignal instanceof AbortSignal) ||
       selection.billingSource !== "api_key" ||
-      model.providerID !== openAI ||
+      (providerID !== openAI && providerID !== openCodeGo) ||
       (model.id !== selection.modelId &&
-        `${openAI}/${model.id}` !== selection.modelId) ||
+        `${providerID}/${model.id}` !== selection.modelId) ||
       !reference.success ||
-      reference.data.providerId !== openAI ||
+      reference.data.providerId !== providerID ||
       reference.data.connectionId !== selection.connectionId ||
       reference.data.ownerGeneration !== selection.authOwnerGeneration ||
       !/^[a-f0-9]{64}$/.test(this.fingerprint) ||
-      lease.connectionConfigFingerprint !== directConfigurationFingerprint
+      (lease.connectionConfigFingerprint !== directConfigurationFingerprint &&
+        (providerID !== openCodeGo ||
+          lease.connectionConfigFingerprint !== openCodeGoConfigurationFingerprint))
     )
       throw new OpenCodeTransportError("selected direct API key", false);
+    this.integrationID = nativeIntegrations[providerID];
   }
 
   async authorize(signal: AbortSignal): Promise<() => void> {
@@ -109,7 +124,7 @@ export class OpenCodeSelectedApiKey {
       if (
         !this.updated ||
         this.switched !== undefined ||
-        event.data.integrationID !== openAI ||
+        event.data.integrationID !== this.integrationID ||
         !event.data.credentialID
       )
         this.changed();
@@ -151,7 +166,7 @@ export class OpenCodeSelectedApiKey {
         "integration.connect.key",
         (api, requestSignal) =>
           api.integration.connect.key(
-            { integrationID: openAI, location, key, label: this.label },
+            { integrationID: this.integrationID, location, key, label: this.label },
             { signal: AbortSignal.any([signal, requestSignal]) },
           ),
         {
@@ -220,9 +235,9 @@ export class OpenCodeSelectedApiKey {
       providers.location.directory !== this.directory ||
       providers.data.filter(
         (provider) =>
-          provider.id === openAI &&
-          provider.integrationID === openAI &&
-          (provider.canonical === undefined || provider.canonical === openAI) &&
+          provider.id === this.model.providerID &&
+          provider.integrationID === this.integrationID &&
+          (provider.canonical === undefined || provider.canonical === this.model.providerID) &&
           provider.activation !== "disabled",
       ).length !== 1 ||
       !validModels(models) ||
@@ -261,7 +276,7 @@ export class OpenCodeSelectedApiKey {
     )
       this.changed();
     const selected = result.data.filter(
-      (integration) => integration.id === openAI,
+      (integration) => integration.id === this.integrationID,
     );
     const [integration] = selected;
     if (
@@ -269,7 +284,7 @@ export class OpenCodeSelectedApiKey {
       selected.length !== 1 ||
       result.data.some(
         (integration) =>
-          integration.id !== openAI && integration.connections.length > 0,
+          integration.id !== this.integrationID && integration.connections.length > 0,
       )
     )
       this.changed();

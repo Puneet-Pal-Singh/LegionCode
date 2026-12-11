@@ -32,7 +32,7 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
       runtimeVersion: null, protocolVersion: null, observedAt,
     });
   const status = async (ports: HostedHarnessMetadataTransaction, stored: StoredHarnessInstance): Promise<HarnessInstanceStatus> => {
-    const connection = await ports.connection(stored.connectionId);
+    const connection = await ports.connection(stored.connectionId, stored.harness === "codex" ? undefined : stored.harness);
     return configuredStatus(stored, connection === null || connection.ownerGeneration !== stored.authOwnerGeneration, new Date().toISOString());
   };
   return {
@@ -44,14 +44,27 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         ...(params.providerId === undefined ? {} : { providerId: params.providerId }),
         observedAt: new Date().toISOString(),
       };
-      const providerId = params.providerId ?? "openai";
-      const list = params.providerId === "opencode-go"
-        ? ports.listOpenCodeGoApiKeyConnections
-        : ports.listOpenAiApiKeyConnections;
-      if (
-        (params.harness !== "codex" && params.harness !== "opencode") ||
-        !list
-      ) {
+      let providerId: string;
+      let list: HostedHarnessMetadataTransaction["listOpenAiApiKeyConnections"];
+      switch (params.harness) {
+        case "antigravity":
+          providerId = "google";
+          list = ports.listGeminiDeveloperApiKeyConnections;
+          break;
+        case "claude":
+          providerId = "anthropic";
+          list = ports.listAnthropicApiKeyConnections;
+          break;
+        case "opencode":
+          providerId = params.providerId ?? "openai";
+          list = params.providerId === "opencode-go"
+            ? ports.listOpenCodeGoApiKeyConnections : ports.listOpenAiApiKeyConnections;
+          break;
+        default:
+          providerId = "openai";
+          list = params.harness === "codex" ? ports.listOpenAiApiKeyConnections : undefined;
+      }
+      if (!list) {
         return HarnessConnectionsListResponseSchema.parse({
           ...resultScope, connections: [], availability: "unavailable",
           reason: "This harness does not have an eligible saved connection route in Cloud",
@@ -102,7 +115,7 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         const stored = await ports.repository.readInstance(scope(context), params.selection.instanceId);
         if (!stored || stored.harness !== params.selection.harness || stored.connectionId !== params.selection.connectionId)
           throw new AppServerOperationError(409, "invalid_request", "Selected harness instance does not match");
-        const connection = await ports.connection(stored.connectionId);
+        const connection = await ports.connection(stored.connectionId, stored.harness === "codex" ? undefined : stored.harness);
         if (!connection || connection.ownerGeneration !== stored.authOwnerGeneration)
           throw new AppServerOperationError(503, "server_unavailable", "Selected harness connection is unavailable");
       }

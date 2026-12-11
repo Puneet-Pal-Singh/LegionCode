@@ -15,7 +15,9 @@ import { readOpenCodeGoUsage } from "./OpenCodeGoUsage";
 export interface HostedHarnessMetadataTransaction {
   readonly repository: PostgresHarnessControlPlaneRepository;
   setup(params: HarnessSetupRequest): Promise<StoredHarnessInstance>;
-  connection(connectionId: string): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
+  connection(connectionId: string, harness?: "claude" | "opencode"): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
+  listGeminiDeveloperApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
+  listAnthropicApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenAiApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenCodeGoApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
 }
@@ -70,19 +72,25 @@ export function createPostgresHostedHarnessControlPlane(
   return {
     within(context, operation) {
       return withinAuthorizedTransaction(context, async (tx, repository, scope) => {
-        const connection = async (connectionTx: SqlClient, connectionId: string) => {
+        const connection = async (connectionTx: SqlClient, connectionId: string, harness?: "claude" | "opencode") => {
           context.signal.throwIfAborted();
           const metadata = await repository.readConnectionMetadataWithin(
             connectionTx,
-            { scope, expectedEnvironmentId: scope.environmentId, connectionId },
+            { scope, expectedEnvironmentId: scope.environmentId, connectionId, harness },
           );
           context.signal.throwIfAborted();
           return metadata;
         };
         return operation({
           repository,
-          setup: (params) => repository.setupInstance(scope, params, scope.environmentId, connection),
-          connection: (connectionId) => connection(tx, connectionId),
+          setup: (params) => repository.setupInstance(scope, params, scope.environmentId,
+            (connectionTx, connectionId) => connection(
+              connectionTx, connectionId, params.harness === "codex" ? undefined : params.harness,
+            ),
+          ),
+          connection: (connectionId, harness) => connection(tx, connectionId, harness),
+          listGeminiDeveloperApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "google", scope.workspaceId),
+          listAnthropicApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "anthropic"),
           listOpenAiApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "openai"),
           listOpenCodeGoApiKeyConnections: () => PostgresCredentialStore.listOpenCodeGoApiKeyConnectionsWithin(tx, scope),
         });
