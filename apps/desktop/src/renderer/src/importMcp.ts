@@ -49,16 +49,41 @@ function normalize(name: string, raw: unknown): Draft {
 }
 
 /** Parse locally. No lookups, network or launches during review. */
-export function importMcp(text: string): Draft[] {
+export function importMcp(text: string, existing: readonly string[]) {
   if (text.length > 256000) throw new Error();
   const errors: ParseError[] = [];
   const root = z.record(z.unknown()).parse(/^\s*(?:\{|\/)/.test(text)
     ? jsonc(text, errors, { allowTrailingComma: true }) : toml(text));
-  if (errors.length || root.tools || root.permission) throw new Error();
+  if (errors.length) throw new Error();
+  if ("tools" in root || "permission" in root || "permissions" in root) {
+    throw new ImportProblem("This file includes tool or permission rules that Desktop cannot enforce. Review those rules before copying individual server definitions.");
+  }
   const block = z.record(z.unknown()).parse(root.mcpServers ?? root.mcp_servers ?? root.mcp);
   const entries = Object.entries(z.record(z.unknown()).parse(
     root.mcp && block.servers ? block.servers : block,
   ));
-  if (!entries.length || entries.length > 24) throw new Error();
-  return entries.map(([name, raw]) => normalize(name, raw));
+  if (!entries.length) throw new Error();
+  if (entries.length > 256) throw new ImportProblem("Review up to 256 servers at a time.");
+  const choices: Draft[] = [];
+  const skipped: { name: string; reason: string }[] = [];
+  for (const [name, raw] of entries) {
+    if (existing.includes(name)) {
+      skipped.push({ name, reason: "Already saved" });
+      continue;
+    }
+    try {
+      choices.push(normalize(name, raw));
+    } catch {
+      const keys = raw && typeof raw === "object" ? Object.keys(raw) : [];
+      const reason = keys.includes("oauth") && (raw as { oauth?: unknown }).oauth !== false
+        ? "OAuth sign-in is unavailable"
+        : keys.some(key => /tools|permission|approval/.test(key))
+          ? "Custom tool or permission rules"
+          : "Invalid name, transport or unsupported settings";
+      skipped.push({ name, reason });
+    }
+  }
+  return { choices, skipped, overrides: Boolean(root.projectSettingsOverrides) };
 }
+
+export class ImportProblem extends Error {}

@@ -2,6 +2,7 @@ import { Plus, Unplug, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { McpCommand, Server } from "../../shared/mcp";
 import { button, primary, McpEditor } from "./McpEditor";
+import { McpImport } from "./McpImport";
 
 export function DesktopMcpSettings() {
   const [servers, setServers] = useState<Server[]>();
@@ -57,7 +58,14 @@ export function DesktopMcpSettings() {
           )}
         </div>
       )}
-      {editor ? (
+      {editor === "import" ? (
+        <McpImport
+          existing={servers?.map(server => server.name) ?? []}
+          busy={!!busy}
+          cancel={() => { setEditor(undefined); setError(""); }}
+          save={entries => run({ action: "add", entries })}
+        />
+      ) : editor ? (
         <McpEditor
           mode={editor}
           busy={!!busy}
