@@ -16,6 +16,8 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   });
   return (
     <button type="button" onClick={() => { dismiss(); workspace.open(null); }}
+      aria-label={["Open subagents", active.length && active.length + " working", done && done + " done", ...other]
+        .filter(Boolean).join(", ")}
       className="flex min-h-8 w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs text-zinc-300 hover:bg-white/5 hover:text-white">
       <AgentMarks agents={active.length ? active : workspace.agents} limit={4} />
       <span className="flex flex-1 flex-wrap items-center gap-1.5 text-left tabular-nums" role="status">
@@ -77,11 +79,17 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   const [more, setMore] = useState(false);
   const now = useWorkflowClock(!visible || !!current || !agents.length, active.length ? 1_000 : 60_000);
   const heading = useRef<HTMLHeadingElement>(null);
-  const lastRow = useRef<HTMLButtonElement | null>(null);
+  const lastId = useRef<string | null>(null);
+  const rows = useRef(new Map<string, HTMLButtonElement>());
+  const beyondLimit = current && done.indexOf(current) >= 10;
+  useLayoutEffect(() => {
+    if (beyondLimit) setMore(true);
+  }, [beyondLimit]);
   useLayoutEffect(() => {
     if (!visible || !workspace?.request) return;
-    if (current) heading.current?.focus({ preventScroll: true });
-    else if (lastRow.current?.isConnected) lastRow.current.focus();
+    const row = !current && lastId.current ? rows.current.get(lastId.current) : null;
+    lastId.current = current?.id ?? null;
+    if (row) row.focus();
     else heading.current?.focus({ preventScroll: true });
   }, [visible, current?.id, workspace?.request]);
   function section(title: string, list: readonly Subagent[], limit = list.length) {
@@ -92,7 +100,11 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         <div>
           {list.slice(0, limit).map((agent) => (
             <div className="flex items-center gap-1" key={agent.id}>
-              <button type="button" onClick={(event) => { lastRow.current = event.currentTarget; workspace?.open(agent.id); }}
+              <button type="button" onClick={() => workspace?.open(agent.id)}
+                ref={(node) => {
+                  if (node) rows.current.set(agent.id, node);
+                  else rows.current.delete(agent.id);
+                }}
                 className="flex min-h-12 min-w-0 flex-1 items-start gap-3 rounded-xl px-2 py-3 text-left text-sm hover:bg-white/[0.045]">
                 <SubagentMark name={agent.id} size={24} />
                 <span className="min-w-0 flex-1">

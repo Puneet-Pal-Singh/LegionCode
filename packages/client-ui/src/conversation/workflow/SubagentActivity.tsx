@@ -56,7 +56,7 @@ export function SubagentActivity({ agents }: { agents: readonly Subagent[] }) {
         else setExpanded(false);
         trigger.current?.focus();
       }}>
-      <button type="button" ref={trigger} aria-expanded={expanded} aria-controls={id}
+      <button type="button" ref={trigger} aria-label={summary} aria-expanded={expanded} aria-controls={id}
         className="flex min-h-6 max-w-full items-center gap-1 rounded py-0.5 text-left hover:text-zinc-200 focus-visible:outline-2"
         title={summary} onClick={() => setExpanded(!expanded)}>
         <AgentMarks agents={agents} limit={3} />
