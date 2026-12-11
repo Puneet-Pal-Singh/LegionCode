@@ -2,7 +2,7 @@ import type { OpenLocalAgent } from "./DesktopRightPanel";
 import { TerminalModelSchema } from "../../shared/desktop-terminal";
 import { preferredModels } from "../../shared/local-provider-profile";
 import { changeProfile, refreshProfile, useLocalProfiles } from "./localProviderProfiles";
-import { harnessCatalog, type ModelPickerHarness } from "@legioncode/client-ui";
+import { useDevicePreferences, harnessCatalog, type ModelPickerHarness } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
 import { HarnessKindSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
 import { useEffect, useMemo, useState } from "react";
@@ -18,6 +18,7 @@ export function useDesktopPickerHarnesses(
   launch: OpenLocalAgent,
 ): readonly ModelPickerHarness[] {
   const profiles = useLocalProfiles();
+  const preferences = useDevicePreferences();
   const request = useMemo(() => active ? { scope, revision } : null, [active, revision, scope]);
   const [read, setRead] = useState<{
     request: NonNullable<typeof request>;
@@ -52,7 +53,7 @@ export function useDesktopPickerHarnesses(
           id: kind,
           openTerminal: terminal.success && installedKinds.has(kind) ? (choice, draft, append) => {
             if (!choice) return launch(terminal.data, undefined, draft, append);
-            if (choice.harnessId !== kind || (kind !== "codex" && kind !== "opencode")) return false;
+            if (choice.harnessId !== kind || (kind !== "codex" && choice.effort)) return false;
             const model = TerminalModelSchema.safeParse({ modelId: choice.modelId, effort: choice.effort });
             if (!model.success || (kind === "opencode" && (!choice.modelId.includes("/") || choice.effort))) return false;
             return launch(terminal.data, model.data, draft, append);
@@ -71,6 +72,12 @@ export function useDesktopPickerHarnesses(
   }, [request, launch]);
 
   return useMemo(() => read?.request === request ? read.items.flatMap(item => {
+    if (item.id === "claude" || item.id === "antigravity") {
+      if (!preferences[`${item.id}LocalEnabled`]) return [];
+      const id = preferences[`${item.id}LocalModel`];
+      return [{ ...item, models: id ? [{ id, name: id, efforts: [] }] : [],
+        unavailableReason: item.openTerminal ? "Use the CLI default or set a model in Coding agents." : item.unavailableReason }];
+    }
     if (item.id !== "codex" && item.id !== "opencode") return [item];
     const kind = item.id;
     const entry = profiles[kind];
@@ -92,5 +99,5 @@ export function useDesktopPickerHarnesses(
       unavailableReason: entry?.error ?? entry?.catalog?.error ?? (entry?.loading || !entry
         ? "Reading CLI models…" : "No enabled models. Open Coding agents to manage this catalog."),
     }];
-  }) : emptyHarnesses, [read, request, profiles]);
+  }) : emptyHarnesses, [read, request, profiles, preferences]);
 }

@@ -24,6 +24,7 @@ export const TerminalOpenSchema = z.object({
   grantedAt: ProtocolTimestampSchema, agent: HarnessKindSchema.optional(),
   model: TerminalModelSchema.optional(), ...size,
 }).strict().refine(({ agent, model }) => !model || agent === "codex" ||
+  ((agent === "claude" || agent === "antigravity") && !model.effort) ||
   (agent === "opencode" && !model.effort && /^[^/]+\/.+/.test(model.modelId)));
 export const TerminalInputSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("write"), id, data: z.string().max(TERMINAL_CHUNK_SIZE) }).strict(),

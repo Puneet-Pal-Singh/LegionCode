@@ -1,4 +1,4 @@
-import { harnessLabels, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
+import { readDevicePreferences, harnessLabels, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding, ReviewDraftBinding } from "./DesktopBrowserDraft";
 import { lazy, Suspense, useEffect, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import type { HarnessKind, LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
@@ -6,7 +6,7 @@ import type { DesktopReviewSelection } from "./DesktopReview";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
 import { useDesktopSidebarTabs, type LocalAgentTab } from "./useDesktopSidebarTabs";
-import { LOCAL_TERMINAL_LIMIT } from "../../shared/desktop-terminal";
+import { LOCAL_TERMINAL_LIMIT, TerminalModelSchema } from "../../shared/desktop-terminal";
 import { replaceTerminalPane, terminalPaneCount, type TerminalPanes } from "./desktop-terminal-panes";
 
 const DesktopTerminalGroup = lazy(async () => ({
@@ -127,6 +127,16 @@ function ScopedRightPanel({
   const canOpenTerminal = workspaceReady && terminals < LOCAL_TERMINAL_LIMIT;
   const openAgent: OpenLocalAgent = (kind, model, draft, append) => {
     if (!canOpenTerminal) return false;
+    if (kind === "claude" || kind === "antigravity") {
+      const prefs = readDevicePreferences();
+      if (!prefs[`${kind}LocalEnabled`]) return false;
+      const modelId = prefs[`${kind}LocalModel`];
+      if (!model && modelId) {
+        const configured = TerminalModelSchema.safeParse({ modelId });
+        if (!configured.success) return false;
+        model = configured.data;
+      }
+    }
     openTool({ id: crypto.randomUUID(), kind: "terminal", title: harnessLabels[kind], agent: { kind, model, draft, append } });
     onShow();
     return true;

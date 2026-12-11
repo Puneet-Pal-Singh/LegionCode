@@ -34,6 +34,7 @@ function terminalArguments({ agent, model }: TerminalOpen): string[] {
   if (!agent) return ["-l"];
   if (!model) return [];
   if (agent === "opencode") return ["mini", "--model", model.modelId];
+  if (agent === "claude" || agent === "antigravity") return ["--model", model.modelId];
   if (agent !== "codex") throw new Error("This agent selects its own model");
   const args = ["--model", model.modelId];
   if (model.effort) args.push("-c", "model_reasoning_effort=" + JSON.stringify(model.effort));
