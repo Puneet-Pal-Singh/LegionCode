@@ -1,5 +1,5 @@
 import type { CoreMessage } from "ai";
-import { IMAGE_TOKEN_ALLOWANCE } from "../lib/ImageInputBudget.js";
+import { ESTIMATED_IMAGE_USAGE_TOKENS } from "../lib/ImageInputBudget.js";
 import type { BudgetPolicy } from "../cost/BudgetManager.js";
 import type { CostEvent, LLMUsage } from "../cost/types.js";
 import type { ICostLedger } from "../cost/CostLedger.js";
@@ -842,7 +842,7 @@ function getMessagePartLength(part: unknown): number {
   }
   const record = part as Record<string, unknown>;
   if (record.type === "image") {
-    return IMAGE_TOKEN_ALLOWANCE * TOKEN_CHAR_RATIO;
+    return ESTIMATED_IMAGE_USAGE_TOKENS * TOKEN_CHAR_RATIO;
   }
   if (record.type === "file") {
     return DEFAULT_FILE_INPUT_TOKENS * TOKEN_CHAR_RATIO;

@@ -1,7 +1,7 @@
 import type { CoreMessage } from "ai";
 import { CONTEXT_COMPACTION_SUMMARY_MAX_CHARS } from "@repo/platform-protocol";
 import { projectTaskContext } from "./TaskContextProjection.js";
-import { IMAGE_TOKEN_ALLOWANCE } from "../lib/ImageInputBudget.js";
+import { IMAGE_CONTEXT_RESERVE_TOKENS } from "../lib/ImageInputBudget.js";
 
 export function buildProviderContextMessages(input: {
   messages: readonly CoreMessage[];
@@ -51,10 +51,10 @@ export function estimateAttachmentTokens(
       total +
       (Array.isArray(message.content)
         ? message.content.reduce((tokens, part) => {
-            if (part.type === "image") return tokens + IMAGE_TOKEN_ALLOWANCE;
+            if (part.type === "image") return tokens + IMAGE_CONTEXT_RESERVE_TOKENS;
             if (part.type !== "tool-result") return tokens;
             const images = part.experimental_content?.filter((value) => value.type === "image");
-            return tokens + (images?.length ?? 0) * IMAGE_TOKEN_ALLOWANCE;
+            return tokens + (images?.length ?? 0) * IMAGE_CONTEXT_RESERVE_TOKENS;
           }, 0)
         : 0),
     0,
