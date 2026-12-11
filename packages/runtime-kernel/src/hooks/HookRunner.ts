@@ -1,6 +1,7 @@
 import {
   HookInvocationSchema,
   observerTool,
+  observerToolPattern,
   HookOutcomeSchemaByEventName,
   HookRequestSchemaByEventName,
   type HookAuditAppendInput,
@@ -288,6 +289,11 @@ function buildInvocation(input: BuildInvocationInput): HookInvocation {
     runId: input.request.context.runId,
     threadId: input.request.context.threadId,
     handlerId: input.definition.handlerId,
+    displayName: input.definition.displayName,
+    ...("toolName" in input.request && observerToolPattern.test(input.request.toolName)
+      ? { toolName: input.request.toolName } : {}),
+    ...("status" in input.request ? { observedStatus: input.request.status } : {}),
+    ...("stopReason" in input.request ? { observedStatus: input.request.stopReason } : {}),
     source: input.definition.source,
     order: input.definition.order,
     eventName: input.definition.eventName,

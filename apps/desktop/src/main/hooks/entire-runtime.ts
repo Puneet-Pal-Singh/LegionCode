@@ -67,6 +67,7 @@ export const connectEntireHooks: LocalBuildHookConnection = async binding => {
   }
   return {
     id: "entire",
+    displayName: "Entire",
     async deliver(event, signal) {
       if (pending) throw new Error("Previous Entire request is still closing.");
       const operation = deliver(event, signal);

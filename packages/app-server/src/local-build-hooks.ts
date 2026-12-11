@@ -14,6 +14,7 @@ export type LocalBuildHookEvent = {
 
 export interface LocalBuildHookTarget {
   readonly id: string;
+  readonly displayName: string;
   deliver(event: LocalBuildHookEvent, signal: AbortSignal): Promise<void>;
   drain(): Promise<void>;
 }
@@ -39,7 +40,7 @@ export function createLocalBuildHooks(
     async loadRegistry() {
       return new HookRegistry(["SessionStart", "UserPromptSubmit", "Stop"].map(eventName => ({
         handlerId: target.id + "." + eventName.toLowerCase(), eventName,
-        source: "plugin", displayName: target.id, enabled: true, order: 0,
+        source: "plugin", displayName: target.displayName, enabled: true, order: 0,
         timeoutMs: 10000, configurationKey: null,
       })));
     },
