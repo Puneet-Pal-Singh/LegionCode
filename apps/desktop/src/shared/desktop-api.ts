@@ -1,3 +1,4 @@
+import type { CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "./local-provider-profile";
 import type { BrowserElement, BrowserPoint } from "./browser-annotation";
 import type { BrowserCommand, BrowserEvent } from "./desktop-browser";
 import type { TerminalCommand, TerminalEvent } from "./desktop-terminal";
@@ -140,6 +141,8 @@ export type DesktopApi = {
   openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
+  localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
+  localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
   saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;

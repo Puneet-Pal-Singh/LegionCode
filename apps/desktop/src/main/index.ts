@@ -1,3 +1,5 @@
+import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
+import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
 import { DesktopBrowserHost } from "./desktop-browser-host";
 import { BROWSER_COMMAND_CHANNEL } from "../shared/desktop-browser";
 import { DesktopTerminalTransport } from "./desktop-terminal-transport";
@@ -270,14 +272,17 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   );
   return { selectionToken, displayName: basename(path) };
 });
+handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command)));
+handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind)));
 handleNativeInvoke(INSTALLED_HARNESSES_CHANNEL, () =>
   listInstalledHarnesses(app.getPath("home")),
 );
 
 function readVerifiedCodexSignIn() {
   if (isQuitting || shutdownPromise) throw new Error("Cannot check Codex sign-in during shutdown");
+  const { binary, profileHome } = codexProfilePaths();
   codexSignInRead ??= readLocalCodexSignIn(
-    app.getPath("home"), app.getPath("userData"),
+    app.getPath("home"), app.getPath("userData"), binary, profileHome,
   ).finally(() => {
     codexSignInRead = null;
   });
