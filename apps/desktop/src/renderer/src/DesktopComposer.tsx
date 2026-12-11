@@ -230,7 +230,7 @@ function ThreadComposer({
       ? input.trim()
         ? "Open the selected model, then insert your draft in the CLI. Only text is included."
         : "The selected model opens in the CLI. Approve changes in its terminal."
-      : "Open Provider connections to check the installed CLI."
+      : "Open Coding agents to check the installed CLI."
     : undefined;
   const unavailable =
     localExecutionNotice ??

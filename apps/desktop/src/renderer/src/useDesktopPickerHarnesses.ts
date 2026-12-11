@@ -1,7 +1,7 @@
 import type { OpenLocalAgent } from "./DesktopRightPanel";
 import { TerminalModelSchema } from "../../shared/desktop-terminal";
 import { preferredModels } from "../../shared/local-provider-profile";
-import { refreshProfile, useLocalProfiles } from "./localProviderProfiles";
+import { changeProfile, refreshProfile, useLocalProfiles } from "./localProviderProfiles";
 import { harnessCatalog, type ModelPickerHarness } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
 import { HarnessKindSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
@@ -61,7 +61,7 @@ export function useDesktopPickerHarnesses(
           icon,
           unavailableReason: configured
             ? "Connection saved. Open the CLI to run a local session."
-            : "CLI installed. Open Provider connections to check account and runtime setup.",
+            : "CLI installed. Open Coding agents to check account and runtime setup.",
         }];
       });
       setRead({ request, items });
@@ -72,19 +72,25 @@ export function useDesktopPickerHarnesses(
 
   return useMemo(() => read?.request === request ? read.items.flatMap(item => {
     if (item.id !== "codex" && item.id !== "opencode") return [item];
-    const entry = profiles[item.id];
+    const kind = item.id;
+    const entry = profiles[kind];
     const prefs = entry?.profile?.prefs;
     if (prefs && !prefs.enabled) return [];
     const hidden = new Set(prefs?.hidden);
     return [{
       ...item, label: prefs?.label ?? item.label,
       favorites: prefs?.favorites,
+      toggleFavorite: prefs ? (id: string) => {
+        const favorites = new Set(prefs.favorites);
+        if (!favorites.delete(id)) favorites.add(id);
+        return changeProfile(kind, { action: "update", changes: { favorites: [...favorites] } });
+      } : undefined,
       models: prefs ? preferredModels(entry?.catalog?.models ?? [], prefs)
         .filter(model => !hidden.has(model.id))
         // OpenCode mini accepts a provider/model but has no variant flag.
         .map(model => item.id === "opencode" ? { ...model, efforts: [] } : model) : [],
       unavailableReason: entry?.error ?? entry?.catalog?.error ?? (entry?.loading || !entry
-        ? "Reading CLI models…" : "No enabled models. Open Provider connections to manage this catalog."),
+        ? "Reading CLI models…" : "No enabled models. Open Coding agents to manage this catalog."),
     }];
   }) : emptyHarnesses, [read, request, profiles]);
 }

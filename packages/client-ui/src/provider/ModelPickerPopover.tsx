@@ -6,6 +6,8 @@ import {
   Cloud,
   ChevronDown,
   Plug,
+  ChevronRight,
+  Bot,
   KeyRound,
   RefreshCw,
   Search,
@@ -48,6 +50,7 @@ export interface ModelPickerHarness {
   unavailableReason: string;
   openTerminal?: (choice?: PickerHarnessChoice, draft?: string) => boolean;
   favorites?: readonly string[];
+  toggleFavorite?: (modelId: string) => Promise<void>;
   models?: readonly { id: string; name: string; efforts: readonly string[] }[];
 }
 export interface PickerHarnessChoice { harnessId: string; modelId: string; effort?: string }
@@ -269,6 +272,7 @@ export function ModelPickerPopover({
   const [browsedHarnessId, setBrowsedHarnessId] = useState<string | null>(null);
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [savingFavorite, setSavingFavorite] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const pickerId = useId();
@@ -291,6 +295,14 @@ export function ModelPickerPopover({
     disabled: !onHarnessChoice,
     onChange: (value: string) => onHarnessChoice?.({ ...harnessChoice, effort: value === "default" ? undefined : value }),
   } : harnessChoice ? undefined : nativeReasoning;
+  const connectedProviderIds = useMemo(
+    () => buildConnectedProviderIds(credentials),
+    [credentials],
+  );
+  const needsProvider = connectedProviderIds.size === 0 &&
+    (policy.isByokFirstProduction || !providerModels[AXIS_PROVIDER_ID]?.length);
+  const firstRun = needsProvider && !isLoading && !openCloudDraft && !harnesses.length && !harnessChoice;
+  const pickerWidth = firstRun ? 392 : 696;
   const popoverPosition = useViewportPopoverPosition(
     isOpen && !disabled,
     triggerButtonRef,
@@ -300,8 +312,8 @@ export function ModelPickerPopover({
       placement: "above",
       viewportPadding: 12,
       gap: 8,
-      preferredWidth: 696,
-      minWidth: 696,
+      preferredWidth: pickerWidth,
+      minWidth: pickerWidth,
     },
   );
   const closePopover = useCallback(() => setIsOpen(false), []);
@@ -315,10 +327,6 @@ export function ModelPickerPopover({
     if (disabled) closePopover();
   }, [closePopover, disabled]);
 
-  const connectedProviderIds = useMemo(
-    () => buildConnectedProviderIds(credentials),
-    [credentials],
-  );
   const effectiveSelection = useMemo(
     () => resolveEffectiveSelection(catalog, providerModels, selectedProviderId, selectedModelId, policy),
     [catalog, providerModels, selectedProviderId, selectedModelId, policy],
@@ -346,13 +354,9 @@ export function ModelPickerPopover({
     ? reasoning.value
     : "default";
   const loadingLabel = isHydratingVisibleModels ? "Loading selected models…" : "Loading models…";
-  const needsProvider = connectedProviderIds.size === 0 &&
-    (policy.isByokFirstProduction || !providerModels[AXIS_PROVIDER_ID]?.length);
   const triggerLabel = isLoading && !harnessChoice
     ? loadingLabel
-    : activeModelLabel ?? (needsProvider
-      ? hasSavedProviders ? "Saved providers" : "Select model"
-      : "Select model");
+    : activeModelLabel ?? (needsProvider && hasSavedProviders ? "Saved providers" : "Select model");
   const modelEffortLabel = activeModelLabel && !isLoading && effort !== "default" ? formatEffort(effort) : null;
   const tooltipLabel = [sourceLabel, triggerLabel].filter(Boolean).join(" · ");
 
@@ -398,10 +402,11 @@ export function ModelPickerPopover({
   const popoverVisible = popoverPosition.visibility === "visible";
   useEffect(() => {
     if (isOpen && popoverVisible && !isLoading) {
+      if (firstRun) popoverContentRef.current?.querySelector("button")?.focus({ preventScroll: true });
       if (modelListRef.current) modelListRef.current.scrollTop = 0;
       searchInputRef.current?.focus({ preventScroll: true });
     }
-  }, [browsedHarnessId, providerFilter, isLoading, isOpen, popoverVisible]);
+  }, [browsedHarnessId, providerFilter, isLoading, isOpen, popoverVisible, firstRun]);
 
   function togglePopover() {
     if (!isOpen) {
@@ -447,6 +452,19 @@ export function ModelPickerPopover({
       setSelectionError("Could not select that model. Try again.");
     } finally {
       setSelecting(false);
+    }
+  }
+
+  async function toggleAgentFavorite(harness: ModelPickerHarness, model: string) {
+    if (!harness.toggleFavorite || savingFavorite) return;
+    setSavingFavorite(true);
+    setSelectionError(null);
+    try {
+      await harness.toggleFavorite(model);
+    } catch {
+      setSelectionError("Couldn’t update this agent’s favorites. Try again.");
+    } finally {
+      setSavingFavorite(false);
     }
   }
 
@@ -503,6 +521,30 @@ export function ModelPickerPopover({
               className="lc-model-picker ui-surface-popover flex min-h-0 flex-col overflow-hidden rounded-xl text-sm"
               style={{ maxHeight: `min(30rem, ${popoverPosition.maxHeight ?? 384}px)` }}
             >
+              {firstRun ? <div className="overflow-auto p-2">
+                <p className="px-3 py-2 text-xs font-medium text-zinc-400">Choose a model source</p>
+                <button type="button" className="ui-popover-item gap-3 py-3!" onClick={() => openSettings(onConnectProvider)}>
+                  <LegionCodeMark className="size-5 shrink-0" />
+                  <span className="flex-1 text-left">
+                    <strong className="block font-medium text-zinc-100">LegionCode</strong>
+                    <span className="text-zinc-400">{hasSavedProviders ? "Unlock saved providers" : "Connect a provider with your API key"}</span>
+                  </span>
+                  <ChevronRight size={15} />
+                </button>
+                {onManageAgents && <button type="button" className="ui-popover-item gap-3 py-3!" onClick={() => openSettings(onManageAgents)}>
+                  <Bot size={18} className="shrink-0" />
+                  <span className="flex-1 text-left">
+                    <strong className="block font-medium text-zinc-100">Coding agents</strong>
+                    <span className="text-zinc-400">Use a subscription, CLI or ACP agent</span>
+                  </span>
+                  <ChevronRight size={15} />
+                </button>}
+                <div className="mt-1 border-t ui-muted-divider pt-1">
+                  <button type="button" className="ui-popover-item gap-3" onClick={() => openSettings(onManageModels)}>
+                    <SlidersHorizontal size={16} /> Manage models
+                  </button>
+                </div>
+              </div> : <>
               <div className="grid min-h-0 grid-cols-1 overflow-y-auto @[38rem]:grid-cols-[11rem_minmax(0,1fr)_11rem] @[38rem]:overflow-hidden">
                 <nav aria-label="Model sources" className="flex gap-1 bg-white/[0.018] overflow-auto border-b ui-muted-divider p-2 @[38rem]:flex-col @[38rem]:border-b-0 @[38rem]:border-r">
                   <button
@@ -568,12 +610,14 @@ export function ModelPickerPopover({
                         className="min-w-0 flex-1 bg-transparent outline-none" value={searchQuery}
                         onKeyDown={event => { if (event.key === "ArrowDown") { event.preventDefault(); modelButtons()[0]?.focus(); } }}
                         onChange={event => setSearchQuery(event.target.value)} />
-                      {favorites.size > 0 && <button type="button" aria-label="Favorites only" title="Favorites only" aria-pressed={favoritesOnly}
+                      {(favoritesOnly || favorites.size > 0 || browsedHarness.toggleFavorite) && <button type="button" className="lc-model-star" aria-label="Favorites only" title="Favorites only" aria-pressed={favoritesOnly}
                         onClick={() => setFavoritesOnly(!favoritesOnly)}><Star size={15} fill={favoritesOnly ? "currentColor" : "none"} /></button>}
                     </div>
-                    <div ref={modelListRef} className="min-h-24 overflow-y-auto overscroll-contain p-2">
+                    {selectionError && <p role="alert" className="px-3 pt-2 text-zinc-300">{selectionError}</p>}
+                    <div ref={modelListRef} className="max-h-48 @[38rem]:max-h-none min-h-24 overflow-y-auto overscroll-contain p-2">
                       {matchingHarnessModels?.map(model => (
-                        <button type="button" key={model.id} data-model-choice disabled={!onHarnessChoice}
+                        <div key={model.id} className="flex items-center gap-1">
+                        <button type="button" data-model-choice disabled={!onHarnessChoice || selecting}
                           aria-pressed={harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id}
                           onKeyDown={event => {
                             if (event.key === "ArrowRight") {
@@ -587,15 +631,21 @@ export function ModelPickerPopover({
                               (next < 0 ? searchInputRef.current : rows[next])?.focus();
                             }
                           }}
-                          title={model.id} className="ui-popover-item gap-2 aria-pressed:bg-white/10"
+                          title={model.id} className="ui-popover-item min-w-0 flex-1 gap-2 aria-pressed:bg-white/10"
                           onClick={() => onHarnessChoice?.({ harnessId: browsedHarness.id, modelId: model.id,
                             effort: harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id ? harnessChoice.effort : undefined })}>
                           <ProviderIcon providerId={browsedHarness.icon} className="size-4!" />
                           <span className="truncate">{model.name}</span>
-                          {favorites.has(model.id) && <Star size={12} aria-label="Favorite" />}
+                          {!browsedHarness.toggleFavorite && favorites.has(model.id) && <Star size={12} aria-label="Favorite" />}
                           {browsedHarness.id === "opencode" && <small className="truncate text-zinc-400">{model.id.split("/")[0]}</small>}
                           {harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id && <Check size={14} className="ml-auto shrink-0" />}
                         </button>
+                        {browsedHarness.toggleFavorite && <button type="button" className="lc-model-star"
+                          disabled={savingFavorite} aria-label={"Favorite " + model.name + " in " + browsedHarness.label}
+                          aria-pressed={favorites.has(model.id)} onClick={() => void toggleAgentFavorite(browsedHarness, model.id)}>
+                          <Star size={14} fill={favorites.has(model.id) ? "currentColor" : "none"} />
+                        </button>}
+                        </div>
                       ))}
                       {!browsedHarness.models?.length && <p role="status" className="px-2 py-3 text-zinc-400">{browsedHarness.unavailableReason}</p>}
                       {Boolean(browsedHarness.models?.length) && !matchingHarnessModels?.length && <p className="p-2 text-zinc-400">No matching models.</p>}
@@ -817,6 +867,7 @@ export function ModelPickerPopover({
                   </button>
                 </div>
               </footer>
+              </>}
             </div>
           </div>,
           document.body,

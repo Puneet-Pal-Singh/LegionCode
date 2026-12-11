@@ -122,7 +122,7 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
         {entries.map(entry => <div className="lc-catalog-row" key={entry.providerId}>
           <ProviderIcon providerId={entry.providerId} />
           <div className="lc-connection-label"><strong>{entry.displayName}</strong>
-            {families[entry.providerId] && <span>{families[entry.providerId]}</span>}</div>
+            {families[entry.providerId] && !entry.displayName.includes(families[entry.providerId]!) && <span>{families[entry.providerId]}</span>}</div>
           <button type="button" className="lc-key-action" aria-label={"Connect " + entry.displayName}
             disabled={browseOnly || pending}
             onClick={() => { reset(); onSelect(entry.providerId); }}>Connect</button>
