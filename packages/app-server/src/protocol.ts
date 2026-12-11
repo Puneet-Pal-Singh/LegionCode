@@ -474,6 +474,7 @@ const ChatImageReadRangeShape = {
 export const ChatImageReadParamsSchema = z.union([
   z.object({
     turnId: TurnIdSchema,
+    queuedItemId: z.string().uuid().optional(),
     attachmentId: ChatImageAttachmentRefSchema.shape.attachmentId,
     ...ChatImageReadRangeShape,
   }).strict(),

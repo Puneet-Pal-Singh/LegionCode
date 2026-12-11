@@ -14,19 +14,21 @@ import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
 interface CanonicalWorkflowSurfaceProps {
   projection: TurnWorkflowProjection;
+  activityStart?: number;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
 export function CanonicalWorkflowSurface({
   projection,
+  activityStart = 0,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
   const [expanded, setExpanded] = useState(false);
   const now = useWorkflowClock(Boolean(terminal));
   const segments = useMemo(
-    () => groupToolActivity(projection.items, projection.turnDiff),
-    [projection.items, projection.turnDiff],
+    () => groupToolActivity(activityStart ? projection.items.slice(activityStart) : projection.items, projection.turnDiff),
+    [projection.items, projection.turnDiff, activityStart],
   );
   const duration = formatTurnDuration(
     projection.startedAt,

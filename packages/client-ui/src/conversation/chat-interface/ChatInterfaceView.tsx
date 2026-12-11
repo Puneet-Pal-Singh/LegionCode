@@ -31,8 +31,9 @@ import {
 } from "./useCompletedTurnReview.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
+import { WorkflowTimeline } from "../workflow/WorkflowTimeline.js";
+import { groupToolActivity, lifecyclePhaseLabel } from "@legioncode/sdk";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
-import { lifecyclePhaseLabel } from "@legioncode/sdk";
 import { CanonicalWorkflowSurface } from "../workflow/CanonicalWorkflowSurface.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
 import {
@@ -233,6 +234,14 @@ function Transcript(props: ChatInterfaceViewProps) {
         }
         return (
           <Fragment key={entry.message.id}>
+            {entry.precedingActivity ? (
+              <WorkflowTimeline
+                segments={groupToolActivity(entry.precedingActivity, entry.projection?.turnDiff)}
+                turnDiff={entry.projection?.turnDiff ?? null}
+                showThinkingState={false}
+                onArtifactOpen={props.onArtifactOpen}
+              />
+            ) : null}
             {dateMarkers.has(entry.message.id) ? (
               <ConversationTimeMarker at={entry.message.createdAt} />
             ) : null}
@@ -344,6 +353,7 @@ function TurnWorkflowEntry({
         </div>
       ) : null}
       <CanonicalWorkflowSurface
+        activityStart={entry.activityStart}
         projection={entry.projection}
         onArtifactOpen={props.onArtifactOpen}
       />
