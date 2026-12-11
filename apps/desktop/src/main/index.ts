@@ -64,7 +64,7 @@ import { DesktopHostedAccount } from "./hosted-account";
 import { resolveDesktopNativeHostBrokerConfiguration } from "./native-host-broker-composition";
 import { DesktopNativeHostSetup } from "./native-host-setup";
 import { DesktopHostedAppServer } from "./hosted-app-server";
-import { HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, type HostedRequestScope } from "../shared/hosted-request";
+import { CANCEL_HOSTED_DRAFT, HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, type HostedRequestScope } from "../shared/hosted-request";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema } from "../shared/hosted-account";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
@@ -218,6 +218,10 @@ handleNativeInvoke(HOSTED_HOOKS_CHANNEL, async (event, value) => {
   const result = await manageHostedHooks(hostedAccount, value);
   assertTrustedDesktopFrame(event);
   return result;
+});
+
+handleNativeInvoke(CANCEL_HOSTED_DRAFT, (_event, value) => {
+  hostedAppServer?.cancelDraft(value);
 });
 
 handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {

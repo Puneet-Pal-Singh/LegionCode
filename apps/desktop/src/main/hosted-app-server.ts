@@ -2,6 +2,9 @@ import { AppServerResponseSchema } from "@legioncode/app-server/protocol";
 import { AppServerTransportError, createAppServerHttpTransport } from "@legioncode/sdk";
 import { WorkspaceScopeIdSchema } from "@repo/platform-protocol";
 import {
+  CancelHostedDraftSchema,
+  sameHostedScope,
+  type HostedRequestScope,
   HostedRequestSchema,
   HostedRequestResultSchema,
   HostedResponseMetadataSchema,
@@ -19,6 +22,14 @@ const BRAIN = DESKTOP_HOSTED_TARGET.brainOrigin;
 /** HTTP adaptation only; hosted authentication, admission and runtime remain canonical. */
 export class DesktopHostedAppServer {
   private readonly pending = new Set<string>();
+
+  private readonly drafts = new Map<string, { scope: HostedRequestScope; controller: AbortController }>();
+
+  cancelDraft(value: unknown) {
+    const input = CancelHostedDraftSchema.parse(value);
+    const pending = this.drafts.get(input.requestId);
+    if (pending && sameHostedScope(pending.scope, input.scope)) pending.controller.abort();
+  }
 
   constructor(private readonly account: Pick<DesktopHostedAccount, "run">) {}
 
@@ -41,10 +52,13 @@ export class DesktopHostedAppServer {
     let invalidMetadata = false;
     if (this.pending.has(input.requestId) || this.pending.size >= 64) throw new Error("Hosted request is already pending or unavailable");
     this.pending.add(input.requestId);
+    const controller = request.method === "harness/generate" ? new AbortController() : undefined;
+    if (controller) this.drafts.set(input.requestId, { scope: input.scope, controller });
     try {
       const payload = await this.account.run(input.scope, async (session) => {
         const transport = createAppServerHttpTransport({
-          baseUrl: BRAIN, credentials: "include", timeoutMs: null,
+          baseUrl: BRAIN, credentials: "include", timeoutMs: controller ? 300_000 : null,
+          signal: controller?.signal,
           acceptThreadInputConflict: true,
           requestHeaders: (envelope) => ({
             ...hostedRequestHeaders(envelope.method),
@@ -88,6 +102,7 @@ export class DesktopHostedAppServer {
       });
     } finally {
       // The original SDK request, including body settlement and scope recheck, has returned.
+      this.drafts.delete(input.requestId);
       this.pending.delete(input.requestId);
     }
   }

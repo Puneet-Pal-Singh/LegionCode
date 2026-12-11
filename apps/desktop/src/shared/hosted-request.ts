@@ -7,6 +7,7 @@ import {
   type AppServerResponse,
 } from "@legioncode/app-server/protocol";
 
+export const CANCEL_HOSTED_DRAFT = "desktop:cancel-hosted-draft";
 export const HOSTED_REQUEST_CHANNEL = "desktop:hosted-request";
 export const HOSTED_RESPONSE_CHANNEL = "desktop:hosted-response";
 const MAX_REQUEST_BYTES = 32 * 1024;
@@ -25,6 +26,7 @@ export const HostedRequestSchema = z.object({
   scope: HostedRequestScopeSchema,
   serializedEnvelope: z.string().min(1).max(MAX_IMAGE_REQUEST_BYTES),
 }).strict();
+export const CancelHostedDraftSchema = HostedRequestSchema.pick({ requestId: true, scope: true });
 export type HostedRequest = z.infer<typeof HostedRequestSchema>;
 
 const AcknowledgementIdSchema = z.string().max(256).nullable();

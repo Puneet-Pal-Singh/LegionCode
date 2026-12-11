@@ -165,6 +165,7 @@ export type DesktopApi = {
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
   hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;
+  cancelHostedDraft(request: Pick<HostedRequest, "scope" | "requestId">): Promise<void>;
   hostedRequest(request: HostedRequest, onResponse?: (metadata: HostedResponseMetadata) => void): Promise<HostedRequestResult>;
 };
 
