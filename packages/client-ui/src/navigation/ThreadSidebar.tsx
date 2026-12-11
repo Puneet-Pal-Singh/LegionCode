@@ -119,8 +119,8 @@ export function ThreadSidebar({
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<ReadonlySet<string>>(() => new Set());
   const [visibleCounts, setVisibleCounts] = useState<Readonly<Record<string, number>>>({});
   const [focusedIndex, setFocusedIndex] = useState(0);
-  const activity = useThreadSidebarActivity(model, onActivityReview);
   const isActivity = useSidebarView() === "activity";
+  const activity = useThreadSidebarActivity(model, onActivityReview, isActivity);
   const history = useThreadSidebarHistory(model, onSelect);
   const activityId = useId();
   const activitySectionRefs = useRef(new Map<SidebarActivitySection, HTMLButtonElement>());
@@ -157,8 +157,8 @@ export function ThreadSidebar({
   useEffect(() => setVisibleCounts({}), [initialRows]);
 
   const projects = useMemo(
-    () => orderSidebarProjects(model, projectOrder, chatOrder),
-    [model, projectOrder, chatOrder],
+    () => isActivity ? [] : orderSidebarProjects(model, projectOrder, chatOrder),
+    [model, projectOrder, chatOrder, isActivity],
   );
   const groups = useMemo(
     () => projects
@@ -172,7 +172,8 @@ export function ThreadSidebar({
           workspaceSelectionId: group.workspaceSelectionId,
           label,
           placement: group.placement,
-          threads: group.threads.filter((thread) =>
+          threads: statusFilter === "all" && (!normalizedQuery || workspaceMatches)
+            ? group.threads : group.threads.filter((thread) =>
             matches(thread, workspaceMatches ? "" : normalizedQuery, statusFilter),
           ),
         };
@@ -185,7 +186,8 @@ export function ThreadSidebar({
       ),
     [projects, normalizedQuery, statusFilter, recentWorkspaceSelectionId],
   );
-  const pinned = model.pinned.filter((thread) =>
+  const unfiltered = !normalizedQuery && statusFilter === "all";
+  const pinned = isActivity ? [] : unfiltered ? model.pinned : model.pinned.filter((thread) =>
     matches(thread, normalizedQuery, statusFilter) ||
     Boolean(
       normalizedQuery &&
@@ -193,9 +195,8 @@ export function ThreadSidebar({
       matches(thread, "", statusFilter),
     ),
   );
-  const archived = model.status === "ready"
-    ? model.archived.filter((thread) => matches(thread, normalizedQuery, statusFilter))
-    : [];
+  const archived = isActivity || model.status !== "ready" ? [] : unfiltered
+    ? model.archived : model.archived.filter((thread) => matches(thread, normalizedQuery, statusFilter));
   const visiblePinned = visibleItems(pinned, visibleCounts["\0pinned"] ?? initialRows);
   const orderedGroups = collapsibleProjects
     ? [...groups.filter((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId && isProjectsOpen),
@@ -209,8 +210,7 @@ export function ThreadSidebar({
   const expansion = normalizedQuery ? searchExpansion : activityExpansion;
   let nextActivityIndex = 0;
   const activitySections = ACTIVITY_SECTIONS.map((section) => {
-    const items = activity.groups[section.value].filter((item) =>
-      !normalizedQuery ||
+    const items = !normalizedQuery ? activity.groups[section.value] : activity.groups[section.value].filter((item) =>
       item.title.toLocaleLowerCase().includes(normalizedQuery) ||
       item.workspaceLabel?.toLocaleLowerCase().includes(normalizedQuery),
     );
@@ -671,7 +671,7 @@ function matches(item: ThreadSidebarItem, query: string, statusFilter: StatusFil
     (!query || item.title.toLocaleLowerCase().includes(query));
 }
 
-function visibleItems(items: ThreadSidebarItem[], limit: number): ThreadSidebarItem[] {
+function visibleItems(items: readonly ThreadSidebarItem[], limit: number): readonly ThreadSidebarItem[] {
   if (items.length <= limit) return items;
   const selectedIndex = items.findIndex((item) => item.isSelected);
   if (selectedIndex < 0 || selectedIndex < limit) return items.slice(0, limit);

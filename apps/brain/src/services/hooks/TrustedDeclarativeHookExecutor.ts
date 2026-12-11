@@ -1,4 +1,4 @@
-import { HOOK_OBSERVERS } from "@repo/hook-protocol";
+import { observerTool } from "@repo/hook-protocol";
 import type { HookExecutorPort } from "@repo/runtime-kernel";
 
 /** Hosted definitions only observe. They cannot approve actions or run commands. */
@@ -7,7 +7,7 @@ export function createProductionTrustedHookExecutor(): HookExecutorPort {
     async execute({ definition, signal }) {
       signal.throwIfAborted();
       const name = definition.eventName;
-      if (definition.configurationKey !== HOOK_OBSERVERS[name].key)
+      if (observerTool(definition) === null)
         throw new Error("Hook handler is not registered for this event.");
       const base = { userVisibleMessage: null, modelContextAdditions: [], auditMetadata: {} };
       switch (name) {

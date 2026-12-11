@@ -71,7 +71,7 @@ export {
   type PlatformHttpTransportOptions,
 } from "./platform/http-transport.js";
 export {
-  HOOK_OBSERVERS,
+  HOOK_OBSERVERS, matchesTool, observerKey, observerTool, observerToolPattern,
   HookHandlerIdSchema,
   HookDefinitionSchema,
   type HookDefinition,
@@ -443,3 +443,6 @@ export {
 export { readChatImage } from "./platform/chat-image.js";
 
 export { loadCompletePickerInventory, loadManageProviderModelInventory, shouldLoadCompletePickerInventory, includeManagedPickerModels, assertProviderModelDiscoveryAvailable, PROVIDER_MODEL_CACHE_MAX_AGE_MS } from "./providers/model-inventory.js";
+export {
+  createHookDefinitionsClient, HookDefinitionsClientError, type HookDefinitionsClient,
+} from "./platform/hook-definitions.js";

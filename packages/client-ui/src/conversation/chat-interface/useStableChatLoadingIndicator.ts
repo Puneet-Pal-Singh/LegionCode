@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-const CHAT_READY_STABILITY_MS = 180;
+// Allow a same-frame replay to restart hydration before revealing the thread.
+const CHAT_READY_STABILITY_MS = 32;
 
 export function useStableChatLoadingIndicator(
   isLoading: boolean,
@@ -9,7 +10,7 @@ export function useStableChatLoadingIndicator(
   const [isVisible, setIsVisible] = useState(isLoading);
   const latestLoadingRef = useRef(isLoading);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     latestLoadingRef.current = isLoading;
   }, [isLoading]);
 

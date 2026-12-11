@@ -1,0 +1,111 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { setSidebarView, useSidebarView } from "../navigation/sidebarViewPreference.js";
+import { useComposerPreferences } from "../conversation/composerPreferences.js";
+import { updateDevicePreferences, useDevicePreferences } from "./devicePreferences.js";
+import { PreferenceControl, PreferenceGroupView } from "./PreferenceControls.js";
+import { groups, composerGroup, type SettingsSection } from "./settingsCatalog.js";
+
+export function Preferences({ section, desktop = false, composer }: {
+  section: SettingsSection;
+  desktop?: boolean;
+  composer?: ReactNode;
+}) {
+  const settings = useDevicePreferences();
+  const sidebarView = useSidebarView();
+  const [requesting, setRequesting] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const supported = typeof Notification !== "undefined";
+  const granted = supported && Notification.permission === "granted";
+
+  useEffect(() => {
+    function unavailable() {
+      setFailure("System alerts aren’t available here. Try in-app notifications.");
+    }
+    window.addEventListener("legioncode:notification-unavailable", unavailable);
+    return () => window.removeEventListener("legioncode:notification-unavailable", unavailable);
+  }, []);
+
+  async function toggleSystemAlerts(enabled: boolean) {
+    setFailure(undefined);
+    if (!enabled || granted) {
+      updateDevicePreferences({ systemAlerts: enabled });
+      return;
+    }
+    setRequesting(true);
+    try {
+      const allowed = await Notification.requestPermission() === "granted";
+      updateDevicePreferences({ systemAlerts: allowed });
+      if (!allowed) setFailure("Allow notifications in your browser or system settings, then try again.");
+    } catch {
+      setFailure("Couldn’t request permission. Check notification settings on this device.");
+    } finally {
+      setRequesting(false);
+    }
+  }
+
+  return <>
+    {groups.filter((group) => group.section === section).map((group) => {
+      if (group === composerGroup) return <div key={group.title}>{composer}</div>;
+      return <PreferenceGroupView key={group.title} title={group.title}>
+        {group.rows.map((field) => {
+          if (field.desktop && !desktop) return null;
+          const { id } = field;
+          if (id === "sidebarView") return <PreferenceControl key={id} field={field} value={sidebarView}
+            onChange={(value) => setSidebarView(value === "activity" ? "activity" : "projects")} />;
+          if (id === "systemAlerts") return <PreferenceControl key={id} field={field}
+            disabled={!supported || requesting} value={settings.systemAlerts && granted}
+            hint={!supported ? "System notifications are unavailable on this device."
+              : failure ?? (Notification.permission === "denied" ? "Notifications are blocked. Enable them in your browser or system settings." : undefined)}
+            onChange={(value) => void toggleSystemAlerts(Boolean(value))} />;
+          if (!(id in settings)) return null;
+          return <PreferenceControl key={id} field={field} value={settings[id as keyof typeof settings]}
+            onChange={(value) => updateDevicePreferences({ [id]: value })} />;
+        })}
+        {section === "files" && group.title === "Code review" && <DiffPreview />}
+        {section === "appearance" && group.title === "Typography" &&
+          <div className="lc-code-sample"><code><b>const</b> workspace = <em>"LegionCode"</em></code></div>}
+      </PreferenceGroupView>;
+    })}
+  </>;
+}
+
+function DiffPreview() {
+  const { diffLayout, diffWrap } = useDevicePreferences();
+  return <div aria-label="Diff preview" className="lc-code-sample">
+    <div className="lc-diff-sample" data-split={diffLayout === "split"} data-wrap={diffWrap}>
+      <code data-lc-diff="deleted">− const limit = 5</code>
+      <code data-lc-diff="added">+ const limit = 10</code>
+    </div>
+  </div>;
+}
+
+export function Shortcuts({ openChat }: { openChat: () => void }) {
+  const { sendShortcut } = useComposerPreferences();
+  const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+  const rows = [
+    ["Send a message", sendShortcut === "enter" ? ["Enter"] : [modifier, "Enter"]],
+    ["Add a new line", ["Shift", "Enter"]],
+    ["Queue while running", ["Enter"]],
+    ["Steer while running", [modifier, "Enter"]],
+    ["Search settings", ["/"]],
+    ["Clear search or close settings", ["Esc"]],
+  ] as const;
+  return <PreferenceGroupView title="Keyboard shortcuts">
+    {rows.map(([label, keys]) => <div className="lc-preference-row" key={label}>
+      <span>{label}</span>
+      <span className="lc-shortcut">{keys.map((key) => <kbd key={key}>{key}</kbd>)}</span>
+    </div>)}
+    <div className="lc-preference-row"><button className="lc-text-action" type="button" onClick={openChat}>Change send shortcut</button></div>
+  </PreferenceGroupView>;
+}
+
+export function SettingsGeneralPanel({ composerSettings, scopeDescription }: {
+  composerSettings?: ReactNode;
+  scopeDescription?: string;
+}) {
+  return <>
+    <Preferences section="general" />
+    {scopeDescription && <p className="lc-settings-note">{scopeDescription}</p>}
+    {composerSettings}
+  </>;
+}

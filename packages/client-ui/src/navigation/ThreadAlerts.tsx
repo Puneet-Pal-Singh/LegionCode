@@ -2,13 +2,20 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bell, X } from "lucide-react";
 import type { ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
-import { useDevicePreferences } from "../settings/devicePreferences.js";
+import { updateDevicePreferences, useDevicePreferences } from "../settings/devicePreferences.js";
+
+const alerts = {
+  approval: { message: "Approval needed", preference: "alertAttention" },
+  input: { message: "Answer needed", preference: "alertAttention" },
+  failed: { message: "Task failed", preference: "alertFailed" },
+  completed: { message: "Task completed", preference: "alertCompleted" },
+} as const;
 
 function alertKind(item: ThreadSidebarItem) {
-  if (item.displayStatus === "waiting_for_approval") return "Approval needed";
-  if (item.activityRun?.needsInput) return "Answer needed";
-  if (item.displayStatus === "failed") return "Task failed";
-  if (item.displayStatus === "completed") return "Task completed";
+  if (item.displayStatus === "waiting_for_approval") return alerts.approval;
+  if (item.activityRun?.needsInput) return alerts.input;
+  if (item.displayStatus === "failed") return alerts.failed;
+  if (item.displayStatus === "completed") return alerts.completed;
   return null;
 }
 
@@ -21,6 +28,7 @@ function sendSystemAlert(message: string) {
     new Notification("LegionCode", { body: message });
   } catch {
     // Some embedded browsers expose Notification without a usable constructor.
+    updateDevicePreferences({ systemAlerts: false });
     window.dispatchEvent(new Event("legioncode:notification-unavailable"));
   }
 }
@@ -40,14 +48,17 @@ export function ThreadAlerts({ model, onSelect }: {
       return;
     }
     if (model.status === "loading") return;
+    const enabled = { alertAttention, alertCompleted, alertFailed };
     const next = new Map<string, ThreadSidebarItem>();
     for (const item of [...model.pinned, ...model.workspaceGroups.flatMap((group) => group.threads)]) {
       next.set(item.selectionId, item);
       const before = previous.current.get(item.selectionId);
       if (!before || before.workspaceSelectionId !== item.workspaceSelectionId) continue;
-      const message = alertKind(item);
-      if (!message || (alertKind(before) === message && before.activityRun?.id === item.activityRun?.id)) continue;
-      if (message === "Task completed" ? !alertCompleted : message === "Task failed" ? !alertFailed : !alertAttention) continue;
+      const kind = alertKind(item);
+      if (!kind || !enabled[kind.preference]) continue;
+      const changedRun = before.activityRun && item.activityRun && before.activityRun.id !== item.activityRun.id;
+      if (alertKind(before) === kind && !changedRun) continue;
+      const { message } = kind;
       if (document.hidden || !document.hasFocus()) {
         if (systemAlerts) sendSystemAlert(message);
       } else if (inAppAlerts && !item.isSelected) {

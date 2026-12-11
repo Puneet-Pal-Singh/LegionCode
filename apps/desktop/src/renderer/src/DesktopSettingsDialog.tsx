@@ -1,3 +1,5 @@
+import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
+import { restoreBrowserPreferences } from "./browserPreferences";
 import {
   SharedSettingsDialog,
   ComposerSettingsSection,
@@ -159,15 +161,11 @@ export function DesktopSettingsDialog({
             <div ref={mountHarnessSettings} />
           </div>}
           generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
-          composerSettings={
-            <>
-              <DesktopHostedAccount controls={hostedAccount} />
-              <ComposerSettingsSection
-                preferences={preferences}
-                onChange={updateComposerPreferences}
-              />
-            </>
-          }
+          terminalAvailable
+          accountContent={<DesktopHostedAccount controls={hostedAccount} />}
+          browserContent={<DesktopBrowserSettings />}
+          onRestoreBrowser={restoreBrowserPreferences}
+          composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
           archivedContent={
             <DesktopArchivedSettings
               client={client}
