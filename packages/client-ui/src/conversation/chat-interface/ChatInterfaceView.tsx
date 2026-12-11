@@ -1,3 +1,4 @@
+import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
 import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
 import { useDevicePreference } from "../../settings/devicePreferences.js";
 import {
@@ -121,6 +122,11 @@ export const ChatInterfaceView = forwardRef<
   HTMLDivElement,
   ChatInterfaceViewProps
 >(function ChatInterfaceView(props, scrollRef) {
+  const handoffHistory = useMemo(() => {
+    const { chatEntries, hydrationStatus } = props;
+    return () => hydrationStatus === "readable" || hydrationStatus === "partial"
+      ? readHandoffHistory(chatEntries) : [];
+  }, [props.chatEntries, props.hydrationStatus]);
   const preparingTranscript = props.hydrationStatus === "loading" || props.canStopPendingTurn;
   useEffect(() => {
     if (preparingTranscript) warmMarkdown();
@@ -146,7 +152,7 @@ export const ChatInterfaceView = forwardRef<
             projectUnavailableReason={props.projectUnavailableReason}
             showProjectChip={props.showProjectChip}
           >
-            {props.renderComposer("hero")}
+            <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("hero")}</HandoffHistory.Provider>
           </HeroComposer>
         ) : props.showSessionPlaceholder ? (
           <div className="mx-auto lc-chat-width space-y-3">
@@ -216,7 +222,7 @@ export const ChatInterfaceView = forwardRef<
       {props.showHeroComposer || props.showSessionPlaceholder ? null : (
         <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4">
           <div className="mx-auto lc-chat-width">
-            {props.renderComposer("docked")}
+            <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("docked")}</HandoffHistory.Provider>
           </div>
         </div>
       )}
