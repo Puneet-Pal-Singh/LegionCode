@@ -22,6 +22,7 @@ export interface SharedSettingsDialogProps {
   browserContent?: ReactNode;
   onRestoreBrowser?: () => void;
   terminalAvailable?: boolean;
+  gitAvailable?: boolean;
   agentConnections?: ReactNode;
   agentSetupAvailable?: boolean;
   composerSettings?: ReactNode;
@@ -48,6 +49,7 @@ function OpenSettings({
   browserContent,
   onRestoreBrowser,
   terminalAvailable,
+  gitAvailable,
   agentConnections,
   agentSetupAvailable = Boolean(agentConnections),
   composerSettings,
@@ -75,6 +77,7 @@ function OpenSettings({
       case "mcp": return Boolean(mcpContent);
       case "skills": return Boolean(skillsContent);
       case "hooks": return Boolean(hooksContent);
+      case "git": return Boolean(gitAvailable);
       case "terminal": return Boolean(terminalAvailable);
       case "browser": return Boolean(browserContent);
       default: return true;
@@ -89,7 +92,7 @@ function OpenSettings({
       {section === "account" && <>{accountContent}<Preferences section="account" /></>}
       {section === "browser" && browserContent}
       {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
-      {(section === "chat" || section === "files" || section === "terminal" ||
+      {(section === "chat" || section === "files" || section === "git" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&
         <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}
       {(section === "connect" || section === "models") && <>

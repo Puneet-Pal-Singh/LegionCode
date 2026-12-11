@@ -7,6 +7,9 @@ import { preferenceStore } from "./preferenceStore.js";
 const schema = z.object({
   startupPlacement: z.enum(["local", "cloud", "last"]).catch("local"),
   lastPlacement: z.enum(["local", "cloud"]).catch("local"),
+  commitAllChanges: z.boolean().catch(true),
+  pullRequestBase: z.enum(["main", "master", "dev", "develop"]).catch("main"),
+  useCommitTitle: z.boolean().catch(true),
   projectOrder: z.enum(["name", "recent"]).catch("name"),
   chatOrder: z.enum(["recent", "name", "oldest"]).catch("recent"),
   groupSize: z.enum(["3", "5", "10", "20"]).catch("5"),

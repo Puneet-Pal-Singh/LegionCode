@@ -157,6 +157,7 @@ export function DesktopSettingsDialog({
           }} />}
         </div>}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
+        gitAvailable
         terminalAvailable
         accountContent={<DesktopHostedAccount controls={hostedAccount} onOpenCloud={onOpenCloud} />}
         browserContent={<DesktopBrowserSettings />}

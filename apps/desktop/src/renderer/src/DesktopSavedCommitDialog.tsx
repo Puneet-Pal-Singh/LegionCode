@@ -1,5 +1,7 @@
 import {
   ChangeItem,
+  readDevicePreferences,
+  useDevicePreferences,
   PickerModal,
   useModalFocus,
   GitCommitDialogView,
@@ -206,10 +208,13 @@ function SelectedSavedCommit({
   ) => boolean;
   recordRejection: (record: AttemptEvidence) => void;
 }) {
-  const [includeAll, setIncludeAll] = useState(true);
-  const [paths, setPaths] = useState(
-    () => new Set(diff.files.map((file) => file.path)),
-  );
+  // The dialog can stay mounted while a turn is selected. Respect changed
+  // defaults until the user starts a selection for this particular turn.
+  const { commitAllChanges } = useDevicePreferences();
+  const [includeOverride, setIncludeAll] = useState<boolean>();
+  const includeAll = includeOverride ?? commitAllChanges;
+  const [selectedPaths, setPaths] = useState<Set<string>>();
+  const paths = selectedPaths ?? new Set(commitAllChanges ? diff.files.map(file => file.path) : []);
   const [message, setMessage] = useState("");
   const [authorName, setAuthorName] = useState("");
   const [authorEmail, setAuthorEmail] = useState("");
@@ -402,7 +407,7 @@ function SelectedSavedCommit({
                       onSelect={() => {
                         if (!locked)
                           setPaths((previous) => {
-                            const next = new Set(previous);
+                            const next = new Set(previous ?? paths);
                             if (next.has(file.path)) next.delete(file.path);
                             else next.add(file.path);
                             return next;
@@ -460,7 +465,7 @@ function SelectedSavedCommit({
             (availability.available &&
               request.success &&
               !locked &&
-              diff.files.length > 0)
+              diff.files.length > 0 && (includeAll || paths.size > 0))
           }
           submittingFlow={busy}
         />
@@ -479,8 +484,8 @@ function SavedPublicationDialog({ evidence, publication, availability, onClose, 
 }) {
   const { receipt, publication: previous } = evidence;
   const [repository, setRepository] = useState("");
-  const [baseBranch, setBaseBranch] = useState("main");
-  const [title, setTitle] = useState(() => evidence.commitSummary.slice(0, 240));
+  const [baseBranch, setBaseBranch] = useState<string>(() => readDevicePreferences().pullRequestBase);
+  const [title, setTitle] = useState(() => readDevicePreferences().useCommitTitle ? evidence.commitSummary.split("\n", 1)[0]?.slice(0, 240) ?? "" : "");
   const [body, setBody] = useState("");
   const canEdit = !previous || previous.status === "cancelled";
   const reconcileTarget = previous?.status === "pushed" || previous?.status === "indeterminate"

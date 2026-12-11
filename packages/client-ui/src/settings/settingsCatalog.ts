@@ -1,6 +1,6 @@
 import {
   Anchor, Archive, Bell, BookOpenText, Bot, Cloud, Cpu,
-  Files, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
+  Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
 import type { ComposerPreferences } from "../conversation/composerPreferences.js";
@@ -13,6 +13,7 @@ export const sections = {
   notifications: { title: "Notifications", icon: Bell, terms: "alerts toast" },
   shortcuts: { title: "Shortcuts", icon: Keyboard, terms: "keyboard keybindings hotkeys" },
   files: { title: "Files & diffs", icon: Files, terms: "review changes preview source code" },
+  git: { title: "Git & worktrees", icon: GitBranch, terms: "repository source control branch commits checkout linked worktree pull request" },
   terminal: { title: "Terminal", icon: Terminal, terms: "shell console" },
   browser: { title: "Browser", icon: Globe, terms: "search provider engine viewport zoom" },
   mcp: { title: "MCP servers", icon: PlugZap, terms: "model context protocol tools import stdio http environment variables headers" },
@@ -32,7 +33,7 @@ export const sections = {
 export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Preferences", items: ["general", "appearance", "chat", "notifications", "shortcuts"] },
-  { title: "Workspace", items: ["files", "terminal", "browser", "archived"] },
+  { title: "Workspace", items: ["files", "git", "terminal", "browser", "archived"] },
   { title: "Connections", items: ["connect", "models", "agents", "mcp", "skills", "hooks", "account"] },
 ];
 
@@ -68,6 +69,14 @@ export const composerGroup = {
 } satisfies PreferenceGroup;
 
 export const groups: PreferenceGroup[] = [
+  { section: "git", title: "Commits", rows: [
+    { id: "commitAllChanges", label: "Include all saved changes", description: "Select all files from the chosen turn in new commits. Turn off to pick files individually." },
+  ] },
+  { section: "git", title: "Draft pull requests", rows: [
+    { id: "pullRequestBase", label: "Default base branch", description: "Pre-fill the target branch for new draft pull requests. You can edit it before publishing.",
+      options: { main: "main", master: "master", dev: "dev", develop: "develop" } },
+    { id: "useCommitTitle", label: "Use commit summary as title", description: "Start the draft with the first line of the commit message." },
+  ] },
   { section: "account", title: "Startup", rows: [
     { id: "startupPlacement", label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",
       options: { local: "Local", cloud: "Cloud", last: "Last used" } },
