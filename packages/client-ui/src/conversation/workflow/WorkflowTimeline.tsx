@@ -1,5 +1,6 @@
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
+import { WebSearchSources } from "./WebSearchSources.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
@@ -94,6 +95,9 @@ function ActiveWorkflowTrace({
   turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
+  const activeToolIcon = children.some(
+    (item) => item.status === "active" && item.toolFamily === "web",
+  ) ? Globe : Wrench;
   return (
     <ActivityDisclosure
       title={title}
@@ -105,7 +109,7 @@ function ActiveWorkflowTrace({
             ? Hand
             : state === "waiting_for_user_input"
               ? ListChecks
-              : Wrench
+              : activeToolIcon
       }
       hasChildren={children.length > 0}
       defaultExpanded={false}
@@ -412,9 +416,17 @@ function WorkflowItemRow({
                 <span className="text-red-400">-{item.deletions ?? 0}</span>
               </span>
             ) : null}
-            {item.status === "failed" ? (
-              <span className="ml-2 text-zinc-500">failed</span>
+            {item.status === "failed" ||
+            item.status === "declined" ||
+            item.status === "interrupted" ? (
+              <span className="ml-2 text-zinc-500">{item.status}</span>
             ) : null}
+            {item.webSearchResults && (
+              <span className="ml-2 whitespace-nowrap text-xs tabular-nums text-zinc-500">
+                {item.webSearchResults.length}{" "}
+                {item.webSearchResults.length === 1 ? "source" : "sources"}
+              </span>
+            )}
             <ChevronDown
               className={cn(
                 "ml-1 inline h-3 w-3 transition-transform",
@@ -438,6 +450,9 @@ function WorkflowItemRow({
       {expanded && item.toolFamily === "edit" && item.diffPreview ? (
         <InlineEditPreview item={item} turnDiff={turnDiff} />
       ) : null}
+      {expanded && item.webSearchResults && (
+        <WebSearchSources results={item.webSearchResults} />
+      )}
       {expanded &&
       item.toolFamily === "shell" &&
       (item.command || item.outputContent) ? (
@@ -445,6 +460,7 @@ function WorkflowItemRow({
       ) : null}
       {expanded &&
       detailLines.length > 0 &&
+      !item.webSearchResults &&
       !item.diffPreview &&
       item.toolFamily !== "shell" ? (
         <div className="ml-6 mt-1 max-h-40 overflow-auto rounded-md border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono text-xs leading-5 text-zinc-400">

@@ -3,6 +3,8 @@ import {
   ResumeWorkspaceSnapshotRefSchema,
   TurnDiffPayloadSchema,
   UsageCostSnapshotSchema,
+  WebSearchResultsSchema,
+  type WebSearchResult,
 } from "@repo/platform-protocol";
 import type {
   ApprovalId,
@@ -74,6 +76,7 @@ export interface WorkflowItem {
   readonly filePath: string | null;
   readonly command: string | null;
   readonly outputContent: string | null;
+  readonly webSearchResults?: readonly WebSearchResult[];
   readonly diffPreview: string | null;
   readonly additions: number | null;
   readonly deletions: number | null;
@@ -576,8 +579,27 @@ function handleToolCallEvent(
     status,
     text: resultText || item.text,
     ...mergeToolDetails(item, details),
+    ...(item.toolFamily === "web" && item.toolName === "web_search"
+      ? projectWebSearch(payload, status)
+      : {}),
     completedAt: event.createdAt,
   }));
+}
+
+function projectWebSearch(
+  payload: Record<string, unknown>,
+  status: WorkflowItemStatus,
+) {
+  if (status === "failed") {
+    const failure = readRecord(payload.failure);
+    return { outputSummary: readBoundedString(failure?.message, 280) };
+  }
+  if (status !== "completed") return {};
+  const result = readRecord(payload.result);
+  const metadata = readRecord(result?.metadata);
+  const sources = WebSearchResultsSchema.safeParse(metadata?.webSearchResults);
+  if (!sources.success) return { outputSummary: "Search results unavailable" };
+  return { webSearchResults: sources.data };
 }
 
 function settleTurn(
