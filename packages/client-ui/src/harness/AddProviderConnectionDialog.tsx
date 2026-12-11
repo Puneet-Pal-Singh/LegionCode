@@ -22,7 +22,7 @@ import type {
   LocalCodexSignIn,
 } from "./LocalCodexConnection.js";
 
-const steps = ["Provider", "Identity", "Configuration"] as const;
+const steps = ["Agent", "Identity", "Configuration"] as const;
 type Step = (typeof steps)[number];
 
 interface Props {
@@ -68,7 +68,7 @@ export function AddProviderConnectionDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const stepTitleRef = useRef<HTMLHeadingElement>(null);
   const title = useId();
-  const [step, setStep] = useState<Step>("Provider");
+  const [step, setStep] = useState<Step>("Agent");
   const [entry, setEntry] = useState<CatalogEntry>(harnessCatalog[0]);
   const [signIn, setSignIn] = useState<LocalCodexSignIn | null>(null);
   const [verifying, setVerifying] = useState(false);
@@ -158,7 +158,7 @@ export function AddProviderConnectionDialog({
       <header className="border-b ui-muted-divider px-5 py-5 sm:px-7 sm:py-6">
         <div className="flex items-center justify-between gap-3">
           <h2 id={title} className="text-xl font-semibold tracking-tight">
-            Add provider connection
+            Connect agent
           </h2>
           <button
             type="button"
@@ -204,7 +204,7 @@ export function AddProviderConnectionDialog({
         <h3 ref={stepTitleRef} tabIndex={-1} className="sr-only">
           {step}
         </h3>
-        {step === "Provider" ? (
+        {step === "Agent" ? (
           <div className="grid grid-cols-1 gap-3 min-[480px]:grid-cols-2">
             {harnessCatalog.map((item) => (
               <button
@@ -318,7 +318,7 @@ export function AddProviderConnectionDialog({
               </p>
             ) : null}
             <dl className="divide-y divide-white/10 rounded-xl border ui-muted-divider bg-white/[0.025]">
-              <ConfigurationRow label="Provider">
+              <ConfigurationRow label="Agent">
                 {entry.label}
               </ConfigurationRow>
               <ConfigurationRow
@@ -380,20 +380,20 @@ export function AddProviderConnectionDialog({
             Cancel
           </button>
         ) : null}
-        {step !== "Provider" && !savedInstance ? (
+        {step !== "Agent" && !savedInstance ? (
           <button
             type="button"
             className={secondaryButtonClass}
             disabled={locked || savingLocal}
             onClick={() => {
               setLocalError(null);
-              setStep(step === "Configuration" ? "Identity" : "Provider");
+              setStep(step === "Configuration" ? "Identity" : "Agent");
             }}
           >
             Back
           </button>
         ) : null}
-        {step === "Provider" ? (
+        {step === "Agent" ? (
           <button
             type="button"
             className={primaryButtonClass}

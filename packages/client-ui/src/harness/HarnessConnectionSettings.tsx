@@ -251,7 +251,14 @@ function ScopedSettings({
   const LocationIcon = placement === "local" ? Laptop : Cloud;
 
   return (
-    <section className="lc-provider-connections @container grid gap-4 text-sm" aria-label="Coding harnesses">
+    <section className="lc-provider-connections @container grid gap-4 text-sm" aria-label="Coding agents">
+      <div className="lc-connection-heading">
+        <div><h3>Agent connections</h3>
+          <p>{placement === "local"
+            ? "Use an installed CLI or ACP agent with its own sign-in and models."
+            : "Connect a coding agent to this workspace using its own account or subscription."}</p>
+        </div>
+      </div>
       {loadInstalledHarnesses && installation.state === "checking" ? (
         <p role="status" className="text-zinc-400">Checking for installed CLIs…</p>
       ) : null}
@@ -280,7 +287,7 @@ function ScopedSettings({
       ) : null}
 
       <div className="grid ui-surface-section overflow-hidden @[35rem]:grid-cols-[minmax(10.5rem,0.8fr)_minmax(0,2fr)]">
-        <nav aria-label="Choose a connection" className="min-w-0 border-b ui-muted-divider @[35rem]:border-r @[35rem]:border-b-0">
+        <nav aria-label="Choose a connection" className="min-w-0 bg-white/[0.018] border-b ui-muted-divider @[35rem]:border-r @[35rem]:border-b-0">
           <div className="flex min-h-12 items-center justify-between gap-2 border-b ui-muted-divider px-3.5">
             <span className="inline-flex min-w-0 items-center gap-2 text-sm text-zinc-400">
               <LocationIcon size={14} aria-hidden="true" className="shrink-0" />
@@ -323,7 +330,7 @@ function ScopedSettings({
               label={localProfiles?.[item.kind]?.label ?? item.label}
               profile={localProfiles?.[item.kind]}
               icon={item.icon}
-              detail="Installed"
+              detail="CLI installed"
               current={!selectedInstance && item.kind === entry?.kind}
               onSelect={() => setSelection({ kind: "catalog", entry: item })}
             />
@@ -335,7 +342,7 @@ function ScopedSettings({
             disabled={locked}
           >
             <Plus size={16} aria-hidden="true" />
-            Add provider connection
+            Connect agent
           </button>
         </nav>
 
@@ -393,7 +400,7 @@ function ScopedSettings({
                 ? installation.state === "found"
                 ? "No supported CLI detected."
                 : "Installed coding CLIs will appear here."
-                : "Add a provider connection for this workspace."}
+                : "Choose Connect agent to see available agents and sign-in methods."}
             </p>
           )}
         </section>

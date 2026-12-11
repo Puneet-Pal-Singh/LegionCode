@@ -146,13 +146,13 @@ export function DesktopSettingsDialog({
         initialSection={initialSection}
         provider={provider}
         agentConnections={<div className="grid gap-4">
+          {profileError && <p role="alert">{profileError}</p>}
+          <div ref={mountHarnessSettings} />
           {localAgents && <DesktopLocalAgents project={localAgents.project} onOpen={(kind) => {
             if (!localAgents.open(kind)) return false;
             onClose();
             return true;
           }} />}
-          {profileError && <p role="alert">{profileError}</p>}
-          <div ref={mountHarnessSettings} />
         </div>}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
         terminalAvailable
