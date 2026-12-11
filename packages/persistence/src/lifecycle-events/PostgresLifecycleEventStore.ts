@@ -104,7 +104,8 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
     input: ReplayLifecycleEventsInput,
   ): Promise<ReplayLifecycleEventsResult> {
     validateReplay(input);
-    const page = new LifecycleReplayPage(input);
+    // The bounded SQL query can trim the candidate prefix before append().
+    const page = new LifecycleReplayPage(input.maxBytes === undefined ? input : { ...input, endAtTail: false });
     const bounds = [input.turnId, input.afterSequence ?? 0, input.limit] as const;
     const result = input.maxBytes === undefined
       ? await this.client.query<LifecycleEventRow>(REPLAY_SQL, bounds)

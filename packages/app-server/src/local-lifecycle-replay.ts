@@ -25,6 +25,7 @@ export class LocalLifecycleReplay {
     try {
       const page = await this.persistence.lifecycleEvents.replay({
         turnId: params.turnId, afterSequence: params.afterSequence ?? null,
+        endAtTail: true,
         limit: params.limit ?? 1_000, maxBytes: APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES - replayFrameBytes,
       });
       page.events.forEach(scope.validate);

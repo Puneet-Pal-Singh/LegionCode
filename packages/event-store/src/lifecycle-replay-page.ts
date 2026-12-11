@@ -9,12 +9,15 @@ const MIN_PAGE_BYTES = appServerJsonByteLength({ events: [], nextSequence: null 
 export class LifecycleReplayPage {
   private readonly events: LifecycleEvent[] = [];
   private eventBytes = 0;
+  private truncated = false;
+  private readonly tailLimit: number;
   private readonly turnId: ReplayLifecycleEventsInput["turnId"];
   private readonly afterSequence: number;
   private readonly maxBytes: number | undefined;
 
   constructor(input: ReplayLifecycleEventsInput) {
     this.turnId = input.turnId;
+    this.tailLimit = input.endAtTail ? input.limit : 0;
     this.afterSequence = input.afterSequence ?? 0;
     this.maxBytes = input.maxBytes;
     if (this.maxBytes !== undefined && (!Number.isSafeInteger(this.maxBytes) || this.maxBytes < MIN_PAGE_BYTES)) {
@@ -36,6 +39,7 @@ export class LifecycleReplayPage {
         if (this.events.length === 0) {
           throw new LifecycleReplayEventTooLargeError(event.turnId, event.eventId, event.sequence, encodedByteLength);
         }
+        this.truncated = true;
         return false;
       }
       this.eventBytes += commaBytes + encodedByteLength;
@@ -45,6 +49,12 @@ export class LifecycleReplayPage {
   }
 
   result(): ReplayLifecycleEventsResult {
+    // A full or byte-truncated page cannot prove exhaustion. Also account for
+    // "null" occupying more bytes than a one- to three-digit sequence.
+    if (!this.truncated && this.size < this.tailLimit &&
+        (this.maxBytes === undefined || MIN_PAGE_BYTES + this.eventBytes <= this.maxBytes)) {
+      return { events: this.events, nextSequence: null };
+    }
     return { events: this.events, nextSequence: this.events.at(-1)?.sequence ?? null };
   }
 }

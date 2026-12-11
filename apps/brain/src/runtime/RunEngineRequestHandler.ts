@@ -264,7 +264,7 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, input.message, 400);
     }
 
-    const replay = await this.createLifecycleEventStore().replay(input.value);
+    const replay = await this.createLifecycleEventStore().replay({ ...input.value, endAtTail: true });
     return runEngineJsonResponse(request, this.env, replay);
   }
 
