@@ -8,10 +8,8 @@
 
 import { Env } from "../types/ai";
 import {
-  generateAuthUrl,
   exchangeCodeForToken,
   verifyState,
-  generateState,
   fetchGitHubUser,
   encryptToken,
   type OAuthConfig,
@@ -35,13 +33,23 @@ import {
   getPrivateAlphaWaitlistUrl,
   hasPrivateAlphaAccess,
 } from "../services/auth/PrivateAlphaAccessPolicy";
-
-interface AuthSession {
-  state: string;
-  createdAt: number;
-}
-
-const SESSION_TTL = 10 * 60 * 1000; // 10 minutes
+import {
+  GITHUB_OAUTH_TTL_SECONDS,
+  githubOAuthCodeChallenge,
+  githubOAuthVerifierCookie,
+  readGitHubOAuthVerifier,
+} from "../services/auth/GitHubOAuthBrowserBinding";
+import { desktopBrowserFailureCallback, hasValidDesktopBrowserRequest } from "../services/auth/DesktopBrowserHandoff";
+import {
+  desktopBrowserConfirmationUrl,
+  desktopBrowserRedirect,
+  readDesktopBrowserBinding,
+  renderDesktopBrowserError,
+} from "../services/auth/DesktopBrowserPage";
+import {
+  beginGitHubOAuth,
+  type GitHubOAuthLoginState,
+} from "../services/auth/GitHubOAuthLogin";
 
 export class AuthController {
   /**
@@ -49,74 +57,7 @@ export class AuthController {
    * GET /auth/github/login
    */
   static async handleLogin(request: Request, env: Env): Promise<Response> {
-    try {
-      console.log("[auth/login] initiating OAuth login");
-
-      // Validate required environment variables
-      if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
-        console.error(
-          "[auth/login] missing GITHUB_CLIENT_ID or GITHUB_CLIENT_SECRET",
-        );
-        return errorResponse(
-          request,
-          env,
-          "Server configuration error: Missing GitHub OAuth credentials",
-          500,
-        );
-      }
-
-      if (!env.GITHUB_REDIRECT_URI) {
-        console.error("[auth/login] missing GITHUB_REDIRECT_URI");
-        return errorResponse(
-          request,
-          env,
-          "Server configuration error: Missing redirect URI",
-          500,
-        );
-      }
-
-      const state = generateState();
-      console.log("[auth/login] generated OAuth state");
-
-      // Store state in KV with expiration
-      const session: AuthSession = {
-        state,
-        createdAt: Date.now(),
-      };
-
-      await env.SESSIONS.put(
-        `oauth_state:${state}`,
-        JSON.stringify(session),
-        { expirationTtl: 600 }, // 10 minutes
-      );
-      console.log("[auth/login] OAuth state stored in KV");
-
-      const config: OAuthConfig = {
-        clientId: env.GITHUB_CLIENT_ID,
-        clientSecret: env.GITHUB_CLIENT_SECRET,
-        redirectUri: env.GITHUB_REDIRECT_URI,
-        scopes: ["repo", "read:user", "user:email"],
-      };
-
-      const authUrl = generateAuthUrl(config, state);
-      console.log("[auth/login] redirecting to GitHub");
-
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: authUrl,
-          ...getCorsHeaders(request, env),
-        },
-      });
-    } catch (error) {
-      console.error("[auth/login] error:", error);
-      return errorResponse(
-        request,
-        env,
-        "Failed to initiate authentication",
-        500,
-      );
-    }
+    return await beginGitHubOAuth(request, env);
   }
 
   /**
@@ -130,26 +71,19 @@ export class AuthController {
       const url = new URL(request.url);
       const code = url.searchParams.get("code");
       const state = url.searchParams.get("state");
+      const verifier = readGitHubOAuthVerifier(request);
       const oauthError = url.searchParams.get("error");
 
-      // Handle OAuth errors from GitHub
-      if (oauthError) {
-        console.error("[auth/callback] GitHub OAuth error:", oauthError);
-        return errorResponse(
-          request,
-          env,
-          `GitHub authentication failed: ${oauthError}`,
-          400,
-        );
-      }
-
-      if (!code || !state) {
+      if ((!code && !oauthError) || !state) {
         return errorResponse(
           request,
           env,
           "Missing code or state parameter",
           400,
         );
+      }
+      if (!verifier || !/^[a-f0-9]{64}$/u.test(state)) {
+        return errorResponse(request, env, "Invalid or expired session", 400);
       }
 
       // Verify state to prevent CSRF
@@ -159,30 +93,55 @@ export class AuthController {
         return errorResponse(request, env, "Invalid or expired session", 400);
       }
 
-      let session: AuthSession;
+      let session: GitHubOAuthLoginState;
       try {
-        session = JSON.parse(sessionData) as AuthSession;
-      } catch (parseError) {
-        console.warn(
-          "[auth/callback] corrupted OAuth state in KV store",
-          parseError instanceof Error ? parseError.message : parseError,
-        );
+        session = JSON.parse(sessionData) as GitHubOAuthLoginState;
+      } catch {
+        console.warn("[auth/callback] corrupted OAuth state in KV store");
         return errorResponse(request, env, "Invalid or expired session", 400);
       }
 
+      if (
+        !session ||
+        typeof session.state !== "string" ||
+        typeof session.codeChallenge !== "string" ||
+        !Number.isFinite(session.createdAt) ||
+        !verifyState(state, session.state) ||
+        !verifyState(await githubOAuthCodeChallenge(verifier), session.codeChallenge)
+      ) {
+        return errorResponse(request, env, "Invalid or expired session", 400);
+      }
       // Check session expiration
-      if (Date.now() - session.createdAt > SESSION_TTL) {
+      if (Date.now() - session.createdAt > GITHUB_OAUTH_TTL_SECONDS * 1000) {
         await env.SESSIONS.delete(`oauth_state:${state}`);
         return errorResponse(request, env, "Session expired", 400);
       }
 
-      // Verify state matches
-      if (!verifyState(state, session.state)) {
-        return errorResponse(request, env, "Invalid state parameter", 400);
+      const desktopRequestId = session.desktopRequestId;
+      const binding = desktopRequestId === undefined ? null : readDesktopBrowserBinding(request);
+      if (desktopRequestId !== undefined && (
+        typeof desktopRequestId !== "string" || !binding ||
+        !await hasValidDesktopBrowserRequest(env, desktopRequestId, binding)
+      )) {
+        return renderDesktopBrowserError(400);
       }
 
-      // Clean up state
       await env.SESSIONS.delete(`oauth_state:${state}`);
+
+      if (oauthError || !code) {
+        console.warn("[auth/callback] GitHub OAuth declined or failed");
+        const callback = desktopRequestId && binding
+          ? await desktopBrowserFailureCallback(
+            env, desktopRequestId, binding,
+            oauthError === "access_denied" ? "access_denied" : "sign_in_failed",
+          )
+          : null;
+        const response = callback
+          ? desktopBrowserRedirect(callback.toString())
+          : errorResponse(request, env, "GitHub authentication failed", 400);
+        response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
+        return response;
+      }
 
       // Check required environment variables
       if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
@@ -203,7 +162,7 @@ export class AuthController {
       };
 
       console.log("[auth/callback] exchanging code for token");
-      const tokenResponse = await exchangeCodeForToken(code, config);
+      const tokenResponse = await exchangeCodeForToken(code, config, verifier);
       console.log("[auth/callback] token received");
       const grantedScopes = parseGitHubScopeList(
         (tokenResponse as { scope?: unknown }).scope,
@@ -212,13 +171,18 @@ export class AuthController {
       // Fetch user details
       console.log("[auth/callback] fetching user details");
       const user = await fetchGitHubUser(tokenResponse.access_token);
-      console.log("[auth/callback] user fetched:", user.login);
       if (!hasPrivateAlphaAccess(user.login, env, { requestUrl: request.url })) {
         console.warn("[auth/callback] private-alpha access denied");
+        if (desktopRequestId !== undefined) {
+          const response = renderDesktopBrowserError(403);
+          response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
+          return response;
+        }
         return new Response(null, {
           status: 302,
           headers: {
             Location: getPrivateAlphaWaitlistUrl(env),
+            "Set-Cookie": githubOAuthVerifierCookie(""),
             ...getCorsHeaders(request, env),
           },
         });
@@ -247,24 +211,21 @@ export class AuthController {
         tokenExpiresInSeconds: tokenResponse.expires_in ?? null,
       });
 
-      const frontendUrl = env.FRONTEND_URL || "http://localhost:5173";
-      console.log("[auth/callback] redirecting to frontend");
-
-      const redirectUrl = new URL(frontendUrl);
-
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: redirectUrl.toString(),
-          "Set-Cookie": createSessionCookie(createdSession.sessionToken),
-          ...getCorsHeaders(request, env),
-        },
+      const frontendUrl = env.FRONTEND_URL || "http://localhost:5174/agents/";
+      const headers = new Headers({
+        ...getCorsHeaders(request, env),
+        "Cache-Control": "no-store",
+        Location: desktopRequestId === undefined
+          ? new URL(frontendUrl).toString()
+          : desktopBrowserConfirmationUrl(desktopRequestId),
+        "Referrer-Policy": "no-referrer",
       });
-    } catch (error) {
-      console.error("[auth/callback] error:", error);
-      const message =
-        error instanceof Error ? error.message : "Authentication failed";
-      return errorResponse(request, env, message, 500);
+      headers.append("Set-Cookie", createSessionCookie(createdSession.sessionToken));
+      headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
+      return new Response(null, { status: 302, headers });
+    } catch {
+      console.error("[auth/callback] GitHub sign-in failed");
+      return errorResponse(request, env, "Authentication failed", 500);
     }
   }
 

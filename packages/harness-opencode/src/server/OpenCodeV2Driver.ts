@@ -25,6 +25,10 @@ import {
 } from "./OpenCodeInstallation.js";
 import { OpenCodeServerOwner } from "./OpenCodeServerOwner.js";
 import { OpenCodeSession } from "./OpenCodeSession.js";
+import {
+  OpenCodeSelectedApiKey,
+  type OpenCodeSelectedApiKeyLease,
+} from "./OpenCodeSelectedApiKey.js";
 
 /** Concrete Node driver. Registry, journal, process enforcement and canonical lifecycle stay outside. */
 export class OpenCodeV2Driver implements HarnessDriver {
@@ -41,17 +45,27 @@ export class OpenCodeV2Driver implements HarnessDriver {
         readonly agent?: string;
         readonly priorThreadTokens: number;
       }>;
+      /** Borrow the selected vault key only for the original admitted process. */
+      readonly acquireSelectedApiKey: (input: {
+        readonly command: HarnessStartCommand;
+        readonly processGeneration: string;
+        readonly signal: AbortSignal;
+      }) => Promise<OpenCodeSelectedApiKeyLease>;
       /** Existing policy authority resolves this exact frozen selection; never renderer/provider input. */
       readonly resolvePolicy: (command: HarnessStartCommand) => Promise<{
         readonly selection: HarnessStartCommand["selection"];
         readonly permissions: NonNullable<SessionCreateInput["permissions"]>;
       }>;
-      /** Must attest actual enforced native configuration (including agent rules, saved grants and
-       * permission hooks for all agents/descendants) plus the current canonical policy revision. No prompt-based attestation. */
+      /** Attest actual protected configuration, including agent and descendant
+       * permissions, private control API and process memory, no config/plugin
+       * fallback, and direct selected OpenAI egress for this model and agent. */
       readonly assertEffectivePolicy: (input: {
         readonly command: HarnessStartCommand;
         readonly host: HarnessHost;
         readonly permissions: NonNullable<SessionCreateInput["permissions"]>;
+        readonly model: Readonly<ModelRef>;
+        readonly agent: string | undefined;
+        readonly nativePid: number | null;
         readonly externalSessionId: string | null;
       }) => Promise<void>;
       /** Real full-scope and ordered native stream/drain proof. Neither process-group exit nor
@@ -67,7 +81,8 @@ export class OpenCodeV2Driver implements HarnessDriver {
   ) {
     if (
       typeof options.resolvePolicy !== "function" ||
-      typeof options.assertEffectivePolicy !== "function"
+      typeof options.assertEffectivePolicy !== "function" ||
+      typeof options.acquireSelectedApiKey !== "function"
     ) {
       throw new OpenCodeTransportError("policy authority unavailable", false);
     }
@@ -77,12 +92,13 @@ export class OpenCodeV2Driver implements HarnessDriver {
     input: Parameters<HarnessDriver["open"]>[0],
   ): Promise<HarnessLiveSession> {
     const command = HarnessStartCommandSchema.parse(input.command);
-    const { host, signal, observe } = input;
-    if (command.resumeSession !== null)
+    const { host, signal: attemptSignal, observe } = input;
+    if (command.resumeSession !== null || command.mode !== "start")
       throw new OpenCodeTransportError("resume capability unavailable", false);
     if (
       command.selection.harness !== this.kind ||
       command.selection.transport !== OPENCODE_TRANSPORT ||
+      command.selection.billingSource !== "api_key" ||
       command.selection.protocolVersion !== this.options.protocolVersion ||
       command.filesystemRoot !== host.workspaceRoot ||
       command.startSnapshot.turnId !== command.selection.turnId ||
@@ -91,10 +107,11 @@ export class OpenCodeV2Driver implements HarnessDriver {
       throw new OpenCodeTransportError("admission binding", false);
     }
     requireOpenCodeVersion(command.selection.runtimeVersion);
-    signal.throwIfAborted();
+    attemptSignal.throwIfAborted();
     const configuration = structuredClone(
       await this.options.resolveConfiguration(command),
     );
+    Object.freeze(configuration.model);
     if (
       !Number.isSafeInteger(configuration.priorThreadTokens) ||
       configuration.priorThreadTokens < 0
@@ -108,19 +125,76 @@ export class OpenCodeV2Driver implements HarnessDriver {
       throw new OpenCodeTransportError("frozen policy resolution", false);
     }
     const nativePermissions = captureNativePermissions(policy.permissions);
-    // Mandatory actual-policy assertion before launch; the host's OS launch assertion is separate.
-    await this.options.assertEffectivePolicy({
-      command,
-      host,
-      permissions: nativePermissions,
-      externalSessionId: null,
+    const assertNativeProfile = (
+      nativePid: number | null,
+      externalSessionId: string | null,
+    ) =>
+      this.options.assertEffectivePolicy({
+        command,
+        host,
+        permissions: nativePermissions,
+        model: configuration.model,
+        agent: configuration.agent,
+        nativePid,
+        externalSessionId,
+      });
+    let payer: OpenCodeSelectedApiKey;
+    try {
+      await assertNativeProfile(null, null);
+      attemptSignal.throwIfAborted();
+      payer = new OpenCodeSelectedApiKey(
+        await this.options.acquireSelectedApiKey({
+          command,
+          processGeneration: host.processGeneration,
+          signal: attemptSignal,
+        }),
+        command.selection,
+        host.workspaceRoot,
+        configuration.model,
+      );
+      await payer.authorize(attemptSignal);
+    } catch {
+      throw new OpenCodeTransportError("selected credential authority", false);
+    }
+    const signal = AbortSignal.any([attemptSignal, payer.revocationSignal]);
+    let profileCleanup: Promise<unknown> | undefined;
+    const stopProfile = () => {
+      host.fence();
+      profileCleanup ??= host
+        .terminateProcesses({ graceMs: 100, killWaitMs: 1000 })
+        .catch(() => undefined);
+      return profileCleanup;
+    };
+    const onRevocation = () => {
+      detachCredentialObservers();
+      void stopProfile();
+    };
+    const detachCredentialObservers = () => {
+      payer.revocationSignal.removeEventListener("abort", onRevocation);
+      attemptSignal.removeEventListener("abort", detachCredentialObservers);
+    };
+    payer.revocationSignal.addEventListener("abort", onRevocation, {
+      once: true,
     });
-    signal.throwIfAborted();
-    const owner = await OpenCodeServerOwner.start({
-      host,
-      executable: this.options.executable,
-      signal,
+    // Canonical settlement can retire the attachment without calling dispose.
+    // Once the owner aborts the attempt, it takes over original host cleanup.
+    attemptSignal.addEventListener("abort", detachCredentialObservers, {
+      once: true,
     });
+    if (attemptSignal.aborted) detachCredentialObservers();
+    let owner: OpenCodeServerOwner;
+    try {
+      owner = await OpenCodeServerOwner.start({
+        host,
+        executable: this.options.executable,
+        signal,
+      });
+    } catch (error) {
+      detachCredentialObservers();
+      if (payer.revocationSignal.aborted)
+        throw new OpenCodeTransportError("selected credential revoked", true);
+      throw error;
+    }
     let mapper: OpenCodeEventMapper | undefined;
     let native: OpenCodeSession | undefined;
     let executing = false;
@@ -152,7 +226,24 @@ export class OpenCodeV2Driver implements HarnessDriver {
       rejectForeground = reject;
     });
     void foreground.catch(() => undefined);
+    const fencePolicy = () => {
+      stopping = true;
+      native?.fence();
+      void stopProfile();
+      const error = new OpenCodeTransportError(
+        "effective profile or selected credential unavailable",
+        true,
+      );
+      rejectForeground(error);
+      return error;
+    };
+    const assertOpening = () => {
+      signal.throwIfAborted();
+      if (stopping)
+        throw new OpenCodeTransportError("native profile stopped", true);
+    };
     try {
+      const { nativePid } = owner;
       native = await OpenCodeSession.create(
         owner.transport,
         {
@@ -182,6 +273,25 @@ export class OpenCodeV2Driver implements HarnessDriver {
           }
           if (mapper.foregroundEnded) resolveForeground();
         },
+        {
+          observe: (event) => {
+            try {
+              payer.observe(event);
+            } catch {
+              throw fencePolicy();
+            }
+          },
+          beforeCreate: async () => {
+            // Recheck the actual running profile before revealing a provider key.
+            await assertNativeProfile(nativePid, null);
+            await payer.establish(owner.transport, signal, assertOpening);
+            const authorize = await payer.authorize(signal);
+            return () => {
+              assertOpening();
+              authorize();
+            };
+          },
+        },
       );
       const session = HarnessSessionSchema.parse({
         runAttemptId: command.selection.runAttemptId,
@@ -197,31 +307,29 @@ export class OpenCodeV2Driver implements HarnessDriver {
         priorThreadTokens: configuration.priorThreadTokens,
       });
       const capturedNative = native;
-      const assertPolicy = async () => {
+      const assertDispatchOpen = () => {
+        if (stopping)
+          throw new OpenCodeTransportError("dispatch fenced by Stop", false);
+      };
+      const assertPolicy = async (effectSignal: AbortSignal = signal) => {
+        assertDispatchOpen();
+        const dispatchSignal = AbortSignal.any([signal, effectSignal]);
         try {
           await capturedNative.assertPermissions(nativePermissions);
-          await this.options.assertEffectivePolicy({
-            command,
-            host,
-            permissions: nativePermissions,
-            externalSessionId: capturedNative.id,
-          });
-          signal.throwIfAborted();
-          if (stopping)
-            throw new OpenCodeTransportError("policy recheck after Stop", true);
+          await assertNativeProfile(nativePid, capturedNative.id);
+          await payer.verify(owner.transport, dispatchSignal);
+          const authorize = await payer.authorize(dispatchSignal);
+          return () => {
+            assertDispatchOpen();
+            try {
+              authorize();
+            } catch {
+              throw fencePolicy();
+            }
+          };
         } catch {
-          stopping = true;
-          capturedNative.fence();
-          host.fence();
-          const error = new OpenCodeTransportError(
-            "effective policy unavailable",
-            true,
-          );
-          rejectForeground(error);
-          void host
-            .terminateProcesses({ graceMs: 100, killWaitMs: 1000 })
-            .catch(() => undefined);
-          throw error;
+          assertDispatchOpen();
+          throw fencePolicy();
         }
       };
 
@@ -249,8 +357,8 @@ export class OpenCodeV2Driver implements HarnessDriver {
         host.fence();
         rejectForeground(new OpenCodeTransportError("attempt aborted", true));
       };
-      signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
       const checkQuiescence: HarnessLiveSession["awaitQuiescence"] = async ({
         timeoutMs,
       }) => {
@@ -282,7 +390,11 @@ export class OpenCodeV2Driver implements HarnessDriver {
           timeoutMs > 60_000
         )
           throw new OpenCodeTransportError("quiescence deadline", false);
-        if (!stopping) {
+        const barrierRevision = owner.transport.observationBarrierRevision();
+        if (barrierRevision === undefined)
+          return { status: "unknown", session, reason: "work_still_running" };
+        const interrupted = stopping;
+        if (!interrupted) {
           if (owner.transport.continuity !== "ready")
             return { status: "unknown", session, reason: "transport_lost" };
           const recovery = await capturedNative.reconcile();
@@ -298,14 +410,18 @@ export class OpenCodeV2Driver implements HarnessDriver {
             };
           }
         }
-        if (capturedNative.pendingNativeWork > 0)
+        if (
+          stopping !== interrupted ||
+          capturedNative.pendingNativeWork > 0 ||
+          owner.transport.observationBarrierRevision() !== barrierRevision
+        )
           return { status: "unknown", session, reason: "work_still_running" };
         const evidence = HarnessQuiescenceSchema.parse(
           await this.options.proveQuiescence({
             host,
             session,
             timeoutMs,
-            interrupted: stopping,
+            interrupted,
           }),
         );
         if (!sameSession(session, evidence.session))
@@ -326,13 +442,15 @@ export class OpenCodeV2Driver implements HarnessDriver {
         }
         if (
           evidence.status === "quiescent" &&
-          (pendingObservations > 0 || capturedNative.pendingNativeWork > 0)
+          (stopping !== interrupted ||
+            pendingObservations > 0 ||
+            capturedNative.pendingNativeWork > 0)
         )
           return { status: "unknown", session, reason: "work_still_running" };
         if (evidence.status === "quiescent" && !terminalPublished) {
           // The real proof must include an ordered stream/drain barrier, not just process exit.
           // Never manufacture observationIntegrity from a zero exit code or foreground completion.
-          if (!owner.transport.sealObservationStream())
+          if (!owner.transport.sealObservationStream(barrierRevision))
             return { status: "unknown", session, reason: "work_still_running" };
           observationIntegritySealed = true;
           host.fence();
@@ -391,9 +509,8 @@ export class OpenCodeV2Driver implements HarnessDriver {
           executing = true;
           execution = (async () => {
             request.signal.throwIfAborted();
-            await assertPolicy();
-            request.signal.throwIfAborted();
-            await capturedNative.prompt(command.prompt);
+            const authorizeDispatch = await assertPolicy(request.signal);
+            await capturedNative.prompt(command.prompt, authorizeDispatch);
             await foreground;
             while (!stopping) {
               const evidence = await live.awaitQuiescence({ timeoutMs: 2000 });
@@ -443,10 +560,11 @@ export class OpenCodeV2Driver implements HarnessDriver {
             ) {
               throw new OpenCodeTransportError("question origin", true);
             }
-            await assertPolicy();
+            const authorizeDispatch = await assertPolicy();
             await capturedNative.replyForm(
               form.id,
               questionAnswer(form, reply.response),
+              authorizeDispatch,
             );
             return { accepted: true };
           }
@@ -462,10 +580,11 @@ export class OpenCodeV2Driver implements HarnessDriver {
             ) {
               throw new OpenCodeTransportError("permission origin", true);
             }
-            await assertPolicy();
+            const authorizeDispatch = await assertPolicy();
             await capturedNative.replyPermission(
               reply.replyTo.requestId,
               reply.decision === "approved" ? "once" : "reject",
+              authorizeDispatch,
             );
             return { accepted: true };
           }
@@ -473,12 +592,16 @@ export class OpenCodeV2Driver implements HarnessDriver {
           capturedNative.fence();
           host.fence();
           if (control.kind === "interrupt") {
-            await capturedNative.interrupt();
+            await capturedNative.interrupt(attemptSignal);
             return { accepted: true };
           }
-          await host.terminateProcesses({ graceMs: 1000, killWaitMs: 1000 });
-          await owner.transport.close();
-          signal.removeEventListener("abort", abort);
+          try {
+            await host.terminateProcesses({ graceMs: 1000, killWaitMs: 1000 });
+            await owner.transport.close();
+          } finally {
+            signal.removeEventListener("abort", abort);
+            detachCredentialObservers();
+          }
           return { accepted: true };
         },
         awaitQuiescence: (request) => {
@@ -517,9 +640,12 @@ export class OpenCodeV2Driver implements HarnessDriver {
       };
       return live;
     } catch {
-      host.fence();
-      await host.terminateProcesses({ graceMs: 100, killWaitMs: 1000 });
-      await owner.transport.close();
+      try {
+        await stopProfile();
+        await owner.transport.close();
+      } finally {
+        detachCredentialObservers();
+      }
       throw new OpenCodeTransportError("session initialization", true);
     }
   }

@@ -1,6 +1,7 @@
 import {
   BYOKConnectRequestSchema,
   BYOKDisconnectRequestSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
 } from "@repo/shared-types";
 /**
  * ProviderCredentialService
@@ -35,6 +36,8 @@ import { ProviderRegistryService } from "./ProviderRegistryService";
  */
 export class ProviderCredentialService {
   private vault: CredentialVault & {
+    setCredential(providerId: ProviderId, apiKey: string, config: ProviderConnectionConfig | undefined,
+      consent: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT): Promise<void>;
     resolveCredential(providerId: ProviderId): Promise<{
       apiKey: string;
       connectionConfig?: ProviderConnectionConfig;
@@ -60,7 +63,7 @@ export class ProviderCredentialService {
    * Transport-level shape validation happens at request boundaries; provider-specific
    * key format validation is enforced here before persisting credentials.
    */
-  async connect(request: BYOKConnectRequest): Promise<BYOKConnectResponse> {
+  async connect(request: BYOKConnectRequest, consent: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT): Promise<BYOKConnectResponse> {
     try {
       request = BYOKConnectRequestSchema.parse(request);
       const { providerId, apiKey } = request;
@@ -84,6 +87,7 @@ export class ProviderCredentialService {
         providerId,
         normalizedApiKey,
         request.config,
+        consent,
       );
       console.log(
         `[provider/credential] ${providerId} connected and persisted (key masked)`,

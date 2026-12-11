@@ -1,9 +1,5 @@
-export type SettingsSection =
-  | "general"
-  | "connect"
-  | "models"
-  | "archived"
-  | "hooks";
+import type { SettingsSection } from "@legioncode/client-ui";
+export type { SettingsSection };
 
 const OPEN_SETTINGS_EVENT = "legioncode:open-settings";
 

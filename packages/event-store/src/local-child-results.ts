@@ -1128,7 +1128,7 @@ export class LocalChildResults {
     const admission = this.admissions.getByTurn(scope.turnId);
     if (!admission || admission.run.id !== scope.runId || admission.run.threadId !== scope.threadId ||
         admission.run.userId !== scope.userId || admission.run.workspaceId !== scope.workspaceId ||
-        admission.runAttemptId !== scope.runAttemptId || admission.run.harnessSelection !== undefined ||
+        admission.runAttemptId !== scope.runAttemptId || admission.run.harnessSelection?.selection != null ||
         admission.userMessage.type !== "user_message" || admission.userMessage.content.harnessSelection !== undefined)
       throw conflict("Child result scope differs from the canonical Native admission");
     return admission;

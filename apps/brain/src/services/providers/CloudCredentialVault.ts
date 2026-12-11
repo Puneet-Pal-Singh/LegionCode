@@ -1,4 +1,4 @@
-import { ProviderConnectionConfigSchema } from "@repo/shared-types";
+import { CLOUD_PROVIDER_KEY_STORAGE_CONSENT, ProviderConnectionConfigSchema } from "@repo/shared-types";
 /**
  * Cloud Credential Vault
  *
@@ -28,6 +28,7 @@ export class CloudCredentialVault implements CredentialVault {
     ) => Promise<string | undefined>,
     private readonly reconnectCredential?: (
       input: SetCredentialInput,
+      consent: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
     ) => Promise<void>,
   ) {}
 
@@ -35,6 +36,7 @@ export class CloudCredentialVault implements CredentialVault {
     providerId: ProviderId,
     apiKey: string,
     connectionConfig?: ProviderConnectionConfig,
+    consent?: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ): Promise<void> {
     connectionConfig = connectionConfig
       ? ProviderConnectionConfigSchema.parse(connectionConfig)
@@ -47,7 +49,8 @@ export class CloudCredentialVault implements CredentialVault {
       connectionConfig,
     };
     if (this.reconnectCredential) {
-      await this.reconnectCredential(input);
+      if (consent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT) throw new Error("Cloud key storage consent is required");
+      await this.reconnectCredential(input, consent);
       return;
     }
     // Standalone legacy vaults have no selected workspace preference. Selected

@@ -67,10 +67,11 @@ export class HarnessObservationIngestor {
       readonly persistence: HarnessObservationCommitPort;
       readonly onApproval: (approval: Approval) => void;
       readonly onUserInput: (request: UserInput) => void;
-      readonly onWithdrawal: (request: Extract<HarnessObservation["payload"], { kind: "request_withdrawn" }>) => {
+      readonly onWithdrawal: (request: Extract<HarnessObservation["payload"], { kind: "request_withdrawn" }>) => Promise<{
+        preserveSettled: boolean;
         committed(): void;
         failed(error: unknown): void;
-      };
+      }>;
     },
   ) {}
 
@@ -281,7 +282,7 @@ export class HarnessObservationIngestor {
         fact.processGeneration !== session.processGeneration
       ) this.reject("Measurement identity differs from the admitted process binding");
     }
-    let withdrawal: ReturnType<NonNullable<typeof this.options.onWithdrawal>> | undefined;
+    let withdrawal: Awaited<ReturnType<typeof this.options.onWithdrawal>> | undefined;
     if (payload.kind === "request_withdrawn") {
       const origin = JSON.stringify(payload.replyTo);
       const pending = this.pendingRequests.get(origin);
@@ -291,7 +292,7 @@ export class HarnessObservationIngestor {
           ? payload.requestType === "approval" && pending.request.approvalId === payload.requestId && pending.request.itemId === payload.itemId
           : payload.requestType === "user_input" && pending.requestId === payload.requestId && pending.itemId === payload.itemId);
       if (!matches) { this.fenced = true; this.reject("Native withdrawal does not match a pending canonical request"); }
-      try { withdrawal = this.options.onWithdrawal(payload); }
+      try { withdrawal = await this.options.onWithdrawal(payload); }
       catch (error) { this.fenced = true; throw error; }
     }
     let applied = false;
@@ -329,7 +330,7 @@ export class HarnessObservationIngestor {
             break;
           }
           case "request_withdrawn":
-            await draft.withdrawHarnessRequest(payload);
+            await draft.withdrawHarnessRequest(payload, withdrawal?.preserveSettled);
             break;
           case "user_input_requested":
             await draft.requestUserInput(

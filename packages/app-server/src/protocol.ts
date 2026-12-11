@@ -1,7 +1,8 @@
 export { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema, type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "./local-subagent-graph-schema.js";
 import { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema } from "./local-subagent-graph-schema.js";
 export { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, type LocalSubagentGraphParams, type LocalSubagentGraphResult, type LocalSubagentRequestsParams, type LocalSubagentRequestsResult } from "./local-subagent-graph-schema.js";
-import { HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
+import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
+import { HarnessOpenCodeGoQuotaRequestSchema, HarnessOpenCodeGoQuotaResponseSchema } from "@repo/platform-protocol";
 import { BYOKPreferenceSchema, BYOKPreferencesUpdateRequestSchema, BYOKResolutionSchema, BYOKResolveRequestSchema } from "@repo/shared-types";
 import { BYOKCredentialSchema, BYOKCredentialConnectRequestSchema, BYOKCredentialUpdateRequestSchema, BYOKCredentialValidateRequestSchema, BYOKCredentialValidateResponseSchema } from "@repo/shared-types";
 import {
@@ -19,6 +20,7 @@ import {
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
   ChatImageAttachmentRefSchema,
+  HarnessAdmissionSelectionSchema,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -89,6 +91,7 @@ import {
 } from "@repo/shared-types";
 import { z } from "zod";
 
+
 const GitRequestContextSchema = z.object({
   runId: z.string().min(1),
   sessionId: z.string().min(1).optional(),
@@ -109,7 +112,8 @@ const GitCommitIdentitySchema = z.object({
 const GitStatusResponseSchema = z.union([
   z.object({
     files: z.array(GitFileStatusSchema), ahead: z.number(), behind: z.number(),
-    branch: z.string(), repoIdentity: z.string().nullable().optional(),
+    branch: z.string(), comparisonBase: z.string().optional(), comparisonSnapshot: z.string().uuid().optional(), comparisonTruncated: z.boolean().optional(),
+    lineCountsPartial: z.literal(true).optional(), repoIdentity: z.string().nullable().optional(),
     commitIdentity: GitCommitIdentitySchema.nullable().optional(),
     hasStaged: z.boolean(), hasUnstaged: z.boolean(), gitAvailable: z.literal(true),
   }).strict(),
@@ -168,7 +172,10 @@ const WorkspaceGrantSourceSchema = z.union([
 ]);
 
 export const ThreadCreateParamsSchema = z
-  .object({ title: z.string().trim().min(1).max(80).optional() })
+  .object({
+    title: z.string().trim().min(1).max(80).optional(),
+    expectedWorkspace: LocalWorkspaceGrantSchema.pick({ workspaceId: true, grantedAt: true }).strict().optional(),
+  })
   .strict();
 export const ThreadRenameParamsSchema = z
   .object({ threadId: ThreadIdSchema, title: z.string().trim().min(1).max(80) })
@@ -218,11 +225,17 @@ export const LocalTurnStartParamsSchema = z.object({
   images: z.array(ThreadInputImageSchema).max(MAX_LOCAL_APP_SERVER_IMAGES).optional(),
   mode: LocalTurnConfigurationSchema.shape.mode.optional(),
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
+  harnessSelection: HarnessAdmissionSelectionSchema.optional(),
+  reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
   expectedSelection: z.object({
     providerId: ProviderIdSchema,
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
+  if (value.reasoningEffort !== undefined && value.expectedSelection === undefined) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["expectedSelection"],
+      message: "Reasoning effort requires an explicit provider and model" });
+  }
   // Local field bounds above stay stricter; the shared content owner decides
   // whether text/image input is present, including image-only submissions.
   const content = ThreadInputContentSchema.safeParse({ text: value.prompt, images: value.images ?? [] });
@@ -440,19 +453,29 @@ export type LocalWorkspaceFileMentionsParams = z.infer<typeof LocalWorkspaceFile
 export type LocalWorkspaceFileMentionsResult = z.infer<typeof LocalWorkspaceFileMentionsResultSchema>;
 /** Original image preview bytes are transferred in chunks beneath the existing
  * response-body cap; no filesystem path or durable data URL crosses this port. */
-export const LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES = 256 * 1024;
-export const LocalChatImageReadParamsSchema = z.object({
-  turnId: TurnIdSchema,
-  attachmentId: ChatImageAttachmentRefSchema.shape.attachmentId,
+export const CHAT_IMAGE_CHUNK_MAX_BYTES = 256 * 1024;
+const ChatImageReadRangeShape = {
   offset: z.number().int().min(0).max(5 * 1024 * 1024),
-  limit: z.number().int().min(1).max(LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES).optional(),
-}).strict();
-export const LocalChatImageReadResultSchema = z.object({
+  limit: z.number().int().min(1).max(CHAT_IMAGE_CHUNK_MAX_BYTES).optional(),
+};
+export const ChatImageReadParamsSchema = z.union([
+  z.object({
+    turnId: TurnIdSchema,
+    attachmentId: ChatImageAttachmentRefSchema.shape.attachmentId,
+    ...ChatImageReadRangeShape,
+  }).strict(),
+  z.object({
+    sessionId: HostedSessionParamsSchema.shape.sessionId,
+    reference: ChatImageAttachmentRefSchema,
+    ...ChatImageReadRangeShape,
+  }).strict(),
+]);
+export const ChatImageReadResultSchema = z.object({
   reference: ChatImageAttachmentRefSchema,
   sha256: z.string().regex(/^[a-f0-9]{64}$/u),
   offset: z.number().int().min(0).max(5 * 1024 * 1024),
-  byteLength: z.number().int().min(1).max(LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES),
-  dataBase64: z.string().min(4).max(4 * Math.ceil(LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES / 3)).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u),
+  byteLength: z.number().int().min(1).max(CHAT_IMAGE_CHUNK_MAX_BYTES),
+  dataBase64: z.string().min(4).max(4 * Math.ceil(CHAT_IMAGE_CHUNK_MAX_BYTES / 3)).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u),
   nextOffset: z.number().int().positive().max(5 * 1024 * 1024).nullable(),
 }).strict().refine((chunk) =>
   chunk.dataBase64.length === 4 * Math.ceil(chunk.byteLength / 3) &&
@@ -460,19 +483,34 @@ export const LocalChatImageReadResultSchema = z.object({
   chunk.nextOffset === (chunk.offset + chunk.byteLength < chunk.reference.byteSize ? chunk.offset + chunk.byteLength : null),
   "Image chunk must preserve its exact byte range and immutable reference",
 );
-export type LocalChatImageReadParams = z.infer<typeof LocalChatImageReadParamsSchema>;
-export type LocalChatImageReadResult = z.infer<typeof LocalChatImageReadResultSchema>;
+export type ChatImageReadParams = z.infer<typeof ChatImageReadParamsSchema>;
+export type ChatImageReadResult = z.infer<typeof ChatImageReadResultSchema>;
 
 
-export const LocalWorkspaceGitStatusParamsSchema = z.object({
+const LocalWorkspaceGitComparisonRefSchema = z.string().max(512).regex(/^refs\/(?:heads|remotes)\/[^\s\x00-\x1f]+$/u);
+const LocalWorkspaceGitScopeSchema = z.object({
   workspaceId: WorkspaceIdSchema,
+  comparison: z.literal("branch").optional(),
+  comparisonRef: LocalWorkspaceGitComparisonRefSchema.optional(),
 }).strict();
-export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitStatusParamsSchema.extend({
+export const LocalWorkspaceGitStatusParamsSchema = LocalWorkspaceGitScopeSchema.refine(
+  ({ comparison, comparisonRef }) => comparisonRef === undefined || comparison === "branch",
+);
+export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitScopeSchema.extend({
   path: LocalWorkspaceRelativePathSchema.refine((path) => path !== ".", "Git diff requires a file path"),
   staged: z.boolean().optional(),
+  comparisonSnapshot: z.string().uuid().optional(),
+}).strict().refine(({ comparison, comparisonRef, comparisonSnapshot }) =>
+  (comparisonRef === undefined && comparisonSnapshot === undefined) || comparison === "branch",
+);
+export const LocalWorkspaceGitComparisonRefsParamsSchema = z.object({ workspaceId: WorkspaceIdSchema }).strict();
+const LocalWorkspaceGitComparisonRefsResultSchema = z.object({
+  refs: z.array(LocalWorkspaceGitComparisonRefSchema).max(4096),
+  truncated: z.boolean(),
 }).strict();
 export type LocalWorkspaceGitStatusParams = z.infer<typeof LocalWorkspaceGitStatusParamsSchema>;
 export type LocalWorkspaceGitDiffParams = z.infer<typeof LocalWorkspaceGitDiffParamsSchema>;
+export type LocalWorkspaceGitComparisonRefsResult = z.infer<typeof LocalWorkspaceGitComparisonRefsResultSchema>;
 
 const GitStatusParamsSchema = z.union([GitRequestContextSchema, LocalWorkspaceGitStatusParamsSchema]);
 const HostedGitDiffParamsSchema = GitRequestContextSchema.extend({
@@ -501,6 +539,8 @@ const GitPullRequestParamsSchema = GitRequestContextSchema.extend({
 }).strict();
 
 export const AppServerMethodSchema = z.enum([
+  "harness/connections/list",
+  "harness/opencode-go/quota",
   "harness/setup",
   "harness/status",
   "harness/models",
@@ -550,6 +590,7 @@ export const AppServerMethodSchema = z.enum([
   "checkout/listFiles",
   "checkout/readFile",
   "git/status",
+  "git/comparisonRefs",
   "git/diff",
   "git/stage",
   "git/commit",
@@ -571,9 +612,9 @@ export const AppServerMethodSchema = z.enum([
   "workspace/fileMentions",
   "media/readImage",
   "workspace/readFile",
+  "workspace/current",
   "workspace/localProjects",
   "workspace/forgetLocalProject",
-  "workspace/current",
   "workspace/grant",
   "workspace/grants",
   "workspace/selectGrant",
@@ -585,6 +626,7 @@ export const AppServerMethodSchema = z.enum([
   "thread/pin",
   "thread/unpin",
   "thread/archive",
+  "thread/activityReview",
   "thread/unarchive",
   "provider/catalog",
   "provider/models",
@@ -609,6 +651,8 @@ const AppServerRequestShape = {
 };
 
 export const AppServerRequestSchema = z.discriminatedUnion("method", [
+  z.object({ ...AppServerRequestShape, method: z.literal("harness/connections/list"), params: HarnessConnectionsListRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("harness/opencode-go/quota"), params: HarnessOpenCodeGoQuotaRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/setup"), params: HarnessSetupRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/status"), params: HarnessStatusRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/models"), params: HarnessModelsRequestSchema }).strict(),
@@ -663,6 +707,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/diff"), params: ArtifactDiffParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/listFiles"), params: CheckoutListFilesParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/readFile"), params: CheckoutReadParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/comparisonRefs"), params: LocalWorkspaceGitComparisonRefsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/status"), params: GitStatusParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/diff"), params: GitDiffParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/stage"), params: GitStageParamsSchema }).strict(),
@@ -677,11 +722,11 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("initialize"), params: z.object({ client: ClientSchema, requestedCapabilities: z.array(z.string().min(1).max(120)).max(100) }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/listFiles"), params: LocalWorkspaceListFilesParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/fileMentions"), params: LocalWorkspaceFileMentionsParamsSchema }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("media/readImage"), params: LocalChatImageReadParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("media/readImage"), params: ChatImageReadParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/readFile"), params: LocalWorkspaceReadFileParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("workspace/current"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/localProjects"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/forgetLocalProject"), params: z.object({ workspaceId: WorkspaceIdSchema }).strict() }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("workspace/current"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/grant"), params: WorkspaceGrantSourceSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/grants"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/selectGrant"), params: z.object({ workspaceId: WorkspaceIdSchema }).strict() }).strict(),
@@ -693,6 +738,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("thread/pin"), params: z.object({ threadId: ThreadIdSchema }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("thread/unpin"), params: z.object({ threadId: ThreadIdSchema }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("thread/archive"), params: z.object({ threadId: ThreadIdSchema }).strict() }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("thread/activityReview"), params: z.object({ threadId: ThreadIdSchema, terminalTurnId: TurnIdSchema, settled: z.boolean() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("thread/unarchive"), params: z.object({ threadId: ThreadIdSchema }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/catalog"), params: z.object({ runId: RunIdSchema.optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/models"), params: z.object({ providerId: ProviderIdSchema, runId: RunIdSchema.optional(), query: BYOKDiscoveredProviderModelsQuerySchema.strict().optional() }).strict() }).strict(),
@@ -713,6 +759,8 @@ export type AppServerRequest = z.infer<typeof AppServerRequestSchema>;
 export type AppServerMethod = z.infer<typeof AppServerMethodSchema>;
 
 export const AppServerResultSchemas = {
+  "harness/connections/list": HarnessConnectionsListResponseSchema,
+  "harness/opencode-go/quota": HarnessOpenCodeGoQuotaResponseSchema,
   "harness/setup": HarnessSetupResponseSchema,
   "harness/status": HarnessStatusResponseSchema,
   "harness/models": HarnessModelsResponseSchema,
@@ -768,6 +816,7 @@ export const AppServerResultSchemas = {
   "checkout/listFiles": CheckoutListFilesResultSchema,
   "checkout/readFile": CheckoutReadFileResultSchema,
   "git/status": GitStatusResponseSchema,
+  "git/comparisonRefs": LocalWorkspaceGitComparisonRefsResultSchema,
   "git/diff": GitDiffResponseSchema,
   "git/stage": GitMutationSuccessSchema,
   "git/commit": GitMutationSuccessSchema,
@@ -781,11 +830,11 @@ export const AppServerResultSchemas = {
   initialize: AppServerInitializeResponseSchema,
   "workspace/listFiles": LocalWorkspaceListFilesResultSchema,
   "workspace/fileMentions": LocalWorkspaceFileMentionsResultSchema,
-  "media/readImage": LocalChatImageReadResultSchema,
+  "media/readImage": ChatImageReadResultSchema,
   "workspace/readFile": LocalWorkspaceReadFileResultSchema,
+  "workspace/current": LocalWorkspaceGrantResponseSchema,
   "workspace/localProjects": LocalWorkspaceProjectsResponseSchema,
   "workspace/forgetLocalProject": z.object({ forgotten: z.literal(true) }).strict(),
-  "workspace/current": LocalWorkspaceGrantResponseSchema,
   "workspace/grant": LocalWorkspaceGrantResponseSchema,
   "workspace/grants": z.object({ grants: z.array(LocalWorkspaceGrantSchema) }).strict(),
   "workspace/selectGrant": LocalWorkspaceGrantResponseSchema,
@@ -797,6 +846,7 @@ export const AppServerResultSchemas = {
   "thread/pin": z.object({ thread: ThreadSchema }).strict(),
   "thread/unpin": z.object({ thread: ThreadSchema }).strict(),
   "thread/archive": z.object({ thread: ThreadSchema }).strict(),
+  "thread/activityReview": z.object({ thread: ThreadSchema }).strict(),
   "thread/unarchive": z.object({ thread: ThreadSchema }).strict(),
   "provider/catalog": z.object({ providers: ProviderRegistryEntrySchema.array() }).strict(),
   "provider/models": BYOKDiscoveredProviderModelsResponseSchema,
@@ -817,6 +867,8 @@ export const AppServerResultSchemas = {
 } as const;
 
 export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
+  success("harness/connections/list", AppServerResultSchemas["harness/connections/list"]),
+  success("harness/opencode-go/quota", AppServerResultSchemas["harness/opencode-go/quota"]),
   success("harness/setup", AppServerResultSchemas["harness/setup"]),
   success("harness/status", AppServerResultSchemas["harness/status"]),
   success("harness/models", AppServerResultSchemas["harness/models"]),
@@ -872,6 +924,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("checkout/listFiles", AppServerResultSchemas["checkout/listFiles"]),
   success("checkout/readFile", AppServerResultSchemas["checkout/readFile"]),
   success("git/status", AppServerResultSchemas["git/status"]),
+  success("git/comparisonRefs", AppServerResultSchemas["git/comparisonRefs"]),
   success("git/diff", AppServerResultSchemas["git/diff"]),
   success("git/stage", AppServerResultSchemas["git/stage"]),
   success("git/commit", AppServerResultSchemas["git/commit"]),
@@ -887,9 +940,9 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("workspace/fileMentions", AppServerResultSchemas["workspace/fileMentions"]),
   success("media/readImage", AppServerResultSchemas["media/readImage"]),
   success("workspace/readFile", AppServerResultSchemas["workspace/readFile"]),
+  success("workspace/current", AppServerResultSchemas["workspace/current"]),
   success("workspace/localProjects", AppServerResultSchemas["workspace/localProjects"]),
   success("workspace/forgetLocalProject", AppServerResultSchemas["workspace/forgetLocalProject"]),
-  success("workspace/current", AppServerResultSchemas["workspace/current"]),
   success("workspace/grant", AppServerResultSchemas["workspace/grant"]),
   success("workspace/grants", AppServerResultSchemas["workspace/grants"]),
   success("workspace/selectGrant", AppServerResultSchemas["workspace/selectGrant"]),
@@ -901,6 +954,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("thread/pin", AppServerResultSchemas["thread/pin"]),
   success("thread/unpin", AppServerResultSchemas["thread/unpin"]),
   success("thread/archive", AppServerResultSchemas["thread/archive"]),
+  success("thread/activityReview", AppServerResultSchemas["thread/activityReview"]),
   success("thread/unarchive", AppServerResultSchemas["thread/unarchive"]),
   success("provider/catalog", AppServerResultSchemas["provider/catalog"]),
   success("provider/models", AppServerResultSchemas["provider/models"]),

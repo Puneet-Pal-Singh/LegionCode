@@ -2,6 +2,11 @@ import { open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { HarnessHost, SupervisedProcess } from "@repo/harness-core/server";
 import { OpenCodeClient, OpenCodeTransportError } from "./OpenCodeClient.js";
+import { pinOpenCodeExecutable } from "./OpenCodeExecutable.js";
+import {
+  assertOpenCodeProcessSettings,
+  omitOpenCodeProcessEnvironment,
+} from "./OpenCodeAuthentication.js";
 import {
   OPENCODE_SERVER_ARGUMENTS,
   readOpenCodeServerUrl,
@@ -13,6 +18,7 @@ export class OpenCodeServerOwner {
   private constructor(
     readonly transport: OpenCodeClient,
     readonly process: SupervisedProcess,
+    readonly nativePid: number,
   ) {}
 
   static async start(input: {
@@ -29,34 +35,45 @@ export class OpenCodeServerOwner {
       !password ||
       !/^[A-Za-z0-9_-]{43}$/.test(password) ||
       host.environment.OPENCODE_SERVER_PASSWORD ||
-      host.environment.OPENCODE_PTY_HANDOFF !== undefined ||
-      host.environment.OPENCODE_DB !== "opencode.db"
+      host.environment.OPENCODE_PTY_HANDOFF !== undefined
     ) {
       throw new OpenCodeTransportError("private server configuration", false);
     }
+    assertOpenCodeProcessSettings(host.environment);
     await assertPrivateConfiguration(host);
+    const binary = await pinOpenCodeExecutable(executable, signal);
     await claimFreshStore(host);
     let transport: OpenCodeClient | undefined;
     try {
-      const probe = await host.launch({ executable, args: ["--version"] });
+      await binary.assertCurrent();
+      const probe = await host.launch({
+        executable: binary.path,
+        args: ["--version"],
+        omitEnvironment: omitOpenCodeProcessEnvironment(host.environment, true),
+      });
       await probe.ready;
       const version = await boundedOutput(probe, signal, false);
       verifyOpenCodeProbe(version);
-      signal.throwIfAborted();
+      await binary.assertCurrent();
       const process = await host.launch({
-        executable,
+        executable: binary.path,
         args: OPENCODE_SERVER_ARGUMENTS,
+        omitEnvironment: omitOpenCodeProcessEnvironment(
+          host.environment,
+          false,
+        ),
       });
       await process.ready;
       const url = readOpenCodeServerUrl(
         await boundedOutput(process, signal, true),
       );
-      transport = new OpenCodeClient(url, password);
-      if (!process.child.pid)
+      transport = new OpenCodeClient(url, password, () => host.mutationsFenced);
+      const nativePid = process.nativePid;
+      if (!nativePid)
         throw new OpenCodeTransportError("process identity", false);
-      await transport.verify(process.child.pid);
+      await transport.verify(nativePid);
       signal.throwIfAborted();
-      return new OpenCodeServerOwner(transport, process);
+      return new OpenCodeServerOwner(transport, process, nativePid);
     } catch {
       host.fence();
       await host.terminateProcesses({ graceMs: 100, killWaitMs: 1000 });
@@ -163,7 +180,7 @@ function boundedOutput(
     const abort = () => finish();
     const timeout = setTimeout(abort, announcement ? 15000 : 5000);
     signal.addEventListener("abort", abort, { once: true });
-    process.child.stdout.on("data", (chunk: Buffer) => {
+    process.stdout.on("data", (chunk: Buffer) => {
       if (settled) return;
       buffer += chunk.toString("utf8");
       if (buffer.length > 4096) {
@@ -190,7 +207,7 @@ function boundedOutput(
       // cancellation active until both natural EOF and a successful exit.
       if (outputEnded && cleanExit) finish(buffer);
     };
-    process.child.stdout.once("end", () => {
+    process.stdout.once("end", () => {
       if (announcement) {
         finish();
         return;
@@ -198,7 +215,7 @@ function boundedOutput(
       outputEnded = true;
       finishProbe();
     });
-    process.child.stdout.once("error", abort);
+    process.stdout.once("error", abort);
     void process.exited.then((exit) => {
       if (
         announcement ||

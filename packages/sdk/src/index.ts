@@ -330,6 +330,10 @@ export {
   type WorkflowRequestAnswer,
 } from "./workflow/turn-workflow-projection.js";
 export {
+  projectApprovalPresentation,
+  type WorkflowApprovalPresentation,
+} from "./workflow/approval-presentation.js";
+export {
   groupToolActivity,
   buildSegmentTitle,
   buildActiveWorkflowTrace,
@@ -337,8 +341,11 @@ export {
   type ToolActivitySegment,
 } from "./workflow/tool-activity-grouping.js";
 export {
+  projectSidebarTerminalTurn,
   projectThreadSidebar,
   type ProjectThreadSidebarInput,
+  type ThreadSidebarActivityReview,
+  type ThreadSidebarActivityRun,
   type ThreadSidebarDisplayStatus,
   type ThreadSidebarItem,
   type ThreadSidebarPlacement,
@@ -431,4 +438,6 @@ export {
   type LocalTurnConfigurationOptions,
   type LocalTurnMediaLimits,
 } from "@repo/platform-protocol";
-export { readLocalChatImage } from "./platform/local-chat-image.js";
+export { readChatImage } from "./platform/chat-image.js";
+
+export { loadCompletePickerInventory, loadManageProviderModelInventory, shouldLoadCompletePickerInventory, includeManagedPickerModels, assertProviderModelDiscoveryAvailable, PROVIDER_MODEL_CACHE_MAX_AGE_MS } from "./providers/model-inventory.js";

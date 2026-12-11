@@ -10,6 +10,7 @@ import {
   RunCapabilityManifestSchema,
 } from "../capabilities/RuntimeCapabilityManifest.js";
 import { RuntimeToolGateway } from "../engine/RuntimeToolGateway.js";
+import type { RuntimeFolderReadScope } from "@repo/runtime-kernel/ports";
 import { RuntimeWorkspaceScope } from "../engine/RuntimeWorkspaceScope.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
@@ -29,22 +30,42 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
     private readonly executor: RuntimeExecutionService,
     private readonly threadId: ThreadId,
     private readonly toolTracker?: NativeProviderToolTracker,
+    private readonly folder?: { readonly scope: RuntimeFolderReadScope; readonly root: string },
     private readonly delegate?: LocalDelegationOperation,
   ) {}
 
   executeTool(
     input: Parameters<WorkerProtocolPort["executeTool"]>[0],
   ): Promise<WorkerToolResult> {
-    const operation = this.executeReadTool(input);
-    let pending = this.operations.get(input.turnId);
+    if (this.folder || input.workspace.runId !== input.runId ||
+        input.workspace.executionLocation !== "desktop_local") {
+      return Promise.resolve(failure("Local worker requires its canonical desktop workspace"));
+    }
+    if (this.delegate && (input.toolCall.toolName === "subagent_spawn" || input.toolCall.toolName === "subagent_wait")) {
+      return this.track(input.turnId, this.delegate(input));
+    }
+    return this.track(input.turnId, this.executeReadTool(input, input.workspace.workspaceId, input.workspace.filesystemRoot));
+  }
+
+  executeFolderTool(input: Parameters<NonNullable<WorkerProtocolPort["executeFolderTool"]>>[0]): Promise<WorkerToolResult> {
+    if (!this.folder || input.scope !== this.folder.scope) {
+      return Promise.resolve(failure("Local worker requires its original folder admission"));
+    }
+    return this.track(input.scope.turnId, this.executeReadTool({
+      ...input.scope, toolCall: input.toolCall, signal: input.signal,
+    }, input.scope.workspaceId, this.folder.root));
+  }
+
+  private track(turnId: Parameters<WorkerProtocolPort["executeTool"]>[0]["turnId"], operation: Promise<WorkerToolResult>) {
+    let pending = this.operations.get(turnId);
     if (!pending) {
       pending = new Set();
-      this.operations.set(input.turnId, pending);
+      this.operations.set(turnId, pending);
     }
     pending.add(operation);
     const remove = () => {
       pending.delete(operation);
-      if (pending.size === 0) this.operations.delete(input.turnId);
+      if (pending.size === 0) this.operations.delete(turnId);
     };
     void operation.then(remove, remove);
     return operation;
@@ -70,29 +91,22 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
   }
 
   private async executeReadTool(
-    input: Parameters<WorkerProtocolPort["executeTool"]>[0],
+    input: Pick<Parameters<WorkerProtocolPort["executeTool"]>[0], "runId" | "turnId" | "runAttemptId" | "toolCall" | "signal">,
+    workspaceId: RuntimeFolderReadScope["workspaceId"],
+    root: string,
   ): Promise<WorkerToolResult> {
-    if (this.delegate && (input.toolCall.toolName === "subagent_spawn" || input.toolCall.toolName === "subagent_wait")) {
-      return this.delegate(input);
-    }
+
     // This allowlist is a backend capability, independent of approval or model input.
     if (
       !LOCAL_READ_ONLY_TOOL_IDS.some((id) => id === input.toolCall.toolName)
     ) {
       return failure("Local read-only execution does not expose this tool");
     }
-    const workspace = input.workspace;
-    if (
-      workspace.runId !== input.runId ||
-      workspace.executionLocation !== "desktop_local"
-    ) {
-      return failure("Local worker requires its canonical desktop workspace");
-    }
     // Reuse the pure registry manifest builder; override location/policies, never a cloud executor.
     const base = createCloudSandboxRunCapabilityManifest({
       runId: input.runId,
-      workspaceRoot: workspace.filesystemRoot,
-      artifactRoot: workspace.filesystemRoot,
+      workspaceRoot: root,
+      artifactRoot: root,
       availableToolIds: LOCAL_READ_ONLY_TOOL_IDS,
     });
     const manifest = RunCapabilityManifestSchema.parse({
@@ -112,8 +126,8 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
         threadId: this.threadId,
         turnId: input.turnId,
         runAttemptId: input.runAttemptId,
-        workspaceId: workspace.workspaceId,
-        root: workspace.filesystemRoot,
+        workspaceId,
+        root,
       }),
     });
     this.toolTracker?.recordToolStarted(input.toolCall);

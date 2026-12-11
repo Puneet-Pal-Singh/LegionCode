@@ -2,8 +2,11 @@ import { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventCh
   type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "@legioncode/app-server/protocol";
 import type { ReadLifecycleEventChunkRequest, ReadLifecycleEventChunkResponse } from "@repo/platform-protocol";
 import { LocalSubagentGraphParamsSchema, LocalSubagentRequestsParamsSchema, type LocalSubagentGraphParams, type LocalSubagentGraphResult, type LocalSubagentRequestsParams, type LocalSubagentRequestsResult } from "@legioncode/app-server/protocol";
-import { HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
+import type { LocalWorkspaceGitComparisonRefsResult } from "@legioncode/app-server/protocol";
+import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
+  type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse, type HarnessModelsRequest, type HarnessModelsResponse, type HarnessSelectionReadRequest, type HarnessSelectionResponse, type HarnessSelectRequest } from "@repo/platform-protocol";
+import { HarnessOpenCodeGoQuotaRequestSchema, type HarnessOpenCodeGoQuotaRequest, type HarnessOpenCodeGoQuotaResponse } from "@repo/platform-protocol";
 import { CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
 import type { CheckoutListFilesResult, CheckoutReadFileResult } from "@legioncode/app-server/protocol";
 import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOKResolveRequest } from "@repo/shared-types";
@@ -14,9 +17,9 @@ import {
   LocalWorkspaceFileMentionsParamsSchema,
   type LocalWorkspaceFileMentionsParams,
   type LocalWorkspaceFileMentionsResult,
-  LocalChatImageReadParamsSchema,
-  type LocalChatImageReadParams,
-  type LocalChatImageReadResult,
+  ChatImageReadParamsSchema,
+  type ChatImageReadParams,
+  type ChatImageReadResult,
   LocalProviderPreferenceScopeSchema,
   type LocalProviderPreferenceScope,
   LocalWorkspaceReadFileParamsSchema,
@@ -40,7 +43,6 @@ import {
 } from "@legioncode/app-server/protocol";
 import {
   type TurnAdmission,
-  type LocalWorkspaceProjectsResponse,
   HostedWorkspaceConfigurationReadRequestSchema, HostedWorkspaceConfigurationUpdateRequestSchema,
   type HostedWorkspaceConfiguration, type HostedWorkspaceConfigurationReadRequest, type HostedWorkspaceConfigurationUpdateRequest,
   type HostedWorkspaceListResponse, type HostedWorkspaceSelection, type HostedWorkspaceSelectRequest,
@@ -62,6 +64,8 @@ import {
   RunIdSchema,
   ProviderIdSchema,
   type LocalWorkspaceGrant,
+  type LocalWorkspaceProjectsResponse,
+  type WorkspaceId,
   type AppServerInitializeResponse,
   type ProviderId,
   type Thread,
@@ -110,7 +114,7 @@ import { LifecycleEventBytesError, readLifecycleEventBytes } from "./lifecycle-e
 export type { AppServerRequest } from "@legioncode/app-server/protocol";
 
 export type AppServerTransport = {
-  request(envelope: AppServerRequest, serializedEnvelope?: string): Promise<unknown>;
+  request(envelope: AppServerRequest, serializedEnvelope?: string, signal?: AbortSignal): Promise<unknown>;
   requestWithMetadata?(
     envelope: AppServerRequest,
     serializedEnvelope?: string,
@@ -199,6 +203,8 @@ const GitMutationMetadataSchema = z.object({
 }).strict();
 
 export type AppServerClient = {
+  listHarnessConnections?(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse>;
+  checkOpenCodeGoQuota?(params: HarnessOpenCodeGoQuotaRequest, signal?: AbortSignal): Promise<HarnessOpenCodeGoQuotaResponse>;
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   getHarnessStatus(params: HarnessStatusRequest): Promise<HarnessStatusResponse>;
   getHarnessModels(params: HarnessModelsRequest): Promise<HarnessModelsResponse>;
@@ -255,6 +261,8 @@ export type AppServerClient = {
   getEditArtifactDiff(params: { artifactId: string; path: string; identity: EditArtifactIdentity }): Promise<EditArtifactDiffResponse>;
   listCheckoutFiles(params: z.input<typeof CheckoutListFilesParamsSchema>): Promise<CheckoutListFilesResult>;
   readCheckoutFile(params: z.input<typeof CheckoutReadParamsSchema>): Promise<CheckoutReadFileResult>;
+  listGitComparisonRefs(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]):
+    Promise<LocalWorkspaceGitComparisonRefsResult>;
   getGitStatus(params: Extract<AppServerRequest, { method: "git/status" }>['params']): Promise<GitStatusResponse>;
   getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params']): Promise<DiffContent>;
   stageGitFiles(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
@@ -274,19 +282,24 @@ export type AppServerClient = {
   getRepositoryContents(params: RepositoryContentsRequest): Promise<RepositoryContentsResult>;
   listWorkspaceFiles(params: LocalWorkspaceListFilesParams): Promise<LocalWorkspaceListFilesResult>;
   listWorkspaceFileMentions(params: LocalWorkspaceFileMentionsParams): Promise<LocalWorkspaceFileMentionsResult>;
-  readLocalChatImageChunk(params: LocalChatImageReadParams): Promise<LocalChatImageReadResult>;
+  readChatImageChunk(params: ChatImageReadParams): Promise<ChatImageReadResult>;
   readWorkspaceFile(params: LocalWorkspaceReadFileParams): Promise<CheckoutReadFileResult>;
-  listLocalWorkspaceProjects(): Promise<LocalWorkspaceProjectsResponse>;
-  forgetLocalWorkspaceProject(workspaceId: LocalWorkspaceGrant["workspaceId"]): Promise<void>;
   getWorkspaceGrant(): Promise<LocalWorkspaceGrant | null>;
+  listLocalWorkspaceProjects(): Promise<LocalWorkspaceProjectsResponse>;
+  forgetLocalWorkspaceProject(workspaceId: WorkspaceId): Promise<void>;
   grantWorkspace(source: WorkspaceGrantSource): Promise<LocalWorkspaceGrant>;
   listWorkspaceGrants(): Promise<LocalWorkspaceGrant[]>;
   selectWorkspaceGrant(workspaceId: LocalWorkspaceGrant["workspaceId"]): Promise<LocalWorkspaceGrant>;
   revokeWorkspace(workspaceId?: LocalWorkspaceGrant["workspaceId"]): Promise<void>;
   listThreads(): Promise<Thread[]>;
-  createThread(title?: string): Promise<Thread>;
+  createThread(title?: string, expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">): Promise<Thread>;
   getThread(threadId: Thread["id"]): Promise<Thread>;
   renameThread(threadId: Thread["id"], title: string): Promise<Thread>;
+  setThreadActivityReview(params: {
+    threadId: Thread["id"];
+    terminalTurnId: string;
+    settled: boolean;
+  }): Promise<Thread>;
   pinThread(threadId: Thread["id"]): Promise<Thread>;
   unpinThread(threadId: Thread["id"]): Promise<Thread>;
   archiveThread(threadId: Thread["id"]): Promise<Thread>;
@@ -311,6 +324,20 @@ export function createAppServerClient(
   options: AppServerClientOptions,
 ): AppServerClient {
   return {
+    listHarnessConnections: (params) => request(options, { method: "harness/connections/list", params: HarnessConnectionsListRequestSchema.parse(params) }, AppServerResultSchemas["harness/connections/list"]),
+    checkOpenCodeGoQuota: async (params, signal) => {
+      signal?.throwIfAborted();
+      const selected = HarnessOpenCodeGoQuotaRequestSchema.parse(params);
+      const result = await request(options, {
+        method: "harness/opencode-go/quota", params: selected,
+      }, AppServerResultSchemas["harness/opencode-go/quota"], signal);
+      signal?.throwIfAborted();
+      if (result.workspaceId !== selected.workspaceId || result.environmentId !== selected.environmentId ||
+          result.connectionId !== selected.connectionId) {
+        throw invalidResponse("harness/opencode-go/quota", "OpenCode Go allowance does not match the selected connection");
+      }
+      return result;
+    },
     setupHarness: (params) => request(options, { method: "harness/setup", params: HarnessSetupRequestSchema.parse(params) }, AppServerResultSchemas["harness/setup"]),
     getHarnessStatus: (params) => request(options, { method: "harness/status", params: HarnessStatusRequestSchema.parse(params) }, AppServerResultSchemas["harness/status"]),
     getHarnessModels: (params) => request(options, { method: "harness/models", params: HarnessModelsRequestSchema.parse(params) }, AppServerResultSchemas["harness/models"]),
@@ -319,8 +346,8 @@ export function createAppServerClient(
     listWorkspaceFileMentions: (params) => request(options, {
       method: "workspace/fileMentions", params: LocalWorkspaceFileMentionsParamsSchema.parse(params),
     }, AppServerResultSchemas["workspace/fileMentions"]),
-    readLocalChatImageChunk: (params) => request(options, {
-      method: "media/readImage", params: LocalChatImageReadParamsSchema.parse(params),
+    readChatImageChunk: (params) => request(options, {
+      method: "media/readImage", params: ChatImageReadParamsSchema.parse(params),
     }, AppServerResultSchemas["media/readImage"]),
     listWorkspaceFiles: (params) => request(options, {
       method: "workspace/listFiles", params: LocalWorkspaceListFilesParamsSchema.parse(params),
@@ -544,6 +571,9 @@ export function createAppServerClient(
     readCheckoutFile: (params) => request(options, {
       method: "checkout/readFile", params: CheckoutReadParamsSchema.parse(params),
     }, AppServerResultSchemas["checkout/readFile"]),
+    listGitComparisonRefs: (params) => request(options, {
+      method: "git/comparisonRefs", params,
+    }, AppServerResultSchemas["git/comparisonRefs"]),
     getGitStatus: (params) => request(options, {
       method: "git/status", params,
     }, AppServerResultSchemas["git/status"]),
@@ -617,7 +647,9 @@ export function createAppServerClient(
     }, AppServerResultSchemas["workspace/grants"])).grants,
     selectWorkspaceGrant: async (workspaceId) => {
       const result = await request(options, { method: "workspace/selectGrant", params: { workspaceId } }, AppServerResultSchemas["workspace/selectGrant"]);
-      if (!result.grant) throw invalidResponse("workspace/selectGrant", "App Server did not return the selected workspace grant");
+      if (!result.grant || result.grant.workspaceId !== workspaceId) {
+        throw invalidResponse("workspace/selectGrant", "App Server did not return the selected workspace grant");
+      }
       return result.grant;
     },
     revokeWorkspace: async (workspaceId) => {
@@ -631,10 +663,10 @@ export function createAppServerClient(
       const result = await request(options, { method: "thread/list", params: {} }, AppServerResultSchemas["thread/list"]);
       return result.threads;
     },
-    createThread: async (title) => {
+    createThread: async (title, expectedWorkspace) => {
       const result = await request(options, {
         method: "thread/create",
-        params: title === undefined ? {} : { title },
+        params: { ...(title === undefined ? {} : { title }), ...(expectedWorkspace ? { expectedWorkspace } : {}) },
       }, AppServerResultSchemas["thread/create"]);
       return result.thread;
     },
@@ -652,6 +684,10 @@ export function createAppServerClient(
       }, AppServerResultSchemas["thread/rename"]);
       return result.thread;
     },
+    setThreadActivityReview: async ({ threadId, terminalTurnId, settled }) => (await request(options, {
+      method: "thread/activityReview",
+      params: { threadId, terminalTurnId: TurnIdSchema.parse(terminalTurnId), settled },
+    }, AppServerResultSchemas["thread/activityReview"])).thread,
     pinThread: async (threadId) => (await request(options, {
       method: "thread/pin", params: { threadId: ThreadIdSchema.parse(threadId) },
     }, AppServerResultSchemas["thread/pin"])).thread,
@@ -830,6 +866,7 @@ async function request<Schema extends z.ZodTypeAny>(
   options: AppServerClientOptions,
   requestInput: Omit<AppServerRequest, "protocolVersion">,
   resultSchema: Schema,
+  signal?: AbortSignal,
 ): Promise<z.output<Schema>> {
   const envelope = AppServerRequestSchema.parse({
     protocolVersion: APP_SERVER_PROTOCOL_VERSION,
@@ -838,7 +875,9 @@ async function request<Schema extends z.ZodTypeAny>(
 
   let payload: unknown;
   try {
-    payload = await options.transport.request(envelope);
+    payload = signal
+      ? await options.transport.request(envelope, undefined, signal)
+      : await options.transport.request(envelope);
   } catch (error) {
     throw new AppServerClientError("transport", "App Server request failed", envelope.method, undefined, undefined, error);
   }

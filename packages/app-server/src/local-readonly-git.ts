@@ -12,21 +12,16 @@ export async function createLocalReadOnlyGitService(
   options: VerifiedMacGitOptions & { turnSignal?: AbortSignal },
 ): Promise<Pick<DefaultGitService,
   "probeRepository" | "getStatus" | "readRepositoryHead" |
-  "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff"
+  "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff" | "resolveBranchReviewBase" | "getBranchReviewFiles" | "listBranchReviewRefs"
 >> {
   const turnSignal = options.turnSignal;
   const macExecution = await createVerifiedMacGitExecution({
     ...options,
     purpose: "repo_probe",
+    // The grant owner must check cancellation before lending its descriptor.
+    // A cancelled operation that never dispatched cannot quarantine the root.
     withRootAuthority: (cwd, operation) =>
-      options.withRootAuthority(cwd, (authority) =>
-        operation({
-          ...authority,
-          signal: turnSignal
-            ? AbortSignal.any([authority.signal, turnSignal])
-            : authority.signal,
-        }),
-      ),
+      options.withRootAuthority(cwd, operation, turnSignal),
   });
   const canonical = createNodeGitExecutor({ macExecution });
   const executor: GitCommandExecutor = {
@@ -74,6 +69,9 @@ export async function createLocalReadOnlyGitService(
     getStatus: (input) => git.getStatus(input),
     readRepositoryHead: (input) => git.readRepositoryHead(input),
     getDiff: (input) => git.getDiff(input),
+    resolveBranchReviewBase: (workspace, head, comparisonRef) => git.resolveBranchReviewBase(workspace, head, comparisonRef),
+    listBranchReviewRefs: (workspace) => git.listBranchReviewRefs(workspace),
+    getBranchReviewFiles: (workspace, baseCommit) => git.getBranchReviewFiles(workspace, baseCommit),
     getFileLineCounts: (input) => git.getFileLineCounts(input),
     getUntrackedFileDiff: (input) => git.getUntrackedFileDiff(input),
   };

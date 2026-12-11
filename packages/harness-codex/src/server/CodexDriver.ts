@@ -1,21 +1,25 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { once } from "node:events";
 import { z } from "zod";
 import { isAbsolute } from "node:path";
-import type {
-  HarnessDriver,
-  HarnessLiveSession,
+import {
+  pinHarnessExecutable,
+  type HarnessDriver,
+  type HarnessLiveSession,
 } from "@repo/harness-core/server";
 import {
   HarnessSessionSchema,
   HarnessControlCommandSchema,
   HarnessObservationPayloadSchema,
+  HarnessQuiescenceSchema,
   type HarnessObservationPayload,
+  type HarnessQuiescence,
 } from "@repo/worker-protocol";
 import { codexRuntime, codexRuntimePin } from "./runtime.js";
 import {
   CodexStdioTransport,
   CodexTransportError,
+  parseCodexRequestResolution,
   type CodexServerRequest,
 } from "./transport/CodexStdioTransport.js";
 import { initializeCodex } from "./initialize.js";
@@ -76,6 +80,13 @@ export class CodexDriver implements HarnessDriver {
   ): Promise<HarnessLiveSession> {
     const { command, host, signal, observe } = input;
     const { selection } = command;
+    const settleProtectedProcess = host.settleProtectedProcess;
+    if (!settleProtectedProcess)
+      throw new Error("Codex protected settlement authority unavailable");
+    const assertHostDispatch = () => {
+      if (host.mutationsFenced)
+        throw new Error("Codex host has fenced native writes");
+    };
     const runtimePin = codexRuntimePin(process.platform, process.arch);
     if (
       !this.options.accountBinding ||
@@ -113,21 +124,34 @@ export class CodexDriver implements HarnessDriver {
       host.environment,
       this.options.modelProvider ?? "openai",
     );
-    const digest = createHash("sha256")
-      .update(await readFile(this.executable))
-      .digest("hex");
-    if (digest !== runtimePin.binarySha256)
+    let binary: Awaited<ReturnType<typeof pinHarnessExecutable>>;
+    try {
+      binary = await pinHarnessExecutable(
+        this.executable,
+        { size: runtimePin.binarySize, sha256: runtimePin.binarySha256 },
+        signal,
+      );
+      await binary.assertCurrent();
+    } catch {
+      if (signal.aborted) throw new Error("Codex opening interrupted");
       throw new Error("Codex executable pin mismatch");
+    }
     if (signal.aborted) throw new Error("Codex opening interrupted");
     const child = await host.launch({
-      executable: this.executable,
+      executable: binary.path,
       args: authentication.launchArgs(),
+      // API-key login sends the bound key over private stdio after initialization.
+      omitEnvironment: ["OPENAI_API_KEY"],
     });
     let stopped = false;
+    const stopRequest = new AbortController();
     let externalTurnId: string | null = null;
-    let terminal = false;
+    let startIssued = false;
+    let terminal: "completed" | "interrupted" | "failed" | null = null;
     let terminalPayloadFingerprint: string | null = null;
-    let accountVerified = false;
+    let fenceAccountUpdates = selection.billingSource === "api_key";
+    let initialSubscriptionRead = false;
+    let subscriptionReadInvalidated = false;
     let finalOutput = "";
     let executing = false;
     let pendingBytes = 0;
@@ -155,9 +179,11 @@ export class CodexDriver implements HarnessDriver {
       string,
       ReturnType<typeof codexPermission>
     >();
+    const processLifetime = new AbortController();
     const fail = () => {
       if (stopped) return;
       stopped = true;
+      processLifetime.abort();
       authentication.cancel();
       pendingReplies.clear();
       pendingQuestions.clear();
@@ -232,12 +258,52 @@ export class CodexDriver implements HarnessDriver {
         return;
       }
       if (
+        method === "account/updated" &&
+        initialSubscriptionRead &&
+        !subscriptionReadInvalidated &&
+        z.object({ authMode: z.literal("chatgpt") }).safeParse(raw).success
+      ) {
+        // Codex can publish its initial workspace routing while the first
+        // account read is in flight. The notification carries no identity.
+        subscriptionReadInvalidated = true;
+        return;
+      }
+      if (
         method === "model/rerouted" ||
-        (accountVerified &&
+        (fenceAccountUpdates &&
           (method === "account/updated" ||
             method === "account/gatewayOAuth/changed"))
       ) {
         fail();
+        return;
+      }
+      if (method === "serverRequest/resolved") {
+        enqueue(raw, async () => {
+          const { threadId, requestId } = parseCodexRequestResolution(raw);
+          const key = `${typeof requestId}:${requestId}`;
+          const pending =
+            pendingReplies.get(key)?.payload ??
+            pendingQuestions.get(key)?.payload;
+          // A reply already sent by this driver may also receive a resolution.
+          if (!pending) return;
+          if (pending.replyTo.session.externalSessionId !== threadId)
+            throw new Error("Codex request resolution thread mismatch");
+          const isApproval = pending.kind === "approval_requested";
+          const itemId = isApproval ? pending.request.itemId : pending.itemId;
+          if (itemId === null) throw new Error("Codex request item missing");
+          pendingReplies.delete(key);
+          pendingQuestions.delete(key);
+          await emit({
+            kind: "request_withdrawn",
+            requestType: isApproval ? "approval" : "user_input",
+            requestId: isApproval
+              ? pending.request.approvalId
+              : pending.requestId,
+            itemId,
+            replyTo: pending.replyTo,
+            reason: "native_cancelled",
+          });
+        });
         return;
       }
       if (
@@ -337,7 +403,7 @@ export class CodexDriver implements HarnessDriver {
           // A failed/ambiguous canonical commit never installs a successful
           // deduplication receipt and is never retried by this driver.
           terminalPayloadFingerprint = fingerprint;
-          terminal = true;
+          terminal = status;
           pendingReplies.clear();
           pendingQuestions.clear();
           resolveDone();
@@ -407,6 +473,7 @@ export class CodexDriver implements HarnessDriver {
           const key = mapped.payload.replyTo.requestId;
           if (
             pendingQuestions.has(key) ||
+            pendingReplies.has(key) ||
             pendingQuestions.size + pendingReplies.size >= 64
           )
             throw new Error("Codex request overflow");
@@ -434,50 +501,89 @@ export class CodexDriver implements HarnessDriver {
           externalTurnId,
         );
         const key = mapped.payload.replyTo.requestId;
-        if (pendingReplies.has(key) || pendingReplies.size >= 64)
+        if (
+          pendingReplies.has(key) ||
+          pendingQuestions.has(key) ||
+          pendingQuestions.size + pendingReplies.size >= 64
+        )
           throw new Error("Codex request overflow");
         pendingReplies.set(key, mapped);
         await emit(mapped.payload);
       });
     };
     const transport = new CodexStdioTransport({
-      input: child.child.stdin,
-      output: child.child.stdout,
+      input: child.stdin,
+      output: child.stdout,
       onNotification: notification,
       onRequest: request,
       onClose: (error) => {
-        if (error.reason !== "closed") fail();
-        else inspectClosedOutput();
+        if (
+          error.reason === "closed" ||
+          (error.reason === "input_io" && canDrainInputFailure())
+        ) {
+          void inspectClosedOutput();
+        } else fail();
       },
     });
     const native = new CodexNativeSession(transport);
     const accountReader = new CodexUsageReader(transport);
-    const verifyPayer = async () => {
-      await authentication.verify(accountReader);
-      accountVerified = true;
+    const verifyPayer = () => {
+      if (stopped || signal.aborted)
+        throw new Error("Codex account binding fenced");
+      // The transport can deliver an account update in the same stdout chunk
+      // as the read response, before the response promise resumes.
+      fenceAccountUpdates = true;
+      return authentication.verify(accountReader);
     };
     // Process exit can precede buffered stdout and its final queued terminal.
     // Only a natural frame-complete EOF followed by the ordered ACK drain may
     // decide that the terminal was absent. Neither exit nor local close proves it.
     let closureInspection: Promise<void> | undefined;
-    function inspectClosedOutput(): void {
+    function canDrainInputFailure(): boolean {
+      return !stopped && !signal.aborted && startIssued;
+    }
+    function inspectClosedOutput(): Promise<void> {
       if (!closureInspection) {
         closureInspection = (async () => {
           if (!(await drainClosedOutput(30_000)) || !terminal) fail();
         })().catch(() => fail());
       }
+      return closureInspection;
+    }
+    function inputFailureInspection(error: unknown): Promise<void> | undefined {
+      if (
+        canDrainInputFailure() &&
+        error instanceof CodexTransportError &&
+        (error.reason === "input_io" ||
+          (error.reason === "remote_error" && transport.inputFailed))
+      )
+        return inspectClosedOutput();
     }
     async function drainClosedOutput(timeoutMs: number): Promise<boolean> {
       const deadline = performance.now() + timeoutMs;
       const closure = await transport.awaitOutputClosure({ timeoutMs });
-      if (closure.kind !== "natural_eof") return false;
-      // At natural EOF every complete frame has synchronously entered this queue.
-      // Each action awaits the canonical observation ACK before this tail settles.
+      if (
+        closure.kind !== "natural_eof" &&
+        (closure.reason !== "framed_eof_after_input_error" ||
+          !canDrainInputFailure())
+      )
+        return false;
+      // Complete frames have entered this queue. Retain their commit ACKs when
+      // only stdin failed, but never accept that closure as clean settlement.
       const orderedTail = queue;
+      // A valid start response can share this read with terminal and EOF. Only
+      // the existing response path may bind the Turn before any frame commits.
+      const boundTail =
+        closure.kind === "natural_eof"
+          ? orderedTail
+          : turnReady.then(() => orderedTail);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const drained = await Promise.race([
-          orderedTail.then(() => true),
+          boundTail.then(
+            () => true,
+            () => false,
+          ),
           new Promise<boolean>((resolve) => {
             timer = setTimeout(
               () => resolve(false),
@@ -490,7 +596,8 @@ export class CodexDriver implements HarnessDriver {
           !stopped &&
           orderedTail === queue &&
           pendingCount === 0 &&
-          pendingBytes === 0
+          pendingBytes === 0 &&
+          closure.kind === "natural_eof"
         );
       } finally {
         if (timer) clearTimeout(timer);
@@ -500,15 +607,26 @@ export class CodexDriver implements HarnessDriver {
     try {
       await child.ready;
       if (stopped) throw new Error("Codex opening interrupted");
+      assertHostDispatch();
       const initialized = await initializeCodex(
         transport,
         "0.0.0",
-        this.options.experimentalQuestions === true,
+        // The pinned account/read workspace evidence is marked experimental.
+        this.options.experimentalQuestions === true ||
+          selection.billingSource === "subscription",
       );
       if (initialized.codexHome !== host.instanceDirectory)
         throw new Error("Codex instance home mismatch");
+      assertHostDispatch();
+      transport.notify("initialized");
       await authentication.establish(transport);
-      await verifyPayer();
+      initialSubscriptionRead = selection.billingSource === "subscription";
+      try {
+        await verifyPayer();
+      } finally {
+        initialSubscriptionRead = false;
+      }
+      if (subscriptionReadInvalidated) await verifyPayer();
       if (stopped || signal.aborted)
         throw new Error("Codex account binding fenced");
       const common = {
@@ -527,6 +645,7 @@ export class CodexDriver implements HarnessDriver {
         approvalPolicy: "untrusted" as const,
         approvalsReviewer: "user" as const,
       };
+      assertHostDispatch();
       const threadId = command.resumeSession
         ? await native.resume({
             ...common,
@@ -543,6 +662,120 @@ export class CodexDriver implements HarnessDriver {
       if (stopped) throw new Error("Codex opening interrupted");
       const learnedSession = session;
       const fingerprint = JSON.stringify(command);
+      let settlement: Promise<HarnessQuiescence> | undefined;
+      let settled: HarnessQuiescence | undefined;
+      const unproven = (
+        reason: Extract<HarnessQuiescence, { status: "unknown" }>["reason"],
+      ): HarnessQuiescence => ({
+        status: "unknown",
+        session: learnedSession,
+        reason,
+      });
+      const beginSettlement = (): Promise<HarnessQuiescence> => {
+        if (stopped)
+          return Promise.resolve(unproven("observation_integrity_lost"));
+        if (settlement) return settlement;
+        if (!terminal || !externalTurnId)
+          return Promise.resolve(unproven("work_still_running"));
+        const awaitPipes = child.awaitOutputClosure?.bind(child);
+        if (!awaitPipes) return Promise.resolve(unproven("unsupported"));
+
+        const interrupted = terminal === "interrupted";
+        const nativeTurnId = externalTurnId;
+        settlement = (async () => {
+          // Retain one physical closure job for the original attempt. An
+          // observation timeout cannot cancel or redispatch this job.
+          const closure = await settleProtectedProcess({
+            process: child,
+            session: learnedSession,
+            leaseId: command.leaseId,
+            nativeTurnId,
+            interrupted,
+            stopSignal: stopRequest.signal,
+            signal: processLifetime.signal,
+          });
+          if (
+            !closure ||
+            closure.session.runAttemptId !== learnedSession.runAttemptId ||
+            closure.session.instanceId !== learnedSession.instanceId ||
+            closure.session.externalSessionId !==
+              learnedSession.externalSessionId ||
+            closure.session.processGeneration !==
+              learnedSession.processGeneration ||
+            closure.leaseId !== command.leaseId ||
+            closure.nativeTurnId !== nativeTurnId ||
+            closure.interrupted !== interrupted
+          )
+            return unproven("work_still_running");
+
+          const deadline = performance.now() + 30_000;
+          const remaining = () =>
+            Math.max(0, Math.floor(deadline - performance.now()));
+          const [output, pipes] = await Promise.all([
+            transport.awaitOutputClosure({ timeoutMs: remaining() }),
+            awaitPipes({ timeoutMs: remaining() }),
+          ]);
+          if (
+            (output.kind === "unknown" && output.reason === "timeout") ||
+            (pipes.kind === "unknown" && pipes.reason === "timeout")
+          )
+            return unproven("timeout");
+          if (
+            output.kind !== "natural_eof" ||
+            pipes.kind !== "natural_eof" ||
+            pipes.processGeneration !== learnedSession.processGeneration
+          )
+            return unproven("observation_integrity_lost");
+          const drained = await drainClosedOutput(remaining());
+          if (stopped || signal.aborted)
+            return unproven("observation_integrity_lost");
+          if (!drained)
+            return unproven(remaining() ? "observation_integrity_lost" : "timeout");
+
+          const evidence = HarnessQuiescenceSchema.parse({
+            status: "quiescent",
+            session: learnedSession,
+            observedAt: closure.observedAt,
+            evidenceId: closure.evidenceId,
+            scope: "process_tree_and_background_work",
+            observationIntegrity: "complete",
+          });
+          // Persist the final observation on the same ordered path as native output.
+          try {
+            await emit({ kind: "quiescence", evidence });
+          } catch {
+            return unproven("observation_integrity_lost");
+          }
+          if (stopped || signal.aborted)
+            return unproven("observation_integrity_lost");
+          signal.removeEventListener("abort", fail);
+          host.fence();
+          transport.close();
+          settled = evidence;
+          return evidence;
+        })().catch(() => unproven("transport_lost"));
+        return settlement;
+      };
+      const requireSettlement = async (executionSignal: AbortSignal) => {
+        const cancellation = AbortSignal.any([
+          executionSignal,
+          processLifetime.signal,
+        ]);
+        cancellation.throwIfAborted();
+        const listener = new AbortController();
+        try {
+          const cancelled = once(cancellation, "abort", {
+            signal: listener.signal,
+          }).then(() => {
+            throw new Error("Codex settlement interrupted");
+          });
+          const evidence = await Promise.race([beginSettlement(), cancelled]);
+          if (evidence.status !== "quiescent")
+            throw new Error("Codex protected settlement unproven");
+        } finally {
+          listener.abort();
+        }
+      };
       return {
         session: learnedSession,
         execute: async (execution) => {
@@ -560,6 +793,8 @@ export class CodexDriver implements HarnessDriver {
             await verifyPayer();
             if (stopped || execution.signal.aborted)
               throw new Error("Codex payer binding fenced");
+            assertHostDispatch();
+            startIssued = true;
             externalTurnId = await native.start({
               threadId,
               model: selection.modelId,
@@ -579,6 +814,7 @@ export class CodexDriver implements HarnessDriver {
             resolveTurn(externalTurnId);
             await done;
             await queue;
+            await requireSettlement(execution.signal);
           } catch (error) {
             fail();
             throw error;
@@ -604,8 +840,11 @@ export class CodexDriver implements HarnessDriver {
             if (!terminal) await native.read();
             await done;
             await queue;
+            await requireSettlement(observationSignal);
           } catch (error) {
-            fail();
+            const inspection = inputFailureInspection(error);
+            if (inspection) await inspection;
+            else fail();
             throw error;
           } finally {
             observationSignal.removeEventListener("abort", fail);
@@ -619,6 +858,7 @@ export class CodexDriver implements HarnessDriver {
               : control.session;
           if (
             stopped ||
+            (stopRequest.signal.aborted && control.kind !== "dispose") ||
             JSON.stringify(target) !== JSON.stringify(learnedSession)
           )
             throw new Error("Codex control fenced");
@@ -629,12 +869,19 @@ export class CodexDriver implements HarnessDriver {
               return { accepted: true };
             }
             if (control.kind === "interrupt") {
-              pendingReplies.clear();
-              pendingQuestions.clear();
-              if (externalTurnId) await native.interrupt();
-              else fail();
+              if (settled) return { accepted: true };
+              stopRequest.abort();
+              if (!startIssued) {
+                fail();
+                return { accepted: true };
+              }
+              // The original start response alone binds the native Turn. Keep
+              // observing it while Stop fences further mutations.
+              await turnReady;
+              if (!stopped && !terminal) await native.interrupt();
               return { accepted: true };
             }
+            assertHostDispatch();
             if (!externalTurnId || (terminal && control.kind === "steer"))
               throw new Error("Codex turn unavailable");
             if (control.kind === "steer") {
@@ -665,7 +912,9 @@ export class CodexDriver implements HarnessDriver {
           } catch (error) {
             // Lost start/steer/reply/interrupt outcomes cannot leave this owner
             // available for another command. Canonical recovery decides next steps.
-            if (
+            const inspection = inputFailureInspection(error);
+            if (inspection) await inspection;
+            else if (
               error instanceof CodexTransportError &&
               error.outcome === "unknown"
             ) {
@@ -681,60 +930,20 @@ export class CodexDriver implements HarnessDriver {
             timeoutMs > 60_000
           )
             throw new Error("Invalid Codex cleanup duration");
-          if (!terminal && !stopped)
-            return {
-              status: "unknown",
-              session: learnedSession,
-              reason: "work_still_running",
-            };
-          signal.removeEventListener("abort", fail);
-          const deadline = performance.now() + timeoutMs;
-          const settlements = await host.terminateProcesses({
-            graceMs: Math.min(100, timeoutMs),
-            killWaitMs: Math.max(0, timeoutMs - 100),
-          });
-          const remaining = () =>
-            Math.max(0, Math.floor(deadline - performance.now()));
-          const [observationsClosed, pipes] = await Promise.all([
-            drainClosedOutput(remaining()),
-            child.awaitOutputClosure?.({ timeoutMs: remaining() }),
-          ]);
-          // Close only after the non-destructive EOF and ordered canonical ACK
-          // barrier. A missing receipt or destroyed/partial pipe remains lost.
-          transport.close();
-          if (
-            !observationsClosed ||
-            pipes?.kind !== "natural_eof" ||
-            pipes.processGeneration !== learnedSession.processGeneration
-          ) {
-            return {
-              status: "unknown",
-              session: learnedSession,
-              reason: "observation_integrity_lost",
-            };
+          if (stopped) return unproven("observation_integrity_lost");
+          if (settled) return settled;
+          if (!timeoutMs) return unproven("timeout");
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            return await Promise.race([
+              beginSettlement(),
+              new Promise<HarnessQuiescence>((resolve) => {
+                timer = setTimeout(() => resolve(unproven("timeout")), timeoutMs);
+              }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
           }
-          if (
-            !settlements.length ||
-            settlements.some(
-              (receipt) =>
-                receipt.kind !== "process_group_quiesced" ||
-                receipt.processGeneration !== learnedSession.processGeneration,
-            )
-          ) {
-            return {
-              status: "unknown",
-              session: learnedSession,
-              reason: "work_still_running",
-            };
-          }
-          // Natural output/ACK closure and group absence are separate evidence,
-          // not an attestation that descendants could not escape their scope.
-          // A real host confinement/quiescence authority is still required.
-          return {
-            status: "unknown",
-            session: learnedSession,
-            reason: "unsupported",
-          };
         },
       };
     } catch (error) {

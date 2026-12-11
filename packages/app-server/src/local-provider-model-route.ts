@@ -9,7 +9,7 @@ export function withLocalProviderModelRoute(model: BYOKDiscoveredProviderModel):
   const override = resolveProviderRuntimeRoute(model.providerId, model.id);
   if (!override && model.runtimeRoute) {
     return model.runtimeRoute.providerId === model.providerId && model.runtimeRoute.transport !== "cloudflare-ai-run"
-      ? { ...model, availability: "available" }
+      ? available(model, model.runtimeRoute)
       : unavailable(model);
   }
   try {
@@ -23,19 +23,33 @@ export function withLocalProviderModelRoute(model: BYOKDiscoveredProviderModel):
         endpoint: override.providerEndpoint,
       } : undefined,
     });
-    return {
-      ...model,
-      availability: "available",
-      runtimeRoute: {
-        providerId: model.providerId,
-        modelId: route.runtimeModelId,
-        transport: route.transport,
-        endpoint: route.endpoint,
-      },
-    };
+    return available(model, {
+      providerId: model.providerId,
+      modelId: route.runtimeModelId,
+      transport: route.transport,
+      endpoint: route.endpoint,
+    });
   } catch {
     return unavailable(model);
   }
+}
+
+type LocalProviderRuntimeRoute = NonNullable<BYOKDiscoveredProviderModel["runtimeRoute"]>;
+
+export function supportsLocalReasoningEffort(transport?: LocalProviderRuntimeRoute["transport"]): boolean {
+  return transport === "openai-responses" || transport === "openai-chat-completions";
+}
+
+function available(model: BYOKDiscoveredProviderModel, runtimeRoute: LocalProviderRuntimeRoute): BYOKDiscoveredProviderModel {
+  const capabilities = model.capabilities;
+  return {
+    ...model,
+    availability: "available",
+    runtimeRoute,
+    ...(capabilities?.reasoningEfforts && !supportsLocalReasoningEffort(runtimeRoute.transport)
+      ? { capabilities: { ...capabilities, reasoningEfforts: undefined } }
+      : {}),
+  };
 }
 
 function unavailable(model: BYOKDiscoveredProviderModel): BYOKDiscoveredProviderModel {

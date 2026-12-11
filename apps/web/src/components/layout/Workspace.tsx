@@ -1,3 +1,4 @@
+import { clampRightSidebarWidth, WorkspaceSummaryLayout } from "@legioncode/client-ui";
 import {
   useRef,
   useEffect,
@@ -46,11 +47,11 @@ import { useCompletedTurnReview } from "@legioncode/client-ui";
 import { buildHookSettingsAuditReadModel, type HookSettingsAuditReadModel } from "@legioncode/sdk";
 import { useWorkspaceViewport } from "../../hooks/useWorkspaceViewport";
 import type { SavedChatSourcesProjection } from "../../lib/saved-chat-sources";
-import type { TopEnvironmentSummaryProps } from "../navigation/TopEnvironmentSummary";
 
 interface WorkspaceProps {
   sessionId: string;
   chat: UseChatResult;
+  savedReviewAccountId?: string | null;
   productMode: ProductMode;
   setProductMode: (mode: ProductMode) => void;
   registerFileCreatedRefresh: (callback: (() => void) | null) => void;
@@ -87,13 +88,13 @@ interface WorkspaceProps {
   onTabChange?: (tab: TabType) => void;
   summaryActionRequest?: { id: number; action: "changes" | "commit" | "sources" } | null;
   savedSources?: SavedChatSourcesProjection;
-  environmentSummary?: TopEnvironmentSummaryProps;
   onOpenRepositoryPicker?: () => void;
 }
 
 export function Workspace({
   sessionId,
   chat,
+  savedReviewAccountId,
   productMode,
   setProductMode,
   registerFileCreatedRefresh,
@@ -124,7 +125,6 @@ export function Workspace({
   onTabChange,
   summaryActionRequest,
   savedSources,
-  environmentSummary,
   onOpenRepositoryPicker,
 }: WorkspaceProps) {
   const isSessionPersisted = isSessionPersistenceReady(
@@ -240,6 +240,13 @@ export function Workspace({
     serverTurnId,
     activeTurnProjection: activeTurn,
   } = chat;
+  const ownedSavedReview = savedReviewAccountId && isWorkspaceContextReady &&
+    conversationScope?.sessionId === sessionId && conversationScope.runId === activeRunId;
+  const hostedSavedReviewKey = savedReviewAccountId === undefined ? undefined
+    : ownedSavedReview && conversationScope
+      ? JSON.stringify([savedReviewAccountId, sessionId, conversationScope.workspaceId,
+          conversationScope.threadId, conversationScope.turnId, conversationScope.runAttemptId])
+      : null;
   useEffect(() => {
     if (
       !initialPromptSubmission ||
@@ -597,6 +604,8 @@ export function Workspace({
         onReviewOpenChange={onGitReviewOpenChange ?? (() => undefined)}
         isGitWorkspaceRecovering={false}
         artifactIdentity={conversationScope}
+        hostedSavedReviewKey={hostedSavedReviewKey}
+        isSavedReviewSidebarVisible={isRightSidebarOpen && (activeTab === "review" || activeTab === "changes")}
         canonicalTurnReview={
           completedTurnReview.turnId
             ? {
@@ -609,7 +618,8 @@ export function Workspace({
         }
       >
         <div className="ui-center-surface flex min-h-0 flex-1 overflow-hidden relative">
-          {/* Chat Area */}
+          {/* Measure only the chat area after the real review pane takes its space. */}
+          <WorkspaceSummaryLayout allowInline={!isCompact || !isRightSidebarOpen}>
           <main className="ui-center-surface relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
             {initialPromptSubmission &&
             initialPromptSubmission.status === "failed" ? (
@@ -708,6 +718,7 @@ export function Workspace({
               }}
             />
           </main>
+          </WorkspaceSummaryLayout>
 
           {isConversationSurfaceReady && isRightSidebarOpen ? (
             <SidebarHeader
@@ -732,7 +743,7 @@ export function Workspace({
                 onGitReviewOpenChange?.(true);
               }}
               onCloseSidebar={() => setIsRightSidebarOpen?.(false)}
-              environmentSummary={environmentSummary}
+              position={isMobile ? "inline" : "fixed"}
             />
           ) : null}
 
@@ -759,7 +770,7 @@ export function Workspace({
                 onResizeEnd={() => setIsResizing(false)}
                 onResize={(delta) =>
                   setSidebarWidth((prev) =>
-                    Math.max(320, Math.min(720, prev + delta)),
+                    clampRightSidebarWidth(prev + delta),
                   )
                 }
               />

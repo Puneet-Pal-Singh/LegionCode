@@ -1,4 +1,4 @@
-import { useRef, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import {
   X,
@@ -6,6 +6,7 @@ import {
   Folder,
   FileCode2,
   Info,
+  ListTodo,
   TerminalSquare,
 } from "lucide-react";
 import {
@@ -28,14 +29,15 @@ import {
 } from "./chatImageAttachments.js";
 import { ChatImageAttachmentStrip } from "./ChatImageAttachmentStrip.js";
 import { ChatImageDropOverlay } from "./ChatImageDropOverlay.js";
-import { useChatImageAttachmentDraft } from "./useChatImageAttachmentDraft.js";
+import { useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding } from "./useChatImageAttachmentDraft.js";
 import { useChatComposerTextareaAutosize } from "./useChatComposerTextareaAutosize.js";
-import type { ReviewCommentDraft } from "../review/reviewComments.js";
+import type { ReviewCommentContext, ReviewCommentDraft } from "../review/reviewComments.js";
 import { getReviewCommentDisplayLabel } from "../review/reviewComments.js";
 import type { ContextBudgetSnapshot, UsageCostSnapshot } from "@legioncode/sdk";
 import {
   ChatComposerContextControl,
   ChatComposerPermissionControl,
+  ChatComposerToolbar,
 } from "./ChatComposerStatusControls.js";
 import { MarkdownMessageContent } from "./chat-message/MessageContent.js";
 import {
@@ -55,10 +57,19 @@ const PLAN_PLACEHOLDER =
   "Inspect the codebase and outline a safe plan without executing changes";
 
 export interface ChatInputBarProps {
+  /** New-chat welcome controls, rendered below the input surface. */
+  workspaceBar?: ReactNode;
+  /** Host-provided draft context that should be submitted with the message. */
+  draftContext?: ReactNode;
+  imageDraft?: ChatImageAttachmentDraftBinding;
   composerPreferences?: ComposerPreferences;
   isHidden?: boolean;
+  /** False only when this entire host view is inactive, not while an approval is shown. */
+  viewActive?: boolean;
   submissionUnavailableReason?: string;
+  showSubmissionUnavailableNotice?: boolean;
   attachmentsAvailable?: boolean;
+  attachmentsUnavailableReason?: string;
   renderModelPicker?: (onModelSwitchWarning: () => void) => ReactNode;
   providerNotice?: ReactNode;
   subagents?: SubagentPickerOptions;
@@ -77,7 +88,7 @@ export interface ChatInputBarProps {
   ) => boolean | void | Promise<boolean | void>;
   canResume?: boolean;
   onResume?: () => Promise<boolean>;
-  reviewComments?: ReviewCommentDraft[];
+  reviewComments?: readonly (ReviewCommentContext | ReviewCommentDraft)[];
   onRemoveReviewComment?: (commentId: string) => void;
   reviewCommentError?: string | null;
   onStop?: () => void;
@@ -86,10 +97,14 @@ export interface ChatInputBarProps {
   placeholder?: string;
   sessionId: string;
   mode?: RunMode;
+  compactPlanMode?: boolean;
+  availableModes?: readonly RunMode[];
   onModeChange?: (mode: RunMode) => void;
-  repoTree?: Array<{ path: string; type: string; sha: string }>;
+  repoTree?: Array<{ path: string; type: string; sha?: string }>;
   isLoadingRepoTree?: boolean;
   repoTreeError?: string | null;
+  repoTreeNotice?: string | null;
+  onFileMentionQueryChange?: (query: string | null) => void;
   retryRepoTree?: () => void;
   layout?: "docked" | "hero";
   contextBudget?: ContextBudgetSnapshot | null;
@@ -97,10 +112,26 @@ export interface ChatInputBarProps {
   onCompact?: () => void;
   onContextOpen?: () => void;
   permissionMode?: ProductMode;
+  availablePermissionModes?: readonly ProductMode[];
+  permissionEnvironment?: "hosted" | "local";
   onPermissionModeChange?: (mode: ProductMode) => void;
 }
 
-export function ChatInputBar({
+export function ChatInputBar(props: ChatInputBarProps) {
+  return props.imageDraft
+    ? <ChatInputBarView {...props} imageDraft={props.imageDraft} />
+    : <OwnedImageDraftInputBar {...props} />;
+}
+
+function OwnedImageDraftInputBar(props: ChatInputBarProps) {
+  const imageDraft = useChatImageAttachmentDraft(!props.isHidden && (props.attachmentsAvailable ?? true));
+  return <ChatInputBarView {...props} imageDraft={imageDraft} />;
+}
+
+function ChatInputBarView({
+  workspaceBar,
+  draftContext,
+  imageDraft,
   composerPreferences = {
     plainTextComposer: true,
     sendShortcut: "enter",
@@ -119,8 +150,11 @@ export function ChatInputBar({
   canResume = false,
   onResume,
   isHidden = false,
+  viewActive = true,
   submissionUnavailableReason,
+  showSubmissionUnavailableNotice = true,
   attachmentsAvailable = true,
+  attachmentsUnavailableReason,
   reviewComments = [],
   onRemoveReviewComment,
   reviewCommentError = null,
@@ -130,10 +164,14 @@ export function ChatInputBar({
   placeholder,
   sessionId,
   mode = DEFAULT_RUN_MODE,
+  compactPlanMode = false,
   onModeChange,
+  availableModes,
   repoTree = [],
   isLoadingRepoTree = false,
   repoTreeError = null,
+  repoTreeNotice = null,
+  onFileMentionQueryChange,
   retryRepoTree,
   layout = "docked",
   contextBudget = null,
@@ -141,13 +179,16 @@ export function ChatInputBar({
   onCompact,
   onContextOpen,
   permissionMode,
+  availablePermissionModes,
+  permissionEnvironment,
   onPermissionModeChange,
-}: ChatInputBarProps) {
+}: Omit<ChatInputBarProps, "imageDraft"> & { imageDraft: ChatImageAttachmentDraftBinding }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [isFocused, setIsFocused] = useState(false);
   const unavailableDescriptionId = useId();
-  const imageDraft = useChatImageAttachmentDraft(!isHidden && attachmentsAvailable);
+  useLayoutEffect(() => imageDraft.bindCapture(!isHidden && attachmentsAvailable, viewActive),
+    [imageDraft.bindCapture, isHidden, attachmentsAvailable, viewActive]);
   const [cursorPosition, setCursorPosition] = useState(0);
   const [highlightedFileIndex, setHighlightedFileIndex] = useState(0);
   const [switchWarningMessage, setSwitchWarningMessage] = useState<
@@ -166,9 +207,20 @@ export function ChatInputBar({
   const hasImageAttachments = imageDraft.attachments.length > 0;
   const hasInput = input.trim().length > 0;
   const hasReviewComments = reviewComments.length > 0;
+  const unavailableReason = submissionUnavailableReason ??
+    (hasImageAttachments && !attachmentsAvailable
+      ? attachmentsUnavailableReason
+      : undefined);
+  // Hosts may omit passive delivery/readiness copy without weakening Send.
+  // A draft's incompatible attachments remain actionable and visible.
+  const visibleUnavailableReason = showSubmissionUnavailableNotice
+    ? unavailableReason
+    : hasImageAttachments && !attachmentsAvailable
+      ? attachmentsUnavailableReason
+      : undefined;
   const submissionAvailable = !submissionUnavailableReason &&
     (attachmentsAvailable || !hasImageAttachments);
-  const canSubmit = submissionAvailable && (hasInput || hasReviewComments || hasImageAttachments);
+  const canSubmit = submissionAvailable && (hasInput || hasReviewComments || hasImageAttachments || Boolean(draftContext));
   const shouldShowStop = canStop && onStop !== undefined;
   const isComposerActiveRun = isLoading || canStop || shouldShowStop;
   const canSendMessage = canSubmit && !isComposerActiveRun;
@@ -177,8 +229,12 @@ export function ChatInputBar({
     /Mac|iPhone|iPad/.test(navigator.platform)
       ? "⌘+Enter"
       : "Ctrl+Enter";
+  const isPlanMode = mode === "plan";
+  const canSwitchToBuild = Boolean(onModeChange) &&
+    (!availableModes || availableModes.includes("build"));
+  const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
   const effectivePlaceholder =
-    placeholder ?? (mode === "plan" ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
+    placeholder ?? (isPlanMode && !compactPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
   const suggestionEntries = useMemo(
     () =>
       repoTree.map((entry) => ({
@@ -226,6 +282,7 @@ export function ChatInputBar({
   );
   const shouldShowFilePicker =
     activeMention !== null && dismissedMentionKey !== activeMentionKey;
+  useEffect(() => { onFileMentionQueryChange?.(!isHidden && shouldShowFilePicker ? activeMention?.query ?? null : null); }, [isHidden, shouldShowFilePicker, activeMention?.query, onFileMentionQueryChange]);
   const canCompactContext =
     Boolean(onCompact) &&
     contextBudget !== null &&
@@ -414,6 +471,7 @@ export function ChatInputBar({
     if (guardActiveRunSwitch()) {
       return;
     }
+    if (availableModes && !availableModes.includes(nextMode)) return;
     onModeChange?.(nextMode);
   };
 
@@ -541,6 +599,7 @@ export function ChatInputBar({
               aria-label={agentSuggestions.length ? "Subagents" : "Repository files"}
               className="max-h-[19rem] overflow-y-auto p-2"
             >
+              {repoTreeNotice && !agentSuggestions.length && !isLoadingRepoTree && !repoTreeError ? <div role="status" className="px-3 py-2 text-[11px] text-amber-200">{repoTreeNotice}</div> : null}
               {isLoadingRepoTree && !agentSuggestions.length ? (
                 <div className="px-3 py-4 text-[11px] text-zinc-500">
                   Loading repository files...
@@ -671,72 +730,66 @@ export function ChatInputBar({
             <ChatImageDropOverlay testId="chat-composer-drop-overlay" />
           ) : null}
           {hasReviewComments ? (
-            <div className="mb-3 space-y-2">
-              <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">
-                <span>
-                  {reviewComments.length} local review comment
-                  {reviewComments.length === 1 ? "" : "s"}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {reviewComments.map((comment) => {
-                  const isExpanded = expandedReviewCommentId === comment.id;
-                  return (
-                    <div
-                      key={comment.id}
-                      className="relative inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/90 pr-1"
+            <div role="group" aria-label="Review comments" className="mb-3 flex flex-wrap gap-2">
+              {reviewComments.map((comment) => {
+                const isExpanded = expandedReviewCommentId === comment.id;
+                const lineSide = "lineSide" in comment ? comment.lineSide : undefined;
+                return (
+                  <div
+                    key={comment.id}
+                    className="relative inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/90 pr-1"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedReviewCommentId((current) =>
+                          current === comment.id ? null : comment.id,
+                        )
+                      }
+                      className="rounded-full px-3 py-1.5 text-xs text-zinc-200 transition-colors hover:bg-zinc-800"
                     >
+                      {getReviewCommentDisplayLabel(comment)}
+                    </button>
+                    {onRemoveReviewComment ? (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          onRemoveReviewComment(comment.id);
                           setExpandedReviewCommentId((current) =>
-                            current === comment.id ? null : comment.id,
-                          )
-                        }
-                        className="rounded-full px-3 py-1.5 text-xs text-zinc-200 transition-colors hover:bg-zinc-800"
+                            current === comment.id ? null : current,
+                          );
+                        }}
+                        className="rounded-full p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
+                        aria-label={`Remove ${getReviewCommentDisplayLabel(comment)} from review request`}
                       >
-                        {getReviewCommentDisplayLabel(comment)}
+                        <X size={12} />
                       </button>
-                      {onRemoveReviewComment ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onRemoveReviewComment(comment.id);
-                            setExpandedReviewCommentId((current) =>
-                              current === comment.id ? null : current,
-                            );
-                          }}
-                          className="rounded-full p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
-                          aria-label={`Remove ${getReviewCommentDisplayLabel(comment)} from review request`}
-                        >
-                          <X size={12} />
-                        </button>
-                      ) : null}
-                      {isExpanded ? (
-                        <div className="ui-surface-popover absolute left-0 top-full z-20 mt-2 w-80 max-w-[80vw] p-3 text-left">
-                          <div className="text-xs font-semibold text-zinc-100">
-                            {comment.filePath}
-                          </div>
-                          <div className="mt-1 text-[11px] uppercase tracking-[0.16em] text-zinc-500">
-                            Line {comment.line}
-                          </div>
-                          {comment.linePreview ? (
-                            <div className="mt-2 rounded-md border border-zinc-800 bg-black/40 px-2 py-1 font-mono text-[11px] text-zinc-400">
-                              {comment.linePreview}
-                            </div>
-                          ) : null}
-                          <p className="mt-2 text-sm leading-6 text-zinc-200">
-                            {comment.note}
-                          </p>
+                    ) : null}
+                    {isExpanded ? (
+                      <div className="ui-surface-popover absolute left-0 top-full z-20 mt-2 w-80 max-w-[80vw] p-3 text-left">
+                        <div className="text-xs font-semibold text-zinc-100">
+                          {comment.filePath}
                         </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
+                        <div className="mt-1 text-[11px] uppercase tracking-[0.16em] text-zinc-500">
+                          {lineSide ? `${lineSide} line` : "Line"} {comment.line}
+                        </div>
+                        {comment.linePreview ? (
+                          <div className="mt-2 rounded-md border border-zinc-800 bg-black/40 px-2 py-1 font-mono text-[11px] text-zinc-400">
+                            {comment.linePreview}
+                          </div>
+                        ) : null}
+                        <p className="mt-2 text-sm leading-6 text-zinc-200">
+                          {comment.note}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           ) : null}
 
+          {draftContext}
           <ChatImageAttachmentStrip
             attachments={imageDraft.attachments}
             onRemove={imageDraft.remove}
@@ -759,14 +812,14 @@ export function ChatInputBar({
             onClick={syncCursorPosition}
             onKeyUp={syncCursorPosition}
             onSelect={syncCursorPosition}
-            aria-describedby={submissionUnavailableReason ? unavailableDescriptionId : undefined}
+            aria-describedby={visibleUnavailableReason ? unavailableDescriptionId : undefined}
             aria-autocomplete="list"
             aria-controls={shouldShowFilePicker ? filePickerListId : undefined}
             aria-expanded={shouldShowFilePicker}
             aria-activedescendant={activeSuggestionId}
             placeholder={effectivePlaceholder}
             rows={1}
-            className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-hidden min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}
+            className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-x-hidden overflow-y-auto min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}
             style={{ lineHeight: "1.5" }}
           />
           {!composerPreferences.plainTextComposer && input.trim() ? (
@@ -780,7 +833,7 @@ export function ChatInputBar({
             </details>
           ) : null}
 
-          {mode === "plan" && !subagents ? (
+          {isPlanMode && !compactPlanMode ? (
             <div className="mt-3 rounded-xl border border-cyan-900/60 bg-cyan-950/20 px-3 py-2 text-xs text-cyan-100">
               <div className="font-semibold uppercase tracking-[0.18em] text-cyan-300">
                 Plan Mode
@@ -790,7 +843,7 @@ export function ChatInputBar({
                   Plan mode inspects and outlines steps without running normal
                   mutating execution.
                 </span>
-                {onModeChange ? (
+                {canSwitchToBuild ? (
                   <button
                     type="button"
                     onClick={() => handleModeChange("build")}
@@ -815,76 +868,94 @@ export function ChatInputBar({
             </div>
           ) : null}
 
-          {submissionUnavailableReason ? (
+          {visibleUnavailableReason ? (
             <p id={unavailableDescriptionId} role="status" className="mt-3 text-xs text-zinc-400">
-              {submissionUnavailableReason}
+              {visibleUnavailableReason}
             </p>
           ) : null}
           {providerNotice}
-          {/* Toolbar */}
-          <div className="mt-2 flex min-w-0 items-center justify-between gap-2 pt-2">
-            {/* Left: Add button + Model picker */}
-            <div className={subagents ? "flex min-w-0 flex-1 flex-wrap items-center gap-1" : "scrollbar-hide flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto sm:gap-2"}>
+          <ChatComposerToolbar
+            addControl={
               <ChatComposerPlusMenu
                 mode={mode}
+                availableModes={availableModes}
                 attachmentsAvailable={attachmentsAvailable}
-                disabled={isComposerActiveRun}
-                onModeChange={handleModeChange}
+                disabled={isComposerActiveRun || isHidden}
+                onModeChange={onModeChange ? handleModeChange : undefined}
                 onAttachImages={() => { if (attachmentsAvailable) imageInputRef.current?.click(); }}
                 onAddRepositoryContext={insertMentionTrigger}
               />
-
-              {subagents ? <SubagentPicker {...subagents} input={input} disabled={isComposerActiveRun || isHidden}
+            }
+            modelPicker={renderModelPicker?.(() =>
+              showSwitchWarning(IDLE_SWITCH_WARNING),
+            )}
+            subagentControl={subagents ? (
+              <SubagentPicker {...subagents} input={input} disabled={isComposerActiveRun || isHidden}
                 update={(value) => { onChange(value); setCursorPosition(value.length); }}
                 focusComposer={() => {
                   const field = textareaRef.current;
                   field?.focus();
                   field?.setSelectionRange(input.length, input.length);
-                }} /> : null}
-              <div className="h-3.5 w-px bg-zinc-700/80" />
-
-              {renderModelPicker?.(() =>
-                showSwitchWarning(IDLE_SWITCH_WARNING),
-              )}
+                }} />
+            ) : null}
+            permissionControl={
               <ChatComposerPermissionControl
                 key={sessionId}
                 value={permissionMode}
+                availableModes={availablePermissionModes}
+                environmentKind={permissionEnvironment}
                 onChange={onPermissionModeChange}
                 disabled={isComposerActiveRun || isHidden}
               />
-
-              {providerQuota}
-            </div>
-
-            {/* Attachment and voice actions stay hidden until they trigger real flows. */}
-            <div className="flex shrink-0 items-center gap-1.5">
-              {showContextWindowUsage ? (
-                <ChatComposerContextControl
-                  budget={contextBudget}
-                  usage={usage}
-                  onCompact={onCompact}
-                  onOpenDetails={onContextOpen}
+            }
+            planControl={isPlanMode && compactPlanMode ? (
+              <button
+                type="button"
+                disabled={planControlDisabled}
+                onClick={() => {
+                  handleModeChange("build");
+                  textareaRef.current?.focus();
+                }}
+                title={planControlDisabled ? "Plan mode" : "Switch to Build"}
+                aria-label={planControlDisabled ? "Plan mode active" : "Plan mode active. Switch to Build"}
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-zinc-300 transition-colors enabled:hover:bg-zinc-800/70 enabled:hover:text-zinc-100 disabled:cursor-default"
+              >
+                <ListTodo size={14} aria-hidden="true" />
+                Plan
+              </button>
+            ) : undefined}
+            providerQuota={providerQuota}
+            actions={
+              <>
+                {showContextWindowUsage ? (
+                  <ChatComposerContextControl
+                    budget={contextBudget}
+                    usage={usage}
+                    onCompact={onCompact}
+                    onOpenDetails={onContextOpen}
+                  />
+                ) : null}
+                <ComposerSubmitControls
+                  isActive={isComposerActiveRun}
+                  canResume={submissionAvailable && canResume && !canSubmit}
+                  onResume={onResume}
+                  canSubmit={canSubmit}
+                  canSendMessage={canSendMessage}
+                  canStop={shouldShowStop}
+                  followUpAvailable={
+                    submissionAvailable && onFollowUpSubmit !== undefined && !hasReviewComments
+                  }
+                  preferences={composerPreferences}
+                  modifierShortcutLabel={modifierShortcutLabel}
+                  onSend={() => void submitComposer()}
+                  onFollowUp={(delivery) => void submitComposer(delivery)}
+                  onStop={onStop}
                 />
-              ) : null}
-              <ComposerSubmitControls
-                isActive={isComposerActiveRun}
-                canResume={submissionAvailable && canResume && !canSubmit}
-                onResume={onResume}
-                canSubmit={canSubmit}
-                canSendMessage={canSendMessage}
-                canStop={shouldShowStop}
-                followUpAvailable={
-                  submissionAvailable && onFollowUpSubmit !== undefined && !hasReviewComments
-                }
-                preferences={composerPreferences}
-                modifierShortcutLabel={modifierShortcutLabel}
-                onSend={() => void submitComposer()}
-                onFollowUp={(delivery) => void submitComposer(delivery)}
-                onStop={onStop}
-              />
-            </div>
-          </div>
+              </>
+            }
+          />
         </div>
+        {!isHidden && layout === "hero" && workspaceBar ? <div className="mt-2 min-w-0">{workspaceBar}</div> : null}
       </form>
       {providerDialog}
     </>

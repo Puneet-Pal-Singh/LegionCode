@@ -1,0 +1,166 @@
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { useEffect, useRef, useState } from "react";
+import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
+import "@xterm/xterm/css/xterm.css";
+import { TERMINAL_CHUNK_SIZE } from "../../shared/desktop-terminal";
+
+type TerminalWorkspace = Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">;
+
+const terminalPalette = {
+  foreground: "#e4e4e7",
+  cursor: "#d0d5e0",
+  selectionBackground: "#284465",
+  black: "#1c1c20",
+  red: "#ea5d68",
+  green: "#51c590",
+  yellow: "#e6be64",
+  blue: "#6aa9fa",
+  magenta: "#c592eb",
+  cyan: "#42c4d7",
+  white: "#d4d4d8",
+  brightBlack: "#71717a",
+  brightRed: "#fb8190",
+  brightGreen: "#7fe0aa",
+  brightYellow: "#f8d989",
+  brightBlue: "#94c1fc",
+  brightMagenta: "#dcb8f5",
+  brightCyan: "#74e0ee",
+  brightWhite: "#fafafa",
+};
+
+function adoptTerminalStyles(element: HTMLElement) {
+  const document = element.ownerDocument;
+  const sheets = new Map<HTMLStyleElement, CSSStyleSheet>();
+  const refresh = (style: HTMLStyleElement, sheet: CSSStyleSheet) => {
+    sheet.replaceSync(style.textContent ?? "");
+  };
+  // xterm 6 writes its renderer CSS into direct children of the screen.
+  // Copy only those library-owned styles; terminal output is rendered as text.
+  const observer = new MutationObserver((records) => {
+    for (const { target } of records) {
+      const style = target instanceof HTMLStyleElement ? target : target.parentElement;
+      if (!(style instanceof HTMLStyleElement)) continue;
+      const sheet = sheets.get(style);
+      if (sheet) refresh(style, sheet);
+    }
+  });
+  const screen = element.querySelector(".xterm-screen");
+  for (const style of screen?.querySelectorAll<HTMLStyleElement>(":scope > style") ?? []) {
+    const sheet = new CSSStyleSheet();
+    sheets.set(style, sheet);
+    refresh(style, sheet);
+    style.remove();
+    observer.observe(style, { childList: true, characterData: true, subtree: true });
+  }
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, ...sheets.values()];
+  return () => {
+    observer.disconnect();
+    const adopted = new Set(sheets.values());
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => !adopted.has(sheet));
+  };
+}
+
+export function DesktopTerminalPanel({ workspace, label }: { workspace: TerminalWorkspace; label: string }) {
+  const container = useRef<HTMLDivElement>(null);
+  const [status, setStatus] = useState<string | null>("Starting terminal…");
+  const { workspaceId, grantedAt } = workspace;
+
+  useEffect(() => {
+    const host = container.current;
+    if (!host) return;
+    const id = crypto.randomUUID();
+    const background = getComputedStyle(host).getPropertyValue("--desktop-terminal-bg").trim();
+    const terminal = new Terminal({
+      scrollback: 5000,
+      fontSize: 13,
+      fontFamily: '"SF Mono", Menlo, Consolas, monospace',
+      lineHeight: 1.2,
+      cursorBlink: true,
+      theme: { ...terminalPalette, background, cursorAccent: background },
+    });
+    const fit = new FitAddon();
+    terminal.loadAddon(fit);
+    terminal.open(host);
+    const releaseStyles = terminal.element && adoptTerminalStyles(terminal.element);
+    let started = false;
+    let ready = false;
+    let disposed = false;
+
+    const showUnavailable = () => {
+      ready = false;
+      if (!disposed) setStatus("The terminal could not be started or its connection was lost.");
+    };
+    const resize = () => {
+      if (!host.clientWidth || !host.clientHeight) return;
+      fit.fit();
+      if (started) return;
+      started = true;
+      void window.desktop.terminal({
+        operation: "open", id, workspaceId, grantedAt, cols: terminal.cols, rows: terminal.rows,
+      }).catch(showUnavailable);
+    };
+    const sendSize = ({ cols, rows }: { cols: number; rows: number }) => {
+      if (ready) void window.desktop.terminal({ operation: "resize", id, cols, rows }).catch(showUnavailable);
+    };
+    const unsubscribe = window.desktop.onTerminalEvent((event) => {
+      if (event.id !== id) return;
+      switch (event.type) {
+        case "ready":
+          ready = true;
+          setStatus(null);
+          sendSize(terminal);
+          if (host.clientWidth) terminal.focus();
+          break;
+        case "output":
+          terminal.write(event.data, () => {
+            if (!disposed && event.data.length)
+              void window.desktop.terminal({ operation: "ack", id, size: event.data.length }).catch(showUnavailable);
+          });
+          break;
+        case "exit":
+          ready = false;
+          setStatus(`Shell exited with status ${event.exitCode}.`);
+          break;
+        case "closed":
+          ready = false;
+          setStatus("Terminal closed.");
+          break;
+        case "error": showUnavailable(); break;
+      }
+    });
+    const input = terminal.onData((value) => {
+      if (!ready) return;
+      let offset = 0;
+      while (offset < value.length) {
+        let end = Math.min(offset + TERMINAL_CHUNK_SIZE, value.length);
+        const last = value.charCodeAt(end - 1);
+        if (end < value.length && last >= 0xd800 && last <= 0xdbff) end--;
+        void window.desktop.terminal({ operation: "write", id, data: value.slice(offset, end) }).catch(showUnavailable);
+        offset = end;
+      }
+    });
+    const dimensions = terminal.onResize(sendSize);
+    const observer = new ResizeObserver(resize);
+    observer.observe(host);
+    resize();
+
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      unsubscribe();
+      input.dispose();
+      dimensions.dispose();
+      terminal.dispose();
+      releaseStyles?.();
+      if (started) void window.desktop.terminal({ operation: "close", id }).catch(() => {});
+    };
+  }, [workspaceId, grantedAt]);
+
+  return (
+    <div className="desktop-sidebar-terminal">
+      <div ref={container} className="desktop-sidebar-terminal-screen" aria-label={label} />
+      {status ? <p role="status" className="desktop-sidebar-terminal-status">{status}</p> : null}
+    </div>
+  );
+}

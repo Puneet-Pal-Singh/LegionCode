@@ -7,6 +7,8 @@ import {
   type TurnAdmission,
 } from "@repo/platform-protocol";
 import { LocalGuardedFileWorker } from "@legioncode/execution-engine/runtime/desktop/LocalGuardedFileWorker";
+import { LocalHostCommandWorker } from "@legioncode/execution-engine/runtime/desktop/LocalHostCommandWorker";
+import type { MacHostBrokerClient } from "@legioncode/execution-engine/runtime/desktop/MacHostBrokerClient";
 import { LocalSingleExecutableWorker } from "@legioncode/execution-engine/runtime/desktop/LocalSingleExecutableWorker";
 import { LocalReadOnlyToolWorker } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyToolWorker";
 import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
@@ -29,18 +31,23 @@ import type {
   LocalWorkspaceWriterLeaseOwner,
 } from "./local-workspace-writer-lease.js";
 import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.js";
+import { LocalCapturedGitReadWorker } from "./local-captured-git-read-worker.js";
 
 const AVAILABLE_TOOL_IDS = [
   "read_file",
+  "list_files",
   "write_file",
   "edit_file",
   "run_executable",
+  "git_status",
+  "git_diff",
 ] as const;
 const BACKEND_CAPABILITIES = [
   "filesystem_read",
   "filesystem_write",
   "approval",
   "single_executable_nofork",
+  "git",
 ] as const;
 
 export interface LocalCapturedReservedLease {
@@ -60,12 +67,16 @@ export interface LocalCapturedExecutionOptions {
   readonly storageDirectory: string;
   readonly filesystemHelperPath: string;
   readonly processHelperPath: string;
+  readonly protectedCredentialDirectory: string;
+  /** Qualified authenticated service client from trusted host composition only. */
+  readonly hostBroker?: MacHostBrokerClient;
   /** Real Git owner, using this lease's settlement authority and physical tracking.
    * The read-only Mac readiness adapter is insufficient for private-index capture.
    */
   readonly createCaptureGitService: (
     lease: LocalWorkspaceWriterLease,
     binding: LocalWorkspaceExecutionBinding,
+    readSignal: AbortSignal,
   ) => ReturnType<typeof createCaptureGitService>;
 }
 
@@ -76,10 +87,16 @@ export function createLocalCapturedExecutionCapability(
   LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding>,
   { artifactCapture: "required" }
 > {
+  // Snapshot this trusted backend once. A supplied broker's failures never
+  // select the restricted executable worker as a substitute for bash.
+  const hostBroker = options.hostBroker;
+  const availableToolIds = hostBroker ? [...AVAILABLE_TOOL_IDS, "bash"] as const : AVAILABLE_TOOL_IDS;
+  const backendCapabilities = hostBroker ? [...BACKEND_CAPABILITIES, "shell"] as const : BACKEND_CAPABILITIES;
   const reserved = options.reservedLease ? Object.freeze({ ...options.reservedLease,
     admission: TurnAdmissionSchema.parse(options.reservedLease.admission) }) : undefined;
   return {
     artifactCapture: "required",
+    commandExecution: hostBroker ? "native_host_sandbox" : "single_executable_nofork",
     async createExecutionPorts(
       input: TurnAdmission,
       binding: LocalWorkspaceExecutionBinding,
@@ -105,12 +122,20 @@ export function createLocalCapturedExecutionCapability(
           "Captured ports require a canonical mutating repository admission",
         );
       }
-      signal.throwIfAborted();
-      binding.assertCurrent();
       if (reserved && (reserved.binding !== binding || !isDeepStrictEqual(reserved.admission, admission) ||
           reserved.lease.rootDirectory !== binding.rootDirectory || reserved.lease.filesystemRoot !== binding.filesystemRoot ||
           Object.keys(attempt).some((key) => reserved.lease.attempt[key as keyof LocalTurnAttemptIdentity] !== attempt[key as keyof LocalTurnAttemptIdentity])))
         throw new Error("Reserved captured lease belongs to a different exact admission or binding");
+      const throwIfStopped = (lease?: LocalWorkspaceWriterLease) => {
+        if (!signal.aborted) return;
+        if (!lease) signal.throwIfAborted();
+        else throw new LocalTurnPreparationFailure({
+          attempt,
+          awaitQuiescence: () => lease.proveUnusedPreparation(),
+        }, signal.reason);
+      };
+      throwIfStopped(reserved?.lease);
+      binding.assertCurrent();
       const lease = reserved?.lease ?? await options.leases
         .acquire({ binding, attempt })
         .catch((error: unknown) => {
@@ -132,8 +157,10 @@ export function createLocalCapturedExecutionCapability(
           }
           throw error;
         });
+      // Construction below may hand authority to native owners. Only a Stop
+      // observed before entering it can use the unused-preparation proof.
+      throwIfStopped(lease);
       try {
-        signal.throwIfAborted();
         const scope = { userId: admission.run.userId, ...attempt };
         const artifacts = options.persistence.turnArtifacts.forAttempt(scope);
         const activeSignal = AbortSignal.any([
@@ -229,6 +256,7 @@ export function createLocalCapturedExecutionCapability(
             attempt,
             binding: workerBinding,
             readFile: filesystem.readFile.bind(filesystem),
+            listDirectory: filesystem.listDirectory.bind(filesystem),
           }),
           attempt.threadId,
         );
@@ -244,11 +272,21 @@ export function createLocalCapturedExecutionCapability(
         });
         const executable = new LocalSingleExecutableWorker({
           admission,
+          protectedCredentialDirectory: options.protectedCredentialDirectory,
           lease,
           processHelperPath: options.processHelperPath,
           lifecycleEvents: options.persistence.lifecycleEvents,
           assertMutationReady,
         });
+        const hostCommands = hostBroker ? new LocalHostCommandWorker({
+          admission, lease, broker: hostBroker,
+          lifecycleEvents: options.persistence.lifecycleEvents,
+          assertMutationReady,
+        }) : undefined;
+        const git = await options.createCaptureGitService(lease, binding, activeSignal);
+        await assertActive();
+        const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
+        const otherWorkers = [reader, files, executable, gitReads];
         const worker: LocalQuiescentWorker = {
           // The existing executor's tracked wrapper forwards provider results;
           // these adapters never add a second tracker or lifecycle producer.
@@ -257,12 +295,19 @@ export function createLocalCapturedExecutionCapability(
           ) {
             switch (tool.toolCall.toolName) {
               case "read_file":
+              case "list_files":
                 return reader.executeTool(tool);
+              case "git_status":
+              case "git_diff":
+                return gitReads.executeTool(tool);
               case "write_file":
               case "edit_file":
                 return files.executeTool(tool);
               case "run_executable":
                 return executable.executeTool(tool);
+              case "bash":
+                if (hostCommands) return hostCommands.executeTool(tool);
+                return Promise.reject(new Error("Native host command backend is unavailable"));
               default:
                 return Promise.reject(
                   new Error("Tool is outside the captured backend"),
@@ -274,15 +319,12 @@ export function createLocalCapturedExecutionCapability(
           ) {
             if (request.turnId !== attempt.turnId) return false;
             const results = await Promise.all([
-              reader.awaitQuiescence(request),
-              files.awaitQuiescence(request),
-              executable.awaitQuiescence(request),
+              ...otherWorkers.map((owner) => owner.awaitQuiescence(request)),
+              hostCommands?.awaitQuiescence(request) ?? Promise.resolve(true),
             ]);
             return results.every(Boolean);
           },
         };
-        const git = await options.createCaptureGitService(lease, binding);
-        await assertActive();
         const gitSnapshots = createLocalArtifactCapture({
           binding,
           lease,
@@ -290,9 +332,9 @@ export function createLocalCapturedExecutionCapability(
           scope,
           git,
         });
-        const registry = getCodingCoreToolRegistry(BACKEND_CAPABILITIES);
+        const registry = getCodingCoreToolRegistry(backendCapabilities);
         const tools = Object.fromEntries(
-          AVAILABLE_TOOL_IDS.map((id) => {
+          availableToolIds.map((id) => {
             const tool = registry[id];
             if (!tool)
               throw new Error(
@@ -303,11 +345,32 @@ export function createLocalCapturedExecutionCapability(
         );
         return {
           worker,
+          async proveStartCapture(identity) {
+            const request = { turnId: attempt.turnId, timeoutMs: 500 };
+            const closed = await Promise.all(
+              otherWorkers.map((owner) => owner.awaitQuiescence(request)),
+            );
+            await assertActive();
+            if (
+              !closed.every(Boolean) ||
+              !isDeepStrictEqual(identity, attempt) ||
+              !isDeepStrictEqual(lease.attempt, attempt) ||
+              lease.rootDirectory !== binding.rootDirectory ||
+              lease.filesystemRoot !== binding.filesystemRoot ||
+              binding.workspace.workspaceId !== attempt.workspaceId
+            ) return null;
+            // The backend is fixed at composition. Only the original Bash worker
+            // can prove that its intake and broker attempt are still untouched.
+            const commandPristine = hostCommands
+              ? hostCommands.isPristineForStartCapture(identity)
+              : !hostBroker;
+            return commandPristine ? activeSignal : null;
+          },
           gitSnapshots,
           turnArtifacts: artifacts,
           mutationLease: lease,
-          availableToolIds: AVAILABLE_TOOL_IDS,
-          backendCapabilities: BACKEND_CAPABILITIES,
+          availableToolIds,
+          backendCapabilities,
           tools,
         };
       } catch (error) {

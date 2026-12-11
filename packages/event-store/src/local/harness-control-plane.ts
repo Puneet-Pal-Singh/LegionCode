@@ -9,7 +9,7 @@ import {
   PlatformEventSchema, UserIdSchema,
   type HarnessSetupRequest, type HarnessSetupResponse,
   type HarnessStatusRequest, type HarnessStatusResponse,
-  type HarnessSelectionReadRequest, type HarnessSelectRequest, type HarnessSelectionResponse,
+  type HarnessAdmissionSelection, type HarnessSelectionReadRequest, type HarnessSelectRequest, type HarnessSelectionResponse,
   type HarnessInstanceStatus, type Thread, type UserId,
 } from "@repo/platform-protocol";
 import { createStableEventFingerprint } from "../fingerprint.js";
@@ -111,12 +111,17 @@ export class LocalHarnessControlPlane implements LocalHarnessControlPlanePort {
   }
 
   /** Called synchronously by the sole admission writer, after exact receipt replay. */
-  assertNativeAdmissionWithin(value: HarnessSelectionReadRequest): void {
+  assertNativeAdmissionWithin(value: HarnessSelectionReadRequest, intent?: HarnessAdmissionSelection): void {
     if (!this.database.inTransaction)
       throw new LocalPersistenceError("unavailable", "Native selection assertion requires the existing SQLite transaction");
     const input = HarnessSelectionReadRequestSchema.parse(value);
     const fingerprint = this.authorizeThread(input);
-    if (this.selection(input, fingerprint).selection !== null)
+    const saved = this.selection(input, fingerprint);
+    if (intent && (intent.environmentId !== saved.environmentId ||
+        intent.selectionRevision !== saved.revision || intent.selection !== null || saved.selection !== null)) {
+      fail("revision_conflict", "Local harness selection changed before Native admission");
+    }
+    if (saved.selection !== null)
       fail("execution_unavailable", "The selected local harness execution is unavailable");
   }
 
@@ -191,7 +196,7 @@ export class LocalHarnessControlPlane implements LocalHarnessControlPlanePort {
           event.scopeType !== "thread" || event.scopeId !== input.threadId || event.sequence !== index + 1 ||
           (index === 0 && event.type !== "thread.created") || (index > 0 && event.type === "thread.created"))
         throw new LocalPersistenceError("corrupt", "Local Thread stream identity is inconsistent");
-      if (event.type === "thread.title.updated") continue;
+      if (event.type === "thread.title.updated" || event.type === "thread.activity_review.updated") continue;
       if (event.type !== "thread.created" && event.type !== "thread.pinned" && event.type !== "thread.unpinned" &&
           event.type !== "thread.archived" && event.type !== "thread.unarchived")
         throw new LocalPersistenceError("corrupt", "Local Thread stream contains an unexpected record");

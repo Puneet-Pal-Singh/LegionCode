@@ -64,6 +64,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
       readonly admission: Pick<StartTurnInput, "run" | "turn" | "runAttemptId">;
       readonly lease: LocalSingleExecutableLease;
       readonly processHelperPath: string;
+      readonly protectedCredentialDirectory: string;
       readonly lifecycleEvents: Pick<
         RuntimeKernelDependencies["lifecycleEvents"],
         "replay"
@@ -265,6 +266,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
               sandbox: {
                 scope: "single_executable_nofork",
                 filesystemRoot: authority.filesystemRoot,
+                protectedCredentialDirectory: this.options.protectedCredentialDirectory,
               },
               timeoutMs: 60_000,
             });

@@ -25,7 +25,7 @@ export {
   type InternalRuntimeEventEnvelope,
 } from "./runtime-events.js";
 
-export { buildDiffContentFromPatch } from "./git-diff-patch.js";
+export { buildDiffContentFromPatch, createDiffContentReader } from "./git-diff-patch.js";
 export {
   buildGitStatusResponse,
   toSharedFileStatus,
@@ -142,6 +142,7 @@ export {
   ProviderConnectionConfigSchema,
   ProviderConnectionSchema,
   ProviderConnectionsResponseSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   BYOKConnectRequestSchema,
   BYOKConnectResponseSchema,
   BYOKDisconnectRequestSchema,
@@ -584,3 +585,10 @@ export {
   type ProviderProductEnvironment,
   type ProviderProductPolicy,
 } from "./byok/index.js";
+
+export {
+  GitHubUserSchema,
+  GitHubSessionResponseSchema,
+  type GitHubUser,
+  type GitHubSessionResponse,
+} from "./hosted-auth.js";

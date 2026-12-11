@@ -3,6 +3,9 @@ import {
   AlertCircle,
   Archive,
   ArchiveRestore,
+  Check,
+  CircleCheck,
+  CircleStop,
   Edit2,
   Folder,
   FolderOpen,
@@ -15,6 +18,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  RotateCcw,
   Trash2,
   ChevronDown,
   type LucideIcon,
@@ -22,6 +26,7 @@ import {
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem } from "@legioncode/sdk";
+import type { SidebarActivitySection } from "./useThreadSidebarActivity.js";
 
 export interface ThreadSidebarEntry {
   item: ThreadSidebarItem;
@@ -36,6 +41,9 @@ export interface ThreadSidebarGroupProps {
   expanded?: boolean;
   onToggle?: () => void;
   placement?: "local" | "hosted" | null;
+  showWorkspaceLabel?: boolean;
+  activitySection?: SidebarActivitySection;
+  activityReviewPendingId?: string | null;
   entries: ThreadSidebarEntry[];
   startIndex: number;
   focusedIndex: number;
@@ -51,7 +59,10 @@ export interface ThreadSidebarGroupProps {
   onUnpin?: (selectionId: string) => void | Promise<void>;
   onArchive?: (selectionId: string) => void | Promise<void>;
   onUnarchive?: (selectionId: string) => void | Promise<void>;
+  onSettle?: (item: ThreadSidebarItem) => void;
+  onRestore?: (item: ThreadSidebarItem) => void;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
+  threadMutationUnavailableReason?: (selectionId: string) => string | undefined;
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
   pullRequestUnavailableReason?: string;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
@@ -67,15 +78,22 @@ export interface ThreadSidebarGroupProps {
 }
 
 interface StatusVisual {
+  label: string;
   icon: LucideIcon;
   className: string;
-  kind: "icon" | "spinner";
+  kind?: "icon" | "spinner";
 }
 
-const STATUS_VISUALS: Partial<Record<ThreadSidebarDisplayStatus, StatusVisual>> = {
-  running: { icon: LoaderCircle, className: "animate-spin text-zinc-300", kind: "spinner" },
-  paused: { icon: Pause, className: "text-zinc-500", kind: "icon" },
-  failed: { icon: AlertCircle, className: "text-red-400", kind: "icon" },
+type RowStatus = ThreadSidebarDisplayStatus | "needs_input" | "stopped";
+
+const STATUS_VISUALS: Partial<Record<RowStatus, StatusVisual>> = {
+  running: { label: "Working", icon: LoaderCircle, className: "text-sky-300", kind: "spinner" },
+  waiting_for_approval: { label: "Needs you", icon: AlertCircle, className: "text-amber-300" },
+  needs_input: { label: "Needs you", icon: AlertCircle, className: "text-amber-300" },
+  paused: { label: "Paused", icon: Pause, className: "text-zinc-400" },
+  completed: { label: "Done", icon: CircleCheck, className: "text-emerald-400" },
+  failed: { label: "Failed", icon: AlertCircle, className: "text-red-400" },
+  stopped: { label: "Stopped", icon: CircleStop, className: "text-zinc-400" },
 };
 
 function getRelativeTime(updatedAt: string): string {
@@ -89,18 +107,23 @@ function getRelativeTime(updatedAt: string): string {
   return `${Math.floor(seconds / 604_800)}w`;
 }
 
-function StatusIndicator({ status }: { status: ThreadSidebarDisplayStatus }): React.ReactElement | null {
+function StatusIndicator({ status, activity }: { status: RowStatus; activity: boolean }): React.ReactElement | null {
   const visual = STATUS_VISUALS[status];
   if (!visual) return null;
   const StatusIcon = visual.icon;
-  const isNotification = status === "failed";
   return (
-    <span className="inline-flex size-4 items-center justify-center" aria-hidden="true">
+    <span
+      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium ${visual.className}`}
+      data-testid={status === "waiting_for_approval" ? "task-status-label-needs_approval" : undefined}
+      title={status === "waiting_for_approval" ? "Awaiting approval" : status === "needs_input" ? "Awaiting your answer" : undefined}
+    >
       <StatusIcon
         data-testid={`task-status-${status}`}
-        data-status-kind={visual.kind}
-        className={`${status === "failed" ? "size-4" : isNotification ? "size-1.5" : "size-4"} ${visual.className}`}
+        data-status-kind={visual.kind ?? "icon"}
+        className={`size-3 ${visual.kind === "spinner" ? "motion-safe:animate-spin" : ""}`}
+        aria-hidden="true"
       />
+      {status === "waiting_for_approval" && !activity ? "Awaiting approval" : visual.label}
     </span>
   );
 }
@@ -147,6 +170,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
   }
 
   const FolderIcon = props.expanded ? FolderOpen : Folder;
+  const expanded = props.expanded || !props.onToggle;
 
   return (
     <section role="group" className="space-y-0.5" aria-label={props.label}>
@@ -232,65 +256,70 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
       </div>
       ) : null}
 
-      <AnimatePresence initial={false}>
-        {props.expanded || !props.onToggle ? (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.15 }} className="overflow-hidden">
-            <ul role="group" aria-label={`${props.label} threads`} className="space-y-0.5">
-              {props.entries.map(({ item, workspaceLabel }, offset) => {
-                const index = props.startIndex + offset;
-                const confirming = props.pendingArchiveId === item.selectionId;
-                const relativeTime = getRelativeTime(item.updatedAt);
-                const hasThreadActions = Boolean(
-                  props.archived
-                    ? props.onUnarchive
-                    : props.onPin || props.onUnpin || props.onArchive,
-                );
-                return (
-                  <ThreadSidebarRow
-                    key={item.selectionId}
-                    item={item}
-                    workspaceLabel={workspaceLabel}
-                    relativeTime={relativeTime}
-                    index={index}
-                    focusedIndex={props.focusedIndex}
-                    confirming={confirming}
-                    hasThreadActions={hasThreadActions}
-                    onFocus={props.onFocus}
-                    onKeyDown={props.onKeyDown}
-                    onSelect={props.onSelect}
-                    previewSelectionId={props.previewSelectionId}
-                    onPreviewOpen={props.onPreviewOpen}
-                    onPreviewClose={props.onPreviewClose}
-                    rowRefs={props.rowRefs}
-                    onPin={props.onPin}
-                    onUnpin={props.onUnpin}
-                    onArchive={props.onArchive}
-                    onUnarchive={props.onUnarchive}
-                    onRenameSession={props.onRenameSession}
-                    pullRequestResult={props.pullRequestsBySessionId?.get(item.selectionId)}
-                    pullRequestUnavailableReason={props.pullRequestUnavailableReason}
-                    onVisibleSelectionChange={props.onVisibleSelectionChange}
-                    archived={props.archived}
-                    setPendingArchiveId={props.setPendingArchiveId}
-                    onConfirmArchive={props.onConfirmArchive}
-                    onCancelArchive={props.onCancelArchive}
-                  />
-                );
-              })}
-            </ul>
-            {props.hasMore ? (
-              <button
-                type="button"
-                onClick={props.onShowMore}
-                className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-300"
-              >
-                <span>Show more</span>
-                <ChevronDown size={13} aria-hidden="true" />
-              </button>
-            ) : null}
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+      <div aria-hidden={!expanded || undefined} inert={!expanded}>
+        <AnimatePresence initial={false}>
+          {expanded ? (
+            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.15 }} className="overflow-hidden">
+              <ul role="group" aria-label={`${props.label} threads`} className="space-y-0.5">
+                {props.entries.map(({ item, workspaceLabel }, offset) => {
+                  const index = props.startIndex + offset;
+                  const confirming = props.pendingArchiveId === item.selectionId;
+                  const activityTime = props.activitySection && props.activitySection !== "working"
+                    ? item.activityRun?.finishedAt
+                    : undefined;
+                  return (
+                    <ThreadSidebarRow
+                      key={item.selectionId}
+                      item={item}
+                      workspaceLabel={workspaceLabel}
+                      relativeTime={getRelativeTime(activityTime ?? item.updatedAt)}
+                      showWorkspaceLabel={props.showWorkspaceLabel ?? !workspaceSelectionId}
+                      activitySection={props.activitySection}
+                      activityReviewInProgress={Boolean(props.activityReviewPendingId)}
+                      activityReviewPending={props.activityReviewPendingId === item.selectionId}
+                      index={index}
+                      focusedIndex={props.focusedIndex}
+                      confirming={confirming}
+                      onFocus={props.onFocus}
+                      onKeyDown={props.onKeyDown}
+                      onSelect={props.onSelect}
+                      previewSelectionId={props.previewSelectionId}
+                      onPreviewOpen={props.onPreviewOpen}
+                      onPreviewClose={props.onPreviewClose}
+                      rowRefs={props.rowRefs}
+                      onPin={props.onPin}
+                      onUnpin={props.onUnpin}
+                      onArchive={props.onArchive}
+                      onUnarchive={props.onUnarchive}
+                      onSettle={props.activitySection === "done" ? props.onSettle : undefined}
+                      onRestore={props.activitySection === "settled" ? props.onRestore : undefined}
+                      onRenameSession={props.onRenameSession}
+                      mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId)}
+                      pullRequestResult={props.pullRequestsBySessionId?.get(item.selectionId)}
+                      pullRequestUnavailableReason={props.pullRequestUnavailableReason}
+                      onVisibleSelectionChange={props.onVisibleSelectionChange}
+                      archived={props.archived}
+                      setPendingArchiveId={props.setPendingArchiveId}
+                      onConfirmArchive={props.onConfirmArchive}
+                      onCancelArchive={props.onCancelArchive}
+                    />
+                  );
+                })}
+              </ul>
+              {props.hasMore ? (
+                <button
+                  type="button"
+                  onClick={props.onShowMore}
+                  className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-300"
+                >
+                  <span>Show more</span>
+                  <ChevronDown size={13} aria-hidden="true" />
+                </button>
+              ) : null}
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+      </div>
     </section>
   );
 }
@@ -299,10 +328,13 @@ interface ThreadSidebarRowProps {
   item: ThreadSidebarItem;
   workspaceLabel: string;
   relativeTime: string;
+  showWorkspaceLabel: boolean;
+  activitySection?: SidebarActivitySection;
+  activityReviewInProgress: boolean;
+  activityReviewPending: boolean;
   index: number;
   focusedIndex: number;
   confirming: boolean;
-  hasThreadActions: boolean;
   onFocus: (index: number) => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, index: number, item: ThreadSidebarItem) => void;
   onSelect: (selectionId: string) => void;
@@ -314,7 +346,10 @@ interface ThreadSidebarRowProps {
   onUnpin?: (selectionId: string) => void | Promise<void>;
   onArchive?: (selectionId: string) => void | Promise<void>;
   onUnarchive?: (selectionId: string) => void | Promise<void>;
+  onSettle?: (item: ThreadSidebarItem) => void;
+  onRestore?: (item: ThreadSidebarItem) => void;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
+  mutationUnavailableReason?: string;
   pullRequestResult?: HostedSessionPullRequestsResponse;
   pullRequestUnavailableReason?: string;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
@@ -328,10 +363,13 @@ function ThreadSidebarRow({
   item,
   workspaceLabel,
   relativeTime,
+  showWorkspaceLabel,
+  activitySection,
+  activityReviewInProgress,
+  activityReviewPending,
   index,
   focusedIndex,
   confirming,
-  hasThreadActions,
   onFocus,
   onKeyDown,
   onSelect,
@@ -343,7 +381,10 @@ function ThreadSidebarRow({
   onUnpin,
   onArchive,
   onUnarchive,
+  onSettle,
+  onRestore,
   onRenameSession,
+  mutationUnavailableReason,
   pullRequestResult,
   pullRequestUnavailableReason,
   onVisibleSelectionChange,
@@ -369,11 +410,11 @@ function ThreadSidebarRow({
   const isDetailsOpen = previewSelectionId === item.selectionId;
   const [detailsPosition, setDetailsPosition] = useState<{ left: number; top: number } | null>(null);
   const detailsId = `thread-details-${item.selectionId}`;
-  const hideIndicatorCluster = hasThreadActions && !confirming;
+  const metadataId = `thread-row-metadata-${item.selectionId}`;
   const pullRequestStates = pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available"
     ? Array.from(new Set(pullRequestResult.pullRequests.map((pullRequest) => pullRequest.state))).filter((state) => state !== "closed")
     : [];
-  const indicatorSlots = Number(item.isUnread) + Number(item.displayStatus === "running" || item.displayStatus === "paused" || item.displayStatus === "failed") + pullRequestStates.length;
+  const indicatorSlots = Number(item.isUnread) + pullRequestStates.length;
 
   useEffect(() => {
     const node = rowRef.current;
@@ -420,6 +461,7 @@ function ThreadSidebarRow({
   }
 
   function beginRename(): void {
+    if (mutationUnavailableReason) return;
     if (previewTimerRef.current !== null) {
       window.clearTimeout(previewTimerRef.current);
       previewTimerRef.current = null;
@@ -430,6 +472,10 @@ function ThreadSidebarRow({
   }
 
   async function saveRename(): Promise<void> {
+    if (mutationUnavailableReason) {
+      setRenameError(mutationUnavailableReason);
+      return;
+    }
     const title = renameDraft.trim().slice(0, 80);
     if (!title || !onRenameSession || isRenamePending) return;
     if (title === item.title) {
@@ -541,8 +587,23 @@ function ThreadSidebarRow({
     };
   }, [isDetailsOpen, isRenaming, renameError, item.selectionId, item.title, workspaceLabel, relativeTime, pullRequestResult, pullRequestUnavailableReason, onPreviewClose]);
 
+  const mutationReasonId = mutationUnavailableReason ? `thread-mutation-unavailable-${item.selectionId}` : undefined;
   const pinAction = item.isPinned ? onUnpin : onPin;
   const PinActionIcon = item.isPinned ? PinOff : Pin;
+  const activityAction = item.activityRun?.id ? onSettle ?? onRestore : undefined;
+  const ActivityActionIcon = activityReviewPending ? LoaderCircle : onSettle ? Check : RotateCcw;
+  const activityActionLabel = onSettle ? "Settle" : "Move to Done";
+  const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(onArchive));
+  const compact = activitySection === "settled";
+  const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
+  const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-0.5";
+  const placementLabel = item.placement === "hosted" ? "Cloud" : item.placement === "local" ? "Local" : null;
+  const terminalOutcome = activitySection === "done" || activitySection === "settled" ? item.activityRun?.outcome : undefined;
+  const status = terminalOutcome ?? (item.activityRun?.needsInput ? "needs_input" : item.displayStatus);
+  const accessibleStatus = status === "waiting_for_approval" ? "awaiting approval"
+    : status === "needs_input" ? "awaiting your answer"
+    : status === "failed" ? "failed"
+    : "";
 
   return (
     <li
@@ -561,6 +622,7 @@ function ThreadSidebarRow({
         if (!ownsPreviewTarget(event.relatedTarget)) schedulePreviewClose();
       }}
     >
+      {mutationReasonId ? <span id={mutationReasonId} className="sr-only">{mutationUnavailableReason}</span> : null}
       <button
         type="button"
         ref={(element) => {
@@ -573,8 +635,8 @@ function ThreadSidebarRow({
         id={`thread-${item.selectionId}`}
         role="option"
         aria-selected={item.isSelected}
-        aria-describedby={isDetailsOpen ? detailsId : undefined}
-        aria-label={`${item.title}${item.displayStatus === "waiting_for_approval" ? ", awaiting approval" : item.displayStatus === "failed" ? ", failed" : ""}${item.isUnread ? ", unread activity" : ""}`}
+        aria-describedby={[metadataId, isDetailsOpen ? detailsId : undefined, mutationReasonId].filter(Boolean).join(" ")}
+        aria-label={`${item.title}${accessibleStatus ? `, ${accessibleStatus}` : ""}${item.isUnread ? ", unread activity" : ""}`}
         tabIndex={focusedIndex === index ? 0 : -1}
         onFocus={() => onFocus(index)}
         onKeyDown={(event) => {
@@ -589,35 +651,37 @@ function ThreadSidebarRow({
           onKeyDown(event, index, item);
         }}
         onClick={() => onSelect(item.selectionId)}
-        className={`relative h-[34px] w-full rounded-md text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 ${item.isSelected ? "bg-zinc-800/55 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100"} ${confirming ? "pr-28" : ""}`}
+        style={compact ? { paddingRight: actionGutter + 8 } : undefined}
+        className={`relative flex w-full ${compact ? "min-h-9 items-center gap-2" : "min-h-11 flex-col justify-center gap-0.5"} rounded-md py-1.5 pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${showWorkspaceLabel ? "pl-2" : "pl-8"} ${item.isSelected ? "bg-zinc-800/55 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100"}`}
       >
-        <div
-          className={`flex min-w-0 items-center gap-2 pl-8 ${hasThreadActions ? "pr-14" : "pr-2"}`}
-          style={{ paddingRight: Math.max(hasThreadActions ? 56 : 8, indicatorSlots * 16 + Math.max(0, indicatorSlots - 1) * 6 + 8) }}
+        <span
+          className={`truncate text-sm leading-4 ${compact ? "min-w-0 flex-1" : "w-full font-medium"}`}
+          style={compact ? undefined : { paddingRight: actionGutter }}
         >
-          <div className="flex min-w-0 items-center gap-2">
-            <span className={`min-w-0 truncate text-sm ${item.isSelected ? "font-medium" : "font-normal"}`}>
-              {item.title}
-            </span>
-            {item.displayStatus === "waiting_for_approval" ? (
-              <span
-                data-testid="task-status-label-needs_approval"
-                className="shrink-0 rounded-full bg-emerald-900/70 px-2 py-0.5 text-[10px] font-medium leading-4 text-emerald-300"
-              >
-                Awaiting approval
-              </span>
-            ) : null}
-          </div>
-        </div>
+          {item.title}
+        </span>
+        <span id={metadataId} className={compact ? "sr-only" : "flex w-full min-w-0 items-center gap-1.5 text-[11px] leading-4 text-zinc-400"}>
+          {showWorkspaceLabel ? <span className="truncate">{workspaceLabel}</span> : null}
+          {placementLabel ? (
+            <>
+              {showWorkspaceLabel ? <span aria-hidden="true">·</span> : null}
+              <span className="shrink-0">{placementLabel}</span>
+            </>
+          ) : null}
+          <span className="flex flex-1 justify-end gap-1.5 tabular-nums">
+            {status !== "completed" || activitySection === "done" ? <StatusIndicator status={status} activity={Boolean(activitySection)} /> : null}
+            <span className="shrink-0">{relativeTime}</span>
+          </span>
+        </span>
+        {compact ? <span aria-hidden="true" className="shrink-0 text-xs tabular-nums text-zinc-500">{relativeTime}</span> : null}
         <div
-          className={`absolute right-2 top-1/2 flex -translate-y-1/2 items-center justify-end gap-1.5 text-xs transition-opacity ${hideIndicatorCluster ? "group-hover:opacity-0 group-focus-within:opacity-0" : ""}`}
+          className={`absolute ${compact ? overlayPosition : "top-1.5"} flex items-center justify-end gap-1 transition-opacity ${activityAction ? "right-8" : "right-2"} ${confirming ? "invisible" : actionSlots > 0 ? "group-hover:opacity-0 group-focus-within:opacity-0" : ""}`}
         >
             {item.isUnread ? (
               <span className="inline-flex size-4 items-center justify-center" aria-label="Unread activity" title="Unread activity">
                 <span className="size-2 rounded-full bg-sky-400" />
               </span>
             ) : null}
-            <StatusIndicator status={item.displayStatus} />
             {pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available" ? (
               pullRequestStates.map((state) => (
                 <span key={state} className={`inline-flex size-4 items-center justify-center ${state === "merged" ? "text-violet-400" : "text-emerald-400"}`} aria-label={state === "merged" ? "Merged pull request" : "Open pull request"} title={state === "merged" ? "Merged pull request" : "Open pull request"}>
@@ -628,13 +692,15 @@ function ThreadSidebarRow({
         </div>
       </button>
 
-      {(!confirming && hasThreadActions) || (archived && onUnarchive) ? (
-        <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+      {!confirming && actionSlots > 0 ? (
+        <div className={`absolute ${overlayPosition} flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 ${activityAction ? "right-7" : "right-1"}`}>
           {!archived && pinAction ? (
             <button
               type="button"
               aria-label={`${item.isPinned ? "Unpin" : "Pin"} ${item.title}`}
-              title={`${item.isPinned ? "Unpin" : "Pin"} ${item.title}`}
+              title={mutationUnavailableReason ?? `${item.isPinned ? "Unpin" : "Pin"} ${item.title}`}
+              disabled={Boolean(mutationUnavailableReason)}
+              aria-describedby={mutationReasonId}
               onClick={() => { void pinAction(item.selectionId); }}
               className="grid size-6 place-items-center rounded p-1 text-zinc-500 transition hover:bg-zinc-700/70 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
             >
@@ -646,6 +712,9 @@ function ThreadSidebarRow({
               type="button"
               data-testid="task-archive-action"
               aria-label={`Unarchive ${item.title}`}
+              title={mutationUnavailableReason}
+              disabled={Boolean(mutationUnavailableReason)}
+              aria-describedby={mutationReasonId}
               onClick={() => { void onUnarchive(item.selectionId); }}
               className="grid size-6 place-items-center rounded p-1 text-zinc-500 transition hover:bg-zinc-700/70 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
             >
@@ -656,7 +725,9 @@ function ThreadSidebarRow({
               type="button"
               data-testid="task-archive-action"
               aria-label={`Archive ${item.title}`}
-              title={`Archive ${item.title}`}
+              title={mutationUnavailableReason ?? `Archive ${item.title}`}
+              disabled={Boolean(mutationUnavailableReason)}
+              aria-describedby={mutationReasonId}
               onClick={() => setPendingArchiveId(item.selectionId)}
               className="grid size-6 place-items-center rounded p-1 text-zinc-500 transition hover:bg-zinc-700/70 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
             >
@@ -666,8 +737,23 @@ function ThreadSidebarRow({
         </div>
       ) : null}
 
+      {!confirming && activityAction ? (
+        <button
+          type="button"
+          aria-label={`${activityActionLabel} ${item.title}`}
+          title={mutationUnavailableReason ?? activityActionLabel}
+          disabled={Boolean(mutationUnavailableReason) || activityReviewInProgress}
+          aria-busy={activityReviewPending}
+          aria-describedby={mutationReasonId}
+          onClick={() => activityAction(item)}
+          className={`absolute right-1 ${overlayPosition} grid size-6 place-items-center rounded text-zinc-400 transition hover:bg-zinc-700/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:opacity-50`}
+        >
+          <ActivityActionIcon size={14} className={activityReviewPending ? "motion-safe:animate-spin" : undefined} aria-hidden="true" />
+        </button>
+      ) : null}
+
       {confirming ? (
-        <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
+        <div className={`absolute right-2 ${overlayPosition} flex items-center gap-1`}>
           <button
             type="button"
             aria-label={`Cancel archive for ${item.title}`}
@@ -679,6 +765,9 @@ function ThreadSidebarRow({
           <button
             type="button"
             aria-label={`Confirm archive for ${item.title}`}
+            title={mutationUnavailableReason}
+            disabled={Boolean(mutationUnavailableReason)}
+            aria-describedby={mutationReasonId}
             onClick={(event) => { event.stopPropagation(); void onConfirmArchive(item.selectionId); }}
             className="rounded border border-red-700/70 bg-red-950/40 px-1.5 py-0.5 text-[10px] font-semibold text-red-300 transition-colors hover:bg-red-900/40"
           >
@@ -721,7 +810,9 @@ function ThreadSidebarRow({
                       ref={renameInputRef}
                       maxLength={80}
                       value={renameDraft}
-                      disabled={isRenamePending}
+                      disabled={isRenamePending || Boolean(mutationUnavailableReason)}
+                      title={mutationUnavailableReason}
+                      aria-describedby={mutationReasonId}
                       onChange={(event) => setRenameDraft(event.currentTarget.value)}
                       onKeyDown={(event) => {
                         if (event.key === "Escape") {
@@ -762,7 +853,9 @@ function ThreadSidebarRow({
                       ref={renameButtonRef}
                       type="button"
                       aria-label={`Rename ${item.title}`}
-                      title={`Rename ${item.title}`}
+                      title={mutationUnavailableReason ?? `Rename ${item.title}`}
+                      disabled={Boolean(mutationUnavailableReason)}
+                      aria-describedby={mutationReasonId}
                       onClick={beginRename}
                       className="rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
                     >

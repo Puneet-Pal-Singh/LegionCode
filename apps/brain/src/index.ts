@@ -1,6 +1,7 @@
 // apps/brain/src/index.ts
 import { ChatController } from "./controllers/ChatController";
 import { AuthController } from "./controllers/AuthController";
+import { DesktopBrowserController } from "./controllers/DesktopBrowserController";
 import { RunController } from "./controllers/RunController";
 import { RuntimeController } from "./controllers/RuntimeController";
 import { RuntimeEventController } from "./controllers/RuntimeEventController";
@@ -102,6 +103,11 @@ function createRouter(): Router {
   router.add(/\/auth\/github\/callback/, AuthController.handleCallback);
   router.add(/\/auth\/session/, AuthController.handleGetSession);
   router.add(/\/auth\/logout/, AuthController.handleLogout, "POST");
+  router.add(/^\/auth\/desktop\/start$/, DesktopBrowserController.start);
+  router.add(/^\/auth\/desktop\/confirm$/, DesktopBrowserController.confirm);
+  router.add(/^\/auth\/desktop\/github$/, DesktopBrowserController.switchAccount, "POST");
+  router.add(/^\/auth\/desktop\/approve$/, DesktopBrowserController.approve, "POST");
+  router.add(/^\/auth\/desktop\/redeem$/, DesktopBrowserController.redeem, "POST");
 
   router.add(
     /^\/api\/workspaces\/[^/]+\/hooks$/,

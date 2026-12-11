@@ -1,0 +1,397 @@
+import { discoveryArguments, prepareShadowHome } from "./codex-profile-options";
+import { DatabaseSync } from "node:sqlite";
+import { readCodexCatalog } from "./local-codex-catalog";
+import { app, dialog, safeStorage } from "electron";
+import { execFile } from "node:child_process";
+import {
+  existsSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { hostname } from "node:os";
+import { basename, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+import { z } from "zod";
+import {
+  CatalogModel,
+  CatalogResult,
+  LocalProfilePreferences,
+  defaultPreferences,
+  type CatalogKind,
+  type ProfileCommand,
+  type ProfileSnapshot,
+} from "../shared/local-provider-profile";
+import { withVerifiedCodex } from "./local-codex-sign-in";
+
+const run = promisify(execFile);
+const stored = z.object({
+  prefs: LocalProfilePreferences,
+  variables: z.record(z.string(), z.string()),
+  password: z.string(),
+});
+const home = () => app.getPath("home");
+const directory = () => app.getPath("userData");
+const file = (kind: CatalogKind) =>
+  join(directory(), `provider-profile-${kind}.json`);
+const expand = (path: string) =>
+  path.startsWith("~/") ? join(home(), path.slice(2)) : path;
+
+function read(kind: CatalogKind): z.infer<typeof stored> {
+  try {
+    return stored.parse(JSON.parse(readFileSync(file(kind), "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      throw new Error("Could not read provider settings.");
+    return {
+      prefs: {
+        ...defaultPreferences,
+        label: kind === "codex" ? "Codex" : "OpenCode",
+      },
+      variables: {},
+      password: "",
+    };
+  }
+}
+
+function persist(kind: CatalogKind, data: z.infer<typeof stored>) {
+  const target = file(kind);
+  writeFileSync(target + ".tmp", JSON.stringify(data), { mode: 0o600 });
+  renameSync(target + ".tmp", target);
+}
+
+function encrypt(value: string) {
+  if (
+    !safeStorage.isEncryptionAvailable() ||
+    (process.platform === "linux" &&
+      safeStorage.getSelectedStorageBackend() === "basic_text")
+  )
+    throw new Error("The system credential store is unavailable.");
+  return safeStorage.encryptString(value).toString("base64");
+}
+function decrypt(value: string) {
+  return safeStorage.decryptString(Buffer.from(value, "base64"));
+}
+
+export function codexProfilePaths() {
+  const { prefs } = read("codex");
+  return {
+    binary: expand(prefs.binary) || join(home(), ".local/bin/codex"),
+    profileHome: expand(prefs.shadow || prefs.home) || undefined,
+  };
+}
+
+export async function localProviderProfile(
+  kind: CatalogKind,
+  command: ProfileCommand,
+): Promise<ProfileSnapshot> {
+  if (command.action === "chooseBinary") {
+    const picked = await dialog.showOpenDialog({
+      title: `Select the installed ${kind} executable`,
+      properties: ["openFile"],
+    });
+    if (!picked.canceled && picked.filePaths[0]) {
+      const path = picked.filePaths[0];
+      if (basename(path) !== kind)
+        throw new Error(`Select an executable named ${kind}.`);
+      const data = read(kind);
+      data.prefs.binary = path;
+      persist(kind, data);
+    }
+  } else if (command.action === "login" || command.action === "logout") {
+    if (kind !== "codex")
+      throw new Error("Use the OpenCode CLI to manage accounts.");
+    const { binary, profileHome } = codexProfilePaths();
+    const answer = await dialog.showMessageBox({
+      message:
+        command.action === "logout"
+          ? "Sign out of this Codex CLI account?"
+          : "Open Codex account sign-in?",
+      detail:
+        "This changes the account used by the selected local Codex profile.",
+      buttons: ["Cancel", "Continue"],
+      cancelId: 0,
+      defaultId: 1,
+    });
+    if (answer.response === 1)
+      await withVerifiedCodex(
+        async (exe, opts) => {
+          await run(exe, [command.action], { ...opts, timeout: 180000 });
+        },
+        home(),
+        directory(),
+        binary,
+        profileHome,
+      );
+  } else if (command.action !== "read") {
+    const data = read(kind);
+    if (command.action === "update") {
+      if (command.changes.binary)
+        throw new Error("Use the file chooser to select a binary.");
+      for (const path of [command.changes.home, command.changes.shadow]) {
+        if (path && !isAbsolute(expand(path)))
+          throw new Error("Enter an absolute path or a path starting with ~/.");
+      }
+      if (command.changes.serverUrl) {
+        const url = new URL(command.changes.serverUrl);
+        if (
+          url.protocol !== "http:" ||
+          url.hostname !== "127.0.0.1" ||
+          !url.port ||
+          url.username ||
+          url.password ||
+          url.pathname !== "/" ||
+          url.hash ||
+          url.search
+        )
+          throw new Error(
+            "Enter a local server URL such as http://127.0.0.1:4096.",
+          );
+      }
+      const next = { ...data.prefs, ...command.changes };
+      if (kind === "codex") {
+        if (command.changes.args !== undefined) discoveryArguments(next.args);
+        if (
+          next.shadow &&
+          (command.changes.shadow !== undefined ||
+            command.changes.home !== undefined)
+        )
+          prepareShadowHome(
+            expand(next.home) || join(home(), ".codex"),
+            expand(next.shadow),
+          );
+      }
+      data.prefs = next;
+    } else if (command.action === "setPassword") {
+      data.password = command.value ? encrypt(command.value) : "";
+    } else if (command.action === "setVariable") {
+      data.variables = {
+        ...data.variables,
+        [command.name]: encrypt(command.value),
+      };
+    } else if (command.action === "removeVariable") {
+      delete data.variables[command.name];
+    }
+    persist(kind, data);
+  }
+  const { prefs, variables, password } = read(kind);
+  let lastActivity: string | null = null;
+  let sessions: number | undefined;
+  if (prefs.usageAccess) {
+    const source =
+      kind === "codex"
+        ? join(
+            codexProfilePaths().profileHome ?? join(home(), ".codex"),
+            "session_index.jsonl",
+          )
+        : join(
+            process.env.XDG_DATA_HOME || join(home(), ".local/share"),
+            "opencode/opencode.db",
+          );
+    lastActivity =
+      statSync(source, { throwIfNoEntry: false })?.mtime.toISOString() ?? null;
+    if (kind === "opencode" && lastActivity && !prefs.serverUrl) {
+      let db: DatabaseSync | undefined;
+      try {
+        db = new DatabaseSync(source, { readOnly: true });
+        const table = db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session_v2','session') ORDER BY name DESC LIMIT 1",
+          )
+          .get()?.name;
+        if (table === "session_v2" || table === "session")
+          sessions = Number(
+            db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get()?.total,
+          );
+      } catch {
+        /* Usage is optional when the CLI database is locked or incompatible. */
+      } finally {
+        db?.close();
+      }
+    }
+  }
+  return {
+    prefs,
+    variables: Object.keys(variables),
+    passwordSet: Boolean(password),
+    device: hostname(),
+    lastActivity,
+    sessions,
+  };
+}
+
+const inFlight = new Map<string, Promise<z.infer<typeof CatalogResult>>>();
+export function localProviderCatalog(kind: CatalogKind) {
+  const profile = read(kind);
+  const key = JSON.stringify([
+    kind,
+    profile.prefs.binary,
+    profile.prefs.home,
+    profile.prefs.shadow,
+    profile.prefs.serverUrl,
+    profile.prefs.usageAccess,
+    profile.prefs.args,
+    profile.password,
+    profile.variables,
+  ]);
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+  const task = discover(kind, profile)
+    .catch(() => ({
+      models: [],
+      version: null,
+      error: `Could not read the ${kind === "codex" ? "Codex" : "OpenCode"} CLI model catalog. Check the runtime settings and refresh.`,
+    }))
+    .finally(() => inFlight.delete(key));
+  inFlight.set(key, task);
+  return task;
+}
+async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
+  let version: string | null = null;
+  let models: CatalogModel[];
+  let account: { label: string; plan: string | null } | null = null;
+  let usage: { label: string; percent: number }[] = [];
+  if (kind === "codex") {
+    const { binary, profileHome } = codexProfilePaths();
+    const result = await withVerifiedCodex(
+      async (exe, opts) => {
+        const env = { ...opts.env, ...providerEnvironment(profile.variables) };
+        const metadata = await readCodexCatalog(
+          exe,
+          { ...opts, env },
+          discoveryArguments(profile.prefs.args),
+        );
+        version =
+          (await run(exe, ["--version"], opts)).stdout
+            .trim()
+            .split(" ")
+            .pop() ?? null;
+        return metadata;
+      },
+      home(),
+      directory(),
+      binary,
+      profileHome,
+    );
+    models = result.models;
+    account = result.account;
+  } else {
+    const exe =
+      profile.prefs.binary ||
+      [
+        join(home(), ".opencode/bin/opencode"),
+        "/opt/homebrew/bin/opencode",
+        "/usr/local/bin/opencode",
+        join(home(), ".local/bin/opencode"),
+        "/usr/bin/opencode",
+      ].find((path) => existsSync(path));
+    if (!exe) throw new Error("OpenCode not found");
+    const env: Record<string, string> = {
+      HOME: home(),
+      PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+      NO_COLOR: "1",
+    };
+    Object.assign(env, providerEnvironment(profile.variables));
+    if (profile.password && profile.prefs.serverUrl)
+      env.OPENCODE_SERVER_PASSWORD = decrypt(profile.password);
+    const opts = {
+      cwd: directory(),
+      env,
+      timeout: 20000,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: "utf8" as const,
+    };
+    const release = (await run(exe, ["--version"], opts)).stdout
+      .trim()
+      .match(/(?:^|\s)v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/);
+    version = release?.[1] ?? null;
+    const flags = profile.prefs.serverUrl
+      ? ["--server", profile.prefs.serverUrl]
+      : Number(version?.split(".")[0]) >= 2
+        ? ["--standalone"]
+        : [];
+    const cli = (args: string[]) =>
+      run(exe, [...flags, ...args], opts).then((result) => result.stdout);
+    if (Number(version?.split(".")[0]) >= 2) {
+      const modelPage = z
+        .object({
+          data: z.array(
+            z.object({
+              providerID: z.string(),
+              id: z.string(),
+              name: z.string(),
+              enabled: z.boolean().optional(),
+              variants: z.array(z.object({ id: z.string() })).optional(),
+            }),
+          ),
+        })
+        .parse(JSON.parse(await cli(["api", "GET", "/api/model"])));
+      models = modelPage.data
+        .filter((m) => m.enabled !== false)
+        .map((m) => ({
+          id: m.providerID + "/" + m.id,
+          name: m.name,
+          efforts: m.variants?.map((v) => v.id) ?? [],
+          fast: false,
+        }));
+      if (profile.prefs.usageAccess) {
+        try {
+          const meter = z.object({ percent: z.number().finite() });
+          const report = z
+            .object({
+              data: z
+                .object({
+                  go: z
+                    .object({ rolling: meter, weekly: meter, monthly: meter })
+                    .optional(),
+                })
+                .nullable(),
+            })
+            .parse(
+              JSON.parse(
+                await cli(["api", "GET", "/api/experimental/usage/limits"]),
+              ),
+            );
+          if (report.data?.go)
+            usage = Object.entries(report.data.go).map(([label, v]) => ({
+              label,
+              percent: v.percent,
+            }));
+        } catch {
+          /* Account limits are optional and independent of model discovery. */
+        }
+      }
+    } else {
+      const lines = (await cli(["models"]))
+        .split(/\r?\n/)
+        .map((line) => line.trim());
+      const ids = [
+        ...new Set(lines.filter((line) => /^[\w.-]+\/[\w./:@+-]+$/.test(line))),
+      ];
+      models = ids.map((id) => ({
+        id,
+        name: id.slice(id.indexOf("/") + 1),
+        efforts: [],
+        fast: false,
+      }));
+    }
+    models.sort(
+      (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+    );
+    const auth = await cli(["auth", "list"]).catch(() => "");
+    if (/\b(?:API key|OAuth)\b/i.test(auth))
+      account = { label: "Credentials configured", plan: null };
+  }
+  return CatalogResult.parse({ version, models, account, usage, error: null });
+}
+
+function providerEnvironment(variables: Record<string, string>) {
+  return Object.fromEntries(
+    Object.entries(variables)
+      .filter(([name]) =>
+        /^[A-Z][A-Z0-9_]+_(API_KEY|API_TOKEN|BASE_URL)$/.test(name),
+      )
+      .map(([name, value]) => [name, decrypt(value)]),
+  );
+}

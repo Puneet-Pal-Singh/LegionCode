@@ -1,39 +1,173 @@
-import { useEffect, useId, useRef } from "react";
+import {
+  SharedSettingsDialog,
+  ComposerSettingsSection,
+  HooksSettingsView,
+  updateComposerPreferences,
+  useComposerPreferences,
+  HarnessConnectionSettings,
+  type HarnessConnectionSettingsProps,
+  type SettingsSection,
+} from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
-import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import { useCallback, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { Thread } from "@repo/platform-protocol";
+import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from "../../shared/desktop-api";
+import { DesktopProviderProfile } from "./DesktopProviderProfile";
+import { refreshProfile, changeProfile, useLocalProfiles } from "./localProviderProfiles";
+import type { CatalogKind } from "../../shared/local-provider-profile";
+import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
+import { DesktopHostedAccount } from "./DesktopHostedAccount";
+import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { DesktopProviderSetup } from "./DesktopProviderSetup";
+import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
+
+const loadInstalledHarnesses = () => window.desktop.listInstalledHarnesses();
 
 interface Props {
   open: boolean;
   onClose: () => void;
   client: AppServerClient | null;
   ready: boolean;
+  harnessScope:
+    | (NonNullable<HarnessConnectionSettingsProps["scope"]> & {
+        client: AppServerClient;
+        grantedAt: string;
+      })
+    | null;
   build: DesktopBuildInfo;
+  hostedAccount?: DesktopHostedAccountControls;
+  initialSection?: SettingsSection;
+  providerDialogVariant?: "connect-only" | "manage-models-only" | null;
+  onChooseWorkspace?: () => void;
+  onUnarchiveThread?: (threadId: Thread["id"]) => Promise<void>;
 }
 
-export function DesktopSettingsDialog({ open, onClose, client, ready, build }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const title = useId();
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    if (open && !element.open) element.showModal();
-    if (!open && element.open) element.close();
-  }, [open]);
-
+export function DesktopSettingsDialog({
+  open,
+  onClose,
+  client,
+  ready,
+  harnessScope,
+  initialSection = "general",
+  providerDialogVariant,
+  onUnarchiveThread,
+  onChooseWorkspace,
+  hostedAccount,
+  build,
+}: Props) {
+  const profiles = useLocalProfiles();
+  const [profileError, setProfileError] = useState("");
+  const profileProps = (kind: CatalogKind) => {
+    const data = profiles[kind];
+    const prefs = data?.profile?.prefs;
+    return {
+      status: data?.catalog?.account?.plan ? `ChatGPT · ${data.catalog.account.plan}` : data?.catalog?.account?.label ? (kind === "codex" ? "Signed in with ChatGPT" : "Credentials configured") : undefined,
+      label: prefs?.label, enabled: prefs?.enabled, version: data?.catalog?.version,
+      toggle: prefs ? () => {
+        void changeProfile(kind, { action: "update", changes: { enabled: !prefs.enabled } })
+          .then(() => setProfileError("")).catch(() => setProfileError("Could not update the provider connection."));
+      } : undefined,
+      details: (instanceId?: string) => <DesktopProviderProfile key={kind} kind={kind} arch={build.arch} instanceId={instanceId} />,
+    };
+  };
+  const provider = useDesktopProviderSettings(ready ? client : null, open);
+  const preferences = useComposerPreferences();
+  const [harnessContainer] = useState(() => document.createElement("div"));
+  const harnessSlot = useRef<HTMLDivElement | null>(null);
+  const [harnessAttached, setHarnessAttached] = useState(false);
+  const mountHarnessSettings = useCallback(
+    (slot: HTMLDivElement | null) => {
+      if (slot) {
+        slot.appendChild(harnessContainer);
+      } else if (harnessContainer.parentNode === harnessSlot.current) {
+        harnessContainer.remove();
+      }
+      harnessSlot.current = slot;
+      setHarnessAttached(Boolean(slot?.isConnected));
+    },
+    [harnessContainer],
+  );
+  const currentHarnessScope =
+    ready && harnessScope?.client === client ? harnessScope : null;
+  const harnessKey = JSON.stringify([
+    currentHarnessScope?.workspaceId,
+    currentHarnessScope?.environmentId,
+    currentHarnessScope?.grantedAt,
+  ]);
   return (
-    <dialog ref={dialog} className="desktop-settings-dialog" aria-labelledby={title} onClose={onClose}>
-      <header className="desktop-settings-header">
-        <div><h2 id={title}>Settings</h2><p>Local providers and models</p></div>
-        <button type="button" autoFocus onClick={() => dialog.current?.close()}>Close settings</button>
-      </header>
-      <div className="desktop-settings-body">
-        {open ? <DesktopProviderSetup client={client} ready={ready} /> : null}
-        <details className="desktop-about">
-          <summary>About LegionCode Desktop</summary>
-          <dl><div><dt>Version</dt><dd>{build.version}</dd></div><div><dt>Platform</dt><dd>{build.platform} · {build.arch}</dd></div></dl>
-        </details>
-      </div>
-    </dialog>
+    <>
+      {createPortal(
+        <HarnessConnectionSettings
+          key={harnessKey}
+          client={currentHarnessScope?.client ?? null}
+          scope={
+            currentHarnessScope
+              ? {
+                  workspaceId: currentHarnessScope.workspaceId,
+                  environmentId: currentHarnessScope.environmentId,
+                }
+              : null
+          }
+          placement="local"
+          loadInstalledHarnesses={loadInstalledHarnesses}
+          localCodex={build.platform === "darwin" ? {
+            connectionId: LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
+            binary: profiles.codex?.profile?.prefs.binary || "~/.local/bin/codex",
+            signIn: async () => { await changeProfile("codex", { action: "login" }); },
+            verify: async () => {
+              const result = await window.desktop.credential({ operation: "codex-sign-in-status" });
+              return "codexSignIn" in result ? result.codexSignIn : { state: "unavailable" };
+            },
+            save: currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
+              workspaceId: currentHarnessScope.workspaceId,
+              environmentId: currentHarnessScope.environmentId,
+              grantedAt: currentHarnessScope.grantedAt,
+            }) : undefined,
+            chooseWorkspace: onChooseWorkspace,
+          } : undefined}
+          localProfiles={{ ...(build.platform === "darwin" ? { codex: profileProps("codex") } : {}), opencode: profileProps("opencode") }}
+          onRefreshProfiles={() => { for (const kind of ["codex","opencode"] as const) if (profiles[kind]) void refreshProfile(kind, true); }}
+          active={harnessAttached && open && !providerDialogVariant}
+        />,
+        harnessContainer,
+      )}
+      {providerDialogVariant ? (
+        <DesktopProviderSetup
+          isOpen={open}
+          onClose={onClose}
+          variant={providerDialogVariant}
+          provider={provider}
+        />
+      ) : (
+        <SharedSettingsDialog
+          isOpen={open}
+          onClose={onClose}
+          initialSection={initialSection}
+          provider={provider}
+          agentConnections={<>{profileError && <p role="alert">{profileError}</p>}<div ref={mountHarnessSettings} /></>}
+          generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and protected credentials stay in protected storage."
+          composerSettings={
+            <>
+              <DesktopHostedAccount controls={hostedAccount} />
+              <ComposerSettingsSection
+                preferences={preferences}
+                onChange={updateComposerPreferences}
+              />
+            </>
+          }
+          archivedContent={
+            <DesktopArchivedSettings
+              client={client}
+              ready={ready && open}
+              onUnarchiveThread={onUnarchiveThread}
+            />
+          }
+          hooksContent={
+            <HooksSettingsView unavailableReason="Hook definition management is not available in this local environment. No hook has been enabled or executed by these settings." />
+          }
+        />
+      )}
+    </>
   );
 }

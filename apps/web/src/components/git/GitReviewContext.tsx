@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState } from "react";
-import type { DiffContent, EditArtifactIdentity } from "@repo/shared-types";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import type { EditArtifactIdentity } from "@repo/shared-types";
 import { useRunContext } from "../../hooks/useRunContext";
 import { useGitDiff } from "../../hooks/useGitDiff";
 import { useReviewSourceState } from "../../hooks/useReviewSourceState";
@@ -21,6 +21,7 @@ import { useReviewCommentsState } from "./useReviewCommentsState";
 import { useReviewDiffLoader } from "./useReviewDiffLoader";
 import { useReviewFileSelection } from "./useReviewFileSelection";
 import { useReviewStageActions } from "./useReviewStageActions";
+import { useReviewTurnDiff } from "./useReviewTurnDiff";
 import type { CanonicalTurnReviewSource } from "../../services/review/ReviewSourceResolver";
 
 export function GitReviewProvider({
@@ -32,9 +33,11 @@ export function GitReviewProvider({
   isGitWorkspaceRecovering = false,
   canonicalTurnReview: providerCanonicalTurnReview = null,
   artifactIdentity = null,
+  hostedSavedReviewKey,
+  isSavedReviewSidebarVisible = false,
 }: GitReviewProviderProps) {
   const { runId, sessionId } = useRunContext();
-  const reviewTargetKey = `${runId ?? ""}:${sessionId ?? ""}`;
+  const reviewTargetKey = JSON.stringify([runId, sessionId, hostedSavedReviewKey === undefined, hostedSavedReviewKey]);
   const [selectedCanonicalTurnReview, setSelectedCanonicalTurnReview] =
     useState<{
       key: string;
@@ -108,55 +111,17 @@ export function GitReviewProvider({
       reviewSource.kind,
     ],
   );
-  const [turnDiffState, setTurnDiffState] = useState<{
-    turnId: string | null;
-    diff: DiffContent | null;
-  }>({ turnId: null, diff: null });
   const turnDiffTurnId =
     reviewSource.kind === "turn_diff" ? reviewSource.turnId : null;
-  const fetchTurnDiff = useCallback(
-    async (path: string): Promise<void> => {
-      const file = reviewFiles.find((candidate) => candidate.path === path);
-      if (!canonicalTurnReview || !file) return;
-      setTurnDiffState({
-        turnId: canonicalTurnReview.turnId,
-        diff: await canonicalTurnReview.loadFileDiff(file),
-      });
-    },
-    [canonicalTurnReview, reviewFiles],
-  );
-  const turnDiff =
-    turnDiffState.turnId === turnDiffTurnId ? turnDiffState.diff : null;
-  const diff =
-    reviewSource.kind === "turn_diff"
-      ? turnDiff
-      : reviewSource.kind === "prompt_artifact"
-        ? artifactDiff
-        : reviewSource.kind === "unavailable_saved_artifact" ? null : liveDiff;
-  const activeDiffLoading =
-    reviewSource.kind === "turn_diff"
-      ? false
-      : reviewSource.kind === "prompt_artifact"
-        ? artifactDiffLoading
-        : reviewSource.kind === "unavailable_saved_artifact" ? reviewSourceLoading : liveDiffLoading;
-  const activeDiffError =
-    reviewSource.kind === "turn_diff"
-      ? (canonicalTurnReview?.error ?? null)
-      : reviewSource.kind === "prompt_artifact"
-        ? artifactDiffError
-        : reviewSource.kind === "unavailable_saved_artifact" ? reviewSourceError : liveDiffError;
-  const diffLoading =
-    reviewSource.kind === "turn_diff"
-      ? false
-      : reviewSource.kind === "prompt_artifact"
-        ? artifactDiffLoading || reviewSourceLoading
-        : reviewSource.kind === "unavailable_saved_artifact" ? reviewSourceLoading : liveDiffLoading;
-  const diffError =
-    reviewSource.kind === "turn_diff"
-      ? (canonicalTurnReview?.error ?? null)
-      : reviewSource.kind === "prompt_artifact"
-        ? (artifactDiffError ?? reviewSourceError)
-        : reviewSource.kind === "unavailable_saved_artifact" ? reviewSourceError : liveDiffError;
+  const turnDiffEnabled = hostedSavedReviewKey === undefined || isReviewOpen || isSavedReviewSidebarVisible;
+  const { fetchTurnDiff, result: turnDiffResult } = useReviewTurnDiff({
+    targetKey: reviewTargetKey,
+    turnId: turnDiffTurnId,
+    hostedKey: hostedSavedReviewKey,
+    enabled: turnDiffEnabled,
+    source: canonicalTurnReview,
+    files: reviewFiles,
+  });
   const stagedFiles = useMemo(
     () => collectStagedFilePaths(status?.files ?? []),
     [status?.files],
@@ -169,6 +134,42 @@ export function GitReviewProvider({
     fetchArtifactDiff,
     fetchTurnDiff,
   });
+  const { setSelectedFilePath } = fileSelection;
+  useLayoutEffect(() => {
+    if (turnDiffTurnId !== null) setSelectedFilePath(null);
+  }, [reviewTargetKey, setSelectedFilePath, turnDiffTurnId]);
+  const currentTurnDiff = turnDiffResult?.path === fileSelection.activeSelectedFilePath ? turnDiffResult : null;
+  const turnDiffError = currentTurnDiff ? currentTurnDiff.error : canonicalTurnReview?.error ?? null;
+  const diff =
+    reviewSource.kind === "turn_diff"
+      ? (currentTurnDiff?.diff ?? null)
+      : reviewSource.kind === "prompt_artifact"
+        ? artifactDiff
+        : reviewSource.kind === "unavailable_saved_artifact" ? null : liveDiff;
+  const activeDiffLoading =
+    reviewSource.kind === "turn_diff"
+      ? (currentTurnDiff?.loading ?? false)
+      : reviewSource.kind === "prompt_artifact"
+        ? artifactDiffLoading
+        : reviewSource.kind === "unavailable_saved_artifact" ? reviewSourceLoading : liveDiffLoading;
+  const activeDiffError =
+    reviewSource.kind === "turn_diff"
+      ? turnDiffError
+      : reviewSource.kind === "prompt_artifact"
+        ? artifactDiffError
+        : reviewSource.kind === "unavailable_saved_artifact" ? reviewSourceError : liveDiffError;
+  const diffLoading =
+    reviewSource.kind === "turn_diff"
+      ? (currentTurnDiff?.loading ?? false)
+      : reviewSource.kind === "prompt_artifact"
+        ? artifactDiffLoading || reviewSourceLoading
+        : reviewSource.kind === "unavailable_saved_artifact" ? reviewSourceLoading : liveDiffLoading;
+  const diffError =
+    reviewSource.kind === "turn_diff"
+      ? turnDiffError
+      : reviewSource.kind === "prompt_artifact"
+        ? (artifactDiffError ?? reviewSourceError)
+        : reviewSource.kind === "unavailable_saved_artifact" ? reviewSourceError : liveDiffError;
   const currentDiffFingerprint = useMemo(
     () => (diff ? buildDiffFingerprint(diff) : null),
     [diff],
@@ -195,12 +196,14 @@ export function GitReviewProvider({
     artifactId: promptArtifactSource?.artifactId,
   });
   useReviewDiffLoader({
-    sourceKey: reviewDiffSourceKey,
+    sourceKey: reviewSource.kind === "turn_diff"
+      ? JSON.stringify([reviewDiffSourceKey, reviewTargetKey, turnDiffEnabled])
+      : reviewDiffSourceKey,
     selectedPath: fileSelection.activeSelectedFilePath,
     staged: fileSelection.activeSelectedFilePath
       ? stagedFiles.has(fileSelection.activeSelectedFilePath)
       : false,
-    enabled: shouldLoadReviewData,
+    enabled: shouldLoadReviewData && (reviewSource.kind !== "turn_diff" || turnDiffEnabled),
     diff,
     diffLoading: activeDiffLoading,
     diffError: activeDiffError,
@@ -254,9 +257,8 @@ export function GitReviewProvider({
         return;
       }
       fileSelection.setSelectedFilePath(null);
-      setTurnDiffState({ turnId: null, diff: null });
     },
-    [fileSelection, reviewSource, reviewTargetKey, selectReviewScope],
+    [fileSelection, reviewSource, reviewTargetKey, selectReviewScope, setSelectedCanonicalTurnReview],
   );
   const openReview = useCallback(
     (path?: string): void => {
@@ -312,6 +314,7 @@ export function GitReviewProvider({
       fileSelection,
       refetch,
       reviewSource.kind,
+      setCommitMessage,
       stagedFiles,
       stageActions,
       status?.files,

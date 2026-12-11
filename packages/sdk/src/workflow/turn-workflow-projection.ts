@@ -10,6 +10,7 @@ import type {
   ItemId,
   LifecycleEvent,
   ObservedDelegation,
+  Run,
   TurnDiffPayload,
   TurnId,
   UsageCostSnapshot,
@@ -152,7 +153,7 @@ export interface TurnWorkflowProjection {
   readonly originalPromptId?: string | null;
   readonly workspaceSnapshotState: "unknown" | "captured" | "unavailable";
   readonly resumeSnapshotAvailable: boolean | null;
-  readonly executionCapability?: "repository" | "conversation";
+  readonly executionCapability?: Run["executionCapability"];
   readonly workspaceSnapshotUnavailableReason: string | null;
   readonly resumeUnavailableReason: string | null;
   readonly lastSequence: number;
@@ -277,7 +278,7 @@ function applyKnownEvent(
     case "run_attempt.started":
       return {
         ...projection,
-        executionCapability: readString(readPayload(event), "executionCapability") === "conversation" ? "conversation" : "repository",
+        executionCapability: event.payload.executionCapability ?? "repository",
         phase: "working",
         startedAt: earlierTimestamp(projection.startedAt, event.createdAt),
       };

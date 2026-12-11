@@ -425,6 +425,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
       if (!candidateConfiguration.success ||
           candidateConfiguration.data.mode !== captured.configuration.mode ||
           candidateConfiguration.data.productMode !== captured.configuration.productMode ||
+          candidateConfiguration.data.reasoningEffort !== captured.configuration.reasoningEffort ||
           candidate.run.mode !== (captured.configuration.mode === "build" ? "auto_edit" : "plan") ||
           (captured.expectedSelection !== undefined &&
             (candidate.run.providerId !== captured.expectedSelection.providerId ||
@@ -682,6 +683,6 @@ function isTerminal(event: LifecycleEvent): event is Extract<LifecycleEvent, { t
 function corrupt(message: string): LocalPersistenceError { return new LocalPersistenceError("corrupt", message); }
 
 function isDelegated(admission: TurnAdmission): boolean {
-  return ("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) ||
+  return admission.run.harnessSelection?.selection != null ||
     (admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection !== undefined);
 }

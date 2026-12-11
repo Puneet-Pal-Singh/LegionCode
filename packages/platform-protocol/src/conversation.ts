@@ -1,6 +1,6 @@
 import { HarnessAdmissionSelectionSchema } from "./harness/selection.js";
 import { z } from "zod";
-import { LifecycleToolDisplaySchema } from "./lifecycle.js";
+import { LifecycleToolDisplaySchema, RunExecutionCapabilitySchema } from "./lifecycle.js";
 import {
   BranchIdSchema,
   EventSequenceSchema,
@@ -32,6 +32,25 @@ import {
 
 export const ThreadStatusSchema = z.enum(["active", "archived"]);
 export type ThreadStatus = z.infer<typeof ThreadStatusSchema>;
+
+export const ThreadTerminalActivitySchema = z.object({
+  turnId: TurnIdSchema,
+  finishedAt: ProtocolTimestampSchema,
+  outcome: z.enum(["completed", "failed", "stopped"]),
+}).strict();
+export type ThreadTerminalActivity = z.infer<typeof ThreadTerminalActivitySchema>;
+
+const ThreadWorkingActivitySchema = z.object({
+  turnId: TurnIdSchema,
+  blocking: z.enum(["none", "waiting_for_approval", "waiting_for_user_input"]),
+}).strict();
+
+const ThreadActivitySchema = z.union([ThreadTerminalActivitySchema, ThreadWorkingActivitySchema]);
+
+export const ThreadActivityReviewSchema = z.object({
+  turnId: TurnIdSchema,
+  settledAt: ProtocolTimestampSchema,
+}).strict();
 
 export const ThreadTitleSourceSchema = z.enum([
   "user",
@@ -130,6 +149,8 @@ export const ThreadSchema = z
     titleVersion: z.number().int().positive().default(1),
     titleStatus: ThreadTitleStatusSchema.default("ready"),
     lastTerminalTurnId: TurnIdSchema.nullable().default(null),
+    activity: ThreadActivitySchema.optional(),
+    activityReview: ThreadActivityReviewSchema.nullable().optional(),
     status: ThreadStatusSchema,
     pinnedAt: ProtocolTimestampSchema.nullable(),
     archivedAt: ProtocolTimestampSchema.nullable(),
@@ -155,7 +176,7 @@ export const RunSchema = z
     modelId: ModelIdSchema,
     workerId: WorkerIdSchema,
     permissionProfileId: PermissionProfileIdSchema,
-    executionCapability: z.enum(["repository", "conversation"]).optional(),
+    executionCapability: RunExecutionCapabilitySchema.optional(),
     startedAt: ProtocolTimestampSchema.nullable(),
     completedAt: ProtocolTimestampSchema.nullable(),
     createdAt: ProtocolTimestampSchema,

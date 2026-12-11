@@ -5,9 +5,9 @@ export type { HarnessOperations } from "./harness/HarnessOperations.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
-import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams } from "./protocol.js";
+import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult } from "./protocol.js";
 import type { LocalWorkspaceFileMentionsParams, LocalWorkspaceFileMentionsResult } from "./protocol.js";
-import type { LocalChatImageReadParams, LocalChatImageReadResult } from "./protocol.js";
+import type { ChatImageReadParams, ChatImageReadResult } from "./protocol.js";
 import type { LocalTurnStartParams, LocalTurnInterruptParams, LocalThreadHistoryParams, LocalThreadHistoryResult, CheckoutListFilesResult, CheckoutReadFileResult } from "./protocol.js";
 import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOKResolveRequest } from "@repo/shared-types";
 import type { DiffContent, GitBranchMutationResult, GitPullRequestMutationResult, GitPushMutationResult, GitStatusResponse } from "@repo/shared-types";
@@ -60,6 +60,7 @@ import {
 import { LocalPersistenceError } from "@repo/event-store/errors";
 import { initializeAppServer } from "./handshake.js";
 import type { LocalThreadService } from "./local-threads.js";
+import { LocalThreadActivityConflictError } from "./local-thread-activity-error.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
 import type { LocalProviderService, ProviderConfiguration } from "./local-providers.js";
 import type { EditArtifactDiffResponse, PromptArtifactReviewSource } from "@repo/shared-types";
@@ -78,10 +79,14 @@ export type AppServerComposition = {
   };
   localWorkspaceGitReadsService?: {
     status(params: LocalWorkspaceGitStatusParams): Promise<GitStatusResponse>;
+    comparisonRefs?(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]): Promise<LocalWorkspaceGitComparisonRefsResult>;
     diff(params: LocalWorkspaceGitDiffParams): Promise<DiffContent>;
   };
   localChatMediaService?: {
-    readImage(params: LocalChatImageReadParams): Promise<LocalChatImageReadResult>;
+    readImage(params: ChatImageReadParams): Promise<ChatImageReadResult>;
+  };
+  hostedChatMediaService?: {
+    readImage(params: Extract<ChatImageReadParams, { sessionId: string }>): Promise<ChatImageReadResult>;
   };
   hostedWorkspaceService?: {
     readConfiguration(params: HostedWorkspaceConfigurationReadRequest): Promise<HostedWorkspaceConfiguration>;
@@ -97,6 +102,7 @@ export type AppServerComposition = {
   };
   threadService?: LocalThreadService;
   localTurnService?: {
+    supportsFolderPlan?(): boolean;
     getConfigurationOptions(): LocalTurnConfigurationOptions;
     startTurn(params: LocalTurnStartParams): Promise<TurnAdmission>;
     getTurn(turnId: TurnId): Promise<TurnAdmission>;
@@ -375,6 +381,19 @@ async function dispatch(
   composition: AppServerComposition,
 ): Promise<unknown> {
   switch (request.method) {
+    case "harness/connections/list": {
+      if (!composition.harnessOperations?.listConnections ||
+          (request.params.providerId !== undefined && composition.environment !== "hosted")) {
+        throw new AppServerOperationError(503, "server_unavailable", "Harness connection inventory is unavailable", undefined, false);
+      }
+      return composition.harnessOperations.listConnections(request.params);
+    }
+    case "harness/opencode-go/quota": {
+      if (composition.environment !== "hosted" || !composition.harnessOperations?.checkOpenCodeGoQuota) {
+        throw new AppServerOperationError(503, "server_unavailable", "OpenCode Go allowance is unavailable", undefined, false);
+      }
+      return composition.harnessOperations.checkOpenCodeGoQuota(request.params);
+    }
     case "harness/setup": {
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.setup(request.params);
@@ -553,6 +572,12 @@ async function dispatch(
       if (!composition.hostedCheckoutReadsService) throw new Error("unsupported");
       return composition.hostedCheckoutReadsService.readFile(request.params);
     }
+    case "git/comparisonRefs": {
+      if (composition.environment !== "local" || !composition.localWorkspaceGitReadsService?.comparisonRefs) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local comparison refs are unavailable", "local_workspace_git_unavailable", false);
+      }
+      return composition.localWorkspaceGitReadsService.comparisonRefs(request.params);
+    }
     case "git/status": {
       if ("workspaceId" in request.params) {
         if (composition.environment !== "local") {
@@ -662,6 +687,7 @@ async function dispatch(
           localWorkspaceFilesAvailable: Boolean(composition.localWorkspaceFilesService),
           localWorkspaceGitReadsAvailable: Boolean(composition.localWorkspaceGitReadsService),
           localTurnExecutionAvailable: Boolean(composition.localTurnService),
+          localFolderPlanAvailable: composition.localTurnService?.supportsFolderPlan?.(),
           localTurnConfiguration: composition.localTurnService?.getConfigurationOptions(),
           localSavedReviewAvailable: Boolean(composition.localTurnArtifactReadsService),
           localSavedCommitAvailable: Boolean(composition.localTurnArtifactCommitService),
@@ -699,10 +725,22 @@ async function dispatch(
       return composition.localWorkspaceFilesService.fileMentions(request.params);
     }
     case "media/readImage": {
-      if (composition.environment !== "local" || !composition.localChatMediaService) {
-        throw new AppServerOperationError(503, "server_unavailable", "Local conversation images are unavailable", undefined, false);
+      if ("turnId" in request.params) {
+        if (composition.environment !== "local") {
+          throw new AppServerOperationError(400, "invalid_request", "Turn-scoped image reads require a local environment", undefined, false);
+        }
+        if (!composition.localChatMediaService) {
+          throw new AppServerOperationError(503, "server_unavailable", "Local conversation images are unavailable", undefined, false);
+        }
+        return composition.localChatMediaService.readImage(request.params);
       }
-      return composition.localChatMediaService.readImage(request.params);
+      if (composition.environment !== "hosted") {
+        throw new AppServerOperationError(400, "invalid_request", "Session-scoped image reads require a hosted environment", undefined, false);
+      }
+      if (!composition.hostedChatMediaService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Hosted conversation images are unavailable", undefined, false);
+      }
+      return composition.hostedChatMediaService.readImage(request.params);
     }
     case "workspace/readFile": {
       if (composition.environment !== "local" || !composition.localWorkspaceFilesService) {
@@ -778,6 +816,20 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Local thread pinning is unavailable");
       }
       return { thread: await composition.threadService.unpin(request.params.threadId) };
+    }
+    case "thread/activityReview": {
+      if (composition.environment !== "local" || !composition.threadService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local activity review is unavailable");
+      }
+      const { threadId, terminalTurnId, settled } = request.params;
+      try {
+        return { thread: await composition.threadService.setActivityReview(threadId, terminalTurnId, settled) };
+      } catch (error) {
+        if (error instanceof LocalThreadActivityConflictError) {
+          throw new AppServerOperationError(409, "conflict", error.message);
+        }
+        throw error;
+      }
     }
     case "thread/archive": {
       if (!composition.threadService) throw new Error("unsupported");

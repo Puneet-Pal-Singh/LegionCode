@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReasoningEffortSchema } from "./capabilities.js";
 import { ChatRunModeSchema } from "./run-mode.js";
 import { PRODUCT_MODES, ProductModeSchema } from "./permissions.js";
 import { ModelIdSchema, ProviderIdSchema, type ModelId, type ProviderId } from "./ids.js";
@@ -7,6 +8,7 @@ import { ModelIdSchema, ProviderIdSchema, type ModelId, type ProviderId } from "
 export const LocalTurnConfigurationSchema = z.object({
   mode: ChatRunModeSchema.default("plan"),
   productMode: ProductModeSchema.default(PRODUCT_MODES.ASK_ALWAYS),
+  reasoningEffort: ReasoningEffortSchema.optional(),
 }).strict();
 
 export type LocalTurnConfiguration = z.infer<typeof LocalTurnConfigurationSchema>;
@@ -14,9 +16,13 @@ export type LocalTurnConfiguration = z.infer<typeof LocalTurnConfigurationSchema
 const LocalQueuedInputConfigurationSchema = z.object({
   mode: z.enum(["plan", "auto_edit"]).optional(),
   productMode: ProductModeSchema.optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
   providerId: ProviderIdSchema.optional(),
   modelId: ModelIdSchema.optional(),
 }).strict().superRefine((value, context) => {
+  if (value.reasoningEffort !== undefined && value.providerId === undefined)
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["providerId"],
+      message: "Reasoning effort requires a provider and model" });
   if ((value.providerId === undefined) !== (value.modelId === undefined))
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["providerId"],
       message: "Provider and model must be supplied together" });
@@ -33,6 +39,7 @@ export function parseLocalQueuedInputConfiguration(value: unknown): LocalQueuedI
   return Object.freeze({
     configuration: Object.freeze(LocalTurnConfigurationSchema.parse({
       mode: captured.mode === "auto_edit" ? "build" : "plan", productMode: captured.productMode,
+      ...(captured.reasoningEffort !== undefined ? { reasoningEffort: captured.reasoningEffort } : {}),
     })),
     ...(captured.providerId !== undefined && captured.modelId !== undefined ? {
       expectedSelection: Object.freeze({ providerId: captured.providerId, modelId: captured.modelId }),
@@ -49,10 +56,21 @@ export const LocalTurnMediaLimitsSchema = z.object({
 
 export type LocalTurnMediaLimits = z.infer<typeof LocalTurnMediaLimitsSchema>;
 
+/** Declared agent command backend; independent of approvals and artifact capture. */
+export const LocalCommandExecutionProfileSchema = z.enum([
+  "unavailable",
+  "single_executable_nofork",
+  "native_host_sandbox",
+]);
+
+export type LocalCommandExecutionProfile = z.infer<typeof LocalCommandExecutionProfileSchema>;
+
 export const LocalTurnConfigurationOptionsSchema = z.object({
   modes: z.array(ChatRunModeSchema).min(1).max(2),
   productModes: z.array(ProductModeSchema).min(1).max(4),
   productModesByMode: z.record(ChatRunModeSchema, z.array(ProductModeSchema).min(1).max(4)).optional(),
+  /** Omitted entries are unknown, never an inferred execution or isolation promise. */
+  commandExecution: z.record(ChatRunModeSchema, LocalCommandExecutionProfileSchema).optional(),
   attachments: LocalTurnMediaLimitsSchema.optional(),
   subagents: z.object({ mode: z.literal("plan"), providerId: ProviderIdSchema }).strict().optional(),
 }).strict();

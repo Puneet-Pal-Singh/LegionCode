@@ -1,109 +1,222 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
+import type { BrowserDraftBinding, ReviewDraftBinding } from "./DesktopBrowserDraft";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
+import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
+import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
+import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
+import { LOCAL_TERMINAL_LIMIT } from "../../shared/desktop-terminal";
+import { replaceTerminalPane, terminalPaneCount, type TerminalPanes } from "./desktop-terminal-panes";
+
+const DesktopTerminalGroup = lazy(async () => ({
+  default: (await import("./DesktopTerminalGroup")).DesktopTerminalGroup,
+}));
+
+export interface DesktopRightPanelControls {
+  isReviewVisible?: boolean;
+  reviewDraft?: ReviewDraftBinding;
+  selectedPath: string | null;
+  onSelectFile: (path: string) => void;
+  isChangesOpen: boolean;
+  onToggleChanges: () => void;
+  fileFilter?: { query: string; onChange: (query: string) => void };
+  isFilesOpen: boolean;
+  onToggleFiles: () => void;
+}
 
 export interface DesktopRightPanelReview {
-  scope: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt" | "readiness"> & { threadId: ThreadId };
+  scope: Pick<
+    LocalWorkspaceGrant,
+    "workspaceId" | "grantedAt" | "readiness"
+  > & { threadId: ThreadId | null };
   selection: DesktopReviewSelection | null;
-  /** Render DesktopReview here with the same canonical selection and SDK client. */
-  content: ReactNode;
+  /** Main supplies explicit saved Turn and live workspace SDK adapters. */
+  content: (controls: DesktopRightPanelControls) => ReactNode;
 }
 
 export interface DesktopRightPanelProps {
-  workspace: Pick<LocalWorkspaceGrant, "workspaceId" | "displayName" | "readiness" | "grantedAt"> | null;
+  browserDraft: BrowserDraftBinding;
+  browserImageDraft?: ChatImageAttachmentDraftBinding;
+  workspace: Pick<
+    LocalWorkspaceGrant,
+    "workspaceId" | "displayName" | "readiness" | "grantedAt"
+  > | null;
   threadId: ThreadId | null;
   review: DesktopRightPanelReview | null;
-  files?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt" | "readiness"> & { content: ReactNode };
+  files?: Pick<
+    LocalWorkspaceGrant,
+    "workspaceId" | "grantedAt" | "readiness"
+  > & {
+    content: (controls: DesktopRightPanelControls) => ReactNode;
+  };
   filesUnavailableReason: string;
-  commitUnavailableReason: string;
-  onClose?: () => void;
+  visible: boolean;
+  onClose: () => void;
+  onShow: () => void;
+  onResize?: (width: number) => void;
+  changesRequestId?: number;
 }
 
-/** Presentation slots only: SDK reads remain with DesktopReview and the file-read binding. */
-export function DesktopRightPanel({
-  workspace,
-  threadId,
-  review,
-  files,
-  filesUnavailableReason,
-  commitUnavailableReason,
-  onClose,
+/** The sidebar owns presentation state. Its adapters own file and diff reads. */
+export function DesktopRightPanel(props: DesktopRightPanelProps) {
+  return <ScopedRightPanel key={JSON.stringify([
+    props.workspace?.workspaceId,
+    props.workspace?.grantedAt,
+    props.workspace?.readiness,
+  ])} {...props} />;
+}
+
+function ScopedRightPanel({
+  workspace, threadId, review, files, browserDraft, browserImageDraft, filesUnavailableReason, visible, onClose, onShow, onResize, changesRequestId = 0,
 }: DesktopRightPanelProps) {
-  const id = useId();
-  const [tab, setTab] = useState<"files" | "review">("review");
   const workspaceReady = workspace?.readiness === "ready";
-  const matchingReview = workspaceReady && review
-    && review.scope.workspaceId === workspace.workspaceId
-    && review.scope.threadId === threadId
-    && review.scope.grantedAt === workspace.grantedAt
-    && review.scope.readiness === workspace.readiness
-    && (!review.selection || (review.selection.workspaceId === workspace.workspaceId
-      && review.selection.threadId === threadId))
+  const matchingReview = workspaceReady && review &&
+    review.scope.workspaceId === workspace.workspaceId &&
+    review.scope.threadId === threadId &&
+    review.scope.grantedAt === workspace.grantedAt &&
+    review.scope.readiness === workspace.readiness &&
+    (!review.selection ||
+      (review.selection.workspaceId === workspace.workspaceId && review.selection.threadId === threadId))
     ? review : null;
+  const matchingFiles = workspaceReady && files &&
+    files.workspaceId === workspace.workspaceId &&
+    files.grantedAt === workspace.grantedAt &&
+    files.readiness === workspace.readiness
+    ? files : null;
+
+  const { tabs, activeId, selectTab, addTab, closeTab, openTool, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } =
+    useDesktopSidebarTabs(changesRequestId !== 0 || Boolean(matchingReview?.selection));
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [fileQuery, setFileQuery] = useState("");
+  const [filesOpen, setFilesOpen] = useState(true);
+  const [changesOpen, setChangesOpen] = useState(true);
 
   useEffect(() => {
-    if (matchingReview?.selection) setTab("review");
-  }, [matchingReview?.selection]);
+    if (changesRequestId === 0) return;
+    openChanges();
+  }, [changesRequestId, openChanges]);
+  function openFiles() {
+    openTool({ id: "files", kind: "files", title: "Files" });
+    setFilesOpen(true);
+  }
+
+  const [dockedTerminal, setDockedTerminal] = useState<string | null>(null);
+  const [terminalGroups, setTerminalGroups] = useState<Record<string, TerminalPanes>>({});
+  const selectSidebarTab = (id: string) => {
+    if (id === dockedTerminal) setDockedTerminal(null);
+    selectTab(id);
+  };
+  const toggleTerminalDock = (id: string) => {
+    if (dockedTerminal === id) {
+      setDockedTerminal(null);
+      selectTab(id);
+      return;
+    }
+    setDockedTerminal(id);
+    const background = tabs.find((tab) => tab.kind === "changes" || tab.kind === "files" || tab.kind === "browser");
+    if (background) selectTab(background.id);
+    else openChanges();
+  };
+  const terminalTabs = tabs.filter((tab) => tab.kind === "terminal");
+  const terminals = terminalTabs.reduce((count, tab) =>
+    count + terminalPaneCount(terminalGroups[tab.id] ?? tab.id), 0);
+  const canOpenTerminal = workspaceReady && terminals < LOCAL_TERMINAL_LIMIT;
+  const closeSidebarTab = (id: string) => {
+    if (id === dockedTerminal) setDockedTerminal(null);
+    if (terminalGroups[id]) {
+      setTerminalGroups((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    }
+    if (id === "files") {
+      setSelectedPath(null);
+      setFileQuery("");
+    }
+    closeTab(id);
+  };
+  const openTerminal = canOpenTerminal ? () => {
+    openTool({ id: crypto.randomUUID(), kind: "terminal", title: "Terminal" });
+  } : undefined;
+  const visibleTabs = tabs.map((tab) => {
+    if (tab.kind === "files" && selectedPath) return { ...tab, title: selectedPath.split("/").at(-1) ?? "Files" };
+    if (tab.kind === "terminal" && terminalTabs.length > 1) {
+      return { ...tab, title: `Terminal ${terminalTabs.indexOf(tab) + 1}` };
+    }
+    return tab;
+  });
+  const viewingFiles = activeId === "files";
+  const controls: DesktopRightPanelControls = {
+    isReviewVisible: visible && activeId === "changes",
+    reviewDraft: matchingReview ? browserDraft : undefined,
+    selectedPath,
+    onSelectFile: (path) => {
+      if (viewingFiles) setSelectedPath(path);
+    },
+    fileFilter: { query: fileQuery, onChange: setFileQuery },
+    isChangesOpen: changesOpen,
+    onToggleChanges: () => setChangesOpen((open) => !open),
+    isFilesOpen: viewingFiles && filesOpen,
+    onToggleFiles: () => setFilesOpen((open) => !open),
+  };
+  const status = (message: string) => <p role="status" className="p-4 text-sm text-zinc-400">{message}</p>;
+  const workspaceStatus = !workspace
+    ? "Choose a project to use workspace tools."
+    : !workspaceReady ? "Restore workspace access to use workspace tools." : null;
 
   return (
-    <aside aria-label="Workspace files and review" className="flex h-full min-h-0 min-w-0 flex-col border-l border-zinc-800 bg-black text-zinc-200">
-      <header className="flex items-center justify-between gap-3 border-b border-zinc-800 px-4 py-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold">Files and review</h2>
-          <p className="truncate text-xs text-zinc-500">{workspace?.displayName ?? "No workspace selected"}</p>
-        </div>
-        {onClose ? <button type="button" onClick={onClose} aria-label="Close files and review" className="rounded px-2 py-1 text-sm hover:bg-zinc-900">Close</button> : null}
-      </header>
-      <div role="tablist" aria-label="File source" className="flex gap-1 border-b border-zinc-800 p-2">
-        {(["files", "review"] as const).map((value) => (
-          <button
-            key={value}
-            id={`${id}-${value}-tab`}
-            type="button"
-            role="tab"
-            aria-selected={tab === value}
-            tabIndex={tab === value ? 0 : -1}
-            onKeyDown={(event) => {
-              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-              event.preventDefault();
-              const next = event.key === "Home" ? "files" : event.key === "End" ? "review"
-                : value === "files" ? "review" : "files";
-              setTab(next);
-              document.getElementById(`${id}-${next}-tab`)?.focus();
-            }}
-            aria-controls={`${id}-${value}-panel`}
-            onClick={() => setTab(value)}
-            className={`rounded px-3 py-2 text-sm ${tab === value ? "bg-zinc-800 text-white" : "text-zinc-400 hover:bg-zinc-900"}`}
-          >
-            {value === "files" ? "Workspace files" : "Saved turn review"}
-          </button>
-        ))}
-      </div>
-      <section id={`${id}-files-panel`} role="tabpanel" aria-labelledby={`${id}-files-tab`} hidden={tab !== "files"} className="min-h-0 flex-1 overflow-auto p-4">
-        <p className="mb-3 text-xs text-zinc-500">Current workspace files are separate from saved turn changes.</p>
-        {workspaceReady && files && files.workspaceId === workspace.workspaceId
-          && files.grantedAt === workspace.grantedAt && files.readiness === workspace.readiness ? (
-          <div key={`${files.workspaceId}:${files.grantedAt}:${files.readiness}`}>{files.content}</div>
-        ) : (
-          <p role="status" className="text-sm text-zinc-400">
-            {!workspace ? "Choose a folder and grant workspace access to browse files."
-              : !workspaceReady ? "Restore workspace access to browse files."
-              : `Workspace file browsing unavailable: ${filesUnavailableReason}`}
-          </p>
-        )}
-      </section>
-      <section id={`${id}-review-panel`} role="tabpanel" aria-labelledby={`${id}-review-tab`} hidden={tab !== "review"} className="min-h-0 flex-1 overflow-auto p-4">
-        <p className="mb-3 text-xs text-zinc-500">Saved turn changes stay tied to the selected settled turn.</p>
-        {!workspace ? <p role="status">Choose a folder and grant workspace access to review saved changes.</p>
-          : !workspaceReady ? <p role="status">Restore workspace access to review saved changes.</p>
-          : !threadId ? <p role="status">Open a thread to select a settled turn.</p>
-          : !matchingReview ? <p role="status">Select a settled turn in this thread to review its saved changes.</p>
-          : <div key={`${matchingReview.scope.workspaceId}:${matchingReview.scope.grantedAt}:${matchingReview.scope.readiness}:${matchingReview.scope.threadId}`}>{matchingReview.content}</div>}
-      </section>
-      <footer className="border-t border-zinc-800 p-4">
-        <button type="button" disabled aria-describedby={`${id}-commit-reason`} className="w-full rounded border border-zinc-800 px-3 py-2 text-sm text-zinc-500 disabled:cursor-not-allowed">Commit saved changes</button>
-        <p id={`${id}-commit-reason`} className="mt-2 text-xs text-zinc-500">{commitUnavailableReason}</p>
-      </footer>
-    </aside>
+    <DesktopSidebarFrame
+      tabs={visibleTabs}
+      activeId={activeId}
+      dockedTabId={dockedTerminal}
+      onSelectTab={selectSidebarTab}
+      onAddTab={addTab}
+      onCloseTab={closeSidebarTab}
+      visible={visible}
+      onClose={onClose}
+      onResize={onResize}
+      onSearchFiles={matchingFiles ? (query) => { setFileQuery(query); openFiles(); } : undefined}
+      onOpenBrowser={openBrowser}
+      actions={{ browser: openBrowser, terminal: openTerminal, files: openFiles, changes: openChanges }}
+    >
+      {(tab, active) => {
+        if (tab.kind === "browser") return <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl}
+          active={active && visible} floating={floatingId === tab.id}
+          onFloat={() => { floatBrowser(tab.id); onClose(); }}
+          onDock={() => { selectTab(tab.id); onShow(); }}
+          onHideFloating={hideFloatingBrowser}
+          onTitle={renameTab} browserDraft={browserDraft} browserImageDraft={browserImageDraft} />;
+        if (tab.kind === "terminal" && workspaceReady) {
+          const panes = terminalGroups[tab.id] ?? tab.id;
+          return <Suspense fallback={status("Loading terminal…")}>
+            <DesktopTerminalGroup workspace={workspace} panes={panes}
+              docked={tab.id === dockedTerminal} canSplit={canOpenTerminal} onDock={() => toggleTerminalDock(tab.id)}
+              onSplit={(id, direction) => {
+                if (!canOpenTerminal) return;
+                const next = replaceTerminalPane(panes, id, { direction, first: id, second: crypto.randomUUID() });
+                if (next) setTerminalGroups((current) => ({ ...current, [tab.id]: next }));
+              }}
+              onClose={(id) => {
+                const next = replaceTerminalPane(panes, id, null);
+                if (next) setTerminalGroups((current) => ({ ...current, [tab.id]: next }));
+                else closeSidebarTab(tab.id);
+              }} />
+          </Suspense>;
+        }
+        if (tab.kind === "files") {
+          return matchingFiles?.content(controls) ?? status(workspaceStatus ?? filesUnavailableReason);
+        }
+        if (tab.kind === "changes") {
+          return matchingReview ? (
+            <div className="h-full min-h-0" key={threadId}>
+              {matchingReview.content(controls)}
+            </div>
+          ) : status(workspaceStatus ?? "Changes are unavailable for this project.");
+        }
+        return null;
+      }}
+    </DesktopSidebarFrame>
   );
 }

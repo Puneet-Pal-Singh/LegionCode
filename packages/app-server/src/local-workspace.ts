@@ -12,6 +12,7 @@ import { basename, isAbsolute } from "node:path";
 
 import type {
   LocalPersistence,
+  LocalFolderAnchor,
   StoredLocalWorkspaceGrant,
 } from "@repo/event-store/local";
 import {
@@ -28,6 +29,7 @@ import type { DefaultGitService } from "@repo/git-service";
 import type { VerifiedMacGitOptions } from "./local-mac-git-execution.js";
 import { LocalWorkspaceRootPin } from "./local-workspace-root-pin.js";
 import { LocalWorkspaceMetadataResolver } from "./local-workspace-metadata-resolver.js";
+import { assertFilesystemWorkspaceIdentity, buildFilesystemWorkspaceGrant, readFilesystemWorkspaceIdentity } from "./local-filesystem-workspace.js";
 import { workspaceGrantFailure, type LocalWorkspaceGrantStage } from "./local-workspace-grant-error.js";
 
 export type LocalWorkspaceServiceOptions = {
@@ -38,7 +40,7 @@ export type LocalWorkspaceServiceOptions = {
   createMetadataInspector?: (
     rootDirectory: FileHandle,
     observeExecution: (execution: NativeFilesystemExecution) => void,
-  ) => Pick<NativeFilesystemBridge, "inspectGitMetadataLayout">;
+  ) => Pick<NativeFilesystemBridge, "inspectGitMetadataLayout"> & Partial<Pick<NativeFilesystemBridge, "hasGitMetadataEntry">>;
   createProbeService?: (
     authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">,
   ) => Promise<Pick<DefaultGitService, "probeRepository">>;
@@ -49,6 +51,8 @@ export interface LocalWorkspaceExecutionBinding {
   readonly workspace: LocalWorkspaceGrant;
   readonly filesystemRoot: string;
   readonly rootDirectory: FileHandle;
+  /** Original held-root observer; file-browsing bindings require this port. */
+  readonly observeNativeExecution?: LocalWorkspaceRootPin["observeNativeExecution"];
   readonly metadataIdentity: NativeGitMetadataIdentity;
   /** Same original pin, private layout only. Call inside its writer lease loan.
    * Settlement supplies its retained signal and actual native-resource observer. */
@@ -64,9 +68,24 @@ export interface LocalWorkspaceExecutionBinding {
   readonly generation: number;
   readonly signal: AbortSignal;
   assertCurrent(): void;
+  assertReadCurrent(): Promise<void>;
   /** Retained authority only for authorized final settlement of the same admitted scope. */
   assertSettlementCurrent(): void;
 }
+
+/** File browsing borrows the same pinned root without inventing Git authority. */
+export type LocalWorkspaceFilesystemBinding = Pick<LocalWorkspaceExecutionBinding,
+  "workspace" | "filesystemRoot" | "rootDirectory" | "generation" | "signal" | "close" | "assertCurrent"
+> & Pick<LocalWorkspaceRootPin, "observeNativeExecution">;
+
+class WorkspaceIdentityChanged extends Error {}
+
+export type LocalWorkspaceFolderPlanBinding = LocalWorkspaceFilesystemBinding & {
+  readonly folderAnchor: LocalFolderAnchor;
+  assertSettlementCurrent(): void;
+};
+
+export type LocalWorkspaceNativeTurnBinding = LocalWorkspaceExecutionBinding | LocalWorkspaceFolderPlanBinding;
 
 type WorkspaceGeneration = {
   readonly value: number;
@@ -150,7 +169,7 @@ export class LocalWorkspaceService {
   }
 
   async list(): Promise<readonly LocalWorkspaceGrant[]> {
-    return (await this.workspaceGrants.list()).map((stored) => stored.version === 2
+    return (await this.workspaceGrants.list()).map((stored) => stored.version !== 1
       ? stored.grant
       : invalidGrant(stored.grant, "Explicit workspace regrant is required"));
   }
@@ -177,7 +196,8 @@ export class LocalWorkspaceService {
     const signal = generation.controller.signal;
     const stored = await this.workspaceGrants.read(workspaceId);
     if (!stored || !generation.current) return null;
-    if (stored.version !== 2 || stored.grant.readiness !== "ready") {
+    if (stored.grant.workspaceId !== workspaceId) throw new Error("Workspace grant scope changed");
+    if (stored.version === 1 || stored.grant.readiness !== "ready") {
       generation.controller.abort("Explicit workspace regrant is required");
       return invalidGrant(stored.grant, "Explicit workspace regrant is required");
     }
@@ -203,8 +223,11 @@ export class LocalWorkspaceService {
     return { projects: await this.workspaceGrants.listProjects(), selectedWorkspaceId: current?.grant.workspaceId ?? null };
   }
 
+  /** Forget navigation after revoking only this project's physical authority. */
   async forgetProject(workspaceId: WorkspaceId): Promise<void> {
-    await this.workspaceGrants.hideProject(WorkspaceIdSchema.parse(workspaceId));
+    const id = WorkspaceIdSchema.parse(workspaceId);
+    await this.revoke(id);
+    await this.workspaceGrants.hideProject(id);
   }
 
   async grant(input: unknown): Promise<LocalWorkspaceGrant> {
@@ -224,34 +247,38 @@ export class LocalWorkspaceService {
         pin = await this.openRootPin(canonicalPath, generation, signal);
         // Identity inspection is native metadata I/O, and precedes even Git readiness execution.
         stage = "metadata";
-        const gitMetadataIdentity = await this.inspectIdentity(pin);
-        stage = "git_probe";
-        const { repoRoot, probe } = await this.readRepository(
-          canonicalPath,
-          generation,
-          signal,
-          pin,
-        );
-        if (repoRoot !== canonicalPath)
-          throw new Error("Workspace selection must be the repository root");
-        stage = "identity";
-        await this.assertIdentity(pin, gitMetadataIdentity);
+        const filesystemOnly = await this.metadataResolver.isFilesystemOnly({
+          rootDirectory: pin.rootDirectory, signal, observeExecution: pin.observeNativeExecution,
+        });
+        await pin.assertPathCurrent();
+        let stored: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>;
+        if (filesystemOnly) {
+          const filesystemIdentity = await readFilesystemWorkspaceIdentity(pin);
+          const previous = (await this.workspaceGrants.list()).find((value) => value.version === 3 &&
+            value.filesystemIdentity.device === filesystemIdentity.device && value.filesystemIdentity.inode === filesystemIdentity.inode &&
+            value.filesystemIdentity.birthtimeNs === filesystemIdentity.birthtimeNs);
+          this.assertGeneration(generation);
+          const knownWorkspaceId = await this.workspaceGrants.findKnownWorkspaceId(filesystemIdentity);
+          this.assertGeneration(generation);
+          const workspaceId = previous?.grant.workspaceId ?? knownWorkspaceId ?? WorkspaceIdSchema.parse(workspaceIdFromExternalId(`local-${randomUUID()}`));
+          stored = { version: 3, path: canonicalPath, grant: buildFilesystemWorkspaceGrant(canonicalPath, workspaceId), filesystemIdentity };
+        } else {
+          const gitMetadataIdentity = await this.inspectIdentity(pin);
+          stage = "git_probe";
+          const { repoRoot, probe } = await this.readRepository(canonicalPath, generation, signal, pin);
+          if (repoRoot !== canonicalPath) throw new Error("Workspace selection must be the repository root");
+          stage = "identity";
+          await this.assertIdentity(pin, gitMetadataIdentity);
+          const previous = (await this.workspaceGrants.list()).find((value) =>
+            value.version === 2 && value.gitMetadataIdentity === gitMetadataIdentity);
+          this.assertGeneration(generation);
+          const knownWorkspaceId = await this.workspaceGrants.findKnownWorkspaceId(gitMetadataIdentity);
+          this.assertGeneration(generation);
+          const workspaceId = previous?.grant.workspaceId ?? knownWorkspaceId ?? WorkspaceIdSchema.parse(workspaceIdFromExternalId(`local-${randomUUID()}`));
+          stored = { version: 2, path: repoRoot, grant: buildGrant(repoRoot, probe, workspaceId), gitMetadataIdentity };
+        }
+        const { grant } = stored, workspaceId = grant.workspaceId;
         stage = "persistence";
-        const previous = (await this.workspaceGrants.list()).find((value) =>
-          value.version === 2 && value.gitMetadataIdentity === gitMetadataIdentity);
-        this.assertGeneration(generation);
-        const knownWorkspaceId = await this.workspaceGrants.findKnownWorkspaceId(gitMetadataIdentity);
-        this.assertGeneration(generation);
-        const workspaceId = previous?.grant.workspaceId ?? knownWorkspaceId ?? WorkspaceIdSchema.parse(
-          workspaceIdFromExternalId(`local-${randomUUID()}`),
-        );
-        const grant = buildGrant(repoRoot, probe, workspaceId);
-        const stored: Extract<StoredLocalWorkspaceGrant, { version: 2 }> = {
-          version: 2,
-          path: repoRoot,
-          grant,
-          gitMetadataIdentity,
-        };
         this.assertGeneration(generation);
         this.assertProbingAvailable();
         signal.throwIfAborted();
@@ -261,7 +288,8 @@ export class LocalWorkspaceService {
         const publishedGeneration = this.generationFor(workspaceId);
         await this.workspaceGrants.write(stored);
         stage = "final_validation";
-        await pin.assertPathCurrent();
+        if (stored.version === 3) await assertFilesystemWorkspaceIdentity(pin, stored);
+        else await pin.assertPathCurrent();
         this.assertGeneration(publishedGeneration);
         publishedGeneration.controller.signal.throwIfAborted();
         this.assertGeneration(generation);
@@ -298,6 +326,7 @@ export class LocalWorkspaceService {
   async bindForExecution(
     workspaceId: WorkspaceId,
   ): Promise<LocalWorkspaceExecutionBinding> {
+    workspaceId = WorkspaceIdSchema.parse(workspaceId);
     this.assertProbingAvailable();
     const generation = this.generationFor(workspaceId);
     const signal = generation.controller.signal;
@@ -306,23 +335,23 @@ export class LocalWorkspaceService {
     if (!stored || stored.grant.workspaceId !== workspaceId) {
       throw new Error("Workspace is not granted for local execution");
     }
+    if (stored.version === 3) {
+      throw new Error("Native execution and Git operations are unavailable for filesystem-only folders");
+    }
     if (stored.version !== 2 || stored.grant.readiness !== "ready") {
       generation.controller.abort("Explicit workspace regrant is required");
       throw new Error("Explicit workspace regrant is required");
     }
-    const pin = await (async () => {
-      try {
-        await this.assertOutsideProtectedRoots(stored.path);
-        return await this.openRootPin(stored.path, generation, signal);
-      } catch (error) {
-        await this.requireRegrant(
-          stored,
-          generation,
-          "Workspace root is unavailable; explicit regrant is required",
-        );
-        throw error;
-      }
-    })();
+    let pin: LocalWorkspaceRootPin;
+    try {
+      const path = await this.validateStoredRoot(stored.path, generation, signal);
+      await this.assertOutsideProtectedRoots(path);
+      pin = await this.openRootPin(path, generation, signal);
+    } catch (error) {
+      if (error instanceof WorkspaceIdentityChanged)
+        await this.requireRegrant(stored, generation, error.message);
+      throw error;
+    }
     try {
       const workspace = await this.verifyStoredGrant(
         stored,
@@ -341,6 +370,7 @@ export class LocalWorkspaceService {
         workspace,
         filesystemRoot: stored.path,
         rootDirectory: pin.rootDirectory,
+        observeNativeExecution: pin.observeNativeExecution,
         metadataIdentity,
         inspectMetadataLayout: async (input: {
           signal: AbortSignal;
@@ -364,6 +394,11 @@ export class LocalWorkspaceService {
         signal,
         close: () => pin.close(),
         assertSettlementCurrent: () => pin.assertSettlementCurrent(),
+        assertReadCurrent: async () => {
+          await pin.assertPathCurrent();
+          await this.assertStoredGrantCurrent(stored, generation, signal);
+          pin.assertCurrent();
+        },
         assertCurrent: () => {
           pin.assertCurrent();
           this.assertGeneration(generation);
@@ -375,14 +410,81 @@ export class LocalWorkspaceService {
     }
   }
 
+  /** Native file readers only: Git-backed roots keep their complete existing
+   * metadata verification; filesystem-only roots require their exact held inode.
+   */
+  async bindForNativeTurn(workspaceId: WorkspaceId, allowFolder: boolean): Promise<LocalWorkspaceNativeTurnBinding> {
+    const stored = await this.workspaceGrants.read(workspaceId);
+    if (stored?.version !== 3) return this.bindForExecution(workspaceId);
+    if (!allowFolder) throw new Error("Filesystem-only workspaces support direct Native Plan only");
+    const binding = await this.bindForFilesystem(workspaceId, true);
+    return binding;
+  }
+
+  async bindForFilesystem(workspaceId: WorkspaceId, folderOnly: true): Promise<LocalWorkspaceFolderPlanBinding>;
+  async bindForFilesystem(workspaceId: WorkspaceId): Promise<LocalWorkspaceFilesystemBinding>;
+  async bindForFilesystem(workspaceId: WorkspaceId, folderOnly = false): Promise<LocalWorkspaceFilesystemBinding | LocalWorkspaceFolderPlanBinding> {
+    this.assertProbingAvailable();
+    workspaceId = WorkspaceIdSchema.parse(workspaceId);
+    const generation = this.generationFor(workspaceId), signal = generation.controller.signal;
+    const stored = await this.workspaceGrants.read(workspaceId);
+    this.assertGeneration(generation);
+    if (!stored || stored.grant.workspaceId !== workspaceId) throw new Error("Workspace is not granted for file browsing");
+    if (stored.version !== 3) {
+      if (folderOnly) throw new Error("Original filesystem grant is unavailable");
+      const binding = await this.bindForExecution(workspaceId);
+      if (!binding.observeNativeExecution) {
+        await binding.close();
+        throw new Error("The original file-browsing lifetime observer is unavailable");
+      }
+      return Object.freeze({
+        workspace: binding.workspace, filesystemRoot: binding.filesystemRoot, rootDirectory: binding.rootDirectory,
+        generation: binding.generation, signal: binding.signal, close: binding.close, assertCurrent: binding.assertCurrent,
+        observeNativeExecution: binding.observeNativeExecution,
+      });
+    }
+    if (stored.grant.readiness !== "ready") throw new Error("Filesystem workspace requires explicit regrant");
+    let pin: LocalWorkspaceRootPin | undefined;
+    try {
+      const path = await this.validateStoredRoot(stored.path, generation, signal);
+      await this.assertOutsideProtectedRoots(path);
+      pin = await this.openRootPin(path, generation, signal);
+      const workspace = await this.verifyStoredGrant(stored, generation, signal, pin, "physical");
+      if (workspace.readiness !== "ready") throw new Error("Filesystem workspace requires explicit regrant");
+      await this.assertStoredGrantCurrent(stored, generation, signal);
+      const bound = pin;
+      Object.freeze(workspace.capabilities);
+      Object.freeze(workspace);
+      return Object.freeze({
+        workspace, filesystemRoot: stored.path, rootDirectory: bound.rootDirectory,
+        observeNativeExecution: bound.observeNativeExecution,
+        ...(folderOnly ? {
+          folderAnchor: Object.freeze({
+            version: 1 as const, identity: Object.freeze({ ...stored.filesystemIdentity }), grantedAt: stored.grant.grantedAt,
+          }),
+          assertSettlementCurrent: () => bound.assertSettlementCurrent(),
+        } : {}),
+        generation: generation.value, signal, close: () => bound.close(),
+        assertCurrent: () => { bound.assertCurrent(); this.assertGeneration(generation); },
+      });
+    } catch (error) {
+      if (pin && !pin.quarantined) await pin.close();
+      if (error instanceof WorkspaceIdentityChanged && stored.version === 3)
+        await this.requireRegrant(stored, generation, error.message);
+      throw error;
+    }
+  }
+
   /** Host-only verified record: preserve private identity; never return this record through HTTP. */
   async requireExecutionGrant(
     workspaceId: WorkspaceId,
   ): Promise<Extract<StoredLocalWorkspaceGrant, { version: 2 }>> {
+    workspaceId = WorkspaceIdSchema.parse(workspaceId);
     const generation = this.generationFor(workspaceId);
     const signal = generation.controller.signal;
     const stored = await this.workspaceGrants.read(workspaceId);
     this.assertGeneration(generation);
+    if (stored?.version === 3) throw new Error("Git execution grants are unavailable for filesystem-only folders");
     if (
       !stored ||
       stored.version !== 2 ||
@@ -405,7 +507,7 @@ export class LocalWorkspaceService {
   }
 
   private async assertStoredGrantCurrent(
-    stored: Extract<StoredLocalWorkspaceGrant, { version: 2 }>,
+    stored: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>,
     generation: WorkspaceGeneration,
     signal: AbortSignal,
   ): Promise<void> {
@@ -413,11 +515,15 @@ export class LocalWorkspaceService {
     this.assertGeneration(generation);
     this.assertProbingAvailable();
     signal.throwIfAborted();
+    const sameIdentity = current?.version === 2 && stored.version === 2
+      ? current.gitMetadataIdentity === stored.gitMetadataIdentity
+      : current?.version === 3 && stored.version === 3 &&
+        current.filesystemIdentity.device === stored.filesystemIdentity.device && current.filesystemIdentity.inode === stored.filesystemIdentity.inode &&
+        current.filesystemIdentity.birthtimeNs === stored.filesystemIdentity.birthtimeNs;
     if (
       !current ||
-      current.version !== 2 ||
+      !sameIdentity ||
       current.path !== stored.path ||
-      current.gitMetadataIdentity !== stored.gitMetadataIdentity ||
       current.grant.readiness !== "ready" ||
       current.grant.workspaceId !== stored.grant.workspaceId ||
       current.grant.grantedAt !== stored.grant.grantedAt
@@ -464,7 +570,7 @@ export class LocalWorkspaceService {
     pin?: LocalWorkspaceRootPin,
     projection: "physical" | "git" = "git",
   ): Promise<LocalWorkspaceGrant> {
-    if (stored.version !== 2 || stored.grant.readiness !== "ready") {
+    if (stored.version === 1 || stored.grant.readiness !== "ready") {
       if (generation.current)
         generation.controller.abort(
           "Explicit workspace regrant is required",
@@ -475,27 +581,23 @@ export class LocalWorkspaceService {
       );
     }
     let ownedPin: LocalWorkspaceRootPin | undefined;
-    let identityVerified = false;
     try {
-      const canonicalPath = await validateSelectedDirectory(stored.path);
+      const canonicalPath = await this.validateStoredRoot(stored.path, generation, signal);
       await this.assertOutsideProtectedRoots(canonicalPath);
       const currentPin =
         pin ??
         (ownedPin = await this.openRootPin(canonicalPath, generation, signal));
-      try {
-        // Canonical parsing and exact native comparison happen before any Git invocation.
-        const expected = parseNativeGitMetadataIdentity(
-          stored.gitMetadataIdentity,
-        );
-        await this.assertIdentity(currentPin, expected);
-        identityVerified = true;
-      } catch {
-        return await this.requireRegrant(
-          stored,
-          generation,
-          "Workspace or Git metadata identity changed; explicit regrant is required",
-        );
+      if (stored.version === 3) {
+        const current = await readFilesystemWorkspaceIdentity(currentPin);
+        if (current.device !== stored.filesystemIdentity.device || current.inode !== stored.filesystemIdentity.inode ||
+            current.birthtimeNs !== stored.filesystemIdentity.birthtimeNs)
+          throw new WorkspaceIdentityChanged("Filesystem workspace identity changed; explicit regrant is required");
+        await this.assertStoredGrantCurrent(stored, generation, signal);
+        return stored.grant;
       }
+      // Only a positively returned native identity can prove replacement.
+      const expected = parseNativeGitMetadataIdentity(stored.gitMetadataIdentity);
+      await this.assertIdentity(currentPin, expected);
       // Physical scope is witnessed afresh above; branch/config/status are a
       // separate public projection and do not authorize Thread metadata writes.
       let grant = stored.grant;
@@ -504,38 +606,19 @@ export class LocalWorkspaceService {
           canonicalPath, generation, signal, currentPin,
         );
         if (repoRoot !== stored.path) {
-          return await this.requireRegrant(
-            stored, generation,
-            "Authorized repository path changed; explicit regrant is required",
-          );
+          throw new WorkspaceIdentityChanged("Authorized repository path changed; explicit regrant is required");
         }
         grant = buildGrant(repoRoot, probe, stored.grant.workspaceId, stored.grant);
       }
-      try {
-        await this.assertIdentity(
-          currentPin,
-          parseNativeGitMetadataIdentity(stored.gitMetadataIdentity),
-        );
-      } catch {
-        return await this.requireRegrant(
-          stored,
-          generation,
-          "Workspace or Git metadata identity changed; explicit regrant is required",
-        );
-      }
+      await this.assertIdentity(currentPin, expected);
       await this.assertStoredGrantCurrent(stored, generation, signal);
       return grant;
-    } catch {
-      if (!identityVerified)
-        return await this.requireRegrant(
-          stored,
-          generation,
-          "Workspace identity is unavailable; explicit regrant is required",
-        );
-      return invalidGrant(
-        stored.grant,
-        "Authorized workspace is unavailable; explicit regrant may be required",
-      );
+    } catch (error) {
+      if (error instanceof WorkspaceIdentityChanged)
+        return await this.requireRegrant(stored, generation, error.message);
+      // Aborts, helper unavailability, protected-path checks, probe I/O and
+      // unproved observer results refuse this request without rewriting custody.
+      throw error;
     } finally {
       if (ownedPin && !ownedPin.quarantined) await ownedPin.close();
     }
@@ -560,21 +643,52 @@ export class LocalWorkspaceService {
     expected: NativeGitMetadataIdentity,
   ): Promise<void> {
     if ((await this.inspectIdentity(pin)) !== expected)
-      throw new Error("Workspace or Git metadata identity changed");
+      throw new WorkspaceIdentityChanged("Workspace or Git metadata identity changed; explicit regrant is required");
   }
 
   private async requireRegrant(
-    stored: Extract<StoredLocalWorkspaceGrant, { version: 2 }>,
+    stored: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>,
     generation: WorkspaceGeneration,
     reason: string,
   ): Promise<LocalWorkspaceGrant> {
+    await this.assertStoredGrantCurrent(stored, generation, generation.controller.signal);
+    this.assertGeneration(generation);
+    this.assertProbingAvailable();
+    generation.controller.signal.throwIfAborted();
     const invalid = invalidGrant(stored.grant, reason);
-    if (generation.current) {
-      // Do not close old pins: authorized settlement retains its original directory object.
-      generation.controller.abort(reason);
-      await this.workspaceGrants.write({ ...stored, grant: invalid }, false);
-    }
+    // No await between the final generation check, fencing, and invoking the
+    // existing synchronous SQLite writer. Old observers cannot overwrite regrant.
+    generation.controller.abort(reason);
+    await this.workspaceGrants.write({ ...stored, grant: invalid }, false);
+    this.assertGeneration(generation);
     return invalid;
+  }
+
+  private async validateStoredRoot(path: string, generation: WorkspaceGeneration, signal: AbortSignal): Promise<string> {
+    if (!isAbsolute(path) || path.includes("\0")) throw new Error("Workspace path must be absolute");
+    const assertCurrent = () => {
+      this.assertGeneration(generation);
+      this.assertProbingAvailable();
+      signal.throwIfAborted();
+    };
+    assertCurrent();
+    const stats = await lstat(path).catch((error: unknown) => {
+      assertCurrent();
+      // Only this direct inspection of the original project path proves absence.
+      // ENOENT from protected-root realpath or helper spawning proves nothing here.
+      if (error instanceof Error && "code" in error && error.code === "ENOENT" &&
+          "syscall" in error && error.syscall === "lstat" && "path" in error && error.path === path)
+        throw new WorkspaceIdentityChanged("Original workspace root is missing; explicit regrant is required");
+      throw error;
+    });
+    assertCurrent();
+    if (!stats.isDirectory() || stats.isSymbolicLink())
+      throw new WorkspaceIdentityChanged("Workspace root changed; explicit regrant is required");
+    const canonical = await realpath(path);
+    assertCurrent();
+    if (canonical !== path)
+      throw new WorkspaceIdentityChanged("Workspace root path changed; explicit regrant is required");
+    return canonical;
   }
 
   private async assertOutsideProtectedRoots(workspaceRoot: string): Promise<void> {

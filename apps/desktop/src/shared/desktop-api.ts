@@ -1,26 +1,100 @@
+import type { CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "./local-provider-profile";
+import type { BrowserElement, BrowserPoint } from "./browser-annotation";
+import type { BrowserCommand, BrowserEvent } from "./desktop-browser";
+import type { TerminalCommand, TerminalEvent } from "./desktop-terminal";
 import { z } from "zod";
 import { BYOKConnectRequestSchema, ProviderIdSchema } from "@repo/shared-types";
-import type { AppServerRequest } from "@legioncode/app-server/protocol";
+import { LocalWorkspaceReadFileParamsSchema, type AppServerRequest } from "@legioncode/app-server/protocol";
 import type { LocalAppServerMessage } from "@legioncode/app-server/local-process";
-import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
+import {
+  HarnessInstanceStatusSchema,
+  HarnessStatusRequestSchema,
+  ProtocolTimestampSchema,
+  WorkspaceIdSchema,
+  type AppServerEnvironmentSnapshot,
+} from "@repo/platform-protocol";
+import type { HostedAccountCommand, HostedAccountSnapshot } from "./hosted-account";
+import type { HostedRequest, HostedRequestResult, HostedResponseMetadata } from "./hosted-request";
+import type { NativeHostBrokerConfiguration } from "./native-host-broker-config";
+import type { DesktopLocalPublicationCommand } from "./local-publication";
 
 export const APP_SERVER_REQUEST_CHANNEL = "desktop:app-server-request";
 export const BUILD_INFO_CHANNEL = "desktop:get-build-info";
 export const ENVIRONMENT_SNAPSHOT_CHANNEL = "desktop:get-environment";
 export const ENVIRONMENT_STATUS_CHANNEL = "desktop:environment-status";
 export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
+export const WORKSPACE_OPEN_FILE_CHANNEL = "desktop:open-workspace-file";
+export const DesktopOpenWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema.extend({
+  target: z.enum(["vscode", "finder"]),
+});
+export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSchema>;
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
+export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
+export const INSTALLED_HARNESSES_CHANNEL = "desktop:list-installed-harnesses";
+export const LOCAL_CODEX_CONNECTION_SAVE_CHANNEL = "desktop:save-local-codex-connection";
+export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
+export const WORKSPACE_OPEN_REQUESTED_CHANNEL = "desktop:open-workspace-requested";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
+export const DesktopGitHubPullRequestUrlSchema = z.string().max(512).regex(
+  /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*(?![\s\S])/,
+);
+
+export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
+export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]);
+export type HostedAgentsOpenResult = z.infer<typeof HostedAgentsOpenResultSchema>;
+
+export const InstalledDesktopHarnessSchema = z.enum(["codex", "claude", "opencode", "gemini", "pi"]);
+export type InstalledDesktopHarness = z.infer<typeof InstalledDesktopHarnessSchema>;
+
+export const DesktopCodexSignInStatusSchema = z.union([
+  z.object({ state: z.enum(["not_found", "unavailable"]) }).strict(),
+  z.object({
+    state: z.enum(["chatgpt", "api_key", "signed_out"]),
+    version: z.string().max(48).regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u),
+  }).strict(),
+]);
+
+export type DesktopCodexSignInStatus = z.infer<typeof DesktopCodexSignInStatusSchema>;
+
+// A reference to the signed-in standalone CLI profile, never a credential.
+export const LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID = "desktop-local-codex-chatgpt-v1";
+export const DesktopLocalCodexConnectionRequestSchema = HarnessStatusRequestSchema.extend({
+  grantedAt: ProtocolTimestampSchema,
+}).strict().refine(({ workspaceId }) => WorkspaceIdSchema.safeParse(workspaceId).success);
+export type DesktopLocalCodexConnectionRequest = z.infer<typeof DesktopLocalCodexConnectionRequestSchema>;
+
+export const DesktopLocalCodexConnectionResultSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("saved"),
+    instance: HarnessInstanceStatusSchema.refine((instance) =>
+      instance.harness === "codex" && instance.connectionId === LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
+    ),
+  }).strict(),
+  z.object({ state: z.literal("sign_in_required"), signIn: DesktopCodexSignInStatusSchema }).strict(),
+  z.object({ state: z.literal("workspace_changed") }).strict(),
+  z.object({ state: z.literal("unavailable") }).strict(),
+]);
+export type DesktopLocalCodexConnectionResult = z.infer<typeof DesktopLocalCodexConnectionResultSchema>;
+
+export const DesktopCodexRuntimePreparationSchema = z.union([
+  z.object({ state: z.enum(["unsupported", "unavailable"]) }).strict(),
+  z.object({
+    state: z.enum(["prepared", "already_present"]),
+    version: z.string().min(1).max(48),
+  }).strict(),
+]);
+export type DesktopCodexRuntimePreparation = z.infer<typeof DesktopCodexRuntimePreparationSchema>;
 
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
-  status: z.enum(["present", "missing", "unavailable"]),
+  status: z.enum(["present", "saved", "missing", "unavailable"]),
 }).strict();
 
 export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("save"), request: BYOKConnectRequestSchema }).strict(),
   z.object({ operation: z.literal("delete"), providerId: ProviderIdSchema }).strict(),
   z.object({ operation: z.literal("list") }).strict(),
+  z.object({ operation: z.literal("codex-sign-in-status") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),
 ]);
 
@@ -28,6 +102,7 @@ export const DesktopCredentialResultSchema = z.union([
   z.object({ ok: z.literal(true) }).strict(),
   DesktopCredentialStatusSchema,
   z.array(DesktopCredentialStatusSchema),
+  z.object({ codexSignIn: DesktopCodexSignInStatusSchema }).strict(),
 ]);
 
 export type DesktopCredentialStatus = z.infer<typeof DesktopCredentialStatusSchema>;
@@ -48,15 +123,32 @@ export type WorkspaceSelection = {
 };
 
 export type DesktopApi = {
-  request(envelope: AppServerRequest): Promise<unknown>;
+  browser(command: BrowserCommand): Promise<void>;
+  captureBrowser(id: string): Promise<string>;
+  inspectBrowserElement(id: string, url: string, point: BrowserPoint): Promise<BrowserElement | null>;
+  saveBrowserScreenshot(id: string, png: string): Promise<boolean>;
+  onBrowserEvent(listener: (event: BrowserEvent) => void): () => void;
+  terminal(command: TerminalCommand): Promise<void>;
+  onTerminalEvent(listener: (event: TerminalEvent) => void): () => void;
+  request(envelope: AppServerRequest | DesktopLocalPublicationCommand): Promise<unknown>;
   getBuildInfo(): Promise<DesktopBuildInfo>;
   getEnvironment(): Promise<AppServerEnvironmentSnapshot>;
   onEnvironmentStatus(
     listener: (snapshot: AppServerEnvironmentSnapshot) => void,
   ): () => void;
   restartEnvironment(): Promise<void>;
+  onOpenWorkspaceRequested(listener: () => void): () => void;
+  openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
+  openCloudAgents(): Promise<HostedAgentsOpenResult>;
+  localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
+  localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
+  listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
+  saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
+  prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
+  hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;
+  hostedRequest(request: HostedRequest, onResponse?: (metadata: HostedResponseMetadata) => void): Promise<HostedRequestResult>;
 };
 
 export type DesktopEnvironmentConfig = AppServerEnvironmentSnapshot;
@@ -79,6 +171,7 @@ export type LocalAppServerHostConfig = {
   nativeWriterFenceDirectory?: string;
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
+  nativeHostBroker?: NativeHostBrokerConfiguration;
 };
 
 export type LocalAppServerStartMessage = {
@@ -90,4 +183,5 @@ export type LocalAppServerStartMessage = {
   nativeWriterFenceDirectory?: string;
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
+  nativeHostBroker?: NativeHostBrokerConfiguration;
 };

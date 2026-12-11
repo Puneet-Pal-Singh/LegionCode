@@ -13,6 +13,7 @@ import {
   type JsonRecord,
   type ProtocolError,
   type ResumeWorkspaceUnavailableReason,
+  type Run,
   type RunAttemptId,
   type ThreadId,
   type ToolCallId,
@@ -76,7 +77,7 @@ export interface RuntimeLifecycleCoordinatorOptions extends LifecycleIdentity {
   readonly revisionOfTurnId?: TurnId;
   readonly continuationOfTurnId?: TurnId;
   readonly originalPromptId?: string;
-  readonly executionCapability?: "repository" | "conversation";
+  readonly executionCapability?: Run["executionCapability"];
 }
 
 interface EventFields {
@@ -1200,11 +1201,18 @@ export class RuntimeLifecycleCoordinator {
     readonly itemId: ItemId;
     readonly requestId: string;
     readonly reason: "native_rejected" | "native_cancelled";
-  }): Promise<void> {
+  }, preserveSettled = false): Promise<void> {
     await this.enqueue(async () => {
+      const itemStatus = this.itemStatuses[input.itemId];
       if (input.requestType === "approval") {
         const approvalId = input.requestId as ApprovalId;
-        if (this.approvalItems[approvalId] !== input.itemId || this.approvalStatuses[approvalId] !== "pending")
+        const matches = this.approvalItems[approvalId] === input.itemId;
+        const status = this.approvalStatuses[approvalId];
+        if (
+          preserveSettled && matches && status && status !== "pending" &&
+          itemStatus === (status === "approved" ? "completed" : "declined")
+        ) return;
+        if (!matches || status !== "pending" || itemStatus !== "active")
           throw new LifecycleTransitionError("item", "inactive", "cancelled", "Native withdrawal does not match a pending approval");
         await this.emit({ type: "approval.decided", itemId: input.itemId, approvalId,
           payload: { status: "cancelled", decidedBy: null, reason: "Native request withdrawn" } });
@@ -1212,7 +1220,14 @@ export class RuntimeLifecycleCoordinator {
         await this.settleItem(input.itemId, "declined", { reason: "Native request withdrawn" });
         await this.changeBlocking(this.selectPendingBlocking());
       } else {
-        if (this.userInputItems[input.requestId] !== input.itemId || this.userInputStatuses[input.requestId] !== "pending" || this.itemStatuses[input.itemId] !== "active")
+        const matches = this.userInputItems[input.requestId] === input.itemId;
+        const status = this.userInputStatuses[input.requestId];
+        if (
+          preserveSettled && matches &&
+          ((status === "responded" && itemStatus === "completed") ||
+            (status === "cancelled" && (itemStatus === "interrupted" || itemStatus === "failed")))
+        ) return;
+        if (!matches || status !== "pending" || itemStatus !== "active")
           throw new LifecycleTransitionError("item", "inactive", "cancelled", "Native withdrawal does not match a pending question");
         await this.emit({ type: "request.resolved", itemId: input.itemId, requestId: input.requestId,
           payload: { status: "cancelled", reason: input.reason } });

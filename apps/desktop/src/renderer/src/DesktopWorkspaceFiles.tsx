@@ -1,69 +1,266 @@
-import { SharedFileExplorer, type FileExplorerReadPort } from "@legioncode/client-ui";
+import {
+  WorkspaceContentView,
+  type FileExplorerReadPort,
+} from "@legioncode/client-ui";
+import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
+import { DesktopWorkspaceFileSearch } from "./DesktopWorkspaceFileSearch";
+import { DesktopVirtualFileTree } from "./DesktopVirtualFileTree";
+import type { DesktopRightPanelControls } from "./DesktopRightPanel";
+import type { ReactNode } from "react";
+import { RotateCw } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
-import type { WorkspaceId } from "@repo/platform-protocol";
-import { useCallback, useEffect, useState } from "react";
+import type { LocalWorkspaceGrant, WorkspaceId } from "@repo/platform-protocol";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 
-type FilesClient = Pick<AppServerClient, "listWorkspaceFiles" | "readWorkspaceFile">;
+const CodePreview = lazy(async () => ({
+  default: (await import("./DesktopDiffSurface")).DesktopCodePreview,
+}));
+
+const FILE_RAIL_MIN_WIDTH = 136;
+
+type FilesClient = Pick<
+  AppServerClient,
+  "listWorkspaceFiles" | "readWorkspaceFile" | "listWorkspaceFileMentions"
+>;
 export interface DesktopWorkspaceFilesProps {
   client: FilesClient;
   workspaceId: WorkspaceId | null;
+  workspaceName: string;
+  grantedAt: LocalWorkspaceGrant["grantedAt"];
+  readiness: LocalWorkspaceGrant["readiness"];
   availability: { available: true } | { available: false; reason: string };
+  controls: DesktopRightPanelControls;
+  onRefresh: () => void;
 }
 
-export function DesktopWorkspaceFiles({ client, workspaceId, availability }: DesktopWorkspaceFilesProps) {
-  if (!workspaceId) return <p role="status">Choose a folder and grant access to browse files.</p>;
-  if (!availability.available) return <p role="status">Workspace files unavailable: {availability.reason}</p>;
-  return <WorkspaceFiles key={workspaceId} client={client} workspaceId={workspaceId} />;
-}
-
-function WorkspaceFiles({ client, workspaceId }: { client: FilesClient; workspaceId: WorkspaceId }) {
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const listFiles: FileExplorerReadPort = useCallback(async (path, cursor, signal) => {
-    if (cursor !== null && typeof cursor !== "string") throw new Error("Invalid native directory cursor");
-    signal.throwIfAborted();
-    const page = await client.listWorkspaceFiles({ workspaceId, path, cursor });
-    signal.throwIfAborted();
-    return {
-      entries: page.entries.map((entry) => ({
-        name: entry.name, path: entry.path, type: entry.kind, unavailableReason: entry.unavailableReason ? "Reserved workspace path" : undefined,
-      })),
-      nextCursor: page.nextCursor,
-    };
-  }, [client, workspaceId]);
+export function DesktopWorkspaceFiles({
+  client,
+  workspaceId,
+  availability,
+  workspaceName,
+  grantedAt,
+  readiness,
+  controls,
+  onRefresh,
+}: DesktopWorkspaceFilesProps) {
+  if (!workspaceId || !availability.available)
+    return (
+      <UnavailableFiles
+        controls={controls}
+        reason={
+          !workspaceId
+            ? "Choose a folder and grant access to browse files."
+            : !availability.available
+              ? `Workspace files unavailable: ${availability.reason}`
+              : ""
+        }
+      />
+    );
   return (
-    <div className="flex min-h-0 flex-col gap-3">
-      <SharedFileExplorer scopeKey={workspaceId} enabled listFiles={listFiles} onFileClick={setSelectedPath} showFilter />
-      {selectedPath ? <FilePreview key={selectedPath} client={client} workspaceId={workspaceId} path={selectedPath} /> : null}
+    <WorkspaceFiles
+      key={workspaceId}
+      client={client}
+      workspaceId={workspaceId}
+      workspaceName={workspaceName}
+      grantedAt={grantedAt}
+      readiness={readiness}
+      controls={controls}
+      onRefresh={onRefresh}
+    />
+  );
+}
+
+function WorkspaceFiles({
+  client,
+  workspaceId,
+  workspaceName,
+  grantedAt,
+  readiness,
+  controls,
+  onRefresh,
+}: {
+  client: FilesClient;
+  workspaceId: WorkspaceId;
+  workspaceName: string;
+  grantedAt: LocalWorkspaceGrant["grantedAt"];
+  readiness: LocalWorkspaceGrant["readiness"];
+  controls: DesktopRightPanelControls;
+  onRefresh: () => void;
+}) {
+  const [localFilter, setLocalFilter] = useState("");
+  const filter = controls.fileFilter ?? { query: localFilter, onChange: setLocalFilter };
+  const selectedPath = controls.selectedPath;
+  const filesOpen = controls.isFilesOpen;
+  const toggleFiles = controls.onToggleFiles;
+  const listFiles: FileExplorerReadPort = useCallback(
+    async (path, cursor, signal) => {
+      if (cursor !== null && typeof cursor !== "string")
+        throw new Error("Invalid native directory cursor");
+      signal.throwIfAborted();
+      const page = await client.listWorkspaceFiles({
+        workspaceId,
+        path,
+        cursor,
+      });
+      signal.throwIfAborted();
+      return {
+        entries: page.entries.map((entry) => ({
+          name: entry.name,
+          path: entry.path,
+          type: entry.kind,
+          unavailableReason: entry.unavailableReason
+            ? "Reserved workspace path"
+            : undefined,
+        })),
+        nextCursor: page.nextCursor,
+      };
+    },
+    [client, workspaceId],
+  );
+  return (
+    <FilePreview
+      client={client}
+      workspaceId={workspaceId}
+      workspaceName={workspaceName}
+      path={selectedPath}
+      filesOpen={filesOpen}
+      onToggleFiles={toggleFiles}
+      onRefresh={onRefresh}
+      tree={
+        <div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
+          <DesktopVirtualFileTree listFiles={listFiles} query={filter.query} onQueryChange={filter.onChange}
+            onFileClick={controls.onSelectFile}
+            searchResults={<DesktopWorkspaceFileSearch client={client} workspace={{ workspaceId, grantedAt, readiness }}
+              query={filter.query} onSelect={controls.onSelectFile} />} />
+        </div>
+      }
+    />
+  );
+}
+
+function UnavailableFiles({
+  controls,
+  reason,
+}: {
+  controls: DesktopRightPanelControls;
+  reason: string;
+}) {
+  const filesOpen = controls.isFilesOpen;
+  const onToggleFiles = controls.onToggleFiles;
+  return (
+    <div className="desktop-sidebar-files h-full min-h-0">
+      <WorkspaceContentView
+        selectedFile={null}
+        selectedDiff={null}
+        isLoading={false}
+        filesOpen={filesOpen}
+        onToggleFiles={onToggleFiles}
+        railPlacement="inline"
+        filesRailMinWidth={FILE_RAIL_MIN_WIDTH}
+        filesRail={<p role="status" className="p-3 text-xs text-zinc-400">{reason}</p>}
+      />
     </div>
   );
 }
 
-type PreviewRead = { client: FilesClient } & (
+type PreviewRead = { client: FilesClient; path: string | null } & (
   | { status: "loading" }
   | { status: "error"; message: string }
   | { status: "ready"; output: string; isBinary: boolean }
 );
-function FilePreview({ client, workspaceId, path }: { client: FilesClient; workspaceId: WorkspaceId; path: string }) {
-  const [read, setRead] = useState<PreviewRead>({ client, status: "loading" });
+function FilePreview({
+  client,
+  workspaceId,
+  workspaceName,
+  path,
+  filesOpen,
+  onToggleFiles,
+  onRefresh,
+  tree,
+}: {
+  client: FilesClient;
+  workspaceId: WorkspaceId;
+  workspaceName: string;
+  path: string | null;
+  filesOpen: boolean;
+  onToggleFiles: () => void;
+  onRefresh: () => void;
+  tree: ReactNode;
+}) {
+  const [read, setRead] = useState<PreviewRead>({
+    client,
+    path,
+    status: "loading",
+  });
   useEffect(() => {
     let active = true;
-    setRead({ client, status: "loading" });
-    void client.readWorkspaceFile({ workspaceId, path }).then((result) => {
-      if (active) setRead({ client, status: "ready", ...result });
-    }).catch((error: unknown) => {
-      if (active) setRead({ client, status: "error", message: error instanceof Error ? error.message : "Workspace file could not be read." });
-    });
-    return () => { active = false; };
+    setRead({ client, path, status: "loading" });
+    if (path === null)
+      return () => {
+        active = false;
+      };
+    void client
+      .readWorkspaceFile({ workspaceId, path })
+      .then((result) => {
+        if (active) setRead({ client, path, status: "ready", ...result });
+      })
+      .catch((error: unknown) => {
+        if (active)
+          setRead({
+            client,
+            path,
+            status: "error",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Workspace file could not be read.",
+          });
+      });
+    return () => {
+      active = false;
+    };
   }, [client, workspaceId, path]);
+  const currentRead =
+    read.client === client && read.path === path ? read : null;
+  const ready = currentRead?.status === "ready" ? currentRead : null;
   return (
-    <section aria-label="Current workspace file preview" className="min-w-0 border-t border-zinc-800 pt-3">
-      <h3 className="break-all font-mono text-xs text-zinc-300">{path}</h3>
-      <p className="my-2 text-xs text-zinc-500">Current workspace content; separate from saved turn review.</p>
-      {read.client !== client || read.status === "loading" ? <p role="status">Loading file…</p>
-        : read.status === "error" ? <p role="alert">{read.message}</p>
-        : read.isBinary ? <p role="status">Binary file content is not displayed.</p>
-        : read.output === "" ? <p role="status">Empty file.</p>
-        : <pre className="max-h-96 overflow-auto whitespace-pre text-xs text-zinc-300">{read.output}</pre>}
-    </section>
+    <div className="desktop-sidebar-files h-full min-h-0">
+      <WorkspaceContentView
+        selectedFile={
+          path && ready && !ready.isBinary
+            ? { path, content: ready.output }
+            : null
+        }
+        selectedDiff={null}
+        pathOverride={path ?? undefined}
+        workspaceName={workspaceName}
+        primaryFileActions={path && ready ? <DesktopFileOpenActions key={path} file={{ workspaceId, path }} /> : undefined}
+        isLoading={
+          path !== null && (!currentRead || currentRead.status === "loading")
+        }
+        error={currentRead?.status === "error" ? currentRead.message : null}
+        filesOpen={filesOpen}
+        onToggleFiles={onToggleFiles}
+        railPlacement="inline"
+        inlineFileActions
+        keepFilesRailMounted
+        renderCodePreview={(file, wordWrap) => (
+          <Suspense fallback={<p role="status" className="p-4 text-sm text-zinc-400">Loading code…</p>}>
+            <CodePreview key={file.path} path={file.path} content={file.content} wordWrap={wordWrap} />
+          </Suspense>
+        )}
+        filesRailMinWidth={FILE_RAIL_MIN_WIDTH}
+        filesRail={tree}
+        openActions={<button type="button" className="desktop-sidebar-tab-action"
+          aria-label="Refresh files" title="Refresh files" onClick={onRefresh}><RotateCw size={16} /></button>}
+        contentOverride={
+          ready?.isBinary ? (
+            <p role="status" className="p-4 text-sm text-zinc-400">
+              Binary file content is not displayed.
+            </p>
+          ) : undefined
+        }
+      />
+    </div>
   );
 }
