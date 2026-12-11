@@ -1,3 +1,5 @@
+import { DesktopSkillsSettings } from "./DesktopSkillsSettings";
+import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import {
   SharedSettingsDialog,
   ComposerSettingsSection,
@@ -29,6 +31,7 @@ interface Props {
   onClose: () => void;
   client: AppServerClient | null;
   ready: boolean;
+  skillsWorkspace: LocalWorkspaceGrant | null;
   harnessScope:
     | (NonNullable<HarnessConnectionSettingsProps["scope"]> & {
         client: AppServerClient;
@@ -48,6 +51,7 @@ export function DesktopSettingsDialog({
   onClose,
   client,
   ready,
+  skillsWorkspace,
   harnessScope,
   initialSection = "general",
   providerDialogVariant,
@@ -156,6 +160,7 @@ export function DesktopSettingsDialog({
               />
             </>
           }
+          skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
           archivedContent={
             <DesktopArchivedSettings
               client={client}

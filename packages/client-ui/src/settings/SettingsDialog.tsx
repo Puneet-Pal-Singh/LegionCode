@@ -8,6 +8,7 @@ import {
 } from "@repo/shared-types";
 import {
   Archive,
+  BookOpen,
   ArrowLeft,
   Cable,
   CheckCircle2,
@@ -43,6 +44,7 @@ export type SettingsSection =
   | "agents"
   | "models"
   | "archived"
+  | "skills"
   | "hooks";
 type SettingsPage = Exclude<SettingsSection, "agents">;
 
@@ -58,6 +60,7 @@ export interface SharedSettingsDialogProps {
   agentConnections?: ReactNode;
   composerSettings?: ReactNode;
   archivedContent?: ReactNode;
+  skillsContent?: ReactNode;
   hooksContent?: ReactNode;
   generalScopeDescription?: string;
 }
@@ -83,6 +86,7 @@ export function SharedSettingsDialog({
   agentConnections,
   composerSettings,
   archivedContent,
+  skillsContent,
   hooksContent,
   generalScopeDescription,
 }: SharedSettingsDialogProps): React.ReactElement | null {
@@ -342,6 +346,7 @@ export function SharedSettingsDialog({
           <SettingsNavSection
             label="Coding"
             items={[
+              ...(skillsContent ? [{ id: "skills" as const, label: "Skills", icon: <BookOpen size={16} /> }] : []),
               { id: "hooks", label: "Hooks", icon: <Cable size={16} /> },
             ]}
             activeSection={activeSection}
@@ -367,6 +372,7 @@ export function SharedSettingsDialog({
                   ? "Providers"
                   : activeSection === "models"
                     ? "Models"
+                    : activeSection === "skills" ? "Skills"
                     : "Hooks"}
           </h2>
           {visibleError ? (
@@ -386,6 +392,7 @@ export function SharedSettingsDialog({
           ) : null}
 
           {activeSection === "archived" ? archivedContent : null}
+          {activeSection === "skills" ? skillsContent : null}
 
           {isProviderSection && (
             <SavedProviderAccess access={provider.savedProviderAccess} />

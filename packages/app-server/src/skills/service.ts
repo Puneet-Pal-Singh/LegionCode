@@ -31,6 +31,7 @@ export class LocalSkills {
       const binding = await this.workspaces.bindForFilesystem(params.workspaceId);
       try {
         if (binding.workspace.grantedAt !== params.grantedAt) throw new Error("Workspace grant changed");
+        if (params.action === "list" && params.refresh) this.cache = undefined;
         return await this.withCatalog(binding, binding.signal, async ({ skills, incomplete, load }) => {
           if (params.action === "preview") {
             return { skills, incomplete, preview: (await load(params.name)).slice(0, 8192) };
