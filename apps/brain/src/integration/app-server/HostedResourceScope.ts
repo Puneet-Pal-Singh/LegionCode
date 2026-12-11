@@ -89,7 +89,7 @@ export async function resolveHostedResourceScope(
     correlationId,
     () =>
       withWorkspaceRepository(env, async (repository) =>
-        (await repository.listWorkspaces(userId)).some(
+        (await repository.listWorkspaces(userId, workspaceId)).some(
           ({ workspace }) =>
             workspace.id === workspaceId &&
             workspace.userId === userId &&
