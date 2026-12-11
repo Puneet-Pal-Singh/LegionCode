@@ -19,6 +19,20 @@ const packageMembers = [
   "package/README.md",
 ] as const;
 
+/** Only Main resolves the prepared slot. The privileged installer repins its own copy. */
+export async function resolvePreparedCodexExecutable(userData: string): Promise<string | undefined> {
+  if (process.platform !== "darwin" || process.arch !== "arm64") return undefined;
+  const root = join(await realpath(userData), "codex-runtimes", `${codexRuntime.version}-darwin-arm64`);
+  try {
+    await lstat(root);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  await verifyRuntime(root, AbortSignal.timeout(30_000));
+  return join(root, "bin", "codex");
+}
+
 // Download and unpack only the approved release into this app's runtime
 // directory. Protected execution and account custody remain separate.
 export async function prepareLocalCodexRuntime(

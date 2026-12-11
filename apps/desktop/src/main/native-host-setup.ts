@@ -28,6 +28,7 @@ type NativeHostSetupDependencies = {
   readonly bridgePath: string;
   readonly inspectorPath: string;
   readonly namespacePath: string;
+  readonly resolvePreparedCodex?: () => Promise<string | undefined>;
   readonly getWindow: () => BrowserWindow | undefined;
   readonly canContinue: () => boolean;
   readonly stopLocalRuntime: () => Promise<void>;
@@ -130,11 +131,13 @@ export class DesktopNativeHostSetup {
       namespace = await open(options.namespacePath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       this.namespace = namespace;
       const actorUid = await this.assertNamespace(namespace);
+      const codexSource = await options.resolvePreparedCodex?.();
       this.continueBeforeEffect();
       canRecoverStoppedRuntime = false;
       effectsMayExist = true;
       const permit = await runNativeHostConfigure({
         installerPath: INSTALLED_INSTALLER, actorUid, namespacePath: options.namespacePath, nodePath, npmDirectory,
+        ...(codexSource === undefined ? {} : { codexSource }),
       });
       // The positive configure receipt closes that original invocation. No
       // qualification resource exists until this owner actually dispatches Start.

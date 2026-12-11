@@ -19,11 +19,11 @@ const configureFailures = new Map<number, string>([
 // by AppleScript; neither the renderer nor selected paths supply script source.
 const CONFIGURE_SCRIPT = `on run argv
   set argumentCount to count of argv
-  if argumentCount is not 6 and argumentCount is not 5 then error "Invalid native setup invocation"
+  if argumentCount is not 7 and argumentCount is not 6 and argumentCount is not 5 then error "Invalid native setup invocation"
   if (item 1 of argv) is not "/Library/PrivilegedHelperTools/dev.legioncode.desktop.native-host-installer" then error "Invalid native setup helper"
   set operationName to item 2 of argv
   if operationName is "--configure" then
-    if argumentCount is not 6 then error "Invalid native configure invocation"
+    if argumentCount is not 6 and argumentCount is not 7 then error "Invalid native configure invocation"
   else if operationName is "--reauthorize" then
     if argumentCount is not 5 then error "Invalid native reauthorization invocation"
   else
@@ -76,15 +76,17 @@ export async function runNativeHostToolchainInspection(
 }
 
 export async function runNativeHostConfigure(
-  input: ToolchainSelection & Readonly<{ actorUid: number; namespacePath: string }>,
+  input: ToolchainSelection & Readonly<{ actorUid: number; namespacePath: string; codexSource?: string }>,
 ): Promise<{ setupPermitId: string }> {
   let selection: ToolchainSelection;
   let actorUid: number;
   let namespacePath: string;
+  let codexSource: string | undefined;
   try {
     selection = captureToolchain(input);
     actorUid = input.actorUid;
     namespacePath = capturePath(input.namespacePath);
+    codexSource = input.codexSource === undefined ? undefined : capturePath(input.codexSource);
     if (process.platform !== "darwin" || selection.installerPath !== INSTALLED_INSTALLER ||
         !Number.isSafeInteger(actorUid) || actorUid < 1 || actorUid > 4_294_967_294) {
       throw new Error("Invalid native setup selection");
@@ -95,6 +97,7 @@ export async function runNativeHostConfigure(
   const output = await invoke("/usr/bin/osascript", [
     "-e", CONFIGURE_SCRIPT, "--", selection.installerPath, "--configure",
     String(actorUid), namespacePath, selection.nodePath, selection.npmDirectory,
+    ...(codexSource === undefined ? [] : [codexSource]),
   ], true);
   // do shell script strips its result's final newline; osascript prints one.
   // Accept only that receipt and, at most, one additional output newline.

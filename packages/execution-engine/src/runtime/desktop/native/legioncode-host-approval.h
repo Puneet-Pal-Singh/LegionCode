@@ -3,6 +3,11 @@
 #include "legioncode-host-contract.h"
 #include <stddef.h>
 #define LC_HOST_ENV_EXECUTABLE "/usr/bin/env"
+/* Exact Darwin arm64 runtime pin from harness-codex/src/runtime-manifest.json. */
+#define LC_HOST_CODEX_PATH "/Library/Application Support/LegionCode/NativeExecution/toolchain/codex"
+#define LC_HOST_CODEX_VERSION "0.167.0"
+#define LC_HOST_CODEX_SIZE 270815376U
+#define LC_HOST_CODEX_SHA "030316ecfbb41f4e7946e584b0063ef333b7a36cd312ba349f2f6869e39b62cc"
 
 typedef struct { uid_t uid; gid_t gid; uuid_t guid; } lc_host_principal;
 typedef struct {
@@ -14,7 +19,7 @@ typedef struct {
   SecRequirementRef bundle_requirement, bridge_requirement;
   lc_host_principal principals[LC_HOST_MAX_PRINCIPALS];
   size_t principal_count;
-  bool qualified, platform_matches, setup_authorized, reauthorization_sealed;
+  bool qualified, platform_matches, setup_authorized, reauthorization_sealed, codex_installed;
   char setup_permit_id[65], writer_namespace_path[PATH_MAX];
   lc_host_file_identity writer_namespace;
   unsigned char manifest_sha256[32];
@@ -196,6 +201,25 @@ static inline bool lc_host_setup_authorization(lc_host_approval *out) {
   if (!nonzero) return false;
   out->setup_authorized = version == 2; return true;
 }
+static inline bool lc_host_codex_bytes_valid(const char *path) {
+  int fd = lc_host_open_protected(path, false); struct stat st;
+  if (fd < 0) return false;
+  bool okay = !fstat(fd, &st) && st.st_uid == 0 && st.st_gid == 0 && st.st_nlink == 1 &&
+    (st.st_mode & 07777) == 0555 && st.st_size == LC_HOST_CODEX_SIZE &&
+    lc_host_sha_file(path, LC_HOST_CODEX_SHA);
+  return close(fd) == 0 && okay;
+}
+static inline bool lc_host_codex_installation_matches(const lc_host_approval *approval) {
+  CFTypeRef entry = CFDictionaryGetValue(approval->manifest, CFSTR("CodexInstallation"));
+  char path[PATH_MAX], version[32], digest[65], generation[65]; uint32_t size;
+  return entry && CFGetTypeID(entry) == CFDictionaryGetTypeID() && CFDictionaryGetCount(entry) == 5 &&
+    lc_host_text(CFDictionaryGetValue(entry, CFSTR("Path")), path, sizeof(path)) && !strcmp(path, LC_HOST_CODEX_PATH) &&
+    lc_host_text(CFDictionaryGetValue(entry, CFSTR("Version")), version, sizeof(version)) && !strcmp(version, LC_HOST_CODEX_VERSION) &&
+    lc_host_number(CFDictionaryGetValue(entry, CFSTR("Size")), &size) && size == LC_HOST_CODEX_SIZE &&
+    lc_host_text(CFDictionaryGetValue(entry, CFSTR("SHA256")), digest, sizeof(digest)) && !strcmp(digest, LC_HOST_CODEX_SHA) &&
+    lc_host_text(CFDictionaryGetValue(entry, CFSTR("PolicyGeneration")), generation, sizeof(generation)) &&
+    !strcmp(generation, approval->policy_generation) && lc_host_codex_bytes_valid(path);
+}
 static inline bool lc_host_load_approval(lc_host_approval *out) {
   memset(out, 0, sizeof(*out));
   int fd = lc_host_open_protected(LC_HOST_APPROVAL, false); struct stat st;
@@ -242,6 +266,10 @@ static inline bool lc_host_load_approval(lc_host_approval *out) {
   out->platform_matches = !sysctlbyname("kern.osrelease", kernel, &size, NULL, 0) &&
     memchr(kernel, 0, sizeof(kernel)) && !strcmp(kernel, out->kernel_release) && lc_host_bundle_valid(out);
   if (!lc_host_setup_authorization(out)) return false;
+  if (CFDictionaryContainsKey(values, CFSTR("CodexInstallation"))) {
+    out->codex_installed = lc_host_codex_installation_matches(out);
+    if (!out->codex_installed) return false;
+  }
   /* A manifest boolean is not sandbox/process/cleanup evidence. Only the
    * completed protected qualification receipt may authorize normal execution.
    * Each daemon starts unqualified; only this instance's actual setup runner

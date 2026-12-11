@@ -259,7 +259,8 @@ static int install_stage(void) {
 
 int main(int argc, char **argv) {
   if (argc == 5 && !strcmp(argv[1], "--reauthorize")) return install_reauthorize(argv[2], argv[3], argv[4]);
-  if (argc == 6 && !strcmp(argv[1], "--configure")) return install_configure(argv[2], argv[3], argv[4], argv[5]);
+  if ((argc == 6 || argc == 7) && !strcmp(argv[1], "--configure"))
+    return install_configure(argv[2], argv[3], argv[4], argv[5], argc == 7 ? argv[6] : NULL);
   if (argc == 4 && !strcmp(argv[1], "--inspect-toolchain")) {
     if (!getuid() || geteuid() != getuid()) return 77;
     uid_t actor = getuid();
