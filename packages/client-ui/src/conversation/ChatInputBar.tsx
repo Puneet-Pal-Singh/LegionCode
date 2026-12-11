@@ -131,7 +131,7 @@ function ChatInputBarView({
   composerPreferences = {
     plainTextComposer: true,
     sendShortcut: "enter",
-    followUpBehavior: "queue",
+    followUpBehavior: "steer",
   },
   renderModelPicker,
   providerNotice,
@@ -180,6 +180,12 @@ function ChatInputBarView({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [isFocused, setIsFocused] = useState(false);
+  const followUpRequest = useRef<symbol | null>(null);
+  const [sendingFollowUp, setSendingFollowUp] = useState(false);
+  useLayoutEffect(() => {
+    followUpRequest.current = null;
+    setSendingFollowUp(false);
+  }, [sessionId]);
   const unavailableDescriptionId = useId();
   const planDescriptionId = useId();
   useLayoutEffect(() => imageDraft.bindCapture(!isHidden && attachmentsAvailable, viewActive),
@@ -365,6 +371,10 @@ function ChatInputBarView({
       preferences: composerPreferences,
     });
     if (keyboardAction.type === "submit") {
+      if (e.repeat) {
+        e.preventDefault();
+        return;
+      }
       if (!submissionAvailable) {
         e.preventDefault();
         return;
@@ -397,12 +407,19 @@ function ChatInputBarView({
 
   const submitComposer = async (delivery?: ComposerDelivery) => {
     if (!submissionAvailable) return;
-    if (delivery && !onFollowUpSubmit) return;
+    if (followUpRequest.current || (delivery && !onFollowUpSubmit)) return;
     if (hasImageAttachments && hasReviewComments) {
       imageDraft.reportError(
         "Remove image attachments before sending selected review comments.",
       );
       return;
+    }
+    // Hold the send slot through acknowledgement, including image-only
+    // submissions where detaching the preview immediately empties the draft.
+    const request = delivery ? Symbol() : null;
+    if (request) {
+      followUpRequest.current = request;
+      setSendingFollowUp(true);
     }
     const detachedImages = hasImageAttachments
       ? imageDraft.detachForSubmit()
@@ -425,6 +442,11 @@ function ChatInputBarView({
       imageDraft.reportError(
         error instanceof Error ? error.message : "Message could not be sent.",
       );
+    } finally {
+      if (request && followUpRequest.current === request) {
+        followUpRequest.current = null;
+        setSendingFollowUp(false);
+      }
     }
   };
 
@@ -897,6 +919,7 @@ function ChatInputBarView({
                   canResume={submissionAvailable && canResume && !canSubmit}
                   onResume={onResume}
                   canSubmit={canSubmit}
+                  sendingFollowUp={sendingFollowUp}
                   canSendMessage={canSendMessage}
                   unavailableReason={hasInput && !showSubmissionUnavailableNotice ? unavailableReason : undefined}
                   canStop={shouldShowStop}
