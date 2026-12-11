@@ -297,7 +297,7 @@ export class KernelAgenticProvider implements ProviderPort {
           input,
           context,
           async (attemptContext) => {
-            const request = generateNativeProviderFinalRecovery(
+            return generateNativeProviderFinalRecovery(
               this.options.llmGateway,
               {
                 context: attemptContext,
@@ -320,13 +320,6 @@ export class KernelAgenticProvider implements ProviderPort {
                 signal: input.signal,
               },
             );
-            try {
-              await this.acknowledgeStagedThreadInputs(input);
-            } catch (error) {
-              await request.catch(() => undefined);
-              throw error;
-            }
-            return await request;
           },
         );
         const response = recovered;
@@ -339,7 +332,7 @@ export class KernelAgenticProvider implements ProviderPort {
           input,
           context,
           async (attemptContext) => {
-            const request = this.options.llmGateway.generateText({
+            return this.options.llmGateway.generateText({
               context: attemptContext,
               messages,
               system: buildAgenticLoopSystemPrompt({
@@ -375,13 +368,6 @@ export class KernelAgenticProvider implements ProviderPort {
               ),
               signal: input.signal,
             });
-            try {
-              await this.acknowledgeStagedThreadInputs(input);
-            } catch (error) {
-              await request.catch(() => undefined);
-              throw error;
-            }
-            return await request;
           },
         );
         responseUsage = response.usage;
@@ -389,6 +375,9 @@ export class KernelAgenticProvider implements ProviderPort {
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
         responseParts = response.parts ?? [];
       }
+      // A request promise can reject during credential resolution, before dispatch.
+      // Publish once, outside provider recovery, only after a successful response.
+      await this.acknowledgeStagedThreadInputs(input);
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
       assertSignalNotAborted(input.signal);
       this.stepsExecuted += 1;
