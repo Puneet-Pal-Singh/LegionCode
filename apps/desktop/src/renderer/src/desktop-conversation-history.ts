@@ -64,14 +64,17 @@ export async function readDesktopHistoryWindow(
       body.messagesWindow.turnIds.some((turnId) => !admissionsById.has(turnId)))) throw new Error("Saved message Turn selection changed");
     const latest = history.at(-1);
     assertCurrent();
+    // A fresh history page already contains complete, authorized admissions.
+    // Only a message-only continuation borrows admissions from a prior read.
+    // A latest page starts at the newest admission by construction.
     const [restored, lookahead] = await Promise.all([
-      latest ? client.getTurn(latest.turn.id) : null,
-      !continuation && admissionPage.nextCursor ? client.getThreadHistoryPage({
+      continuation && latest ? client.getTurn(latest.turn.id) : null,
+      !continuation && !request.latest && admissionPage.nextCursor ? client.getThreadHistoryPage({
         workspaceId: thread.workspaceId, threadId: thread.id, afterCursor: admissionPage.nextCursor, limit: 1, messageLimit: 1,
       }) : null,
     ]);
     assertCurrent();
-    if (latest) {
+    if (continuation && latest) {
       if (!restored) throw new Error("Saved history did not restore the latest turn");
       assertDesktopAdmissionScope(restored, thread);
       if (restored.turn.id !== latest.turn.id || restored.run.id !== latest.run.id || restored.runAttemptId !== latest.runAttemptId) {
@@ -89,7 +92,7 @@ export async function readDesktopHistoryWindow(
 }
 
 export function assertDesktopAdmissionScope(admission: TurnAdmission, thread: Thread): void {
-  if (admission.run.workspaceId !== thread.workspaceId || admission.run.threadId !== thread.id ||
+  if (admission.run.userId !== thread.userId || admission.run.workspaceId !== thread.workspaceId || admission.run.threadId !== thread.id ||
     admission.turn.threadId !== thread.id || admission.turn.runId !== admission.run.id) {
     throw new Error("Local admission does not belong to the selected thread");
   }
