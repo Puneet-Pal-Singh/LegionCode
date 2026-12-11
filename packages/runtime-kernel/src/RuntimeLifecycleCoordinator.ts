@@ -1244,8 +1244,25 @@ export class RuntimeLifecycleCoordinator {
     });
   }
 
-  async complete(output: string, itemId: ItemId, canComplete: () => boolean = () => true): Promise<void> {
-    await this.enqueue(async () => this.completeNow(output, itemId, canComplete));
+  async complete(
+    output: string,
+    itemId: ItemId,
+    canComplete: () => boolean = () => true,
+    beforeSettlement?: () => Promise<void>,
+  ): Promise<void> {
+    if (beforeSettlement) {
+      // Leave the answer active while the workspace settles. Snapshot events
+      // and Stop need this same queue, so never hold it across that work.
+      await this.enqueue(() => this.publishAnswer(output, itemId, canComplete));
+      await beforeSettlement();
+    }
+    await this.enqueue(async () => {
+      if (!beforeSettlement) await this.publishAnswer(output, itemId, canComplete);
+      this.assertCompletionAllowed(canComplete);
+      await this.settleItem(itemId, "completed", { result: { output } });
+      this.assertCompletionAllowed(canComplete);
+      await this.settleTurn({ status: "completed" });
+    });
   }
 
   async acceptThreadInput(input: {
@@ -1325,7 +1342,7 @@ export class RuntimeLifecycleCoordinator {
     return appliedSequence;
   }
 
-  private async completeNow(output: string, itemId: ItemId, canComplete: () => boolean): Promise<void> {
+  private async publishAnswer(output: string, itemId: ItemId, canComplete: () => boolean): Promise<void> {
     this.assertCompletionAllowed(canComplete);
     await this.startItem(itemId, "assistant_message", {});
     for (const delta of splitLifecycleOutput(output)) {
@@ -1335,9 +1352,6 @@ export class RuntimeLifecycleCoordinator {
         payload: { phase: "final_answer", delta },
       });
     }
-    await this.settleItem(itemId, "completed", { result: { output } });
-    this.assertCompletionAllowed(canComplete);
-    await this.settleTurn({ status: "completed" });
   }
 
   private assertCompletionAllowed(canComplete: () => boolean): void {

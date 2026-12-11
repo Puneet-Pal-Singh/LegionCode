@@ -413,16 +413,14 @@ export class RuntimeKernel {
           "turn was interrupted before successful settlement",
         );
       }
-      if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
-        await this.awaitGuardedQuiescence(turn.id);
-        prepared.executionSignal.throwIfAborted();
-      }
-      await this.settleArtifacts(turn.id, lifecycle, artifacts);
-      // Snapshot capture awaits filesystem/Git work. Stop may have been accepted
-      // during that await; revalidate before entering terminal arbitration.
-      prepared.executionSignal.throwIfAborted();
-      if (prepared.delegated) await prepared.delegated.requireQuiescence();
-      await lifecycle.complete(result.output, result.finalItemId, () => !prepared.executionSignal.aborted);
+      // Native output is fixed by reserveCompletion. Delegated output still
+      // requires the harness to quiesce before its final item can be published.
+      const publishBeforeCapture = !prepared.delegated && artifacts !== null;
+      if (!publishBeforeCapture) await this.settleWorkspace(prepared);
+      await lifecycle.complete(
+        result.output, result.finalItemId, () => !prepared.executionSignal.aborted,
+        publishBeforeCapture ? () => this.settleWorkspace(prepared) : undefined,
+      );
       return {
         status: result.status,
         output: result.output,
@@ -1106,6 +1104,18 @@ export class RuntimeKernel {
       }
       throw new RuntimeLifecycleSettlementError("failed", settlementError);
     }
+  }
+
+  private async settleWorkspace(prepared: PreparedTurn): Promise<void> {
+    const { turn, lifecycle, artifacts, executionSignal, delegated } = prepared;
+    executionSignal.throwIfAborted();
+    if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
+      await this.awaitGuardedQuiescence(turn.id);
+      executionSignal.throwIfAborted();
+    }
+    await this.settleArtifacts(turn.id, lifecycle, artifacts);
+    executionSignal.throwIfAborted();
+    if (delegated) await delegated.requireQuiescence();
   }
 
   private async settleArtifacts(
