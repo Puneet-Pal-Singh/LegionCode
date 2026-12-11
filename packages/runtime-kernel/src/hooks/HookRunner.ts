@@ -55,6 +55,8 @@ export class HookRunner {
     request: HookRequestByEventName[EventName],
     options: RunHooksOptions,
   ): Promise<HookRunResult<EventName>> {
+    const enabled = this.dependencies.registry.enabledFor(eventName);
+    if (!enabled.length) return { eventName, handlers: [] };
     const validatedRequest = parseRequest(eventName, request);
     const triggerEventId = EventIdSchema.parse(options.triggerEventId);
     await this.dependencies.scopeAuthorizer.assertAuthorized(
@@ -62,7 +64,7 @@ export class HookRunner {
     );
     const handlers: HookHandlerRunResult<EventName>[] = [];
 
-    for (const definition of this.dependencies.registry.enabledFor(eventName)) {
+    for (const definition of enabled) {
       if (options.signal?.aborted) break;
       const result = await this.runHandler(
         eventName,

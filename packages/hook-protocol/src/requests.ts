@@ -88,6 +88,8 @@ export const StopRequestSchema = z
   .object({
     context: HookRuntimeContextSchema,
     stopReason: StopReasonSchema,
+    finalAnswer: z.string().optional(),
+    changedFiles: z.array(z.string().max(2048)).max(4000).optional(),
     latestRunSummaryRef: z.string().min(1).max(2_048).nullable(),
     changedFilesRef: z.string().min(1).max(2_048).nullable(),
     pendingApprovalsRef: z.string().min(1).max(2_048).nullable(),
