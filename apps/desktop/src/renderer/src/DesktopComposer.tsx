@@ -2,9 +2,9 @@ import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding 
 import {
   ChatErrorNotice,
   ChatInputBar,
-  ControlledReasoningEffortPicker,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
+  type ModelPickerHarness,
 } from "@legioncode/client-ui";
 import {
   type LocalWorkspaceGrant,
@@ -64,6 +64,7 @@ export interface DesktopComposerProps {
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
+  harnesses?: readonly ModelPickerHarness[];
   providerRevision: number;
   configurationOptions: LocalTurnConfigurationOptions | null;
   initialConfiguration: LocalTurnConfiguration | null;
@@ -112,6 +113,7 @@ function ThreadComposer({
   onConnectProvider,
   onManageAgents,
   onManageModels,
+  harnesses,
   providerRevision,
   configurationOptions,
   initialConfiguration,
@@ -300,31 +302,27 @@ function ThreadComposer({
           isHidden || !showNativeRoute
             ? undefined
             : (onModelSwitchWarning) => (
-                <>
-                  <DesktopModelPicker
-                    controls={modelPicker}
-                    selectionOverride={pendingSelection ?? undefined}
-                    disabled={configurationLocked}
-                    onModelSwitchWarning={onModelSwitchWarning}
-                    onConnectProvider={onConnectProvider}
-                    onManageAgents={onManageAgents}
-                    onManageModels={onManageModels}
-                  />
-                  {showReasoningPicker && reasoningKey ? (
-                    <ControlledReasoningEffortPicker
-                      selectionKey={reasoningKey}
-                      efforts={reasoningEfforts}
-                      value={visibleEffort ?? "default"}
-                      disabled={configurationLocked || modelPicker.saving}
-                      onChange={(effort) => updateDraft((current) => ({
-                        ...current,
-                        configurationTouched: true,
-                        reasoning: effort === "default" ? undefined : { modelKey: reasoningKey, effort },
-                      }))}
-                    />
-                  ) : null}
-                </>
-              )
+              <DesktopModelPicker
+                controls={modelPicker}
+                selectionOverride={pendingSelection ?? undefined}
+                disabled={configurationLocked}
+                onModelSwitchWarning={onModelSwitchWarning}
+                onConnectProvider={onConnectProvider}
+                onManageAgents={onManageAgents}
+                onManageModels={onManageModels}
+                harnesses={harnesses}
+                reasoning={showReasoningPicker && reasoningKey ? {
+                  efforts: reasoningEfforts,
+                  value: visibleEffort ?? "default",
+                  disabled: configurationLocked || modelPicker.saving,
+                  onChange: (effort) => updateDraft((current) => ({
+                    ...current,
+                    configurationTouched: true,
+                    reasoning: effort === "default" ? undefined : { modelKey: reasoningKey, effort },
+                  })),
+                } : undefined}
+              />
+            )
         }
         providerNotice={pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>

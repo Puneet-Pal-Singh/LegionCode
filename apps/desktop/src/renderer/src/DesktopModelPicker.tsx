@@ -1,6 +1,8 @@
 import {
   ModelPickerPopover,
+  type ModelPickerHarness,
   type ModelPickerModel,
+  type ModelPickerReasoning,
 } from "@legioncode/client-ui";
 import type { LocalWorkspaceGrant, WorkspaceId } from "@repo/platform-protocol";
 import {
@@ -383,6 +385,8 @@ export function DesktopModelPicker({
   onModelSwitchWarning,
   disabled = false,
   selectionOverride,
+  reasoning,
+  harnesses,
 }: {
   controls: ReturnType<typeof useDesktopModelPicker>;
   onConnectProvider: () => void;
@@ -391,13 +395,17 @@ export function DesktopModelPicker({
   onModelSwitchWarning?: () => void;
   disabled?: boolean;
   selectionOverride?: NonNullable<Selection>;
+  reasoning?: ModelPickerReasoning;
+  harnesses?: readonly ModelPickerHarness[];
 }) {
   const { current } = controls;
   const selection = selectionOverride ?? controls.selection;
   return (
     <ModelPickerPopover
       policy={DESKTOP_PROVIDER_POLICY}
-      disabled={disabled || controls.saving}
+      disabled={disabled}
+      reasoning={reasoning}
+      harnesses={harnesses}
       catalog={current?.catalog ?? []}
       credentials={current?.credentials ?? []}
       providerModels={current?.models ?? {}}
