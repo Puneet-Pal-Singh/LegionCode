@@ -13,7 +13,6 @@ import {
   Search,
   Square,
   Terminal,
-  UsersRound,
   Wrench,
   ChevronDown,
   ChevronRight,
@@ -61,16 +60,7 @@ export function WorkflowTimeline({
     <div className="space-y-3" data-testid="workflow-tool-viewport">
       {segments.map((segment) =>
         segment.delegations ? (
-          <ActivityDisclosure
-            key={segment.key}
-            title={buildSegmentTitle(segment)}
-            active={false}
-            hasChildren
-            defaultExpanded
-            icon={UsersRound}
-          >
-            <ProviderDelegationRoster delegations={segment.delegations} />
-          </ActivityDisclosure>
+          <ProviderDelegationRoster key={segment.key} delegations={segment.delegations} />
         ) : activeTrace?.consumedSegmentKeys.includes(segment.key) ? null : (
           <WorkflowSegment
             key={segment.key}

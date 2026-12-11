@@ -3,6 +3,8 @@ import {
   groupToolActivity,
   type TurnWorkflowProjection,
 } from "@legioncode/sdk";
+import { providerAgents } from "./ProviderDelegationRoster.js";
+import { usePublishSubagents } from "./SubagentWorkspace.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
@@ -26,19 +28,20 @@ export function CanonicalWorkflowSurface({
   const terminal = projection.terminal;
   const [expanded, setExpanded] = useState(false);
   const now = useWorkflowClock(Boolean(terminal));
+  // A silent provider is not evidence that a child finished or is still active.
+  const reports = useMemo(() => terminal ? projection.delegations?.map((report) =>
+    report.status === "working" ? { ...report, status: "unknown" as const } : report,
+  ) : projection.delegations, [projection.delegations, terminal]);
+  const agents = useMemo(() => providerAgents(reports ?? []), [reports]);
+  usePublishSubagents(projection.turnId, agents);
   const segments = useMemo(
     () => {
-      // A provider may end the parent stream without sending a child terminal.
-      // Preserve the observation for replay but stop implying live progress.
-      const reports = terminal ? projection.delegations?.map((report) =>
-        report.status === "working" ? { ...report, status: "unknown" as const } : report,
-      ) : projection.delegations;
       const items = projection.nativeSubagentSpawnWorkerId && subagents
         ? projection.items.filter((item) => item.toolName !== "subagent_spawn" && item.toolName !== "subagent_wait")
         : projection.items;
       return groupToolActivity(items, projection.turnDiff, reports);
     },
-    [projection.items, projection.turnDiff, projection.delegations, terminal, projection.nativeSubagentSpawnWorkerId, subagents],
+    [projection.items, projection.turnDiff, reports, projection.nativeSubagentSpawnWorkerId, subagents],
   );
   const duration = formatTurnDuration(
     projection.startedAt,
