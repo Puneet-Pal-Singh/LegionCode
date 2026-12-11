@@ -43,6 +43,10 @@ export function useConversationLifecycleProjections(
   sessionId?: string,
 ): ConversationLifecycleProjections {
   const { user } = useAuth();
+  // The authenticated client changes when the account changes. A refreshed
+  // profile object for that same account must not restart the replay loop.
+  const account = useRef(user);
+  account.current = user;
   const { client, hasAuthenticatedOwner } = useAuthenticatedConversationLifecycleClient(injectedClient);
   const turnIdsKey = useMemo(() => [...new Set(turns.flatMap((turn) => {
     const parsed = TurnIdSchema.safeParse(turn.turnId);
@@ -62,8 +66,9 @@ export function useConversationLifecycleProjections(
       return;
     }
     const abortController = new AbortController();
-    const completed = user && sessionId && !injectedClient
-      ? settledTurnCache(user, JSON.stringify([user.id, sessionId])) : null;
+    const owner = account.current;
+    const completed = owner && sessionId && !injectedClient
+      ? settledTurnCache(owner, JSON.stringify([owner.id, sessionId])) : null;
     const ids = turnIdsKey.split("\u0000").map((id) => TurnIdSchema.parse(id)).reverse();
     // Reuse only immutable terminal snapshots still in this account's transcript.
     const retained = previous.current?.scope.client === client ? previous.current.projections : {};
@@ -94,7 +99,7 @@ export function useConversationLifecycleProjections(
       }
     })();
     return () => abortController.abort();
-  }, [client, hasAuthenticatedOwner, ownedReadScope, turnIdsKey, user, sessionId, injectedClient]);
+  }, [client, hasAuthenticatedOwner, ownedReadScope, turnIdsKey, sessionId, injectedClient]);
 
   // Before cleanup runs, an old completion can only write its captured scope.
   // Identical turn IDs never make another account's historical state visible.

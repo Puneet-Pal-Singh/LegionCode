@@ -64,7 +64,12 @@ export async function followConversationLifecycleProjection(
     projection = applyConversationLifecycleEvent(projection, event);
     if (following) input.onProjection(projection);
   }
-  if (!input.signal.aborted && projection.terminal) input.onStatus(null);
+  if (!input.signal.aborted && projection.terminal) {
+    // Finite readers can end at the saved terminal without a live handoff.
+    // Flush once at EOF so a historical approval is never shown in between.
+    if (!following) input.onProjection(projection);
+    input.onStatus(null);
+  }
 }
 
 /** Replay historical turns without turning an unsettled old turn into a poller. */
