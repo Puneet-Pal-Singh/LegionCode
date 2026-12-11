@@ -82,11 +82,13 @@ export {
   HookAuditProjectionError,
   applyHookAuditLifecycleEvent,
   buildHookSettingsAuditReadModel,
+  buildHookStats,
   createHookAuditProjection,
   projectHookAuditLifecycleEvent,
   replayHookAuditLifecycleEvents,
   type HookAuditProjectionState,
   type HookSettingsAuditReadModel,
+  type HookStatsReadModel,
 } from "./platform/hook-audit-projection.js";
 export {
   LifecycleEventSchema,
