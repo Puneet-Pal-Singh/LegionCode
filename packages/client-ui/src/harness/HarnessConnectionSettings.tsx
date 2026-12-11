@@ -45,7 +45,7 @@ export interface HarnessConnectionSettingsProps {
   loadConnections?: HarnessConnectionLoader;
   loadInstalledHarnesses?: () => Promise<readonly CatalogEntry["kind"][]>;
   localProfiles?: Partial<Record<CatalogEntry["kind"], {
-    label?: string; version?: string | null; enabled?: boolean;
+    label?: string; status?: string; version?: string | null; enabled?: boolean;
     toggle?: () => void; details: (instanceId?: string) => ReactNode;
   }>>;
   onRefreshProfiles?: () => void;
@@ -329,7 +329,7 @@ function ScopedSettings({
           </button>
         </nav>
 
-        <section aria-label={entry ? `${entry.label} connection` : "Connection details"} className="min-w-0 lg:max-h-[min(74vh,48rem)] lg:overflow-y-auto lg:overscroll-contain">
+        <section key={entry?.kind} aria-label={entry ? `${entry.label} connection` : "Connection details"} className="min-w-0 lg:max-h-[min(74vh,48rem)] lg:overflow-y-auto lg:overscroll-contain">
           {entry ? (
             <>
               <header className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b ui-muted-divider px-4 py-3 sm:px-6">
@@ -420,7 +420,7 @@ function ConnectionRow({
   label: string;
   icon: string;
   detail?: string;
-  profile?: {enabled?: boolean; toggle?: () => void; version?: string | null};
+  profile?: {status?: string; enabled?: boolean; toggle?: () => void; version?: string | null};
   current: boolean;
   onSelect: () => void;
 }) {
@@ -435,7 +435,7 @@ function ConnectionRow({
       <ProviderIcon providerId={icon} />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{label} {profile?.version && <small className="font-mono font-normal text-zinc-400">v{profile.version}</small>}</span>
-        {detail ? <span className="block truncate text-sm text-zinc-400">{profile?.enabled === false ? "Disabled" : detail}</span> : null}
+        {detail ? <span className="block truncate text-sm text-zinc-400">{profile?.enabled === false ? "Disabled" : profile?.status ?? detail}</span> : null}
       </span>
       {current && !profile?.toggle ? <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-zinc-400" /> : null}
     </button>

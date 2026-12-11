@@ -100,11 +100,12 @@ export function AddProviderConnectionDialog({
     onClose();
   }
 
-  async function verifyCodex() {
+  async function verifyCodex(login = false) {
     if (!codex || verifying) return;
     setVerifying(true);
     setLocalError(null);
     try {
+      if (login) await codex.signIn?.();
       setSignIn(await codex.verify());
     } catch {
       setSignIn({ state: "unavailable" });
@@ -272,11 +273,10 @@ export function AddProviderConnectionDialog({
               </button>
             </div>
             {signIn?.state !== "chatgpt" ? (
-              <p className="px-4 py-4 text-zinc-400 sm:px-5">
-                To sign in with ChatGPT, run{" "}
-                <code className="text-zinc-200">~/.local/bin/codex login</code>{" "}
-                in Terminal, then check your sign-in here.
-              </p>
+              <div className="px-4 py-4 sm:px-5">
+                {codex.signIn ? <button type="button" className={secondaryButtonClass} disabled={verifying} onClick={() => void verifyCodex(true)}>Sign in with ChatGPT</button>
+                  : <p>Run <code>{codex.binary ?? "codex"} login</code> in Terminal to sign in.</p>}
+              </div>
             ) : null}
             {!codex.save ? (
               <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-5">
@@ -346,7 +346,7 @@ export function AddProviderConnectionDialog({
                   label="CLI"
                   description="Standalone binary used for the sign-in check."
                 >
-                  <code>~/.local/bin/codex</code>
+                  <code>{codex.binary ?? "codex"}</code>
                 </ConfigurationRow>
               ) : null}
               {savedInstance ? (

@@ -11,6 +11,8 @@ export type LocalCodexConnectionResult =
 
 export interface LocalCodexConnection {
   connectionId: string;
+  binary?: string;
+  signIn?: () => Promise<void>;
   verify(): Promise<LocalCodexSignIn>;
   save?: () => Promise<LocalCodexConnectionResult>;
   chooseWorkspace?: () => void;

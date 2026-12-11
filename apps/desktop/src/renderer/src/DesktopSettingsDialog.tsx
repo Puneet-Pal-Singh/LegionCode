@@ -62,6 +62,7 @@ export function DesktopSettingsDialog({
     const data = profiles[kind];
     const prefs = data?.profile?.prefs;
     return {
+      status: data?.catalog?.account?.plan ? `ChatGPT · ${data.catalog.account.plan}` : data?.catalog?.account?.label ? (kind === "codex" ? "Signed in with ChatGPT" : "Credentials configured") : undefined,
       label: prefs?.label, enabled: prefs?.enabled, version: data?.catalog?.version,
       toggle: prefs ? () => {
         void changeProfile(kind, { action: "update", changes: { enabled: !prefs.enabled } })
@@ -112,6 +113,8 @@ export function DesktopSettingsDialog({
           loadInstalledHarnesses={loadInstalledHarnesses}
           localCodex={build.platform === "darwin" ? {
             connectionId: LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
+            binary: profiles.codex?.profile?.prefs.binary || "~/.local/bin/codex",
+            signIn: async () => { await changeProfile("codex", { action: "login" }); },
             verify: async () => {
               const result = await window.desktop.credential({ operation: "codex-sign-in-status" });
               return "codexSignIn" in result ? result.codexSignIn : { state: "unavailable" };

@@ -7,6 +7,7 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
+  Star,
 } from "lucide-react";
 import {
   AXIS_PROVIDER_ID,
@@ -41,6 +42,7 @@ export interface ModelPickerHarness {
   label: string;
   icon: string;
   unavailableReason: string;
+  favorites?: readonly string[];
   models?: readonly { id: string; name: string; efforts: readonly string[] }[];
 }
 export interface PickerHarnessChoice { harnessId: string; modelId: string; effort?: string }
@@ -254,6 +256,7 @@ export function ModelPickerPopover({
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [browsedHarnessId, setBrowsedHarnessId] = useState<string | null>(null);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const pickerId = useId();
@@ -264,6 +267,9 @@ export function ModelPickerPopover({
   const modelListRef = useRef<HTMLDivElement>(null);
   const reasoningRef = useRef<HTMLElement>(null);
   const browsedHarness = harnesses.find((item) => item.id === browsedHarnessId);
+  const favorites = new Set(browsedHarness?.favorites);
+  const matchingHarnessModels = browsedHarness?.models?.filter(model =>
+    (!favoritesOnly || favorites.has(model.id)) && (model.name + " " + model.id).toLowerCase().includes(searchQuery.trim().toLowerCase()));
   const chosenHarness = harnesses.find(item => item.id === harnessChoice?.harnessId);
   const chosenModel = chosenHarness?.models?.find(model => model.id === harnessChoice?.modelId);
   const reasoning = chosenModel && harnessChoice ? {
@@ -376,6 +382,7 @@ export function ModelPickerPopover({
     if (!isOpen) {
       setSearchQuery("");
       setBrowsedHarnessId(harnessChoice?.harnessId ?? null);
+      setFavoritesOnly(false);
       setSelectionError(null);
     }
     setIsOpen(!isOpen);
@@ -390,7 +397,7 @@ export function ModelPickerPopover({
   async function selectModel(providerId: string, modelId: string, focusEffort = false) {
     if (selecting) return;
     // An implicit model is still a choice the host may need to persist.
-    if (focusEffort && selectedProviderId === providerId && selectedModelId === modelId) {
+    if (!harnessChoice && focusEffort && selectedProviderId === providerId && selectedModelId === modelId) {
       focusReasoning();
       return;
     }
@@ -476,7 +483,7 @@ export function ModelPickerPopover({
                       key={harness.id}
                       type="button"
                       aria-pressed={browsedHarness?.id === harness.id}
-                      onClick={() => {setBrowsedHarnessId(harness.id); setSearchQuery("");}}
+                      onClick={() => {setBrowsedHarnessId(harness.id); setSearchQuery(""); setFavoritesOnly(false);}}
                       className="ui-popover-item w-auto! shrink-0 gap-2 aria-pressed:bg-white/10 aria-pressed:text-white @[31rem]:shrink"
                     >
                       <ProviderIcon providerId={harness.icon} className="size-4!" />
@@ -487,27 +494,43 @@ export function ModelPickerPopover({
 
                 {browsedHarness ? (
                   <section aria-label={browsedHarness.label} className="flex min-h-0 min-w-0 flex-col">
-                    <label className="flex h-11 shrink-0 items-center gap-2 border-b ui-muted-divider px-3">
+                    <div className="flex h-11 shrink-0 items-center gap-2 border-b ui-muted-divider px-3">
                       <Search size={16} className="text-zinc-500" />
                       <input ref={searchInputRef} type="search" aria-label="Search harness models" placeholder="Search models"
                         className="min-w-0 flex-1 bg-transparent outline-none" value={searchQuery}
+                        onKeyDown={event => { if (event.key === "ArrowDown") { event.preventDefault(); modelButtons()[0]?.focus(); } }}
                         onChange={event => setSearchQuery(event.target.value)} />
-                    </label>
+                      {favorites.size > 0 && <button type="button" aria-label="Favorites only" title="Favorites only" aria-pressed={favoritesOnly}
+                        onClick={() => setFavoritesOnly(!favoritesOnly)}><Star size={15} fill={favoritesOnly ? "currentColor" : "none"} /></button>}
+                    </div>
                     <div ref={modelListRef} className="min-h-24 overflow-y-auto overscroll-contain p-2">
-                      {browsedHarness.models?.filter(model => (model.name + " " + model.id).toLowerCase().includes(searchQuery.trim().toLowerCase())).map(model => (
+                      {matchingHarnessModels?.map(model => (
                         <button type="button" key={model.id} data-model-choice disabled={!onHarnessChoice}
                           aria-pressed={harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id}
+                          onKeyDown={event => {
+                            if (event.key === "ArrowRight") {
+                              event.preventDefault();
+                              event.currentTarget.click();
+                              requestAnimationFrame(focusReasoning);
+                            } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                              event.preventDefault();
+                              const rows = modelButtons();
+                              const next = rows.indexOf(event.currentTarget) + (event.key === "ArrowDown" ? 1 : -1);
+                              (next < 0 ? searchInputRef.current : rows[next])?.focus();
+                            }
+                          }}
                           title={model.id} className="ui-popover-item gap-2 aria-pressed:bg-white/10"
                           onClick={() => onHarnessChoice?.({ harnessId: browsedHarness.id, modelId: model.id,
                             effort: harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id ? harnessChoice.effort : undefined })}>
                           <ProviderIcon providerId={browsedHarness.icon} className="size-4!" />
                           <span className="truncate">{model.name}</span>
+                          {favorites.has(model.id) && <Star size={12} aria-label="Favorite" />}
                           {browsedHarness.id === "opencode" && <small className="truncate text-zinc-400">{model.id.split("/")[0]}</small>}
                           {harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id && <Check size={14} className="ml-auto shrink-0" />}
                         </button>
                       ))}
                       {!browsedHarness.models?.length && <p role="status" className="px-2 py-3 text-zinc-400">{browsedHarness.unavailableReason}</p>}
-                      {Boolean(browsedHarness.models?.length) && !browsedHarness.models?.some(model => (model.name + " " + model.id).toLowerCase().includes(searchQuery.trim().toLowerCase())) && <p className="p-2 text-zinc-400">No matching models.</p>}
+                      {Boolean(browsedHarness.models?.length) && !matchingHarnessModels?.length && <p className="p-2 text-zinc-400">No matching models.</p>}
                     </div>
                   </section>
                 ) : (

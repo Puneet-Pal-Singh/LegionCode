@@ -66,6 +66,7 @@ export function useDesktopPickerHarnesses(
     if (prefs && !prefs.enabled) return [];
     return [{
       ...item, label: prefs?.label ?? item.label,
+      favorites: prefs?.favorites,
       models: prefs ? preferredModels(entry?.catalog?.models ?? [], prefs)
         .filter(model => !prefs.hidden.includes(model.id)) : [],
       unavailableReason: entry?.error ?? entry?.catalog?.error ?? (entry?.loading || !entry
