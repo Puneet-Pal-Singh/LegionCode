@@ -94,6 +94,14 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   const lifecycle = useMemo(() => hostedLifecycleClient(client, scope, identity, observeReplay), [client, scope, identity, observeReplay]);
   const live = useConversationTurnLifecycle(scope?.turnId, identity.enabled && scope !== null, lifecycle);
   const activeProjection = identity.enabled && live.isReplayReady ? live.projection : null;
+  const liveTurn = activeProjection && !activeProjection.terminal ? activeProjection.turnId : null;
+  const admittedDraft = Boolean(liveTurn && activeProjection?.lastSequence && visibleDelivery?.pendingDraft);
+  useEffect(() => {
+    if (!history.historyReady || !liveTurn || !(admittedDraft || activeProjection?.inputSequence)) return;
+    const controller = new AbortController();
+    history.refreshMessages(controller.signal);
+    return () => controller.abort();
+  }, [identity, liveTurn, admittedDraft, activeProjection?.inputSequence, history.historyReady]);
   const selectedProjection = useRef(activeProjection);
   selectedProjection.current = activeProjection;
   const selectedContext = useRef(history.workspaceContext);

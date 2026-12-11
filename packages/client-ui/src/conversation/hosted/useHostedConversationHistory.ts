@@ -33,6 +33,14 @@ interface HistoryState {
   readonly scopeRecoveryError: ConversationScopeHttpError | null;
 }
 
+function readMessages(identity: HostedConversationIdentity, signal: AbortSignal) {
+  return readConversationHistory((cursor, snapshot) => identity.client.getConversationHistoryPage({
+          session: identity.sessionId, limit: 100,
+          ...(cursor !== null ? { cursor } : {}),
+          ...(snapshot !== null ? { snapshot } : {}),
+        }), { signal });
+}
+
 /** Saved transcript/scope reads only. Reconnect never reserves or submits a turn. */
 export function useHostedConversationHistory(identity: HostedConversationIdentity) {
   const current = useRef(identity);
@@ -47,11 +55,7 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
     setState({ identity, revision, messages: [], context: null, scope: null, projections: {}, ready: false, error: null, replayError: null, scopeRecoveryError: null });
     void (async () => {
       const [history, context, restored] = await Promise.all([
-        readConversationHistory((cursor, snapshot) => identity.client.getConversationHistoryPage({
-          session: identity.sessionId, limit: 100,
-          ...(cursor !== null ? { cursor } : {}),
-          ...(snapshot !== null ? { snapshot } : {}),
-        }), { signal: controller.signal }),
+        readMessages(identity, controller.signal),
         identity.client.getSessionWorkspaceContext(identity.sessionId, identity.runId),
         identity.client.getTurnScope({ sessionId: identity.sessionId, runId: RunIdSchema.parse(identity.runId) })
           .then((scope) => ({ scope, error: null }))
@@ -109,6 +113,22 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
     scopeRecoveryError: visible?.scopeRecoveryError ?? null,
     isReadable: () => current.current === identity && identity.enabled && state?.identity === identity &&
       state.ready && state.revision === requestedRevision.current,
+    refreshMessages: (signal: AbortSignal) => {
+      // Keep the active lifecycle subscription and historical projections mounted.
+      // A full reload or binding change supersedes this message-only read.
+      const valid = () => !signal.aborted && current.current === identity && requestedRevision.current === revision;
+      if (!visible?.ready || !valid()) return;
+      void readMessages(identity, signal).then((history) => {
+        if (!valid()) return;
+        const messages = convertConversationHistoryMessages(projectConversationHistoryMessages(history.messages));
+        setState((previous) => previous?.identity === identity && previous.revision === revision
+          ? { ...previous, messages, error: null } : previous);
+      }).catch((error: unknown) => {
+        if (!valid()) return;
+        setState((previous) => previous?.identity === identity && previous.revision === revision
+          ? { ...previous, error: error instanceof Error ? error.message : "Could not refresh messages." } : previous);
+      });
+    },
     reload: () => {
       if (current.current !== identity || !identity.enabled) return;
       requestedRevision.current += 1;

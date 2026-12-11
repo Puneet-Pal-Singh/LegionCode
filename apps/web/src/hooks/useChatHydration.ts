@@ -25,6 +25,7 @@ const MAX_HYDRATION_ATTEMPTS = 3;
 const HYDRATION_RETRY_DELAY_MS = 300;
 
 interface HydrationViewState {
+  hydrationKey: string;
   requestIdentity: string;
   status: HydrationStatus;
   error: string | null;
@@ -38,6 +39,7 @@ export function useChatHydration(
   setMessages: (messages: Message[]) => void,
   replayRevision: string | null = null,
   enabled = true,
+  inputSequence = 0,
 ): UseChatHydrationResult {
   const normalizedSessionId = sessionId.trim();
   const hydrationKey =
@@ -78,6 +80,7 @@ export function useChatHydration(
     requestGeneration.value,
     retrySignal,
     manualRetryRevision,
+    inputSequence,
   ]);
   const retry = useCallback(() => {
     if (!normalizedSessionId) return;
@@ -131,7 +134,7 @@ export function useChatHydration(
         if (result.status === "cancelled") {
           settledRequestIdentityRef.current = currentRequestIdentity;
           setViewState({
-            requestIdentity: currentRequestIdentity,
+            hydrationKey, requestIdentity: currentRequestIdentity,
             status: result.status,
             error: result.error ?? null,
             settled: true,
@@ -152,7 +155,7 @@ export function useChatHydration(
           resetRetry();
         }
         setViewState({
-          requestIdentity: currentRequestIdentity,
+          hydrationKey, requestIdentity: currentRequestIdentity,
           status: result.status,
           error: result.error ?? null,
           settled:
@@ -174,7 +177,7 @@ export function useChatHydration(
           });
         }
         setViewState({
-          requestIdentity: currentRequestIdentity,
+          hydrationKey, requestIdentity: currentRequestIdentity,
           status: "failed",
           error: message,
           settled: !retryScheduled,
@@ -204,7 +207,9 @@ export function useChatHydration(
     isHydrating: Boolean(hydrationKey) && !currentView,
     // Failures and partial reads are settled UI states. The transcript surface
     // can render recovery guidance instead of blocking forever on a spinner.
-    hasHydrated: Boolean(hydrationKey) && Boolean(currentView?.settled),
+    // Re-reading an accepted steer must not unmount the active composer.
+    hasHydrated: Boolean(hydrationKey) && Boolean(currentView?.settled ||
+      (inputSequence > 0 && viewState?.hydrationKey === hydrationKey && viewState?.settled)),
     status: hydrationKey ? (currentView?.status ?? "loading") : "idle",
     error: currentView?.error ?? null,
     retry,
