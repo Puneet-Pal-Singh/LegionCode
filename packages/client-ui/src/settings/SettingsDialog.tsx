@@ -36,6 +36,7 @@ import { SettingsSwitch as Switch } from "./Switch.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
 import type { ReactNode } from "react";
 import { useModalFocus } from "../hooks/modal-focus.js";
+import { setSidebarView, useSidebarView } from "../navigation/sidebarViewPreference.js";
 
 const DISCONNECT_TOAST_DURATION_MS = 4_000;
 
@@ -491,8 +492,25 @@ export function SettingsGeneralPanel({
   composerSettings?: ReactNode;
   scopeDescription?: string;
 }): React.ReactElement {
+  const sidebarView = useSidebarView();
+
   return (
     <div className="space-y-4">
+      <label className="ui-surface-section flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-medium text-zinc-100">Sidebar view</span>
+          <span className="mt-1 block text-sm text-zinc-400">Group chats by project or activity.</span>
+        </span>
+        <select
+          aria-label="Sidebar view"
+          className="ui-input min-h-8 rounded-md px-2 py-1 text-sm text-zinc-200 [color-scheme:dark]"
+          value={sidebarView}
+          onChange={(event) => setSidebarView(event.target.value === "activity" ? "activity" : "projects")}
+        >
+          <option value="projects">Projects</option>
+          <option value="activity">Activity</option>
+        </select>
+      </label>
       <SettingCard
         title="Theme"
         description="LegionCode currently ships a single dark theme tuned for terminal-first workflows."
