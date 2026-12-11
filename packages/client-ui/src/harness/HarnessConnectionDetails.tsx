@@ -48,7 +48,7 @@ export function HarnessConnectionDetails({
       <section className={groupClass}>
         <h4 className="font-medium">Status</h4>
         <p className="text-zinc-400">{instance.reason ?? healthLabels[instance.state]}</p>
-        <p className="text-xs text-zinc-400">
+        <p className="text-sm text-zinc-400">
           Reported <time dateTime={instance.observedAt}>{new Date(instance.observedAt).toLocaleString()}</time>
         </p>
       </section>
@@ -193,7 +193,7 @@ function HarnessModelCheck({
               {check.models.map((model) => (
                 <li key={model.id} className="flex flex-wrap items-baseline justify-between gap-x-3 px-3 py-2">
                   <span>{model.label}</span>
-                  <code className="break-all text-xs text-zinc-400">{model.id}</code>
+                  <code className="break-all text-sm text-zinc-400">{model.id}</code>
                 </li>
               ))}
             </ul>
@@ -213,7 +213,7 @@ function AccountQuota({
 
   return (
     <>
-      <h5 className="mt-2 text-xs font-medium">Account quota</h5>
+      <h5 className="mt-2 text-sm font-medium">Account quota</h5>
       {quota?.windows?.length ? (
         <ul className="space-y-1">
           {quota.windows.map((window, index) => (

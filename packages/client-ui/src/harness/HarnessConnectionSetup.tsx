@@ -87,7 +87,7 @@ const authLabels: Record<HarnessConnectionOption["authKind"], string> = {
 };
 
 export const harnessControlClass =
-  "rounded-md border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface)] px-2 py-1 text-[var(--lc-color-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--lc-color-accent)] disabled:opacity-50";
+  "rounded-md border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface)] px-2 py-1 text-[var(--lc-color-text-primary)] focus-visible:outline-2 focus-visible:outline-white/80 disabled:opacity-50";
 
 export type ConnectionChoice = { harness: HarnessKind; connectionId: string; label: string };
 

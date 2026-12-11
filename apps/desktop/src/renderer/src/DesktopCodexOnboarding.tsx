@@ -19,7 +19,7 @@ import type {
 type RuntimePreparation = DesktopCodexRuntimePreparation | "preparing" | null;
 
 const buttonClass =
-  "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-md border ui-muted-divider px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-[var(--lc-color-accent)] disabled:opacity-50";
+  "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-md border ui-muted-divider px-2.5 py-1 text-sm font-medium text-zinc-300 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-white/80 disabled:opacity-50";
 
 function accountStatus(status: DesktopCodexSignInStatus | null): string {
   switch (status?.state) {
@@ -123,18 +123,18 @@ export function DesktopCodexOnboarding({
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="grid gap-1">
-            <h4 id={accountTitle} className="text-sm font-medium">
+            <h4 id={accountTitle} className="text-base font-medium">
               Account
             </h4>
             <p
               role="status"
-              className="flex items-center gap-1.5 text-xs text-zinc-400"
+              className="flex items-center gap-1.5 text-sm text-zinc-400"
             >
               {!checking && status?.state === "chatgpt" ? (
                 <CircleCheck
                   size={14}
                   aria-hidden="true"
-                  className="text-emerald-300"
+                  className="text-zinc-100"
                 />
               ) : null}
               {checking ? "Checking sign-in…" : accountStatus(status)}
@@ -146,12 +146,12 @@ export function DesktopCodexOnboarding({
             className={buttonClass}
             onClick={() => void checkSignIn()}
           >
-            <RefreshCw size={12} aria-hidden="true" />
+            <RefreshCw size={14} aria-hidden="true" />
             {status || instanceId ? "Recheck" : "Check sign-in"}
           </button>
         </div>
         {!checking && status?.state !== "chatgpt" ? (
-          <details className="group mt-3 text-xs text-zinc-400">
+          <details className="group mt-3 text-sm text-zinc-400">
             <summary className="flex cursor-pointer list-none items-center gap-1.5 hover:text-zinc-200">
               <ChevronDown
                 size={13}
@@ -173,7 +173,7 @@ export function DesktopCodexOnboarding({
         aria-labelledby={runtimeTitle}
         className="border-t ui-muted-divider px-4 py-4 sm:px-6 sm:py-5"
       >
-        <h4 id={runtimeTitle} className="text-sm font-medium">
+        <h4 id={runtimeTitle} className="text-base font-medium">
           Runtime
         </h4>
         <dl className="mt-2 space-y-2">
@@ -197,7 +197,7 @@ export function DesktopCodexOnboarding({
       </section>
 
       <details className="group border-t ui-muted-divider">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-xs text-zinc-400 hover:text-zinc-200 sm:px-6">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm text-zinc-400 hover:text-zinc-200 sm:px-6">
           Advanced
           <ChevronDown
             size={14}
@@ -233,7 +233,7 @@ function DetailRow({
   children: ReactNode;
 }) {
   return (
-    <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+    <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm">
       <dt className="text-zinc-300">{label}</dt>
       <dd className="flex min-w-0 flex-wrap items-center gap-2 text-zinc-400">
         {children}

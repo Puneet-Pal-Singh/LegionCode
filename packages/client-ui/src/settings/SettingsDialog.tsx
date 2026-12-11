@@ -418,7 +418,7 @@ export function SharedSettingsDialog({
                   type="button"
                   aria-expanded={connectionsExpanded}
                   aria-controls="provider-connections-panel"
-                  className="flex w-full scroll-mt-6 items-center gap-3 rounded-lg px-2 py-4 text-left hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--lc-color-accent)]"
+                  className="flex w-full scroll-mt-6 items-center gap-3 rounded-lg px-2 py-4 text-left hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/80"
                   onClick={() => setConnectionsExpanded((expanded) => !expanded)}
                 >
                   <Plug size={17} aria-hidden="true" className="shrink-0 text-zinc-300" />

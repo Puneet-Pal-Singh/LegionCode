@@ -45,9 +45,9 @@ interface Props {
 }
 
 const primaryButtonClass =
-  "min-h-9 rounded-lg bg-[var(--lc-color-accent)] px-4 py-2 font-medium text-black hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lc-color-accent)] disabled:opacity-50";
+  "min-h-9 rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-950 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80 disabled:opacity-50";
 const secondaryButtonClass =
-  "min-h-9 rounded-lg border ui-muted-divider px-4 py-2 font-medium hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lc-color-accent)] disabled:opacity-50";
+  "min-h-9 rounded-lg border ui-muted-divider px-4 py-2 font-medium hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80 disabled:opacity-50";
 
 export function AddProviderConnectionDialog({
   location,
@@ -148,7 +148,7 @@ export function AddProviderConnectionDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby={title}
-      className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[min(48rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border ui-muted-divider bg-[#101010] text-zinc-100 shadow-2xl backdrop:bg-black/75 backdrop:backdrop-blur-sm"
+      className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[min(48rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border ui-muted-divider bg-[#0b0b0b] text-zinc-100 shadow-2xl backdrop:bg-black/75 backdrop:backdrop-blur-sm"
       onCancel={(event) => {
         event.preventDefault();
         close();
@@ -162,7 +162,7 @@ export function AddProviderConnectionDialog({
           <button
             type="button"
             aria-label="Close"
-            className="rounded-lg p-2 text-zinc-400 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-[var(--lc-color-accent)]"
+            className="rounded-lg p-2 text-zinc-400 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-white/80"
             onClick={close}
             disabled={savingLocal}
           >
@@ -171,7 +171,7 @@ export function AddProviderConnectionDialog({
         </div>
         <ol
           aria-label="Setup progress"
-          className="mt-5 grid grid-cols-3 gap-1 rounded-xl border ui-muted-divider bg-white/[0.03] p-1.5 text-xs sm:text-sm"
+          className="mt-5 grid grid-cols-3 gap-1 rounded-xl border ui-muted-divider bg-white/[0.03] p-1.5 text-sm"
         >
           {steps.map((name, index) => (
             <li
@@ -182,18 +182,18 @@ export function AddProviderConnectionDialog({
               {index < stepIndex ? (
                 <Check
                   size={14}
-                  className="text-[var(--lc-color-accent)]"
+                  className="hidden shrink-0 text-zinc-100 min-[420px]:block"
                   aria-hidden="true"
                 />
               ) : (
                 <span
-                  className="flex size-5 shrink-0 items-center justify-center rounded-full border ui-muted-divider text-xs"
+                  className="hidden size-5 shrink-0 items-center justify-center rounded-full border ui-muted-divider min-[420px]:flex"
                   aria-hidden="true"
                 >
                   {index + 1}
                 </span>
               )}
-              {name}
+              <span className="min-w-0 break-words">{name}</span>
             </li>
           ))}
         </ol>
@@ -214,12 +214,12 @@ export function AddProviderConnectionDialog({
                   setEntry(item);
                   setAccount(null);
                 }}
-                className="flex min-h-14 items-center gap-3 rounded-lg border ui-muted-divider bg-white/[0.025] px-4 py-3 text-left hover:bg-white/5 aria-pressed:border-[var(--lc-color-accent)] aria-pressed:bg-white/5 focus-visible:outline-2 focus-visible:outline-[var(--lc-color-accent)]"
+                className="flex min-h-14 items-center gap-3 rounded-lg border ui-muted-divider bg-white/[0.025] px-4 py-3 text-left hover:bg-white/5 aria-pressed:border-zinc-200 aria-pressed:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-white/80"
               >
                 <ProviderIcon providerId={item.icon} />
                 <span className="min-w-0 flex-1">{item.label}</span>
                 {installed.includes(item.kind) ? (
-                  <span className="text-xs text-zinc-400">Installed</span>
+                  <span className="text-sm text-zinc-400">Installed</span>
                 ) : null}
               </button>
             ))}
@@ -256,7 +256,7 @@ export function AddProviderConnectionDialog({
                       : describeSignIn(signIn)}
                   </p>
                   {signIn && "version" in signIn ? (
-                    <p className="mt-1 text-xs text-zinc-400">
+                    <p className="mt-1 text-sm text-zinc-400">
                       Codex CLI <code>{signIn.version}</code>
                     </p>
                   ) : null}
@@ -312,7 +312,7 @@ export function AddProviderConnectionDialog({
             {savedInstance ? (
               <p
                 role="status"
-                className="flex items-center gap-2 font-medium text-emerald-300"
+                className="flex items-center gap-2 font-medium text-zinc-100"
               >
                 <Check size={16} aria-hidden="true" /> Codex connection saved
               </p>

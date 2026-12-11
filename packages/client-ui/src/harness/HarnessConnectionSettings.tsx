@@ -263,17 +263,17 @@ function ScopedSettings({
         </div>
       ) : null}
 
-      <div className="grid overflow-hidden rounded-xl border ui-muted-divider bg-[#0b0b0b] lg:grid-cols-[minmax(12rem,0.82fr)_minmax(0,2fr)]">
-        <nav aria-label="Choose a connection" className="min-w-0 border-b ui-muted-divider bg-[#131313] lg:border-r lg:border-b-0">
+      <div className="grid ui-surface-section overflow-hidden lg:grid-cols-[minmax(12rem,0.82fr)_minmax(0,2fr)]">
+        <nav aria-label="Choose a connection" className="min-w-0 border-b ui-muted-divider lg:border-r lg:border-b-0">
           <div className="flex min-h-12 items-center justify-between gap-2 border-b ui-muted-divider px-3.5">
-            <span className="inline-flex min-w-0 items-center gap-2 text-xs text-zinc-400">
+            <span className="inline-flex min-w-0 items-center gap-2 text-sm text-zinc-400">
               <LocationIcon size={14} aria-hidden="true" className="shrink-0" />
               {location}
             </span>
             {scopeAvailable || loadInstalledHarnesses ? (
               <button
                 type="button"
-                className="rounded-md p-1.5 text-zinc-400 hover:bg-white/5 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-[var(--lc-color-accent)] disabled:opacity-50"
+                className="rounded-md p-1.5 text-zinc-400 hover:bg-white/5 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-white/80 disabled:opacity-50"
                 onClick={reload}
                 aria-label="Refresh status"
                 title="Refresh status"
@@ -312,7 +312,7 @@ function ScopedSettings({
           ))}
           <button
             type="button"
-            className="flex w-full items-center gap-2 px-4 py-3 text-left text-xs font-medium text-zinc-300 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-zinc-500"
+            className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-medium text-zinc-300 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-white/80"
             onClick={() => setAdding(true)}
             disabled={locked}
           >
@@ -330,10 +330,10 @@ function ScopedSettings({
                   {entry.label}
                 </h3>
                 {selectedInstance ? (
-                  <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+                  <span className="inline-flex items-center gap-1.5 text-sm text-zinc-400">
                     <span
                       aria-hidden="true"
-                      className={`size-1.5 rounded-full ${selectedInstance.state === "ready" ? "bg-emerald-400" : "bg-zinc-500"}`}
+                      className={`size-1.5 rounded-full ${selectedInstance.state === "ready" ? "bg-zinc-200" : "bg-zinc-500"}`}
                     />
                     {isLocalCodexSubscription ? "Saved" : healthLabels[selectedInstance.state]}
                   </span>
@@ -420,13 +420,13 @@ function ConnectionRow({
     <button
       type="button"
       aria-current={current ? "true" : undefined}
-      className="flex w-full items-center gap-2 border-b ui-muted-divider px-3.5 py-3 text-left hover:bg-white/5 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-zinc-500 aria-[current=true]:bg-white/[0.08]"
+      className="flex w-full items-center gap-2 border-b ui-muted-divider px-3.5 py-3 text-left hover:bg-white/5 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-white/80 aria-[current=true]:bg-white/[0.06]"
       onClick={onSelect}
     >
       <ProviderIcon providerId={icon} />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{label}</span>
-        {detail ? <span className="block truncate text-xs text-zinc-400">{detail}</span> : null}
+        {detail ? <span className="block truncate text-sm text-zinc-400">{detail}</span> : null}
       </span>
       {current ? <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-zinc-400" /> : null}
     </button>
