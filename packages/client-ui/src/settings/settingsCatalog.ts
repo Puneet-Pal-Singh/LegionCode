@@ -58,12 +58,12 @@ const codeSizes = { default: "Default", "11": "11 px", ...sizes };
 
 export const composerGroup = {
   section: "chat", title: "Composer", rows: [
-    { id: "sendShortcut", label: "Send shortcut", description: "Choose how to send a message when no task is running.",
-      options: { enter: "Enter", modifier_enter: "⌘ / Ctrl + Enter" } },
-    { id: "followUpBehavior", label: "Follow-up behavior", description: "The send button can queue a message or steer the running task.",
+    { id: "plainTextComposer", label: "Plain text composer", description: "Turn off to preview Markdown below your draft." },
+    { id: "showContextWindowUsage", label: "Show context usage", description: "See how close the current chat is to its context limit." },
+    { id: "sendShortcut", label: "Send message", description: "Choose when Enter sends a prompt or inserts a new line.",
+      options: { enter: "Enter", modifier_enter: typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ Enter" : "Ctrl + Enter" } },
+    { id: "followUpBehavior", label: "Follow-up behavior", description: "Queue follow-ups while LegionCode runs or steer the current run.",
       options: { queue: "Queue", steer: "Steer" } },
-    { id: "plainTextComposer", label: "Plain-text composer", description: "Turn off to preview Markdown below your draft." },
-    { id: "showContextWindowUsage", label: "Context window usage", description: "Show the usage ring and context details beside the composer." },
   ],
 } satisfies PreferenceGroup;
 
