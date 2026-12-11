@@ -1,0 +1,93 @@
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import { homedir } from "node:os";
+import { NativeFilesystemBridge } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+import type { LocalPersistence } from "@repo/event-store/local";
+import type { LocalWorkspaceNativeTurnBinding, LocalWorkspaceService } from "../local-workspace.js";
+import type { LocalSkillsParams, LocalSkillsResult, SkillSummary } from "./contract.js";
+import { discoverSkills, readSkill, redactHome } from "./discovery.js";
+
+type Catalog = Awaited<ReturnType<typeof discoverSkills>>;
+export type SkillAccess = {
+  skills: SkillSummary[];
+  incomplete: boolean;
+  load(name: string): Promise<string>;
+};
+
+export class LocalSkills {
+  private cache?: { key: string; expires: number; catalog: Catalog };
+  private active = 0;
+
+  constructor(
+    private readonly workspaces: LocalWorkspaceService,
+    private readonly preferences: LocalPersistence["skillPreferences"],
+    private readonly helperPath: string,
+  ) {}
+
+  readonly request = async (params: LocalSkillsParams): Promise<LocalSkillsResult> => {
+    if (this.active >= 2) throw new Error("Skill discovery is busy");
+    this.active++;
+    try {
+      const binding = await this.workspaces.bindForFilesystem(params.workspaceId);
+      try {
+        if (binding.workspace.grantedAt !== params.grantedAt) throw new Error("Workspace grant changed");
+        return await this.withCatalog(binding, binding.signal, async ({ skills, incomplete, load }) => {
+          if (params.action === "preview") {
+            return { skills, incomplete, preview: (await load(params.name)).slice(0, 8192) };
+          }
+          if (params.action === "set") {
+            const skill = skills.find(item => item.name === params.name);
+            if (!skill) throw new Error("Skill unavailable");
+            binding.assertCurrent();
+            this.preferences(binding.workspace, params);
+            skill.enabled = params.enabled;
+          }
+          return { skills, incomplete };
+        });
+      } finally { await binding.close(); }
+    } finally { this.active--; }
+  };
+
+  async withCatalog<T>(
+    binding: LocalWorkspaceNativeTurnBinding,
+    signal: AbortSignal,
+    use: (access: SkillAccess) => Promise<T>,
+  ): Promise<T> {
+    binding.assertCurrent();
+    const { workspace, generation } = binding;
+    const key = JSON.stringify([workspace.workspaceId, workspace.grantedAt, generation]);
+    const home = await open(homedir(), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const readers = {
+        project: new NativeFilesystemBridge({
+          helperPath: this.helperPath, rootDirectory: binding.rootDirectory,
+          observeExecution: binding.observeNativeExecution,
+        }),
+        personal: new NativeFilesystemBridge({ helperPath: this.helperPath, rootDirectory: home }),
+      };
+      const cached = this.cache;
+      const catalog = cached?.key === key && cached.expires > Date.now()
+        ? cached.catalog : await discoverSkills(readers, signal);
+      binding.assertCurrent();
+      if (catalog !== cached?.catalog) this.cache = { key, catalog, expires: Date.now() + 30_000 };
+      const disabled = this.preferences(workspace);
+      const result = await use({
+        incomplete: catalog.incomplete,
+        skills: Array.from(catalog.entries.values(), ({ directory, ...summary }) =>
+          ({ ...summary, enabled: !disabled.has(summary.name) })),
+        load: async name => {
+          const location = catalog.entries.get(name);
+          const current = location && await readSkill(readers, location, signal);
+          if (!current || current.entry.name !== name || location.implicit !== current.entry.implicit) {
+            this.cache = undefined;
+            throw new Error("Skill changed during use");
+          }
+          return redactHome(current.body);
+        },
+      });
+      binding.assertCurrent();
+      signal.throwIfAborted();
+      return result;
+    } finally { await home.close(); }
+  }
+}
