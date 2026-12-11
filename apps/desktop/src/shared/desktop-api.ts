@@ -1,3 +1,4 @@
+import type { TerminalCommand, TerminalEvent } from "./desktop-terminal";
 import { z } from "zod";
 import { BYOKConnectRequestSchema, ProviderIdSchema } from "@repo/shared-types";
 import type { AppServerRequest } from "@legioncode/app-server/protocol";
@@ -83,6 +84,8 @@ export type WorkspaceSelection = {
 };
 
 export type DesktopApi = {
+  terminal(command: TerminalCommand): Promise<void>;
+  onTerminalEvent(listener: (event: TerminalEvent) => void): () => void;
   request(envelope: AppServerRequest | DesktopLocalPublicationCommand): Promise<unknown>;
   getBuildInfo(): Promise<DesktopBuildInfo>;
   getEnvironment(): Promise<AppServerEnvironmentSnapshot>;

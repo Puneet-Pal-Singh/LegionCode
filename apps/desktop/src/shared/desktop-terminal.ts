@@ -1,0 +1,34 @@
+import { ProtocolTimestampSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
+import { z } from "zod";
+
+export const TERMINAL_COMMAND_CHANNEL = "desktop:terminal-command";
+export const TERMINAL_EVENT_CHANNEL = "desktop:terminal-event";
+export const LOCAL_TERMINAL_LIMIT = 8;
+export const TERMINAL_CHUNK_SIZE = 64 * 1024;
+
+const id = z.string().uuid();
+const size = {
+  cols: z.number().int().min(2).max(500),
+  rows: z.number().int().min(2).max(500),
+};
+export const TerminalOpenSchema = z.object({
+  operation: z.literal("open"), id, workspaceId: WorkspaceIdSchema,
+  grantedAt: ProtocolTimestampSchema, ...size,
+}).strict();
+export const TerminalInputSchema = z.discriminatedUnion("operation", [
+  z.object({ operation: z.literal("write"), id, data: z.string().max(TERMINAL_CHUNK_SIZE) }).strict(),
+  z.object({ operation: z.literal("resize"), id, ...size }).strict(),
+  z.object({ operation: z.literal("ack"), id, size: z.number().int().min(1).max(TERMINAL_CHUNK_SIZE) }).strict(),
+  z.object({ operation: z.literal("close"), id }).strict(),
+]);
+export const TerminalCommandSchema = z.union([TerminalOpenSchema, TerminalInputSchema]);
+export const TerminalEventSchema = z.discriminatedUnion("type", [
+  z.object({ id, type: z.literal("ready") }).strict(),
+  z.object({ id, type: z.literal("output"), data: z.string().max(TERMINAL_CHUNK_SIZE) }).strict(),
+  z.object({ id, type: z.literal("exit"), exitCode: z.number().int() }).strict(),
+  z.object({ id, type: z.literal("closed") }).strict(),
+  z.object({ id, type: z.literal("error") }).strict(),
+]);
+export type TerminalOpen = z.infer<typeof TerminalOpenSchema>;
+export type TerminalCommand = z.infer<typeof TerminalCommandSchema>;
+export type TerminalEvent = z.infer<typeof TerminalEventSchema>;
