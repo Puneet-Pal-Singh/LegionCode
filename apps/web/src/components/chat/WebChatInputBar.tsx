@@ -53,9 +53,10 @@ export function WebChatInputBar({
       loadMcpTools={servers?.some(s => s.enabled) ? listServers : undefined}
       onAttachMcpTool={({ revision }) => openMcp({ session: props.sessionId, serverId: revision })}
       composerCommands={[
-        ...providerControls.composerCommands,
+        ...(providerControls.composerCommands ?? []),
         ...(props.composerCommands ?? []),
-        ...(props.onCompact ? [{ name: "compact", description: "Compact the active conversation", run: props.onCompact }] : []),
+        ...(props.onCompact && props.contextBudget && props.contextBudget.utilizationPercent >= props.contextBudget.warningThresholdPercent
+          ? [{ name: "compact", description: "Compact the active conversation", run: props.onCompact }] : []),
         ...(props.onContextOpen ? [{ name: "usage-limits", description: "Show usage and context limits", run: props.onContextOpen }] : []),
       ]}
       submissionUnavailableReason={props.submissionUnavailableReason ?? (needsProvider
@@ -69,7 +70,7 @@ export function WebChatInputBar({
   return (
     <>
       {inputBar}
-      {!props.isHidden && mcp?.session === props.sessionId && (
+      {!props.isHidden && mcp && mcp.session === props.sessionId && (
         <McpDialog key={props.sessionId} serverId={mcp.serverId} close={() => openMcp(null)} attach={context => {
           props.onChange(props.input ? props.input + "\n\n" + context : context);
           openMcp(null);
