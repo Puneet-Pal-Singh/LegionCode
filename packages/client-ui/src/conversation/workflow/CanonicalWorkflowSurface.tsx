@@ -12,6 +12,7 @@ import {
   formatTurnDuration,
   resolveWorkflowTitle,
   useWorkflowClock,
+  withoutSubagentTools,
 } from "./workflowPresentation.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
@@ -52,7 +53,7 @@ export function CanonicalWorkflowSurface({
     () => {
       const activity = activityStart ? projection.items.slice(activityStart) : projection.items;
       const items = projection.nativeSubagentSpawnWorkerId && subagents
-        ? activity.filter((item) => item.toolName !== "subagent_spawn" && item.toolName !== "subagent_wait")
+        ? withoutSubagentTools(activity)
         : activity;
       return groupToolActivity(items, projection.turnDiff, reports);
     },

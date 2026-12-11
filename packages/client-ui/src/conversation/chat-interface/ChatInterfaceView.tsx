@@ -31,6 +31,7 @@ import {
 } from "./useCompletedTurnReview.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
+import { withoutSubagentTools } from "../workflow/workflowPresentation.js";
 import { WorkflowTimeline } from "../workflow/WorkflowTimeline.js";
 import { groupToolActivity, lifecyclePhaseLabel } from "@legioncode/sdk";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
@@ -233,11 +234,14 @@ function Transcript(props: ChatInterfaceViewProps) {
             />
           );
         }
+        const preceding = entry.precedingActivity && entry.projection?.nativeSubagentSpawnWorkerId &&
+          props.renderSubagents?.(entry.projection)
+          ? withoutSubagentTools(entry.precedingActivity) : entry.precedingActivity;
         return (
           <Fragment key={entry.message.id}>
-            {entry.precedingActivity ? (
+            {preceding?.length ? (
               <WorkflowTimeline
-                segments={groupToolActivity(entry.precedingActivity, entry.projection?.turnDiff)}
+                segments={groupToolActivity(preceding, entry.projection?.turnDiff)}
                 turnDiff={entry.projection?.turnDiff ?? null}
                 showThinkingState={false}
                 onArtifactOpen={props.onArtifactOpen}

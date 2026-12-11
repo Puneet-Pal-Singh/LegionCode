@@ -53,6 +53,12 @@ export function resolveWorkflowTitle(
   return `Working for ${duration}${subagents}`;
 }
 
+// Delegated tasks have one inspector per turn, including when a follow-up
+// splits the ordinary tool history around a user message.
+export function withoutSubagentTools(items: readonly WorkflowItem[]) {
+  return items.filter((item) => item.toolName !== "subagent_spawn" && item.toolName !== "subagent_wait");
+}
+
 export function itemDisplayText(item: WorkflowItem): string | null {
   if (item.kind === "commentary") {
     return item.text.trim() || item.detail?.trim() || null;
