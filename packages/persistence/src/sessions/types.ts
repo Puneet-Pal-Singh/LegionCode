@@ -272,8 +272,9 @@ export interface TranscriptRepository {
     turnId: string;
     phase: "commentary" | "final_answer";
   }): Promise<string | null>;
-  listSessions(userId: string): Promise<ListSessionsResult>;
-  listArchivedSessions(userId: string): Promise<SessionRecord[]>;
+  /** A session filter limits the result to that session and its parent task. */
+  listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult>;
+  listArchivedSessions(userId: string, sessionId?: string): Promise<SessionRecord[]>;
   transaction<T>(
     callback: (repository: TranscriptRepository) => Promise<T>,
   ): Promise<T>;

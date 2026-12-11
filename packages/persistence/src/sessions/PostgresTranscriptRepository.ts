@@ -534,10 +534,11 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     return typeof id === "string" ? id : null;
   }
 
-  async listSessions(userId: string): Promise<ListSessionsResult> {
-    const result = await this.client.query<TranscriptRow>(LIST_SESSIONS_SQL, [
-      userId,
-    ]);
+  async listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult> {
+    const result = await this.client.query<TranscriptRow>(
+      listSessionsSql(sessionId !== undefined),
+      sessionId === undefined ? [userId] : [userId, sessionId],
+    );
 
     return {
       tasks: mapUniqueTasks(result.rows),
@@ -547,10 +548,10 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     };
   }
 
-  async listArchivedSessions(userId: string): Promise<SessionRecord[]> {
+  async listArchivedSessions(userId: string, sessionId?: string): Promise<SessionRecord[]> {
     const result = await this.client.query<TranscriptRow>(
-      LIST_ARCHIVED_SESSIONS_SQL,
-      [userId],
+      listArchivedSessionsSql(sessionId !== undefined),
+      sessionId === undefined ? [userId] : [userId, sessionId],
     );
     return result.rows.map((row) => mapSessionRow(row));
   }
@@ -1846,7 +1847,7 @@ const LIST_SUPERSEDED_TURNS_SQL = `
   WHERE branch.turn_id IS NOT NULL
 `;
 
-const LIST_SESSIONS_SQL = `
+const listSessionsSql = (byId: boolean) => `
   SELECT
     ${JOINED_TASK_COLUMNS},
     s.id AS session_id,
@@ -1890,6 +1891,7 @@ const LIST_SESSIONS_SQL = `
     FROM canonical_lifecycle_events started
     WHERE started.thread_id = s.thread_id
       AND started.event_type = 'turn.started'
+      AND s.status = 'running'
       AND s.active_run_id IS NOT NULL
       AND left(
         started.turn_id,
@@ -1914,10 +1916,11 @@ const LIST_SESSIONS_SQL = `
   ) current_turn_event ON TRUE
   WHERE tasks.user_id = $1
     AND tasks.archived_at IS NULL
+    ${byId ? "AND s.id = $2 AND s.user_id = $1" : ""}
   ORDER BY tasks.updated_at DESC, s.updated_at DESC
 `;
 
-const LIST_ARCHIVED_SESSIONS_SQL = `
+const listArchivedSessionsSql = (byId: boolean) => `
   SELECT
     ${JOINED_TASK_COLUMNS},
     s.id AS session_id,
@@ -1942,6 +1945,7 @@ const LIST_ARCHIVED_SESSIONS_SQL = `
   WHERE s.user_id = $1
     AND tasks.user_id = $1
     AND COALESCE(s.archived_at, tasks.archived_at) IS NOT NULL
+    ${byId ? "AND s.id = $2" : ""}
   ORDER BY COALESCE(s.archived_at, tasks.archived_at) DESC
 `;
 
