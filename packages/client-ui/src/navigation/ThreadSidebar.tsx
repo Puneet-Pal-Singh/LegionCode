@@ -5,6 +5,7 @@ import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
 import { useThreadSidebarActivity, type SidebarActivitySection } from "./useThreadSidebarActivity.js";
 import { useThreadSidebarHistory } from "./useThreadSidebarHistory.js";
+import { ThreadAlerts } from "./ThreadAlerts.js";
 import { orderSidebarProjects } from "./sidebarOrder.js";
 import { useDevicePreferences } from "../settings/devicePreferences.js";
 import { useSidebarView } from "./sidebarViewPreference.js";
@@ -340,6 +341,7 @@ export function ThreadSidebar({
 
   return (
     <aside className="lc-thread-sidebar ui-sidebar-surface !text-zinc-100 flex h-full flex-col overflow-hidden border-r" style={{ width }} aria-label="Workspace navigation">
+      <ThreadAlerts model={model} onSelect={history.select} />
       <div className="flex h-14 shrink-0 items-center gap-2 px-4">
         {onClose ? (
           <WorkspaceSidebarToggle side="left" expanded label="Close sidebar" onClick={onClose} />
