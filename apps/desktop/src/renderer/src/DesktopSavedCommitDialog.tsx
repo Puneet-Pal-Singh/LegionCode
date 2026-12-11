@@ -211,10 +211,15 @@ function SelectedSavedCommit({
   // The dialog can stay mounted while a turn is selected. Respect changed
   // defaults until the user starts a selection for this particular turn.
   const { commitAllChanges } = useDevicePreferences();
-  const [includeOverride, setIncludeAll] = useState<boolean>();
+  const [includeOverride, setIncludeOverride] = useState<boolean>();
   const includeAll = includeOverride ?? commitAllChanges;
   const [selectedPaths, setPaths] = useState<Set<string>>();
-  const paths = selectedPaths ?? new Set(commitAllChanges ? diff.files.map(file => file.path) : []);
+  const paths = useMemo(() => selectedPaths ??
+    new Set(commitAllChanges ? diff.files.map(file => file.path) : []), [selectedPaths, commitAllChanges, diff.files]);
+  function setIncludeAll(value: boolean | ((previous: boolean) => boolean)) {
+    setIncludeOverride(previous => typeof value === "function" ? value(previous ?? commitAllChanges) : value);
+    setPaths(previous => previous ?? paths);
+  }
   const [message, setMessage] = useState("");
   const [authorName, setAuthorName] = useState("");
   const [authorEmail, setAuthorEmail] = useState("");
@@ -405,13 +410,15 @@ function SelectedSavedCommit({
                       disabled={locked}
                       showFullPath
                       onSelect={() => {
-                        if (!locked)
+                        if (!locked) {
+                          setIncludeOverride(false);
                           setPaths((previous) => {
                             const next = new Set(previous ?? paths);
                             if (next.has(file.path)) next.delete(file.path);
                             else next.add(file.path);
                             return next;
                           });
+                        }
                       }}
                     />
                   ))}
