@@ -1,5 +1,5 @@
 import { Maximize2, FileCode, Loader2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { cn } from "../classnames.js";
 
@@ -30,6 +30,17 @@ export function ArtifactPreview({ title, content: initialContent, onOpen, status
       ? contentState
       : { identity, status: "loading" };
   const content = currentState.status === "ready" ? currentState.content : "";
+  // The card clips after about ten lines. Keep the original file for open()
+  // and bound both the scan and the number of highlighted nodes here.
+  const preview = useMemo(() => {
+    const prefix = content.slice(0, 4096);
+    const lines = prefix.split("\n", 12);
+    return {
+      text: lines.join("\n"),
+      overflow: lines.length > 8 || content.length > prefix.length,
+      longLine: lines.some(line => line.length > 1000),
+    };
+  }, [content]);
 
   useEffect(() => {
     if (referenceKey === null) return;
@@ -104,7 +115,7 @@ export function ArtifactPreview({ title, content: initialContent, onOpen, status
         ) : (
           <>
             <SyntaxHighlighter
-              language={title.split('.').pop() || 'typescript'}
+              language={preview.longLine ? "text" : title.split('.').pop() || 'typescript'}
               style={vscDarkPlus}
               PreTag="div"
               showLineNumbers={true}
@@ -117,11 +128,11 @@ export function ArtifactPreview({ title, content: initialContent, onOpen, status
                 fontFamily: 'JetBrains Mono, Menlo, Monaco, Consolas, monospace',
               }}
             >
-              {content}
+              {preview.text}
             </SyntaxHighlighter>
             
             {/* Fade overlay for long code */}
-            {!isRunning && content.split('\n').length > 8 && (
+            {!isRunning && preview.overflow && (
               <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-zinc-950/80 to-transparent flex items-end justify-center pb-2">
                 <button
                   onClick={open}

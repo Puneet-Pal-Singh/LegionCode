@@ -13,6 +13,13 @@ export function DiffCodeText({
   wrap = false,
 }: DiffCodeTextProps) {
   const whiteSpace = wrap ? "pre-wrap" : "pre";
+  if (language === "text" || content.length > 1000) {
+    return (
+      <span style={{ ...CODE_TYPOGRAPHY_STYLE, whiteSpace, overflowWrap: wrap ? "anywhere" : "normal" }}>
+        {content}
+      </span>
+    );
+  }
   return (
     <SyntaxHighlighter
       language={language}
