@@ -1,0 +1,92 @@
+import { z } from "zod";
+import type { LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import { McpCallSchema } from "@legioncode/execution-engine/runtime/tools/McpCallTool";
+import { server } from "../../shared/mcp";
+import type { ServerStore } from "./store";
+import { invoke } from "./connection";
+
+// Private utility process protocol. Renderer IPC has no call operation.
+const catalog = z.array(server.pick({ name: true, revision: true, tools: true }).strict()).max(24);
+const id = z.string().uuid();
+const request = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("mcp-catalog"), id }),
+  z.object({ type: z.literal("mcp-call"), id, revision: id, input: McpCallSchema }),
+  z.object({ type: z.literal("mcp-cancel"), id }),
+]);
+const response = z.object({ type: z.literal("mcp-result"), id, result: z.union([catalog, z.string(), z.null()]) });
+export type Request = z.infer<typeof request>;
+type Response = z.infer<typeof response>;
+
+export function createMcpHost(store: ServerStore, send: (message: Response) => void) {
+  const active = new Map<string, AbortController>();
+  async function execute(message: Request, signal: AbortSignal) {
+    const entries = store.enabled();
+    if (message.type === "mcp-catalog") {
+      return entries.map(({ name, revision, tools }) => ({ name, revision, tools }));
+    }
+    if (message.type !== "mcp-call") return null;
+    const { input, revision } = message;
+    const entry = entries.find(s => s.name === input.server && s.revision === revision);
+    if (!entry?.tools.some(t => t.name === input.tool)) return null;
+    return store.use(entry, revoked => invoke(entry, input.tool, input.arguments, AbortSignal.any([signal, revoked])));
+  }
+  return {
+    handle(value: unknown) {
+      const parsed = request.safeParse(value);
+      if (!parsed.success) return false;
+      const { id, type } = parsed.data;
+      if (type === "mcp-cancel") active.get(id)?.abort();
+      else if (!active.has(id)) {
+        const controller = new AbortController();
+        active.set(id, controller);
+        void execute(parsed.data, controller.signal).catch(() => null).then(result => {
+          active.delete(id);
+          try { send({ type: "mcp-result", id, result }); } catch { /* process closed */ }
+        });
+      }
+      return true;
+    },
+    close() { for (const controller of active.values()) controller.abort(); },
+  };
+}
+
+export class McpRuntimeClient implements LocalMcpPort {
+  private readonly pending = new Map<string, (value: Response["result"]) => void>();
+  constructor(private readonly post: (message: Request) => void) {}
+
+  handle(value: unknown) {
+    const parsed = response.safeParse(value);
+    if (!parsed.success) return false;
+    this.pending.get(parsed.data.id)?.(parsed.data.result);
+    return true;
+  }
+
+  async catalog(signal: AbortSignal) {
+    return catalog.parse(await this.send({ type: "mcp-catalog", id: crypto.randomUUID() }, signal));
+  }
+
+  async call(input: z.infer<typeof McpCallSchema>, revision: string, signal: AbortSignal) {
+    return z.string().parse(await this.send({ type: "mcp-call", id: crypto.randomUUID(), input, revision }, signal));
+  }
+
+  private send(message: Request, signal: AbortSignal) {
+    signal.throwIfAborted();
+    return new Promise<Response["result"]>(resolve => {
+      const { id } = message;
+      const cancel = () => {
+        try { this.post({ type: "mcp-cancel", id }); } catch { /* parent gone */ }
+      };
+      const finish = (result: Response["result"]) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        this.pending.delete(id);
+        resolve(result);
+      };
+      // Wait for transport cleanup after Stop, even though the result is discarded.
+      const timer = setTimeout(() => { cancel(); finish(null); }, message.type === "mcp-call" ? 36000 : 3000);
+      this.pending.set(id, finish);
+      signal.addEventListener("abort", cancel, { once: true });
+      try { this.post(message); } catch { finish(null); }
+    });
+  }
+}

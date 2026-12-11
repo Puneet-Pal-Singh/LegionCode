@@ -1,3 +1,4 @@
+import { MCP_CHANNEL, command as mcpCommand, reply as mcpReply } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "../shared/local-provider-profile";
 import { ENTIRE_CHANNEL, EntireCommandSchema, EntireStatusSchema } from "../shared/entire-connector";
 import { BrowserElementSchema } from "../shared/browser-annotation";
@@ -185,6 +186,7 @@ const desktopApi: DesktopApi = {
   },
   localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
   localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL, CatalogKind.parse(kind))),
+  manageMcp: async command => mcpReply.parse(await ipcRenderer.invoke(MCP_CHANNEL, mcpCommand.parse(command))),
   listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
     .max(InstalledDesktopHarnessSchema.options.length)
     .parse(await ipcRenderer.invoke(INSTALLED_HARNESSES_CHANNEL)),

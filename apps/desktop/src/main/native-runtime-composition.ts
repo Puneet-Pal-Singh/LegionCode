@@ -1,3 +1,4 @@
+import type { LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import type { LocalObserverStore } from "./hooks/local-observers";
 import { connectEntireHooks } from "./hooks/entire-runtime";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
@@ -27,6 +28,7 @@ export async function createDesktopNativeComposition(
   config: LocalAppServerStartMessage,
   credentials: RuntimeCredentialClient,
   observers: LocalObserverStore,
+  mcp?: LocalMcpPort,
 ): Promise<LocalAppServerCompositionOptions | undefined> {
   const protectedCredentialDirectory = getDesktopProtectedProfilePath(config.storageDirectory);
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
@@ -109,6 +111,7 @@ export async function createDesktopNativeComposition(
         persistence,
         leases,
         reservedLease,
+        mcp,
         hostBroker,
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,
