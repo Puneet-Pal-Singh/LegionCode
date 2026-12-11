@@ -1,0 +1,130 @@
+import {
+  Archive, Bell, Bot, Cable, Cpu, CircleUserRound,
+  Files, Globe, Keyboard, MessageSquareText, Palette, Settings2, Sparkles, Terminal,
+} from "lucide-react";
+import type { DevicePreferences } from "./devicePreferences.js";
+import type { ComposerPreferences } from "../conversation/composerPreferences.js";
+import type { SidebarView } from "../navigation/sidebarViewPreference.js";
+
+export const sections = {
+  general: { title: "General", icon: Settings2, terms: "sidebar projects order confirmations" },
+  appearance: { title: "Appearance", icon: Palette, terms: "theme typography display accessibility" },
+  chat: { title: "Chat", icon: MessageSquareText, terms: "conversation message input composer" },
+  notifications: { title: "Notifications", icon: Bell, terms: "alerts toast" },
+  shortcuts: { title: "Shortcuts", icon: Keyboard, terms: "keyboard keybindings hotkeys" },
+  files: { title: "Files & diffs", icon: Files, terms: "review changes preview source code" },
+  terminal: { title: "Terminal", icon: Terminal, terms: "shell console" },
+  browser: { title: "Browser", icon: Globe, terms: "search provider engine viewport zoom" },
+  hooks: { title: "Hooks", icon: Cable, terms: "audit events" },
+  connect: { title: "Providers", icon: Cpu, terms: "connect disconnect api keys credentials" },
+  agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness" },
+  models: { title: "Models", icon: Sparkles, terms: "visibility show hide" },
+  archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
+  account: { title: "Account", icon: CircleUserRound, terms: "cloud sign in sign out github" },
+};
+
+export type SettingsSection = keyof typeof sections;
+export const navigation: { title: string; items: SettingsSection[] }[] = [
+  { title: "Preferences", items: ["general", "appearance", "chat", "notifications", "shortcuts"] },
+  { title: "Workspace", items: ["files", "terminal", "browser", "archived"] },
+  { title: "Connections", items: ["connect", "agents", "models", "hooks", "account"] },
+];
+
+export type PreferenceValues = DevicePreferences & ComposerPreferences & { sidebarView: SidebarView };
+export type PreferenceId = keyof PreferenceValues;
+type Field<K extends PreferenceId> = {
+  id: K;
+  label: string;
+  description: string;
+  desktop?: boolean;
+} & (PreferenceValues[K] extends boolean
+  ? { options?: never }
+  : { options: Record<Extract<PreferenceValues[K], string>, string> });
+
+export type PreferenceField = { [K in PreferenceId]: Field<K> }[PreferenceId];
+export type PreferenceGroup = {
+  title: string;
+  section: SettingsSection;
+  rows: PreferenceField[];
+};
+const sizes = { "12": "12 px", "13": "13 px", "14": "14 px", "15": "15 px", "16": "16 px" };
+const codeSizes = { default: "Default", "11": "11 px", ...sizes };
+
+export const composerGroup = {
+  section: "chat", title: "Composer", rows: [
+    { id: "sendShortcut", label: "Send shortcut", description: "Choose how to send a message when no task is running.",
+      options: { enter: "Enter", modifier_enter: "⌘ / Ctrl + Enter" } },
+    { id: "followUpBehavior", label: "Follow-up behavior", description: "The send button can queue a message or steer the running task.",
+      options: { queue: "Queue", steer: "Steer" } },
+    { id: "plainTextComposer", label: "Plain-text composer", description: "Turn off to preview Markdown below your draft." },
+    { id: "showContextWindowUsage", label: "Context window usage", description: "Show the usage ring and context details beside the composer." },
+  ],
+} satisfies PreferenceGroup;
+
+export const groups: PreferenceGroup[] = [
+  { section: "general", title: "Sidebar", rows: [
+    { id: "sidebarView", label: "Sidebar view", description: "Group chats by project or by what needs your attention.",
+      options: { projects: "Projects", activity: "Activity" } },
+    { id: "projectOrder", label: "Project order", description: "Sort projects by name or the latest chat update.",
+      options: { name: "Name", recent: "Recent activity" } },
+    { id: "chatOrder", label: "Chat order", description: "Order chats within each project. Pinned chats keep their place.",
+      options: { recent: "Recently updated", oldest: "Oldest update", name: "Name" } },
+    { id: "groupSize", label: "Chats per group", description: "How many chats to show before “Show more”.",
+      options: { "3": "3", "5": "5", "10": "10", "20": "20" } },
+    { id: "compactRows", label: "Compact rows", description: "Fit each chat on one line in the sidebar." },
+  ] },
+  { section: "general", title: "Confirmations", rows: [
+    { id: "confirmArchive", label: "Confirm before archiving", description: "Ask before moving a chat to Archived chats." },
+    { id: "confirmUnpin", label: "Confirm before unpinning", description: "Ask before removing a chat from Pinned." },
+  ] },
+  { section: "appearance", title: "Theme", rows: [
+    { id: "theme", label: "Workspace theme", description: "Choose a dark palette for this device.",
+      options: { dark: "Dark", graphite: "Graphite", midnight: "Midnight" } },
+    { id: "reduceMotion", label: "Reduce motion", description: "Limit animations even when system motion effects are on." },
+  ] },
+  { section: "appearance", title: "Typography", rows: [
+    { id: "interfaceSize", label: "Interface size", description: "Scale text and spacing throughout the workspace.", options: sizes },
+    { id: "codeSize", label: "Code size", description: "Set the text size for files, diffs and code blocks.", options: codeSizes },
+    { id: "codeFont", label: "Code font", description: "Use a monospace font installed on this device.",
+      options: { default: "Default", menlo: "Menlo", monaco: "Monaco", consolas: "Consolas" } },
+  ] },
+  composerGroup,
+  { section: "chat", title: "Conversation", rows: [
+    { id: "spellcheck", label: "Spell check", description: "Underline misspelled words while composing messages." },
+    { id: "chatWidth", label: "Chat width", description: "Set the reading width for messages and the composer.",
+      options: { focused: "Focused", standard: "Standard", wide: "Wide", full: "Full width" } },
+    { id: "wrapCode", label: "Wrap code blocks", description: "Break long lines in messages to fit the chat." },
+    { id: "showTimeMarkers", label: "Time markers", description: "Show date and time separators between messages." },
+    { id: "expandWorkflow", label: "Expand finished activity", description: "Show tool activity after a task ends. You can still collapse individual turns." },
+    { id: "showChangedFiles", label: "Changed files", description: "List files below replies. All changes remain available in review." },
+  ] },
+  { section: "notifications", title: "Delivery", rows: [
+    { id: "inAppAlerts", label: "In-app notifications", description: "Show a banner for other chats while you’re using LegionCode." },
+    { id: "systemAlerts", label: "System notifications", description: "Send alerts while LegionCode is open in the background. Chat names stay private." },
+  ] },
+  { section: "notifications", title: "Notify me when", rows: [
+    { id: "alertAttention", label: "A task needs attention", description: "An agent is waiting for an answer or approval." },
+    { id: "alertCompleted", label: "A task finishes", description: "A chat has a completed result." },
+    { id: "alertFailed", label: "A task fails", description: "A chat needs a retry or a closer look." },
+  ] },
+  { section: "files", title: "Code review", rows: [
+    { id: "diffLayout", label: "Diff layout", description: "Read edits in one column or compare old and new code side by side.",
+      options: { stacked: "Unified", split: "Side by side" } },
+    { id: "diffColors", label: "Diff colors", description: "Blue and orange distinguish changes without relying on red and green.",
+      options: { classic: "Green / red", accessible: "Blue / orange" } },
+    { id: "ignoreWhitespace", desktop: true, label: "Hide whitespace changes", description: "Ignore whitespace-only edits by default in desktop review." },
+    { id: "hideTests", desktop: true, label: "Hide test files", description: "Start desktop reviews with test files filtered out." },
+  ] },
+  { section: "files", title: "File viewer", rows: [
+    { id: "diffWrap", label: "Wrap lines", description: "Fit long lines to the width of file previews and diffs." },
+    { id: "richMarkdown", label: "Preview Markdown", description: "Open Markdown files as formatted documents. Switch to source in the file toolbar." },
+  ] },
+  { section: "terminal", title: "Terminal display", rows: [
+    { id: "terminalSize", label: "Font size", description: "Adjust the text size in terminal panes.", options: { ...codeSizes, default: "Default (13 px)", "18": "18 px" } },
+    { id: "cursorStyle", label: "Cursor shape", description: "Choose how the insertion point looks.",
+      options: { block: "Block", bar: "Bar", underline: "Underline" } },
+    { id: "cursorBlink", label: "Blink cursor", description: "Blink the cursor when the terminal has focus." },
+    { id: "scrollback", label: "Scrollback", description: "Lines kept above the screen in new terminals.",
+      options: { default: "Default (5,000)", "1000": "1,000", "5000": "5,000", "10000": "10,000", "20000": "20,000" } },
+  ] },
+];
