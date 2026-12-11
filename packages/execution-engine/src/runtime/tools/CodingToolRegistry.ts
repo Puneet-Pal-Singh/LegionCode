@@ -1292,13 +1292,14 @@ export class CodingToolRegistry {
         )
       )
         continue;
-      registry[tool.id] = {
-        description: tool.description,
-        parameters: tool.inputSchema,
-      } as CoreTool;
+      registry[tool.id] = toModelTool(tool);
     }
     return registry;
   }
+}
+
+function toModelTool(tool: ToolDefinition): CoreTool {
+  return { description: tool.description, parameters: tool.inputSchema } as CoreTool;
 }
 
 export const codingToolRegistry = new CodingToolRegistry(
@@ -1361,11 +1362,12 @@ export function validateCodingToolInput<T extends CodingToolId>(
 export function enforceCodingToolFloor(
   incomingTools: Record<string, CoreTool>,
   metadata?: Record<string, unknown>,
+  backendCapabilities: readonly ToolBackendCapability[] = [],
 ): Record<string, CoreTool> {
   const constrained: Record<string, CoreTool> = {};
   const githubCliFlags = resolveGitHubCliFlags(metadata);
   const modelCapabilities = resolveModelCapabilities(metadata);
-  for (const toolName of CODING_TOOL_IDS) {
+  for (const toolName of getCodingToolIds(backendCapabilities)) {
     if (
       !isModelFacingCodingTool(toolName) ||
       !isCodingToolEnabledByFlags(toolName, githubCliFlags) ||
@@ -1374,9 +1376,12 @@ export function enforceCodingToolFloor(
       continue;
     }
     const incoming = incomingTools[toolName];
-    if (incoming) {
-      constrained[toolName] = incoming;
-    }
+    if (!incoming) continue;
+    const definition = codingToolRegistry.getDefinition(toolName);
+    // Incoming descriptions and callbacks cannot replace an approved integration.
+    constrained[toolName] = definition?.route.plugin === "internal"
+      ? toModelTool(definition)
+      : incoming;
   }
   return constrained;
 }

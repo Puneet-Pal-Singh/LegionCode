@@ -319,6 +319,7 @@ export class RuntimeKernelNativeRunner {
     const runtimeTools = input.workspace && !planMode ? enforceCodingToolFloor(
       { ...getCodingCoreToolRegistry(webSearchDefinition.requiredBackendCapabilities), ...input.tools },
       input.input.metadata,
+      webSearchDefinition.requiredBackendCapabilities,
     ) : {};
     recordTurnModeDecision(run, {
       mode: input.workspace && !planMode ? "action" : "chat",
