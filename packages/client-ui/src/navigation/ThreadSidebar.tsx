@@ -5,6 +5,8 @@ import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
 import { useThreadSidebarActivity, type SidebarActivitySection } from "./useThreadSidebarActivity.js";
 import { useThreadSidebarHistory } from "./useThreadSidebarHistory.js";
+import { orderSidebarProjects } from "./sidebarOrder.js";
+import { useDevicePreferences } from "../settings/devicePreferences.js";
 import { useSidebarView } from "./sidebarViewPreference.js";
 import { WorkspaceSidebarToggle } from "../workspace/WorkspaceSidebarToggle.js";
 
@@ -20,7 +22,7 @@ const FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
   { value: "completed", label: "Completed" },
   { value: "idle", label: "Idle" },
 ];
-const INITIAL_VISIBLE_ROWS = 5;
+
 const LOAD_MORE_ROWS = 10;
 const ACTIVITY_SECTIONS = [
   { value: "working", label: "Working", empty: "No chats working right now" },
@@ -107,7 +109,9 @@ export function ThreadSidebar({
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
-  const [pendingArchiveId, setPendingArchiveId] = useState<string | null>(null);
+  const { groupSize, projectOrder, chatOrder, compactRows, confirmArchive, confirmUnpin } = useDevicePreferences();
+  const initialRows = Number(groupSize);
+  const [pendingAction, setPendingAction] = useState<ThreadSidebarGroupProps["pendingAction"]>(null);
   const [previewSelectionId, setPreviewSelectionId] = useState<string | null>(null);
   const [isProjectsOpen, setIsProjectsOpen] = useState(true);
   const [isArchivedOpen, setIsArchivedOpen] = useState(false);
@@ -149,8 +153,14 @@ export function ThreadSidebar({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  useEffect(() => setVisibleCounts({}), [initialRows]);
+
+  const projects = useMemo(
+    () => orderSidebarProjects(model, projectOrder, chatOrder),
+    [model, projectOrder, chatOrder],
+  );
   const groups = useMemo(
-    () => model.workspaceGroups
+    () => projects
       .map((group) => {
         const label = group.workspaceSelectionId === recentWorkspaceSelectionId ? "Recents" : group.label;
         const workspaceMatches = Boolean(
@@ -172,7 +182,7 @@ export function ThreadSidebar({
         group.label?.toLocaleLowerCase().includes(normalizedQuery) ||
         group.threads.length > 0,
       ),
-    [model.workspaceGroups, normalizedQuery, statusFilter, recentWorkspaceSelectionId],
+    [projects, normalizedQuery, statusFilter, recentWorkspaceSelectionId],
   );
   const pinned = model.pinned.filter((thread) =>
     matches(thread, normalizedQuery, statusFilter) ||
@@ -185,16 +195,16 @@ export function ThreadSidebar({
   const archived = model.status === "ready"
     ? model.archived.filter((thread) => matches(thread, normalizedQuery, statusFilter))
     : [];
-  const visiblePinned = visibleItems(pinned, visibleCounts["\0pinned"] ?? INITIAL_VISIBLE_ROWS);
+  const visiblePinned = visibleItems(pinned, visibleCounts["\0pinned"] ?? initialRows);
   const orderedGroups = collapsibleProjects
     ? [...groups.filter((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId && isProjectsOpen),
       ...groups.filter((group) => group.workspaceSelectionId === recentWorkspaceSelectionId)]
     : groups;
   const visibleGroups = orderedGroups.map((group) => ({
     ...group,
-    visibleThreads: visibleItems(group.threads, visibleCounts[group.workspaceSelectionId] ?? INITIAL_VISIBLE_ROWS),
+    visibleThreads: visibleItems(group.threads, visibleCounts[group.workspaceSelectionId] ?? initialRows),
   }));
-  const visibleArchived = visibleItems(archived, visibleCounts["\0archived"] ?? INITIAL_VISIBLE_ROWS);
+  const visibleArchived = visibleItems(archived, visibleCounts["\0archived"] ?? initialRows);
   const expansion = normalizedQuery ? searchExpansion : activityExpansion;
   let nextActivityIndex = 0;
   const activitySections = ACTIVITY_SECTIONS.map((section) => {
@@ -207,7 +217,7 @@ export function ThreadSidebar({
       (items.length > 0 && (Boolean(normalizedQuery) || section.value !== "settled"));
     const listKey = `\0activity:${section.value}`;
     const visibleEntries = expanded
-      ? visibleItems(items, visibleCounts[listKey] ?? INITIAL_VISIBLE_ROWS)
+      ? visibleItems(items, visibleCounts[listKey] ?? initialRows)
           .map((item) => ({ item, workspaceLabel: item.workspaceLabel ?? "No project" }))
       : [];
     const startIndex = nextActivityIndex;
@@ -233,7 +243,7 @@ export function ThreadSidebar({
 
   function resetListInteractions(): void {
     setFocusedIndex(0);
-    setPendingArchiveId(null);
+    setPendingAction(null);
     if (previewSelectionId !== null) {
       setPreviewSelectionId(null);
       onPreviewSelectionChange?.(null);
@@ -276,16 +286,18 @@ export function ThreadSidebar({
     }
   }
 
-  async function confirmArchive(selectionId: string): Promise<void> {
-    if (!onArchive) return;
-    await onArchive(selectionId);
-    setPendingArchiveId(null);
-  }
-
   const groupInteractions = {
     focusedIndex: activeIndex,
     rowRefs: rowRefs.current,
-    pendingArchiveId,
+    pendingAction,
+    compactRows,
+    requestAction: (action, selectionId) => {
+      if (action === "archive" ? confirmArchive : confirmUnpin) {
+        setPendingAction({ action, selectionId });
+      } else {
+        void (action === "archive" ? onArchive : onUnpin)?.(selectionId);
+      }
+    },
     onFocus: setFocusedIndex,
     onKeyDown: handleKeyDown,
     onSelect: history.select,
@@ -297,9 +309,7 @@ export function ThreadSidebar({
     onRenameSession,
     threadMutationUnavailableReason,
     onVisibleSelectionChange,
-    onConfirmArchive: confirmArchive,
-    onCancelArchive: () => setPendingArchiveId(null),
-    setPendingArchiveId,
+    cancelAction: () => setPendingAction(null),
   } satisfies Partial<ThreadSidebarGroupProps>;
   const activeDescendant = entries[activeIndex] ? `thread-${entries[activeIndex].item.selectionId}` : undefined;
 
@@ -480,7 +490,7 @@ export function ThreadSidebar({
                           hasMore={section.visibleEntries.length < section.items.length}
                           onShowMore={() => setVisibleCounts((current) => ({
                             ...current,
-                            [section.listKey]: Math.min((current[section.listKey] ?? INITIAL_VISIBLE_ROWS) + LOAD_MORE_ROWS, section.items.length),
+                            [section.listKey]: Math.min((current[section.listKey] ?? initialRows) + LOAD_MORE_ROWS, section.items.length),
                           }))}
                         />
                       </div>
@@ -534,7 +544,7 @@ export function ThreadSidebar({
                   hasMore={visiblePinned.length < pinned.length}
                   onShowMore={() => setVisibleCounts((current) => ({
                     ...current,
-                    ["\0pinned"]: Math.min((current["\0pinned"] ?? INITIAL_VISIBLE_ROWS) + LOAD_MORE_ROWS, pinned.length),
+                    ["\0pinned"]: Math.min((current["\0pinned"] ?? initialRows) + LOAD_MORE_ROWS, pinned.length),
                   }))}
                 />
               </section>
@@ -576,7 +586,7 @@ export function ThreadSidebar({
                   hasMore={group.visibleThreads.length < group.threads.length}
                   onShowMore={() => setVisibleCounts((current) => ({
                     ...current,
-                    [group.workspaceSelectionId]: Math.min((current[group.workspaceSelectionId] ?? INITIAL_VISIBLE_ROWS) + LOAD_MORE_ROWS, group.threads.length),
+                    [group.workspaceSelectionId]: Math.min((current[group.workspaceSelectionId] ?? initialRows) + LOAD_MORE_ROWS, group.threads.length),
                   }))}
                 />;
               return isRecent ? (
@@ -605,7 +615,7 @@ export function ThreadSidebar({
                     hasMore={visibleArchived.length < archived.length}
                     onShowMore={() => setVisibleCounts((current) => ({
                       ...current,
-                      ["\0archived"]: Math.min((current["\0archived"] ?? INITIAL_VISIBLE_ROWS) + LOAD_MORE_ROWS, archived.length),
+                      ["\0archived"]: Math.min((current["\0archived"] ?? initialRows) + LOAD_MORE_ROWS, archived.length),
                     }))}
                   />
                 ) : null}

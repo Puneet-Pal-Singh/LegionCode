@@ -35,6 +35,8 @@ export interface ThreadSidebarEntry {
 
 type WorkspaceSelectionId = string;
 
+type SidebarAction = "archive" | "unpin";
+
 export interface ThreadSidebarGroupProps {
   label: string;
   workspaceSelectionId?: WorkspaceSelectionId;
@@ -48,7 +50,8 @@ export interface ThreadSidebarGroupProps {
   startIndex: number;
   focusedIndex: number;
   rowRefs: Map<string, HTMLButtonElement>;
-  pendingArchiveId: string | null;
+  pendingAction: { selectionId: string; action: SidebarAction } | null;
+  compactRows: boolean;
   onFocus: (index: number) => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, index: number, item: ThreadSidebarItem) => void;
   onSelect: (selectionId: string) => void;
@@ -67,9 +70,8 @@ export interface ThreadSidebarGroupProps {
   pullRequestUnavailableReason?: string;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
   archived?: boolean;
-  onConfirmArchive: (selectionId: string) => Promise<void>;
-  onCancelArchive: () => void;
-  setPendingArchiveId: (selectionId: string | null) => void;
+  requestAction: (action: SidebarAction, selectionId: string) => void;
+  cancelAction: () => void;
   onCreate?: () => void;
   onRenameWorkspace?: (workspaceSelectionId: WorkspaceSelectionId, newLabel: string) => void | Promise<void>;
   onRemoveWorkspace?: (workspaceSelectionId: WorkspaceSelectionId) => void | Promise<void>;
@@ -263,7 +265,8 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
               <ul role="group" aria-label={`${props.label} threads`} className="space-y-0.5">
                 {props.entries.map(({ item, workspaceLabel }, offset) => {
                   const index = props.startIndex + offset;
-                  const confirming = props.pendingArchiveId === item.selectionId;
+                  const confirming = props.pendingAction?.selectionId === item.selectionId
+                    ? props.pendingAction.action : null;
                   const activityTime = props.activitySection && props.activitySection !== "working"
                     ? item.activityRun?.finishedAt
                     : undefined;
@@ -299,9 +302,9 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       pullRequestUnavailableReason={props.pullRequestUnavailableReason}
                       onVisibleSelectionChange={props.onVisibleSelectionChange}
                       archived={props.archived}
-                      setPendingArchiveId={props.setPendingArchiveId}
-                      onConfirmArchive={props.onConfirmArchive}
-                      onCancelArchive={props.onCancelArchive}
+                      compactRows={props.compactRows}
+                      requestAction={props.requestAction}
+                      cancelAction={props.cancelAction}
                     />
                   );
                 })}
@@ -334,7 +337,8 @@ interface ThreadSidebarRowProps {
   activityReviewPending: boolean;
   index: number;
   focusedIndex: number;
-  confirming: boolean;
+  confirming: SidebarAction | null;
+  compactRows: boolean;
   onFocus: (index: number) => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, index: number, item: ThreadSidebarItem) => void;
   onSelect: (selectionId: string) => void;
@@ -354,9 +358,8 @@ interface ThreadSidebarRowProps {
   pullRequestUnavailableReason?: string;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
   archived?: boolean;
-  setPendingArchiveId: (selectionId: string | null) => void;
-  onConfirmArchive: (selectionId: string) => Promise<void>;
-  onCancelArchive: () => void;
+  requestAction: ThreadSidebarGroupProps["requestAction"];
+  cancelAction: () => void;
 }
 
 function ThreadSidebarRow({
@@ -389,9 +392,9 @@ function ThreadSidebarRow({
   pullRequestUnavailableReason,
   onVisibleSelectionChange,
   archived,
-  setPendingArchiveId,
-  onConfirmArchive,
-  onCancelArchive,
+  compactRows,
+  requestAction,
+  cancelAction,
 }: ThreadSidebarRowProps): React.ReactElement {
   const rowRef = useRef<HTMLLIElement>(null);
   const detailsRef = useRef<HTMLDivElement>(null);
@@ -594,7 +597,7 @@ function ThreadSidebarRow({
   const ActivityActionIcon = activityReviewPending ? LoaderCircle : onSettle ? Check : RotateCcw;
   const activityActionLabel = onSettle ? "Settle" : "Move to Done";
   const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(onArchive));
-  const compact = activitySection === "settled";
+  const compact = compactRows || activitySection === "settled";
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
   const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-0.5";
   const placementLabel = item.placement === "hosted" ? "Cloud" : item.placement === "local" ? "Local" : null;
@@ -673,7 +676,12 @@ function ThreadSidebarRow({
             <span className="shrink-0">{relativeTime}</span>
           </span>
         </span>
-        {compact ? <span aria-hidden="true" className="shrink-0 text-xs tabular-nums text-zinc-500">{relativeTime}</span> : null}
+        {compact ? (
+          <span aria-hidden="true" className="flex shrink-0 items-center gap-1 text-xs tabular-nums text-zinc-500">
+            {status !== "completed" ? <StatusIndicator status={status} activity={Boolean(activitySection)} /> : null}
+            {relativeTime}
+          </span>
+        ) : null}
         <div
           className={`absolute ${compact ? overlayPosition : "top-1.5"} flex items-center justify-end gap-1 transition-opacity ${activityAction ? "right-8" : "right-2"} ${confirming ? "invisible" : actionSlots > 0 ? "group-hover:opacity-0 group-focus-within:opacity-0" : ""}`}
         >
@@ -701,7 +709,7 @@ function ThreadSidebarRow({
               title={mutationUnavailableReason ?? `${item.isPinned ? "Unpin" : "Pin"} ${item.title}`}
               disabled={Boolean(mutationUnavailableReason)}
               aria-describedby={mutationReasonId}
-              onClick={() => { void pinAction(item.selectionId); }}
+              onClick={() => { if (item.isPinned) requestAction("unpin", item.selectionId); else void pinAction(item.selectionId); }}
               className="grid size-6 place-items-center rounded p-1 text-zinc-500 transition hover:bg-zinc-700/70 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
             >
               <PinActionIcon size={14} aria-hidden="true" />
@@ -728,7 +736,7 @@ function ThreadSidebarRow({
               title={mutationUnavailableReason ?? `Archive ${item.title}`}
               disabled={Boolean(mutationUnavailableReason)}
               aria-describedby={mutationReasonId}
-              onClick={() => setPendingArchiveId(item.selectionId)}
+              onClick={() => requestAction("archive", item.selectionId)}
               className="grid size-6 place-items-center rounded p-1 text-zinc-500 transition hover:bg-zinc-700/70 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
             >
               <Archive size={14} aria-hidden="true" />
@@ -756,19 +764,24 @@ function ThreadSidebarRow({
         <div className={`absolute right-2 ${overlayPosition} flex items-center gap-1`}>
           <button
             type="button"
-            aria-label={`Cancel archive for ${item.title}`}
-            onClick={(event) => { event.stopPropagation(); onCancelArchive(); }}
+            aria-label={`Cancel ${confirming} for ${item.title}`}
+            onClick={(event) => { event.stopPropagation(); cancelAction(); }}
             className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 transition-colors hover:bg-zinc-800"
           >
             Cancel
           </button>
           <button
             type="button"
-            aria-label={`Confirm archive for ${item.title}`}
+            aria-label={`Confirm ${confirming} for ${item.title}`}
             title={mutationUnavailableReason}
             disabled={Boolean(mutationUnavailableReason)}
             aria-describedby={mutationReasonId}
-            onClick={(event) => { event.stopPropagation(); void onConfirmArchive(item.selectionId); }}
+            onClick={(event) => {
+              event.stopPropagation();
+              cancelAction();
+              if (confirming === "archive") void onArchive?.(item.selectionId);
+              else if (item.isPinned) void onUnpin?.(item.selectionId);
+            }}
             className="rounded border border-red-700/70 bg-red-950/40 px-1.5 py-0.5 text-[10px] font-semibold text-red-300 transition-colors hover:bg-red-900/40"
           >
             Confirm
