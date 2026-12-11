@@ -1,16 +1,27 @@
-import { Compass, GitFork, ListTree, ScanSearch } from "lucide-react";
-import { LOCAL_SUBAGENT_ROLES, type LocalSubagentRole } from "@repo/platform-protocol";
-import { cn } from "../../classnames.js";
+// The same child keeps its silhouette and tint through every status and replay.
+const shapes = [
+  [3, "#63dabb", "M14 15C7 12 9 6 14 1C19 6 21 12 14 15Z"],
+  [8, "#f1ba37", "M14 15C10 12 10 2 14 1C18 2 18 12 14 15Z"],
+  [4, "#65aafa", "M14 14C5 19 1 10 6 5C12-1 19 7 14 14Z"],
+  [6, "#df759e", "M14 17C5 8 12 1 14 1S23 8 14 17Z"],
+  [8, "#8ccd69", "M14 14Q7 8 14 1Q21 8 14 14Z"],
+  [4, "#bda3d9", "M9 14V7L12 2H16L19 7V14Z"],
+  [4, "#e99d54", "M14 14L3 9Q2 0 14 5L18 12Z"],
+  [4, "#aa81df", "M14 17L8 8L14 1L20 8Z"],
+  [2, "#53c1d0", "M14 18L4 3Q14 0 24 3Z"],
+] as const;
 
-const marks = {
-  explore: { icon: Compass, color: "bg-sky-400/10 text-sky-300" },
-  review: { icon: ScanSearch, color: "bg-amber-400/10 text-amber-300" },
-  plan: { icon: ListTree, color: "bg-emerald-400/10 text-emerald-300" },
-};
-const roles = Object.keys(LOCAL_SUBAGENT_ROLES) as LocalSubagentRole[];
-
-export function SubagentMark({ name }: { name: string }) {
-  const role = roles.find((key) => LOCAL_SUBAGENT_ROLES[key].name === name);
-  const { icon: Icon, color } = role ? marks[role] : { icon: GitFork, color: "bg-zinc-800 text-zinc-300" };
-  return <span aria-hidden className={cn("grid size-7 shrink-0 place-items-center rounded-lg", color)}><Icon size={16} /></span>;
+export function SubagentMark({ name, size = 16 }: { name: string; size?: number }) {
+  let hash = 0;
+  for (const ch of name) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+  const [count, color, path] = shapes[hash % shapes.length]!;
+  return (
+    <svg aria-hidden="true" className="shrink-0" viewBox="0 0 28 28" width={size} height={size}
+      fill={color} stroke="#000" strokeWidth="0.8" strokeOpacity="0.42" strokeLinejoin="round">
+      {Array.from({ length: count }, (_, i) => (
+        <path key={i} d={path} transform={`rotate(${360 * i / count} 14 14)`} fillOpacity={i % 2 ? 0.8 : 0.95} />
+      ))}
+      <circle cx="14" cy="14" r={count === 3 ? 4.5 : 2.4} fillOpacity=".72" />
+    </svg>
+  );
 }
