@@ -47,6 +47,8 @@ export function useThreadInputQueue(
   isMutationAllowed?: () => boolean,
 ) {
   const scopeKey = scope?.key ?? null;
+  const threadId = scope?.threadId;
+  const workspaceId = scope?.workspaceId;
   const binding = useMemo<QueueBinding>(() => ({ scopeKey, client }), [scopeKey, client]);
   const [snapshotState, setSnapshotState] = useState<{
     binding: QueueBinding;
@@ -89,14 +91,14 @@ export function useThreadInputQueue(
   }, [binding]);
 
   const refresh = useCallback(async () => {
-    if (!scope || bindingRef.current !== binding) return null;
+    if (!threadId || !workspaceId || bindingRef.current !== binding) return null;
     const capturedBinding = binding;
     const requestVersion = ++requestVersionRef.current;
     try {
       const next = await client.listThreadInputs({
         operation: "thread.input.list",
-        threadId: ThreadIdSchema.parse(scope.threadId),
-        workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+        threadId: ThreadIdSchema.parse(threadId),
+        workspaceId: WorkspaceScopeIdSchema.parse(workspaceId),
         ...(snapshotRef.current?.binding === capturedBinding
           ? { knownRevision: snapshotRef.current.value.revision }
           : {}),
@@ -124,20 +126,21 @@ export function useThreadInputQueue(
       }
       return null;
     }
-  }, [binding, client, scope]);
+  }, [binding, client, threadId, workspaceId]);
 
   useEffect(() => {
-    if (!scope) return;
+    if (scopeKey === null) return;
     const timer = window.setTimeout(() => void refresh(), 0);
     return () => window.clearTimeout(timer);
-  }, [refresh, scope, invalidationKey]);
+  }, [refresh, scopeKey, invalidationKey]);
 
+  const shouldPoll = scopeKey !== null && Boolean(activeTarget || hasPendingItems);
   useEffect(() => {
-    if (!scope || (!activeTarget && !hasPendingItems)) return;
-    const timer = window.setInterval(() => void refresh(), 5_000);
+    if (!shouldPoll) return;
     const refreshOnFocus = () => {
       if (document.visibilityState === "visible") void refresh();
     };
+    const timer = window.setInterval(refreshOnFocus, 5_000);
     window.addEventListener("focus", refreshOnFocus);
     window.addEventListener("online", refreshOnFocus);
     document.addEventListener("visibilitychange", refreshOnFocus);
@@ -147,7 +150,7 @@ export function useThreadInputQueue(
       window.removeEventListener("online", refreshOnFocus);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
-  }, [activeTarget, hasPendingItems, refresh, scope]);
+  }, [shouldPoll, refresh]);
 
   const runMutation = useCallback(
     async (

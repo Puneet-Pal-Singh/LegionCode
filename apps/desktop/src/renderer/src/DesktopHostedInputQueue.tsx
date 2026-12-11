@@ -127,7 +127,8 @@ export function useDesktopHostedInputQueue(options: DesktopHostedInputQueueOptio
   const target = useMemo(() => running && matchingScope ? {
     turnId: matchingScope.turnId, runAttemptId: matchingScope.runAttemptId,
   } : null, [running, matchingScope?.turnId, matchingScope?.runAttemptId]);
-  const invalidation = JSON.stringify([scope?.turnId, scope?.runAttemptId, projection?.lastSequence,
+  const invalidation = JSON.stringify([scope?.turnId, scope?.runAttemptId, running,
+    projection?.inputSequence, projection?.terminal?.state,
     session.activeRunId, session.latestRunId, controller?.recoveryRequired]);
   const queue = useThreadInputQueue(readScope, target, invalidation, client, canAct);
   const imageReferences = useMemo(() => queue.snapshot?.items.flatMap((item) => item.mediaRefs) ?? [], [queue.snapshot]);
