@@ -1,7 +1,7 @@
 import { AppServerOperationError, type HarnessOperations } from "@legioncode/app-server/server";
 import {
   HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema,
-  HarnessOpenCodeGoQuotaRequestSchema,
+  HarnessGenerateRequestSchema, HarnessOpenCodeGoQuotaRequestSchema,
   HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema, WorkspaceScopeIdSchema,
 } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
@@ -44,6 +44,7 @@ export function composeHostedHarnessOperations(
     setup: (input) => { const params = HarnessSetupRequestSchema.parse(input); return service.setup(context(params), params); },
     status: (input) => { const params = HarnessStatusRequestSchema.parse(input); return service.status(context(params), params); },
     models: (input) => { const params = HarnessModelsRequestSchema.parse(input); return service.models(context(params), params); },
+    generate: (input) => { const params = HarnessGenerateRequestSchema.parse(input); return service.generate(context(params), params); },
     readSelection: (input) => { const params = HarnessSelectionReadRequestSchema.parse(input); return service.readSelection(context(params), params); },
     select: (input) => { const params = HarnessSelectRequestSchema.parse(input); return service.select(context(params), params); },
   };

@@ -10,6 +10,8 @@ import type { HostedHarnessOperationContext } from "../../integration/app-server
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
 import { getProviderEncryptionConfig } from "../providers/stores/ProviderEncryptionConfig";
+import type { AgentDraftResult } from "@repo/worker-protocol/private/agent-draft";
+import { acquireDraftKey, readDraftBinding, requestSecureDraft, type DraftRequest } from "./SecureAgentDraft";
 import { readOpenCodeGoUsage } from "./OpenCodeGoUsage";
 
 export interface HostedHarnessMetadataTransaction {
@@ -23,6 +25,7 @@ export interface HostedHarnessMetadataTransaction {
 }
 export interface HostedHarnessControlPlane {
   within<T>(context: HostedHarnessOperationContext, operation: (ports: HostedHarnessMetadataTransaction) => Promise<T>): Promise<T>;
+  draft?(context: HostedHarnessOperationContext, params: DraftRequest): Promise<AgentDraftResult>;
   readOpenCodeGoQuota?(
     context: HostedHarnessOperationContext,
     params: HarnessOpenCodeGoQuotaRequest,
@@ -95,6 +98,23 @@ export function createPostgresHostedHarnessControlPlane(
           listOpenCodeGoApiKeyConnections: () => PostgresCredentialStore.listOpenCodeGoApiKeyConnectionsWithin(tx, scope),
         });
       });
+    },
+    async draft(context, input) {
+      const params = Object.freeze({ ...input });
+      const selected = await withinAuthorizedTransaction(context, async (tx, repository, scope) => {
+        const binding = await readDraftBinding(tx, repository, scope, params);
+        return { binding, apiKey: await acquireDraftKey(env, tx, scope, binding) };
+      });
+      // Release the database lease during sandbox startup and inference.
+      const result = await requestSecureDraft(env, context.signal, params, selected);
+      await withinAuthorizedTransaction(context, async (tx, repository, scope) => {
+        const current = await readDraftBinding(tx, repository, scope, params);
+        const { binding } = selected;
+        if (current.route.provider !== binding.route.provider || current.route.harness !== binding.route.harness ||
+            current.ownerGeneration !== binding.ownerGeneration || current.tokenMaterialVersion !== binding.tokenMaterialVersion)
+          throw new AppServerOperationError(409, "invalid_request", "The agent account changed during the request", undefined, false);
+      });
+      return result;
     },
     async readOpenCodeGoQuota(context, params) {
       const originalContext = Object.freeze({ ...context });
