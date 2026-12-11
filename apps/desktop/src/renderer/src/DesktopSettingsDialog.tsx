@@ -181,7 +181,8 @@ export function DesktopSettingsDialog({
             />
           }
           hooksContent={
-            <DesktopEntireSettings key={harnessKey} scope={currentHarnessScope} />
+            <DesktopEntireSettings key={harnessKey} scope={currentHarnessScope}
+              projectName={skillsWorkspace?.workspaceId === currentHarnessScope?.workspaceId ? skillsWorkspace?.displayName : undefined} />
           }
         />
       )}

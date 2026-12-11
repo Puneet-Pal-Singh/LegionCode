@@ -5,10 +5,7 @@ import type {
   LocalBuildHookConnection, LocalBuildHookEvent,
 } from "@legioncode/app-server/local-native-runtime";
 import { activeConnection, appendTranscript, type EntireConnection } from "./entire-agent-legioncode.mjs";
-
-const commands = {
-  SessionStart: "session-start", UserPromptSubmit: "user-prompt-submit", Stop: "stop",
-} as const;
+import { entireCommands } from "../../shared/entire-connector";
 
 /** The host only invokes a locally enrolled Entire CLI. Neither the workspace
  * nor the renderer can select the binary, command line or environment. */
@@ -92,7 +89,7 @@ function invoke(
 ): Promise<void> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(connection.entire, ["hooks", "legioncode", commands[event.name]], {
+    const child = spawn(connection.entire, ["hooks", "legioncode", entireCommands[event.name]], {
       cwd: connection.root,
       env: { HOME: homedir(), PATH: connection.path, LANG: "en_US.UTF-8", GIT_TERMINAL_PROMPT: "0" },
       stdio: ["pipe", "ignore", "ignore"], shell: false, detached: true,

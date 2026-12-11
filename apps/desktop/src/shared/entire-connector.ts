@@ -1,6 +1,10 @@
 import { WorkspaceIdSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
+export const entireCommands = {
+  SessionStart: "session-start", UserPromptSubmit: "user-prompt-submit", Stop: "stop",
+} as const;
+
 export const ENTIRE_CHANNEL = "desktop:entire-connector";
 export const EntireCommandSchema = z.object({
   operation: z.enum(["status", "install", "disconnect"]),

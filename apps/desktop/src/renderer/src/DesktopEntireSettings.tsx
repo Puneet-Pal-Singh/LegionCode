@@ -1,9 +1,10 @@
-import { Activity, Check, CircleStop, Clipboard, GitBranch, MessageSquareText, RotateCw } from "lucide-react";
+import { Check, ChevronDown, CircleStop, Clipboard, GitBranch, MessageSquareText, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HooksSettingsView } from "@legioncode/client-ui";
-import { HookDefinitionSchema, type HookDefinitionsClient } from "@legioncode/sdk";
+import type { HookDefinition, HookDefinitionsClient } from "@legioncode/sdk";
 import { WorkspaceIdSchema } from "@repo/platform-protocol";
-import type { EntireCommand, EntireStatus } from "../../shared/entire-connector";
+import { LocalHookRowSchema, LocalHooksResultSchema } from "../../shared/local-hooks";
+import { entireCommands, type EntireCommand, type EntireStatus } from "../../shared/entire-connector";
 
 const setup = 'PATH="$HOME/.local/bin:$PATH" entire enable --agent legioncode --local --skip-push-sessions --no-init-repo';
 const reconnect = 'PATH="$HOME/.local/bin:$PATH" entire agent add legioncode --force';
@@ -15,45 +16,34 @@ const statusText = {
 
 type LocalScope = { workspaceId: string; grantedAt: string };
 
-export function DesktopEntireSettings({ scope }: { scope: LocalScope | null }) {
-  const [showObservers, setShowObservers] = useState(false);
+export function DesktopEntireSettings({ scope, projectName }: { scope: LocalScope | null; projectName?: string }) {
   if (!scope) return <p className="text-sm text-zinc-400">Open a local Git repository to manage hooks.</p>;
-  return (
-    <div className="space-y-5">
-      <div className="lc-segmented" role="group" aria-label="Local hooks">
-        <button type="button" aria-pressed={!showObservers} onClick={() => setShowObservers(false)}>
-          <GitBranch size={15} aria-hidden="true" />Entire
-        </button>
-        <button type="button" aria-pressed={showObservers} onClick={() => setShowObservers(true)}>
-          <Activity size={15} aria-hidden="true" />Workspace observers
-        </button>
-      </div>
-      <div hidden={showObservers}><EntireCheckpoints {...scope} /></div>
-      <div hidden={!showObservers}><LocalObservers {...scope} /></div>
-    </div>
-  );
+  return <LocalHooks {...scope} projectName={projectName} />;
 }
 
-function LocalObservers({ workspaceId, grantedAt }: LocalScope) {
-  const client = useMemo<HookDefinitionsClient>(() => {
-    const grant = () => ({ workspaceId: WorkspaceIdSchema.parse(workspaceId), grantedAt });
-    return {
-      async list() {
-        return HookDefinitionSchema.array().parse(await window.desktop.localHooks({ ...grant(), operation: "list" }));
-      },
-      async update(_, definition) {
-        const rows = await window.desktop.localHooks({ ...grant(), operation: "update", definition });
-        return HookDefinitionSchema.parse(rows.find(row => row.handlerId === definition.handlerId));
-      },
-      async delete(_, handlerId) {
-        await window.desktop.localHooks({ ...grant(), operation: "delete", handlerId });
-      },
-    };
-  }, [workspaceId, grantedAt]);
-  return <HooksSettingsView client={client} workspaceId={workspaceId} location="local" />;
+function localClient(workspaceId: string, grantedAt: string, scope: "user" | "project") {
+  const grant = { workspaceId: WorkspaceIdSchema.parse(workspaceId), grantedAt, scope };
+  async function save(operation: "update" | "choose-command", definition: HookDefinition) {
+    const rows = await window.desktop.localHooks({ ...grant, operation, definition });
+    return LocalHookRowSchema.parse(rows.find(row => row.handlerId === definition.handlerId));
+  }
+  return {
+    async list() {
+      return LocalHooksResultSchema.parse(await window.desktop.localHooks({ ...grant, operation: "list" }));
+    },
+    update: (_workspace: string, definition: HookDefinition) => save("update", definition),
+    chooseCommand: (definition: HookDefinition) => save("choose-command", definition),
+    async delete(_workspace: string, handlerId: string) {
+      await window.desktop.localHooks({ ...grant, operation: "delete", handlerId });
+    },
+  } satisfies HookDefinitionsClient & { chooseCommand(definition: HookDefinition): Promise<HookDefinition> };
 }
 
-function EntireCheckpoints({ workspaceId, grantedAt }: LocalScope) {
+function LocalHooks({ workspaceId, grantedAt, projectName }: LocalScope & { projectName?: string }) {
+  const clients = useMemo(() => ({
+    user: localClient(workspaceId, grantedAt, "user"),
+    project: localClient(workspaceId, grantedAt, "project"),
+  }), [workspaceId, grantedAt]);
   const [status, setStatus] = useState<EntireStatus>();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -73,7 +63,10 @@ function EntireCheckpoints({ workspaceId, grantedAt }: LocalScope) {
       });
       if (current === version.current) setStatus(result);
     } catch {
-      if (current === version.current) setError("Could not update the connector. Check your project and try again.");
+      if (current === version.current) {
+        setStatus(undefined);
+        setError("Could not update the connector. Check your project and try again.");
+      }
     } finally {
       if (current === version.current) setBusy(false);
     }
@@ -86,7 +79,7 @@ function EntireCheckpoints({ workspaceId, grantedAt }: LocalScope) {
 
   const connected = status === "connected";
   const command = status === "changed" ? reconnect : setup;
-  return (
+  const content = (
     <section className="space-y-5 text-sm">
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="text-base font-semibold">Entire checkpoints</h3>
@@ -99,18 +92,26 @@ function EntireCheckpoints({ workspaceId, grantedAt }: LocalScope) {
         </button>
       </div>
       <p className="text-zinc-400">Link local Build conversations to Git commits in this repository. Plan runs and external agents use their own settings.</p>
-      <ol className="space-y-0">
+      <div className="lc-hook-groups">
         {([
-          [GitBranch, "Session start", "Identify the conversation when its first Build turn starts."],
-          [MessageSquareText, "Prompt submitted", "Send the prompt to Entire before the agent edits files."],
-          [CircleStop, "Turn ending", "Save the final answer and changed paths for the next Git commit."],
-        ] as const).map(([Icon, label, detail], index) =>
-          <li key={label} className="relative flex gap-3 pb-5 last:pb-0">
-            {index < 2 && <span className="absolute bottom-0 left-4 top-8 border-l border-zinc-700" />}
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-zinc-700 text-zinc-300"><Icon size={15} /></span>
-            <div><div className="font-medium">{label}</div><p className="mt-0.5 text-xs leading-5 text-zinc-400">{detail}</p></div>
-          </li>)}
-      </ol>
+          [GitBranch, "SessionStart", "Identify the conversation when its first Build turn starts."],
+          [MessageSquareText, "UserPromptSubmit", "Send the prompt to Entire before the agent edits files."],
+          [CircleStop, "Stop", "Save the final answer and changed paths for the next Git commit."],
+        ] as const).map(([Icon, event, detail]) =>
+          <section key={event}>
+            <header><Icon size={18} /><div><strong>{event}</strong><small>{detail}</small></div></header>
+            <div className="lc-hook-row">
+              <details>
+                <summary><span>Entire</span><ChevronDown size={16} /></summary>
+                <div className="lc-hook-properties"><dl>
+                  <dt>Hook type</dt><dd>{event}</dd>
+                  <dt>Command</dt><dd><code>entire hooks legioncode {entireCommands[event]}</code></dd>
+                  <dt>Timeout</dt><dd>10s</dd>
+                </dl></div>
+              </details>
+            </div>
+          </section>)}
+      </div>
       <div className="space-y-3 rounded-xl border border-zinc-700/70 p-4">
         {status !== "unavailable" && (
           <p className="text-xs leading-5 text-zinc-300">
@@ -154,4 +155,13 @@ function EntireCheckpoints({ workspaceId, grantedAt }: LocalScope) {
       {error && <p role="alert" className="text-red-300">{error}</p>}
     </section>
   );
+  return <HooksSettingsView
+    client={clients.project} profileClient={clients.user} location="local"
+    workspaceId={workspaceId} projectName={projectName}
+    plugin={{
+      name: "Entire", content, refresh: () => void run("status"),
+      onClose: () => { setConfirm(false); setCopied(false); },
+      summary: connected ? Object.keys(entireCommands).length + " hooks · Connected" : status ? statusText[status] : busy ? "Checking…" : "Check failed",
+    }}
+  />;
 }
