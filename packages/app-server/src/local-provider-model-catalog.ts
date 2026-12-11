@@ -18,6 +18,7 @@ export interface LocalProviderModelCatalog {
 
 const EXACT_MODEL_PAGE_LIMIT = 200;
 const EXACT_MODEL_MAX_PAGES = 20;
+export const LOCAL_PROVIDER_MODEL_INVENTORY_MAX_MODELS = EXACT_MODEL_PAGE_LIMIT * EXACT_MODEL_MAX_PAGES;
 
 /** Request-local inventory only; the injected discovery service owns caching. */
 export async function readLocalProviderModelInventory(

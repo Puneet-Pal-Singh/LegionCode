@@ -1,0 +1,59 @@
+diff --git a/dist/render/FileTreeView.js b/dist/render/FileTreeView.js
+index 6cb0eb9a29265f7389d18254af39b54eb1f7f682..78da60cc28a5df47bb9a208d66ab39662b96935f 100644
+--- a/dist/render/FileTreeView.js
++++ b/dist/render/FileTreeView.js
+@@ -1675,6 +1675,17 @@ function FileTreeView({ composition, controller, gitStatusByPath, ignoredGitDire
+ 	const parkedDraggedRow = draggedPrimaryPath != null && draggedRowSnapshot != null && draggedRowSnapshot.path === draggedPrimaryPath && !draggedRowIsMounted && draggedRowSnapshot.path !== parkedFocusedRow?.path ? draggedRowSnapshot : null;
+ 	const parkedDraggedRowOffset = parkedDraggedRow == null ? null : getParkedFocusedRowOffset(parkedDraggedRow.index, itemHeight, range, windowHeight);
+ 	const guideStyleText = getFileTreeGuideStyleText((focusedIndex >= 0 ? visibleRows[focusedIndex] ?? controller.getVisibleRows(focusedIndex, focusedIndex)[0] ?? null : null)?.ancestorPaths.at(-1) ?? null);
++	// Match the core tree stylesheet and keep dynamic focus guides compatible with Electron's CSP.
++	useLayoutEffect(() => {
++		const root = rootRef.current?.getRootNode();
++		if (!(root instanceof ShadowRoot) || guideStyleText === "") return;
++		const sheet = new CSSStyleSheet();
++		sheet.replaceSync(guideStyleText);
++		root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
++		return () => {
++			root.adoptedStyleSheets = root.adoptedStyleSheets.filter((current) => current !== sheet);
++		};
++	}, [guideStyleText]);
+ 	const activeDescendantId = isSearchOpen && focusedPath != null ? getFileTreeFocusedRowDomId(instanceId, focusedPath, !focusedRowIsMounted) : void 0;
+ 	const visualFocusPath = contextMenuState?.path ?? (isSearchOpen ? focusedPath : activeItemPath);
+ 	const visualContextHoverPath = contextMenuState?.path ?? contextHoverPath;
+@@ -1814,10 +1825,6 @@ function FileTreeView({ composition, controller, gitStatusByPath, ignoredGitDire
+ 			position: "relative"
+ 		},
+ 		children: [
+-			/* @__PURE__ */ jsx("style", {
+-				"data-file-tree-guide-style": "true",
+-				dangerouslySetInnerHTML: { __html: guideStyleText }
+-			}),
+ 			/* @__PURE__ */ jsx("slot", {
+ 				name: HEADER_SLOT_NAME,
+ 				"data-type": "header-slot"
+diff --git a/dist/utils/scrollbarGutter.js b/dist/utils/scrollbarGutter.js
+index a014a1d20ba399eb1e9c655a652ef085a2578601..8738a08f8cb85778d5d8d98f10f8bc412cec5d3c 100644
+--- a/dist/utils/scrollbarGutter.js
++++ b/dist/utils/scrollbarGutter.js
+@@ -1,4 +1,4 @@
+-import { FILE_TREE_SCROLLBAR_GUTTER_MEASURED_PROPERTY, FILE_TREE_SCROLLBAR_GUTTER_STYLE_ATTRIBUTE, FILE_TREE_SCROLLBAR_MEASURE_ATTRIBUTE } from "../constants.js";
++import { FILE_TREE_SCROLLBAR_GUTTER_MEASURED_PROPERTY, FILE_TREE_SCROLLBAR_MEASURE_ATTRIBUTE } from "../constants.js";
+ //#region src/utils/scrollbarGutter.ts
+ const measuredGutterCache = /* @__PURE__ */ new WeakMap();
+ function measureScrollbarGutter(shadowRoot) {
+@@ -20,13 +20,8 @@ function ensureMeasuredScrollbarGutter(host, shadowRoot) {
+ 	if (!host.isConnected) return;
+ 	const measuredScrollbarGutter = measureScrollbarGutter(shadowRoot);
+ 	if (measuredScrollbarGutter == null) return;
+-	const existing = shadowRoot.querySelector(`style[${FILE_TREE_SCROLLBAR_GUTTER_STYLE_ATTRIBUTE}]`);
+-	const styleEl = existing instanceof HTMLStyleElement ? existing : document.createElement("style");
+-	if (!(existing instanceof HTMLStyleElement)) {
+-		styleEl.setAttribute(FILE_TREE_SCROLLBAR_GUTTER_STYLE_ATTRIBUTE, "");
+-		shadowRoot.appendChild(styleEl);
+-	}
+-	styleEl.textContent = `:host { ${FILE_TREE_SCROLLBAR_GUTTER_MEASURED_PROPERTY}: ${measuredScrollbarGutter}px; }`;
++	// Use the host property so Electron can retain its strict style policy.
++	host.style.setProperty(FILE_TREE_SCROLLBAR_GUTTER_MEASURED_PROPERTY, `${measuredScrollbarGutter}px`);
+ }
+ //#endregion
+ export { ensureMeasuredScrollbarGutter };

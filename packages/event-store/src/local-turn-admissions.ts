@@ -1,3 +1,5 @@
+import { LocalFilesystemWorkspaceIdentitySchema } from "./local-workspace-grant.js";
+import { LocalWorkspaceGrantRecords } from "./local-workspace-grants.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -30,6 +32,26 @@ const NativeSelectionReceiptSchema = z.object({
   selection: HarnessAdmissionSelectionSchema.refine((intent) => intent.selection === null),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
+
+const FolderAnchorSchema = z.object({
+  version: z.literal(1),
+  identity: LocalFilesystemWorkspaceIdentitySchema,
+  grantedAt: z.string().datetime(),
+}).strict();
+export type LocalFolderAnchor = z.infer<typeof FolderAnchorSchema>;
+const FolderReceiptSchema = z.object({
+  version: z.literal(1),
+  admissionSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  terminalSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  anchor: FolderAnchorSchema,
+}).strict();
+export const LOCAL_FOLDER_PROFILE_VERSION = "3";
+export const LOCAL_FOLDER_PROFILE_MARKER = "native_folder_profile_v1";
+const folderPrefix = "native_folder_v1:";
+const folderKey = (turnId: string, kind: "anchor" | "receipt") => `${folderPrefix}${turnId}:${kind}`;
+function folderDigest(value: unknown): string {
+  return createHash("sha256").update(createStableEventFingerprint(value)).digest("hex");
+}
 
 /** Identity and references only: all product records remain in canonical events. */
 export class LocalTurnAdmissions {
@@ -70,6 +92,15 @@ export class LocalTurnAdmissions {
     this.validateSchema();
     const rows = this.database.prepare("SELECT * FROM turn_admissions").iterate() as Iterable<AdmissionRow>;
     for (const row of rows) this.reconstruct(row);
+    const folderMetadata = this.database.prepare(`
+      SELECT key FROM metadata WHERE substr(key, 1, ?) = ?
+    `).iterate(folderPrefix.length, folderPrefix) as Iterable<{ key: string }>;
+    for (const { key } of folderMetadata) {
+      const [turnId, kind, extra] = key.slice(folderPrefix.length).split(":");
+      if (!turnId || (kind !== "anchor" && kind !== "receipt") || extra !== undefined ||
+          this.getByTurn(turnId)?.run.executionCapability !== "folder_read_only")
+        throw corrupt("Folder metadata has no matching admission");
+    }
     const unindexed = this.database.prepare(`SELECT e.event_json FROM events e LEFT JOIN turn_admissions a ON a.run_event_id = e.event_id
       WHERE e.family = 'platform' AND e.stream_type = 'run' AND e.sequence = 1 AND a.run_event_id IS NULL`).iterate() as Iterable<{ event_json: string }>;
     for (const { event_json } of unindexed) {
@@ -80,13 +111,13 @@ export class LocalTurnAdmissions {
     }
   }
 
-  admit(input: TurnAdmission, credentialAcquisition?: RuntimeCredentialReference | null): { admission: TurnAdmission; newlyAdmitted: boolean } {
-    return this.database.transaction(() => this.admitWithin(input, credentialAcquisition)).immediate();
+  admit(input: TurnAdmission, credentialAcquisition?: RuntimeCredentialReference | null, folderAnchor?: LocalFolderAnchor): { admission: TurnAdmission; newlyAdmitted: boolean } {
+    return this.database.transaction(() => this.admitWithin(input, credentialAcquisition, folderAnchor)).immediate();
   }
 
   /** Same-writer synchronous composition seam; the caller owns the entire
    * immediate transaction, including any queue/preparation compare-and-swap. */
-  admitWithin(input: TurnAdmission, credentialAcquisition?: RuntimeCredentialReference | null): { admission: TurnAdmission; newlyAdmitted: boolean } {
+  admitWithin(input: TurnAdmission, credentialAcquisition?: RuntimeCredentialReference | null, folderAnchor?: LocalFolderAnchor): { admission: TurnAdmission; newlyAdmitted: boolean } {
     if (!this.database.inTransaction)
       throw new LocalPersistenceError("unavailable", "Atomic local admission requires the existing SQLite writer transaction");
     const candidate = TurnAdmissionSchema.parse(input);
@@ -100,6 +131,27 @@ export class LocalTurnAdmissions {
       if (nativeSelection && !isDeepStrictEqual(admission.run.harnessSelection, nativeSelection))
         throw new EventStoreError("idempotency_conflict", "Admission request key has a different saved agent selection");
       return { admission, newlyAdmitted: false };
+    }
+    const folder = candidate.run.executionCapability === "folder_read_only";
+    if (folder !== (folderAnchor !== undefined) || (folder && (
+      candidate.run.mode !== "plan" || isDelegated(candidate)
+    ))) throw corrupt("Folder admission requires its original private grant");
+    if (folderAnchor) {
+      const anchor = FolderAnchorSchema.parse(folderAnchor);
+      const grant = new LocalWorkspaceGrantRecords(this.database).read(candidate.run.workspaceId);
+      if (!grant || grant.version !== 3 || grant.grant.readiness !== "ready" ||
+          grant.grant.grantedAt !== anchor.grantedAt ||
+          folderDigest(grant.filesystemIdentity) !== folderDigest(anchor.identity)) {
+        throw new EventStoreError("idempotency_conflict", "Folder grant changed before admission");
+      }
+      const version = this.database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'")
+        .get() as { value: string } | undefined;
+      if (version?.value === "2") {
+        this.database.prepare("INSERT INTO metadata(key,value) VALUES (?, '1')").run(LOCAL_FOLDER_PROFILE_MARKER);
+        this.database.prepare("UPDATE metadata SET value = ? WHERE key = 'schema_version'").run(LOCAL_FOLDER_PROFILE_VERSION);
+      } else if (version?.value !== LOCAL_FOLDER_PROFILE_VERSION) throw corrupt("Folder profile migration is unavailable");
+      this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)")
+        .run(folderKey(candidate.turn.id, "anchor"), JSON.stringify(anchor));
     }
     this.assertActiveOwnedThread(candidate);
     if (!isDelegated(candidate)) this.assertNativeSelection?.(candidate);
@@ -115,6 +167,9 @@ export class LocalTurnAdmissions {
       if (event) this.assertLifecycleIdentity(event);
       if (!event || !["turn.completed", "turn.failed", "turn.interrupted"].includes(event.type)) {
         throw new EventStoreError("idempotency_conflict", "Thread has an unsettled admitted Turn");
+      }
+      if (this.readFolderAnchor(row.turn_id) && !this.hasFolderClosure(row.turn_id)) {
+        throw new EventStoreError("folder_closure_unconfirmed", "Earlier folder Plan resource closure is unconfirmed");
       }
     }
     const scope = { threadId: candidate.run.threadId, userId: candidate.run.userId, workspaceId: candidate.run.workspaceId };
@@ -157,6 +212,41 @@ export class LocalTurnAdmissions {
     const admission = this.reconstruct(saved);
     this.onAdmitted?.(admission);
     return { admission, newlyAdmitted: true };
+  }
+
+  readFolderAnchor(turnId: string): LocalFolderAnchor | null {
+    const row = this.database.prepare("SELECT value FROM metadata WHERE key = ?")
+      .get(folderKey(TurnIdSchema.parse(turnId), "anchor")) as { value: string } | undefined;
+    return row ? FolderAnchorSchema.parse(JSON.parse(row.value)) : null;
+  }
+
+  hasFolderClosure(turnId: string): boolean {
+    const saved = this.getByTurn(turnId);
+    return saved?.run.executionCapability === "folder_read_only" && Boolean(
+      this.database.prepare("SELECT 1 FROM metadata WHERE key = ?")
+        .get(folderKey(turnId, "receipt")),
+    );
+  }
+
+  recordFolderClosure(input: TurnAdmission, anchor: LocalFolderAnchor, terminal: LifecycleEvent): void {
+    this.database.transaction(() => {
+      const saved = this.getByTurn(input.turn.id);
+      const row = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1")
+        .get(input.turn.id) as { event_json: string } | undefined;
+      if (!saved || saved.run.executionCapability !== "folder_read_only" ||
+          folderDigest(saved) !== folderDigest(input) || folderDigest(this.readFolderAnchor(input.turn.id)) !== folderDigest(anchor) ||
+          !row || !["turn.completed", "turn.failed", "turn.interrupted"].includes(terminal.type) ||
+          folderDigest(LifecycleEventSchema.parse(JSON.parse(row.event_json))) !== folderDigest(terminal))
+        throw corrupt("Folder resource settlement differs from canonical history");
+      const value = JSON.stringify(FolderReceiptSchema.parse({
+        version: 1, admissionSha256: folderDigest(saved), terminalSha256: folderDigest(terminal), anchor,
+      }));
+      const key = folderKey(input.turn.id, "receipt");
+      const prior = this.database.prepare("SELECT value FROM metadata WHERE key = ?").get(key) as { value: string } | undefined;
+      if (prior) {
+        if (prior.value !== value) throw corrupt("Folder resource settlement is immutable");
+      } else this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(key, value);
+    }).immediate();
   }
 
   findByRequest(threadId: string, clientRequestId: string): TurnAdmission | null {
@@ -310,6 +400,12 @@ export class LocalTurnAdmissions {
     if (row && (row.thread_id !== event.threadId || row.run_attempt_id !== event.runAttemptId)) {
       throw new EventStoreError("corrupt_event_stream", "Lifecycle envelope does not match the admitted Thread and Run Attempt");
     }
+    if (event.type === "run_attempt.started" &&
+        (event.payload.executionCapability === "folder_read_only") !== Boolean(row && this.readFolderAnchor(event.turnId)))
+      throw new EventStoreError("corrupt_event_stream", "Folder opening event does not match its original admission");
+    if ((event.type === "turn.diff_updated" || event.type === "workspace.snapshot_captured") &&
+        row && this.readFolderAnchor(event.turnId))
+      throw new EventStoreError("corrupt_event_stream", "Folder Plan does not publish Git artifacts");
   }
 
   private validateSchema(): void {
@@ -356,15 +452,27 @@ export class LocalTurnAdmissions {
       for (const saved of lifecycleRows) this.assertLifecycleIdentity(LifecycleEventSchema.parse(JSON.parse(saved.event_json)));
       if (admission.run.id !== row.run_id || admission.turn.id !== row.turn_id || admission.userMessage.id !== row.item_id || requestFingerprint(admission) !== row.fingerprint) throw corrupt("Admission fingerprint is inconsistent");
       this.parseCredentialAcquisition(row, admission);
-      const receipt = this.database.prepare("SELECT value FROM metadata WHERE key = ?")
+      const selectionReceipt = this.database.prepare("SELECT value FROM metadata WHERE key = ?")
         .get(nativeSelectionReceiptKey(row)) as { value: string } | undefined;
-      if (!receipt) return admission;
-      const { selection, fingerprint } = NativeSelectionReceiptSchema.parse(JSON.parse(receipt.value));
-      if (admission.run.harnessSelection !== undefined || isDelegated(admission) ||
-          fingerprint !== nativeSelectionFingerprint(row, selection)) {
-        throw corrupt("Saved Native agent selection does not match the admission");
+      const confirmed = selectionReceipt
+        ? restoreNativeSelection(admission, row, selectionReceipt.value)
+        : admission;
+      const anchor = this.readFolderAnchor(admission.turn.id);
+      if ((admission.run.executionCapability === "folder_read_only") !== (anchor !== null))
+        throw corrupt("Folder admission anchor is inconsistent");
+      const receiptRow = this.database.prepare("SELECT value FROM metadata WHERE key = ?")
+        .get(folderKey(admission.turn.id, "receipt")) as { value: string } | undefined;
+      if (receiptRow) {
+        const receipt = FolderReceiptSchema.parse(JSON.parse(receiptRow.value));
+        const terminalRow = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1")
+          .get(admission.turn.id) as { event_json: string } | undefined;
+        const terminal = terminalRow && LifecycleEventSchema.parse(JSON.parse(terminalRow.event_json));
+        if (!anchor || !terminal || !["turn.completed", "turn.failed", "turn.interrupted"].includes(terminal.type) ||
+            receipt.admissionSha256 !== folderDigest(confirmed) || receipt.terminalSha256 !== folderDigest(terminal) ||
+            folderDigest(receipt.anchor) !== folderDigest(anchor))
+          throw corrupt("Folder resource settlement is inconsistent");
       }
-      return { ...admission, run: { ...admission.run, harnessSelection: selection } };
+      return confirmed;
     } catch { throw corrupt("Admission index does not match canonical history"); }
   }
 
@@ -404,4 +512,13 @@ function corrupt(message: string): LocalPersistenceError { return new LocalPersi
 function isDelegated(admission: TurnAdmission): boolean {
   return admission.run.harnessSelection?.selection != null ||
     (admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection !== undefined);
+}
+
+function restoreNativeSelection(admission: TurnAdmission, row: AdmissionRow, receipt: string): TurnAdmission {
+  const { selection, fingerprint } = NativeSelectionReceiptSchema.parse(JSON.parse(receipt));
+  if (admission.run.harnessSelection !== undefined || isDelegated(admission) ||
+      fingerprint !== nativeSelectionFingerprint(row, selection)) {
+    throw corrupt("Saved Native agent selection does not match the admission");
+  }
+  return { ...admission, run: { ...admission.run, harnessSelection: selection } };
 }

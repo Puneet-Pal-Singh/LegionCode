@@ -32,6 +32,7 @@ import type {
   ProviderPort,
   RuntimeLifecycleEventStore,
   RuntimeGitSnapshotPort,
+  RuntimeFolderReadScope,
   RuntimeKernelClock,
   RuntimeHookOrchestrationPort,
   RuntimeTurnArtifactPort,
@@ -58,6 +59,7 @@ export interface RuntimeKernelDependencies {
   readonly turnArtifacts?: RuntimeTurnArtifactPort;
   /** Explicit opt-in for a backend that cannot mutate the workspace. */
   readonly artifactCapture?: "required" | "omitted_read_only";
+  readonly folderReadScope?: RuntimeFolderReadScope;
   readonly workspaceManifests?: Pick<WorkspaceManifestRepository, "getLatestByRunId">;
   readonly contextAssembly?: ContextAssemblyPort;
   readonly contextCompaction?: ContextCompactionPort;
@@ -78,6 +80,7 @@ interface PreparedTurn {
   readonly turn: Turn;
   readonly runAttemptId: StartTurnInput["runAttemptId"];
   readonly workspace: WorkspaceManifest | null;
+  readonly folderReadScope: RuntimeFolderReadScope | null;
   readonly lifecycle: RuntimeLifecycleCoordinator;
   readonly artifacts: TurnArtifactSettlementCoordinator | null;
   readonly tools: ToolExecutionCoordinator | null;
@@ -279,7 +282,21 @@ export class RuntimeKernel {
     this.assertTurnAvailable(turn);
     const recoveryRequested = input.execution?.kind === "delegated" && input.execution.recovery === "same_attempt";
     if (turn.lastEventSequence > 0 && !recoveryRequested) throw new RuntimeKernelError("turn_already_owned", "Existing attempt history requires explicit same-attempt recovery");
-    const workspace = run.executionCapability === "conversation"
+    const folderReadScope = this.dependencies.folderReadScope ?? null;
+    const isFolder = run.executionCapability === "folder_read_only";
+    if (isFolder !== (folderReadScope !== null) || (folderReadScope && (
+      folderReadScope.kind !== "folder_read_only" || run.mode !== "plan" ||
+      folderReadScope.userId !== run.userId || folderReadScope.workspaceId !== run.workspaceId ||
+      folderReadScope.threadId !== run.threadId || folderReadScope.runId !== run.id ||
+      folderReadScope.turnId !== turn.id || folderReadScope.runAttemptId !== runAttemptId ||
+      folderReadScope.workerId !== run.workerId || folderReadScope.permissionProfileId !== run.permissionProfileId ||
+      input.execution !== undefined || run.harnessSelection?.selection != null ||
+      this.dependencies.worker?.executionCapability !== "read_only" ||
+      !this.dependencies.worker.executeFolderTool || this.dependencies.hooks ||
+      this.dependencies.gitSnapshots || this.dependencies.turnArtifacts || this.dependencies.workspaceManifests ||
+      this.dependencies.artifactCapture !== "omitted_read_only"
+    ))) throw new RuntimeKernelError("invalid_turn_identity", "Folder Plan requires its original read-only runtime scope");
+    const workspace = run.executionCapability === "conversation" || isFolder
       ? null : await this.requireWorkspace(run);
     const delegatedInput = input.execution?.kind === "delegated" ? input.execution : null;
     if (!delegatedInput && run.harnessSelection?.selection != null) throw new RuntimeKernelError("invalid_turn_identity", "Admitted delegated selection requires its resolved delegated execution strategy");
@@ -356,6 +373,7 @@ export class RuntimeKernel {
       turn,
       runAttemptId,
       workspace,
+      folderReadScope,
       lifecycle,
       delegated,
       artifacts: artifactSettlement,
@@ -816,7 +834,8 @@ export class RuntimeKernel {
           step.reasoning.displaySafe,
         );
       }
-      if (!workspace) {
+      const toolScope = workspace ?? prepared.folderReadScope;
+      if (!toolScope) {
         throw new RuntimeKernelError("tool_policy_denied", "Select a project before using repository tools.");
       }
       toolResults.push(
@@ -824,7 +843,7 @@ export class RuntimeKernel {
           run,
           runAttemptId,
           turn,
-          workspace,
+          toolScope,
           step.itemId,
           step.content,
           prepared.executionSignal,
