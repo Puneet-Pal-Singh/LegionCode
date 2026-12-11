@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { CornerDownRight, MoreHorizontal, Pencil } from "lucide-react";
+import { QueueIcon, queueButton } from "./QueueControls.js";
+import { MoreHorizontal, Pencil } from "lucide-react";
 import { shouldIgnoreGlobalKeyDown } from "../../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { getVisibleViewportBounds, useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
@@ -75,7 +76,7 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onQueuingChange, disa
         aria-haspopup="menu"
         aria-expanded={isOpen}
         title="More actions"
-        className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400 disabled:cursor-wait disabled:opacity-50"
+        className={queueButton}
         onClick={() => {
           if (isOpen) close();
           else { pendingFocus.current = true; setOpen(true); }
@@ -85,7 +86,7 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onQueuingChange, disa
         <div
           ref={menuRef}
           role="menu"
-          className="ui-surface-popover fixed z-50 w-48 overflow-y-auto overscroll-contain p-1 shadow-2xl"
+          className="fixed z-50 w-max min-w-[164px] overflow-y-auto overscroll-contain rounded-[19px] border border-white/[0.14] bg-[#242424] p-[7px] shadow-2xl"
           style={position}
           onKeyDown={onKeyDown}
           onBlur={(event) => {
@@ -93,11 +94,11 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onQueuingChange, disa
             if (!(next instanceof Node) || (!event.currentTarget.contains(next) && !triggerRef.current?.contains(next))) close();
           }}
         >
-          <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.06] focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400" onClick={() => { close(); onEdit(); }}>
-            <Pencil size={14} aria-hidden="true" className="text-zinc-400" />Edit message
+          <button type="button" role="menuitem" className="flex min-h-[31px] w-full items-center gap-[9px] rounded-xl px-[10px] text-left text-[12px] text-zinc-100 hover:bg-white/[0.06] focus-visible:bg-white/[0.08] focus-visible:outline-none" onClick={() => { close(); onEdit(); }}>
+            <Pencil size={16} aria-hidden="true" className="text-zinc-400" />Edit message
           </button>
-          <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.06] focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400" onClick={() => { close(); triggerRef.current?.focus(); onQueuingChange(!queuingEnabled); }}>
-              <CornerDownRight size={14} aria-hidden="true" className="text-zinc-400" />{queuingEnabled ? "Turn off queuing" : "Turn on queuing"}
+          <button type="button" role="menuitem" className="flex min-h-[31px] w-full items-center gap-[9px] rounded-xl px-[10px] text-left text-[12px] text-zinc-100 hover:bg-white/[0.06] focus-visible:bg-white/[0.08] focus-visible:outline-none" onClick={() => { close(); triggerRef.current?.focus(); onQueuingChange(!queuingEnabled); }}>
+              <QueueIcon />{queuingEnabled ? "Turn off queueing" : "Turn on queueing"}
           </button>
         </div>, document.body,
       ) : null}

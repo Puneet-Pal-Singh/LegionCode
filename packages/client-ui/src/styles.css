@@ -442,6 +442,31 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   }
 }
 
+/* Use the composer’s own reading width, including when a side panel is open. */
+.lc-queue {
+  container: lc-queue / inline-size;
+  padding-inline: 1rem;
+  margin-bottom: -12px;
+}
+.lc-queue-strip {
+  margin-inline: 15px;
+  padding: 0 8px 12px;
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-bottom: 0;
+  border-radius: 20px 20px 0 0;
+  background: color-mix(in srgb, var(--lc-color-surface-elevated) 94%, var(--lc-color-text-primary));
+}
+@container lc-queue (width < 390px) {
+  .lc-queue-strip { margin-inline: 4px; padding-inline: 4px; }
+  .lc-queue-strip li { gap: 4px; }
+  .lc-queue-strip li > span:first-child { display: none; }
+}
+.composer-surface:not(.lc-composer-welcome-surface) {
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--lc-color-surface-elevated) 92%, var(--lc-color-text-primary));
+  padding: 14px 14px 9px;
+}
+
 /* Reflow by the actual conversation width, including zoom and surrounding rails. */
 .composer-surface textarea {
   display: block;
