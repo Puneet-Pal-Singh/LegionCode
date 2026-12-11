@@ -1304,12 +1304,17 @@ export function getCodingToolDefinition(id: string): ToolDefinition | null {
   return codingToolRegistry.getDefinition(id);
 }
 
-export function getCodingToolDefinitions(): ToolDefinition[] {
-  return codingToolRegistry.listDefinitions();
+// Ambient catalogs (including cloud manifests) must never advertise a private
+// Desktop integration. Captured turns opt in through their backend capabilities.
+export function getCodingToolDefinitions(capabilities: readonly ToolBackendCapability[] = []): ToolDefinition[] {
+  return codingToolRegistry.listDefinitions().filter(tool =>
+    tool.id !== "mcp_call" || tool.requiredBackendCapabilities.every(required => capabilities.includes(required)),
+  );
 }
 
-export function getCodingToolIds(): CodingToolId[] {
-  return [...CODING_TOOL_IDS];
+export function getCodingToolIds(capabilities: readonly ToolBackendCapability[] = []): CodingToolId[] {
+  const available = new Set(getCodingToolDefinitions(capabilities).map(tool => tool.id));
+  return CODING_TOOL_IDS.filter(id => available.has(id));
 }
 
 export function getCodingCoreToolRegistry(
