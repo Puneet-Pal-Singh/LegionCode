@@ -1,4 +1,5 @@
-import { useSkillPicker, type LoadSkills } from "./SkillPicker.js";
+import { useSkillPicker } from "./SkillPicker.js";
+import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
 import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import {
@@ -55,7 +56,7 @@ const BUILD_PLACEHOLDER =
 const PLAN_PLACEHOLDER =
   "Inspect the codebase and outline a safe plan without executing changes";
 
-export interface ChatInputBarProps {
+export interface ChatInputBarProps extends ComposerSources {
   /** New-chat welcome controls, rendered below the input surface. */
   workspaceBar?: ReactNode;
   /** Host-provided draft context that should be submitted with the message. */
@@ -102,7 +103,6 @@ export interface ChatInputBarProps {
   isLoadingRepoTree?: boolean;
   repoTreeError?: string | null;
   repoTreeNotice?: string | null;
-  loadSkills?: LoadSkills;
   onFileMentionQueryChange?: (query: string | null) => void;
   onOpenToolSettings?: OpenToolSettings;
   onOpenMcp?: () => void;
@@ -172,6 +172,9 @@ function ChatInputBarView({
   repoTreeError = null,
   repoTreeNotice = null,
   loadSkills,
+  loadMcpTools,
+  onAttachMcpTool,
+  composerCommands,
   onFileMentionQueryChange,
   retryRepoTree,
   layout = "docked",
@@ -188,6 +191,9 @@ function ChatInputBarView({
 }: Omit<ChatInputBarProps, "imageDraft"> & { imageDraft: ChatImageAttachmentDraftBinding }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const pendingCaret = useRef<{ value: string; position: number } | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [hasSelection, setHasSelection] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const unavailableDescriptionId = useId();
   const planDescriptionId = useId();
@@ -237,8 +243,7 @@ function ChatInputBarView({
   const canSwitchToBuild = Boolean(onModeChange) &&
     (!availableModes || availableModes.includes("build"));
   const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
-  const effectivePlaceholder =
-    placeholder ?? (isPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
+
   const suggestionEntries = useMemo(
     () =>
       repoTree.map((entry) => ({
@@ -302,6 +307,15 @@ function ChatInputBarView({
       : undefined;
   useChatComposerTextareaAutosize(textareaRef, input, hasInput, isHidden);
 
+  useLayoutEffect(() => {
+    const field = textareaRef.current;
+    const pending = pendingCaret.current;
+    pendingCaret.current = null;
+    if (field && pending && field.value === pending.value) {
+      field.setSelectionRange(pending.position, pending.position);
+    }
+  });
+
   useEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea || document.activeElement !== textarea) {
@@ -317,18 +331,12 @@ function ChatInputBarView({
     }
   }, [input, cursorPosition]);
 
-  const skills = useSkillPicker(loadSkills, input, cursorPosition, isFocused && !isHidden && !shouldShowFilePicker,
-    (value, position) => {
-      onChange(value);
-      setCursorPosition(position);
-      requestAnimationFrame(() => textareaRef.current?.setSelectionRange(position, position));
-    });
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+    if (composing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
       return;
     }
 
-    if (skills.handle(e)) return;
+    if (picker.handle(e)) return;
     if (shouldShowFilePicker) {
       if (e.key === "ArrowDown" && suggestedFiles.length > 0) {
         e.preventDefault();
@@ -479,6 +487,36 @@ function ChatInputBarView({
     onModeChange?.(nextMode);
   };
 
+  const commands: ComposerCommand[] = [];
+  if (onOpenMcp) commands.push({ name: "mcp", description: "Browse MCP servers and tools", run: onOpenMcp });
+  if (onOpenToolSettings) commands.push({
+    name: "skills", description: "Manage skills", run: () => onOpenToolSettings("skills"),
+  });
+  if (onModeChange && !isComposerActiveRun) {
+    for (const next of ["plan", "build"] as const) {
+      if (next === mode || (availableModes && !availableModes.includes(next))) continue;
+      commands.push({
+        name: next, description: next === "plan" ? "Switch to Plan mode" : "Switch to Build mode",
+        run: () => handleModeChange(next),
+      });
+    }
+  }
+  if (composerCommands) commands.push(...composerCommands);
+  const defaultHint = loadSkills ? "Ask anything. @ files, $ skills, / commands" : BUILD_PLACEHOLDER;
+  const effectivePlaceholder = placeholder && placeholder !== "Ask LegionCode anything, @ for files, $ for skills"
+    ? placeholder : isPlanMode ? PLAN_PLACEHOLDER : defaultHint;
+
+  const picker = useSkillPicker(
+    { loadSkills, loadMcpTools, onAttachMcpTool, composerCommands: commands },
+    sessionId, input, cursorPosition,
+    isFocused && viewActive && !isHidden && !shouldShowFilePicker && !composing && !hasSelection,
+    (value, position) => {
+      pendingCaret.current = { value, position };
+      onChange(value);
+      setCursorPosition(position);
+    },
+  );
+
   const selectSuggestedFile = (filePath: string) => {
     if (!activeMention) {
       return;
@@ -536,7 +574,9 @@ function ChatInputBarView({
   };
 
   const syncCursorPosition = () => {
-    setCursorPosition(textareaRef.current?.selectionStart ?? input.length);
+    const field = textareaRef.current;
+    setHasSelection(field?.selectionStart !== field?.selectionEnd);
+    setCursorPosition(field?.selectionStart ?? input.length);
   };
 
   return (
@@ -595,7 +635,7 @@ function ChatInputBarView({
             : "relative w-full max-w-4xl mx-auto px-4 pb-3"
         }
       >
-        {skills.popup}
+        {picker.popup}
         {shouldShowFilePicker ? (
           <div className="ui-surface-popover absolute inset-x-5 bottom-full z-30 mb-2 overflow-hidden">
             <div
@@ -811,16 +851,18 @@ function ChatInputBarView({
             }}
             onPaste={attachmentsAvailable ? imageDraft.handlePaste : undefined}
             onKeyDown={handleKeyDown}
-            onFocus={() => setIsFocused(true)}
-            onBlur={() => setIsFocused(false)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onFocus={() => { setIsFocused(true); syncCursorPosition(); }}
+            onBlur={() => { setIsFocused(false); setComposing(false); }}
             onClick={syncCursorPosition}
             onKeyUp={syncCursorPosition}
             onSelect={syncCursorPosition}
             aria-describedby={visibleUnavailableReason ? unavailableDescriptionId : undefined}
             aria-autocomplete="list"
-            aria-controls={shouldShowFilePicker ? filePickerListId : skills.listId}
-            aria-expanded={shouldShowFilePicker || Boolean(skills.listId)}
-            aria-activedescendant={activeSuggestionId ?? skills.activeId}
+            aria-controls={shouldShowFilePicker ? filePickerListId : picker.listId}
+            aria-expanded={shouldShowFilePicker || Boolean(picker.listId)}
+            aria-activedescendant={activeSuggestionId ?? picker.activeId}
             placeholder={effectivePlaceholder}
             rows={1}
             className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-x-hidden overflow-y-auto min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}

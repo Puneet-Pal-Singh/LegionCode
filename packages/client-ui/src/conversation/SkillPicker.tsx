@@ -1,93 +1,114 @@
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { Blocks, BookOpen, Command, Globe, type LucideIcon } from "lucide-react";
+import {
+  completionRows, findCompletion, replaceCompletion,
+  type Completion, type ComposerSources,
+} from "./composerCompletions.js";
 
-type Choice = { name: string; description: string; source: string; scope: string };
-export type LoadSkills = () => Promise<Choice[]>;
-
-export function useSkillPicker(
-  load: LoadSkills | undefined, input: string, caret: number, focused: boolean,
-  insert: (value: string, position: number) => void,
-) {
-  const id = useId();
-  const [dismissed, dismiss] = useState("");
-  const [navigation, navigate] = useState({ key: "", index: 0 });
-  const [result, setResult] = useState<{ load: LoadSkills; choices?: Choice[] }>();
-  const match = focused && load && /(?:^|[\s([{])\$([a-zA-Z0-9-]{0,64})$/.exec(input.slice(0, caret));
-  const token = match ? match[1]! : "";
-  // Dollar amounts and conventional shell variables should leave Enter alone.
-  const query = token.toLowerCase();
-  const key = match && !/^(?:\d+[kKmM]?|[A-Z][A-Z0-9]*)$/.test(token) ? caret + ":" + query : "";
-  const open = Boolean(key && dismissed !== key);
-
+function useCatalog<T>(load: (() => Promise<T[]>) | undefined, session: string) {
+  const [result, setResult] = useState<{ load: () => Promise<T[]>; session: string; items?: T[] }>();
   useEffect(() => {
-    if (!key) dismiss("");
-  }, [key]);
-  useEffect(() => {
-    if (!open || !load) {
+    if (!load) {
       setResult(undefined);
       return;
     }
     let active = true;
-    void load().then(
-      choices => { if (active) setResult({ load, choices }); },
-      () => { if (active) setResult({ load }); },
+    void Promise.resolve().then(load).then(
+      items => { if (active) setResult({ load, session, items }); },
+      () => { if (active) setResult({ load, session }); },
     );
     return () => { active = false; };
-  }, [open, load]);
+  }, [load, session]);
+  const current = result && result.load === load && result.session === session ? result : undefined;
+  return { items: current?.items ?? [], loading: Boolean(load && !current), failed: Boolean(current && !current.items) };
+}
 
-  const current = result?.load === load ? result : undefined;
-  const choices = (current?.choices ?? []).filter(item =>
-    [item.name, item.description, item.source].some(field => field.toLowerCase().includes(query)))
-    .sort((a, b) => Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)));
-  const index = navigation.key === key && navigation.index < choices.length ? navigation.index : 0;
-  const activeId = open && choices[index] ? id + "-" + index : undefined;
+function badgeIcon(badge: string): LucideIcon {
+  if (badge === "Command") return Command;
+  if (badge === "WebMCP") return Globe;
+  if (badge === "MCP") return Blocks;
+  return BookOpen;
+}
+
+export function useSkillPicker(
+  { loadSkills, loadMcpTools, onAttachMcpTool, composerCommands = [] }: ComposerSources,
+  session: string, input: string, caret: number, focused: boolean,
+  insert: (value: string, position: number) => void,
+) {
+  const id = useId();
+  const [dismissed, dismiss] = useState("");
+  const [navigation, navigate] = useState({ key: "", row: "" });
+  const token = focused ? findCompletion(input, caret) : undefined;
+  const key = token ? JSON.stringify([session, token]) : "";
+  const toolsEnabled = loadMcpTools && onAttachMcpTool;
+  const open = Boolean(key && key !== dismissed &&
+    (loadSkills || toolsEnabled || (token?.slash && composerCommands.length)));
+
+  useEffect(() => {
+    if (key !== dismissed && dismissed) dismiss("");
+    if (key !== navigation.key && navigation.key) navigate({ key: "", row: "" });
+  }, [key, dismissed, navigation.key]);
+
+  const skills = useCatalog(open ? loadSkills : undefined, session);
+  const tools = useCatalog(open && toolsEnabled ? loadMcpTools : undefined, session);
+  const rows = open && token
+    ? completionRows(token, composerCommands, skills.items, tools.items, onAttachMcpTool) : [];
+  const loading = skills.loading || tools.loading;
+  const index = navigation.key === key ? Math.max(0, rows.findIndex(row => row.id === navigation.row)) : 0;
+  const activeId = rows[index] ? id + "-" + index : undefined;
   useEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
   }, [activeId]);
 
-  function select(choice: Choice) {
-    const prefix = input.slice(0, caret - query.length) + choice.name + " ";
-    const suffix = input.slice(caret).replace(/^[a-zA-Z0-9-]* ?/, "");
-    insert(prefix + suffix, prefix.length);
+  function select(row: Completion) {
+    if (!token) return;
+    const { value, position } = replaceCompletion(input, token, row.run ? "" : row.label);
+    insert(value, position);
+    row.run?.();
   }
 
   function handle(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (!open || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
     if (event.key === "Escape") dismiss(key);
-    else if (!current && event.key === "Enter") {
-      event.preventDefault();
-      return true;
-    } else if (!choices.length) return false;
-    else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    else if (rows.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       const delta = event.key === "ArrowDown" ? 1 : -1;
-      navigate({ key, index: (index + delta + choices.length) % choices.length });
-    } else if (event.key === "Tab" || event.key === "Enter") select(choices[index]!);
-    else return false;
+      navigate({ key, row: rows[(index + delta + rows.length) % rows.length]!.id });
+    } else if (event.key === "Tab" || event.key === "Enter") {
+      if (rows[index]) select(rows[index]);
+      else if (!loading || event.key === "Tab") return false;
+    } else return false;
     event.preventDefault();
     event.stopPropagation();
     return true;
   }
 
+  const unavailable = [skills.failed && "Skills", tools.failed && "MCP tools"].filter(Boolean).join(" and ");
   return {
     handle, activeId, listId: open ? id : undefined,
     popup: open && (
-      <div className="ui-surface-popover absolute inset-x-5 bottom-full z-30 mb-2 overflow-hidden p-2">
-        <div className="px-2 py-1 text-xs text-zinc-400">Skills · ↑↓ navigate · Tab or Enter select · Esc close</div>
-        {!choices.length && <div role="status" className="p-2 text-sm text-zinc-400">
-          {!current ? "Loading skills…" : !current.choices ? "Skills unavailable" : "No matching enabled skills"}
-        </div>}
-        <div id={id} role="listbox" aria-label="Skills" className="max-h-64 overflow-auto">
-          {choices.map((choice, i) => (
-            <button key={choice.name} type="button" role="option" id={id + "-" + i}
-              aria-selected={index === i} tabIndex={-1}
-              onMouseDown={event => event.preventDefault()} onClick={() => select(choice)}
-              className={"block w-full rounded-md px-2.5 py-2 text-left text-sm hover:bg-white/5 " +
-                (index === i ? "bg-white/10 text-white" : "text-zinc-300")}>
-              <span className="float-right text-xs text-zinc-400">{choice.scope} · {choice.source}</span>
-              <strong className="font-medium">${choice.name}</strong>
-              <span className="block truncate text-xs text-zinc-400">{choice.description}</span>
-            </button>
-          ))}
+      <div className="ui-surface-popover absolute inset-x-5 bottom-full z-30 mb-2 overflow-hidden rounded-xl border border-white/10 bg-zinc-900 p-1.5 shadow-xl">
+        <div id={id} role="listbox" aria-label={token?.slash ? "Commands" : "Skills and tools"}
+          aria-busy={loading} className="max-h-[min(18rem,38dvh)] overflow-y-auto overscroll-contain">
+          {rows.map((row, i) => {
+            const Icon = badgeIcon(row.badge);
+            return (
+              <button key={row.id} type="button" role="option" id={id + "-" + i}
+                aria-selected={index === i} tabIndex={-1} title={row.label + " · " + row.description}
+                onMouseDown={event => event.preventDefault()} onClick={() => select(row)}
+                className={"flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm " +
+                  (index === i ? "bg-white/10 text-white" : "text-zinc-200 hover:bg-white/5")}>
+                <bdi className="max-w-[55%] shrink-0 truncate font-medium">{row.label}</bdi>
+                <span className="min-w-0 flex-1 truncate text-xs text-zinc-400">{row.description}</span>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/5 px-1.5 py-0.5 text-[11px] text-zinc-400">
+                  <Icon aria-hidden size={12} />{row.badge}
+                </span>
+              </button>
+            );
+          })}
         </div>
+        {(unavailable || !rows.length) && <div role="status" className="px-2.5 py-2 text-xs text-zinc-400">
+          {unavailable ? unavailable + " unavailable" : loading ? "Loading suggestions…" : "No matching suggestions"}
+        </div>}
       </div>
     ),
   };
