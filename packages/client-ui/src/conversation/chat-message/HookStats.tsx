@@ -19,7 +19,7 @@ export function HookAuditAction({ audits }: { audits: readonly HookInvocationAud
           stats.failed || stats.blocked ? "text-amber-400" : "text-zinc-500",
         )}
         aria-haspopup="dialog"
-        aria-label="View hook stats"
+        aria-label="View hook activity"
         onClick={() => setOpen(true)}
       >
         <Activity size={14} aria-hidden="true" />
@@ -67,26 +67,23 @@ function RunDetails({ entry }: { entry: HistoryEntry }) {
   return (
     <details className="group/run">
       <summary className="flex cursor-pointer list-none items-center gap-3 rounded-lg px-2 py-2.5 text-sm text-zinc-400 hover:bg-white/5 [&::-webkit-details-marker]:hidden">
-        <span title={label(entry.status)} className={cn(
+        <Icon size={15} aria-hidden="true" className={cn(
           "shrink-0",
           failed && "text-red-300",
           entry.status === "blocked" && "text-amber-300",
           entry.status === "completed" && "text-emerald-400",
-        )}>
-          <Icon size={15} aria-hidden="true" />
-          <span className="sr-only">{label(entry.status)}</span>
-        </span>
+        )} />
         <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
-          <span className="break-all font-medium text-zinc-100">{invocation.eventName}</span>
-          <span>{label(invocation.source)}</span>
+          <span className="font-medium text-zinc-100">{invocation.eventName.replace(/([a-z])([A-Z])/g, "$1 $2")}</span>
+          <span className="capitalize">{invocation.source} · {entry.status.replaceAll("_", " ")}</span>
         </span>
-        <span className="shrink-0 tabular-nums">
-          {metadata.durationMs === null ? label(entry.status) : metadata.durationMs.toLocaleString() + " ms"}
-        </span>
+        {metadata.durationMs !== null && (
+          <span className="shrink-0 tabular-nums">{metadata.durationMs.toLocaleString()} ms</span>
+        )}
         <ChevronRight size={15} aria-hidden="true" className="shrink-0 group-open/run:rotate-90" />
       </summary>
       <dl className="mb-3 ml-9 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 py-1 text-sm text-zinc-300 [overflow-wrap:anywhere] [&>dt]:text-zinc-400">
-        <dt>Status</dt><dd>{label(entry.status)}</dd>
+        <dt>Event</dt><dd><code>{invocation.eventName}</code></dd>
         <dt>Handler</dt><dd>{invocation.displayName ?? invocation.handlerId}</dd>
         {invocation.toolName && <><dt>Tool</dt><dd><code>{invocation.toolName}</code></dd></>}
         {invocation.observedStatus && <><dt>Observed result</dt><dd>{label(invocation.observedStatus)}</dd></>}
