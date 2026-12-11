@@ -54,6 +54,7 @@ export const LocalTurnConfigurationOptionsSchema = z.object({
   productModes: z.array(ProductModeSchema).min(1).max(4),
   productModesByMode: z.record(ChatRunModeSchema, z.array(ProductModeSchema).min(1).max(4)).optional(),
   attachments: LocalTurnMediaLimitsSchema.optional(),
+  subagents: z.object({ mode: z.literal("plan"), providerId: ProviderIdSchema }).strict().optional(),
 }).strict();
 
 export type LocalTurnConfigurationOptions = z.infer<typeof LocalTurnConfigurationOptionsSchema>;

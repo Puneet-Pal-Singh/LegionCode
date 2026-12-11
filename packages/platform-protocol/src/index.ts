@@ -1,3 +1,4 @@
+export { LOCAL_SUBAGENT_ROLES, parseLocalSubagents, type LocalSubagentRole } from "./local-subagents.js";
 export {
   LocalTurnConfigurationSchema,
   LocalTurnConfigurationOptionsSchema,
