@@ -19,7 +19,13 @@ export {
   ProviderIcon,
   type ProviderIconProps,
 } from "./provider/ProviderIcon.js";
-export { ModelPickerPopover, type ModelPickerPopoverProps } from "./provider/ModelPickerPopover.js";
+export {
+  ModelPickerPopover,
+  type ModelPickerHarness,
+  type ModelPickerPopoverProps,
+  type ModelPickerReasoning,
+} from "./provider/ModelPickerPopover.js";
+export { harnessCatalog } from "./harness/providerConnectionCatalog.js";
 export { ModelPickerDetailsPanel, type ModelPickerDetailsPanelProps } from "./provider/ModelPickerDetailsPanel.js";
 export type { ModelPickerModel, ModelPickerDiscoveryView, ModelPickerModelsMetadata } from "./provider/modelPickerTypes.js";
 export { formatModelDisplayName } from "./provider/modelDisplayName.js";

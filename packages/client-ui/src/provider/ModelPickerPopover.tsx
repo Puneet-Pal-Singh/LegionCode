@@ -1,21 +1,10 @@
-/**
- * Model Picker Popover - Composer Integration
- *
- * Lightweight popover for selecting provider/model from chat composer.
- * Groups models by provider, supports search, and provides quick actions.
- *
- * Features:
- * - Provider-grouped model list with search
- * - Selected model indicator (checkmark)
- * - Compact quick actions beside search (Connect, Manage Models)
- * - Deterministic run-scoped selection via ProviderStore
- */
-
-import React, { useCallback, useMemo, useState, useRef, useEffect } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
   ChevronDown,
+  Layers3,
+  Plug,
   Plus,
   Search,
   SlidersHorizontal,
@@ -26,6 +15,7 @@ import {
   type ProviderProductPolicy,
   canShowProviderInPrimaryUi,
   type ProviderRegistryEntry,
+  type ReasoningEffort,
 } from "@repo/shared-types";
 import {
   type ModelPickerDiscoveryView as ProviderModelDiscoveryView,
@@ -36,19 +26,23 @@ import { isProviderModelAvailable } from "./providerModelAvailability.js";
 import { formatModelDisplayName } from "./modelDisplayName.js";
 import { ModelPickerDetailsPanel } from "./ModelPickerDetailsPanel.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
-import { getVisibleViewportBounds, useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
+import { ProviderIcon } from "./ProviderIcon.js";
+import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 
-const VIEWPORT_PADDING_PX = 12;
-const POPOVER_GAP_PX = 8;
-const PREFERRED_POPOVER_WIDTH_PX = 304;
-const MIN_POPOVER_WIDTH_PX = 248;
-const MODEL_DETAILS_GAP_PX = 8;
-const MODEL_DETAILS_WIDTH_PX = 256;
-const ESTIMATED_MODEL_DETAILS_HEIGHT_PX = 184;
+export interface ModelPickerReasoning {
+  efforts: readonly ReasoningEffort[];
+  value: ReasoningEffort | "default";
+  onChange: (value: ReasoningEffort | "default") => void;
+  disabled?: boolean;
+}
 
-/**
- * Props for ModelPickerPopover
- */
+export interface ModelPickerHarness {
+  id: string;
+  label: string;
+  icon: string;
+  unavailableReason: string;
+}
+
 export interface ModelPickerPopoverProps {
   policy: ProviderProductPolicy;
   catalog: ProviderRegistryEntry[];
@@ -62,7 +56,9 @@ export interface ModelPickerPopoverProps {
   hasMoreSelectedProviderModels?: boolean;
   isLoadingMoreSelectedProviderModels?: boolean;
   isRefreshingSelectedProviderModels?: boolean;
-  onSelectModel: (providerId: string, modelId: string) => Promise<void>;
+  onSelectModel: (providerId: string, modelId: string) => Promise<void | "close">;
+  harnesses?: readonly ModelPickerHarness[];
+  reasoning?: ModelPickerReasoning;
   onSelectModelView?: (view: ProviderModelDiscoveryView) => Promise<void>;
   onLoadMoreSelectedProviderModels?: (
     providerId: string,
@@ -84,56 +80,12 @@ interface ProviderGroup {
   providerId: string;
   displayName: string;
   models: ProviderModelOption[];
-  isConnected: boolean;
   isModelListLoaded: boolean;
-}
-
-interface FilteredProviderGroup extends ProviderGroup {
-  hasModelsHiddenByVisibility: boolean;
 }
 
 interface EffectiveSelection {
   providerId: string | null;
   modelId: string | null;
-}
-
-interface HoveredModelDetails {
-  model: ProviderModelOption;
-  providerName: string;
-  side: "left" | "right";
-  topPx: number;
-}
-
-function resolveModelDetailsSide(
-  popoverRect: DOMRect,
-): "left" | "right" | null {
-  const viewport = getVisibleViewportBounds();
-  const earliestTop = Math.max(viewport.top + VIEWPORT_PADDING_PX, popoverRect.top);
-  if (viewport.bottom - VIEWPORT_PADDING_PX - earliestTop < ESTIMATED_MODEL_DETAILS_HEIGHT_PX)
-    return null;
-  const spaceRight = viewport.right - popoverRect.right - VIEWPORT_PADDING_PX;
-  const spaceLeft = popoverRect.left - viewport.left - VIEWPORT_PADDING_PX;
-  const requiredWidth = MODEL_DETAILS_WIDTH_PX + MODEL_DETAILS_GAP_PX;
-
-  if (spaceRight >= requiredWidth) return "right";
-  if (spaceLeft >= requiredWidth) return "left";
-  return null;
-}
-
-function resolveModelDetailsTop(
-  rowRect: DOMRect,
-  popoverRect: DOMRect,
-): number {
-  const viewport = getVisibleViewportBounds();
-  const maxViewportTop = Math.max(
-    viewport.top + VIEWPORT_PADDING_PX,
-    viewport.bottom - ESTIMATED_MODEL_DETAILS_HEIGHT_PX - VIEWPORT_PADDING_PX,
-  );
-  const viewportTop = Math.min(
-    Math.max(viewport.top + VIEWPORT_PADDING_PX, rowRect.top),
-    maxViewportTop,
-  );
-  return Math.max(0, viewportTop - popoverRect.top);
 }
 
 function formatProviderDisplayName(
@@ -270,9 +222,6 @@ function buildConnectedProviderIds(
   return new Set(credentials.map((credential) => credential.providerId));
 }
 
-/**
- * ModelPickerPopover Component
- */
 export function ModelPickerPopover({
   policy,
   catalog,
@@ -284,6 +233,8 @@ export function ModelPickerPopover({
   hasMoreSelectedProviderModels = false,
   isLoadingMoreSelectedProviderModels = false,
   onSelectModel,
+  harnesses = [],
+  reasoning,
   onLoadMoreSelectedProviderModels,
   onEnsureSelectedProviderModels,
   onConnectProvider,
@@ -294,671 +245,423 @@ export function ModelPickerPopover({
   isHydratingVisibleModels = false,
 }: ModelPickerPopoverProps): React.ReactElement {
   const [isOpen, setIsOpen] = useState(false);
-  useEffect(() => { if (disabled) setIsOpen(false); }, [disabled]);
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectingModelId, setSelectingModelId] = useState<string | null>(null);
-  const [hoveredModel, setHoveredModel] = useState<HoveredModelDetails | null>(
-    null,
-  );
+  const [browsedHarnessId, setBrowsedHarnessId] = useState<string | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
+  const pickerId = useId();
   const popoverRef = useRef<HTMLDivElement>(null);
   const popoverContentRef = useRef<HTMLDivElement>(null);
   const triggerButtonRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const modelListRef = useRef<HTMLDivElement>(null);
+  const reasoningRef = useRef<HTMLElement>(null);
+  const browsedHarness = harnesses.find((item) => item.id === browsedHarnessId);
   const popoverPosition = useViewportPopoverPosition(
     isOpen && !disabled,
     triggerButtonRef,
     popoverContentRef,
     {
       align: "auto",
-      placement: "auto",
-      viewportPadding: VIEWPORT_PADDING_PX,
-      gap: POPOVER_GAP_PX,
-      preferredWidth: PREFERRED_POPOVER_WIDTH_PX,
-      minWidth: MIN_POPOVER_WIDTH_PX,
+      placement: "above",
+      viewportPadding: 12,
+      gap: 8,
+      preferredWidth: 608,
+      minWidth: 608,
     },
   );
-  const closePopover = useCallback(() => {
-    setIsOpen(false);
-    setHoveredModel(null);
-  }, []);
+  const closePopover = useCallback(() => setIsOpen(false), []);
   const dismissRefs = useMemo(() => [popoverContentRef], []);
   useOutsideDismiss(popoverRef, isOpen && !disabled, closePopover, {
     additionalRefs: dismissRefs,
     escapeFocusRef: triggerButtonRef,
   });
+
   useEffect(() => {
-    setHoveredModel(null);
-  }, [
-    popoverPosition.left,
-    popoverPosition.top,
-    popoverPosition.width,
-    popoverPosition.maxHeight,
-    popoverPosition.maxWidth,
-  ]);
-  useEffect(() => {
-    if (!isOpen) return;
-    const viewport = window.visualViewport;
-    const resetHoveredModel = () => setHoveredModel(null);
-    // A pan can clip the companion without changing the primary popup's position.
-    viewport?.addEventListener("resize", resetHoveredModel);
-    viewport?.addEventListener("scroll", resetHoveredModel);
-    return () => {
-      viewport?.removeEventListener("resize", resetHoveredModel);
-      viewport?.removeEventListener("scroll", resetHoveredModel);
-    };
-  }, [isOpen]);
+    if (disabled) closePopover();
+  }, [closePopover, disabled]);
+
   const connectedProviderIds = useMemo(
     () => buildConnectedProviderIds(credentials),
     [credentials],
   );
   const effectiveSelection = useMemo(
-    () =>
-      resolveEffectiveSelection(
-        catalog,
-        providerModels,
-        selectedProviderId,
-        selectedModelId,
-        policy,
-      ),
+    () => resolveEffectiveSelection(catalog, providerModels, selectedProviderId, selectedModelId, policy),
     [catalog, providerModels, selectedProviderId, selectedModelId, policy],
   );
+  const activeProviderId = effectiveSelection.providerId;
+  const activeModelId = effectiveSelection.modelId;
+  const activeModel = activeProviderId
+    ? providerModels[activeProviderId]?.find((model) => model.id === activeModelId)
+    : undefined;
+  const activeProvider = activeProviderId
+    ? catalog.find((entry) => entry.providerId === activeProviderId)
+    : undefined;
+  const activeModelLabel = activeModel ? formatModelDisplayName(activeModel) : activeModelId;
+  const showPendingModel = activeModelId && activeProvider && !activeModel &&
+    canShowProviderInPrimaryUi(policy, activeProvider.providerId) &&
+    (!searchQuery.trim() || [activeModelId, activeProvider.displayName].some((value) =>
+      value.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+    ));
+  const effort = reasoning && reasoning.value !== "default" && reasoning.efforts.includes(reasoning.value)
+    ? reasoning.value
+    : "default";
+  const loadingLabel = isHydratingVisibleModels ? "Loading selected models…" : "Loading models…";
+  const triggerLabel = isLoading
+    ? loadingLabel
+    : activeModelLabel ?? (policy.isByokFirstProduction && connectedProviderIds.size === 0
+      ? "Connect Provider"
+      : "Select model");
 
-  // Build provider groups from catalog and models
-  const providerGroups = useMemo((): ProviderGroup[] => {
-    return catalog
-      .filter((entry) => {
-        if (
-          !canShowProviderInPrimaryUi(policy, entry.providerId)
-        ) {
-          return false;
-        }
-
-        if (entry.providerId === AXIS_PROVIDER_ID) {
-          return true;
-        }
-
-        return (
-          connectedProviderIds.has(entry.providerId) ||
-          (providerModels[entry.providerId]?.length ?? 0) > 0
-        );
-      })
-      .map((entry) => ({
-        providerId: entry.providerId,
-        displayName: formatProviderDisplayName(
-          entry.providerId,
-          entry.displayName,
-        ),
-        models: providerModels[entry.providerId] || [],
-        isConnected:
-          entry.providerId === "axis" ||
-          connectedProviderIds.has(entry.providerId),
-        isModelListLoaded: Object.prototype.hasOwnProperty.call(
-          providerModels,
-          entry.providerId,
-        ),
-      }))
-      .filter(
-        (group) =>
-          group.providerId === AXIS_PROVIDER_ID ||
-          group.isConnected ||
-          group.models.length > 0,
+  const filteredGroups = useMemo((): ProviderGroup[] => {
+    const query = searchQuery.trim().toLowerCase();
+    return catalog.flatMap((entry) => {
+      const { providerId } = entry;
+      if (!canShowProviderInPrimaryUi(policy, providerId)) return [];
+      const isConnected = providerId === AXIS_PROVIDER_ID || connectedProviderIds.has(providerId);
+      const models = providerModels[providerId] ?? [];
+      const displayName = formatProviderDisplayName(providerId, entry.displayName);
+      const providerMatches = displayName.toLowerCase().includes(query);
+      const visible = visibleModelIds[providerId];
+      const matches = models.filter((model) =>
+        (!visible || visible.has(model.id)) &&
+        (providerMatches || model.name.toLowerCase().includes(query) || model.id.toLowerCase().includes(query)),
       );
-  }, [catalog, connectedProviderIds, providerModels, policy]);
+      if (matches.length === 0 && !(isConnected && models.length === 0 && providerMatches)) return [];
+      return [{
+        providerId,
+        displayName,
+        models: matches,
+        isModelListLoaded: Object.prototype.hasOwnProperty.call(providerModels, providerId),
+      }];
+    }).sort((first, second) => Number(second.providerId === AXIS_PROVIDER_ID) - Number(first.providerId === AXIS_PROVIDER_ID));
+  }, [catalog, connectedProviderIds, policy, providerModels, searchQuery, visibleModelIds]);
 
-  // Filter groups and models based on search and visibility
-  const filteredGroups = useMemo((): FilteredProviderGroup[] => {
-    const query = searchQuery.toLowerCase();
-    const byVisibility = providerGroups.map((group) => {
-      const visibleSet = visibleModelIds[group.providerId];
-      const visibleModels = visibleSet
-        ? group.models.filter((model) => visibleSet.has(model.id))
-        : group.models;
-
-      return {
-        ...group,
-        models: visibleModels,
-        hasModelsHiddenByVisibility:
-          group.models.length > 0 && visibleModels.length === 0,
-      };
-    });
-
-    if (!query.trim()) {
-      return byVisibility.filter(
-        (group) =>
-          group.models.length > 0 ||
-          (group.isConnected && !group.hasModelsHiddenByVisibility),
-      );
-    }
-
-    return byVisibility
-      .map((group) => ({
-        ...group,
-        models: group.displayName.toLowerCase().includes(query)
-          ? group.models
-          : group.models.filter(
-              (model) =>
-                model.name.toLowerCase().includes(query) ||
-                model.id.toLowerCase().includes(query),
-            ),
-      }))
-      .filter(
-        (group) =>
-          group.models.length > 0 ||
-          (group.isConnected &&
-            !group.hasModelsHiddenByVisibility &&
-            group.displayName.toLowerCase().includes(query)),
-      );
-  }, [providerGroups, searchQuery, visibleModelIds]);
-  const axisDefaultGroup = filteredGroups.find(
-    (group) => group.providerId === AXIS_PROVIDER_ID,
-  );
-  const connectedProviderGroups = filteredGroups.filter(
-    (group) => group.providerId !== AXIS_PROVIDER_ID,
-  );
-
-  // Get currently selected model label
-  const selectedModelLabel = useMemo((): string => {
-    if (!effectiveSelection.providerId || !effectiveSelection.modelId) {
-      return policy.isByokFirstProduction &&
-        connectedProviderIds.size === 0
-        ? "Connect Provider"
-        : "Select Model";
-    }
-
-    const provider = catalog.find(
-      (p) => p.providerId === effectiveSelection.providerId,
-    );
-    const model = providerModels[effectiveSelection.providerId]?.find(
-      (m) => m.id === effectiveSelection.modelId,
-    );
-
-    if (!provider) {
-      return "Select Model";
-    }
-
-    if (!model && effectiveSelection.modelId) {
-      return `${formatProviderDisplayName(provider.providerId, provider.displayName)}: ${effectiveSelection.modelId}`;
-    }
-
-    if (!model) {
-      return "Select Model";
-    }
-
-    return `${formatProviderDisplayName(provider.providerId, provider.displayName)}: ${formatModelDisplayName(model)}`;
-  }, [connectedProviderIds, effectiveSelection, catalog, providerModels, policy]);
-  const modelLoadingLabel = isHydratingVisibleModels
-    ? "Loading selected models..."
-    : "Loading models...";
-  const triggerLabel = isLoading ? modelLoadingLabel : selectedModelLabel;
-
-  // Handle model selection
-  const handleSelectModel = async (
-    providerId: string,
-    modelId: string,
-  ): Promise<void> => {
-    setSelectingModelId(modelId);
-    setIsOpen(false);
-    setSearchQuery("");
-    try {
-      await onSelectModel(providerId, modelId);
-      requestAnimationFrame(() => {
-        const trigger = triggerButtonRef.current;
-        if (
-          trigger?.isConnected &&
-          !trigger.disabled &&
-          !popoverContentRef.current &&
-          document.activeElement === document.body
-        ) trigger.focus();
-      });
-    } catch (error) {
-      console.error(
-        "[model-picker/select] Failed to persist model selection:",
-        error,
-      );
-    } finally {
-      setSelectingModelId(null);
-    }
-  };
-
-  const handleLoadMore = async (): Promise<void> => {
-    const providerId = selectedProviderId ?? effectiveSelection.providerId;
-    if (!providerId || !onLoadMoreSelectedProviderModels) {
-      return;
-    }
-    try {
-      await onLoadMoreSelectedProviderModels(providerId);
-    } catch (error) {
-      console.error(
-        "[model-picker/load-more] Failed to load more models:",
-        error,
-      );
-    }
-  };
-
-  const canLoadMoreSelectedProviderModels = Boolean(
-    onLoadMoreSelectedProviderModels,
-  );
-  const isLoadingModelsInline =
-    !isLoading &&
-    (isLoadingMoreSelectedProviderModels || isHydratingVisibleModels);
-
+  const inventoryProviderId = selectedProviderId ?? activeProviderId;
   useEffect(() => {
-    if (!isOpen || !onEnsureSelectedProviderModels) {
-      return;
-    }
-    const providerId = selectedProviderId ?? effectiveSelection.providerId;
-    if (!providerId) {
-      return;
-    }
-    void onEnsureSelectedProviderModels(providerId).catch((error) => {
-      console.error(
-        "[model-picker/load-selected] Failed to load selected provider models:",
-        error,
-      );
+    if (!isOpen || !inventoryProviderId || !onEnsureSelectedProviderModels) return;
+    void onEnsureSelectedProviderModels(inventoryProviderId).catch((error) => {
+      console.error("[model-picker/load-selected] Failed to load selected provider models:", error);
     });
-  }, [
-    effectiveSelection.providerId,
-    isOpen,
-    onEnsureSelectedProviderModels,
-    selectedProviderId,
-  ]);
+  }, [inventoryProviderId, isOpen, onEnsureSelectedProviderModels]);
 
-  // Wait for measured placement before focusing, without scrolling the composer.
+  const popoverVisible = popoverPosition.visibility === "visible";
   useEffect(() => {
-    if (isOpen && popoverPosition.visibility === "visible") {
+    if (isOpen && popoverVisible && !browsedHarness && !isLoading) {
       searchInputRef.current?.focus({ preventScroll: true });
     }
-  }, [isOpen, popoverPosition.visibility]);
+  }, [browsedHarness, isLoading, isOpen, popoverVisible]);
 
-  const handleToggle = (): void => {
-    setHoveredModel(null);
-    setIsOpen((current) => !current);
-  };
+  function togglePopover() {
+    if (!isOpen) {
+      setSearchQuery("");
+      setBrowsedHarnessId(null);
+      setSelectionError(null);
+    }
+    setIsOpen(!isOpen);
+  }
 
-  const showModelDetails = (
-    model: ProviderModelOption,
-    providerName: string,
-    row: HTMLButtonElement,
-  ): void => {
-    const popoverRect = popoverContentRef.current?.getBoundingClientRect();
-    if (!popoverRect) return;
-    const side = resolveModelDetailsSide(popoverRect);
-    if (!side) {
-      setHoveredModel(null);
+  function focusReasoning() {
+    const panel = reasoningRef.current;
+    (panel?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]:not(:disabled)') ??
+      panel?.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus();
+  }
+
+  async function selectModel(providerId: string, modelId: string, focusEffort = false) {
+    if (selecting) return;
+    // An implicit model is still a choice the host may need to persist.
+    if (focusEffort && selectedProviderId === providerId && selectedModelId === modelId) {
+      focusReasoning();
       return;
     }
-    const rowRect = row.getBoundingClientRect();
-    setHoveredModel({
-      model,
-      providerName,
-      side,
-      topPx: resolveModelDetailsTop(rowRect, popoverRect),
-    });
-  };
+    setSelecting(true);
+    setSelectionError(null);
+    try {
+      const result = await onSelectModel(providerId, modelId);
+      if (result === "close") closePopover();
+      else if (focusEffort) requestAnimationFrame(focusReasoning);
+    } catch {
+      setSelectionError("Could not select that model. Try again.");
+    } finally {
+      setSelecting(false);
+    }
+  }
+
+  async function loadMore() {
+    if (!inventoryProviderId || !onLoadMoreSelectedProviderModels) return;
+    try {
+      await onLoadMoreSelectedProviderModels(inventoryProviderId);
+    } catch (error) {
+      console.error("[model-picker/load-more] Failed to load more models:", error);
+    }
+  }
+
+  function modelButtons() {
+    return Array.from(modelListRef.current?.querySelectorAll<HTMLButtonElement>("button[data-model-choice]:not(:disabled)") ?? []);
+  }
+
+  function openSettings(action: () => void) {
+    if (selecting) return;
+    closePopover();
+    action();
+  }
+
   return (
     <div ref={popoverRef} className="relative min-w-0 max-w-full">
-      {/* Trigger Button */}
       <button
         ref={triggerButtonRef}
         type="button"
         disabled={disabled}
-        onClick={disabled ? undefined : handleToggle}
-        className={`
-          lc-composer-model-trigger inline-flex h-8 min-w-0 max-w-[min(18rem,100%,calc(100vw-6rem))] items-center gap-2 rounded-lg
-          px-2 text-sm font-medium text-neutral-400
-          transition-colors hover:bg-neutral-800/70 hover:text-neutral-100
-          focus:outline-none focus:ring-1 focus:ring-zinc-400
-        `}
+        onClick={togglePopover}
+        className="lc-composer-model-trigger inline-flex h-8 min-w-0 max-w-[min(18rem,100%,calc(100vw-6rem))] items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-zinc-300 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white/80 disabled:opacity-50"
         aria-label="Open model picker"
-        aria-expanded={isOpen}
-        title={triggerLabel}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen && !disabled}
+        aria-controls={isOpen && !disabled ? pickerId : undefined}
+        title={effort === "default" ? triggerLabel : `${triggerLabel} · ${formatEffort(effort)}`}
       >
-        <span className="lc-composer-model-label min-w-0 truncate max-w-[14rem]">{triggerLabel}</span>
-        <ChevronDown
-          size={14}
-          className={`shrink-0 transition-transform ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
+        {activeProviderId && !isLoading ? <ProviderIcon providerId={activeProviderId} className="size-5!" /> : null}
+        <span className="lc-composer-model-label min-w-0 truncate">{triggerLabel}</span>
+        {effort !== "default" && !isLoading ? (
+          <span className="shrink-0 text-zinc-400">{formatEffort(effort)}</span>
+        ) : null}
+        <ChevronDown size={13} aria-hidden="true" className="shrink-0 text-zinc-500" />
       </button>
 
-      {/* Popover Content */}
       {isOpen && !disabled && typeof document !== "undefined"
         ? createPortal(
+          <div ref={popoverContentRef} className="fixed z-50 @container" style={popoverPosition}>
             <div
-              ref={popoverContentRef}
-              className="fixed z-50"
-              style={popoverPosition}
+              id={pickerId}
+              role="dialog"
+              aria-label="Model picker"
+              data-testid="model-picker-popover"
+              className="ui-surface-popover flex min-h-0 flex-col overflow-hidden rounded-xl text-sm"
+              style={{ maxHeight: `min(24rem, ${popoverPosition.maxHeight ?? 384}px)` }}
             >
-          <div
-            data-testid="model-picker-popover"
-            className="ui-surface-popover flex min-h-0 max-h-96 flex-col overflow-hidden"
-            style={{
-              maxHeight: popoverPosition.maxHeight === undefined
-                ? undefined
-                : `min(24rem, ${popoverPosition.maxHeight}px)`,
-            }}
-          >
-            {onManageAgents ? (
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b ui-muted-divider px-3 py-2">
-                <span className="text-xs font-medium text-zinc-300">LegionCode Native</span>
-                <button type="button" className="ui-popover-item px-2 py-1 text-xs"
-                  onClick={() => { setIsOpen(false); onManageAgents(); }}>
-                  Provider connections
-                </button>
-              </div>
-            ) : null}
-            {!isLoading && (
-              <>
-                <div className="shrink-0 border-b border-neutral-800 p-2">
-                  <div className="relative flex-1">
-                    <Search
-                      size={15}
-                      className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500"
-                    />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      placeholder="Search models or providers..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className={`
-                      ui-input h-9 w-full bg-black/20
-                      pl-9 pr-3 text-sm text-neutral-100 placeholder-neutral-500
-                    `}
-                    />
-                  </div>
-                </div>
-              </>
-            )}
-
-            {/* Provider Groups */}
-            <div
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
-              style={isLoading ? {
-                minHeight: popoverPosition.maxHeight === undefined
-                  ? "12rem"
-                  : `min(12rem, ${popoverPosition.maxHeight}px)`,
-              } : undefined}
-            >
-              {isLoadingModelsInline && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="shrink-0 border-b border-neutral-800 px-3 py-1.5 text-[11px] text-neutral-400"
-                >
-                  {modelLoadingLabel}
-                </div>
-              )}
-              <div
-                data-testid="model-picker-model-list"
-                onScroll={() => setHoveredModel(null)}
-                className={`min-h-0 overflow-y-auto flex-1 ${
-                  isLoading ? "flex items-center justify-center" : ""
-                }`}
-              >
-                {isLoading ? (
-                  <div className="px-6 py-8 text-center">
-                    <p className="text-sm font-medium text-neutral-200">
-                      {modelLoadingLabel}
-                    </p>
-                    <p className="mt-1 text-xs text-neutral-500">
-                      Fetching available models from your providers.
-                    </p>
-                  </div>
-                ) : filteredGroups.length === 0 ? (
-                  <div className="p-6 text-center text-neutral-400 text-sm">
-                    {searchQuery
-                      ? "No models match your search"
-                      : policy.isByokFirstProduction &&
-                          connectedProviderIds.size === 0
-                        ? "Connect a BYOK provider to choose models."
-                        : "No models available yet."}
-                  </div>
-                ) : (
-                  <>
-                    {axisDefaultGroup && (
-                      <div className="border-b border-neutral-800/80">
-                        <div className="sticky top-0 bg-[#111112] px-3 py-2">
-                          <h3 className="text-xs font-medium text-neutral-500">
-                            LegionCode Axis
-                          </h3>
-                        </div>
-                        <div className="py-1">
-                          {axisDefaultGroup.models.map((model) => (
-                            <button
-                              type="button"
-                              key={model.id}
-                              onClick={() =>
-                                handleSelectModel(
-                                  axisDefaultGroup.providerId,
-                                  model.id,
-                                )
-                              }
-                              disabled={selectingModelId === model.id}
-                              onPointerEnter={(event) =>
-                                showModelDetails(
-                                  model,
-                                  axisDefaultGroup.displayName,
-                                  event.currentTarget,
-                                )
-                              }
-                              onFocus={(event) =>
-                                showModelDetails(
-                                  model,
-                                  axisDefaultGroup.displayName,
-                                  event.currentTarget,
-                                )
-                              }
-                              className={`
-                            min-h-9 w-full px-3 py-1.5 text-left text-sm
-                            transition-colors disabled:opacity-50
-                            ${
-                              effectiveSelection.providerId ===
-                                axisDefaultGroup.providerId &&
-                              effectiveSelection.modelId === model.id
-                                ? "bg-neutral-800 text-neutral-100"
-                                : "text-neutral-400 hover:bg-neutral-800/50"
-                            }
-                          `}
-                              title={`${formatModelDisplayName(model)} (${model.id})`}
-                            >
-                              <div className="flex min-w-0 items-center gap-2">
-                                <p className="truncate font-medium">
-                                  {formatModelDisplayName(model)}
-                                </p>
-                                {effectiveSelection.providerId ===
-                                  axisDefaultGroup.providerId &&
-                                  effectiveSelection.modelId === model.id && (
-                                    <>
-                                      <span className="sr-only">✓</span>
-                                      <Check
-                                        className="ml-auto text-neutral-100"
-                                        size={14}
-                                      />
-                                    </>
-                                  )}
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {connectedProviderGroups.length > 0 &&
-                      connectedProviderGroups.map((group) => (
-                        <div
-                          key={group.providerId}
-                          className="border-b border-neutral-800/80 last:border-b-0"
-                        >
-                          <div className="sticky top-0 bg-[#111112] px-3 py-2">
-                            <h3 className="text-xs font-medium text-neutral-500">
-                              {group.displayName}
-                            </h3>
-                          </div>
-                          <div className="py-1">
-                            {effectiveSelection.providerId ===
-                              group.providerId &&
-                              effectiveSelection.modelId !== null &&
-                              !providerModels[group.providerId]?.some(
-                                (model) =>
-                                  model.id === effectiveSelection.modelId,
-                              ) && (
-                                <div
-                                  className="px-3 py-2 text-left text-xs bg-neutral-800 text-neutral-100"
-                                  title={effectiveSelection.modelId}
-                                >
-                                  <div className="flex min-w-0 items-center gap-2">
-                                    <p className="truncate font-medium">
-                                      {effectiveSelection.modelId}
-                                    </p>
-                                  </div>
-                                </div>
-                              )}
-                            {group.models.map((model) => (
-                              <button
-                                type="button"
-                                key={model.id}
-                                onClick={() => {
-                                  if (!isProviderModelAvailable(model)) {
-                                    return;
-                                  }
-                                  handleSelectModel(group.providerId, model.id);
-                                }}
-                                disabled={
-                                  selectingModelId === model.id ||
-                                  !isProviderModelAvailable(model)
-                                }
-                                onPointerEnter={(event) =>
-                                  showModelDetails(
-                                    model,
-                                    group.displayName,
-                                    event.currentTarget,
-                                  )
-                                }
-                                onFocus={(event) =>
-                                  showModelDetails(
-                                    model,
-                                    group.displayName,
-                                    event.currentTarget,
-                                  )
-                                }
-                                className={`
-                              min-h-9 w-full px-3 py-1.5 text-left text-sm
-                              transition-colors disabled:opacity-50
-                              ${
-                                effectiveSelection.providerId ===
-                                  group.providerId &&
-                                effectiveSelection.modelId === model.id
-                                  ? "bg-neutral-800 text-neutral-100"
-                                  : "text-neutral-400 hover:bg-neutral-800/50"
-                              }
-                            `}
-                                title={`${formatModelDisplayName(model)} (${model.id})`}
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <p className="min-w-0 flex-1 truncate font-medium text-neutral-200">
-                                    {formatModelDisplayName(model)}
-                                  </p>
-                                  {!isProviderModelAvailable(model) && (
-                                    <span className="ml-auto text-[10px] uppercase tracking-wide text-amber-300">
-                                      Unavailable
-                                    </span>
-                                  )}
-                                  {effectiveSelection.providerId ===
-                                    group.providerId &&
-                                    effectiveSelection.modelId === model.id && (
-                                      <>
-                                        <span className="sr-only">✓</span>
-                                        <Check
-                                          className="ml-auto shrink-0 text-neutral-100"
-                                          size={14}
-                                        />
-                                      </>
-                                    )}
-                                </div>
-                              </button>
-                            ))}
-                            {group.models.length === 0 &&
-                              !(
-                                effectiveSelection.providerId ===
-                                  group.providerId &&
-                                effectiveSelection.modelId !== null
-                              ) && (
-                                <div className="px-3 py-2 text-xs text-neutral-500">
-                                  {group.isModelListLoaded
-                                    ? "No models available yet."
-                                    : "Models loading..."}
-                                </div>
-                              )}
-                          </div>
-                        </div>
-                      ))}
-                  </>
-                )}
-              </div>
-              {hasMoreSelectedProviderModels &&
-                canLoadMoreSelectedProviderModels && (
-                  <div className="shrink-0 border-t border-neutral-800 p-2">
-                    <button
-                      type="button"
-                      onMouseDown={(event) => event.stopPropagation()}
-                      onClick={() => {
-                        void handleLoadMore();
-                      }}
-                      disabled={
-                        isLoadingMoreSelectedProviderModels || isLoading
-                      }
-                      className="w-full rounded-md border border-neutral-700 px-2 py-1.5 text-xs text-neutral-300 transition-colors hover:bg-neutral-800 disabled:opacity-50"
-                    >
-                      {isLoadingMoreSelectedProviderModels
-                        ? "Loading..."
-                        : "Load more"}
-                    </button>
-                  </div>
-                )}
-              {!isLoading ? (
-                <div className="flex shrink-0 items-center justify-between border-t border-neutral-800 p-2">
+              <div className="grid min-h-0 grid-cols-1 overflow-y-auto @[31rem]:grid-cols-[9.25rem_minmax(0,1fr)_10.5rem] @[31rem]:overflow-hidden">
+                <nav aria-label="Harnesses" className="flex gap-1 overflow-auto border-b ui-muted-divider p-2 @[31rem]:flex-col @[31rem]:border-b-0 @[31rem]:border-r">
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsOpen(false);
-                      onManageModels();
-                    }}
-                    className="ui-popover-item flex-1 gap-2"
+                    aria-pressed={!browsedHarness}
+                    onClick={() => setBrowsedHarnessId(null)}
+                    className="ui-popover-item w-auto! shrink-0 gap-2 aria-pressed:bg-white/10 aria-pressed:text-white @[31rem]:shrink"
+                  >
+                    <Layers3 size={16} aria-hidden="true" className="shrink-0" />
+                    LegionCode
+                  </button>
+                  {harnesses.map((harness) => (
+                    <button
+                      key={harness.id}
+                      type="button"
+                      aria-pressed={browsedHarness?.id === harness.id}
+                      onClick={() => setBrowsedHarnessId(harness.id)}
+                      className="ui-popover-item w-auto! shrink-0 gap-2 aria-pressed:bg-white/10 aria-pressed:text-white @[31rem]:shrink"
+                    >
+                      <ProviderIcon providerId={harness.icon} className="size-4!" />
+                      <span className="truncate" title={harness.label}>{harness.label}</span>
+                    </button>
+                  ))}
+                </nav>
+
+                {browsedHarness ? (
+                  <section aria-label={browsedHarness.label} className="min-w-0 px-4 py-4">
+                    <p className="font-medium">{browsedHarness.label}</p>
+                    <p className="mt-1 text-zinc-400">{browsedHarness.unavailableReason}</p>
+                  </section>
+                ) : (
+                  <section aria-label="Models" className="flex min-h-0 min-w-0 flex-col">
+                    <label className="flex shrink-0 items-center gap-2 border-b ui-muted-divider px-3 focus-within:border-zinc-500">
+                      <Search size={16} aria-hidden="true" className="shrink-0 text-zinc-500" />
+                      <input
+                        ref={searchInputRef}
+                        type="search"
+                        aria-label="Search models"
+                        placeholder="Search models"
+                        value={searchQuery}
+                        onChange={(event) => setSearchQuery(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            modelButtons()[0]?.focus();
+                          }
+                        }}
+                        className="h-11 min-w-0 flex-1 bg-transparent text-zinc-100 outline-none placeholder:text-zinc-500"
+                      />
+                    </label>
+                    {selectionError ? <p role="alert" className="px-3 pt-2 text-zinc-300">{selectionError}</p> : null}
+                    <div
+                      ref={modelListRef}
+                      data-testid="model-picker-model-list"
+                      className="max-h-48 min-h-24 flex-1 overflow-y-auto overscroll-contain p-2 @[31rem]:max-h-none"
+                      aria-busy={isLoading || selecting || isLoadingMoreSelectedProviderModels || isHydratingVisibleModels}
+                    >
+                      {isLoading || isHydratingVisibleModels ? (
+                        <p role="status" className="px-2 py-3 text-zinc-400">{loadingLabel}</p>
+                      ) : null}
+                      {!isLoading && showPendingModel ? (
+                        <div className="flex items-center gap-2 rounded-lg bg-white/10 px-2 py-2" title={activeModelId}>
+                          <ProviderIcon providerId={activeProvider.providerId} className="size-5!" />
+                          <span className="min-w-0 flex-1 truncate">{activeModelId}</span>
+                          <Check size={15} aria-label="Selected" className="shrink-0" />
+                        </div>
+                      ) : null}
+                      {!isLoading && !showPendingModel && filteredGroups.length === 0 ? (
+                        <p className="px-2 py-3 text-zinc-400">
+                          {searchQuery.trim()
+                            ? "No models match your search."
+                            : policy.isByokFirstProduction && connectedProviderIds.size === 0
+                              ? "Connect an API provider to choose models."
+                              : "No models available yet."}
+                        </p>
+                      ) : null}
+                      {!isLoading ? filteredGroups.map((group) => (
+                        <div key={group.providerId} className="space-y-0.5">
+                          {group.models.map((model) => {
+                            const active = activeProviderId === group.providerId && activeModelId === model.id;
+                            const available = isProviderModelAvailable(model);
+                            const modelLabel = formatModelDisplayName(model);
+                            return (
+                              <button
+                                key={model.id}
+                                type="button"
+                                data-model-choice
+                                aria-pressed={active}
+                                disabled={!available}
+                                aria-disabled={selecting || undefined}
+                                onClick={() => void selectModel(group.providerId, model.id)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "ArrowRight") {
+                                    event.preventDefault();
+                                    void selectModel(group.providerId, model.id, true);
+                                  }
+                                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                                    event.preventDefault();
+                                    const buttons = modelButtons();
+                                    const index = buttons.indexOf(event.currentTarget);
+                                    if (event.key === "ArrowUp" && index === 0) searchInputRef.current?.focus();
+                                    else buttons[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+                                  }
+                                }}
+                                className="ui-popover-item w-full gap-1.5 disabled:opacity-45 aria-disabled:cursor-wait aria-pressed:bg-white/10 aria-pressed:text-white"
+                                title={available ? `${modelLabel} · ${group.displayName} (${model.id})` : model.unavailableReason ?? "Unavailable"}
+                              >
+                                <ProviderIcon providerId={group.providerId} className="size-5!" />
+                                <span className="min-w-0 truncate">{modelLabel}</span>
+                                <span className="min-w-0 truncate text-zinc-500">{available ? group.displayName : "Unavailable"}</span>
+                                {active ? <Check size={15} aria-hidden="true" className="ml-auto shrink-0 text-white" /> : null}
+                              </button>
+                            );
+                          })}
+                          {group.models.length === 0 ? (
+                            <p className="px-2 py-2 text-zinc-400">
+                              {group.displayName} · {group.isModelListLoaded ? "No models available." : "Loading models…"}
+                            </p>
+                          ) : null}
+                        </div>
+                      )) : null}
+                      {hasMoreSelectedProviderModels && onLoadMoreSelectedProviderModels && !isLoading ? (
+                        <button
+                          type="button"
+                          className="ui-popover-item mt-1 w-full disabled:opacity-50"
+                          onClick={() => void loadMore()}
+                          disabled={isLoadingMoreSelectedProviderModels}
+                        >
+                          {isLoadingMoreSelectedProviderModels ? "Loading more…" : "Load more"}
+                        </button>
+                      ) : null}
+                    </div>
+                  </section>
+                )}
+
+                <section
+                  ref={reasoningRef}
+                  aria-label="Reasoning"
+                  className="min-w-0 overflow-y-auto border-t ui-muted-divider @[31rem]:border-l @[31rem]:border-t-0"
+                >
+                  <div className="border-b ui-muted-divider px-3 py-3">
+                    <p className="font-medium">Reasoning</p>
+                    {activeModelLabel ? (
+                      <p className="mt-0.5 truncate text-zinc-400" title={activeModelLabel}>{activeModelLabel}</p>
+                    ) : null}
+                  </div>
+                  {reasoning?.efforts.length ? (
+                    <div className="grid grid-cols-2 gap-0.5 p-2 @[31rem]:grid-cols-1">
+                      {(["default", ...reasoning.efforts] as const).map((option) => (
+                        <button
+                          key={option}
+                          type="button"
+                          aria-pressed={effort === option}
+                          disabled={reasoning.disabled || selecting}
+                          onClick={() => reasoning.onChange(option)}
+                          className="ui-popover-item justify-between gap-2 disabled:opacity-50 aria-pressed:bg-white/10 aria-pressed:text-white"
+                        >
+                          {formatEffort(option)}
+                          {effort === option ? <Check size={15} aria-hidden="true" /> : null}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="px-3 py-2.5 text-zinc-400">
+                      {activeModelLabel
+                        ? "This model has no reasoning options."
+                        : "Choose a model to see its options."}
+                    </p>
+                  )}
+                  {activeModel && activeProvider ? (
+                    <details className="border-t ui-muted-divider px-3 py-2.5 text-zinc-400">
+                      <summary className="cursor-pointer hover:text-white">Model details</summary>
+                      <ModelPickerDetailsPanel model={activeModel} providerName={activeProvider.displayName} />
+                    </details>
+                  ) : null}
+                </section>
+              </div>
+
+              <footer className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t ui-muted-divider p-2">
+                {onManageAgents ? (
+                  <button
+                    type="button"
+                    className="ui-popover-item w-auto! gap-2 disabled:opacity-50"
+                    disabled={selecting}
+                    onClick={() => openSettings(onManageAgents)}
+                  >
+                    <Plug size={15} aria-hidden="true" />
+                    Provider connections
+                  </button>
+                ) : null}
+                <div className="ml-auto flex gap-1">
+                  <button
+                    type="button"
+                    className="ui-popover-item w-auto! gap-2 disabled:opacity-50"
+                    disabled={selecting}
+                    onClick={() => openSettings(onManageModels)}
                     aria-label="Manage model visibility"
                   >
-                    <SlidersHorizontal size={15} className="text-neutral-400" />
+                    <SlidersHorizontal size={15} aria-hidden="true" />
                     Manage models
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsOpen(false);
-                      onConnectProvider();
-                    }}
-                    className="flex size-9 items-center justify-center rounded-md text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
+                    className="ui-popover-item w-auto! disabled:opacity-50"
+                    disabled={selecting}
+                    onClick={() => openSettings(onConnectProvider)}
                     aria-label="Connect provider"
                     title="Connect an API provider"
                   >
-                    <Plus size={15} />
+                    <Plus size={15} aria-hidden="true" />
                   </button>
                 </div>
-              ) : null}
+              </footer>
             </div>
-          </div>
-          {hoveredModel ? (
-            <ModelPickerDetailsPanel
-              model={hoveredModel.model}
-              providerName={hoveredModel.providerName}
-              side={hoveredModel.side}
-              topPx={hoveredModel.topPx}
-            />
-          ) : null}
-            </div>,
-            document.body,
-          )
+          </div>,
+          document.body,
+        )
         : null}
     </div>
   );
+}
+
+function formatEffort(value: ReasoningEffort | "default"): string {
+  if (value === "xhigh") return "Extra high";
+  return value.charAt(0).toUpperCase() + value.slice(1);
 }

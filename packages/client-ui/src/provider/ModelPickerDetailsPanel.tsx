@@ -5,20 +5,15 @@ import { formatModelDisplayName } from "./modelDisplayName.js";
 export interface ModelPickerDetailsPanelProps {
   model: ProviderModelOption;
   providerName: string;
-  side: "left" | "right";
-  topPx: number;
+  side?: "left" | "right";
+  topPx?: number;
 }
 
-/**
- * Metadata companion anchored to the model-picker surface. Keeping this panel
- * in the same positioning context prevents it from drifting when the composer
- * or viewport moves.
- */
 export function ModelPickerDetailsPanel({
   model,
   providerName,
   side,
-  topPx,
+  topPx = 0,
 }: ModelPickerDetailsPanelProps) {
   const inputs = Object.entries(model.inputModalities ?? {})
     .filter(([, supported]) => supported)
@@ -29,6 +24,21 @@ export function ModelPickerDetailsPanel({
     : model.capabilities?.supportsReasoning === false
       ? "No reasoning"
       : "Not published";
+
+  const details = (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1.5">
+      <ModelDetail label="Model" value={formatModelDisplayName(model)} />
+      <ModelDetail label="Provider" value={providerName} />
+      <ModelDetail label="Inputs" value={inputs || "Not published"} />
+      <ModelDetail label="Reasoning" value={reasoning} />
+      <ModelDetail
+        label="Context"
+        value={model.contextWindow?.toLocaleString() ?? "Not published"}
+      />
+    </dl>
+  );
+
+  if (!side) return <div className="mt-2">{details}</div>;
 
   return (
     <div
@@ -41,16 +51,7 @@ export function ModelPickerDetailsPanel({
       )}
       style={{ top: `${topPx}px` }}
     >
-      <dl className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5">
-        <ModelDetail label="Model" value={formatModelDisplayName(model)} />
-        <ModelDetail label="Provider" value={providerName} />
-        <ModelDetail label="Inputs" value={inputs || "Not published"} />
-        <ModelDetail label="Reasoning" value={reasoning} />
-        <ModelDetail
-          label="Context"
-          value={model.contextWindow?.toLocaleString() ?? "Not published"}
-        />
-      </dl>
+      {details}
     </div>
   );
 }
@@ -60,7 +61,7 @@ function ModelDetail({ label, value }: { label: string; value: string }) {
     <>
       <dt className="text-xs text-neutral-500">{label}</dt>
       <dd
-        className="truncate text-right font-medium text-neutral-100"
+        className="break-words text-right font-medium text-neutral-100"
         title={value}
       >
         {value}
