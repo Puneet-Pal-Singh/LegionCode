@@ -72,14 +72,19 @@ function OutputRow({ path, projection, onClose }: {
   );
 }
 
-function SourceImage({ image, open }: { image: ChatImagePreview; open: () => void }) {
-  const [failed, setFailed] = useState<string>();
-  const available = image.src && image.src !== failed && isChatImageMimeType(image.mediaType);
+function SourceImage({ image, open, pinned, onError }: {
+  image: ChatImagePreview;
+  open: () => void;
+  pinned: boolean;
+  onError: (src: string) => void;
+}) {
+  const src = image.src && isChatImageMimeType(image.mediaType) ? image.src : undefined;
   return (
-    <button type="button" disabled={!available} data-chat-image-source={image.sourceId}
+    <button type="button" disabled={!src} data-chat-image-source={image.sourceId}
+      data-chat-image-pinned={pinned ? "true" : undefined}
       title={image.name} className={action} onClick={open}>
       <span className={cn(summaryIconClass, "overflow-hidden rounded border border-white/10 bg-black/20")}>
-        {available ? <img src={image.src} alt="" onError={() => setFailed(image.src)} className="size-full object-cover" /> : <Image size={14} />}
+        {src ? <img src={src} alt="" onError={() => onError(src)} className="size-full object-cover" /> : <Image size={14} />}
       </span>
       <span className="truncate">{image.name}</span>
     </button>
@@ -116,6 +121,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   const [allSources, setAllSources] = useState(false);
   const [allOutputs, setAllOutputs] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
   const entries = conversation?.chatEntries;
   const resolve = conversation?.resolveHydratedImageSource;
   const { links, outputs } = useMemo(() => collectActivity(entries ?? []), [entries]);
@@ -131,7 +137,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
     }
     return [...collected.values()];
   }, [savedSources, entries, resolve]);
-  const previews = images.filter(image => image.src && isChatImageMimeType(image.mediaType));
+  const previews = images.filter(image => image.src && !failedImages.has(image.src) && isChatImageMimeType(image.mediaType));
   const firstPreview = previews[0];
   const previewIndex = previews.findIndex(image => image.id === preview);
   const count = images.length + links.length;
@@ -161,7 +167,12 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
             {loading ? <SummaryLoading label="Loading saved sources" /> : attach && <AddButton label="Attach images" onClick={attach} />}
           </SectionHeading>
           {images.slice(0, allSources ? undefined : limit).map(image => (
-            <SourceImage key={image.id} image={image} open={() => setPreview(image.id)} />
+            <SourceImage key={image.id}
+              image={image.src && failedImages.has(image.src) ? { ...image, src: undefined } : image}
+              pinned={previewIndex >= 0}
+              onError={src => setFailedImages(previous => new Set(previous).add(src))}
+              open={() => setPreview(image.id)}
+            />
           ))}
           {links.slice(0, allSources ? undefined : Math.max(0, limit - images.length)).map(([url, title]) => (
             <SourceLink key={url} url={url} title={title} />
