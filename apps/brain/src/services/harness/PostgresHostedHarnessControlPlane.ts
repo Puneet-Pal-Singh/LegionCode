@@ -16,6 +16,7 @@ export interface HostedHarnessMetadataTransaction {
   readonly repository: PostgresHarnessControlPlaneRepository;
   setup(params: HarnessSetupRequest): Promise<StoredHarnessInstance>;
   connection(connectionId: string, harness?: "claude" | "opencode"): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
+  listGeminiDeveloperApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listAnthropicApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenAiApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenCodeGoApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
@@ -88,6 +89,7 @@ export function createPostgresHostedHarnessControlPlane(
             ),
           ),
           connection: (connectionId, harness) => connection(tx, connectionId, harness),
+          listGeminiDeveloperApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "google", scope.workspaceId),
           listAnthropicApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "anthropic"),
           listOpenAiApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "openai"),
           listOpenCodeGoApiKeyConnections: () => PostgresCredentialStore.listOpenCodeGoApiKeyConnectionsWithin(tx, scope),

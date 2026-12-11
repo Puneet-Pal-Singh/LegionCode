@@ -44,16 +44,27 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         ...(params.providerId === undefined ? {} : { providerId: params.providerId }),
         observedAt: new Date().toISOString(),
       };
-      const providerId = params.harness === "claude" ? "anthropic" : params.providerId ?? "openai";
-      const list = params.harness === "claude"
-        ? ports.listAnthropicApiKeyConnections
-        : params.providerId === "opencode-go"
-          ? ports.listOpenCodeGoApiKeyConnections
-          : ports.listOpenAiApiKeyConnections;
-      if (
-        (params.harness !== "codex" && params.harness !== "opencode" && params.harness !== "claude") ||
-        !list
-      ) {
+      let providerId: string;
+      let list: HostedHarnessMetadataTransaction["listOpenAiApiKeyConnections"];
+      switch (params.harness) {
+        case "antigravity":
+          providerId = "google";
+          list = ports.listGeminiDeveloperApiKeyConnections;
+          break;
+        case "claude":
+          providerId = "anthropic";
+          list = ports.listAnthropicApiKeyConnections;
+          break;
+        case "opencode":
+          providerId = params.providerId ?? "openai";
+          list = params.providerId === "opencode-go"
+            ? ports.listOpenCodeGoApiKeyConnections : ports.listOpenAiApiKeyConnections;
+          break;
+        default:
+          providerId = "openai";
+          list = params.harness === "codex" ? ports.listOpenAiApiKeyConnections : undefined;
+      }
+      if (!list) {
         return HarnessConnectionsListResponseSchema.parse({
           ...resultScope, connections: [], availability: "unavailable",
           reason: "This harness does not have an eligible saved connection route in Cloud",
