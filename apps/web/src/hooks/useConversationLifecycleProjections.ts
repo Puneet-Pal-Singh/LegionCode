@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { TurnIdSchema } from "@legioncode/sdk";
 import type { ConversationTurn, PlatformClient, TurnId } from "@legioncode/sdk";
 import { useAuthenticatedConversationLifecycleClient } from "./useAuthenticatedConversationLifecycleClient";
@@ -7,11 +7,13 @@ import {
   type LifecycleProjection,
 } from "@legioncode/sdk";
 
+const REPLAY_CONCURRENCY = 3;
 type ProjectionMap = Readonly<Record<string, LifecycleProjection>>;
 
 interface ConversationLifecycleProjectionState {
   readonly scope: HistoricalReadScope;
   readonly projections: ProjectionMap;
+  readonly complete: boolean;
 }
 
 interface HistoricalReadScope {
@@ -37,56 +39,60 @@ export function useConversationLifecycleProjections(
   injectedClient?: Pick<PlatformClient, "replayLifecycleEvents">,
 ): ConversationLifecycleProjections {
   const { client, hasAuthenticatedOwner } = useAuthenticatedConversationLifecycleClient(injectedClient);
-  const turnIds = useMemo(
-    () => [
-      ...new Set(
-        turns
-          .map((turn) => TurnIdSchema.safeParse(turn.turnId))
-          .filter((result) => result.success)
-          .map((result) => result.data)
-          .filter((turnId) => turnId !== activeTurnId),
-      ),
-    ],
-    [activeTurnId, turns],
-  );
-  const turnIdsKey = turnIds.join("\u0000");
+  const turnIdsKey = useMemo(() => [...new Set(turns.flatMap((turn) => {
+    const parsed = TurnIdSchema.safeParse(turn.turnId);
+    return parsed.success && parsed.data !== activeTurnId ? [parsed.data] : [];
+  }))].join("\u0000"), [activeTurnId, turns]);
   const ownedReadScope = useMemo<HistoricalReadScope>(
     () => Object.freeze({ client, turnIdsKey }),
     [client, turnIdsKey],
   );
   const [state, setState] =
     useState<ConversationLifecycleProjectionState | null>(null);
+  const previous = useRef<ConversationLifecycleProjectionState | null>(null);
 
   useEffect(() => {
-    if (!hasAuthenticatedOwner) return;
+    if (!hasAuthenticatedOwner || !turnIdsKey) {
+      previous.current = null;
+      return;
+    }
     const abortController = new AbortController();
-    void Promise.all(
-      turnIds.map((turnId) =>
-        replaySettledTurn(client, turnId, abortController),
-      ),
-    ).then((replayed) => {
-      if (abortController.signal.aborted) return;
-      setState({
-        scope: ownedReadScope,
-        projections: Object.fromEntries(
-          replayed
-            .filter(
-              (projection): projection is LifecycleProjection =>
-                projection !== null,
-            )
-            .map((projection) => [projection.turnId, projection]),
-        ),
-      });
+    const ids = turnIdsKey.split("\u0000").map((id) => TurnIdSchema.parse(id)).reverse();
+    // Reuse only immutable terminal snapshots still in this account's transcript.
+    const retained = previous.current?.scope.client === client ? previous.current.projections : {};
+    const projections: Record<string, LifecycleProjection> = {};
+    const pending = ids.filter((id) => {
+      const saved = retained[id];
+      if (!saved?.terminal) return true;
+      projections[id] = saved;
+      return false;
     });
+    const publish = (complete: boolean) => {
+      const next = { scope: ownedReadScope, projections: { ...projections }, complete };
+      previous.current = next;
+      setState(next);
+    };
+    void (async () => {
+      if (pending.length !== ids.length) publish(pending.length === 0);
+      for (let i = 0; i < pending.length; i += REPLAY_CONCURRENCY) {
+        const batch = pending.slice(i, i + REPLAY_CONCURRENCY);
+        const replayed = await Promise.all(batch.map((id) => replaySettledTurn(client, id, abortController)));
+        if (abortController.signal.aborted) return;
+        for (const projection of replayed) {
+          if (projection) projections[projection.turnId] = projection;
+        }
+        publish(i + batch.length === pending.length);
+      }
+    })();
     return () => abortController.abort();
-  }, [client, hasAuthenticatedOwner, ownedReadScope, turnIds]);
+  }, [client, hasAuthenticatedOwner, ownedReadScope, turnIdsKey]);
 
   // Before cleanup runs, an old completion can only write its captured scope.
   // Identical turn IDs never make another account's historical state visible.
   const isCurrent = hasAuthenticatedOwner && state?.scope === ownedReadScope;
   return {
     projections: isCurrent ? state.projections : {},
-    isLoading: hasAuthenticatedOwner && turnIds.length > 0 && !isCurrent,
+    isLoading: hasAuthenticatedOwner && Boolean(turnIdsKey) && (!isCurrent || !state.complete),
   };
 }
 

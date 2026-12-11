@@ -388,7 +388,6 @@ export function ChatInterface({
   );
   const {
     projections: historicalLifecycleProjections,
-    isLoading: areHistoricalLifecyclesLoading,
   } = useConversationLifecycleProjections(
     conversationTurns,
     lifecycleProjection?.turnId,
@@ -474,7 +473,6 @@ export function ChatInterface({
     conversationTurns,
     hasHydrated:
       hasHydrated &&
-      !areHistoricalLifecyclesLoading &&
       (!activeTurn.hasCanonicalTurn || activeTurn.isReplayReady),
     isLoading: activeRunLoading,
     hasPendingApproval: Boolean(pendingApproval),

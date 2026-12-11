@@ -110,7 +110,7 @@ export class ChatHydrationService {
     let page: HistoryPagePayload;
     try {
       page = await createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null }).getConversationHistoryPage({
-        session: sessionId, limit: 50,
+        session: sessionId, limit: 100,
         ...(cursor !== null ? { cursor } : {}),
         ...(snapshot !== null ? { snapshot } : {}),
       }) as HistoryPagePayload;
