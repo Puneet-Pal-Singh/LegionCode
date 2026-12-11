@@ -21,6 +21,7 @@
   "dependencies": {
     "@ai-sdk/react": "1.1.0",
     "@legioncode/client-ui": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@repo/observability": "workspace:*",
     "@legioncode/sdk": "workspace:*",
     "@repo/platform-protocol": "workspace:*",

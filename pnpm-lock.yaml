@@ -415,6 +415,9 @@ importers:
       '@legioncode/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
       '@repo/observability':
         specifier: workspace:*
         version: link:../../packages/observability
