@@ -27,6 +27,17 @@ export function createNativeContextAssembly(
   return {
     assemble: async ({ toolResults }) => {
       const messages = await readMessages(toolResults);
+      const contextWindowLimit = readPositiveInteger(
+        input.metadata?.contextWindowTokens,
+      );
+      if (!contextWindowLimit) {
+        return {
+          instructions: input.prompt,
+          metadata: JsonRecordSchema.parse({
+            repositoryContext: input.repositoryContext ?? {},
+          }),
+        };
+      }
       const repositoryText = JSON.stringify(input.repositoryContext ?? {});
       const conversationTokens = estimateConversationTokens(messages);
       const repositoryContextTokens = Math.ceil(repositoryText.length / 4);
@@ -43,17 +54,6 @@ export function createNativeContextAssembly(
       );
       const toolDefinitionTokens = Math.ceil(JSON.stringify(tools).length / 4);
       const attachmentTokens = estimateAttachmentTokens(messages);
-      const contextWindowLimit = readPositiveInteger(
-        input.metadata?.contextWindowTokens,
-      );
-      if (!contextWindowLimit) {
-        return {
-          instructions: input.prompt,
-          metadata: JsonRecordSchema.parse({
-            repositoryContext: input.repositoryContext ?? {},
-          }),
-        };
-      }
       const reservedOutputTokens = Math.min(
         8_192,
         Math.floor(contextWindowLimit * 0.1),

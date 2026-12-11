@@ -495,9 +495,7 @@ export class RuntimeKernel {
   private async executeNativePreparedTurn(prepared: PreparedTurn) {
     const { run, turn, runAttemptId, workspace, tools } = prepared;
     if (!tools) throw new RuntimeKernelError("worker_failed", "Native tool ports are unavailable for this strategy");
-    const context = await this.assembleContext(run, turn, workspace, [], prepared.executionSignal);
-    this.activeContexts.set(turn.id, context);
-    return this.executeLoop(prepared, run, runAttemptId, turn, workspace, context, tools);
+    return this.executeLoop(prepared, run, runAttemptId, turn, workspace, tools);
   }
 
   private async runHooks(prepared: PreparedTurn): Promise<void> {
@@ -665,7 +663,6 @@ export class RuntimeKernel {
     runAttemptId: StartTurnInput["runAttemptId"],
     turn: Turn,
     workspace: WorkspaceManifest | null,
-    context: Awaited<ReturnType<ContextAssemblyPort["assemble"]>>,
     tools: ToolExecutionCoordinator,
   ): Promise<
     Omit<StartTurnResult, "workspace"> & { finalItemId: ProviderStepItemId }
@@ -677,8 +674,8 @@ export class RuntimeKernel {
       toolCallCount += 1
     ) {
       prepared.executionSignal.throwIfAborted();
-      const currentContext = this.activeContexts.get(turn.id) ?? context;
-      const effectiveContext = this.compactedContexts.has(turn.id)
+      const currentContext = this.activeContexts.get(turn.id);
+      const effectiveContext = currentContext && this.compactedContexts.has(turn.id)
         ? currentContext
         : await this.assembleContext(
             run,
