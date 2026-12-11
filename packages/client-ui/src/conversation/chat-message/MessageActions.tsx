@@ -95,7 +95,7 @@ function MessageActionRow({
   );
 }
 
-function HookAuditAction({
+export function HookAuditAction({
   audits,
 }: {
   audits: readonly HookInvocationAuditEvent[];
@@ -114,13 +114,14 @@ function HookAuditAction({
         type="button"
         onClick={() => setIsOpen(value => !value)}
         className={cn(
-          "rounded p-1 transition hover:bg-zinc-800 hover:text-zinc-200",
+          "inline-flex items-center gap-1.5 rounded p-1 text-xs transition hover:bg-zinc-800 hover:text-zinc-200",
           failures ? "text-amber-400" : isOpen ? "bg-zinc-800 text-zinc-200" : "text-zinc-500",
         )}
         aria-label={failures ? `View hook activity, ${failures} unsuccessful` : "View hook activity"}
         aria-expanded={isOpen}
       >
         <Anchor size={14} aria-hidden="true" />
+        Hook activity
       </button>
       {isOpen && (
         <span
