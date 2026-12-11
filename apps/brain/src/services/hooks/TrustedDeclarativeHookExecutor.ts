@@ -6,7 +6,7 @@ import type {
   HookExecutionCleanupInput,
   HookExecutionInput,
   HookExecutorPort,
-} from "./HookRuntimePorts";
+} from "@repo/runtime-kernel";
 
 export const TRUSTED_SESSION_OBSERVER_KEY =
   "internal:session-observer-v1";

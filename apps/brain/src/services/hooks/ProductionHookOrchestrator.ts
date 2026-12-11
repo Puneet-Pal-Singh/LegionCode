@@ -12,16 +12,17 @@ import type {
 } from "@repo/runtime-kernel";
 import { z } from "zod";
 import type { Env } from "../../types/ai";
-import { CanonicalHookAuditSink } from "./CanonicalHookAuditSink";
+
 import { withHookDefinitionRepository } from "./HookDefinitionPersistenceFactory";
-import { HookRegistry } from "./HookRegistry";
-import { HookRunner } from "./HookRunner";
 import {
+  CanonicalHookAuditSink,
+  HookRegistry,
+  HookRunner,
   SystemHookClock,
   WebCryptoHookInvocationIdFactory,
   WebCryptoHookPayloadDigester,
-} from "./HookRuntimeDefaults";
-import type { HookScopeAuthorizer } from "./HookRuntimePorts";
+  type HookScopeAuthorizer,
+} from "@repo/runtime-kernel";
 import {
   createProductionTrustedHookExecutor,
   type TrustedDeclarativeHookExecutor,

@@ -13,7 +13,7 @@ import {
   type PrivateAlphaHookEventName,
 } from "@repo/hook-protocol";
 import { EventIdSchema, type EventId } from "@repo/platform-protocol";
-import { HookRegistry } from "./HookRegistry";
+import { HookRegistry } from "./HookRegistry.js";
 import type {
   HookAuditSink,
   HookClock,
@@ -24,7 +24,7 @@ import type {
   HookPayloadDigester,
   HookRunResult,
   HookScopeAuthorizer,
-} from "./HookRuntimePorts";
+} from "./HookRuntimePorts.js";
 
 export interface RunHooksOptions {
   triggerEventId: EventId;

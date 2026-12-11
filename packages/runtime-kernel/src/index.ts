@@ -55,3 +55,13 @@ export {
 export type { DelegatedHarnessPort, HarnessObservationCommitPort, HarnessObservationRecovery } from "./harness/DelegatedHarnessPort.js";
 export { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from "./harness/DelegatedTurnCoordinator.js";
 export { HarnessObservationIngestor } from "./harness/HarnessObservationIngestor.js";
+
+export { HookRegistry } from "./hooks/HookRegistry.js";
+export { HookRunner } from "./hooks/HookRunner.js";
+export { CanonicalHookAuditSink } from "./hooks/CanonicalHookAuditSink.js";
+export {
+  SystemHookClock, WebCryptoHookInvocationIdFactory, WebCryptoHookPayloadDigester,
+} from "./hooks/HookRuntimeDefaults.js";
+export type {
+  HookScopeAuthorizer, HookExecutorPort, HookExecutionInput, HookExecutionCleanupInput,
+} from "./hooks/HookRuntimePorts.js";

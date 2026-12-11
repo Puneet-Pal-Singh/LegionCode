@@ -8,7 +8,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@repo/platform-protocol";
-import type { HookAuditSink } from "./HookRuntimePorts";
+import type { HookAuditSink } from "./HookRuntimePorts.js";
 
 export interface CanonicalHookAuditScope {
   readonly runId: RunId;
