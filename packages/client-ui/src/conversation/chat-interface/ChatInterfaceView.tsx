@@ -8,7 +8,7 @@ import type { ChatMessageProps } from "../ChatMessage.js";
 import type { ChatMessageMetadata } from "../chat-message/types.js";
 
 import { conversationDateMarkers } from "./conversationDateMarkers.js";
-import { Fragment, forwardRef, type ReactNode } from "react";
+import { Fragment, forwardRef, useMemo, type ReactNode } from "react";
 import {
   ConversationTimeMarker,
   ConversationTerminalMarker,
@@ -218,7 +218,10 @@ export const ChatInterfaceView = forwardRef<
 
 function Transcript(props: ChatInterfaceViewProps) {
   const { showTimeMarkers } = useDevicePreferences();
-  const dateMarkers = conversationDateMarkers(props.chatEntries);
+  const dateMarkers = useMemo(
+    () => showTimeMarkers ? conversationDateMarkers(props.chatEntries) : null,
+    [showTimeMarkers, props.chatEntries],
+  );
   return (
     <>
       {props.chatEntries.map((entry) => {
@@ -233,7 +236,7 @@ function Transcript(props: ChatInterfaceViewProps) {
         }
         return (
           <Fragment key={entry.message.id}>
-            {showTimeMarkers && dateMarkers.has(entry.message.id) ? (
+            {dateMarkers?.has(entry.message.id) ? (
               <ConversationTimeMarker at={entry.message.createdAt} />
             ) : null}
             <ChatMessage
@@ -406,11 +409,13 @@ function parseValidTimestamp(value: string | null): string | null {
   return value && Number.isFinite(Date.parse(value)) ? value : null;
 }
 
+let continuationFormatter: Intl.DateTimeFormat | undefined;
 function formatContinuationTimestamp(value: string): string {
-  return new Intl.DateTimeFormat(undefined, {
+  continuationFormatter ??= new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
     timeStyle: "short",
-  }).format(new Date(value));
+  });
+  return continuationFormatter.format(new Date(value));
 }
 
 function resolveMessageChangedFilesSummary(
