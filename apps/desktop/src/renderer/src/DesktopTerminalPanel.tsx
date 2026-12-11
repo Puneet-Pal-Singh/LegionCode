@@ -64,6 +64,7 @@ function adoptTerminalStyles(element: HTMLElement) {
 }
 
 export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: TerminalWorkspace; label: string; agent?: LocalAgentTab }) {
+  const draft = agent?.draft;
   const [paste, setPaste] = useState<"ready" | "waiting" | "inserted">("ready");
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string | null>("Starting terminal…");
@@ -183,14 +184,14 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
   return (
     <div className="desktop-sidebar-terminal">
       <div ref={container} className="desktop-sidebar-terminal-screen" aria-label={label} />
-      {agent?.draft && !status && paste !== "inserted" && (
+      {draft && !status && paste !== "inserted" && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
           <button type="button" className="underline" onClick={() => {
             const terminal = live.current?.terminal;
             // Wait until the interactive CLI can accept literal multi-line text.
             // The draft never enters argv, terminal startup or the clipboard.
             if (!terminal?.modes.bracketedPasteMode) return setPaste("waiting");
-            terminal.paste(agent.draft!.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ""));
+            terminal.paste(draft.replace(/\p{Cc}/gu, char => "\t\r\n".includes(char) ? char : ""));
             terminal.focus();
             setPaste("inserted");
           }}>Insert chat draft</button>

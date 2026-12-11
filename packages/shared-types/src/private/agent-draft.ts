@@ -13,7 +13,7 @@ export const AgentDraftRouteSchema = z.discriminatedUnion("harness", [
 ]);
 export const AgentDraftRequestSchema = z.object({
   route: AgentDraftRouteSchema,
-  apiKey: z.string().min(1).max(65_536).regex(/^[^\s"{}[\]\\\u0000]+$/u),
+  apiKey: z.string().min(1).max(65_536).regex(/^[^\s"{}[\]\\\p{Cc}]+$/u),
   task: HarnessGenerateRequestSchema.pick({ modelId: true, prompt: true }).optional(),
 }).strict();
 export const AgentDraftResultSchema = z.union([

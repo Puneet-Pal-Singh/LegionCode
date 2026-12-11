@@ -17,7 +17,7 @@ const route = z.discriminatedUnion("harness", [
   z.object({ harness: z.literal("antigravity"), provider: z.literal("google") }),
 ]);
 const request = z.object({
-  apiKey: z.string().min(1).max(65536).regex(/^[^\s\x00]+$/u),
+  apiKey: z.string().min(1).max(65536).regex(/^[^\s"{}[\]\\\p{Cc}]+$/u),
   route,
   task: z.object({ modelId: model.shape.id, prompt: z.string().trim().min(1).max(32_000) }).optional(),
 }).strict();
