@@ -354,7 +354,7 @@ export function createLocalCapturedExecutionCapability(
                 "Canonical captured tool definition is unavailable",
               );
             if (id === "mcp_call" && mcp) {
-              return [id, { ...tool, description: tool.description + "\n" + mcp.describe() }];
+              return [id, { ...tool, description: ("description" in tool ? tool.description : "") + "\n" + mcp.describe() }];
             }
             return [id, tool];
           }),

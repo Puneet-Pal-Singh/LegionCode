@@ -15,7 +15,7 @@ export interface LocalMcpPort {
 
 type Approval = Parameters<typeof assertLocalToolApproved>[0];
 export class LocalMcpWorker {
-  private pending = false;
+  private pending?: Promise<void>;
   private readonly dispatched = new Set<string>();
 
   constructor(
@@ -32,13 +32,25 @@ export class LocalMcpWorker {
     })));
   }
 
-  async awaitQuiescence() { return !this.pending; }
+  async awaitQuiescence({ timeoutMs }: { timeoutMs: number }) {
+    if (!this.pending) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([this.pending, new Promise<void>(resolve => {
+        timer = setTimeout(resolve, timeoutMs);
+      })]);
+      return !this.pending;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   async executeTool(input: Parameters<WorkerProtocolPort["executeTool"]>[0]): Promise<WorkerToolResult> {
     const signal = input.signal ? AbortSignal.any([this.active, input.signal]) : this.active;
     const id = input.toolCall.toolCallId;
     if (this.pending || this.dispatched.has(id)) throw new Error("Duplicate or concurrent MCP call");
-    this.pending = true;
+    let complete!: () => void;
+    this.pending = new Promise<void>(resolve => { complete = resolve; });
     try {
       const call = McpCallSchema.parse(input.toolCall.input);
       const server = this.catalog.find(s => s.name === call.server);
@@ -59,7 +71,8 @@ export class LocalMcpWorker {
           retryable: false, correlationId: null, details: null },
       };
     } finally {
-      this.pending = false;
+      this.pending = undefined;
+      complete();
     }
   }
 }
