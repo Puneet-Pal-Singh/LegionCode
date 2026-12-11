@@ -68,7 +68,7 @@ function adoptTerminalStyles(element: HTMLElement) {
 export function DesktopTerminalPanel({ workspace, label, agent, launch }: { launch: OpenLocalAgent; workspace: TerminalWorkspace; label: string; agent?: LocalAgentTab }) {
   const draft = agent?.draft;
   const [hasSelection, setHasSelection] = useState(false);
-  const [selection, setSelection] = useState("");
+  const [selection, setSelection] = useState<{ text: string; lines: string[] }>();
   const [paste, setPaste] = useState<"ready" | "waiting" | "inserted">("ready");
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string | null>("Starting terminal…");
@@ -97,6 +97,8 @@ export function DesktopTerminalPanel({ workspace, label, agent, launch }: { laun
       fontSize: Number(preferences.terminalSize),
       fontFamily: '"SF Mono", Menlo, Consolas, monospace',
       lineHeight: 1.2,
+      macOptionClickForcesSelection: true,
+      altClickMovesCursor: false,
       cursorBlink: preferences.cursorBlink,
       cursorStyle: preferences.cursorStyle,
       theme: { ...terminalPalette, background, cursorAccent: background },
@@ -191,14 +193,30 @@ export function DesktopTerminalPanel({ workspace, label, agent, launch }: { laun
     <div className="desktop-sidebar-terminal">
       <div ref={container} className="desktop-sidebar-terminal-screen" aria-label={label} />
       {agent && <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-        <button type="button" disabled={!hasSelection} className="underline disabled:opacity-50" aria-haspopup="dialog"
+        <button type="button" className="underline" aria-haspopup="dialog"
           onMouseDown={event => event.preventDefault()}
           onClick={() => {
-            const value = live.current?.terminal.getSelection() ?? "";
-            setSelection(value.replace(/\p{Cc}/gu, char => "\t\r\n".includes(char) ? char : "").trim());
-          }}>Hand off selection</button>
-        {!hasSelection && <span>Select a reply to share it.</span>}
-        {selection && <TerminalHandoff agent={agent} selection={selection} launch={launch} close={() => setSelection("")} />}
+            const terminal = live.current?.terminal;
+            if (!terminal) return;
+            const text = plainText(terminal.getSelection()).trim();
+            // Some TUIs handle mouse selection internally. Offer only the
+            // current viewport for manual selection, never the scrollback.
+            const lines: string[] = [];
+            if (!text) {
+              const buffer = terminal.buffer.active;
+              for (let i = 0; i < terminal.rows; i++) {
+                const line = buffer.getLine(buffer.viewportY + i);
+                if (!line) continue;
+                const value = plainText(line.translateToString(true));
+                if (line.isWrapped && lines.length) lines[lines.length - 1] += value;
+                else lines.push(value);
+              }
+            }
+            setSelection({ text, lines: lines.filter(line => line.trim()) });
+          }}>{hasSelection ? "Hand off selection" : "Hand off reply"}</button>
+        {!hasSelection && <span>Choose visible lines or paste a reply.</span>}
+        {selection && <TerminalHandoff agent={agent} selection={selection.text} lines={selection.lines}
+          launch={launch} close={() => setSelection(undefined)} />}
       </div>}
       {draft && !status && paste !== "inserted" && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
@@ -207,7 +225,7 @@ export function DesktopTerminalPanel({ workspace, label, agent, launch }: { laun
             // Wait until the interactive CLI can accept literal multi-line text.
             // The draft never enters argv, terminal startup or the clipboard.
             if (!terminal?.modes.bracketedPasteMode) return setPaste("waiting");
-            terminal.paste(draft.replace(/\p{Cc}/gu, char => "\t\r\n".includes(char) ? char : ""));
+            terminal.paste(plainText(draft));
             terminal.focus();
             setPaste("inserted");
           }}>Insert handoff</button>
@@ -217,4 +235,8 @@ export function DesktopTerminalPanel({ workspace, label, agent, launch }: { laun
       {status ? <p role="status" className="desktop-sidebar-terminal-status">{status}</p> : null}
     </div>
   );
+}
+
+function plainText(value: string) {
+  return value.replace(/\p{Cc}/gu, char => "\t\r\n".includes(char) ? char : "");
 }
