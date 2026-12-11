@@ -63,7 +63,9 @@ export interface SharedSettingsDialogProps {
 type ConnectView = "overview" | "method" | "connect";
 
 const providerAgents = new Map([
-  ["openai", "Codex"],
+  ["openai", "Codex or OpenCode"],
+  ["opencode-go", "OpenCode"],
+  ["google", "Antigravity (Gemini)"],
   ["anthropic", "Claude Code"],
 ]);
 

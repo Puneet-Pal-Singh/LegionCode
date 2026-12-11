@@ -1,6 +1,8 @@
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
+  HarnessGenerateRequest,
+  HarnessGenerateResponse,
   HarnessInstanceStatus,
   HarnessModelsRequest,
   HarnessModelsResponse,
@@ -9,6 +11,7 @@ import type {
   HarnessStatusRequest,
   HarnessStatusResponse,
 } from "@repo/platform-protocol";
+import { CloudAgentDraft, type DraftTarget } from "./CloudAgentDraft.js";
 import {
   HarnessConnectionSetup,
   harnessControlClass,
@@ -19,6 +22,7 @@ import {
 
 /** The settings operations on the AppServerClient. */
 export interface HarnessConnectionSettingsClient {
+  generateHarnessText?(params: HarnessGenerateRequest): Promise<HarnessGenerateResponse>;
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   getHarnessStatus(
     params: HarnessStatusRequest,
@@ -73,6 +77,12 @@ export function HarnessConnectionSettings({
           {placement === "local" ? "This computer" : "Cloud workspace"}
         </span>
       </header>
+      {placement === "local" && (
+        <p className="text-zinc-400">
+          Open a new tab in the project sidebar and choose a local agent. Codex, Claude Code, OpenCode and
+          Antigravity use their installed CLIs and sign-in on this computer.
+        </p>
+      )}
       {runtimeSetup}
       {client && scope ? (
         <ScopedSettings
@@ -126,6 +136,7 @@ function ScopedSettings({
 }: ScopedProps) {
   const [status, setStatus] = useState<StatusRead>({ state: "loading" });
   const [setup, setSetup] = useState<SetupState>({ state: "idle" });
+  const [draft, setDraft] = useState<DraftTarget | null>(null);
   const [created, setCreated] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
@@ -135,6 +146,7 @@ function ScopedSettings({
 
   useLayoutEffect(() => {
     setStatus({ state: "loading" });
+    setDraft(null);
     setSetup(
       command.current
         ? { state: "unconfirmed", request: command.current }
@@ -222,6 +234,9 @@ function ScopedSettings({
     }
   }
 
+  if (draft && client.generateHarnessText && placement === "cloud") {
+    return <CloudAgentDraft target={draft} generate={client.generateHarnessText} onClose={() => setDraft(null)} />;
+  }
   const locked = setup.state === "submitting" || setup.state === "unconfirmed";
   return (
     <>
@@ -254,7 +269,8 @@ function ScopedSettings({
                   {instance.accountLabel ? <span className="block truncate text-xs text-zinc-400">{instance.accountLabel}</span> : null}
                 </span>
                 <span className="flex shrink-0 items-center gap-2 text-xs text-zinc-400">
-                  {healthLabels[instance.state]}
+                  {placement === "cloud" && instance.state === "unavailable" && instance.accountLabel
+                    ? "Saved" : healthLabels[instance.state]}
                   <ChevronDown size={16} aria-hidden="true" className="group-open:rotate-180" />
                 </span>
               </summary>
@@ -286,6 +302,8 @@ function ScopedSettings({
                 instance.connectionId !== null ? (
                   <HarnessModelCheck
                     key={instance.connectionId}
+                    onDraft={placement === "cloud" && client.generateHarnessText && instance.accountLabel &&
+                      instance.state !== "reauthentication_required" ? setDraft : undefined}
                     client={client}
                     scope={{
                       workspaceId,
@@ -300,7 +318,7 @@ function ScopedSettings({
                     }
                   />
                 ) : null}
-                {instance.connectionId !== null && instance.state !== "ready" ? (
+                {instance.connectionId !== null && instance.state !== "ready" && (placement === "local" || instance.state === "reauthentication_required") ? (
                   <button
                     type="button"
                     className={`${harnessControlClass} justify-self-start`}
@@ -333,9 +351,9 @@ function ScopedSettings({
           locked={locked}
           onConfigure={(choice) => void submit(choice)}
         />
-      ) : (
+      ) : placement === "cloud" ? (
         <p className="text-zinc-400">Adding a saved agent connection is unavailable in this environment.</p>
-      )}
+      ) : null}
       {setup.state === "submitting" ? (
         <p role="status">Saving configuration…</p>
       ) : null}
@@ -372,11 +390,13 @@ type ModelCheck =
 
 function HarnessModelCheck({
   client,
+  onDraft,
   scope: { workspaceId, environmentId, instanceId, connectionId },
   label,
 }: {
   client: HarnessConnectionSettingsClient;
   scope: HarnessModelsRequest;
+  onDraft?: (target: DraftTarget) => void;
   label: string;
 }) {
   const [check, setCheck] = useState<ModelCheck>({ state: "idle" });
@@ -445,6 +465,12 @@ function HarnessModelCheck({
               {new Date(check.observedAt).toLocaleString()}
             </time>.
           </p>
+          {onDraft && check.models.length > 0 && (
+            <button type="button" className={harnessControlClass + " justify-self-start"}
+              onClick={() => onDraft({ label, models: check.models, scope: { workspaceId, environmentId, instanceId, connectionId } })}>
+              Start cloud draft
+            </button>
+          )}
           {check.models.length > 0 ? (
             <ul aria-label={`Models for ${label}`} className="max-h-48 divide-y divide-zinc-800 overflow-auto rounded-md border ui-muted-divider">
               {check.models.map((model) => (
