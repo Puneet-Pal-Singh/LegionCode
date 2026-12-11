@@ -203,8 +203,15 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
   }
   async recordReceipt(input: ThreadInputScope & { itemId: string; expectedVersion: number; receipt: StoredThreadInput["receipt"]; state: StoredThreadInput["state"] }): Promise<ThreadInputMutation> {
     if (!input.receipt || input.receipt.status !== "conflict") throw corrupt("Only canonical lifecycle/admission may write input delivery receipts");
-    return this.change(input, (current) => current.version !== input.expectedVersion || current.receipt !== null ? null : ({ ...current,
-      state: input.state, receipt: input.receipt, version: current.version + 1 }));
+    return this.change(input, (current) => {
+      if (current.version !== input.expectedVersion || current.receipt !== null) return null;
+      if (input.state === "pending") {
+        if (current.state !== "consuming" || current.delivery !== "steer") return null;
+        return { ...current, delivery: "queue", state: "pending", targetTurnId: null,
+          targetRunAttemptId: null, version: current.version + 1 };
+      }
+      return { ...current, state: input.state, receipt: input.receipt, version: current.version + 1 };
+    });
   }
 
   reserveQueuedStart(input: LocalQueuedInputStart) {
