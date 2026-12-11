@@ -643,6 +643,11 @@ export class CodexDriver implements HarnessDriver {
         cwd: host.workspaceRoot,
         model: selection.modelId,
         modelProvider: this.options.modelProvider ?? "openai",
+        developerInstructions: [
+          "When your native subagents are available and the user and project allow it, delegate independent investigations in parallel if that materially helps the task.",
+          "Use short descriptive task names and keep simple or sequential work in the parent.",
+          "Respect all project instructions, permission and model limits. Check delegated findings before reporting them.",
+        ].join(" "),
         config: {
           sandbox_workspace_write: {
             writable_roots: [],
