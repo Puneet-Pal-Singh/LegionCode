@@ -36,7 +36,7 @@ interface Capture {
   readonly fingerprint: string;
   readonly creator: Options["createSession"];
   readonly retryCreator: Options["retrySessionCreation"];
-  readonly creationInput: Readonly<{ title: string; mode: string }>;
+  readonly creationInput: Readonly<{ mode: string }>;
   readonly navigation: number;
   session: HostedSession | null;
   runId: string | null;
@@ -109,7 +109,8 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     return { draft: frozen, selection: Object.freeze(resolved), workspaceId, accountId: options.accountId ?? null,
       fingerprint: fingerprint(frozen, resolved, workspaceId), creator: options.createSession,
       retryCreator: options.retrySessionCreation,
-      creationInput: Object.freeze({ title: frozen.prompt.trim().replace(/\s+/gu, " ").slice(0, 160), mode: configuration.mode! }),
+      // The first admitted message supplies the server's sanitized title preview.
+      creationInput: Object.freeze({ mode: configuration.mode! }),
       navigation: owner.navigation, session: null, runId: null, phase: automatic ? "creating" : "waiting",
       error: null, automatic, started: false, accepted: false, expectedScope: null,
       original: null, operation: null, creation: null };
