@@ -146,7 +146,7 @@ export function DesktopSettingsDialog({
           initialSection={initialSection}
           provider={provider}
           agentConnections={<>{profileError && <p role="alert">{profileError}</p>}<div ref={mountHarnessSettings} /></>}
-          generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and protected credentials stay in protected storage."
+          generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
           composerSettings={
             <>
               <DesktopHostedAccount controls={hostedAccount} />
