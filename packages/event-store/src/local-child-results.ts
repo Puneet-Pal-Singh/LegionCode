@@ -1,7 +1,7 @@
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { PlatformEventSchema, LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
+import { LocalTurnConfigurationSchema, PlatformEventSchema, LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
@@ -395,8 +395,18 @@ export class LocalChildResults {
           if (row.result_id && (!result || !same(result.input.binding, binding)))
             throw conflict("Graph result has no exact canonical input");
           const thread = readLocalOwnedThread(this.database, binding.child, false);
-          const { modelId } = this.requireAdmission(binding.child).run;
-          return { binding, name: thread.title, modelId, ...readMember(row, binding.child, childWorkerId), result };
+          const { run, userMessage } = this.requireAdmission(binding.child);
+          const configuration = LocalTurnConfigurationSchema.safeParse(
+            userMessage.type === "user_message" ? userMessage.content.configuration : undefined,
+          );
+          const member = readMember(row, binding.child, childWorkerId);
+          return {
+            binding, name: thread.title, modelId: run.modelId,
+            reasoningEffort: configuration.data?.reasoningEffort,
+            startedAt: thread.createdAt,
+            settledAt: isTerminalEvidence(member.executionEvidence) ? this.latest(binding.child)?.createdAt : undefined,
+            ...member, result,
+          };
         }),
         next: graph.next,
       } as const;
