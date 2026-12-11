@@ -298,6 +298,10 @@ export function ModelPickerPopover({
     ? catalog.find((entry) => entry.providerId === activeProviderId)
     : undefined;
   const activeModelLabel = activeModel ? formatModelDisplayName(activeModel) : activeModelId;
+  // Retain the catalog name in the model list and on the trigger tooltip.
+  const compactModelLabel = activeModelLabel?.replace(/^GPT[- ](\d[a-z\d.-]*)$/i, (_, version: string) =>
+    version.replace(/-/g, " "),
+  );
   const showPendingModel = activeModelId && activeProvider && !activeModel &&
     canShowProviderInPrimaryUi(policy, activeProvider.providerId) &&
     (!searchQuery.trim() || [activeModelId, activeProvider.displayName].some((value) =>
@@ -309,9 +313,11 @@ export function ModelPickerPopover({
   const loadingLabel = isHydratingVisibleModels ? "Loading selected models…" : "Loading models…";
   const triggerLabel = isLoading
     ? loadingLabel
-    : activeModelLabel ?? (policy.isByokFirstProduction && connectedProviderIds.size === 0
+    : compactModelLabel ?? (policy.isByokFirstProduction && connectedProviderIds.size === 0
       ? "Connect Provider"
       : "Select model");
+  const modelEffortLabel = !isLoading && effort !== "default" ? formatEffort(effort) : null;
+  const tooltipLabel = isLoading ? loadingLabel : activeModelLabel ?? triggerLabel;
 
   const filteredGroups = useMemo((): ProviderGroup[] => {
     const query = searchQuery.trim().toLowerCase();
@@ -418,12 +424,12 @@ export function ModelPickerPopover({
         aria-haspopup="dialog"
         aria-expanded={isOpen && !disabled}
         aria-controls={isOpen && !disabled ? pickerId : undefined}
-        title={effort === "default" ? triggerLabel : `${triggerLabel} · ${formatEffort(effort)}`}
+        title={modelEffortLabel ? `${tooltipLabel} · ${modelEffortLabel}` : tooltipLabel}
       >
         {activeProviderId && !isLoading ? <ProviderIcon providerId={activeProviderId} className="size-5!" /> : null}
         <span className="lc-composer-model-label min-w-0 truncate">{triggerLabel}</span>
-        {effort !== "default" && !isLoading ? (
-          <span className="shrink-0 text-zinc-400">{formatEffort(effort)}</span>
+        {modelEffortLabel ? (
+          <span className="shrink-0 text-zinc-400">{modelEffortLabel}</span>
         ) : null}
         <ChevronDown size={13} aria-hidden="true" className="shrink-0 text-zinc-500" />
       </button>
@@ -582,7 +588,7 @@ export function ModelPickerPopover({
                   <div className="border-b ui-muted-divider px-3 py-3">
                     <p className="font-medium">Reasoning</p>
                     {activeModelLabel ? (
-                      <p className="mt-0.5 truncate text-zinc-400" title={activeModelLabel}>{activeModelLabel}</p>
+                      <p className="mt-0.5 truncate text-zinc-400" title={activeModelLabel}>{compactModelLabel}</p>
                     ) : null}
                   </div>
                   {reasoning?.efforts.length ? (
