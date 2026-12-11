@@ -1,5 +1,8 @@
 import type { WorkerProtocolPort, WorkerToolResult } from "@repo/runtime-kernel";
+import { toPublicProtocolError } from "@repo/platform-protocol";
 import { McpCallSchema, type McpCall } from "../tools/McpCallTool.js";
+import { WebSearchSchema } from "../tools/WebSearchTool.js";
+import type { WebSearchPort } from "../mcp/ExaWebSearch.js";
 import { assertLocalToolApproved } from "./LocalToolApproval.js";
 
 export type McpCatalog = Array<{
@@ -19,11 +22,12 @@ export class LocalMcpWorker {
   private readonly dispatched = new Set<string>();
 
   constructor(
-    private readonly port: LocalMcpPort,
+    private readonly port: LocalMcpPort | undefined,
     private readonly catalog: McpCatalog,
     private readonly approval: Pick<Approval, "admission" | "lifecycleEvents">,
     private readonly assertReady: () => Promise<void>,
     private readonly active: AbortSignal,
+    private readonly webSearch?: WebSearchPort,
   ) {}
 
   describe() {
@@ -52,9 +56,24 @@ export class LocalMcpWorker {
     let complete!: () => void;
     this.pending = new Promise<void>(resolve => { complete = resolve; });
     try {
+      // The built-in search has a fixed destination and its own input schema.
+      // A configured server with a similarly named tool cannot intercept it.
+      if (input.toolCall.toolName === "web_search") {
+        if (!this.webSearch || input.approval?.grantScope) throw new Error("Web search unavailable");
+        const query = WebSearchSchema.parse(input.toolCall.input);
+        await this.assertReady();
+        await assertLocalToolApproved({
+          ...this.approval,
+          input: { ...input, toolCall: { ...input.toolCall, input: query } },
+          schema: WebSearchSchema,
+        });
+        signal.throwIfAborted();
+        this.dispatched.add(id);
+        return await this.webSearch(query, signal);
+      }
       const call = McpCallSchema.parse(input.toolCall.input);
       const server = this.catalog.find(s => s.name === call.server);
-      if (input.toolCall.toolName !== "mcp_call" || !server?.tools.some(t => t.name === call.tool))
+      if (!this.port || input.toolCall.toolName !== "mcp_call" || !server?.tools.some(t => t.name === call.tool))
         throw new Error("Tool outside confirmed catalog");
       await this.assertReady();
       await assertLocalToolApproved({ ...this.approval, input, schema: McpCallSchema });
@@ -65,6 +84,12 @@ export class LocalMcpWorker {
       return { kind: "completed", output: { content: text } };
     } catch {
       if (signal.aborted) return { kind: "cancelled", reason: "MCP call interrupted" };
+      if (input.toolCall.toolName === "web_search") {
+        return {
+          kind: "failed", disposition: "recoverable",
+          failure: toPublicProtocolError({ code: "policy_denied" }),
+        };
+      }
       return {
         kind: "failed", disposition: "recoverable",
         failure: { code: "command_failed", message: "MCP call unavailable or failed. Check the approved tool and refresh the server in Settings before retrying.",

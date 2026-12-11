@@ -1,4 +1,5 @@
 import { LocalMcpWorker, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import type { WebSearchPort } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
@@ -59,6 +60,7 @@ export interface LocalCapturedReservedLease {
 
 export interface LocalCapturedExecutionOptions {
   readonly mcp?: LocalMcpPort;
+  readonly webSearch?: WebSearchPort;
   readonly persistence: Pick<
     LocalPersistence,
     "turnArtifacts" | "lifecycleEvents"
@@ -290,12 +292,21 @@ export function createLocalCapturedExecutionCapability(
         const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
         const catalog = await options.mcp?.catalog(activeSignal).catch(() => []);
         await assertActive();
-        const mcp = options.mcp && catalog?.length ? new LocalMcpWorker(
-          options.mcp, catalog, { admission, lifecycleEvents: options.persistence.lifecycleEvents },
-          () => assertMutationReady(attempt), activeSignal,
+        const configured = Boolean(options.mcp && catalog?.length);
+        const mcp = configured || options.webSearch ? new LocalMcpWorker(
+          options.mcp, catalog ?? [], { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          () => assertMutationReady(attempt), activeSignal, options.webSearch,
         ) : undefined;
-        const availableToolIds = mcp ? [...builtins, "mcp_call"] as const : builtins;
-        const backendCapabilities = mcp ? [...capabilities, "mcp"] as const : capabilities;
+        const availableToolIds = [
+          ...builtins,
+          ...(configured ? ["mcp_call"] : []),
+          ...(options.webSearch ? ["web_search"] : []),
+        ];
+        const backendCapabilities = [
+          ...capabilities,
+          ...(configured ? ["mcp"] as const : []),
+          ...(options.webSearch ? ["web_search", "network"] as const : []),
+        ];
         const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : [])];
         const worker: LocalQuiescentWorker = {
           // The existing executor's tracked wrapper forwards provider results;
@@ -314,6 +325,7 @@ export function createLocalCapturedExecutionCapability(
               case "edit_file":
                 return files.executeTool(tool);
               case "mcp_call":
+              case "web_search":
                 if (!mcp) return Promise.reject(new Error("MCP is unavailable"));
                 return mcp.executeTool(tool);
               case "run_executable":

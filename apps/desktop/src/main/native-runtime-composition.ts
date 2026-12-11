@@ -4,6 +4,7 @@ import { commandHookConnection } from "./hooks/command-runtime";
 import { connectEntireHooks } from "./hooks/entire-runtime";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
 import { createLocalNativeRuntime } from "@legioncode/app-server/local-native-runtime";
+import { searchWithExa } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import { createLocalProviderModelDiscovery } from "@legioncode/app-server/local-provider-model-discovery";
 import { createLocalReadOnlyGitService } from "@legioncode/app-server/local-readonly-git";
 import { LocalWorkspaceGitReads } from "@legioncode/app-server/local-workspace-git-reads";
@@ -113,6 +114,7 @@ export async function createDesktopNativeComposition(
         leases,
         reservedLease,
         mcp,
+        webSearch: searchWithExa,
         hostBroker,
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,
