@@ -77,17 +77,19 @@ export function DesktopHostedComposer({
   const reasoningChanged = Boolean(draft.reasoningEffort && !selectedEffort);
   const configurationUnavailable = !availableModes.includes(draft.mode) || !availablePermissionModes.includes(draft.productMode)
     ? "Choose an available mode before sending." : undefined;
+  const reasoningUnavailable = reasoningChanged
+    ? reasoning ? "Confirm the reasoning setting before sending." : "Wait for the selected model reasoning options to be confirmed."
+    : undefined;
   const blocked = hidden ? "This conversation is not currently editable."
     : preparing ? "Confirming the selected hosted provider…"
-      : unavailableReason ?? configurationUnavailable ?? (draft.reasoningEffort && !reasoning
-        ? "Wait for the selected model reasoning options to be confirmed." : undefined) ?? controls.unavailableReason;
+      : unavailableReason ?? configurationUnavailable ?? reasoningUnavailable ?? controls.unavailableReason;
 
   const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer"): Promise<boolean> => {
     const annotations = browserDraft?.entries ?? [];
     if (blocked || submitting.current || (!draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
       (delivery ? !busy || !onFollowUpSubmit : busy)) return false;
     // Freeze the human's draft before any provider request can yield to editing or navigation.
-    const captured = Object.freeze({ ...draft, reasoningEffort: selectedEffort });
+    const captured = Object.freeze({ ...draft });
     const capturedImages = Object.freeze((attachments?.imageAttachments ?? []).map((image) => Object.freeze({ ...image })));
     const messageId = crypto.randomUUID();
     const capturedLifetime = lifetime.current;
@@ -184,11 +186,18 @@ export function DesktopHostedComposer({
           } : undefined}
         />
       )}
-      providerNotice={reasoningChanged ? <p role="status" className="mt-2 text-xs text-zinc-400">
-        {configurationLocked ? `Kept message reasoning: ${draft.reasoningEffort}. Retry the unchanged message from its recovery control.`
-          : !reasoning ? "Confirming the selected model reasoning options…"
-            : "Reasoning is Default for this model. Choose an available effort to change it."}
-      </p> : undefined}
+      providerNotice={reasoningChanged ? <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
+        <p role="status">
+          {configurationLocked ? `Retry the unchanged message to keep its ${draft.reasoningEffort} reasoning.`
+            : !reasoning ? "Confirming the selected model reasoning options…"
+              : "Choose a reasoning setting for the selected model."}
+        </p>
+        {reasoning && !locked && !hidden ? <button type="button"
+          className="rounded text-zinc-200 underline focus-visible:outline focus-visible:outline-1"
+          onClick={() => onDraftChange({ reasoningEffort: undefined, reasoningBinding: reasoning.key })}>
+          Use Default
+        </button> : null}
+      </div> : undefined}
       isLoading={busy}
       canStop={!hidden && canStop && !stopPending && Boolean(onStop)}
       onStop={onStop ? () => {

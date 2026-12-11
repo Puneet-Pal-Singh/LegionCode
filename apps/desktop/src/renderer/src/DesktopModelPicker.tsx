@@ -412,6 +412,7 @@ export function DesktopModelPicker({
       harnessChoice={harnessChoice} onHarnessChoice={onHarnessChoice}
       catalog={current?.catalog ?? []}
       credentials={current?.credentials ?? []}
+      hasSavedProviders={Boolean(current?.savedProviderIds.size)}
       providerModels={current?.models ?? {}}
       visibleModelIds={current?.visibleModelIds ?? {}}
       selectedProviderId={selection?.providerId ?? null}

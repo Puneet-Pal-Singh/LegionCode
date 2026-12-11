@@ -72,6 +72,7 @@ export interface ModelPickerPopoverProps {
   ) => Promise<ProviderModelOption[]>;
   onEnsureSelectedProviderModels?: (providerId: string) => Promise<unknown>;
   onRefreshSelectedProviderModels?: (providerId: string) => Promise<void>;
+  hasSavedProviders?: boolean;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
@@ -246,6 +247,7 @@ export function ModelPickerPopover({
   reasoning: nativeReasoning,
   onLoadMoreSelectedProviderModels,
   onEnsureSelectedProviderModels,
+  hasSavedProviders,
   onConnectProvider,
   onManageAgents,
   onManageModels,
@@ -334,7 +336,7 @@ export function ModelPickerPopover({
   const triggerLabel = isLoading
     ? loadingLabel
     : compactModelLabel ?? (policy.isByokFirstProduction && connectedProviderIds.size === 0
-      ? "Connect Provider"
+      ? hasSavedProviders ? "Saved providers" : "Connect Provider"
       : "Select model");
   const modelEffortLabel = !isLoading && effort !== "default" ? formatEffort(effort) : null;
   const tooltipLabel = isLoading ? loadingLabel : activeModelLabel ?? triggerLabel;
@@ -709,8 +711,8 @@ export function ModelPickerPopover({
                     className="ui-popover-item w-auto! disabled:opacity-50"
                     disabled={selecting}
                     onClick={() => openSettings(onConnectProvider)}
-                    aria-label="Connect provider"
-                    title="Connect an API provider"
+                    aria-label={hasSavedProviders ? "Manage saved providers" : "Connect provider"}
+                    title={hasSavedProviders ? "Manage saved providers" : "Connect an API provider"}
                   >
                     <Plus size={15} aria-hidden="true" />
                   </button>
