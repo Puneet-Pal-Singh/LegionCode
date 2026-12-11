@@ -7,18 +7,12 @@ import {
   type ProviderRegistryEntry,
 } from "@repo/shared-types";
 import {
-  Archive,
-  ArrowLeft,
   Bot,
-  Cable,
   CheckCircle2,
   ChevronRight,
-  Cpu,
   KeyRound,
   Plus,
   Search,
-  Settings2,
-  Sparkles,
   X,
 } from "lucide-react";
 import type {
@@ -27,21 +21,18 @@ import type {
   ProviderSettingsModel as ProviderModelOption,
 } from "../provider/ProviderSettingsPort.js";
 import { providerCredentialKey } from "../provider/ProviderSettingsPort.js";
-export type SettingsSection =
-  | "general"
-  | "connect"
-  | "agents"
-  | "models"
-  | "archived"
-  | "hooks";
+import { SettingsFrame } from "./SettingsFrame.js";
+import { Preferences, Shortcuts, SettingsGeneralPanel } from "./PreferencePanels.js";
+import type { SettingsSection } from "./settingsCatalog.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
 import { SettingsSwitch as Switch } from "./Switch.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
 import type { ReactNode } from "react";
-import { useModalFocus } from "../hooks/modal-focus.js";
-import { setSidebarView, useSidebarView } from "../navigation/sidebarViewPreference.js";
+
+export { SettingsGeneralPanel };
+export type { SettingsSection };
 
 const DISCONNECT_TOAST_DURATION_MS = 4_000;
 
@@ -52,6 +43,10 @@ export interface SharedSettingsDialogProps {
   provider: ProviderSettingsPort;
   isProviderVisible?: (providerId: string) => boolean;
   generalContent?: ReactNode;
+  accountContent?: ReactNode;
+  browserContent?: ReactNode;
+  onRestoreBrowser?: () => void;
+  terminalAvailable?: boolean;
   agentConnections?: ReactNode;
   agentSetupAvailable?: boolean;
   composerSettings?: ReactNode;
@@ -87,6 +82,10 @@ export function SharedSettingsDialog({
   provider,
   isProviderVisible = () => true,
   generalContent,
+  accountContent,
+  browserContent,
+  onRestoreBrowser,
+  terminalAvailable,
   agentConnections,
   agentSetupAvailable = Boolean(agentConnections),
   composerSettings,
@@ -125,9 +124,6 @@ export function SharedSettingsDialog({
   const [disconnectToasts, setDisconnectToasts] = useState<DisconnectToast[]>(
     [],
   );
-  const modalRef = useRef<HTMLDivElement>(null);
-  const agentsNavRef = useRef<HTMLButtonElement>(null);
-  const contentRef = useRef<HTMLElement>(null);
   const canSetUpAgent = agentSetupAvailable && Boolean(agentConnections);
 
   useEffect(() => {
@@ -143,12 +139,6 @@ export function SharedSettingsDialog({
     setConnectSuccess(null);
     setActionError(null);
   }, [initialSection, isOpen]);
-
-  useModalFocus({ isOpen, modalRef, onClose });
-
-  useEffect(() => {
-    if (contentRef.current) contentRef.current.scrollTop = 0;
-  }, [activeSection, connectView]);
 
   const connectedProviders = useMemo(
     () => buildConnectedProviderRows(catalog, [
@@ -202,8 +192,6 @@ export function SharedSettingsDialog({
   }, []);
 
   const openAgentSettings = () => {
-    // Focus the persistent navigation control before its initiating button unmounts.
-    agentsNavRef.current?.focus();
     handleSectionSelect("agents");
   };
 
@@ -287,162 +275,83 @@ export function SharedSettingsDialog({
   }
   const visibleError = (status === "error" ? error : null) ?? actionError;
 
+  const available = (section: SettingsSection): boolean => {
+    switch (section) {
+      case "account": return Boolean(accountContent);
+      case "agents": return Boolean(agentConnections);
+      case "archived": return Boolean(archivedContent);
+      case "hooks": return Boolean(hooksContent);
+      case "terminal": return Boolean(terminalAvailable);
+      case "browser": return Boolean(browserContent);
+      default: return true;
+    }
+  };
+  const section = available(activeSection) ? activeSection : "general";
+
   return createPortal(
-    <div
-      ref={modalRef}
-      tabIndex={-1}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="settings-dialog-title"
-      className="fixed inset-0 z-[140] flex flex-col overflow-hidden bg-[var(--lc-color-surface)] font-sans text-zinc-100 sm:flex-row"
-      onClick={(event) => event.stopPropagation()}
-    >
-      <aside className="flex min-h-0 shrink-0 flex-col border-b border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface-elevated)] p-3 sm:w-[clamp(176px,23vw,304px)] sm:border-r sm:border-b-0 sm:px-4 sm:py-7">
-        <button
-          type="button"
-          onClick={onClose}
-          className="mb-2 flex min-h-9 shrink-0 items-center gap-2 self-start rounded-lg px-3 text-sm font-medium hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lc-color-accent)] sm:mb-7"
-        >
-          <ArrowLeft size={16} aria-hidden="true" />
-          Back to app
-        </button>
-        <nav
-          aria-label="Settings sections"
-          className="grid grid-cols-3 gap-1 sm:block sm:min-h-0 sm:space-y-6 sm:overflow-y-auto sm:overscroll-contain"
-        >
-          <SettingsNavSection
-            label="Desktop"
-            items={[
-              {
-                id: "general",
-                label: "General",
-                icon: <Settings2 size={16} />,
-              },
-              {
-                id: "archived",
-                label: "Archived",
-                icon: <Archive size={16} />,
-              },
-            ]}
-            activeSection={activeSection}
-            onSelect={handleSectionSelect}
-          />
-          <SettingsNavSection
-            label="Server"
-            agentsNavRef={agentsNavRef}
-            items={[
-              {
-                id: "connect",
-                label: "Providers",
-                icon: <Cpu size={16} />,
-              },
-              ...(agentConnections ? [{ id: "agents" as const, label: "Coding agents", icon: <Bot size={16} /> }] : []),
-              {
-                id: "models",
-                label: "Models",
-                icon: <Sparkles size={16} />,
-              },
-            ]}
-            activeSection={activeSection}
-            onSelect={handleSectionSelect}
-          />
-          <SettingsNavSection
-            label="Coding"
-            items={[
-              { id: "hooks", label: "Hooks", icon: <Cable size={16} /> },
-            ]}
-            activeSection={activeSection}
-            onSelect={handleSectionSelect}
-          />
-        </nav>
-      </aside>
-
-      <section
-        ref={contentRef}
-        className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain"
-      >
-        <div className="mx-auto w-full max-w-[62rem] px-4 pt-6 pb-8 sm:px-8 sm:pt-11 lg:px-12 lg:pt-16">
-          <h2
-            id="settings-dialog-title"
-            className="mb-6 text-3xl font-semibold tracking-tight sm:mb-8"
-          >
-            {activeSection === "general"
-              ? "General"
-              : activeSection === "archived"
-                ? "Archived"
-                : activeSection === "connect"
-                  ? "Providers"
-                  : activeSection === "agents"
-                    ? "Coding agents"
-                    : activeSection === "models"
-                    ? "Models"
-                    : "Hooks"}
-          </h2>
-          {visibleError ? (
-            <div className="mb-5 rounded-lg border border-red-800/80 bg-red-950/30 px-4 py-3 text-sm text-red-200">
-              {visibleError}
-            </div>
-          ) : null}
-
-          {activeSection === "general" ? (
-            <>
-              {generalContent}
-              <SettingsGeneralPanel
-                composerSettings={composerSettings}
-                scopeDescription={generalScopeDescription}
-              />
-            </>
-          ) : null}
-
-          {activeSection === "archived" ? archivedContent : null}
-
-          {(activeSection === "connect" || activeSection === "models") && (
-            <SavedProviderAccess access={provider.savedProviderAccess} />
-          )}
-
-          {activeSection === "agents" ? agentConnections : null}
-
-          {activeSection === "connect" ? (
-            <SettingsConnectPanel
-              connectView={connectView}
-              connectError={connectError}
-              connectSuccess={connectSuccess}
-              catalog={catalog}
-              connectedProviders={connectedProviders}
-              disconnectingCredentialId={disconnectingCredentialId}
-              availableProviders={availableProviders}
-              isConnecting={isConnecting}
-              selectedProviderIdForConnect={selectedProviderIdForConnect}
-              onOpenConnectView={openConnectView}
-              onBackToOverview={returnToProviders}
-              onChooseMethod={openConnectView}
-              onChooseApiKey={() => setConnectView("connect")}
-              onOpenAgents={canSetUpAgent ? openAgentSettings : undefined}
-              credentialStorage={provider.credentialStorage}
-              onConnect={handleConnect}
-              onDisconnect={handleDisconnect}
-              onClearConnectError={() => setConnectError(null)}
-            />
-          ) : null}
-
-          {activeSection === "models" ? (
-            <SettingsModelsPanel
-              catalog={catalog}
-              credentials={credentials}
-              providerModels={manageProviderModels}
-              visibleModelIds={visibleModelIds}
-              loadingProviderModelIds={loadingManageModelsForProviderIds}
-              onLoadProviderModels={loadManageProviderModels}
-              onToggleModelVisibility={toggleModelVisibility}
-              onSetProviderVisibleModels={setProviderVisibleModels}
-              visibilityUnavailableReason={visibilityUnavailableReason}
-            />
-          ) : null}
-
-          {activeSection === "hooks" ? hooksContent : null}
+    <SettingsFrame active={section} available={available} view={connectView}
+      onSelect={handleSectionSelect} onClose={onClose} onRestoreBrowser={onRestoreBrowser}>
+      {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
+      {section === "account" && accountContent}
+      {section === "browser" && browserContent}
+      {section === "shortcuts" && <Shortcuts openChat={() => handleSectionSelect("chat")} />}
+      {(section === "chat" || section === "files" || section === "terminal" ||
+        section === "appearance" || section === "notifications") &&
+        <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}
+      {(section === "connect" || section === "models") && generalScopeDescription &&
+        <p className="lc-settings-note">{generalScopeDescription}</p>}
+      {(section === "connect" || section === "models") && visibleError && (
+        <div role="alert" className="mb-5 rounded-lg border border-red-800/80 bg-red-950/30 px-4 py-3 text-sm text-red-200">
+          {visibleError}
         </div>
-      </section>
+      )}
 
+      {section === "archived" ? archivedContent : null}
+
+      {(section === "connect" || section === "models") && (
+        <SavedProviderAccess access={provider.savedProviderAccess} />
+      )}
+
+      {section === "agents" ? agentConnections : null}
+
+      {section === "connect" ? (
+        <SettingsConnectPanel
+          connectView={connectView}
+          connectError={connectError}
+          connectSuccess={connectSuccess}
+          catalog={catalog}
+          connectedProviders={connectedProviders}
+          disconnectingCredentialId={disconnectingCredentialId}
+          availableProviders={availableProviders}
+          isConnecting={isConnecting}
+          selectedProviderIdForConnect={selectedProviderIdForConnect}
+          onOpenConnectView={openConnectView}
+          onBackToOverview={returnToProviders}
+          onChooseMethod={openConnectView}
+          onChooseApiKey={() => setConnectView("connect")}
+          onOpenAgents={canSetUpAgent ? openAgentSettings : undefined}
+          credentialStorage={provider.credentialStorage}
+          onConnect={handleConnect}
+          onDisconnect={handleDisconnect}
+          onClearConnectError={() => setConnectError(null)}
+        />
+      ) : null}
+
+      {section === "models" ? (
+        <SettingsModelsPanel
+          catalog={catalog}
+          credentials={credentials}
+          providerModels={manageProviderModels}
+          visibleModelIds={visibleModelIds}
+          loadingProviderModelIds={loadingManageModelsForProviderIds}
+          onLoadProviderModels={loadManageProviderModels}
+          onToggleModelVisibility={toggleModelVisibility}
+          onSetProviderVisibleModels={setProviderVisibleModels}
+          visibilityUnavailableReason={visibilityUnavailableReason}
+        />
+      ) : null}
+
+      {section === "hooks" ? hooksContent : null}
       {disconnectToasts.length > 0 ? (
         <div className="pointer-events-none absolute bottom-5 right-5 z-10 flex w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-2">
           {disconnectToasts.map((toast) => (
@@ -475,122 +384,8 @@ export function SharedSettingsDialog({
           ))}
         </div>
       ) : null}
-    </div>,
+    </SettingsFrame>,
     document.body,
-  );
-}
-
-function SettingsNavSection({
-  label,
-  items,
-  activeSection,
-  onSelect,
-  agentsNavRef,
-}: {
-  label: string;
-  items: Array<{ id: SettingsSection; label: string; icon: React.ReactNode }>;
-  activeSection: SettingsSection;
-  onSelect: (section: SettingsSection) => void;
-  agentsNavRef?: React.RefObject<HTMLButtonElement | null>;
-}): React.ReactElement {
-  return (
-    <div className="contents sm:block">
-      <p className="mb-1 hidden px-3 text-sm text-zinc-400 sm:block">{label}</p>
-      <div className="contents sm:block sm:space-y-1">
-        {items.map((item) => (
-          <button
-            key={item.id}
-            ref={item.id === "agents" ? agentsNavRef : undefined}
-            type="button"
-            aria-current={activeSection === item.id ? "page" : undefined}
-            onClick={() => onSelect(item.id)}
-            className={`flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--lc-color-accent)] sm:px-3 ${
-              activeSection === item.id
-                ? "bg-zinc-700/65 text-zinc-100"
-                : "text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-            }`}
-          >
-            <span className="shrink-0" aria-hidden="true">{item.icon}</span>
-            <span className="text-sm font-medium leading-snug">
-              {item.label}
-            </span>
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-export function SettingsGeneralPanel({
-  composerSettings,
-  scopeDescription,
-}: {
-  composerSettings?: ReactNode;
-  scopeDescription?: string;
-}): React.ReactElement {
-  const sidebarView = useSidebarView();
-
-  return (
-    <div className="space-y-4">
-      <label className="ui-surface-section flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium text-zinc-100">Sidebar view</span>
-          <span className="mt-1 block text-sm text-zinc-400">Group chats by project or activity.</span>
-        </span>
-        <select
-          aria-label="Sidebar view"
-          className="ui-input min-h-8 rounded-md px-2 py-1 text-sm text-zinc-200 [color-scheme:dark]"
-          value={sidebarView}
-          onChange={(event) => setSidebarView(event.target.value === "activity" ? "activity" : "projects")}
-        >
-          <option value="projects">Projects</option>
-          <option value="activity">Activity</option>
-        </select>
-      </label>
-      <SettingCard
-        title="Theme"
-        description="LegionCode currently ships a single dark theme tuned for terminal-first workflows."
-        right="Dark"
-      />
-      <SettingCard
-        title="Keyboard Navigation"
-        description="Global shortcuts and command palette settings are managed in the desktop shell."
-        right="Default"
-      />
-      <SettingCard
-        title="Run Isolation"
-        description={
-          scopeDescription ??
-          "Provider selection and model visibility remain scoped to your active run context."
-        }
-        right="Enabled"
-      />
-      {composerSettings}
-    </div>
-  );
-}
-
-function SettingCard({
-  title,
-  description,
-  right,
-}: {
-  title: string;
-  description: string;
-  right: string;
-}): React.ReactElement {
-  return (
-    <div className="ui-surface-section px-5 py-4">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium text-zinc-100">{title}</p>
-          <p className="mt-1 text-sm text-zinc-400">{description}</p>
-        </div>
-        <span className="rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300">
-          {right}
-        </span>
-      </div>
-    </div>
   );
 }
 
