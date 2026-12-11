@@ -25,8 +25,15 @@ export function CanonicalWorkflowSurface({
   const [expanded, setExpanded] = useState(false);
   const now = useWorkflowClock(Boolean(terminal));
   const segments = useMemo(
-    () => groupToolActivity(projection.items, projection.turnDiff, projection.delegations),
-    [projection.items, projection.turnDiff, projection.delegations],
+    () => {
+      // A provider may end the parent stream without sending a child terminal.
+      // Preserve the observation for replay but stop implying live progress.
+      const reports = terminal ? projection.delegations?.map((report) =>
+        report.status === "working" ? { ...report, status: "unknown" as const } : report,
+      ) : projection.delegations;
+      return groupToolActivity(projection.items, projection.turnDiff, reports);
+    },
+    [projection.items, projection.turnDiff, projection.delegations, terminal],
   );
   const duration = formatTurnDuration(
     projection.startedAt,
