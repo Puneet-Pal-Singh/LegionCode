@@ -1,5 +1,6 @@
-import { HarnessKindSchema, type HarnessKind } from "@repo/platform-protocol";
-import { harnessLabels, Resizer } from "@legioncode/client-ui";
+import type { HarnessKind } from "@repo/platform-protocol";
+import { DesktopLocalAgents } from "./DesktopLocalAgents";
+import { Resizer } from "@legioncode/client-ui";
 import { FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
@@ -28,7 +29,7 @@ export function DesktopSidebarFrame({
   onClose?: () => void;
   onSearchFiles?: (query: string) => void;
   onOpenBrowser?: (url?: string) => void;
-  onOpenAgent?: (kind: HarnessKind) => void;
+  onOpenAgent?: (kind: HarnessKind) => boolean;
   actions: DesktopSidebarTools;
   visible?: boolean;
   children: (tab: DesktopSidebarTab, active: boolean) => ReactNode;
@@ -187,19 +188,7 @@ export function DesktopSidebarFrame({
                     </button>
                   ))}
                 </div>
-                {onOpenAgent && (
-                  <section className="grid gap-2" aria-label="Local agents">
-                    <h3 className="text-sm font-medium">Local agents</h3>
-                    <div className="desktop-sidebar-tools desktop-agent-tools">
-                      {HarnessKindSchema.options.map((kind) => (
-                        <button key={kind} type="button" onClick={() => onOpenAgent(kind)}>
-                          {harnessLabels[kind]}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="text-xs text-zinc-400">Opens the installed CLI in this project. Sign in and approve changes in its terminal.</p>
-                  </section>
-                )}
+                {onOpenAgent && <DesktopLocalAgents onOpen={onOpenAgent} />}
               </div>
             ) : children(tab, active)}
           </div>

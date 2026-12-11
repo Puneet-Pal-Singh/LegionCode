@@ -1,7 +1,7 @@
 import { harnessLabels, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding, ReviewDraftBinding } from "./DesktopBrowserDraft";
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
-import type { LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
+import { lazy, Suspense, useEffect, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
+import type { HarnessKind, LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
@@ -35,7 +35,10 @@ export interface DesktopRightPanelReview {
   content: (controls: DesktopRightPanelControls) => ReactNode;
 }
 
+export type OpenLocalAgent = (kind: HarnessKind) => boolean;
+
 export interface DesktopRightPanelProps {
+  agentLauncher?: Ref<OpenLocalAgent>;
   browserDraft: BrowserDraftBinding;
   browserImageDraft?: ChatImageAttachmentDraftBinding;
   workspace: Pick<
@@ -68,7 +71,7 @@ export function DesktopRightPanel(props: DesktopRightPanelProps) {
 }
 
 function ScopedRightPanel({
-  workspace, threadId, review, files, browserDraft, browserImageDraft, filesUnavailableReason, visible, onClose, onShow, onResize, changesRequestId = 0,
+  workspace, agentLauncher, threadId, review, files, browserDraft, browserImageDraft, filesUnavailableReason, visible, onClose, onShow, onResize, changesRequestId = 0,
 }: DesktopRightPanelProps) {
   const workspaceReady = workspace?.readiness === "ready";
   const matchingReview = workspaceReady && review &&
@@ -122,6 +125,13 @@ function ScopedRightPanel({
   const terminals = terminalTabs.reduce((count, tab) =>
     count + terminalPaneCount(terminalGroups[tab.id] ?? tab.id), 0);
   const canOpenTerminal = workspaceReady && terminals < LOCAL_TERMINAL_LIMIT;
+  const openAgent: OpenLocalAgent = (agent) => {
+    if (!canOpenTerminal) return false;
+    openTool({ id: crypto.randomUUID(), kind: "terminal", title: harnessLabels[agent], agent });
+    onShow();
+    return true;
+  };
+  useImperativeHandle(agentLauncher, () => openAgent);
   const closeSidebarTab = (id: string) => {
     if (id === dockedTerminal) setDockedTerminal(null);
     if (terminalGroups[id]) {
@@ -179,9 +189,7 @@ function ScopedRightPanel({
       onResize={onResize}
       onSearchFiles={matchingFiles ? (query) => { setFileQuery(query); openFiles(); } : undefined}
       onOpenBrowser={openBrowser}
-      onOpenAgent={canOpenTerminal ? (agent) => openTool({
-        id: crypto.randomUUID(), kind: "terminal", title: harnessLabels[agent], agent,
-      }) : undefined}
+      onOpenAgent={canOpenTerminal ? openAgent : undefined}
       actions={{ browser: openBrowser, terminal: openTerminal, files: openFiles, changes: openChanges }}
     >
       {(tab, active) => {

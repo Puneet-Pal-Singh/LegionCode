@@ -13,6 +13,8 @@ import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Thread } from "@repo/platform-protocol";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import { DesktopLocalAgents } from "./DesktopLocalAgents";
+import type { OpenLocalAgent } from "./DesktopRightPanel";
 import { DesktopCodexOnboarding } from "./DesktopCodexOnboarding";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
@@ -21,6 +23,7 @@ import { DesktopProviderSetup } from "./DesktopProviderSetup";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
 interface Props {
+  localAgents?: { project: string; open: OpenLocalAgent };
   open: boolean;
   onClose: () => void;
   client: AppServerClient | null;
@@ -40,6 +43,7 @@ interface Props {
 
 export function DesktopSettingsDialog({
   open,
+  localAgents,
   onClose,
   client,
   ready,
@@ -89,14 +93,21 @@ export function DesktopSettingsDialog({
               : null
           }
           placement="local"
-          runtimeSetup={build.platform === "darwin" ? (
-            <details className="group rounded-lg border ui-muted-divider">
-              <summary className="cursor-pointer px-4 py-3 font-medium">Codex setup on this Mac</summary>
-              <div className="border-t ui-muted-divider p-3">
-                <DesktopCodexOnboarding arch={build.arch} />
-              </div>
-            </details>
-          ) : undefined}
+          runtimeSetup={<>
+            {localAgents && <DesktopLocalAgents project={localAgents.project} onOpen={(kind) => {
+              if (!localAgents.open(kind)) return false;
+              onClose();
+              return true;
+            }} />}
+            {build.platform === "darwin" && (
+              <details className="group rounded-lg border ui-muted-divider">
+                <summary className="cursor-pointer px-4 py-3 font-medium">Codex setup on this Mac</summary>
+                <div className="border-t ui-muted-divider p-3">
+                  <DesktopCodexOnboarding arch={build.arch} />
+                </div>
+              </details>
+            )}
+          </>}
           active={harnessAttached && open && ready && !providerDialogVariant}
         />,
         harnessContainer,

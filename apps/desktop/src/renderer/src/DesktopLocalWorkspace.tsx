@@ -26,7 +26,7 @@ import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
 import { desktopWorkspaceAvailability } from "./desktop-workspace-availability";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
-import { DesktopRightPanel } from "./DesktopRightPanel";
+import { DesktopRightPanel, type OpenLocalAgent } from "./DesktopRightPanel";
 import { DesktopWorkspaceFilesMount } from "./DesktopWorkspaceFilesMount";
 import { DesktopConversation } from "./DesktopConversation";
 import { DesktopComposer } from "./DesktopComposer";
@@ -115,6 +115,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
     () => window.matchMedia("(min-width: 1280px)").matches,
   );
   const [rightPanelWidth, setRightPanelWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
+  const agentLauncher = useRef<OpenLocalAgent>(null);
   const rightPanelToggleRef = useRef<HTMLButtonElement>(null);
   const [changesRequestId, setChangesRequestId] = useState(0);
   const restoreRightPanelFocus = useRef(false);
@@ -972,6 +973,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
           rightPanel={
             active ? (
               <DesktopRightPanel
+                agentLauncher={agentLauncher}
                 browserDraft={browserDrafts.draft}
                 browserImageDraft={imageDraft}
                 visible={rightPanelOpen}
@@ -1195,6 +1197,10 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
       ) : null}
       {settingsTarget !== undefined && <Suspense fallback={null}>
         <DesktopSettingsDialog
+          localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
+            project: workspace.displayName,
+            open: (kind) => agentLauncher.current?.(kind) ?? false,
+          } : undefined}
           open={active && settingsTarget !== null}
           hostedAccount={hostedAccount}
           initialSection={settingsTarget === "agents" || settingsTarget === "connect" ? settingsTarget : "general"}

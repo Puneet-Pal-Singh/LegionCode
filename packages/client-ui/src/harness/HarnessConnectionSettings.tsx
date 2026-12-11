@@ -77,12 +77,6 @@ export function HarnessConnectionSettings({
           {placement === "local" ? "This computer" : "Cloud workspace"}
         </span>
       </header>
-      {placement === "local" && (
-        <p className="text-zinc-400">
-          Open a new tab in the project sidebar and choose a local agent. Codex, Claude Code, OpenCode and
-          Antigravity use their installed CLIs and sign-in on this computer.
-        </p>
-      )}
       {runtimeSetup}
       {client && scope ? (
         <ScopedSettings
@@ -98,10 +92,7 @@ export function HarnessConnectionSettings({
           loadConnections={loadConnections}
         />
       ) : (
-        <p role="status">
-          Open a workspace in an initialized environment to manage agent
-          connections.
-        </p>
+        <p role="status">Open a workspace to manage saved agent connections.</p>
       )}
     </section>
   );
