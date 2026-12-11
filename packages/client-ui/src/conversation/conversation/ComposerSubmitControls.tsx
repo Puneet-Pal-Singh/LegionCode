@@ -60,9 +60,9 @@ export function ComposerSubmitControls({
         title={send ? `Steer · ${steer.join("+")}  /  Queue · ${queue.join("+")}` : "Stop generation"}
         whileHover={{ scale: 1.05 }}
         whileTap={{ scale: 0.95 }}
-        className="flex size-[34px] shrink-0 items-center justify-center rounded-full bg-white text-zinc-900 hover:bg-zinc-200 disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-zinc-400"
+        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--lc-color-text-primary)] text-[var(--lc-color-background)] transition-opacity hover:opacity-90 disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-[var(--lc-color-focus)]"
       >
-        {send ? <ArrowUp size={20} /> : <Square size={13} fill="currentColor" />}
+        {send ? <ArrowUp size={16} /> : <Square size={13} fill="currentColor" />}
       </motion.button>
     );
   }
@@ -94,9 +94,9 @@ export function ComposerSubmitControls({
       }
       whileHover={{ scale: enabled ? 1.05 : 1 }}
       whileTap={{ scale: enabled ? 0.95 : 1 }}
-      className={`p-1.5 rounded-full transition-all ${
+      className={`flex size-8 items-center justify-center rounded-full transition-colors ${
         enabled
-          ? "bg-white text-black hover:bg-zinc-200"
+          ? "bg-[var(--lc-color-text-primary)] text-[var(--lc-color-background)] hover:opacity-90"
           : "bg-zinc-800 text-zinc-600 cursor-not-allowed"
       }`}
     >

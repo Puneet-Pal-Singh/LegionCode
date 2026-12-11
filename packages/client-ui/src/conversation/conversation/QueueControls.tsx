@@ -12,7 +12,7 @@ export function QueueIcon() {
   );
 }
 
-export const queueButton = "inline-flex size-[30px] shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400 disabled:opacity-50";
+export const queueButton = "lc-queue-action inline-flex size-8 shrink-0 items-center justify-center rounded-lg";
 
 export function QueueSteerButton({ disabled, onSteer }: { disabled: boolean; onSteer: () => void }) {
   const id = useId();
@@ -21,7 +21,8 @@ export function QueueSteerButton({ disabled, onSteer }: { disabled: boolean; onS
   const [open, setOpen] = useState(false);
   const position = useViewportPopoverPosition(open, trigger, tooltip, { placement: "above", gap: 3 });
   useEffect(() => {
-    if (!open) return;
+    if (disabled) setOpen(false);
+    if (!open || disabled) return;
     const hide = () => setOpen(false);
     const dismiss = (event: KeyboardEvent) => { if (event.key === "Escape") hide(); };
     window.addEventListener("keydown", dismiss);
@@ -30,20 +31,20 @@ export function QueueSteerButton({ disabled, onSteer }: { disabled: boolean; onS
       window.removeEventListener("keydown", dismiss);
       window.removeEventListener("scroll", hide, true);
     };
-  }, [open]);
+  }, [open, disabled]);
   return <>
     <button type="button" ref={trigger} disabled={disabled}
-      className="inline-flex h-[30px] items-center gap-2 rounded-full px-2.5 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.07] hover:text-zinc-100 focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400 disabled:opacity-50"
+      className="lc-queue-action lc-queue-steer inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-sm"
       aria-label="Steer queued message" aria-describedby={open ? id : undefined}
       onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}
       onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
       onClick={() => { setOpen(false); onSteer(); }}>
       <CornerDownRight size={16} aria-hidden="true" />
-      Steer
+      <span>Steer</span>
     </button>
     {open && !disabled ? createPortal(
       <div id={id} role="tooltip" ref={tooltip} style={position}
-        className="pointer-events-none fixed z-50 w-max rounded-full border border-white/[0.07] bg-[#242424] px-[15px] py-[6px] text-[12px] leading-4 text-zinc-100 shadow-xl">
+        className="pointer-events-none fixed z-50 ui-surface-popover w-max rounded-lg px-3 py-1.5 text-xs leading-5">
         Submit without interrupting the model
       </div>, document.body,
     ) : null}
