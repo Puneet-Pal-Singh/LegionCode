@@ -7,6 +7,9 @@ import { preferenceStore } from "./preferenceStore.js";
 const schema = z.object({
   startupPlacement: z.enum(["local", "cloud", "last"]).catch("local"),
   lastPlacement: z.enum(["local", "cloud"]).catch("local"),
+  projectPicker: z.enum(["worktrees", "folder"]).catch("worktrees"),
+  worktreeOrder: z.enum(["default", "branch", "folder"]).catch("default"),
+  showDetachedWorktrees: z.boolean().catch(true),
   commitAllChanges: z.boolean().catch(true),
   pullRequestBase: z.enum(["main", "master", "dev", "develop"]).catch("main"),
   useCommitTitle: z.boolean().catch(true),

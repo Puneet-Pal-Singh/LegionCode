@@ -77,6 +77,13 @@ export const groups: PreferenceGroup[] = [
       options: { main: "main", master: "master", dev: "dev", develop: "develop" } },
     { id: "useCommitTitle", label: "Use commit summary as title", description: "Start the draft with the first line of the commit message." },
   ] },
+  { section: "git", title: "Worktrees", rows: [
+    { id: "projectPicker", label: "Project picker", description: "Choose what opens from the composer when the repository supports linked worktrees.",
+      options: { worktrees: "Linked worktrees", folder: "Folder picker" } },
+    { id: "worktreeOrder", label: "Worktree order", description: "Sort worktrees with saved access by branch or folder name.",
+      options: { default: "Repository order", branch: "Branch name", folder: "Folder name" } },
+    { id: "showDetachedWorktrees", label: "Show detached worktrees", description: "Include worktrees checked out at a commit without a branch." },
+  ] },
   { section: "account", title: "Startup", rows: [
     { id: "startupPlacement", label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",
       options: { local: "Local", cloud: "Cloud", last: "Last used" } },

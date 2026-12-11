@@ -2,6 +2,7 @@ import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
 import {
   ClientShell,
   ClientShellLoading,
+  readDevicePreferences,
   getInitialRightSidebarWidth,
   clampRightSidebarWidth,
   EnvironmentSummaryMenu,
@@ -901,7 +902,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
 
   const openComposerProjectPicker = () => {
     if (!active || projectChangeUnavailableReason || workspaceCommand.current || workspacePickerActive.current) return;
-    if (canBrowseWorktrees && !projects.currentIntent.current) {
+    if (canBrowseWorktrees && !projects.currentIntent.current && readDevicePreferences().projectPicker === "worktrees") {
       setWorktreePickerScope(threadScope.current);
     } else {
       void chooseWorkspace(Boolean(projects.currentIntent.current));
@@ -1270,6 +1271,11 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
           } : undefined}
           open={active && settingsTarget !== null}
           hostedAccount={hostedAccount}
+          onBrowseWorktrees={canBrowseWorktrees && workspace && !projectChangeUnavailableReason && !projects.currentIntent.current
+            ? () => {
+              if (!workspaceCommand.current && !workspacePickerActive.current && !projects.currentIntent.current &&
+                threadScope.current === renderedThreadScope) setWorktreePickerScope(renderedThreadScope);
+            } : undefined}
           onOpenCloud={onPlacementChange ? () => {
             setSettingsTarget(null);
             setProviderRevision(value => value + 1);

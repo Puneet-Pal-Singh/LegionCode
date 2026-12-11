@@ -48,6 +48,7 @@ interface Props {
   initialSection?: SettingsSection;
   onChooseWorkspace?: () => void;
   onOpenCloud?: () => void;
+  onBrowseWorktrees?: () => void;
   onUnarchiveThread?: (threadId: Thread["id"]) => Promise<void>;
 }
 
@@ -63,6 +64,7 @@ export function DesktopSettingsDialog({
   onUnarchiveThread,
   onChooseWorkspace,
   onOpenCloud,
+  onBrowseWorktrees,
   hostedAccount,
   build,
 }: Props) {
@@ -157,6 +159,7 @@ export function DesktopSettingsDialog({
           }} />}
         </div>}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
+        onBrowseWorktrees={onBrowseWorktrees}
         gitAvailable
         terminalAvailable
         accountContent={<DesktopHostedAccount controls={hostedAccount} onOpenCloud={onOpenCloud} />}

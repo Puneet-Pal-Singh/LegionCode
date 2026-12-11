@@ -23,6 +23,7 @@ export interface SharedSettingsDialogProps {
   onRestoreBrowser?: () => void;
   terminalAvailable?: boolean;
   gitAvailable?: boolean;
+  onBrowseWorktrees?: () => void;
   agentConnections?: ReactNode;
   agentSetupAvailable?: boolean;
   composerSettings?: ReactNode;
@@ -50,6 +51,7 @@ function OpenSettings({
   onRestoreBrowser,
   terminalAvailable,
   gitAvailable,
+  onBrowseWorktrees,
   agentConnections,
   agentSetupAvailable = Boolean(agentConnections),
   composerSettings,
@@ -95,6 +97,11 @@ function OpenSettings({
       {(section === "chat" || section === "files" || section === "git" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&
         <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}
+      {section === "git" && <div className="lc-connection-heading">
+        <p className="lc-settings-note">{onBrowseWorktrees ? "Open another worktree with saved access." : "Open a local Git project to browse linked worktrees."}</p>
+        <button type="button" className="lc-key-action" disabled={!onBrowseWorktrees}
+          onClick={() => { onClose(); onBrowseWorktrees?.(); }}>Browse worktrees</button>
+      </div>}
       {(section === "connect" || section === "models") && <>
         {provider.status === "error" && provider.error && <p className="lc-settings-note" role="alert">{provider.error}</p>}
         <SavedProviderAccess access={provider.savedProviderAccess} />
