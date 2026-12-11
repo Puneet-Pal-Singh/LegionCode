@@ -1,4 +1,4 @@
-export type Skill = { name: string; description: string; source: string; scope: string };
+export type Skill = { name: string; displayName?: string; description: string; source: string; scope: string };
 export type ToolRef = { server: string; tool: string; revision: string };
 type Tool = ToolRef & { description: string; origin?: string };
 export type ComposerCommand = { name: string; description: string; run: () => void };
@@ -53,6 +53,7 @@ function skillBadge({ scope, source }: Skill) {
 export type Completion = {
   id: string;
   label: string;
+  displayName?: string;
   description: string;
   badge: string;
   run?: () => void;
@@ -90,15 +91,15 @@ export function completionRows(
   for (const skill of skills) {
     add({
       id: "skill:" + skill.name, label: (slash ? "/skill:" : "$") + skill.name,
-      description: skill.description, badge: skillBadge(skill),
-    }, skill.name, skill.source);
+      description: skill.description, badge: skillBadge(skill), displayName: skill.displayName ?? skill.name,
+    }, skill.name, [skill.displayName, skill.source].join(" "));
   }
   if (attach) {
     for (const { server, tool, revision, description, origin } of tools) {
       add({
         id: JSON.stringify([server, tool, revision]),
         label: (slash ? "/mcp:" : "$") + server + ":" + tool,
-        description, badge: /^web(?:mcp)?$/i.test(origin ?? "") ? "WebMCP" : "MCP",
+        description, badge: origin ? "WebMCP" : "MCP",
         run: () => attach({ server, tool, revision }),
       }, tool);
     }

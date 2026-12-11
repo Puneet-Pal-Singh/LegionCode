@@ -502,9 +502,9 @@ function ChatInputBarView({
     }
   }
   if (composerCommands) commands.push(...composerCommands);
-  const defaultHint = loadSkills ? "Ask anything. @ files, $ skills, / commands" : BUILD_PLACEHOLDER;
-  const effectivePlaceholder = placeholder && placeholder !== "Ask LegionCode anything, @ for files, $ for skills"
-    ? placeholder : isPlanMode ? PLAN_PLACEHOLDER : defaultHint;
+  const defaultHint = loadSkills ? "Ask anything. @ files, $ skills, / commands"
+    : commands.length ? "Ask anything. @ files, / commands" : isPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER;
+  const effectivePlaceholder = placeholder ?? defaultHint;
 
   const picker = useSkillPicker(
     { loadSkills, loadMcpTools, onAttachMcpTool, composerCommands: commands },

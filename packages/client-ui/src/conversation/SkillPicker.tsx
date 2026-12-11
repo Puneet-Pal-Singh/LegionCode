@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
-import { Blocks, BookOpen, Command, Globe, type LucideIcon } from "lucide-react";
+import { Blocks, BookOpen, Command, Globe, Folder, Settings, User, type LucideIcon } from "lucide-react";
 import {
   completionRows, findCompletion, replaceCompletion,
   type Completion, type ComposerSources,
@@ -27,6 +27,10 @@ function badgeIcon(badge: string): LucideIcon {
   if (badge === "Command") return Command;
   if (badge === "WebMCP") return Globe;
   if (badge === "MCP") return Blocks;
+  if (badge === "App Skill") return Blocks;
+  if (badge === "System Skill") return Settings;
+  if (badge === "Project Skill") return Folder;
+  if (badge === "Personal Skill") return User;
   return BookOpen;
 }
 
@@ -88,7 +92,7 @@ export function useSkillPicker(
     popup: open && (
       <div className="ui-surface-popover absolute inset-x-5 bottom-full z-30 mb-2 overflow-hidden rounded-xl border border-white/10 bg-zinc-900 p-1.5 shadow-xl">
         <div id={id} role="listbox" aria-label={token?.slash ? "Commands" : "Skills and tools"}
-          aria-busy={loading} className="max-h-[min(18rem,38dvh)] overflow-y-auto overscroll-contain">
+          aria-busy={loading} className="max-h-[min(23rem,42dvh)] overflow-y-auto overscroll-contain">
           {rows.map((row, i) => {
             const Icon = badgeIcon(row.badge);
             return (
@@ -97,10 +101,13 @@ export function useSkillPicker(
                 onMouseDown={event => event.preventDefault()} onClick={() => select(row)}
                 className={"flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm " +
                   (index === i ? "bg-white/10 text-white" : "text-zinc-200 hover:bg-white/5")}>
-                <bdi className="max-w-[55%] shrink-0 truncate font-medium">{row.label}</bdi>
+                <bdi className="max-w-[55%] shrink-0 truncate font-medium">
+                  {row.displayName && token?.slash && <span className="text-zinc-400">/skill:</span>}
+                  {row.displayName ?? row.label}
+                </bdi>
                 <span className="min-w-0 flex-1 truncate text-xs text-zinc-400">{row.description}</span>
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/5 px-1.5 py-0.5 text-[11px] text-zinc-400">
-                  <Icon aria-hidden size={12} />{row.badge}
+                  <Icon aria-hidden size={12} />{token?.slash ? row.badge.replace(/ Skill$/, "") : row.badge}
                 </span>
               </button>
             );

@@ -30,6 +30,7 @@ export function useWebComposerProviderControls({
   isComposerActiveRun: boolean;
   isComposerAvailable?: boolean;
 }) {
+  const [openRequest, requestPicker] = useState(0);
   const [showProviderDialog, setShowProviderDialog] = useState(false);
   const [providerDialogInitialTab, setProviderDialogInitialTab] = useState<
     "connected" | "available" | "preferences" | "session" | undefined
@@ -122,9 +123,13 @@ export function useWebComposerProviderControls({
 
   return {
     hasProviderConnection: credentials.length > 0,
+    composerCommands: isComposerAvailable && !isComposerActiveRun ? [
+      { name: "model", description: "Choose a model for this chat", run: () => requestPicker(n => n + 1) },
+    ] : [],
     renderModelPicker: (onModelSwitchWarning: () => void) =>
       isComposerAvailable ? (
         <ModelPickerPopover
+          openRequest={openRequest}
           catalog={catalog}
           credentials={credentials}
           providerModels={providerModels}
