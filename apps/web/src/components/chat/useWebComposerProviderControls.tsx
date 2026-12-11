@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import type { ProviderId } from "@repo/shared-types";
 import {
   AXIS_PROVIDER_ID,
@@ -7,7 +7,7 @@ import {
 import { dispatchOpenSettingsDialog } from "../../lib/settings-dialog-events.js";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import { findCredentialByProviderId } from "../../lib/provider-helpers.js";
-import { ProviderDialog, ModelPickerPopover } from "../provider/index.js";
+import { ModelPickerPopover } from "../provider/index.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
 import { isProviderModelBootstrapLoading } from "../../lib/provider-model-bootstrap-loading.js";
 import { useSelectedProviderModelHydration } from "../agent/hooks/useSelectedProviderModelHydration.js";
@@ -30,26 +30,6 @@ export function useWebComposerProviderControls({
   isComposerActiveRun: boolean;
   isComposerAvailable?: boolean;
 }) {
-  const [showProviderDialog, setShowProviderDialog] = useState(false);
-  const [providerDialogInitialTab, setProviderDialogInitialTab] = useState<
-    "connected" | "available" | "preferences" | "session" | undefined
-  >(undefined);
-  const [providerDialogInitialView, setProviderDialogInitialView] = useState<
-    "default" | "manage-models"
-  >("default");
-  const [providerDialogVariant, setProviderDialogVariant] = useState<
-    "full" | "connect-only" | "manage-models-only"
-  >("full");
-  useEffect(() => {
-    if (isComposerAvailable) return;
-    const frame = requestAnimationFrame(() => {
-      setShowProviderDialog(false);
-      setProviderDialogInitialTab(undefined);
-      setProviderDialogInitialView("default");
-      setProviderDialogVariant("full");
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [isComposerAvailable]);
   const {
     catalog,
     credentials,
@@ -168,10 +148,7 @@ export function useWebComposerProviderControls({
               providerId,
             );
             if (!credential) {
-              setProviderDialogInitialTab("available");
-              setProviderDialogInitialView("default");
-              setProviderDialogVariant("connect-only");
-              setShowProviderDialog(true);
+              dispatchOpenSettingsDialog("connect");
               return "close";
             }
             if (hasMessages && !isComposerActiveRun) {
@@ -189,12 +166,7 @@ export function useWebComposerProviderControls({
           onRefreshSelectedProviderModels={refreshProviderModels}
           onConnectProvider={() => dispatchOpenSettingsDialog("connect")}
           onManageAgents={() => dispatchOpenSettingsDialog("agents")}
-          onManageModels={() => {
-            setProviderDialogInitialTab("connected");
-            setProviderDialogInitialView("manage-models");
-            setProviderDialogVariant("manage-models-only");
-            setShowProviderDialog(true);
-          }}
+          onManageModels={() => dispatchOpenSettingsDialog("models")}
           isLoading={isModelPickerLoading}
           isHydratingVisibleModels={isSelectedProviderModelHydrationPending}
         />
@@ -219,20 +191,5 @@ export function useWebComposerProviderControls({
           Axis {axisQuota.used}/{axisQuota.limit}
         </span>
       ) : null,
-    providerDialog: (
-      <ProviderDialog
-        isOpen={showProviderDialog}
-        onClose={() => {
-          setShowProviderDialog(false);
-          setProviderDialogInitialTab(undefined);
-          setProviderDialogInitialView("default");
-          setProviderDialogVariant("full");
-        }}
-        mode="composer"
-        initialTab={providerDialogInitialTab}
-        initialView={providerDialogInitialView}
-        variant={providerDialogVariant}
-      />
-    ),
   };
 }

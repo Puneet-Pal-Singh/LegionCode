@@ -154,7 +154,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const [rightOpen, setRightOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [settings, setSettings] = useState<"general" | "connect" | "agents" | "manage-models-only" | null>(null);
+  const [settings, setSettings] = useState<"general" | "connect" | "agents" | "models" | null>(null);
   const [review, setReview] = useState<{ key: string; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -245,7 +245,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
       annotationIds, browserDraft: browserDrafts.draft, moveBrowserDraft: browserDrafts.move });
   const connectProvider = () => setSettings("connect");
   const manageAgents = () => setSettings("agents");
-  const manageModels = () => setSettings("manage-models-only");
+  const manageModels = () => setSettings("models");
   const metadataReads = useRef<{ owner: string | null; seen: Set<string> }>({ owner: accountKey, seen: new Set() });
   if (metadataReads.current.owner !== accountKey) metadataReads.current = { owner: accountKey, seen: new Set() };
   const observe = useCallback((controller: Parameters<typeof handoff.observe>[0] | null) => {
@@ -383,8 +383,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     <DesktopHostedSettingsDialog open={active && settings !== null} active={active}
       onClose={() => setSettings(null)} provider={provider.provider} hostedAccount={account}
       client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
-      initialSection={settings === "agents" || settings === "connect" ? settings : "general"}
-      providerDialogVariant={settings === "manage-models-only" ? settings : null}
+      initialSection={settings ?? "general"}
       onSessionsChanged={sessions.reload} />
   </>;
 }

@@ -95,7 +95,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
   // Keep the harness portal mounted after the first visit, even while hidden.
-  const [settingsTarget, setSettingsTarget] = useState<SettingsSection | "manage-models-only" | null>();
+  const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>();
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
   const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
@@ -1148,7 +1148,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
               onConnectProvider={() => setSettingsTarget("connect")}
               onManageAgents={() => setSettingsTarget("agents")}
               onOpenToolSettings={setSettingsTarget}
-              onManageModels={() => setSettingsTarget("manage-models-only")}
+              onManageModels={() => setSettingsTarget("models")}
               harnesses={pickerHarnesses}
               providerRevision={providerRevision}
               configurationOptions={turnConfigurationOptions}
@@ -1215,7 +1215,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
                 onConnectProvider={() => setSettingsTarget("connect")}
                 onManageAgents={() => setSettingsTarget("agents")}
                 onOpenToolSettings={setSettingsTarget}
-                onManageModels={() => setSettingsTarget("manage-models-only")}
+                onManageModels={() => setSettingsTarget("models")}
                 harnesses={pickerHarnesses}
                 providerRevision={providerRevision}
                 configurationOptions={turnConfigurationOptions}
@@ -1270,8 +1270,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
           } : undefined}
           open={active && settingsTarget !== null}
           hostedAccount={hostedAccount}
-          initialSection={settingsTarget && settingsTarget !== "manage-models-only" ? settingsTarget : "general"}
-          providerDialogVariant={settingsTarget === "manage-models-only" ? settingsTarget : null}
+          initialSection={settingsTarget ?? "general"}
           onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
           onUnarchiveThread={unarchiveThread}
           onClose={() => {

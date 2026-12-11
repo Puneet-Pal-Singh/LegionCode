@@ -26,7 +26,6 @@ import type { CatalogKind } from "../../shared/local-provider-profile";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
-import { DesktopProviderSetup } from "./DesktopProviderSetup";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
 const loadInstalledHarnesses = () => window.desktop.listInstalledHarnesses();
@@ -47,7 +46,6 @@ interface Props {
   build: DesktopBuildInfo;
   hostedAccount?: DesktopHostedAccountControls;
   initialSection?: SettingsSection;
-  providerDialogVariant?: "connect-only" | "manage-models-only" | null;
   onChooseWorkspace?: () => void;
   onUnarchiveThread?: (threadId: Thread["id"]) => Promise<void>;
 }
@@ -61,7 +59,6 @@ export function DesktopSettingsDialog({
   skillsWorkspace,
   harnessScope,
   initialSection = "general",
-  providerDialogVariant,
   onUnarchiveThread,
   onChooseWorkspace,
   hostedAccount,
@@ -139,53 +136,44 @@ export function DesktopSettingsDialog({
           } : undefined}
           localProfiles={{ ...(build.platform === "darwin" ? { codex: profileProps("codex") } : {}), opencode: profileProps("opencode") }}
           onRefreshProfiles={() => { for (const kind of ["codex","opencode"] as const) if (profiles[kind]) void refreshProfile(kind, true); }}
-          active={harnessAttached && open && !providerDialogVariant}
+          active={harnessAttached && open}
         />,
         harnessContainer,
       )}
-      {providerDialogVariant ? (
-        <DesktopProviderSetup
-          isOpen={open}
-          onClose={onClose}
-          variant={providerDialogVariant}
-          provider={provider}
-        />
-      ) : (
-        <SharedSettingsDialog
-          isOpen={open}
-          onClose={onClose}
-          initialSection={initialSection}
-          provider={provider}
-          agentConnections={<div className="grid gap-4">
-            {localAgents && <DesktopLocalAgents project={localAgents.project} onOpen={(kind) => {
-              if (!localAgents.open(kind)) return false;
-              onClose();
-              return true;
-            }} />}
-            {profileError && <p role="alert">{profileError}</p>}
-            <div ref={mountHarnessSettings} />
-          </div>}
-          generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
-          terminalAvailable
-          accountContent={<DesktopHostedAccount controls={hostedAccount} />}
-          browserContent={<DesktopBrowserSettings />}
-          onRestoreBrowser={restoreBrowserPreferences}
-          composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
-          mcpContent={<DesktopMcpSettings />}
-          skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
-          archivedContent={
-            <DesktopArchivedSettings
-              client={client}
-              ready={ready && open}
-              onUnarchiveThread={onUnarchiveThread}
-            />
-          }
-          hooksContent={
-            <DesktopEntireSettings key={harnessKey} scope={currentHarnessScope}
-              projectName={skillsWorkspace?.workspaceId === currentHarnessScope?.workspaceId ? skillsWorkspace?.displayName : undefined} />
-          }
-        />
-      )}
+      <SharedSettingsDialog
+        isOpen={open}
+        onClose={onClose}
+        initialSection={initialSection}
+        provider={provider}
+        agentConnections={<div className="grid gap-4">
+          {localAgents && <DesktopLocalAgents project={localAgents.project} onOpen={(kind) => {
+            if (!localAgents.open(kind)) return false;
+            onClose();
+            return true;
+          }} />}
+          {profileError && <p role="alert">{profileError}</p>}
+          <div ref={mountHarnessSettings} />
+        </div>}
+        generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
+        terminalAvailable
+        accountContent={<DesktopHostedAccount controls={hostedAccount} />}
+        browserContent={<DesktopBrowserSettings />}
+        onRestoreBrowser={restoreBrowserPreferences}
+        composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
+        mcpContent={<DesktopMcpSettings />}
+        skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
+        archivedContent={
+          <DesktopArchivedSettings
+            client={client}
+            ready={ready && open}
+            onUnarchiveThread={onUnarchiveThread}
+          />
+        }
+        hooksContent={
+          <DesktopEntireSettings key={harnessKey} scope={currentHarnessScope}
+            projectName={skillsWorkspace?.workspaceId === currentHarnessScope?.workspaceId ? skillsWorkspace?.displayName : undefined} />
+        }
+      />
     </>
   );
 }
