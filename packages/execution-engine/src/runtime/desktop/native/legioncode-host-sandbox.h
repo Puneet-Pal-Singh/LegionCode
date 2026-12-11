@@ -23,7 +23,7 @@ static inline void lc_host_policy_path(lc_host_policy_buffer *out, const char *o
   lc_host_policy_add(out, "\"))\n");
 }
 static inline bool lc_host_build_policy(const lc_host_approval *approval, const char *root,
-                                        const char *work, const lc_host_metadata *metadata_layout, lc_host_policy_buffer *out) {
+                                        const char *work, const lc_host_metadata *metadata_layout, bool codex_probe, lc_host_policy_buffer *out) {
   memset(out, 0, sizeof(*out)); out->okay = true;
   if (!lc_host_absolute(root) || !lc_host_absolute(work) || lc_host_beneath(root, LC_HOST_STATE) ||
       lc_host_beneath(LC_HOST_STATE, root) || lc_host_beneath(root, approval->bundle) ||
@@ -34,11 +34,13 @@ static inline bool lc_host_build_policy(const lc_host_approval *approval, const 
   lc_host_policy_add(out, "(allow process-fork)\n(allow process-info* (target self))\n");
   lc_host_policy_add(out, "(allow signal (target same-sandbox))\n(allow sysctl-read)\n");
   lc_host_policy_add(out, "(allow file-read-metadata)\n");
-  lc_host_policy_path(out, "allow file-read*", "subpath", root);
+  if (!codex_probe) lc_host_policy_path(out, "allow file-read*", "subpath", root);
   lc_host_policy_path(out, "allow file-read* file-write*", "subpath", work);
-  lc_host_policy_path(out, "allow file-write*", "subpath", root);
-  lc_host_policy_path(out, "allow process-exec", "subpath", root);
-  lc_host_policy_path(out, "allow process-exec", "subpath", work);
+  if (!codex_probe) {
+    lc_host_policy_path(out, "allow file-write*", "subpath", root);
+    lc_host_policy_path(out, "allow process-exec", "subpath", root);
+    lc_host_policy_path(out, "allow process-exec", "subpath", work);
+  }
   /* sandbox-exec re-enters this root-owned trusted bootstrap before any target.
    * Only that bootstrap drops credentials and closes inherited authority FDs. */
   lc_host_policy_path(out, "allow process-exec", "literal", LC_HOST_INSTALLED_BROKER);
@@ -58,7 +60,7 @@ static inline bool lc_host_build_policy(const lc_host_approval *approval, const 
   for (CFIndex i = 0; i < CFArrayGetCount(approval->executables); i++) {
     char path[PATH_MAX];
     if (!lc_host_text(CFArrayGetValueAtIndex(approval->executables, i), path, sizeof(path))) return false;
-    lc_host_policy_path(out, "allow process-exec", "literal", path);
+    if (!codex_probe) lc_host_policy_path(out, "allow process-exec", "literal", path);
     if (!strcmp(path, "/bin/bash")) bash = true;
   }
   for (const char **p = (const char *[]){ "/dev/null", "/dev/urandom", "/dev/random", NULL }; *p; p++)
@@ -89,7 +91,11 @@ static inline bool lc_host_build_policy(const lc_host_approval *approval, const 
   }
   /* The generic toolchain read root must not supply the separately pinned
    * Codex executable to an ordinary command, including by copying it to work. */
-  lc_host_policy_path(out, "deny file-read* process-exec", "literal", LC_HOST_CODEX_PATH);
+  if (codex_probe) {
+    lc_host_policy_path(out, "allow file-read* process-exec", "literal", LC_HOST_CODEX_PATH);
+  } else {
+    lc_host_policy_path(out, "deny file-read* process-exec", "literal", LC_HOST_CODEX_PATH);
+  }
   lc_host_policy_add(out, "(deny file-link)\n(deny file-write-create (require-not (require-any (vnode-type REGULAR-FILE) (vnode-type DIRECTORY))))\n");
   lc_host_policy_add(out, "(deny file-write-setugid)\n(deny file-write-owner)\n(deny file-write-security)\n");
   /* Initial command policy is network-off. Native inference stays in the host.

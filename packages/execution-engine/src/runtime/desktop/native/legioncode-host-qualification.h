@@ -280,7 +280,7 @@ static inline lc_host_command_preparation lc_qualification_command(int state, co
     lc_host_put(request, keys[i], i == 0 ? job->resource->record.metadata.identity : i == 1 ? job->resource->record.metadata.storage_identity : job->resource->record.metadata.paths[i - 2]);
   lc_host_requested_command requested;
   lc_host_command_preparation prepared = lc_host_prepare_command_internal(state, approval, job->resource, request,
-    LC_HOST_RESOURCE_SETUP_QUALIFICATION, scopes, &requested);
+    LC_HOST_RESOURCE_SETUP_QUALIFICATION, scopes, &requested, false);
   xpc_release(request);
   if (prepared != LC_HOST_COMMAND_PREPARED) return prepared;
   return lc_host_release_command_internal(state, approval, job->resource, LC_HOST_RESOURCE_SETUP_QUALIFICATION)
