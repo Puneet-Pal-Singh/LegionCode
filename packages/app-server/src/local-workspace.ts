@@ -139,6 +139,38 @@ export class LocalWorkspaceService {
     return this.getGrant(WorkspaceIdSchema.parse(workspaceId), "physical");
   }
 
+  /** Private request-scoped physical grant check for Local subagent reads. */
+  async openSubagentReadGrant(workspaceId: WorkspaceId) {
+    const id = WorkspaceIdSchema.parse(workspaceId);
+    const generation = this.generationFor(id);
+    const signal = generation.controller.signal;
+    const isCurrent = () => this.generations.get(id) === generation && generation.current && !signal.aborted;
+    const read = async () => {
+      if (!isCurrent()) return null;
+      try {
+        const grant = await this.getAuthorized(id);
+        return isCurrent() && grant?.workspaceId === id && grant.readiness === "ready" ? grant : null;
+      } catch (error) {
+        // An invalidation can reject from getGrant after its final storage await.
+        if (!isCurrent() && ((signal.aborted && error === signal.reason) ||
+            (!generation.current && error instanceof Error &&
+              error.message === "Local workspace grant changed during the operation"))) return null;
+        throw error;
+      }
+    };
+    const grant = await read();
+    if (!grant || !isCurrent()) return null;
+    const { repositoryIdentity, grantedAt } = grant;
+    return {
+      isCurrent,
+      recheck: async () => {
+        const current = await read();
+        return isCurrent() && current !== null &&
+          current.repositoryIdentity === repositoryIdentity && current.grantedAt === grantedAt;
+      },
+    };
+  }
+
   async list(): Promise<readonly LocalWorkspaceGrant[]> {
     return (await this.workspaceGrants.list()).map((stored) => stored.version !== 1
       ? stored.grant

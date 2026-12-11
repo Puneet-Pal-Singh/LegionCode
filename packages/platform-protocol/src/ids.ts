@@ -10,6 +10,7 @@ export const PLATFORM_ID_PREFIXES = {
   run: "run",
   runAttempt: "attempt",
   turn: "trn",
+  delegation: "dlg",
   item: "itm",
   toolCall: "toolcall",
   toolCallBatch: "batch",
@@ -101,6 +102,12 @@ export const TurnIdSchema = createPrefixedIdSchema(
   PLATFORM_ID_PREFIXES.turn,
 );
 export type TurnId = z.infer<typeof TurnIdSchema>;
+
+export const DelegationIdSchema = createPrefixedIdSchema(
+  "DelegationId",
+  PLATFORM_ID_PREFIXES.delegation,
+);
+export type DelegationId = z.infer<typeof DelegationIdSchema>;
 
 export const ItemIdSchema = createPrefixedIdSchema(
   "ItemId",
@@ -202,6 +209,7 @@ export const PlatformIdSchemas = {
   RunId: RunIdSchema,
   RunAttemptId: RunAttemptIdSchema,
   TurnId: TurnIdSchema,
+  DelegationId: DelegationIdSchema,
   ItemId: ItemIdSchema,
   ToolCallId: ToolCallIdSchema,
   ToolCallBatchId: ToolCallBatchIdSchema,

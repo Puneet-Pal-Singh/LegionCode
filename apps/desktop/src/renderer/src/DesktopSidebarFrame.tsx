@@ -1,6 +1,6 @@
-import { Resizer } from "@legioncode/client-ui";
-import { FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Resizer, SubagentPanel, useSubagentWorkspace } from "@legioncode/client-ui";
+import { Bot, FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
 import type { DesktopSidebarTab } from "./useDesktopSidebarTabs";
 
@@ -10,7 +10,7 @@ const tools = [
   { id: "files", title: "Files", Icon: FolderOpen },
   { id: "changes", title: "Changes", Icon: FileDiff },
 ] as const;
-const tabIcons = { new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
+const tabIcons = { subagents: Bot, new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
 
 export type DesktopSidebarTools = Partial<Record<(typeof tools)[number]["id"], () => void>>;
 
@@ -24,13 +24,14 @@ export function DesktopSidebarFrame({
   onCloseTab: (id: string) => void;
   onAddTab: () => void;
   onResize?: (width: number) => void;
-  onClose?: () => void;
+  onClose?: (reason?: "thread-change") => void;
   onSearchFiles?: (query: string) => void;
   onOpenBrowser?: (url?: string) => void;
   actions: DesktopSidebarTools;
   visible?: boolean;
   children: (tab: DesktopSidebarTab, active: boolean) => ReactNode;
 }) {
+  const agentTab = tabs.some((tab) => tab.id === activeId && tab.kind === "subagents");
   const [expanded, setExpanded] = useState(false);
   const [dockHeight, setDockHeight] = useState(260);
   const [invalidAddressTab, setInvalidAddressTab] = useState<string | null>(null);
@@ -39,6 +40,14 @@ export function DesktopSidebarFrame({
   const tablist = useRef<HTMLDivElement>(null);
   const baseId = useId();
   const activeTabId = baseId + "-tab-" + activeId;
+
+  const agentRequest = useSubagentWorkspace()?.request;
+  useLayoutEffect(() => {
+    if (agentRequest !== 0 || !tabs.some((tab) => tab.kind === "subagents")) return;
+    if (agentTab) setExpanded(false);
+    onCloseTab("subagents");
+    if (visible && tabs.length === 1) onClose?.("thread-change");
+  }, [agentRequest, agentTab, tabs, visible, onCloseTab, onClose]);
 
   useEffect(() => {
     if (!visible) {
@@ -120,14 +129,16 @@ export function DesktopSidebarFrame({
         </button>
         <div className="desktop-sidebar-window-actions">
           <button type="button" className="desktop-sidebar-tab-action"
-            aria-label={expanded ? "Restore sidebar size" : "Expand right sidebar"}
-            title={expanded ? "Restore sidebar size" : "Expand sidebar"}
+            style={agentTab && expanded ? { width: "auto", paddingInline: 8, gap: 6, fontSize: 12, display: "flex" } : undefined}
+            aria-label={agentTab ? expanded ? "Exit full view" : "Enter full view" : expanded ? "Restore sidebar size" : "Expand right sidebar"}
+            title={expanded ? "Exit full view" : "Enter full view"}
             onClick={() => setExpanded((value) => !value)}>
             {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            {agentTab && expanded ? "Exit full view" : null}
           </button>
           {onClose ? (
             <button type="button" className="desktop-sidebar-tab-action" aria-label="Close right sidebar"
-              title="Close right sidebar" onClick={onClose}>
+              title="Close right sidebar" onClick={() => onClose()}>
               <PanelRight size={15} aria-hidden="true" />
             </button>
           ) : null}
@@ -147,7 +158,7 @@ export function DesktopSidebarFrame({
                 const measured = panel.current?.querySelector<HTMLElement>('[data-docked="true"]')?.offsetHeight ?? height;
                 return Math.max(120, measured + delta);
               })} /> : null}
-            {tab.kind === "new" ? active && (
+            {tab.kind === "subagents" ? <SubagentPanel visible={active && visible} /> : tab.kind === "new" ? active && (
               <div className="desktop-sidebar-launcher">
                 <form className="desktop-sidebar-search" onSubmit={(event) => {
                     event.preventDefault();

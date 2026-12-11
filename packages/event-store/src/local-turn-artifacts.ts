@@ -14,6 +14,7 @@ import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
 import { LocalTurnArtifactScopeSchema as ScopeSchema } from "./local-turn-artifact-scope.js";
 import { createLocalNativeSettlementAccess, LOCAL_NATIVE_SETTLEMENT_PREFIX, validateLocalNativeSettlementRecord } from "./local-native-settlement-record.js";
+import { LOCAL_CHILD_RESULT_ARTIFACT_PREFIX, validateChildResultArtifact } from "./local-child-result-artifact.js";
 import { createLocalReviewedCommitAccess } from "./local-reviewed-commit.js";
 
 const PREFIX = "turn_artifact_v1:";
@@ -237,6 +238,10 @@ export function validateLocalTurnArtifacts(database: Database.Database): void {
     .prepare("SELECT key, value FROM metadata WHERE substr(key, 1, ?) = ?")
     .all(PREFIX.length, PREFIX) as { key: string; value: string }[];
   for (const row of rows) {
+    if (row.key.startsWith(LOCAL_CHILD_RESULT_ARTIFACT_PREFIX)) {
+      validateChildResultArtifact(row.key, row.value);
+      continue;
+    }
     if (row.key.startsWith(LOCAL_NATIVE_SETTLEMENT_PREFIX)) {
       validateLocalNativeSettlementRecord(row.key, row.value);
       continue;

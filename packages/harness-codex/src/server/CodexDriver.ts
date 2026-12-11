@@ -26,8 +26,10 @@ import { initializeCodex } from "./initialize.js";
 import { CodexUsageReader } from "./CodexUsageReader.js";
 import { CodexNativeSession } from "./CodexNativeSession.js";
 import {
+  codexCompletedDelegation,
   codexEventPayload,
   codexItemId,
+  codexWaitDelegations,
   nativeIdentity,
 } from "./CodexEventMapper.js";
 import { codexQuestion } from "./CodexQuestionMapper.js";
@@ -239,6 +241,17 @@ export class CodexDriver implements HarnessDriver {
           : payload;
       await observe({ session, externalTurnId, payload: owned });
     };
+    const observedChildren = new Map<string, string>();
+    const receivedReports = new Set<string>();
+    const deferredCompletions = new Map<string, NonNullable<ReturnType<typeof codexCompletedDelegation>>>();
+    const updateKnownChild = async (delegation: NonNullable<ReturnType<typeof codexCompletedDelegation>>) => {
+      const { providerChildId, status } = delegation;
+      const previous = observedChildren.get(providerChildId);
+      if (previous === undefined || (previous === status && (!delegation.reportedReply || receivedReports.has(providerChildId)))) return;
+      await emit({ kind: "delegation_observed", delegation });
+      if (delegation.reportedReply) receivedReports.add(providerChildId);
+      observedChildren.set(providerChildId, status);
+    };
     const notification = (method: string, raw: unknown) => {
       try {
         if (authentication.observeNotification(method, raw)) return;
@@ -416,7 +429,40 @@ export class CodexDriver implements HarnessDriver {
             finalOutput += payload.text;
           }
         }
-        if (payload) await emit(payload);
+        if (payload?.kind === "delegation_observed") {
+          const { providerChildId, status } = payload.delegation;
+          if (!observedChildren.has(providerChildId) && observedChildren.size < 4096) {
+            await emit(payload);
+            observedChildren.set(providerChildId, status);
+            const deferred = deferredCompletions.get(providerChildId);
+            deferredCompletions.delete(providerChildId);
+            if (deferred && (status === "working" || status === "unknown"))
+              await updateKnownChild(deferred);
+          } else if (observedChildren.has(providerChildId) && payload.delegation.reportedAgentPath) {
+            // A spawn acknowledgement may precede the activity carrying the
+            // resolved model, effort and name. Never reopen a terminal child.
+            const previous = observedChildren.get(providerChildId);
+            if (previous === "working" || previous === "unknown") {
+              await emit(payload);
+              observedChildren.set(providerChildId, status);
+            }
+          }
+        } else if (payload) {
+          await emit(payload);
+        }
+        if (method === "item/completed" && !payload) {
+          const completion = codexCompletedDelegation(raw, selection.runAttemptId);
+          if (completion) {
+            const { providerChildId } = completion;
+            if (observedChildren.has(providerChildId)) {
+              await updateKnownChild(completion);
+            } else if (deferredCompletions.size < 256) {
+              deferredCompletions.set(providerChildId, completion);
+            }
+          }
+          for (const delegation of codexWaitDelegations(raw, selection.runAttemptId))
+            await updateKnownChild(delegation);
+        }
       });
     };
     const request = (raw: CodexServerRequest) => {
@@ -597,6 +643,11 @@ export class CodexDriver implements HarnessDriver {
         cwd: host.workspaceRoot,
         model: selection.modelId,
         modelProvider: this.options.modelProvider ?? "openai",
+        developerInstructions: [
+          "When your native subagents are available and the user and project allow it, delegate independent investigations in parallel if that materially helps the task.",
+          "Use short descriptive task names and keep simple or sequential work in the parent.",
+          "Respect all project instructions, permission and model limits. Check delegated findings before reporting them.",
+        ].join(" "),
         config: {
           sandbox_workspace_write: {
             writable_roots: [],

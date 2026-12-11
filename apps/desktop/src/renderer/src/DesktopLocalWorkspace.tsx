@@ -7,6 +7,7 @@ import {
   EnvironmentSummaryMenu,
   WorkspaceReviewControls,
   WorkspaceFrame,
+  SubagentWorkspace,
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
   useChatImageAttachmentDraft,
@@ -948,6 +949,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         environment={environment.status === "ready" ? undefined : environment}
         onEnvironmentRetry={() => void window.desktop.restartEnvironment()}
       >
+        <SubagentWorkspace scope={JSON.stringify([active, workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])}
+          show={() => setRightPanelOpen(true)}>
         <WorkspaceFrame
           className="desktop-workspace-frame"
           sidebarOpen={active && sidebarOpen}
@@ -1101,8 +1104,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                     : undefined
                 }
                 filesUnavailableReason="Local workspace file reads are unavailable in this environment."
-                onClose={() => {
-                  restoreRightPanelFocus.current = true;
+                onClose={(reason) => {
+                  restoreRightPanelFocus.current = reason !== "thread-change";
                   setRightPanelOpen(false);
                 }}
               />
@@ -1219,6 +1222,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           )}
           </WorkspaceSummaryLayout>
         </WorkspaceFrame>
+        </SubagentWorkspace>
       </ClientShell>
       {canBrowseWorktrees && worktreePickerScope === renderedThreadScope && workspace && appServerClient ? (
         <DesktopLinkedWorktreePicker

@@ -33,6 +33,8 @@ import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.
 import { cn } from "../classnames.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 import { getVisibleFocusTargets } from "../hooks/modal-focus.js";
+import { SubagentSummary } from "../conversation/workflow/SubagentPanel.js";
+import { useSubagentWorkspace } from "../conversation/workflow/SubagentWorkspace.js";
 import { useWorkspaceSummaryLayout } from "./WorkspaceSummaryLayout.js";
 import type { ChatImagePreview } from "../conversation/ChatImageGallery.js";
 
@@ -195,6 +197,7 @@ function EnvironmentPanel(
   };
   const actions = {
     ...props,
+    dismissSummary: props.onClose,
     onOpenChanges: props.onOpenChanges
       ? closeAfter(props.onOpenChanges)
       : undefined,
@@ -249,6 +252,7 @@ function EnvironmentPanelView({
 }
 
 interface EnvironmentActionsProps extends EnvironmentSummaryMenuProps {
+  dismissSummary: () => void;
   pullRequestLoading: boolean;
   onOpenBranch: () => void;
   branchTriggerRef: RefObject<HTMLButtonElement | null>;
@@ -276,14 +280,15 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
     props.pullRequestResult?.status === "unavailable" ||
     (props.pullRequestResult?.status === "available" &&
       props.pullRequestResult.pullRequests.length > 0);
+  const hasAgents = Boolean(useSubagentWorkspace()?.agents.length);
   const showSources =
     savedSources.status !== "ready" || savedSources.images.length > 0;
   const hasExecutionDetails = Boolean(
     props.commandExecution?.plan || props.commandExecution?.build,
   );
   const hasSummaryContent =
-    showPullRequests || showSources || hasExecutionDetails || hasEnvironmentActions;
-  const hasSummarySection = showPullRequests || showSources || hasExecutionDetails;
+    hasAgents || showPullRequests || showSources || hasExecutionDetails || hasEnvironmentActions;
+  const hasSummarySection = hasAgents || showPullRequests || showSources || hasExecutionDetails;
   return (
     <>
       {showPullRequests ? (
@@ -296,11 +301,17 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
           />
         </section>
       ) : null}
+      {hasAgents && (
+        <section aria-label="Subagents" className={cn("px-1 py-2", showPullRequests && "border-t border-zinc-700/70")}>
+          <SectionHeading>Subagents</SectionHeading>
+          <SubagentSummary dismiss={props.dismissSummary} />
+        </section>
+      )}
       {showSources ? (
         <div
           className={cn(
             "px-1 pb-2 pt-1",
-            showPullRequests && "border-t border-zinc-700/70",
+            (showPullRequests || hasAgents) && "border-t border-zinc-700/70",
           )}
         >
           <SourcesSummary
@@ -313,7 +324,7 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
         <div
           className={cn(
             "pt-1",
-            (showPullRequests || showSources) && "border-t border-zinc-700/70",
+            (hasAgents || showPullRequests || showSources) && "border-t border-zinc-700/70",
           )}
         >
           <LocalExecutionDetails commandExecution={props.commandExecution} />

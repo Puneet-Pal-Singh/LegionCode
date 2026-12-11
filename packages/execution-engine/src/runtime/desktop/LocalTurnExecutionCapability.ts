@@ -27,7 +27,13 @@ export interface LocalMutationLease {
 export type LocalQuiescentWorker = WorkerProtocolPort &
   Required<Pick<WorkerProtocolPort, "awaitQuiescence">>;
 
+export interface LocalCapturedDelegation {
+  readonly remember: (file: { path: string; content: string; bytes: number }) => void;
+  readonly execute: WorkerProtocolPort["executeTool"];
+}
+
 export interface LocalCapturedExecutionPorts {
+  readonly supportsDelegation?: boolean;
   readonly worker: LocalQuiescentWorker;
   /** Prove the original producers are pristine for the fresh baseline and
    * return the active authority signal to check at invocation. */
@@ -59,5 +65,6 @@ export type LocalTurnExecutionCapability<
         signal: AbortSignal,
         /** Same immutable per-attempt policy owner also supplied to RuntimeKernel. */
         toolAuthorization: ToolAuthorizationPort,
+        delegation?: LocalCapturedDelegation,
       ) => Promise<LocalCapturedExecutionPorts>;
     };

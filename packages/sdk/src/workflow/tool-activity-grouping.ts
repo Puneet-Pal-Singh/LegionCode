@@ -1,4 +1,5 @@
 import type {
+  WorkflowDelegation,
   WorkflowItem,
   WorkflowItemKind,
 } from "./turn-workflow-projection.js";
@@ -11,6 +12,7 @@ export interface ToolActivitySegment {
   readonly children: readonly WorkflowItem[];
   readonly familyLabels: readonly string[];
   readonly isActive: boolean;
+  readonly delegations?: readonly WorkflowDelegation[];
 }
 
 export interface ActiveWorkflowTraceProjection {
@@ -32,16 +34,54 @@ const HARD_BOUNDARY_KINDS: ReadonlySet<WorkflowItemKind> = new Set([
 export function groupToolActivity(
   items: readonly WorkflowItem[],
   turnDiff: TurnDiffPayload | null = null,
+  delegations: readonly WorkflowDelegation[] = [],
 ): readonly ToolActivitySegment[] {
   const segments: ToolActivitySegment[] = [];
   let current: ToolActivitySegment | null = null;
+  const pendingDelegations = [...delegations].sort(
+    (left, right) => left.firstSequence - right.firstSequence,
+  );
+  let delegationIndex = 0;
 
   for (const sourceItem of items) {
+    let delegation = pendingDelegations[delegationIndex];
+    while (delegation && delegation.firstSequence < sourceItem.sequence) {
+      appendDelegationSegment(segments, delegation);
+      current = null;
+      delegation = pendingDelegations[++delegationIndex];
+    }
     const item = enrichEditFromCanonicalTurnDiff(sourceItem, turnDiff);
     current = groupWorkflowItem(segments, current, item);
   }
+  for (const delegation of pendingDelegations.slice(delegationIndex)) {
+    appendDelegationSegment(segments, delegation);
+  }
 
   return segments;
+}
+
+function appendDelegationSegment(
+  segments: ToolActivitySegment[],
+  delegation: WorkflowDelegation,
+): void {
+  const previous = segments.at(-1);
+  const isActive = delegation.status === "working";
+  if (previous?.delegations) {
+    segments[segments.length - 1] = {
+      ...previous,
+      delegations: [...previous.delegations, delegation],
+      isActive: previous.isActive || isActive,
+    };
+    return;
+  }
+  segments.push({
+    key: `delegation:${delegation.delegationId}`,
+    reasoning: null,
+    children: [],
+    familyLabels: [],
+    isActive,
+    delegations: [delegation],
+  });
 }
 
 function groupWorkflowItem(
@@ -278,6 +318,18 @@ function getItemFamilyLabel(item: WorkflowItem): string {
 }
 
 export function buildSegmentTitle(segment: ToolActivitySegment): string {
+  if (segment.delegations) {
+    const counts = { failed: 0, interrupted: 0, working: 0, completed: 0, unknown: 0 };
+    for (const delegation of segment.delegations) counts[delegation.status] += 1;
+    return [
+      "Subagents",
+      counts.failed && `${counts.failed} failed`,
+      counts.interrupted && `${counts.interrupted} interrupted`,
+      counts.working && `${counts.working} working`,
+      counts.completed && `${counts.completed} done`,
+      counts.unknown && `${counts.unknown} unreported`,
+    ].filter(Boolean).join(" · ");
+  }
   if (segment.isActive) {
     const activeTool = segment.children.find(
       (item) => item.status === "active" && isToolItem(item),
@@ -303,9 +355,10 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
 export function buildActiveWorkflowTrace(
   segments: readonly ToolActivitySegment[],
 ): ActiveWorkflowTraceProjection {
-  const activeSegment = [...segments]
+  const lastActivity = [...segments]
     .reverse()
-    .find((segment) => segment.children.some(isActiveToolItem));
+    .find((segment) => segment.delegations || segment.children.some(isActiveToolItem));
+  const activeSegment = lastActivity?.delegations ? undefined : lastActivity;
   const currentSegments = collectCurrentTraceSegments(segments);
   // A permission request has its own history row, while its original tool
   // remains active until the tool's canonical completion event arrives.
@@ -372,6 +425,7 @@ function collectCurrentTraceSegments(
   const current: ToolActivitySegment[] = [];
   for (let index = segments.length - 1; index >= 0; index -= 1) {
     const segment = segments[index]!;
+    if (segment.delegations) break;
     if (
       segment.children.some(
         (item) => item.kind === "commentary" || item.kind === "reasoning",

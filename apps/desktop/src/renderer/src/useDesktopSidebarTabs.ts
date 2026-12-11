@@ -1,7 +1,8 @@
-import { useCallback, useState } from "react";
+import { useSubagentWorkspace } from "@legioncode/client-ui";
+import { useCallback, useEffect, useState } from "react";
 import { BROWSER_TAB_LIMIT } from "../../shared/desktop-browser";
 
-export type DesktopSidebarTabKind = "new" | "files" | "changes" | "terminal";
+export type DesktopSidebarTabKind = "new" | "files" | "changes" | "terminal" | "subagents";
 export type DesktopSidebarTab = { id: string; title: string } & (
   | { kind: DesktopSidebarTabKind }
   | { kind: "browser"; initialUrl?: string }
@@ -64,6 +65,10 @@ export function useDesktopSidebarTabs(showChanges = false) {
       };
     });
   }, []);
+  const agentRequest = useSubagentWorkspace()?.request;
+  useEffect(() => {
+    if (agentRequest) openTool({ id: "subagents", kind: "subagents", title: "Subagents" });
+  }, [agentRequest, openTool]);
   const renameTab = useCallback((id: string, title: string) => {
     setState((current) => {
       if (!current.tabs.some((tab) => tab.id === id && tab.title !== title)) return current;

@@ -7,14 +7,14 @@ import { z } from "zod";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
 import type Database from "better-sqlite3";
 import { EVENT_SCHEMA_VERSION, EventCursorSchema, type EventCursor, PlatformEventSchema, ThreadIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, type PlatformEvent } from "@repo/platform-protocol";
-import { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
+import { ThreadSchema, type Thread, TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
 import { LifecycleEventSchema, type LifecycleEvent } from "@repo/platform-protocol/lifecycle";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
 import type { AppendEventInput } from "./types.js";
 import { readLocalThreadActivity, readLocalThreadParents, readLocalThreadRuntimeSummary, type LocalThreadRuntimeScope } from "./local-thread-runtime-summary.js";
 import { RuntimeCredentialReferenceSchema, type RuntimeCredentialReference } from "@repo/platform-protocol/private/runtime-credential-reference";
-import { LocalTurnArtifactScopeSchema } from "./local-turn-artifact-scope.js";
+import { LocalTurnArtifactScopeSchema, type LocalTurnArtifactScope } from "./local-turn-artifact-scope.js";
 
 type AdmissionRow = {
   thread_id: string; request_id: string; workspace_id: string; run_id: string;
@@ -111,6 +111,20 @@ export class LocalTurnAdmissions {
     }
   }
 
+  createChildWithin(thread: Thread, admission: TurnAdmission, parent: LocalTurnArtifactScope) {
+    if (!this.database.inTransaction) throw new LocalPersistenceError("unavailable", "Child creation requires the admission transaction");
+    const credential = this.readCredentialAcquisition(parent);
+    if (!credential || admission.run.threadId !== thread.id || admission.run.mode !== "plan" ||
+        thread.userId !== parent.userId || thread.workspaceId !== parent.workspaceId)
+      throw new EventStoreError("idempotency_conflict", "Child admission must inherit its Native parent");
+    this.append({
+      threadId: thread.id, workspaceId: thread.workspaceId, runId: null, scopeType: "thread", scopeId: thread.id,
+      type: "thread.created", payload: { thread: ThreadSchema.parse(thread) }, idempotencyKey: `thread-created:${thread.id}`,
+      producer: { kind: "runtime_kernel", id: "local-subagent" }, schemaVersion: EVENT_SCHEMA_VERSION,
+    });
+    return this.admitWithin(admission, credential);
+  }
+
   admit(input: TurnAdmission, credentialAcquisition?: RuntimeCredentialReference | null, folderAnchor?: LocalFolderAnchor): { admission: TurnAdmission; newlyAdmitted: boolean } {
     return this.database.transaction(() => this.admitWithin(input, credentialAcquisition, folderAnchor)).immediate();
   }
@@ -161,6 +175,9 @@ export class LocalTurnAdmissions {
     if (credential && (isDelegated(candidate) || credential.providerId !== candidate.run.providerId))
       throw new EventStoreError("idempotency_conflict", "Credential reference does not match the Native admission");
     const prior = this.database.prepare("SELECT * FROM turn_admissions WHERE thread_id = ?").all(candidate.run.threadId) as AdmissionRow[];
+    if (prior.length && this.database.prepare(`SELECT 1 FROM events WHERE family='platform' AND stream_type='thread'
+        AND stream_id=? AND sequence=1 AND json_extract(event_json,'$.producer.id')='local-subagent'`).get(candidate.run.threadId))
+      throw new EventStoreError("idempotency_conflict", "An attached thread accepts only its original task");
     for (const row of prior) {
       const last = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1").get(row.turn_id) as { event_json: string } | undefined;
       const event = last ? LifecycleEventSchema.parse(JSON.parse(last.event_json)) : null;
@@ -260,6 +277,25 @@ export class LocalTurnAdmissions {
     TurnIdSchema.parse(turnId);
     const row = this.database.prepare("SELECT * FROM turn_admissions WHERE turn_id = ?").get(turnId) as AdmissionRow | undefined;
     return row ? this.reconstruct(row) : null;
+  }
+
+  /** Identity proof for a graph read whose exact scope was authorized by its caller. */
+  readGraphWorkerId(input: LocalTurnArtifactScope): string | null {
+    const scope = LocalTurnArtifactScopeSchema.parse(input);
+    const row = this.database.prepare(`SELECT * FROM turn_admissions
+      WHERE turn_id=? AND thread_id=? AND workspace_id=? AND run_id=? AND run_attempt_id=?`)
+      .get(scope.turnId, scope.threadId, scope.workspaceId, scope.runId, scope.runAttemptId) as AdmissionRow | undefined;
+    if (!row) return null;
+    try {
+      const admission = this.readCanonicalAdmission(row);
+      this.assertAdmissionFingerprint(row, admission);
+      const { run, turn, runAttemptId, userMessage } = admission;
+      if (run.userId !== scope.userId || run.workspaceId !== scope.workspaceId ||
+          run.threadId !== scope.threadId || run.id !== scope.runId ||
+          turn.id !== scope.turnId || runAttemptId !== scope.runAttemptId ||
+          userMessage.type !== "user_message" || isDelegated(admission)) return null;
+      return run.workerId;
+    } catch { throw corrupt("Admission index does not match canonical history"); }
   }
 
   /** Private exact-attempt metadata. A legacy NULL is not execution authority. */
@@ -444,20 +480,10 @@ export class LocalTurnAdmissions {
 
   private reconstruct(row: AdmissionRow): TurnAdmission {
     try {
-      const events = [row.run_event_id, row.turn_event_id, row.prompt_event_id].map((id) => {
-        const stored = this.database.prepare("SELECT event_json FROM events WHERE family = 'platform' AND event_id = ?").get(id) as { event_json: string } | undefined;
-        if (!stored) throw corrupt("Admission event reference is missing");
-        return PlatformEventSchema.parse(JSON.parse(stored.event_json));
-      });
-      const [run, turn, prompt] = events;
-      if (run?.type !== "run.created" || turn?.type !== "turn.started" || prompt?.type !== "item.completed") throw corrupt("Admission references have invalid event types");
-      if (events.some((event, index) => event.sequence !== index + 1 || event.threadId !== row.thread_id || event.workspaceId !== row.workspace_id
-        || event.runId !== row.run_id || event.scopeType !== "run" || event.scopeId !== row.run_id || event.producer.kind !== "runtime_kernel")) throw corrupt("Admission references have inconsistent identities");
-      const admission = TurnAdmissionSchema.parse({ clientRequestId: row.request_id, run: run.payload.run, turn: turn.payload.turn,
-        runAttemptId: row.run_attempt_id, userMessage: prompt.payload.item });
+      const admission = this.readCanonicalAdmission(row);
       const lifecycleRows = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ?").iterate(row.turn_id) as Iterable<{ event_json: string }>;
       for (const saved of lifecycleRows) this.assertLifecycleIdentity(LifecycleEventSchema.parse(JSON.parse(saved.event_json)));
-      if (admission.run.id !== row.run_id || admission.turn.id !== row.turn_id || admission.userMessage.id !== row.item_id || requestFingerprint(admission) !== row.fingerprint) throw corrupt("Admission fingerprint is inconsistent");
+      this.assertAdmissionFingerprint(row, admission);
       this.parseCredentialAcquisition(row, admission);
       const selectionReceipt = this.database.prepare("SELECT value FROM metadata WHERE key = ?")
         .get(nativeSelectionReceiptKey(row)) as { value: string } | undefined;
@@ -481,6 +507,24 @@ export class LocalTurnAdmissions {
       }
       return confirmed;
     } catch { throw corrupt("Admission index does not match canonical history"); }
+  }
+
+  private readCanonicalAdmission(row: AdmissionRow): TurnAdmission {
+    const events = [row.run_event_id, row.turn_event_id, row.prompt_event_id].map((id) => {
+      const stored = this.database.prepare("SELECT event_json FROM events WHERE family = 'platform' AND event_id = ?").get(id) as { event_json: string } | undefined;
+      if (!stored) throw corrupt("Admission event reference is missing");
+      return PlatformEventSchema.parse(JSON.parse(stored.event_json));
+    });
+    const [run, turn, prompt] = events;
+    if (run?.type !== "run.created" || turn?.type !== "turn.started" || prompt?.type !== "item.completed") throw corrupt("Admission references have invalid event types");
+    if (events.some((event, index) => event.sequence !== index + 1 || event.threadId !== row.thread_id || event.workspaceId !== row.workspace_id
+      || event.runId !== row.run_id || event.scopeType !== "run" || event.scopeId !== row.run_id || event.producer.kind !== "runtime_kernel")) throw corrupt("Admission references have inconsistent identities");
+    return TurnAdmissionSchema.parse({ clientRequestId: row.request_id, run: run.payload.run, turn: turn.payload.turn,
+      runAttemptId: row.run_attempt_id, userMessage: prompt.payload.item });
+  }
+
+  private assertAdmissionFingerprint(row: AdmissionRow, admission: TurnAdmission): void {
+    if (admission.run.id !== row.run_id || admission.turn.id !== row.turn_id || admission.userMessage.id !== row.item_id || requestFingerprint(admission) !== row.fingerprint) throw corrupt("Admission fingerprint is inconsistent");
   }
 
   private parseCredentialAcquisition(row: AdmissionRow, admission: TurnAdmission): Readonly<RuntimeCredentialReference> | null {

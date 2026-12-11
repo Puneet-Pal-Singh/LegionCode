@@ -16,6 +16,7 @@ import {
   HarnessActivityMeasuredPayloadSchema,
   HarnessProviderLimitNotifiedPayloadSchema,
   ItemIdSchema,
+  ObservedDelegationSchema,
   LeaseIdSchema,
   ProtocolErrorSchema,
   ProtocolTimestampSchema,
@@ -81,6 +82,13 @@ export const HarnessQuiescenceSchema = z.discriminatedUnion("status", [
 export type HarnessQuiescence = z.infer<typeof HarnessQuiescenceSchema>;
 
 export const HarnessObservationPayloadSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("delegation_observed"),
+      background: z.literal(true).optional(),
+      delegation: ObservedDelegationSchema,
+    })
+    .strict(),
   HarnessActivityMeasuredPayloadSchema.extend({
     kind: z.literal("activity_measurement"),
     background: z.literal(true).optional(),

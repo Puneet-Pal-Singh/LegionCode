@@ -1,18 +1,18 @@
 import { useEffect, useState } from "react";
 import {
-  type ToolActivitySegment,
   type TurnWorkflowProjection,
   type WorkflowItem,
 } from "@legioncode/sdk";
 
-export function useWorkflowClock(settled: boolean): number {
+export function useWorkflowClock(settled: boolean, intervalMs = 1_000): number {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     if (settled) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
     return () => window.clearInterval(timer);
-  }, [settled]);
+  }, [settled, intervalMs]);
 
   return now;
 }
@@ -27,6 +27,11 @@ export function formatTurnDuration(
   const start = Date.parse(startedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end)) return "0s";
   const seconds = Math.max(0, Math.round((end - start) / 1_000));
+  return formatElapsedTime(seconds);
+}
+
+export function formatElapsedTime(seconds: number): string {
+  if (seconds >= 3600) return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
   return seconds < 60
     ? `${seconds}s`
     : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
@@ -34,18 +39,24 @@ export function formatTurnDuration(
 
 export function resolveWorkflowTitle(
   projection: TurnWorkflowProjection,
-  segments: readonly ToolActivitySegment[],
   duration: string,
+  count = projection.delegations?.length ?? 0,
 ): string {
+  const subagents = count ? ` · ${count} ${count === 1 ? "subagent" : "subagents"}` : "";
   const terminal = projection.terminal;
   if (terminal) {
-    if (terminal.state === "completed") return `Worked for ${duration}`;
-    if (terminal.state === "interrupted") return `Stopped after ${duration}`;
-    return `Failed after ${duration}`;
+    if (terminal.state === "completed") return `Worked for ${duration}${subagents}`;
+    if (terminal.state === "interrupted") return `Stopped after ${duration}${subagents}`;
+    return `Failed after ${duration}${subagents}`;
   }
 
-  void segments;
-  return `Working for ${duration}`;
+  return `Working for ${duration}${subagents}`;
+}
+
+// Delegated tasks have one inspector per turn, including when a follow-up
+// splits the ordinary tool history around a user message.
+export function withoutSubagentTools(items: readonly WorkflowItem[]) {
+  return items.filter((item) => item.toolName !== "subagent_spawn" && item.toolName !== "subagent_wait");
 }
 
 export function itemDisplayText(item: WorkflowItem): string | null {

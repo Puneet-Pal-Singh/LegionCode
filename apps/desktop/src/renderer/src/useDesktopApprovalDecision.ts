@@ -2,13 +2,19 @@ import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
 import type { SubmitLifecycleApprovalRequest, TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useRef, useState } from "react";
 
+export interface ApprovalTarget {
+  turn: Pick<TurnAdmission["turn"], "id" | "threadId">;
+  run: Pick<TurnAdmission["run"], "userId">;
+  runAttemptId: TurnAdmission["runAttemptId"];
+}
+
 type Decision = SubmitLifecycleApprovalRequest["decision"];
 type GrantScope = SubmitLifecycleApprovalRequest["grantScope"];
 
 /** Only command delivery is local state; canonical replay closes the request. */
 export function useDesktopApprovalDecision(
   client: AppServerClient,
-  admission: TurnAdmission,
+  admission: ApprovalTarget,
   projection: LifecycleProjection,
   refresh: () => void,
 ) {

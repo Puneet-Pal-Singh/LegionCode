@@ -1,0 +1,25 @@
+import { z } from "zod";
+
+export const LOCAL_SUBAGENT_ROLES = {
+  explore: { name: "Explorer", description: "Trace code and find evidence" },
+  review: { name: "Reviewer", description: "Find bugs and edge cases" },
+  plan: { name: "Planner", description: "Compare options and outline steps" },
+} as const;
+
+export type LocalSubagentRole = keyof typeof LOCAL_SUBAGENT_ROLES;
+
+const SOURCE = /\.(?:[cm]?[jt]sx?|py|go|rs|java|c|cpp|h|swift|kt|rb|php|css|scss|vue|svelte|html|md|sql|toml|json)$/iu;
+const PRIVATE = /(?:^|\/)(?:\.|node_modules\/)|(?:secret|credential|private[-_]?key|password|token[s]?\.)/iu;
+
+export function isSubagentSource(path: string) {
+  return /^[\w./-]+$/u.test(path) && SOURCE.test(path) && !PRIVATE.test(path) &&
+    !path.startsWith("/") && !path.includes("//");
+}
+
+export const LocalSubagentAssignmentSchema = z.object({
+  role: z.enum(["explore", "review", "plan"]),
+  title: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/u),
+  task: z.string().trim().min(1).max(2000),
+}).strict();
+
+export type LocalSubagentAssignment = z.infer<typeof LocalSubagentAssignmentSchema>;

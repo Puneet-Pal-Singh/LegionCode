@@ -2,7 +2,7 @@ import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrows
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, ComposerWorkspaceBar,
   ConversationHero, EnvironmentSummaryMenu, PickerModal, ThreadSidebar,
-  WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
+  SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft,
 } from "@legioncode/client-ui";
@@ -262,6 +262,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
 
   return <>
     <ClientShell>
+      <SubagentWorkspace scope={JSON.stringify([active, accountKey, session?.id])} show={() => setRightOpen(true)}>
       <WorkspaceFrame className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
         sidebar={<ThreadSidebar model={sidebarModel} visible={active && sidebarOpen} width={320}
@@ -367,6 +368,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           </div>
         </WorkspaceSummaryLayout>
       </WorkspaceFrame>
+      </SubagentWorkspace>
     </ClientShell>
     {active && pickerOpen && metadataClient && binding ? <PickerModal>
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}

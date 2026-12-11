@@ -11,6 +11,9 @@ import { readLocalPlatformThreadActivity, type LocalThreadRuntimeScope, type Loc
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { LocalHarnessControlPlane, LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "./local/harness-control-plane.js";
 import { LocalHarnessObservationCommitPort } from "./local/harness-observation-port.js";
+import { LocalChildResults } from "./local-child-results.js";
+export type { LocalChildResultArtifact, LocalChildResultBinding, LocalChildResultInput } from "./local-child-result-types.js";
+export type { LocalTurnArtifactScope } from "./local-turn-artifact-scope.js";
 import type { StoredHarnessSelection } from "./local/harness-bindings.js";
 import { initializeLocalHarnessBindings, validateLocalHarnessBindings, HarnessPersistenceError, LocalHarnessBindingRepository, type HarnessBindingRepository } from "./local/harness-bindings.js";
 import Database from "better-sqlite3";
@@ -110,6 +113,7 @@ type EventRow = {
 export class LocalPersistence {
   readonly events: EventStore & { listAll(): Promise<readonly PlatformEvent[]> };
   readonly lifecycleEvents: LifecycleEventStore;
+  readonly childResults: LocalChildResults;
   readonly threadInputs: ThreadInputRepository & {
     reserveQueuedStart(input: LocalQueuedInputStart): Promise<ReturnType<LocalThreadInputRepository["reserveQueuedStart"]>>;
     readForMedia: LocalThreadInputRepository["readForMedia"];
@@ -255,6 +259,13 @@ export class LocalPersistence {
       const inputs = new LocalThreadInputRepository(this.database, admissions, (input) => this.appendPlatformWithin(input));
       inputs.initialize();
       this.inputQueue = inputs;
+      this.childResults = new LocalChildResults(
+        this.database, admissions, inputs,
+        (event, bindingId) => this.appendLifecycleWithin(event, bindingId),
+        async (input) => this.replayLifecycle(input),
+        (operation) => this.guardStorage(operation),
+      );
+      this.childResults.initialize();
       this.readThreadUserHistory = async (input) => this.guardStorage(() => readLocalThreadUserHistory(this.database, admissions, inputs, input));
       this.threadInputs = {
         enqueue: (input) => this.guardThreadInputStorage(() => inputs.enqueue(input)),
@@ -364,6 +375,7 @@ export class LocalPersistence {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.childResults.closeWaits();
     this.database.close();
   }
 
@@ -572,15 +584,20 @@ export class LocalPersistence {
   }
 
   private appendLifecycle(event: LifecycleEvent): LifecycleEvent {
-    return this.guardStorage(() => this.database.transaction(() => this.appendLifecycleWithin(event)).immediate());
+    const appended = this.guardStorage(() => this.database.transaction(() => this.appendLifecycleWithin(event)).immediate());
+    this.childResults.wakeCommittedLifecycle([appended]);
+    return appended;
   }
 
   private appendLifecycleBatch(events: readonly LifecycleEvent[]): readonly LifecycleEvent[] {
-    return this.guardStorage(() => this.database.transaction(() => events.map((event) => this.appendLifecycleWithin(event))).immediate());
+    const appended = this.guardStorage(() => this.database.transaction(() => events.map((event) => this.appendLifecycleWithin(event))).immediate());
+    this.childResults.wakeCommittedLifecycle(appended);
+    return appended;
   }
 
-  private appendLifecycleWithin(input: LifecycleEvent): LifecycleEvent {
+  private appendLifecycleWithin(input: LifecycleEvent, childResultBindingId?: string): LifecycleEvent {
     const event = parseLifecycleEvent(input);
+    this.childResults.assertLifecycleOwnerWithin(event, childResultBindingId);
     this.admissions?.assertLifecycleIdentity(event);
     const fingerprint = createStableEventFingerprint(event);
     const existing = this.database.prepare(`
@@ -591,8 +608,11 @@ export class LocalPersistence {
       if (existing.fingerprint !== fingerprint) {
         throw new EventStoreError("idempotency_conflict", "Lifecycle idempotency key was already used for a different event");
       }
-      return parseStoredLifecycleEvent(existing.event_json);
+      const stored = parseStoredLifecycleEvent(existing.event_json);
+      this.childResults.projectWaitSettlementWithin(stored, true);
+      return stored;
     }
+    this.childResults.assertProviderSuccessAllowedWithin(event);
     const stream = this.database.prepare(`
       SELECT thread_id, sequence, event_json FROM events
       WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ?
@@ -615,6 +635,8 @@ export class LocalPersistence {
       fingerprint, event,
     });
     this.inputQueue?.projectLifecycleWithin(event);
+    this.childResults.projectWaitSettlementWithin(event);
+    this.childResults.projectChildGraphWithin(event);
     return event;
   }
 

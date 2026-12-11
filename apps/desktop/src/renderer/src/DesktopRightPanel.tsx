@@ -52,7 +52,7 @@ export interface DesktopRightPanelProps {
   };
   filesUnavailableReason: string;
   visible: boolean;
-  onClose: () => void;
+  onClose: (reason?: "thread-change") => void;
   onShow: () => void;
   onResize?: (width: number) => void;
   changesRequestId?: number;

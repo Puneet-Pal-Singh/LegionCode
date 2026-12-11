@@ -167,7 +167,8 @@ export async function prepareLocalCapturedExecution(
           input.workspace.workspaceId !== expected.workspaceId ||
           input.workspace.runId !== expected.runId ||
           input.workspace.filesystemRoot !== binding.filesystemRoot ||
-          !tools[input.toolCall.toolName]
+          (!tools[input.toolCall.toolName] && !(supplied.supportsDelegation &&
+            (input.toolCall.toolName === "subagent_spawn" || input.toolCall.toolName === "subagent_wait")))
         ) {
           throw new RuntimeKernelError(
             "invalid_turn_identity",

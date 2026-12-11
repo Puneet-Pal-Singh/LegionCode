@@ -1,4 +1,9 @@
-import type { HarnessSelection, ToolCallId } from "@repo/platform-protocol";
+import {
+  observedDelegationIdentityInput,
+  type HarnessSelection,
+  type ObservedDelegation,
+  type ToolCallId,
+} from "@repo/platform-protocol";
 import {
   HarnessCommitAckSchema,
   HarnessObservationPayloadSchema,
@@ -236,6 +241,14 @@ export class HarnessObservationIngestor {
       this.reject("External turn identity changed");
     const payload = observation.payload;
     if (
+      payload.kind === "delegation_observed" &&
+      (payload.delegation.provider !== selection.harness ||
+        payload.delegation.providerChildId === session.externalSessionId ||
+        !(await this.matchesDelegationIdentity(payload.delegation)))
+    ) {
+      this.reject("Delegation observation does not match its admitted parent harness");
+    }
+    if (
       payload.kind === "approval_requested" ||
       payload.kind === "user_input_requested"
     ) {
@@ -344,6 +357,9 @@ export class HarnessObservationIngestor {
           case "provider_limit":
             await draft.recordHarnessProviderLimit({ notification: payload.notification });
             break;
+          case "delegation_observed":
+            await draft.recordObservedDelegation(payload.delegation);
+            break;
           case "usage":
             await draft.updateUsage(payload.usage);
             break;
@@ -394,6 +410,23 @@ export class HarnessObservationIngestor {
       }
     }
     return ack;
+  }
+
+  private async matchesDelegationIdentity(
+    delegation: ObservedDelegation,
+  ): Promise<boolean> {
+    const input = observedDelegationIdentityInput(
+      delegation.provider,
+      this.options.session.runAttemptId,
+      delegation.providerChildId,
+    );
+    const digest = await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(input),
+    );
+    const hex = Array.from(
+      new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    return delegation.delegationId === `dlg_${hex}`;
   }
 
   private notifyRequest(request: Approval | UserInput): void {

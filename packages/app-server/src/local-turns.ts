@@ -62,6 +62,7 @@ import {
 /** Runtime objects and ports only; this host never produces lifecycle events. */
 export type LocalTurnExecutor = {
   execute(admission: TurnAdmission): Promise<unknown>;
+  child?(turnId: TurnId): Pick<LocalTurnExecutor, "interrupt" | "resolveApproval"> | undefined;
   /** Frozen admitted model capability; never rediscovered during Steer. */
   readonly supportsImageInput?: boolean;
   /** True only after physical quiescence and canonical terminal/capture settlement. */
@@ -133,7 +134,7 @@ export class LocalTurnService {
       lifecycleEvents: options.persistence.lifecycleEvents,
       threads: options.threads,
       resolveApproval: (turnId, approvalId, resolution) =>
-        this.requireExecutor(turnId).resolveApproval(
+        this.requireControl(turnId).resolveApproval(
           turnId,
           approvalId,
           resolution,
@@ -144,7 +145,7 @@ export class LocalTurnService {
       lifecycleEvents: options.persistence.lifecycleEvents,
       executor: {
         interrupt: (turnId, reason) =>
-          this.requireExecutor(turnId).interrupt(turnId, reason),
+          this.requireControl(turnId).interrupt(turnId, reason),
       },
     });
     this.resources = new LocalTurnResources({
@@ -612,6 +613,12 @@ export class LocalTurnService {
 
   private requireExecutor(turnId: TurnId): LocalTurnExecutor {
     const executor = this.resources.getExecutor(turnId);
+    if (!executor) throw new LocalInterruptionAttemptNotActiveError();
+    return executor;
+  }
+
+  private requireControl(turnId: TurnId): Pick<LocalTurnExecutor, "interrupt" | "resolveApproval"> {
+    const executor = this.resources.getExecutor(turnId) ?? this.resources.getChildExecutor(turnId);
     if (!executor) throw new LocalInterruptionAttemptNotActiveError();
     return executor;
   }

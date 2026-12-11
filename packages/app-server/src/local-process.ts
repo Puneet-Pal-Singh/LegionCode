@@ -31,6 +31,7 @@ import { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
 import type { LocalReviewedCommitExport } from "./local-reviewed-commit-export.js";
 import { LocalChatMediaStore } from "./local-chat-media-store.js";
 import { LocalChatMediaReads } from "./local-chat-media-reads.js";
+import { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
 import { LocalLifecycleReplay } from "./local-lifecycle-replay.js";
 import type { LocalTurnMediaPort } from "./local-turn-media.js";
 
@@ -66,7 +67,7 @@ export type LocalAppServerCompositionOptions = {
   createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
   createWorkspaceFilesService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceFilesService"]>;
   createWorkspaceGitReadsService?(workspaces: LocalWorkspaceService, grants: WorktreeGrantReads): NonNullable<AppServerComposition["localWorkspaceGitReadsService"]> & LocalShutdownOwner;
-  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "threadInputs">, media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>): LocalTurnRuntime;
+  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "threadInputs" | "childResults">, media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>): LocalTurnRuntime;
   createArtifactCommitService?(input: {
     persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "workspaceGrants">;
     workspaces: LocalWorkspaceService;
@@ -290,6 +291,7 @@ async function handleRequest(
     authorization: request.headers.authorization,
     contentType: request.headers["content-type"],
   };
+  const lifecycleReplay = new LocalLifecycleReplay(persistence, threadService);
   const composition = {
     environment: "local" as const,
     serverId: "legioncode-local",
@@ -314,7 +316,8 @@ async function handleRequest(
       },
     } : undefined,
     threadService,
-    localLifecycleReplayService: new LocalLifecycleReplay(persistence, threadService),
+    localSubagentGraphReadsService: new LocalSubagentGraphReads(workspaceService, persistence.childResults, lifecycleReplay),
+    localLifecycleReplayService: lifecycleReplay,
   };
   const boundaryFailure = validateAppServerHttpBoundary(baseInput, composition);
   if (boundaryFailure) {

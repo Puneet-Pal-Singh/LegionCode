@@ -1,3 +1,4 @@
+export { LOCAL_SUBAGENT_ROLES, isSubagentSource, LocalSubagentAssignmentSchema, type LocalSubagentAssignment, type LocalSubagentRole } from "./local-subagents.js";
 export {
   LocalTurnConfigurationSchema,
   LocalTurnConfigurationOptionsSchema,
@@ -697,3 +698,6 @@ export {
   type UserInputRequest,
   type UserInputResponse,
 } from "./questions.js";
+
+export { DelegationIdSchema, type DelegationId } from "./ids.js";
+export { ObservedDelegationSchema, observedDelegationIdentityInput, type ObservedDelegation } from "./delegation.js";

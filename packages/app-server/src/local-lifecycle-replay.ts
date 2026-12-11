@@ -12,20 +12,28 @@ import {
 import { LocalThreadNotFoundError, type LocalThreadService } from "./local-threads.js";
 import { AppServerOperationError } from "./server.js";
 
-const replayFrameBytes = appServerJsonByteLength({
-  protocolVersion: APP_SERVER_PROTOCOL_VERSION, method: "turn/lifecycleEvents", ok: true, result: null,
-}) - appServerJsonByteLength(null);
+type ReplayMethod = "turn/lifecycleEvents" | "turn/subagentLifecycleEvents";
+type ReplayScope = { validate(event: LifecycleEvent): void; reauthorize(): Promise<void> };
+
+function replayFrameBytes(method: ReplayMethod): number {
+  return appServerJsonByteLength({
+    protocolVersion: APP_SERVER_PROTOCOL_VERSION, method, ok: true, result: null,
+  }) - appServerJsonByteLength(null);
+}
 
 /** Reads the existing immutable stream; byte references never become events. */
 export class LocalLifecycleReplay {
   constructor(private readonly persistence: LocalPersistence, private readonly threads: LocalThreadService) {}
 
   async replayLifecycleEvents(params: ReplayLifecycleEventsRequest) {
-    const scope = await this.authorize(params);
+    return this.replayScoped(params, await this.authorize(params), "turn/lifecycleEvents");
+  }
+
+  async replayScoped(params: ReplayLifecycleEventsRequest, scope: ReplayScope, method: ReplayMethod) {
     try {
       const page = await this.persistence.lifecycleEvents.replay({
         turnId: params.turnId, afterSequence: params.afterSequence ?? null,
-        limit: params.limit ?? 1_000, maxBytes: APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES - replayFrameBytes,
+        limit: params.limit ?? 1_000, maxBytes: APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES - replayFrameBytes(method),
       });
       page.events.forEach(scope.validate);
       await scope.reauthorize();
@@ -43,7 +51,10 @@ export class LocalLifecycleReplay {
   }
 
   async readLifecycleEventChunk(params: ReadLifecycleEventChunkRequest) {
-    const scope = await this.authorize(params);
+    return this.readChunkScoped(params, await this.authorize(params));
+  }
+
+  async readChunkScoped(params: ReadLifecycleEventChunkRequest, scope: ReplayScope) {
     if (params.sequence < 1) {
       throw new AppServerOperationError(400, "invalid_request", "Lifecycle event sequence must be positive");
     }

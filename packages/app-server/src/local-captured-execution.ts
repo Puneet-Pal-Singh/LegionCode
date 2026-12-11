@@ -20,6 +20,7 @@ import { getCodingCoreToolRegistry } from "@legioncode/execution-engine/runtime/
 import type { LocalTurnAttemptIdentity } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtime/desktop/LocalTurnPreparationFailure";
 import type {
+  LocalCapturedDelegation,
   LocalTurnExecutionCapability,
   LocalQuiescentWorker,
 } from "@legioncode/execution-engine/runtime/desktop/LocalTurnExecutionCapability";
@@ -102,6 +103,7 @@ export function createLocalCapturedExecutionCapability(
       binding: LocalWorkspaceExecutionBinding,
       signal: AbortSignal,
       toolAuthorization: ToolAuthorizationPort,
+      delegation?: LocalCapturedDelegation,
     ) {
       if (!toolAuthorization?.authorize) {
         throw new Error("Captured file execution requires the canonical tool authorizer");
@@ -255,10 +257,14 @@ export function createLocalCapturedExecutionCapability(
           createNativeReadExecutionService({
             attempt,
             binding: workerBinding,
-            readFile: filesystem.readFile.bind(filesystem),
+            readFile: async (input) => {
+              const file = await filesystem.readFile(input);
+              if (!input.signal.aborted && file.path === input.path) delegation?.remember(file);
+              return file;
+            },
             listDirectory: filesystem.listDirectory.bind(filesystem),
           }),
-          attempt.threadId,
+          attempt.threadId, undefined, undefined, delegation?.execute,
         );
         const files = new LocalGuardedFileWorker({
           admission,
@@ -294,6 +300,8 @@ export function createLocalCapturedExecutionCapability(
             tool: Parameters<LocalQuiescentWorker["executeTool"]>[0],
           ) {
             switch (tool.toolCall.toolName) {
+              case "subagent_spawn":
+              case "subagent_wait":
               case "read_file":
               case "list_files":
                 return reader.executeTool(tool);
@@ -345,6 +353,7 @@ export function createLocalCapturedExecutionCapability(
         );
         return {
           worker,
+          supportsDelegation: Boolean(delegation),
           async proveStartCapture(identity) {
             const request = { turnId: attempt.turnId, timeoutMs: 500 };
             const closed = await Promise.all(
