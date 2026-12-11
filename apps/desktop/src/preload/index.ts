@@ -29,6 +29,9 @@ import {
   HostedAgentsOpenResultSchema,
   INSTALLED_HARNESSES_CHANNEL,
   InstalledDesktopHarnessSchema,
+  LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
+  DesktopLocalCodexConnectionRequestSchema,
+  DesktopLocalCodexConnectionResultSchema,
   CODEX_RUNTIME_PREPARE_CHANNEL,
   DesktopCodexRuntimePreparationSchema,
   WORKSPACE_OPEN_FILE_CHANNEL,
@@ -173,6 +176,19 @@ const desktopApi: DesktopApi = {
   listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
     .max(InstalledDesktopHarnessSchema.options.length)
     .parse(await ipcRenderer.invoke(INSTALLED_HARNESSES_CHANNEL)),
+  saveLocalCodexConnection: async (input) => {
+    const scope = DesktopLocalCodexConnectionRequestSchema.parse(input);
+    const result = DesktopLocalCodexConnectionResultSchema.parse(
+      await ipcRenderer.invoke(LOCAL_CODEX_CONNECTION_SAVE_CHANNEL, scope),
+    );
+    if (result.state === "saved" && (
+      result.instance.workspaceId !== scope.workspaceId ||
+      result.instance.environmentId !== scope.environmentId
+    )) {
+      throw new Error("Saved Codex connection belongs to a different workspace");
+    }
+    return result;
+  },
   prepareCodexRuntime: async () => DesktopCodexRuntimePreparationSchema.parse(
     await ipcRenderer.invoke(CODEX_RUNTIME_PREPARE_CHANNEL),
   ),

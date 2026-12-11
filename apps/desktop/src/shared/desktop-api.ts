@@ -5,7 +5,13 @@ import { z } from "zod";
 import { BYOKConnectRequestSchema, ProviderIdSchema } from "@repo/shared-types";
 import { LocalWorkspaceReadFileParamsSchema, type AppServerRequest } from "@legioncode/app-server/protocol";
 import type { LocalAppServerMessage } from "@legioncode/app-server/local-process";
-import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
+import {
+  HarnessInstanceStatusSchema,
+  HarnessStatusRequestSchema,
+  ProtocolTimestampSchema,
+  WorkspaceIdSchema,
+  type AppServerEnvironmentSnapshot,
+} from "@repo/platform-protocol";
 import type { HostedAccountCommand, HostedAccountSnapshot } from "./hosted-account";
 import type { HostedRequest, HostedRequestResult, HostedResponseMetadata } from "./hosted-request";
 import type { NativeHostBrokerConfiguration } from "./native-host-broker-config";
@@ -24,6 +30,7 @@ export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSc
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
 export const INSTALLED_HARNESSES_CHANNEL = "desktop:list-installed-harnesses";
+export const LOCAL_CODEX_CONNECTION_SAVE_CHANNEL = "desktop:save-local-codex-connection";
 export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
 export const WORKSPACE_OPEN_REQUESTED_CHANNEL = "desktop:open-workspace-requested";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
@@ -47,6 +54,26 @@ export const DesktopCodexSignInStatusSchema = z.union([
 ]);
 
 export type DesktopCodexSignInStatus = z.infer<typeof DesktopCodexSignInStatusSchema>;
+
+// A reference to the signed-in standalone CLI profile, never a credential.
+export const LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID = "desktop-local-codex-chatgpt-v1";
+export const DesktopLocalCodexConnectionRequestSchema = HarnessStatusRequestSchema.extend({
+  grantedAt: ProtocolTimestampSchema,
+}).strict().refine(({ workspaceId }) => WorkspaceIdSchema.safeParse(workspaceId).success);
+export type DesktopLocalCodexConnectionRequest = z.infer<typeof DesktopLocalCodexConnectionRequestSchema>;
+
+export const DesktopLocalCodexConnectionResultSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("saved"),
+    instance: HarnessInstanceStatusSchema.refine((instance) =>
+      instance.harness === "codex" && instance.connectionId === LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
+    ),
+  }).strict(),
+  z.object({ state: z.literal("sign_in_required"), signIn: DesktopCodexSignInStatusSchema }).strict(),
+  z.object({ state: z.literal("workspace_changed") }).strict(),
+  z.object({ state: z.literal("unavailable") }).strict(),
+]);
+export type DesktopLocalCodexConnectionResult = z.infer<typeof DesktopLocalCodexConnectionResultSchema>;
 
 export const DesktopCodexRuntimePreparationSchema = z.union([
   z.object({ state: z.enum(["unsupported", "unavailable"]) }).strict(),
@@ -114,6 +141,7 @@ export type DesktopApi = {
   pickWorkspace(): Promise<WorkspaceSelection | null>;
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
+  saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
   hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;

@@ -25,6 +25,8 @@ import {
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
   INSTALLED_HARNESSES_CHANNEL,
+  LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
+  DesktopLocalCodexConnectionRequestSchema,
   CODEX_RUNTIME_PREPARE_CHANNEL,
   WORKSPACE_OPEN_FILE_CHANNEL,
   DesktopOpenWorkspaceFileSchema,
@@ -42,6 +44,7 @@ import { DesktopProviderCredentialStore } from "./desktop-provider-credential-st
 import { prepareLocalCodexRuntime } from "./local-codex-runtime";
 import { listInstalledHarnesses } from "./installed-harnesses";
 import { readLocalCodexSignIn } from "./local-codex-sign-in";
+import { saveLocalCodexConnection } from "./local-codex-connection";
 import { LocalPublicationController } from "./local-publication-controller";
 import { LocalPublicationCredentials } from "./local-publication-credentials";
 import { DesktopLocalPublicationCommandSchema } from "../shared/local-publication";
@@ -64,6 +67,7 @@ const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
 let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
+let workspaceGrantTail = Promise.resolve();
 let hostedAccount: DesktopHostedAccount | null = null;
 let hostedAppServer: DesktopHostedAppServer | null = null;
 const localAppServer = new LocalAppServerSupervisor(
@@ -270,6 +274,44 @@ handleNativeInvoke(INSTALLED_HARNESSES_CHANNEL, () =>
   listInstalledHarnesses(app.getPath("home")),
 );
 
+function readVerifiedCodexSignIn() {
+  if (isQuitting || shutdownPromise) throw new Error("Cannot check Codex sign-in during shutdown");
+  codexSignInRead ??= readLocalCodexSignIn(
+    app.getPath("home"), app.getPath("userData"),
+  ).finally(() => {
+    codexSignInRead = null;
+  });
+  return codexSignInRead;
+}
+
+// The verified save must see the same grant through SQLite setup. Desktop
+// grant mutations share this queue, while the independent CLI read stays outside it.
+function withCurrentWorkspace<T>(operation: () => Promise<T>): Promise<T> {
+  const result = workspaceGrantTail.then(operation);
+  workspaceGrantTail = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+handleNativeInvoke(LOCAL_CODEX_CONNECTION_SAVE_CHANNEL, async (event, input) => {
+  const scope = DesktopLocalCodexConnectionRequestSchema.parse(input);
+  if (process.platform !== "darwin") return { state: "unavailable" } as const;
+  const generation = environmentGeneration;
+  const result = await saveLocalCodexConnection(scope, {
+    request: (request) => localAppServer.request(request),
+    readSignIn: readVerifiedCodexSignIn,
+    isCurrent: () => {
+      assertTrustedDesktopFrame(event);
+      return !isQuitting && !shutdownPromise && generation === environmentGeneration &&
+        localAppServer.getEnvironment().status === "ready";
+    },
+    withCurrentWorkspace,
+  });
+  assertTrustedDesktopFrame(event);
+  if (isQuitting || shutdownPromise || generation !== environmentGeneration)
+    return { state: "workspace_changed" } as const;
+  return result;
+});
+
 handleNativeInvoke(CODEX_RUNTIME_PREPARE_CHANNEL, async (event) => {
   if (shutdownPromise || isQuitting) throw new Error("Desktop is closing");
   if (!codexPreparation) {
@@ -288,13 +330,7 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   if (!parsedCommand.success) throw new Error("Provider credential request was rejected");
   const command = parsedCommand.data;
   if (command.operation === "codex-sign-in-status") {
-    if (isQuitting) throw new Error("Cannot check Codex sign-in during shutdown");
-    codexSignInRead ??= readLocalCodexSignIn(
-      app.getPath("home"), app.getPath("userData"),
-    ).finally(() => {
-      codexSignInRead = null;
-    });
-    const codexSignIn = await codexSignInRead;
+    const codexSignIn = await readVerifiedCodexSignIn();
     assertTrustedDesktopFrame(event);
     return { codexSignIn };
   }
@@ -346,8 +382,15 @@ handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
   }
 
   try {
+    const dispatch = () => {
+      assertTrustedDesktopFrame(event);
+      return localAppServer.request(request);
+    };
+    const mutatesWorkspaceGrant = request.method === "workspace/grant" ||
+      request.method === "workspace/selectGrant" || request.method === "workspace/revoke" ||
+      request.method === "workspace/forgetLocalProject";
     const response = AppServerResponseSchema.parse(
-      await localAppServer.request(request),
+      await (mutatesWorkspaceGrant ? withCurrentWorkspace(dispatch) : dispatch()),
     );
     if (response.method !== request.method) {
       throw new Error("Response method did not match request");
