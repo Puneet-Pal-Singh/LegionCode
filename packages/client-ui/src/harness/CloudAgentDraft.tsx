@@ -1,4 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { HandoffMessage } from "@legioncode/sdk";
+import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
 import type {
   HarnessGenerateRequest, HarnessGenerateResponse, HarnessModelsRequest, HarnessModelsResponse,
 } from "@repo/platform-protocol";
@@ -8,40 +10,77 @@ import { harnessControlClass } from "./HarnessConnectionSetup.js";
 export interface DraftTarget {
   scope: HarnessModelsRequest;
   label: string;
+  agent?: string;
   models: HarnessModelsResponse["models"];
 }
 
-type DraftState = { state: "idle" | "pending" | "error" } | { state: "complete"; output: string };
+type DraftState = { state: "idle" | "pending" | "error" | "stopped" } | { state: "complete"; output: string; history: HandoffMessage[] };
 
-export function CloudAgentDraft({ target, generate, repositoryClient, onClose, initialPrompt = "", onBusy }: {
+export function CloudAgentDraft({ target, generate, repositoryClient, onClose, initialPrompt = "", initialHistory = [], onBusy, onTransfer, onReturn }: {
   initialPrompt?: string;
+  initialHistory?: readonly HandoffMessage[];
+  onTransfer?: (history: readonly HandoffMessage[], prompt: string) => void;
+  onReturn?: (proposal: string) => boolean;
   onBusy?: (busy: boolean) => void;
   repositoryClient: Partial<RepositoryReader>;
   target: DraftTarget;
-  generate: (request: HarnessGenerateRequest) => Promise<HarnessGenerateResponse>;
+  generate: (request: HarnessGenerateRequest, signal?: AbortSignal) => Promise<HarnessGenerateResponse>;
   onClose?: () => void;
 }) {
   const { listRepositories, getRepositoryContents } = repositoryClient;
   const [selection, setSelection] = useState("");
   const [prompt, setPrompt] = useState(initialPrompt);
   const [draft, setDraft] = useState<DraftState>({ state: "idle" });
-  const pending = useRef(false);
+  const [history, setHistory] = useState(initialHistory);
+  const [notice, setNotice] = useState("");
+  const preview = useHandoffPreview(history, prompt.trim());
+  const pending = useRef<AbortController | null>(null);
   const model = target.models.find(({ id }) => id === selection);
   const busy = draft.state === "pending";
+  const locked = busy || draft.state === "complete";
+  const valid = model && prompt.trim() && prompt.length <= 32_000;
+
+  useEffect(() => () => {
+    pending.current?.abort();
+    pending.current = null;
+  }, []);
+
+  function next(messages: readonly HandoffMessage[]) {
+    setHistory(messages);
+    setPrompt("");
+    setNotice("");
+    setDraft({ state: "idle" });
+  }
+
+  function stop() {
+    pending.current?.abort();
+    pending.current = null;
+    setDraft({ state: "stopped" });
+    onBusy?.(false);
+  }
 
   async function send() {
-    if (pending.current || !model || !prompt.trim() || prompt.length > 32_000) return;
+    if (pending.current || !model || !valid || locked) return;
+    const controller = new AbortController();
+    pending.current = controller;
     onBusy?.(true);
-    pending.current = true;
     setDraft({ state: "pending" });
     try {
-      const result = await generate({ ...target.scope, modelId: model.id, prompt: prompt.trim() });
-      setDraft({ state: "complete", output: result.output });
+      const result = await generate({ ...target.scope, modelId: model.id, prompt: preview.prepared.text }, controller.signal);
+      if (controller.signal.aborted) return;
+      const id = crypto.randomUUID();
+      setDraft({ state: "complete", output: result.output, history: [
+        ...preview.prepared.carried,
+        { id: id + "/request", role: "user", text: prompt.trim() },
+        { id: id + "/reply", role: "assistant", text: result.output, agent: target.agent ?? model.label },
+      ] });
     } catch {
-      setDraft({ state: "error" });
+      if (!controller.signal.aborted) setDraft({ state: "error" });
     } finally {
-      pending.current = false;
-      onBusy?.(false);
+      if (pending.current === controller) {
+        pending.current = null;
+        onBusy?.(false);
+      }
     }
   }
 
@@ -52,12 +91,12 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
         {onClose && <button type="button" className={harnessControlClass} onClick={onClose} disabled={busy}>Close</button>}
       </div>
       <p className="text-xs text-zinc-400">
-        Each request starts in an empty sandbox without your repository or chat history.
+        Each request runs in a fresh sandbox. Only the request and previewed history go to this account.
         Only include code you want to share with this provider. Usage may be billed to the selected account.
       </p>
       <label className="grid min-w-0 gap-1">
         Model
-        <select value={selection} autoFocus disabled={busy} className={harnessControlClass + " min-w-0"}
+        <select value={selection} autoFocus disabled={locked} className={harnessControlClass + " min-w-0"}
           onChange={(event) => { setSelection(event.target.value); setDraft({ state: "idle" }); }}>
           <option value="">Choose a model</option>
           {target.models.map(({ id, label }) => (
@@ -67,21 +106,25 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
       </label>
       <label className="grid min-w-0 gap-1">
         Request
-        <textarea rows={5} maxLength={32_000} disabled={busy} value={prompt}
+        <textarea rows={5} maxLength={32_000} disabled={locked} value={prompt}
           placeholder="Ask for a code example or paste a snippet for review"
           className={harnessControlClass + " min-w-0 resize-y"}
           onChange={(event) => setPrompt(event.target.value)} />
       </label>
       {prompt.length > 32_000 && <p role="alert">Shorten your draft to 32,000 characters before sending.</p>}
-      {listRepositories && getRepositoryContents && (
+      {!locked && listRepositories && getRepositoryContents && (
         <DraftRepositoryFile reader={{ listRepositories, getRepositoryContents }} disabled={busy}
           remaining={32_000 - prompt.length} onInsert={(source) => setPrompt((value) =>
             value.length + source.length <= 32_000 ? value + source : value)} />
       )}
-      <button type="button" className={harnessControlClass + " justify-self-start"}
-        disabled={!model || !prompt.trim() || prompt.length > 32_000 || busy} onClick={() => void send()}>
-        {busy ? "Generating…" : "Generate draft"}
-      </button>
+      <HandoffPreview {...preview} disabled={locked} />
+      {!locked && <div className="flex flex-wrap gap-2">
+        <button type="button" className={harnessControlClass} disabled={!valid} onClick={() => void send()}>Generate draft</button>
+        {onTransfer && <button type="button" className={harnessControlClass}
+          onClick={() => onTransfer(preview.prepared.carried, prompt)}>Change agent</button>}
+      </div>}
+      {busy && <button type="button" className={harnessControlClass} onClick={stop}>Stop waiting</button>}
+      {draft.state === "stopped" && <p role="status">Stopped waiting. The provider may still process this request.</p>}
       {busy && <p role="status">Starting the cloud agent and waiting for its reply. This can take a few minutes.</p>}
       {draft.state === "error" && <p role="alert">
         No reply was confirmed. Check the saved account and model before sending again. The provider may have received the request.
@@ -90,6 +133,23 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
         <div className="grid min-w-0 gap-1">
           <p role="status">Draft from {model?.label}</p>
           <pre tabIndex={0} className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border ui-muted-divider p-3 text-xs">{draft.output}</pre>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={harnessControlClass} onClick={() => next(draft.history)}>Follow up</button>
+            {onTransfer && <button type="button" className={harnessControlClass}
+              onClick={() => onTransfer(draft.history, "")}>Hand off to another agent</button>}
+            {onReturn && <button type="button" className={harnessControlClass} onClick={() => {
+              const label = target.agent ?? model?.label ?? "cloud agent";
+              if (!onReturn("Proposal from " + label + " for review\n" + draft.output)) {
+                setNotice("The original composer changed or is unavailable. Copy the reply to keep it.");
+              }
+            }}>Insert in chat</button>}
+            <button type="button" className={harnessControlClass} onClick={async () => {
+              try { await navigator.clipboard.writeText(draft.output); setNotice("Reply copied."); }
+              catch { setNotice("Select the reply above to copy it manually."); }
+            }}>Copy reply</button>
+            <button type="button" className={harnessControlClass} onClick={() => next([])}>New request</button>
+          </div>
+          {notice && <p role="status">{notice}</p>}
         </div>
       )}
     </section>

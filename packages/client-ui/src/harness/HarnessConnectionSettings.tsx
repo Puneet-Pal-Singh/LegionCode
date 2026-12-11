@@ -31,7 +31,7 @@ import { ProviderIcon } from "../provider/ProviderIcon.js";
 
 /** The settings operations on the AppServerClient. */
 export interface HarnessConnectionSettingsClient extends Partial<RepositoryReader> {
-  generateHarnessText?(params: HarnessGenerateRequest): Promise<HarnessGenerateResponse>;
+  generateHarnessText?(params: HarnessGenerateRequest, signal?: AbortSignal): Promise<HarnessGenerateResponse>;
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   getHarnessStatus(
     params: HarnessStatusRequest,

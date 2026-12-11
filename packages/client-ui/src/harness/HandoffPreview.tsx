@@ -12,12 +12,12 @@ export function useHandoffPreview(history: readonly HandoffMessage[], prompt: st
   return { prepared, mode, setMode };
 }
 
-export function HandoffPreview({ prepared, mode, setMode }: ReturnType<typeof useHandoffPreview>) {
+export function HandoffPreview({ prepared, mode, setMode, disabled }: ReturnType<typeof useHandoffPreview> & { disabled?: boolean }) {
   if (!prepared.included && !prepared.omitted) return null;
   return <div className="grid min-w-0 gap-2 rounded-md border ui-muted-divider p-3">
     <label className="flex flex-wrap items-center justify-between gap-2">
       Conversation handoff
-      <select value={mode} className={harnessControlClass} onChange={event => {
+      <select disabled={disabled} value={mode} className={harnessControlClass} onChange={event => {
         const next = event.target.value;
         if (next === "none" || next === "recent" || next === "history") setMode(next);
       }}>

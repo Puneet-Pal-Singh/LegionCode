@@ -1,5 +1,7 @@
-import { createContext, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { AppServerClient } from "@legioncode/sdk";
+import { createContext, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ComposerHandoff } from "./composerHandoff.js";
+import { useDevicePreference } from "../settings/devicePreferences.js";
+import type { HandoffMessage, AppServerClient } from "@legioncode/sdk";
 import { WorkspaceScopeIdSchema, type HarnessInstanceStatus } from "@repo/platform-protocol";
 import { PickerModal } from "../workspace/PickerModal.js";
 import { WorkspaceDialogFrame } from "../workspace/WorkspaceDialogFrame.js";
@@ -9,9 +11,9 @@ import { loadHarnessModels, matchesScope } from "./HarnessConnectionDetails.js";
 import { harnessControlClass, harnessLabels } from "./HarnessConnectionSetup.js";
 import { harnessCatalog } from "./providerConnectionCatalog.js";
 
-type OpenDraft = (text: string, manage?: () => void) => void;
+type OpenDraft = (source: ComposerHandoff | undefined, history: readonly HandoffMessage[], manage?: () => void) => void;
 export const OpenCloudDraft = createContext<OpenDraft | null>(null);
-export const ComposerDraftText = createContext<RefObject<HTMLTextAreaElement | null> | null>(null);
+
 
 // The popup belongs to the hosted account and workspace. Changing either
 // drops the draft and any late results without remounting the conversation.
@@ -26,10 +28,10 @@ export function CloudAgentProvider({ client, workspaceId, children }: {
       ? { client, workspaceId: id.data, generate: client.generateHarnessText } : null;
   }, [client, workspaceId]);
   const [dialog, setDialog] = useState<{
-    owner: NonNullable<typeof owner>; text: string; manage?: () => void;
+    owner: NonNullable<typeof owner>; source?: ComposerHandoff; history: readonly HandoffMessage[]; manage?: () => void;
   }>();
-  const open = useCallback<OpenDraft>((text, manage) => {
-    if (owner) setDialog({ owner, text, manage });
+  const open = useCallback<OpenDraft>((source, history, manage) => {
+    if (owner) setDialog({ owner, source, history, manage });
   }, [owner]);
   useEffect(() => {
     setDialog(current => current?.owner === owner ? current : undefined);
@@ -38,20 +40,24 @@ export function CloudAgentProvider({ client, workspaceId, children }: {
   return <OpenCloudDraft.Provider value={owner ? open : null}>
     {children}
     {owner && dialog?.owner === owner && (
-      <CloudDraftDialog {...owner} text={dialog.text} manage={dialog.manage} close={() => setDialog(undefined)} />
+      <CloudDraftDialog {...owner} source={dialog.source} initialHistory={dialog.history} manage={dialog.manage} close={() => setDialog(undefined)} />
     )}
   </OpenCloudDraft.Provider>;
 }
 
-function CloudDraftDialog({ client, workspaceId, text, generate, manage, close }: {
+function CloudDraftDialog({ client, workspaceId, source, initialHistory, generate, manage, close }: {
   client: AppServerClient;
   workspaceId: HarnessInstanceStatus["workspaceId"];
-  text: string;
+  source?: ComposerHandoff;
+  initialHistory: readonly HandoffMessage[];
   generate: NonNullable<AppServerClient["generateHarnessText"]>;
   manage?: () => void;
   close: () => void;
 }) {
   const title = useId();
+  const preferred = useDevicePreference("preferredHarness");
+  const [history, setHistory] = useState(initialHistory);
+  const [text, setText] = useState(source?.text ?? "");
   const [accounts, setAccounts] = useState<HarnessInstanceStatus[]>();
   const [loading, setLoading] = useState<string>();
   const [error, setError] = useState("");
@@ -86,7 +92,7 @@ function CloudDraftDialog({ client, workspaceId, text, generate, manage, close }
       const scope = { workspaceId, environmentId, instanceId, connectionId };
       const result = await loadHarnessModels(client, scope);
       if (!result.models.length || result.availability !== "available") throw new Error("No models available");
-      setTarget({ label: harnessLabels[harness] + " · " + accountLabel, scope, models: result.models });
+      setTarget({ agent: harnessLabels[harness], label: harnessLabels[harness] + " · " + accountLabel, scope, models: result.models });
     } catch {
       setError("Could not load models for this account. Check the connection or try another agent.");
     } finally {
@@ -101,14 +107,20 @@ function CloudDraftDialog({ client, workspaceId, text, generate, manage, close }
         <h2 className="text-lg font-semibold" id={title}>Cloud agents</h2>
         {target ? (
           <CloudAgentDraft target={target} generate={generate} repositoryClient={client}
-            initialPrompt={text} onBusy={setBusy} />
+            initialPrompt={text} initialHistory={history} onBusy={setBusy}
+            onTransfer={(next, prompt) => { setHistory(next); setText(prompt); setTarget(undefined); }}
+            onReturn={source && (proposal => {
+              if (!source.append(proposal)) return false;
+              close();
+              return true;
+            })} />
         ) : (
           <>
             {!accounts && !error && <p role="status">Loading saved accounts…</p>}
             {accounts && <p className="text-zinc-400">{accounts.length
               ? "Choose an account to load its models. You can review the text from your composer before sending."
               : "Connect Codex, Claude Code, OpenCode or Antigravity in this workspace to start a draft."}</p>}
-            {accounts?.map(item => (
+            {accounts?.slice().sort((a, b) => Number(b.harness === preferred) - Number(a.harness === preferred)).map(item => (
               <button key={item.instanceId} type="button" disabled={Boolean(loading)} onClick={() => void choose(item)}
                 className={harnessControlClass + " flex min-w-0 items-center gap-3 text-left hover:bg-white/5"}>
                 <ProviderIcon providerId={harnessCatalog.find(entry => entry.kind === item.harness)?.icon ?? "harness"} />

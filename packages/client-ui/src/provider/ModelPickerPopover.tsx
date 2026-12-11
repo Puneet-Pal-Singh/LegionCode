@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ComposerDraftText, OpenCloudDraft } from "../harness/CloudAgentProvider.js";
+import { ComposerSnapshot } from "../harness/composerHandoff.js";
+import { HandoffHistory } from "../harness/handoffHistory.js";
+import { OpenCloudDraft } from "../harness/CloudAgentProvider.js";
 import { createPortal } from "react-dom";
 import {
   Check,
@@ -268,7 +270,8 @@ export function ModelPickerPopover({
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const openCloudDraft = React.useContext(OpenCloudDraft);
-  const draftText = React.useContext(ComposerDraftText);
+  const snapshot = React.useContext(ComposerSnapshot);
+  const history = React.useContext(HandoffHistory);
   const [browsedHarnessId, setBrowsedHarnessId] = useState<string | null>(null);
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -567,7 +570,7 @@ export function ModelPickerPopover({
                   {openCloudDraft && (
                     <button type="button" disabled={selecting} aria-haspopup="dialog"
                       className="ui-popover-item w-auto! shrink-0 gap-2 disabled:opacity-50 @[38rem]:shrink"
-                      onClick={() => openSettings(() => openCloudDraft(draftText?.current?.value ?? "", onManageAgents))}>
+                      onClick={() => openSettings(() => openCloudDraft(snapshot(), history(), onManageAgents))}>
                       <Cloud size={16} aria-hidden="true" />
                       Cloud agents
                     </button>

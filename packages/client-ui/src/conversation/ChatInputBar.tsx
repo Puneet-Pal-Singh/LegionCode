@@ -1,6 +1,6 @@
 import { useSkillPicker, type LoadSkills } from "./SkillPicker.js";
 import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
-import { ComposerDraftText } from "../harness/CloudAgentProvider.js";
+import { ComposerSnapshot, useComposerSnapshot } from "../harness/composerHandoff.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
 import { motion } from "framer-motion";
 import {
@@ -241,6 +241,7 @@ function ChatInputBarView({
   const isPlanMode = mode === "plan";
   const canSwitchToBuild = Boolean(onModeChange) &&
     (!availableModes || availableModes.includes("build"));
+  const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
   const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
   const effectivePlaceholder =
     placeholder ?? (isPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
@@ -898,9 +899,9 @@ function ChatInputBarView({
               />
             }
             modelPicker={renderModelPicker && (
-              <ComposerDraftText.Provider value={textareaRef}>
+              <ComposerSnapshot.Provider value={composerSnapshot}>
                 {renderModelPicker(() => showSwitchWarning(IDLE_SWITCH_WARNING))}
-              </ComposerDraftText.Provider>
+              </ComposerSnapshot.Provider>
             )}
             permissionControl={
               <ChatComposerPermissionControl
