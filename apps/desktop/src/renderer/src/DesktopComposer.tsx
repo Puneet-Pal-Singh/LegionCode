@@ -11,9 +11,10 @@ import {
   type ThreadId,
   type WorkspaceId,
 } from "@repo/platform-protocol";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   LocalTurnConfigurationSchema,
+  type AppServerClient,
   type LocalTurnConfiguration,
   type LocalTurnConfigurationOptions,
   type LocalTurnStartParams,
@@ -34,7 +35,7 @@ import {
 } from "./useDesktopComposerDraft";
 
 export interface DesktopComposerProps {
-  client: (DesktopModelPickerClient & DesktopFileMentionsClient) | null;
+  client: (DesktopModelPickerClient & DesktopFileMentionsClient & Pick<AppServerClient, "workspaceSkills">) | null;
   workspaceId: WorkspaceId | null;
   grantedAt: LocalWorkspaceGrant["grantedAt"] | null;
   fileAvailability: { available: true } | { available: false; reason: string };
@@ -148,6 +149,11 @@ function ThreadComposer({
   const input = draft.value.input;
   // Without a Thread this is only a DOM/list key, never an SDK identity.
   const inputDomId = useId();
+  const loadSkills = useCallback(async () => {
+    if (!client || !workspaceId || !grantedAt) return [];
+    const result = await client.workspaceSkills({ action: "list", workspaceId, grantedAt });
+    return result.skills.filter(skill => skill.enabled);
+  }, [client, workspaceId, grantedAt]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const slash = mentionQuery?.lastIndexOf("/") ?? -1;
   const mentionDirectory =
@@ -247,6 +253,7 @@ function ThreadComposer({
         isHidden={isHidden}
         viewActive={viewActive}
         {...mentions}
+        loadSkills={client && workspaceId && grantedAt ? loadSkills : undefined}
         onFileMentionQueryChange={setMentionQuery}
         layout={layout}
         sessionId={threadId ?? inputDomId}
