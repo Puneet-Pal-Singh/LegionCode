@@ -3,7 +3,7 @@ import {
   codexPinnedRuntimeVersion,
 } from "@repo/harness-codex/settings";
 import { useId, useState } from "react";
-import type { DesktopCodexSignInStatus } from "../../shared/desktop-api";
+import type { DesktopCodexRuntimePreparation, DesktopCodexSignInStatus } from "../../shared/desktop-api";
 
 const routes = [
   { id: "existing", label: "Use an existing Codex login" },
@@ -36,6 +36,7 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
   const routeGroup = useId();
   const [route, setRoute] = useState<(typeof routes)[number]["id"]>("existing");
   const [status, setStatus] = useState<SignInCheck>({ state: "idle" });
+  const [preparation, setPreparation] = useState<DesktopCodexRuntimePreparation | "preparing" | null>(null);
   const checking = status.state === "checking";
   const hasRuntimePin = codexPinnedRuntimePlatforms.some((platform) => platform === `darwin-${arch}`);
   const versionMismatch = "version" in status && status.version !== codexPinnedRuntimeVersion;
@@ -47,6 +48,15 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
       setStatus("codexSignIn" in result ? result.codexSignIn : { state: "unavailable" });
     } catch {
       setStatus({ state: "unavailable" });
+    }
+  }
+
+  async function prepareRuntime() {
+    setPreparation("preparing");
+    try {
+      setPreparation(await window.desktop.prepareCodexRuntime());
+    } catch {
+      setPreparation({ state: "unavailable" });
     }
   }
 
@@ -108,6 +118,25 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
           </p>
         )}
       </div>
+      {hasRuntimePin && (
+        <div className="grid gap-1 border-t border-[var(--lc-color-border-subtle)] pt-3">
+          <button
+            type="button"
+            disabled={preparation === "preparing"}
+            className="justify-self-start rounded-md border border-[var(--lc-color-border-subtle)] px-3 py-1.5 font-medium disabled:opacity-50"
+            onClick={() => void prepareRuntime()}
+          >
+            Prepare Codex {codexPinnedRuntimeVersion}
+          </button>
+          <p role="status" className="text-xs text-[var(--lc-color-text-secondary)]">
+            {preparation === "preparing" ? "Downloading and verifying the Codex runtime…"
+              : preparation?.state === "prepared" ? `Codex ${preparation.version} is prepared for LegionCode.`
+              : preparation?.state === "already_present" ? `The Codex ${preparation.version} runtime is already present.`
+              : preparation ? "The pinned Codex runtime could not be prepared."
+              : "Downloads the pinned runtime to LegionCode’s storage."}
+          </p>
+        </div>
+      )}
       <p className="text-xs text-[var(--lc-color-text-secondary)]">
         Codex execution in LegionCode is unavailable in this build.
       </p>

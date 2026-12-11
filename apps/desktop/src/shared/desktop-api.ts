@@ -11,6 +11,7 @@ export const ENVIRONMENT_STATUS_CHANNEL = "desktop:environment-status";
 export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
+export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
 
 export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
@@ -26,6 +27,15 @@ export const DesktopCodexSignInStatusSchema = z.union([
 ]);
 
 export type DesktopCodexSignInStatus = z.infer<typeof DesktopCodexSignInStatusSchema>;
+
+export const DesktopCodexRuntimePreparationSchema = z.union([
+  z.object({ state: z.enum(["unsupported", "unavailable"]) }).strict(),
+  z.object({
+    state: z.enum(["prepared", "already_present"]),
+    version: z.string().min(1).max(48),
+  }).strict(),
+]);
+export type DesktopCodexRuntimePreparation = z.infer<typeof DesktopCodexRuntimePreparationSchema>;
 
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
@@ -74,6 +84,7 @@ export type DesktopApi = {
   restartEnvironment(): Promise<void>;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
+  prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
 };
 

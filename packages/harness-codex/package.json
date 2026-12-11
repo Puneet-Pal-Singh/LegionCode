@@ -6,6 +6,7 @@
   "exports": {
     "./client": "./src/client.ts",
     "./settings": "./src/settings.ts",
+    "./runtime": "./src/server/runtime.ts",
     "./server": "./src/server.ts"
   },
   "scripts": {
