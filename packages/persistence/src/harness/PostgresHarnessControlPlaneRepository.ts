@@ -19,7 +19,7 @@ import {
 } from "@repo/platform-protocol";
 import { createStableEventFingerprint } from "@repo/event-store";
 import type { SqlClient, SqlRow } from "../sql.js";
-import { DIRECT_API_KEY_CONNECTION_PREDICATE } from "../providers/direct-api-key-connection.js";
+import { DIRECT_API_KEY_CONNECTION_PREDICATE, OPEN_CODE_GO_API_KEY_PREDICATE } from "../providers/direct-api-key-connection.js";
 import type { HarnessAdmissionReceipt } from "../turn-admissions/types.js";
 import { CredentialAcquisitionSchema, ProviderIdSchema, type ProviderId, type CredentialSecret } from "@repo/shared-types";
 export interface HarnessControlPlaneScope {
@@ -157,7 +157,7 @@ export class PostgresHarnessControlPlaneRepository {
       readonly scope: Readonly<HarnessControlPlaneScope>;
       readonly expectedEnvironmentId: string;
       readonly connectionId: string;
-      readonly harness?: "claude";
+      readonly harness?: "claude" | "opencode";
     },
   ): Promise<SetupConnectionMetadata | null> {
     const { scope, expectedEnvironmentId, connectionId, harness } = structuredClone(input);
@@ -168,8 +168,8 @@ export class PostgresHarnessControlPlaneRepository {
       `SELECT id::text AS connection_id, provider_id, credential_kind,
               auth_owner_generation, token_material_version
        FROM provider_credentials
-       WHERE user_id = $1 AND id = $2 AND ${harness ? configuredConnectionPredicate(harness) : CONNECTED_CREDENTIAL_PREDICATE}`,
-      [scope.userId, connectionId],
+       WHERE user_id = $1 AND id = $2 AND ${harness ? configuredConnectionPredicate(harness, "$3") : CONNECTED_CREDENTIAL_PREDICATE}`,
+      harness === "opencode" ? [scope.userId, connectionId, scope.workspaceId] : [scope.userId, connectionId],
     );
     const credential = result.rows[0];
     if (!credential) return null;
@@ -249,9 +249,8 @@ export class PostgresHarnessControlPlaneRepository {
         scope,
         connection.connectionId,
         connection.ownerGeneration,
-        record
-          ? configuredConnectionPredicate(params.harness)
-          : directHarnessKeyPredicate(params.harness),
+        params.harness,
+        record !== null,
         connection,
       );
       if (!record) {
@@ -393,7 +392,8 @@ export class PostgresHarnessControlPlaneRepository {
           scope,
           configured.connectionId,
           configured.authOwnerGeneration,
-          configuredConnectionPredicate(configured.harness),
+          configured.harness,
+          true,
         );
       }
       const next = params.expectedRevision + 1;
@@ -621,7 +621,11 @@ const CONNECTED_CREDENTIAL_PREDICATE =
   "status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL";
 // Persisted Claude configuration predates direct key discovery. A connected
 // same-provider record can remain configured without qualifying for admission.
-function configuredConnectionPredicate(harness: HarnessKind): string {
+function configuredConnectionPredicate(harness: HarnessKind, workspaceParameter: "$3" | "$4"): string {
+  if (harness === "opencode") {
+    return `(${directHarnessKeyPredicate(harness)} OR
+      (workspace_id::text = ${workspaceParameter} AND ${OPEN_CODE_GO_API_KEY_PREDICATE}))`;
+  }
   return harness === "claude"
     ? `provider_id = 'anthropic' AND ${CONNECTED_CREDENTIAL_PREDICATE}`
     : directHarnessKeyPredicate(harness);
@@ -635,14 +639,21 @@ async function assertConnectedCredential(
   scope: HarnessControlPlaneScope,
   id: string,
   generation: number,
-  predicate: string,
+  harness: HarnessKind,
+  existing: boolean,
   expected?: { providerId: ProviderId; credentialKind: CredentialSecret["type"]; tokenMaterialVersion: number },
 ): Promise<void> {
+  const predicate = existing || harness === "opencode"
+    ? configuredConnectionPredicate(harness, "$4")
+    : directHarnessKeyPredicate(harness);
+  const args: (string | number)[] = [id, scope.userId, generation];
+  if (harness === "opencode") args.push(scope.workspaceId);
+  const parameter = args.length + 1;
+  if (expected) args.push(expected.providerId, expected.credentialKind, expected.tokenMaterialVersion);
   const result = await tx.query(
     `SELECT 1 FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2 AND auth_owner_generation=$3
-       AND ${predicate}${expected ? " AND provider_id=$4 AND credential_kind=$5 AND token_material_version=$6" : ""} FOR SHARE`,
-    expected ? [id, scope.userId, generation, expected.providerId, expected.credentialKind, expected.tokenMaterialVersion]
-      : [id, scope.userId, generation],
+       AND ${predicate}${expected ? ` AND provider_id=$${parameter} AND credential_kind=$${parameter + 1} AND token_material_version=$${parameter + 2}` : ""} FOR SHARE`,
+    args,
   );
   if (!result.rows[0])
     fail("connection_unavailable", "Selected connection is unavailable");

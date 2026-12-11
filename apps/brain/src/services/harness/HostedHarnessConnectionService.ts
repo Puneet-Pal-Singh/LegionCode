@@ -32,7 +32,7 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
       runtimeVersion: null, protocolVersion: null, observedAt,
     });
   const status = async (ports: HostedHarnessMetadataTransaction, stored: StoredHarnessInstance): Promise<HarnessInstanceStatus> => {
-    const connection = await ports.connection(stored.connectionId, stored.harness === "claude" ? "claude" : undefined);
+    const connection = await ports.connection(stored.connectionId, stored.harness === "codex" ? undefined : stored.harness);
     return configuredStatus(stored, connection === null || connection.ownerGeneration !== stored.authOwnerGeneration, new Date().toISOString());
   };
   return {
@@ -104,7 +104,7 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         const stored = await ports.repository.readInstance(scope(context), params.selection.instanceId);
         if (!stored || stored.harness !== params.selection.harness || stored.connectionId !== params.selection.connectionId)
           throw new AppServerOperationError(409, "invalid_request", "Selected harness instance does not match");
-        const connection = await ports.connection(stored.connectionId, stored.harness === "claude" ? "claude" : undefined);
+        const connection = await ports.connection(stored.connectionId, stored.harness === "codex" ? undefined : stored.harness);
         if (!connection || connection.ownerGeneration !== stored.authOwnerGeneration)
           throw new AppServerOperationError(503, "server_unavailable", "Selected harness connection is unavailable");
       }
