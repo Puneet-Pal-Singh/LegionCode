@@ -17,7 +17,11 @@ export const sections = {
   browser: { title: "Browser", icon: Globe, terms: "search provider engine viewport zoom" },
   mcp: { title: "MCP servers", icon: PlugZap, terms: "model context protocol tools import stdio http environment variables headers" },
   skills: { title: "Skills", icon: BookOpenText, terms: "agent skill.md instructions $ mention project personal" },
-  hooks: { title: "Hooks", icon: Cable, terms: "audit events" },
+  hooks: {
+    title: "Hooks",
+    icon: Cable,
+    terms: "audit events activity workspace observers entire.com git checkpoints tools approvals permissions compaction prompts session start stop",
+  },
   connect: { title: "Providers", icon: Cpu, terms: "connect disconnect api keys credentials" },
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide" },
