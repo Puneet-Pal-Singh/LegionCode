@@ -2,6 +2,8 @@ import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding 
 import {
   ChatErrorNotice,
   ChatInputBar,
+  type ChatSubmitAttachments,
+  type ComposerDelivery,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
   type ModelPickerHarness,
@@ -59,7 +61,9 @@ export interface DesktopComposerProps {
       Awaited<ReturnType<DesktopModelPickerClient["getProviderSelection"]>>
     >,
     images?: LocalTurnStartParams["images"],
+    delivery?: ComposerDelivery,
   ) => Promise<boolean>;
+  canFollowUp?: boolean;
   onStop?: () => Promise<void>;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
@@ -109,6 +113,7 @@ function ThreadComposer({
   viewActive = true,
   submissionUnavailableReason,
   onSubmit,
+  canFollowUp = false,
   onStop,
   onConnectProvider,
   onManageAgents,
@@ -228,6 +233,60 @@ function ThreadComposer({
     (pendingSelection ? undefined : modelPicker.unavailableReason) ??
     (reasoningNeedsConfirmation ? "Confirm the reasoning effort for this model before sending." : undefined);
 
+  const editVersion = useRef(0);
+  async function submit(attachments?: ChatSubmitAttachments, delivery?: ComposerDelivery) {
+    const images = attachments?.imageAttachments.map(
+      ({ dataUrl, name, mediaType }) => ({ dataUrl, name, mediaType }),
+    );
+    const annotations = browserDraft?.entries ?? [];
+    if (
+      isHidden ||
+      !scopeReady ||
+      !onSubmit ||
+      (images?.length && !attachmentsAvailable) ||
+      unavailable ||
+      (delivery ? !busy || !canFollowUp : busy) ||
+      submittingRequest.current ||
+      (!input.trim() && !images?.length && !annotations.length)
+    )
+      return false;
+    const prompt = input;
+    const version = editVersion.current;
+    submittingRequest.current = true;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const expectedSelection = pendingSelection ?? modelPicker.selection;
+      if (!expectedSelection)
+        throw new Error("Select a provider and model before sending.");
+      const accepted = await onSubmit(
+        desktopDraftPrompt(prompt, annotations),
+        pendingConfiguration ?? {
+          ...configuration,
+          ...(selectedEffort !== undefined ? { reasoningEffort: selectedEffort } : {}),
+        },
+        expectedSelection,
+        images,
+        delivery,
+      );
+      if (accepted) {
+        updateDraft((current) => editVersion.current === version && current.input === prompt ? { ...current, input: "" } : current);
+        browserDraft?.remove(annotations.map(({ id }) => id));
+      }
+      return accepted;
+    } catch (error) {
+      setError(
+        error instanceof Error
+          ? error.message
+          : "The message could not be confirmed. Your draft has been kept.",
+      );
+      return false;
+    } finally {
+      submittingRequest.current = false;
+      setSubmitting(false);
+    }
+  }
+
   return (
     <div>
       {error ? (
@@ -252,6 +311,7 @@ function ThreadComposer({
         sessionId={threadId ?? inputDomId}
         input={input}
         onChange={(value) => {
+          editVersion.current += 1;
           updateDraft((current) => ({ ...current, input: value }));
           setError(null);
         }}
@@ -346,56 +406,8 @@ function ThreadComposer({
         ) : undefined}
         isLoading={busy}
         canStop={busy && Boolean(onStop) && !stopping}
-        onSubmit={async (attachments) => {
-          const images = attachments?.imageAttachments.map(
-            ({ dataUrl, name, mediaType }) => ({ dataUrl, name, mediaType }),
-          );
-          const annotations = browserDraft?.entries ?? [];
-          if (
-            isHidden ||
-            !scopeReady ||
-            !onSubmit ||
-            (images?.length && !attachmentsAvailable) ||
-            unavailable ||
-            busy ||
-            submittingRequest.current ||
-            (!input.trim() && !images?.length && !annotations.length)
-          )
-            return false;
-          const prompt = input;
-          submittingRequest.current = true;
-          setSubmitting(true);
-          setError(null);
-          try {
-            const expectedSelection = pendingSelection ?? modelPicker.selection;
-            if (!expectedSelection)
-              throw new Error("Select a provider and model before sending.");
-            const accepted = await onSubmit(
-              desktopDraftPrompt(prompt, annotations),
-              pendingConfiguration ?? {
-                ...configuration,
-                ...(selectedEffort !== undefined ? { reasoningEffort: selectedEffort } : {}),
-              },
-              expectedSelection,
-              images,
-            );
-            if (accepted) {
-              updateDraft((current) => current.input === prompt ? { ...current, input: "" } : current);
-              browserDraft?.remove(annotations.map(({ id }) => id));
-            }
-            return accepted;
-          } catch (error) {
-            setError(
-              error instanceof Error
-                ? error.message
-                : "The message could not be confirmed. Your draft has been kept.",
-            );
-            return false;
-          } finally {
-            submittingRequest.current = false;
-            setSubmitting(false);
-          }
-        }}
+        onSubmit={(attachments) => submit(attachments)}
+        onFollowUpSubmit={canFollowUp ? submit : undefined}
         onStop={
           onStop
             ? () => {

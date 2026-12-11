@@ -21,6 +21,8 @@ import {
 import type { HarnessKind, Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
+import { useQueueSideChat } from "./useQueueSideChat";
+import { useDesktopThreadInputs, type OpenSideChat } from "./useDesktopThreadInputs";
 import { DesktopComposer } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
 import {
@@ -37,10 +39,13 @@ export type DesktopExecutionAvailability =
 
 interface Props {
   active?: boolean;
+  onThreadsChanged?: () => void;
+  openSideChat?: OpenSideChat;
   onPlacementChange?: (placement: "local" | "cloud") => void;
   client: AppServerClient;
   thread: Thread;
   execution: DesktopExecutionAvailability;
+  threadInputsAvailable: boolean;
   environmentId: string | null;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
@@ -71,19 +76,63 @@ const harnessNames: Record<HarnessKind, string> = {
 
 export function DesktopConversation(props: Props) {
   return (
-    <SelectedConversation
+    <ConversationPair
       key={`${props.thread.workspaceId}:${props.workspaceGrantAt}:${props.thread.id}`}
       {...props}
     />
   );
 }
 
+function ConversationPair(props: Props) {
+  const { open, side, close, imageDraft } = useQueueSideChat(props);
+  const [hidden, setHidden] = useState(false);
+  const visible = Boolean(side && !hidden);
+  return (
+    <div className="relative flex min-h-0 min-w-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1" inert={visible}>
+        <SelectedConversation {...props} openSideChat={side ? undefined : open}
+          active={props.active !== false && !visible} />
+      </div>
+      {side && hidden ? (
+        <button type="button" onClick={() => setHidden(false)}
+          className="absolute right-4 top-3 z-20 rounded-full border border-white/10 bg-zinc-800 px-4 py-2 text-sm">
+          Show side chat
+        </button>
+      ) : null}
+      {side ? (
+        <aside aria-label="Side chat" hidden={hidden} style={hidden ? { display: "none" } : undefined}
+          className="absolute inset-y-0 right-0 z-30 flex w-full max-w-[540px] flex-col border-l border-white/10 bg-[var(--lc-color-background)] shadow-2xl">
+          <div className="flex items-center justify-between gap-2 px-5 py-3 text-sm">
+            Side chat
+            <div className="flex gap-1">
+              <button type="button" autoFocus onClick={() => setHidden(true)}
+                className="rounded-full px-3 py-1 text-zinc-400 hover:bg-white/10 hover:text-white">
+                Hide
+              </button>
+              <button type="button" onClick={close}
+                className="rounded-full px-3 py-1 text-zinc-400 hover:bg-white/10 hover:text-white">
+                Close
+              </button>
+            </div>
+          </div>
+          <SelectedConversation {...props} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
+            draftHandoff={side.handoff} browserDraft={undefined}
+            onPlacementChange={undefined} onProjectClick={undefined} onReviewTurn={undefined}
+            onLatestReviewTurn={undefined} onAdmissionConfirmed={props.onThreadsChanged} />
+        </aside>
+      ) : null}
+    </div>
+  );
+}
+
 function SelectedConversation({
   active = true,
+  openSideChat,
   onPlacementChange,
   client,
   thread,
   execution,
+  threadInputsAvailable,
   environmentId,
   onConnectProvider,
   onManageAgents,
@@ -159,6 +208,13 @@ function SelectedConversation({
         : conversation.submissionUnavailableReason ??
           (agent.changing ? "Saving the agent selection…" : undefined) ??
           routeUnavailable ?? undefined);
+
+  const inputs = useDesktopThreadInputs({
+    client, thread, conversation, openSideChat,
+    enabled: threadInputsAvailable && showAgentSelection,
+    editable: active && !isApprovalVisible && !unavailableReason && !conversation.interrupting &&
+      !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
+  });
 
   const admittedConfiguration =
     admission?.userMessage.type === "user_message" &&
@@ -336,7 +392,9 @@ function SelectedConversation({
                 {agent.changeError ? <span role="alert">{agent.changeError}</span> : null}
               </section>
             ) : null}
+            {inputs.panel}
             <DesktopComposer
+              canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar
                   localMachine={localMachine}
@@ -366,8 +424,9 @@ function SelectedConversation({
               providerReady={providerReady}
               busy={execution.available && conversation.executionActive}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={(prompt, configuration, provider, images) => {
+              onSubmit={(prompt, configuration, provider, images, delivery) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
+                if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
                 return conversation.submit(prompt, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
