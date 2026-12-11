@@ -250,8 +250,10 @@ export class HandleChatRequest {
         }),
       );
 
-      if (userId && !input.preAdmitted) {
-        await scheduleInitialThreadTitle(this.env, this.persistenceService, {
+      // Both reads depend on the committed prompt, and neither consumes the
+      // other's result. Join the preview before dispatch, even on context failure.
+      const preview = input.preAdmitted ? undefined :
+        scheduleInitialThreadTitle(this.env, this.persistenceService, {
           sessionId,
           userId,
           identity,
@@ -264,19 +266,15 @@ export class HandleChatRequest {
           // Paid title inference belongs to the actual claimed Native owner.
           // Submission persists only its deterministic first-message preview.
         });
-      }
-
-      const executionMessages = userId
-        ? await new DurableConversationContextAssembler(this.env).assemble({
-            sessionId,
-            userId,
-            currentTurnId: identity.turnId,
-            revisionOfTurnId: identity.revisionOfTurnId,
-            continuationOfTurnId: identity.continuationOfTurnId,
-            originalPromptId: identity.originalPromptId,
-            imageModelMetadata,
-          })
-        : messages;
+      const executionMessages = await new DurableConversationContextAssembler(this.env).assemble({
+        sessionId,
+        userId,
+        currentTurnId: identity.turnId,
+        revisionOfTurnId: identity.revisionOfTurnId,
+        continuationOfTurnId: identity.continuationOfTurnId,
+        originalPromptId: identity.originalPromptId,
+        imageModelMetadata,
+      }).finally(() => preview);
 
       // Build execution payload with repository context
       const executionPayload = {
