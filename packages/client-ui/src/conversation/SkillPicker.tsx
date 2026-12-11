@@ -12,9 +12,11 @@ export function useSkillPicker(
   const [navigation, navigate] = useState({ key: "", index: 0 });
   const [result, setResult] = useState<{ load: LoadSkills; choices?: Choice[] }>();
   const match = focused && load && /(?:^|[\s([{])\$([a-zA-Z0-9-]{0,64})$/.exec(input.slice(0, caret));
-  const query = match ? match[1]!.toLowerCase() : "";
-  const key = match ? caret + ":" + query : "";
-  const open = Boolean(match && dismissed !== key);
+  const token = match ? match[1]! : "";
+  // Dollar amounts and conventional shell variables should leave Enter alone.
+  const query = token.toLowerCase();
+  const key = match && !/^(?:\d+[kKmM]?|[A-Z][A-Z0-9]*)$/.test(token) ? caret + ":" + query : "";
+  const open = Boolean(key && dismissed !== key);
 
   useEffect(() => {
     if (!key) dismiss("");
@@ -51,7 +53,10 @@ export function useSkillPicker(
   function handle(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (!open || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
     if (event.key === "Escape") dismiss(key);
-    else if (!choices.length) return false;
+    else if (!current && event.key === "Enter") {
+      event.preventDefault();
+      return true;
+    } else if (!choices.length) return false;
     else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const delta = event.key === "ArrowDown" ? 1 : -1;
       navigate({ key, index: (index + delta + choices.length) % choices.length });

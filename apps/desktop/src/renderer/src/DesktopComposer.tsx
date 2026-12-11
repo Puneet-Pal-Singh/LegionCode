@@ -260,7 +260,10 @@ function ThreadComposer({
         isHidden={isHidden}
         viewActive={viewActive}
         {...mentions}
-        loadSkills={client && workspaceId && grantedAt ? loadSkills : undefined}
+        loadSkills={!localChoice && client && workspaceId && grantedAt ? loadSkills : undefined}
+        placeholder={!localChoice && workspaceId && grantedAt && configuration.mode === "build"
+          ? "Ask LegionCode anything, @ for files, $ for skills"
+          : undefined}
         onFileMentionQueryChange={setMentionQuery}
         layout={layout}
         sessionId={threadId ?? inputDomId}

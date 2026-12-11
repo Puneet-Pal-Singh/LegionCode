@@ -303,7 +303,7 @@ export function SharedSettingsDialog({
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
       {section === "account" && accountContent}
       {section === "browser" && browserContent}
-      {section === "shortcuts" && <Shortcuts openChat={() => handleSectionSelect("chat")} />}
+      {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
       {(section === "chat" || section === "files" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&
         <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}

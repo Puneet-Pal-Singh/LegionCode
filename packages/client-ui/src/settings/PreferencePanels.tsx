@@ -87,12 +87,13 @@ function DiffPreview() {
   </div>;
 }
 
-export function Shortcuts({ openChat }: { openChat: () => void }) {
+export function Shortcuts({ openChat, skills }: { openChat: () => void; skills: boolean }) {
   const { sendShortcut } = useComposerPreferences();
   const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
   const rows = [
     ["Send a message", sendShortcut === "enter" ? ["Enter"] : [modifier, "Enter"]],
     ["Add a new line", ["Shift", "Enter"]],
+    ...(skills ? [["Choose a skill in chat", ["$"]]] as const : []),
     ["Queue while running", ["Enter"]],
     ["Steer while running", [modifier, "Enter"]],
     ["Search settings", ["/"]],
