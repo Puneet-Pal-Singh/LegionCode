@@ -49,9 +49,9 @@ function HookStatsDialog({ stats, onClose }: { stats: HookStatsReadModel; onClos
       onClick={event => {
         if (event.target === event.currentTarget) event.currentTarget.close();
       }}
-      className="fixed inset-0 m-auto w-[min(680px,calc(100vw-2rem))] overflow-hidden rounded-[22px] border border-white/10 bg-[#212121] p-0 text-left text-zinc-100 shadow-2xl backdrop:bg-black/65"
+      className="fixed inset-0 m-auto w-[min(680px,94vw)] overflow-hidden rounded-[22px] border border-white/10 bg-[#212121] p-0 text-left text-zinc-100 shadow-2xl backdrop:bg-black/65"
     >
-      <div className="flex h-[min(520px,calc(100dvh-2rem))] flex-col text-[1.125rem]">
+      <div className="flex h-[min(800px,90dvh)] flex-col text-[1.125rem]">
         <header className="flex shrink-0 items-center justify-between gap-4 px-5 pt-5 sm:px-8 sm:pt-7">
           <h2 id={title} className="text-[1.45rem] font-semibold tracking-tight">Hook stats</h2>
           <button
