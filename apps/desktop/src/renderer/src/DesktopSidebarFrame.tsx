@@ -1,6 +1,6 @@
-import { Resizer, SubagentPanel } from "@legioncode/client-ui";
+import { Resizer, SubagentPanel, useSubagentWorkspace } from "@legioncode/client-ui";
 import { Bot, FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
 import type { DesktopSidebarTab } from "./useDesktopSidebarTabs";
 
@@ -24,7 +24,7 @@ export function DesktopSidebarFrame({
   onCloseTab: (id: string) => void;
   onAddTab: () => void;
   onResize?: (width: number) => void;
-  onClose?: () => void;
+  onClose?: (reason?: "thread-change") => void;
   onSearchFiles?: (query: string) => void;
   onOpenBrowser?: (url?: string) => void;
   actions: DesktopSidebarTools;
@@ -40,6 +40,14 @@ export function DesktopSidebarFrame({
   const tablist = useRef<HTMLDivElement>(null);
   const baseId = useId();
   const activeTabId = baseId + "-tab-" + activeId;
+
+  const agentRequest = useSubagentWorkspace()?.request;
+  useLayoutEffect(() => {
+    if (agentRequest !== 0 || !tabs.some((tab) => tab.kind === "subagents")) return;
+    if (agentTab) setExpanded(false);
+    onCloseTab("subagents");
+    if (visible && tabs.length === 1) onClose?.("thread-change");
+  }, [agentRequest, agentTab, tabs, visible, onCloseTab, onClose]);
 
   useEffect(() => {
     if (!visible) {
@@ -130,7 +138,7 @@ export function DesktopSidebarFrame({
           </button>
           {onClose ? (
             <button type="button" className="desktop-sidebar-tab-action" aria-label="Close right sidebar"
-              title="Close right sidebar" onClick={onClose}>
+              title="Close right sidebar" onClick={() => onClose()}>
               <PanelRight size={15} aria-hidden="true" />
             </button>
           ) : null}

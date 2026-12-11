@@ -43,6 +43,7 @@ export function SubagentWorkspace({ scope, show, children }: {
 }) {
   const [groups, setGroups] = useState(new Map<string, { scope: string; group: readonly Subagent[] }>());
   const [selection, setSelection] = useState({ scope, id: null as string | null, request: 0 });
+  if (selection.scope !== scope) setSelection({ scope, id: null, request: 0 });
   const publish = useCallback<Publish>((key, group) => {
     const registration = { scope, group };
     setGroups((prior) => new Map(prior).set(key, registration));
@@ -65,8 +66,8 @@ export function SubagentWorkspace({ scope, show, children }: {
   }, [scope, groups]);
   const value = useMemo<Directory>(() => ({
     agents,
-    selected: selection.scope === scope ? selection.id : null,
-    request: selection.scope === scope ? selection.request : 0,
+    selected: selection.id,
+    request: selection.request,
     open(id) {
       setSelection((last) => ({ scope, id, request: last.request + 1 }));
       show();

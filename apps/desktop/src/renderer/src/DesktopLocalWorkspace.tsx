@@ -1103,8 +1103,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                     : undefined
                 }
                 filesUnavailableReason="Local workspace file reads are unavailable in this environment."
-                onClose={() => {
-                  restoreRightPanelFocus.current = true;
+                onClose={(reason) => {
+                  restoreRightPanelFocus.current = reason !== "thread-change";
                   setRightPanelOpen(false);
                 }}
               />

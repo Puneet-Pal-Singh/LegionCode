@@ -79,7 +79,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const lastRow = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
-    if (!visible) return;
+    if (!visible || !workspace?.request) return;
     if (current) heading.current?.focus({ preventScroll: true });
     else if (lastRow.current?.isConnected) lastRow.current.focus();
     else heading.current?.focus({ preventScroll: true });
