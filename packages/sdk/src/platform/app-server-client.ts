@@ -468,13 +468,13 @@ export function createAppServerClient(
         throw new AppServerClientError("transport", "App Server request failed", envelope.method, undefined, undefined, error);
       }
       const parsed = AppServerResponseSchema.safeParse(payload);
-      if (!parsed.success || parsed.data.method !== envelope.method) {
+      if (!parsed.success || parsed.data.method !== "turn/submit") {
         throw invalidResponse(envelope.method, "App Server returned an invalid response envelope");
       }
       if (parsed.data.ok === false) {
         throw new AppServerClientError("server_error", parsed.data.error.message, envelope.method, parsed.data.error.code, parsed.data.error);
       }
-      const result = AppServerResultSchemas["turn/submit"].parse(parsed.data.result);
+      const result = parsed.data.result;
       const headersAck = acknowledgementFromHeaders(metadata.headers);
       const acknowledgement = { ...result, ...headersAck, httpStatus: metadata.status };
       return acknowledgement;
@@ -880,6 +880,11 @@ async function request<Schema extends z.ZodTypeAny>(
       parsed.data.error.code,
       parsed.data.error,
     );
+  }
+  // The discriminated success envelope has already parsed this exact schema.
+  // Only a caller supplying an additional refinement needs another pass.
+  if (Object.is(resultSchema, AppServerResultSchemas[parsed.data.method])) {
+    return parsed.data.result as z.output<Schema>;
   }
   return resultSchema.parse(parsed.data.result);
 }
