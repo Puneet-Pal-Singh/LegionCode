@@ -11,10 +11,20 @@ const size = {
   cols: z.number().int().min(2).max(500),
   rows: z.number().int().min(2).max(500),
 };
+// Only fixed CLI switches are constructed by the terminal host. Never pass
+// prompt text, a binary path or a free-form argument list to the launcher.
+export const TerminalModelSchema = z.object({
+  modelId: z.string().max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/+-]*$/),
+  effort: z.enum(["none", "minimal", "low", "medium", "high", "xhigh"]).optional(),
+}).strict();
+export type TerminalModel = z.infer<typeof TerminalModelSchema>;
+
 export const TerminalOpenSchema = z.object({
   operation: z.literal("open"), id, workspaceId: WorkspaceIdSchema,
-  grantedAt: ProtocolTimestampSchema, agent: HarnessKindSchema.optional(), ...size,
-}).strict();
+  grantedAt: ProtocolTimestampSchema, agent: HarnessKindSchema.optional(),
+  model: TerminalModelSchema.optional(), ...size,
+}).strict().refine(({ agent, model }) => !model || agent === "codex" ||
+  (agent === "opencode" && !model.effort && /^[^/]+\/.+/.test(model.modelId)));
 export const TerminalInputSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("write"), id, data: z.string().max(TERMINAL_CHUNK_SIZE) }).strict(),
   z.object({ operation: z.literal("resize"), id, ...size }).strict(),

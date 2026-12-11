@@ -29,6 +29,16 @@ async function loadPty() {
   return import("node-pty");
 }
 
+function terminalArguments({ agent, model }: TerminalOpen): string[] {
+  if (!agent) return ["-l"];
+  if (!model) return [];
+  if (agent === "opencode") return ["mini", "--model", model.modelId];
+  if (agent !== "codex") throw new Error("This agent selects its own model");
+  const args = ["--model", model.modelId];
+  if (model.effort) args.push("-c", "model_reasoning_effort=" + JSON.stringify(model.effort));
+  return args;
+}
+
 export class DesktopTerminalHost {
   private readonly sessions = new Map<MessagePortMain, { stop: () => void; finished: Promise<void> }>();
   private stopping = false;
@@ -104,7 +114,7 @@ export class DesktopTerminalHost {
       binding.assertCurrent();
       stop.signal.throwIfAborted();
       signal.throwIfAborted();
-      terminal = spawn(agent?.executable ?? shell, agent ? [] : ["-l"], {
+      terminal = spawn(agent?.executable ?? shell, terminalArguments(request), {
         cwd: filesystemRoot, name: "xterm-256color", cols: request.cols, rows: request.rows,
         env: { ...env, ...(agent && { PATH: agent.path }), HOME: user.homedir, USER: user.username, LOGNAME: user.username, SHELL: shell,
           TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "LegionCode" },
