@@ -1,3 +1,4 @@
+import { resolveLocalAgent } from "./local-agent-executable";
 import type { LocalAppServerProcessControl } from "@legioncode/app-server/local-process";
 import type { MessagePortMain } from "electron";
 import type { IPty } from "node-pty";
@@ -95,9 +96,17 @@ export class DesktopTerminalHost {
       const shell = user.shell && isAbsolute(user.shell) ? user.shell : "/bin/sh";
       const env = Object.fromEntries(Object.entries(process.env).filter(([key, value]) =>
         value !== undefined && /^(PATH|TMPDIR|LANG|LC_[A-Z_]+)$/.test(key)));
-      terminal = spawn(shell, ["-l"], {
+      const agent = request.agent && await resolveLocalAgent(request.agent, user.homedir, env.PATH, filesystemRoot);
+      if (agent === null) {
+        notify({ type: "agent_missing", id });
+        return;
+      }
+      binding.assertCurrent();
+      stop.signal.throwIfAborted();
+      signal.throwIfAborted();
+      terminal = spawn(agent?.executable ?? shell, agent ? [] : ["-l"], {
         cwd: filesystemRoot, name: "xterm-256color", cols: request.cols, rows: request.rows,
-        env: { ...env, HOME: user.homedir, USER: user.username, LOGNAME: user.username, SHELL: shell,
+        env: { ...env, ...(agent && { PATH: agent.path }), HOME: user.homedir, USER: user.username, LOGNAME: user.username, SHELL: shell,
           TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "LegionCode" },
       });
       const running = terminal;

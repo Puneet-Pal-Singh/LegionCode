@@ -1,4 +1,4 @@
-import { ProtocolTimestampSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
+import { HarnessKindSchema, ProtocolTimestampSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
 export const TERMINAL_COMMAND_CHANNEL = "desktop:terminal-command";
@@ -13,7 +13,7 @@ const size = {
 };
 export const TerminalOpenSchema = z.object({
   operation: z.literal("open"), id, workspaceId: WorkspaceIdSchema,
-  grantedAt: ProtocolTimestampSchema, ...size,
+  grantedAt: ProtocolTimestampSchema, agent: HarnessKindSchema.optional(), ...size,
 }).strict();
 export const TerminalInputSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("write"), id, data: z.string().max(TERMINAL_CHUNK_SIZE) }).strict(),
@@ -27,6 +27,7 @@ export const TerminalEventSchema = z.discriminatedUnion("type", [
   z.object({ id, type: z.literal("output"), data: z.string().max(TERMINAL_CHUNK_SIZE) }).strict(),
   z.object({ id, type: z.literal("exit"), exitCode: z.number().int() }).strict(),
   z.object({ id, type: z.literal("closed") }).strict(),
+  z.object({ id, type: z.literal("agent_missing") }).strict(),
   z.object({ id, type: z.literal("error") }).strict(),
 ]);
 export type TerminalOpen = z.infer<typeof TerminalOpenSchema>;
