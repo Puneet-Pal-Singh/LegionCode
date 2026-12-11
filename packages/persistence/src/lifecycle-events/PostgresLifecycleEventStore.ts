@@ -115,6 +115,30 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
     }
     return page.result();
   }
+
+  /** Read the first page of several independent turns with one indexed seek
+   * per turn. Keep the combined result within the single-page row ceiling. */
+  async replayStarts(
+    turnIds: readonly ReplayLifecycleEventsInput["turnId"][],
+  ): Promise<ReadonlyMap<string, ReplayLifecycleEventsResult>> {
+    if (turnIds.length < 1 || turnIds.length > 8 || new Set(turnIds).size !== turnIds.length) {
+      throw new EventStoreError("invalid_replay_limit", "Expected one to eight distinct lifecycle streams");
+    }
+    const limit = Math.floor(1_000 / turnIds.length);
+    const pages = new Map<string, LifecycleReplayPage>();
+    for (const turnId of turnIds) {
+      pages.set(turnId, new LifecycleReplayPage({ turnId, afterSequence: null, limit, endAtTail: true }));
+    }
+    const result = await this.client.query<LifecycleEventRow & { turn_id: string }>(
+      REPLAY_STARTS_SQL, [JSON.stringify(turnIds), limit],
+    );
+    for (const row of result.rows) {
+      const page = pages.get(row.turn_id);
+      if (!page) throw new EventStoreError("corrupt_event_stream", "Unexpected lifecycle replay stream");
+      page.append(readEvent(row));
+    }
+    return new Map([...pages].map(([id, page]) => [id, page.result()] as const));
+  }
 }
 
 async function assertAdmittedIdentity(
@@ -546,6 +570,15 @@ function isTerminalLifecycleEventType(type: LifecycleEvent["type"]): boolean {
   return type === "turn.completed" || type === "turn.failed" || type === "turn.interrupted";
 }
 const REPLAY_SQL = `SELECT event_json, sequence FROM canonical_lifecycle_events WHERE turn_id = $1 AND sequence > $2 ORDER BY sequence ASC LIMIT $3`;
+const REPLAY_STARTS_SQL = `
+  SELECT stream.turn_id, page.event_json, page.sequence
+  FROM jsonb_array_elements_text($1::jsonb) AS stream(turn_id)
+  CROSS JOIN LATERAL (
+    SELECT event_json, sequence FROM canonical_lifecycle_events
+    WHERE turn_id = stream.turn_id AND sequence > 0
+    ORDER BY sequence ASC LIMIT $2
+  ) AS page
+  ORDER BY stream.turn_id, page.sequence`;
 // JSONB text is a transport bound, not the canonical page size. Always return
 // the first row so LifecycleReplayPage can measure it exactly and report an
 // oversized event without advancing the cursor. Later rows may form a shorter
