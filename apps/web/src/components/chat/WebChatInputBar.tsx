@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { McpDialog } from "../mcp/McpDialog";
 import type { ProviderId } from "@repo/shared-types";
 import { ChatInputBar, type ChatInputBarProps } from "@legioncode/client-ui";
 import { useComposerPreferences } from "../../lib/composer-preferences";
@@ -24,6 +26,7 @@ export function WebChatInputBar({
   onModelSelect,
   ...props
 }: WebChatInputBarProps) {
+  const [mcpSession, openMcp] = useState<string | null>(null);
   const preferences = useComposerPreferences();
   const { hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
     runId,
@@ -34,10 +37,11 @@ export function WebChatInputBar({
     isComposerAvailable: !props.isHidden,
   });
   const needsProvider = requireProvider && !hasProviderConnection;
-  return (
+  const inputBar = (
     <ChatInputBar
       {...props}
       {...providerControls}
+      onOpenMcp={() => openMcp(props.sessionId)}
       submissionUnavailableReason={props.submissionUnavailableReason ?? (needsProvider
         ? "Connect a provider to start." : undefined)}
       showSubmissionUnavailableNotice={props.showSubmissionUnavailableNotice ?? !needsProvider}
@@ -45,5 +49,16 @@ export function WebChatInputBar({
       composerPreferences={preferences}
       showContextWindowUsage={preferences.showContextWindowUsage}
     />
+  );
+  return (
+    <>
+      {inputBar}
+      {!props.isHidden && mcpSession === props.sessionId && (
+        <McpDialog key={props.sessionId} close={() => openMcp(null)} attach={context => {
+          props.onChange(props.input ? props.input + "\n\n" + context : context);
+          openMcp(null);
+        }} />
+      )}
+    </>
   );
 }
