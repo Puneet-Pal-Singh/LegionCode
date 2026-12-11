@@ -51,7 +51,7 @@ export function DesktopProviderProfile({ kind, arch, instanceId }: {kind: Catalo
   const save = (changes: Partial<LocalProfilePreferences>) => { void command({ action: "update", changes }); };
   if (!profile || !prefs) return <p className="p-5 text-sm text-zinc-400">{state?.error || "Reading local settings…"}</p>;
   const rows = catalog?.models ?? [];
-  const signedIn = account.startsWith("Signed in");
+  const signedIn = account.startsWith("Signed in") || Boolean(catalog?.account);
   return <div className="local-provider-profile">
     <div className="lp-status">
       <div><h4>Status</h4><p role="status">{!prefs.enabled ? "Disabled" : codex ? (catalog?.account?.plan ? `${account} · ${catalog.account.plan}` : account) : catalog?.error ? "Catalog unavailable" : catalog ? (catalog.account?.label ?? "CLI connected") : "Reading catalog…"}{catalog?.version && ` · v${catalog.version}`}{catalog && !catalog.error && ` · ${rows.length} models`}</p></div>
@@ -65,6 +65,7 @@ export function DesktopProviderProfile({ kind, arch, instanceId }: {kind: Catalo
         <button type="button" role="switch" className="lp-switch" aria-label="Usage access" aria-checked={prefs.usageAccess} onClick={() => save({ usageAccess: !prefs.usageAccess })} />
       </Row>
       {prefs.usageAccess && <Row label="Last activity"><span>{profile.lastActivity ? new Date(profile.lastActivity).toLocaleString() : "No recorded activity"}</span></Row>}
+      {prefs.usageAccess && profile.sessions !== undefined && <Row label="Recorded sessions"><span>{profile.sessions.toLocaleString()}</span></Row>}
       {!codex && prefs.usageAccess && <Row label="OpenCode Go limits"><span>{catalog?.usage?.length ? catalog.usage.map(m => `${m.label} ${m.percent}%`).join(" · ") : "No limits reported"}</span></Row>}
       {codex && <section className="lp-section"><h4>Setup</h4>
         <Row label="Environment" hint="Computer that runs this CLI."><span>{profile.device}</span></Row>
@@ -85,8 +86,8 @@ export function DesktopProviderProfile({ kind, arch, instanceId }: {kind: Catalo
         </Row>
         {codex ? <>
           <Row label="CODEX_HOME path" hint="Codex configuration and account directory."><Field label="CODEX_HOME path" value={prefs.home} placeholder="~/.codex" save={home => save({home})} /></Row>
-          <Row label="Shadow home path" hint="Use a separate Codex profile for this account."><Field label="Shadow home path" value={prefs.shadow} placeholder="Use CODEX_HOME" save={shadow => save({shadow})} /></Row>
-          <Row label="Launch arguments" hint="Additional arguments for a workspace runtime."><Field label="Launch arguments" value={prefs.args} placeholder="Use defaults" save={args => save({args})} /></Row>
+          <Row label="Shadow home path" hint="Keep account credentials private while sharing configuration and sessions."><Field label="Shadow home path" value={prefs.shadow} placeholder="Use CODEX_HOME" save={shadow => save({shadow})} /></Row>
+          <Row label="Launch arguments" hint="App-server flags, such as --strict-config."><Field label="Launch arguments" value={prefs.args} placeholder="Use defaults" save={args => save({args})} /></Row>
         </> : <>
           <Row label="Server URL" hint="Leave blank to start a private OpenCode server for discovery."><Field label="Server URL" value={prefs.serverUrl} placeholder="http://127.0.0.1:4096" save={serverUrl => save({serverUrl})} /></Row>
           <Row label="Server password" hint="Encrypted on this computer."><form onSubmit={async e => { e.preventDefault(); if (await command({action:"setPassword", value:password})) setPassword(""); }}>

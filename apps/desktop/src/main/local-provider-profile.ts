@@ -1,3 +1,5 @@
+import { discoveryArguments, prepareShadowHome } from "./codex-profile-options";
+import { DatabaseSync } from "node:sqlite";
 import { readCodexCatalog } from "./local-codex-catalog";
 import { app, dialog, safeStorage } from "electron";
 import { execFile } from "node:child_process";
@@ -81,7 +83,13 @@ export async function localProviderProfile(kind: CatalogKind, command: ProfileCo
         if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || url.pathname !== "/" || url.hash || url.search)
           throw new Error("Enter a local server URL such as http://127.0.0.1:4096.");
       }
-      data.prefs = { ...data.prefs, ...command.changes };
+      const next = { ...data.prefs, ...command.changes };
+      if (kind === "codex") {
+        if (command.changes.args !== undefined) discoveryArguments(next.args);
+        if (next.shadow && (command.changes.shadow !== undefined || command.changes.home !== undefined))
+          prepareShadowHome(expand(next.home) || join(home(), ".codex"), expand(next.shadow));
+      }
+      data.prefs = next;
     } else if (command.action === "setPassword") {
       data.password = command.value ? encrypt(command.value) : "";
     } else if (command.action === "setVariable") {
@@ -93,18 +101,28 @@ export async function localProviderProfile(kind: CatalogKind, command: ProfileCo
   }
   const { prefs, variables, password } = read(kind);
   let lastActivity: string | null = null;
+  let sessions: number | undefined;
   if (prefs.usageAccess) {
     const source = kind === "codex" ? join(codexProfilePaths().profileHome ?? join(home(), ".codex"), "session_index.jsonl")
       : join(process.env.XDG_DATA_HOME || join(home(), ".local/share"), "opencode/opencode.db");
     lastActivity = statSync(source, { throwIfNoEntry: false })?.mtime.toISOString() ?? null;
+    if (kind === "opencode" && lastActivity && !prefs.serverUrl) {
+      let db: DatabaseSync | undefined;
+      try {
+        db = new DatabaseSync(source, { readOnly: true });
+        const table = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session_v2','session') ORDER BY name DESC LIMIT 1").get()?.name;
+        if (table === "session_v2" || table === "session") sessions = Number(db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get()?.total);
+      } catch { /* Usage is optional when the CLI database is locked or incompatible. */ }
+      finally { db?.close(); }
+    }
   }
-  return { prefs, variables: Object.keys(variables), passwordSet: Boolean(password), device: hostname(), lastActivity };
+  return { prefs, variables: Object.keys(variables), passwordSet: Boolean(password), device: hostname(), lastActivity, sessions };
 }
 
 const inFlight = new Map<string, Promise<z.infer<typeof CatalogResult>>>();
 export function localProviderCatalog(kind: CatalogKind) {
   const profile = read(kind);
-  const key = JSON.stringify([kind, profile.prefs.binary, profile.prefs.home, profile.prefs.shadow, profile.prefs.serverUrl, profile.prefs.usageAccess, profile.password, profile.variables]);
+  const key = JSON.stringify([kind, profile.prefs.binary, profile.prefs.home, profile.prefs.shadow, profile.prefs.serverUrl, profile.prefs.usageAccess, profile.prefs.args, profile.password, profile.variables]);
   const existing = inFlight.get(key);
   if (existing) return existing;
   const task = discover(kind, profile).catch(() => ({
@@ -121,7 +139,8 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
   if (kind === "codex") {
     const { binary, profileHome } = codexProfilePaths();
     const result = await withVerifiedCodex(async (exe, opts) => {
-      const metadata = await readCodexCatalog(exe, opts);
+      const env = { ...opts.env, ...providerEnvironment(profile.variables) };
+      const metadata = await readCodexCatalog(exe, { ...opts, env }, discoveryArguments(profile.prefs.args));
       version = (await run(exe, ["--version"], opts)).stdout.trim().split(" ").pop() ?? null;
       return metadata;
     }, home(), directory(), binary, profileHome);
@@ -133,10 +152,7 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
     ].find(path => existsSync(path));
     if (!exe) throw new Error("OpenCode not found");
     const env: Record<string, string> = { HOME: home(), PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", NO_COLOR: "1" };
-    for (const [name, value] of Object.entries(profile.variables)) {
-      // Only provider credentials and endpoints belong in a discovery subprocess.
-      if (/^[A-Z][A-Z0-9_]+_(API_KEY|API_TOKEN|BASE_URL)$/.test(name)) env[name] = decrypt(value);
-    }
+    Object.assign(env, providerEnvironment(profile.variables));
     if (profile.password && profile.prefs.serverUrl) env.OPENCODE_SERVER_PASSWORD = decrypt(profile.password);
     const opts = { cwd: directory(), env, timeout: 20000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" as const };
     const release = (await run(exe, ["--version"], opts)).stdout.trim().match(/(?:^|\s)v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/);
@@ -169,4 +185,10 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
     if (/\b(?:API key|OAuth)\b/i.test(auth)) account = {label:"Credentials configured", plan:null};
   }
   return CatalogResult.parse({ version, models, account, usage, error: null });
+}
+
+function providerEnvironment(variables: Record<string,string>) {
+  return Object.fromEntries(Object.entries(variables)
+    .filter(([name]) => /^[A-Z][A-Z0-9_]+_(API_KEY|API_TOKEN|BASE_URL)$/.test(name))
+    .map(([name,value]) => [name, decrypt(value)]));
 }

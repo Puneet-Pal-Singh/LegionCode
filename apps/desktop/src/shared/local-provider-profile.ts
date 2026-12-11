@@ -37,7 +37,7 @@ export const ProfileCommand = z.discriminatedUnion("action", [
 ]);
 export type ProfileCommand = z.infer<typeof ProfileCommand>;
 export const ProfileSnapshot = z.object({
-  passwordSet: z.boolean(), prefs: LocalProfilePreferences, variables: z.array(variableName), device: z.string(), lastActivity: z.string().nullable(),
+  passwordSet: z.boolean(), prefs: LocalProfilePreferences, variables: z.array(variableName), device: z.string(), sessions: z.number().optional(), lastActivity: z.string().nullable(),
 });
 export type ProfileSnapshot = z.infer<typeof ProfileSnapshot>;
 

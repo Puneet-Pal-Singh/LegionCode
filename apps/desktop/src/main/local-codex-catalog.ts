@@ -14,8 +14,8 @@ const accountSchema = z.object({ account: z.object({
   type: z.string(), email: z.string().max(320).nullish(), planType: z.string().max(80).nullish(),
 }).nullable() });
 /** Read account metadata and model pages in the CLI profile's own app-server. */
-export async function readCodexCatalog(exe: string, options: {cwd: string; env: Record<string,string>}) {
-  const child = spawn(exe, ["app-server", "--listen", "stdio://"], {
+export async function readCodexCatalog(exe: string, options: {cwd: string; env: Record<string,string>}, args: string[]) {
+  const child = spawn(exe, ["app-server", ...args, "--listen", "stdio://"], {
     cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "ignore"],
   });
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));

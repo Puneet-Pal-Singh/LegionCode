@@ -40,6 +40,6 @@ export async function changeProfile(kind: CatalogKind, command: ProfileCommand) 
   ++generations[kind];
   update(kind, { profile, loading: false });
   if (!entries[kind]?.catalog || command.action !== "update" ||
-      ["binary","home","shadow","serverUrl","usageAccess"].some(key => Object.prototype.hasOwnProperty.call(command.changes, key)))
+      ["binary","home","shadow","serverUrl","usageAccess","args"].some(key => Object.prototype.hasOwnProperty.call(command.changes, key)))
     await refreshProfile(kind, true);
 }

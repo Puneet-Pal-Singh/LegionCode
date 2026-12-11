@@ -68,7 +68,7 @@ const preloadPath = fileURLToPath(
 const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
-let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
+const codexSignInReads = new Map<string, ReturnType<typeof readLocalCodexSignIn>>();
 let workspaceGrantTail = Promise.resolve();
 let hostedAccount: DesktopHostedAccount | null = null;
 let hostedAppServer: DesktopHostedAppServer | null = null;
@@ -281,12 +281,13 @@ handleNativeInvoke(INSTALLED_HARNESSES_CHANNEL, () =>
 function readVerifiedCodexSignIn() {
   if (isQuitting || shutdownPromise) throw new Error("Cannot check Codex sign-in during shutdown");
   const { binary, profileHome } = codexProfilePaths();
-  codexSignInRead ??= readLocalCodexSignIn(
-    app.getPath("home"), app.getPath("userData"), binary, profileHome,
-  ).finally(() => {
-    codexSignInRead = null;
-  });
-  return codexSignInRead;
+  const key = JSON.stringify([binary, profileHome]);
+  const pending = codexSignInReads.get(key);
+  if (pending) return pending;
+  const read = readLocalCodexSignIn(app.getPath("home"), app.getPath("userData"), binary, profileHome)
+    .finally(() => codexSignInReads.delete(key));
+  codexSignInReads.set(key, read);
+  return read;
 }
 
 // The verified save must see the same grant through SQLite setup. Desktop
@@ -301,12 +302,13 @@ handleNativeInvoke(LOCAL_CODEX_CONNECTION_SAVE_CHANNEL, async (event, input) => 
   const scope = DesktopLocalCodexConnectionRequestSchema.parse(input);
   if (process.platform !== "darwin") return { state: "unavailable" } as const;
   const generation = environmentGeneration;
+  const profileKey = JSON.stringify(codexProfilePaths());
   const result = await saveLocalCodexConnection(scope, {
     request: (request) => localAppServer.request(request),
     readSignIn: readVerifiedCodexSignIn,
     isCurrent: () => {
       assertTrustedDesktopFrame(event);
-      return !isQuitting && !shutdownPromise && generation === environmentGeneration &&
+      return profileKey === JSON.stringify(codexProfilePaths()) && !isQuitting && !shutdownPromise && generation === environmentGeneration &&
         localAppServer.getEnvironment().status === "ready";
     },
     withCurrentWorkspace,
