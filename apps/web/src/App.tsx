@@ -8,7 +8,8 @@ import {
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
   type AppServerEnvironmentSnapshot,
 } from "@legioncode/client-ui";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
+import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
 import { useSessionManager } from "./hooks/useSessionManager";
 import { useSessionPullRequests } from "./hooks/useSessionPullRequests";
 import type { SavedChatSourcesProjection } from "./lib/saved-chat-sources";
@@ -50,7 +51,7 @@ import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
 } from "./lib/settings-dialog-events";
-import { WorkspaceScopeIdSchema, type AppServerClient, type HookSettingsAuditReadModel } from "@legioncode/sdk";
+import { WorkspaceScopeIdSchema, type AppServerClient, type HookSettingsAuditReadModel, type HostedSessionWorkspaceContext } from "@legioncode/sdk";
 import { createHostedAppServerClient } from "./services/api/appServerClient";
 import { useSessionWorkspaceContext } from "./hooks/useSessionWorkspaceContext";
 import { useOwnedWorkspaceSelection } from "./hooks/useOwnedWorkspaceSelection";
@@ -215,6 +216,16 @@ function AppContent() {
     hydrateFromServer: isAuthenticated && !isLoading,
   });
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
+  const currentSessions = useRef(sessions);
+  useLayoutEffect(() => { currentSessions.current = sessions; }, [sessions]);
+  const canFinishSubmission = useCallback((context: HostedSessionWorkspaceContext, runId: string) => {
+    if (!hostedContext || currentHostedContext.current !== hostedContext) return false;
+    const saved = currentSessions.current.find((item) => item.id === context.sessionId);
+    if (!saved || saved.archivedAt || !isSessionPersistenceReady(saved.persistenceStatus)) return false;
+    const knownRun = saved.activeRunId ?? saved.latestRunId;
+    return (!knownRun || knownRun === runId) && (saved.workspaceId ?? null) === context.workspaceId &&
+      (!context.threadId || saved.threadId === context.threadId);
+  }, [hostedContext]);
   const hiddenRepositoryIds = new Set(
     repositoryFolderPreferences.hiddenRepositoryIds,
   );
@@ -1006,7 +1017,7 @@ function AppContent() {
       >
         {/* Main Workspace Layer */}
         <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
-          <AnimatePresence initial={false} mode="wait">
+          <SessionSubmissionContext.Provider value={canFinishSubmission}>
             {activeSessionId && activeSession ? (
               <SessionConversationSurface
                 key={activeSessionId}
@@ -1270,7 +1281,7 @@ function AppContent() {
                 Select or create a task to get started
               </motion.div>
             )}
-          </AnimatePresence>
+          </SessionSubmissionContext.Provider>
 
           {showRepoPicker && isAuthenticated ? (
             <Suspense fallback={null}>

@@ -18,6 +18,7 @@ import {
 } from "@repo/shared-types";
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -28,6 +29,7 @@ import {
 import { logClientEvent, logClientWarning } from "../lib/client-logger.js";
 import { dispatchRunSummaryRefresh } from "../lib/run-summary-events.js";
 import { useProviderStore } from "./useProviderStore.js";
+import { SessionSubmissionContext } from "./chat/SessionSubmissionContext";
 import type { ChatDebugEvent } from "../types/chat-debug.js";
 import {
   normalizeChatErrorMessage,
@@ -160,9 +162,11 @@ export function useChatCore(
   const activeSubmissionAttemptRef = useRef<SubmissionAttempt | null>(null);
   const retainedSubmissionScopeRef = useRef<ConversationScope | null>(null);
   const mountGenerationRef = useRef(0);
+  const canFinishSubmission = useContext(SessionSubmissionContext);
+  const canDetach = useRef<(() => boolean) | null>(null);
   useEffect(() => () => {
     mountGenerationRef.current += 1;
-    activeSubmissionAttemptRef.current?.transportAbortController?.abort();
+    if (!canDetach.current?.()) activeSubmissionAttemptRef.current?.transportAbortController?.abort();
   }, []);
   const activeComposerSubmissionRef = useRef<string | null>(null);
   const latestComposerInputRef = useRef("");
@@ -488,6 +492,7 @@ export function useChatCore(
       clientMessageId: string,
       identity: ConversationScope,
       repositoryFields: Pick<ChatRequestBody, "repositoryOwner" | "repositoryName" | "repositoryBranch" | "repositoryBaseUrl">,
+      harnessId: ReturnType<typeof resolveRuntimeHarnessId>,
     ): ChatRequestBody =>
       parseChatRequestBody({
         sessionId: identity.sessionId,
@@ -495,7 +500,7 @@ export function useChatCore(
         clientMessageId,
         mode,
         productMode,
-        harnessId: resolveRuntimeHarnessId(sessionId),
+        harnessId,
         providerId: config.providerId,
         modelId: config.modelId,
         ...(resolveReasoningEffortForRequest(
@@ -522,7 +527,7 @@ export function useChatCore(
         },
         ...repositoryFields,
       }),
-    [mode, productMode, selectedModelEfforts, sessionId],
+    [mode, productMode, selectedModelEfforts],
   );
 
   const pushChatRequestDebugEvent = useCallback(
@@ -561,6 +566,7 @@ export function useChatCore(
       message: ChatAppendMessage,
       requestBody: ChatRequestBody,
       attempt: SubmissionAttempt,
+      canDispatch: () => boolean,
     ): Promise<void> => {
       if (!isMutationAllowed(attempt.scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
       logClientEvent("chat/submit", "dispatching", {
@@ -575,7 +581,7 @@ export function useChatCore(
       });
       const acknowledgement = await dispatchHostedConversationSubmission({
         client: guardHostedConversationSubmission(lifecycleClient, () =>
-          sameConversationScope(activeConversationScopeRef.current, attempt.scope) && isMutationAllowed(attempt.scope)),
+          canDispatch() && sameConversationScope(activeConversationScopeRef.current, attempt.scope) && isMutationAllowed(attempt.scope)),
         attempt,
         request: { ...requestBody, messages: [message] },
         onAcknowledgement: (response) => {
@@ -617,6 +623,12 @@ export function useChatCore(
         mountGenerationRef.current === bootstrapMountGeneration &&
         runScopeGenerationRef.current === bootstrapScopeGeneration &&
         isActiveRunScope(bootstrapScopeKey);
+      // An explicit send belongs to its original saved task while the user
+      // navigates. A run change in the same view still invalidates it.
+      const mayDetach = () => Boolean(workspaceContext && canFinishSubmission?.(workspaceContext, runId) &&
+        runScopeGenerationRef.current === bootstrapScopeGeneration && isActiveRunScope(bootstrapScopeKey));
+      const canDispatch = () => ownsInvocationScope() ||
+        (mountGenerationRef.current !== bootstrapMountGeneration && mayDetach());
       const content = extractTextContent(message.content).trim();
       const hasImages = messageHasImageParts(message);
       if (!isWorkspaceExecutionAllowed) {
@@ -654,6 +666,7 @@ export function useChatCore(
             repositoryBaseUrl: workspaceContext.repository.repoUrl,
           }
         : {};
+      const harnessId = resolveRuntimeHarnessId(sessionId);
       const intentFingerprint = JSON.stringify({
         sessionId,
         content: message.content,
@@ -670,7 +683,7 @@ export function useChatCore(
             selectedModelId ?? "",
             selectedModelEfforts,
           ) ?? null,
-        harnessId: resolveRuntimeHarnessId(sessionId),
+        harnessId,
         repository: repositoryFields,
       });
       const activeAttempt = activeSubmissionAttemptRef.current;
@@ -724,6 +737,7 @@ export function useChatCore(
             return config;
           },
           onAttemptAcquired: (attempt) => {
+            canDetach.current = mayDetach;
             submissionBinding.attempt = attempt;
             submittedMessage = ensureClientMessageId({
               ...message,
@@ -789,11 +803,12 @@ export function useChatCore(
           },
           onReserved: (scope) => {
             if (!isMutationAllowed(scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
-            if (!ownsInvocationScope() || !submittedMessage) return false;
+            if (!canDispatch() || !submittedMessage) return false;
             retainedSubmissionScopeRef.current = scope;
             const requestScopeKey = conversationScopeKey(scope);
             activeScopeKeyRef.current = requestScopeKey;
             activeConversationScopeRef.current = scope;
+            if (!ownsInvocationScope()) return true;
             setConversationScope(scope);
             setError((current) =>
               isTurnScopeRecoveryError(current) ? null : current,
@@ -808,7 +823,7 @@ export function useChatCore(
           isStopPending: () =>
             stopRequestedRef.current &&
             preAdmissionStopKeyRef.current === bootstrapScopeKey,
-          isInvocationActive: ownsInvocationScope,
+          isInvocationActive: canDispatch,
           onInactiveScopeAfterProviderResolution: () => {
             logClientWarning("chat/submit", "aborted", {
               runId,
@@ -828,6 +843,7 @@ export function useChatCore(
               clientMessageId,
               scope,
               repositoryFields,
+              harnessId,
             );
             logClientEvent("chat/submit", "provider-resolved", {
               runId,
@@ -840,7 +856,7 @@ export function useChatCore(
             });
             pushChatRequestDebugEvent(dispatchedMessage, requestBody, config);
             dispatchRunSummaryRefresh(runId);
-            await submitResolvedMessage(dispatchedMessage, requestBody, attempt);
+            await submitResolvedMessage(dispatchedMessage, requestBody, attempt, canDispatch);
           },
           interruptAcceptedTurn: async (attempt, scope) => {
             const ownsSubmissionAttempt = () =>
@@ -944,6 +960,7 @@ export function useChatCore(
           activeSubmissionAttemptRef.current?.token === settledAttempt.token;
         if (ownsSettlement) {
           activeSubmissionAttemptRef.current = null;
+          canDetach.current = null;
         }
         if (ownsSettlement && settledAttempt !== null && ownsInvocationScope()) {
           setIsSubmitting(false);
@@ -958,6 +975,7 @@ export function useChatCore(
     },
     [
       buildChatRequestBody,
+      canFinishSubmission,
       isWorkspaceExecutionAllowed,
       isMutationAllowed,
       requiresRecoveryReview,
