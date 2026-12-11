@@ -98,10 +98,10 @@ export function DesktopHostedConversation({
       const turnId = conversationTurns[index]!.turnId;
       if (!turnId) continue;
       const saved = projections[turnId];
-      if (!saved?.terminal || saved.executionCapability === "conversation" ||
-          saved.workspaceSnapshotState !== "captured" || saved.turnDiff?.turnId !== turnId ||
-          saved.turnDiff.files.length === 0) continue;
-      return buildReview(turnId, collectLifecycleTurnDiffFiles(saved), null);
+      if (!saved?.terminal || saved.executionCapability === "conversation") continue;
+      const captured = saved.workspaceSnapshotState === "captured" && saved.turnDiff?.turnId === turnId;
+      return buildReview(turnId, captured ? collectLifecycleTurnDiffFiles(saved) : [],
+        captured ? null : "Saved changes are unavailable for this reply.");
     }
     return null;
   }, [active, buildReview, conversationTurns, historyReady, projections]);

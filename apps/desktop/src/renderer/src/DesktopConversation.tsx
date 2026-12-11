@@ -18,7 +18,7 @@ import {
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
 import type { HarnessKind, Thread, TurnAdmission } from "@repo/platform-protocol";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
@@ -52,6 +52,7 @@ interface Props {
   onProjectClick?: () => void;
   projectChangeUnavailableReason?: string;
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
+  onLatestReviewTurn?: (turn: DesktopSavedReviewTurn | null) => void;
   onAdmissionConfirmed?: (admission: TurnAdmission) => void;
   draftHandoff?: DesktopComposerDraftHandoff | null;
   browserDraft?: BrowserDraftBinding;
@@ -89,6 +90,7 @@ function SelectedConversation({
   workspaceGrantAt,
   fileAvailability,
   onReviewTurn,
+  onLatestReviewTurn,
   onAdmissionConfirmed,
   projectName,
   onProjectClick,
@@ -117,6 +119,18 @@ function SelectedConversation({
     onAdmissionConfirmed,
     agent.refresh,
   );
+  const latestReviewTurn = useMemo(() => {
+    for (let index = conversation.admissions.length - 1; index >= 0; index--) {
+      const { turn, run } = conversation.admissions[index]!;
+      const saved = conversation.projections[turn.id];
+      if (!saved?.terminal || saved.executionCapability === "conversation") continue;
+      return { workspaceId: run.workspaceId, threadId: turn.threadId, turnId: turn.id, terminalState: saved.terminal.state };
+    }
+    return null;
+  }, [conversation.admissions, conversation.projections]);
+  useEffect(() => {
+    if (active && conversation.historyReady && !conversation.hasNewerPages) onLatestReviewTurn?.(latestReviewTurn);
+  }, [active, conversation.historyReady, conversation.hasNewerPages, latestReviewTurn, onLatestReviewTurn]);
   const imagePreviews = useDesktopImagePreviews(
     client,
     conversation.messages,

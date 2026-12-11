@@ -1,25 +1,33 @@
 import {
   WorkspaceContentView,
-  TreeFilter,
   type FileExplorerReadPort,
 } from "@legioncode/client-ui";
+import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
+import { DesktopWorkspaceFileSearch } from "./DesktopWorkspaceFileSearch";
 import { DesktopVirtualFileTree } from "./DesktopVirtualFileTree";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import type { ReactNode } from "react";
 import { RotateCw } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
-import type { WorkspaceId } from "@repo/platform-protocol";
-import { useCallback, useEffect, useState } from "react";
+import type { LocalWorkspaceGrant, WorkspaceId } from "@repo/platform-protocol";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+
+const CodePreview = lazy(async () => ({
+  default: (await import("./DesktopDiffSurface")).DesktopCodePreview,
+}));
 
 const FILE_RAIL_MIN_WIDTH = 136;
 
 type FilesClient = Pick<
   AppServerClient,
-  "listWorkspaceFiles" | "readWorkspaceFile"
+  "listWorkspaceFiles" | "readWorkspaceFile" | "listWorkspaceFileMentions"
 >;
 export interface DesktopWorkspaceFilesProps {
   client: FilesClient;
   workspaceId: WorkspaceId | null;
+  workspaceName: string;
+  grantedAt: LocalWorkspaceGrant["grantedAt"];
+  readiness: LocalWorkspaceGrant["readiness"];
   availability: { available: true } | { available: false; reason: string };
   controls: DesktopRightPanelControls;
   onRefresh: () => void;
@@ -29,6 +37,9 @@ export function DesktopWorkspaceFiles({
   client,
   workspaceId,
   availability,
+  workspaceName,
+  grantedAt,
+  readiness,
   controls,
   onRefresh,
 }: DesktopWorkspaceFilesProps) {
@@ -50,6 +61,9 @@ export function DesktopWorkspaceFiles({
       key={workspaceId}
       client={client}
       workspaceId={workspaceId}
+      workspaceName={workspaceName}
+      grantedAt={grantedAt}
+      readiness={readiness}
       controls={controls}
       onRefresh={onRefresh}
     />
@@ -59,11 +73,17 @@ export function DesktopWorkspaceFiles({
 function WorkspaceFiles({
   client,
   workspaceId,
+  workspaceName,
+  grantedAt,
+  readiness,
   controls,
   onRefresh,
 }: {
   client: FilesClient;
   workspaceId: WorkspaceId;
+  workspaceName: string;
+  grantedAt: LocalWorkspaceGrant["grantedAt"];
+  readiness: LocalWorkspaceGrant["readiness"];
   controls: DesktopRightPanelControls;
   onRefresh: () => void;
 }) {
@@ -101,14 +121,17 @@ function WorkspaceFiles({
     <FilePreview
       client={client}
       workspaceId={workspaceId}
+      workspaceName={workspaceName}
       path={selectedPath}
       filesOpen={filesOpen}
       onToggleFiles={toggleFiles}
       onRefresh={onRefresh}
       tree={
         <div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
-          <TreeFilter value={filter.query} onChange={filter.onChange} placeholder="Filter loaded files…" />
-          <DesktopVirtualFileTree listFiles={listFiles} query={filter.query} onFileClick={controls.onSelectFile} />
+          <DesktopVirtualFileTree listFiles={listFiles} query={filter.query} onQueryChange={filter.onChange}
+            onFileClick={controls.onSelectFile}
+            searchResults={<DesktopWorkspaceFileSearch client={client} workspace={{ workspaceId, grantedAt, readiness }}
+              query={filter.query} onSelect={controls.onSelectFile} />} />
         </div>
       }
     />
@@ -148,6 +171,7 @@ type PreviewRead = { client: FilesClient; path: string | null } & (
 function FilePreview({
   client,
   workspaceId,
+  workspaceName,
   path,
   filesOpen,
   onToggleFiles,
@@ -156,6 +180,7 @@ function FilePreview({
 }: {
   client: FilesClient;
   workspaceId: WorkspaceId;
+  workspaceName: string;
   path: string | null;
   filesOpen: boolean;
   onToggleFiles: () => void;
@@ -208,6 +233,8 @@ function FilePreview({
         }
         selectedDiff={null}
         pathOverride={path ?? undefined}
+        workspaceName={workspaceName}
+        primaryFileActions={path && ready ? <DesktopFileOpenActions key={path} file={{ workspaceId, path }} /> : undefined}
         isLoading={
           path !== null && (!currentRead || currentRead.status === "loading")
         }
@@ -215,10 +242,17 @@ function FilePreview({
         filesOpen={filesOpen}
         onToggleFiles={onToggleFiles}
         railPlacement="inline"
+        inlineFileActions
+        keepFilesRailMounted
+        renderCodePreview={(file, wordWrap) => (
+          <Suspense fallback={<p role="status" className="p-4 text-sm text-zinc-400">Loading code…</p>}>
+            <CodePreview key={file.path} path={file.path} content={file.content} wordWrap={wordWrap} />
+          </Suspense>
+        )}
         filesRailMinWidth={FILE_RAIL_MIN_WIDTH}
         filesRail={tree}
         openActions={<button type="button" className="desktop-sidebar-tab-action"
-          aria-label="Refresh files" title="Refresh files" onClick={onRefresh}><RotateCw size={14} /></button>}
+          aria-label="Refresh files" title="Refresh files" onClick={onRefresh}><RotateCw size={16} /></button>}
         contentOverride={
           ready?.isBinary ? (
             <p role="status" className="p-4 text-sm text-zinc-400">

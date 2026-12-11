@@ -8,6 +8,7 @@ export const BROWSER_ZOOM_MIN = 50;
 export const BROWSER_ZOOM_MAX = 200;
 export const BROWSER_DEVICE_MIN = 160;
 export const BROWSER_DEVICE_MAX = 2560;
+export const BROWSER_DEVICE_SCALE_PERCENTS = [50, 75, 100, 125, 150, 200] as const;
 
 const zoomPercent = z.number().int().min(BROWSER_ZOOM_MIN).max(BROWSER_ZOOM_MAX);
 
@@ -48,7 +49,10 @@ const coordinate = z.number().finite().min(0).max(16_384);
 const bounds = z.object({ x: coordinate, y: coordinate, width: coordinate, height: coordinate }).strict();
 
 const deviceDimension = z.number().int().min(BROWSER_DEVICE_MIN).max(BROWSER_DEVICE_MAX);
-const deviceViewport = z.object({ width: deviceDimension, height: deviceDimension, mobile: z.boolean() }).strict();
+const deviceViewport = z.object({
+  width: deviceDimension, height: deviceDimension, mobile: z.boolean(),
+  scalePercent: zoomPercent.optional(),
+}).strict();
 export type BrowserDeviceViewport = z.infer<typeof deviceViewport>;
 
 export const BrowserCommandSchema = z.discriminatedUnion("operation", [

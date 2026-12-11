@@ -3,7 +3,7 @@ export type { HarnessOperations } from "./harness/HarnessOperations.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
-import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams } from "./protocol.js";
+import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult } from "./protocol.js";
 import type { LocalWorkspaceFileMentionsParams, LocalWorkspaceFileMentionsResult } from "./protocol.js";
 import type { ChatImageReadParams, ChatImageReadResult } from "./protocol.js";
 import type { LocalTurnStartParams, LocalTurnInterruptParams, LocalThreadHistoryParams, LocalThreadHistoryResult, CheckoutListFilesResult, CheckoutReadFileResult } from "./protocol.js";
@@ -76,6 +76,7 @@ export type AppServerComposition = {
   };
   localWorkspaceGitReadsService?: {
     status(params: LocalWorkspaceGitStatusParams): Promise<GitStatusResponse>;
+    comparisonRefs?(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]): Promise<LocalWorkspaceGitComparisonRefsResult>;
     diff(params: LocalWorkspaceGitDiffParams): Promise<DiffContent>;
   };
   localChatMediaService?: {
@@ -544,6 +545,12 @@ async function dispatch(
     case "checkout/readFile": {
       if (!composition.hostedCheckoutReadsService) throw new Error("unsupported");
       return composition.hostedCheckoutReadsService.readFile(request.params);
+    }
+    case "git/comparisonRefs": {
+      if (composition.environment !== "local" || !composition.localWorkspaceGitReadsService?.comparisonRefs) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local comparison refs are unavailable", "local_workspace_git_unavailable", false);
+      }
+      return composition.localWorkspaceGitReadsService.comparisonRefs(request.params);
     }
     case "git/status": {
       if ("workspaceId" in request.params) {

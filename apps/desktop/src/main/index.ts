@@ -6,7 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   ProviderIdSchema,
   findBuiltinProvider,
@@ -25,6 +25,8 @@ import {
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
   CODEX_RUNTIME_PREPARE_CHANNEL,
+  WORKSPACE_OPEN_FILE_CHANNEL,
+  DesktopOpenWorkspaceFileSchema,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopGitHubPullRequestUrlSchema,
@@ -231,6 +233,15 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
 handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
   if (nativeHostSetup?.running) throw new Error("Local execution setup is still running");
   await restartLocalRuntime();
+});
+handleNativeInvoke(WORKSPACE_OPEN_FILE_CHANNEL, async (event, value) => {
+  const { target, ...file } = DesktopOpenWorkspaceFileSchema.parse(value);
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  const path = await localAppServer.resolveWorkspaceFile(file);
+  assertTrustedDesktopFrame(event);
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  if (target === "finder") shell.showItemInFolder(path);
+  else await shell.openExternal(`vscode://file${pathToFileURL(path).pathname}`);
 });
 handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   const requestGeneration = environmentGeneration;

@@ -8,9 +8,30 @@ export function buildDiffContentFromPatch(
   path: string,
 ): DiffContent | null {
   const filePatch = findFilePatch(patch, path);
-  if (!filePatch) {
-    return null;
+  return filePatch ? toDiffContent(filePatch) : null;
+}
+
+/** One index for consumers that need to read multiple paths from the same patch. */
+export function createDiffContentReader(patch: string): (path: string) => DiffContent | null {
+  const byOldPath = new Map<string, FilePatch>();
+  const byNewPath = new Map<string, FilePatch>();
+  for (const file of splitFilePatches(patch)) {
+    if (!byOldPath.has(file.oldPath)) byOldPath.set(file.oldPath, file);
+    if (!byNewPath.has(file.newPath)) byNewPath.set(file.newPath, file);
   }
+  const parsed = new WeakMap<FilePatch, DiffContent>();
+  return (path) => {
+    const file = byNewPath.get(path) ?? byOldPath.get(path);
+    if (!file) return null;
+    const existing = parsed.get(file);
+    if (existing) return existing;
+    const diff = toDiffContent(file);
+    parsed.set(file, diff);
+    return diff;
+  };
+}
+
+function toDiffContent(filePatch: FilePatch): DiffContent {
   return {
     oldPath: filePatch.oldPath,
     newPath: filePatch.newPath,

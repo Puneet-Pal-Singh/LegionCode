@@ -3,7 +3,7 @@ import type { BrowserCommand, BrowserEvent } from "./desktop-browser";
 import type { TerminalCommand, TerminalEvent } from "./desktop-terminal";
 import { z } from "zod";
 import { BYOKConnectRequestSchema, ProviderIdSchema } from "@repo/shared-types";
-import type { AppServerRequest } from "@legioncode/app-server/protocol";
+import { LocalWorkspaceReadFileParamsSchema, type AppServerRequest } from "@legioncode/app-server/protocol";
 import type { LocalAppServerMessage } from "@legioncode/app-server/local-process";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import type { HostedAccountCommand, HostedAccountSnapshot } from "./hosted-account";
@@ -16,6 +16,11 @@ export const BUILD_INFO_CHANNEL = "desktop:get-build-info";
 export const ENVIRONMENT_SNAPSHOT_CHANNEL = "desktop:get-environment";
 export const ENVIRONMENT_STATUS_CHANNEL = "desktop:environment-status";
 export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
+export const WORKSPACE_OPEN_FILE_CHANNEL = "desktop:open-workspace-file";
+export const DesktopOpenWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema.extend({
+  target: z.enum(["vscode", "finder"]),
+});
+export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSchema>;
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
 export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
@@ -101,6 +106,7 @@ export type DesktopApi = {
   ): () => void;
   restartEnvironment(): Promise<void>;
   onOpenWorkspaceRequested(listener: () => void): () => void;
+  openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
