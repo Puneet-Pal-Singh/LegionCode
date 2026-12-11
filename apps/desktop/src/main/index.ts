@@ -1,6 +1,7 @@
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
 import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
 import { LocalHooksCommandSchema } from "../shared/local-hooks";
+import { chooseHookCommand } from "./hooks/choose-hook-command";
 import { ENTIRE_CHANNEL, EntireCommandSchema } from "../shared/entire-connector";
 import { DesktopBrowserHost } from "./desktop-browser-host";
 import { BROWSER_COMMAND_CHANNEL } from "../shared/desktop-browser";
@@ -334,8 +335,20 @@ handleNativeInvoke(LOCAL_CODEX_CONNECTION_SAVE_CHANNEL, async (event, input) => 
 });
 
 handleNativeInvoke(LOCAL_HOOKS_CHANNEL, async (event, value) => {
-  const result = await localAppServer.localHooks(LocalHooksCommandSchema.parse(value));
-  assertTrustedDesktopFrame(event);
+  const command = LocalHooksCommandSchema.parse(value);
+  const generation = environmentGeneration;
+  const assertCurrent = () => {
+    assertTrustedDesktopFrame(event);
+    if (isQuitting || shutdownPromise || generation !== environmentGeneration)
+      throw new Error("Local hook settings are unavailable.");
+  };
+  assertCurrent();
+  const parent = BrowserWindow.fromWebContents(event.sender);
+  if (!parent) throw new Error("Desktop window is unavailable.");
+  const result = command.operation === "choose-command"
+    ? await chooseHookCommand(command, parent, localAppServer, assertCurrent, withCurrentWorkspace)
+    : await localAppServer.localHooks(command);
+  assertCurrent();
   return result;
 });
 

@@ -21,7 +21,10 @@ const ordinary = [
   z.object({ ...scope, operation: z.literal("update"), definition: HookDefinitionSchema }).strict(),
   z.object({ ...scope, operation: z.literal("delete"), handlerId: HookHandlerIdSchema }).strict(),
 ] as const;
-export const LocalHooksCommandSchema = z.discriminatedUnion("operation", [...ordinary]);
+export const LocalHooksCommandSchema = z.discriminatedUnion("operation", [
+  ...ordinary,
+  z.object({ ...scope, operation: z.literal("choose-command"), definition: HookDefinitionSchema }).strict(),
+]);
 export type LocalHooksCommand = z.infer<typeof LocalHooksCommandSchema>;
 
 // Only the main process may attach a pin to a request for the utility process.
