@@ -560,8 +560,8 @@ export class LocalTurnService {
         "not_found",
         "Local turn was not found",
       );
-    const thread = await this.options.threads.get(admission.run.threadId);
-    if (thread.workspaceId !== admission.run.workspaceId) {
+    const thread = await this.options.threads.authorizeRead(admission.run.threadId);
+    if (thread.workspaceId !== admission.run.workspaceId || thread.userId !== admission.run.userId) {
       throw new AppServerOperationError(
         404,
         "not_found",

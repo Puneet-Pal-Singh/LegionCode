@@ -79,10 +79,12 @@ export class LocalLifecycleReplay {
     }
     const admission = await this.persistence.turnAdmissions.getByTurn(params.turnId);
     if (!admission) throw new AppServerOperationError(404, "not_found", "Local turn was not found");
-    const reauthorize = async () => {
+    const authorize = async (previous?: Awaited<ReturnType<LocalThreadService["authorizeRead"]>>) => {
       try {
-        const thread = await this.threads.get(admission.run.threadId);
-        if (thread.workspaceId !== admission.run.workspaceId) throw new LocalThreadNotFoundError();
+        const thread = await this.threads.authorizeRead(admission.run.threadId, previous);
+        if (thread.workspaceId !== admission.run.workspaceId || thread.userId !== admission.run.userId)
+          throw new LocalThreadNotFoundError();
+        return thread;
       } catch (error) {
         if (error instanceof LocalThreadNotFoundError) {
           throw new AppServerOperationError(404, "not_found", "Local turn was not found in the granted workspace");
@@ -90,9 +92,9 @@ export class LocalLifecycleReplay {
         throw error;
       }
     };
-    await reauthorize();
+    const initial = await authorize();
     return {
-      reauthorize,
+      reauthorize: () => authorize(initial),
       validate: (event: LifecycleEvent) => {
         if (event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
             event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId) throw corrupt();

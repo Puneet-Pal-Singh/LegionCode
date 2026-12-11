@@ -16,12 +16,8 @@ export async function readLocalThreadHistory(options: {
   threads: LocalThreadService;
 }, raw: LocalThreadHistoryParams) {
   const params = LocalThreadHistoryParamsSchema.parse(raw);
-  const thread = await options.threads.get(params.threadId);
-  const authorize = async () => {
-    const current = await options.threads.get(thread.id);
-    if (current.userId !== thread.userId || current.workspaceId !== params.workspaceId)
-      throw new AppServerOperationError(404, "not_found", "Local thread was not found in the granted workspace");
-  };
+  const thread = await options.threads.authorizeRead(params.threadId);
+  const authorize = () => options.threads.authorizeRead(thread.id, thread);
   if (thread.workspaceId !== params.workspaceId) throw new AppServerOperationError(404, "not_found", "Local thread was not found in the granted workspace");
   const bytes = (result: unknown) => appServerJsonByteLength({ protocolVersion: APP_SERVER_PROTOCOL_VERSION,
     method: "thread/history", ok: true, result });
