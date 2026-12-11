@@ -42,12 +42,12 @@ export async function resolveHostedResourceScope(
 
     const session = await readScopeRepository(correlationId, () =>
       withTranscriptRepository(env, async (repository) => {
-        const active = (await repository.listSessions(userId)).sessions.find(
+        const active = (await repository.listSessions(userId, ownedSessionId)).sessions.find(
           (candidate) => candidate.id === ownedSessionId,
         );
         if (active) return active;
         return (
-          (await repository.listArchivedSessions(userId)).find(
+          (await repository.listArchivedSessions(userId, ownedSessionId)).find(
             (candidate) => candidate.id === ownedSessionId,
           ) ?? null
         );

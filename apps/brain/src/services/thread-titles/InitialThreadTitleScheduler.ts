@@ -146,7 +146,7 @@ export async function scheduleClaimedInitialThreadTitle(env: Env, input: {
     if (!first || first.runId !== admission.runId) return;
     const [run, preview] = await Promise.all([
       withRunRepository(env, repository => repository.getRun(admission.runId, admission.userId)),
-      withTranscriptRepository(env, async repository => (await repository.listSessions(admission.userId)).sessions.find(session => session.id === admission.sessionId)),
+      withTranscriptRepository(env, async repository => (await repository.listSessions(admission.userId, admission.sessionId)).sessions.find(session => session.id === admission.sessionId)),
     ]);
     input.execution.signal.throwIfAborted();
     if (!run || !preview) return;

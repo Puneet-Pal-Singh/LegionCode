@@ -91,11 +91,11 @@ async function readWorkspaceContext(
   params: HostedSessionWorkspaceContextRequest,
 ) {
   const session = await withTranscriptRepository(env, async (repository) => {
-    const active = (await repository.listSessions(userId)).sessions.find(
+    const active = (await repository.listSessions(userId, params.sessionId)).sessions.find(
       (candidate) => candidate.id === params.sessionId,
     );
     if (active) return active;
-    return (await repository.listArchivedSessions(userId)).find(
+    return (await repository.listArchivedSessions(userId, params.sessionId)).find(
       (candidate) => candidate.id === params.sessionId,
     ) ?? null;
   });
@@ -160,6 +160,7 @@ async function attachReadStates(
   userId: string,
   sessions: SessionRecord[],
 ): Promise<SessionRecord[]> {
+  if (sessions.length === 0) return sessions;
   const states = await withSessionReadReceiptRepository(env, (repository) =>
     repository.listReadStates(userId, sessions.map(({ id }) => id)),
   );

@@ -3,6 +3,7 @@ import {
   prepareOwnedSessionUnarchive,
 } from "./sessionArchive.js";
 import type { ChatTitleSource, JsonValue } from "@repo/shared-types";
+import { z } from "zod";
 
 import type { SqlClient, SqlRow, SqlValue } from "../sql.js";
 import type {
@@ -535,6 +536,9 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
   }
 
   async listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult> {
+    if (sessionId !== undefined && !sessionIdSchema.safeParse(sessionId).success) {
+      return { tasks: [], sessions: [] };
+    }
     const result = await this.client.query<TranscriptRow>(
       listSessionsSql(sessionId !== undefined),
       sessionId === undefined ? [userId] : [userId, sessionId],
@@ -549,6 +553,7 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
   }
 
   async listArchivedSessions(userId: string, sessionId?: string): Promise<SessionRecord[]> {
+    if (sessionId !== undefined && !sessionIdSchema.safeParse(sessionId).success) return [];
     const result = await this.client.query<TranscriptRow>(
       listArchivedSessionsSql(sessionId !== undefined),
       sessionId === undefined ? [userId] : [userId, sessionId],
@@ -1846,6 +1851,9 @@ const LIST_SUPERSEDED_TURNS_SQL = `
   ) branch
   WHERE branch.turn_id IS NOT NULL
 `;
+
+// Non-UUID external IDs could never match a session returned by a list read.
+const sessionIdSchema = z.string().uuid();
 
 const listSessionsSql = (byId: boolean) => `
   SELECT

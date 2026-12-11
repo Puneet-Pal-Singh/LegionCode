@@ -67,7 +67,7 @@ async function reserve(
     const session = await withTranscriptRepository(
       env,
       async (repository) =>
-        (await repository.listSessions(scope.userId)).sessions.find(
+        (await repository.listSessions(scope.userId, params.sessionId)).sessions.find(
           (candidate) => candidate.id === params.sessionId,
         ) ?? null,
     );

@@ -13,7 +13,7 @@ export async function resolveSessionRepositoryContext(input: {
   const session = await withTranscriptRepository(
     input.env,
     async (repository) =>
-      (await repository.listSessions(input.userId)).sessions.find(
+      (await repository.listSessions(input.userId, input.sessionId)).sessions.find(
         (candidate) => candidate.id === input.sessionId,
       ) ?? null,
   );

@@ -82,7 +82,7 @@ async function prepareOwnedRuntimeResources(
   const session = await withTranscriptRepository(
     env,
     async (repository) =>
-      (await repository.listSessions(userId)).sessions.find(
+      (await repository.listSessions(userId, sessionId)).sessions.find(
         (candidate) => candidate.id === sessionId,
       ) ?? null,
   );

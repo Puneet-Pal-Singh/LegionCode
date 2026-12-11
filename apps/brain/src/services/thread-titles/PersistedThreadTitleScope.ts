@@ -15,7 +15,7 @@ export async function readPersistedThreadTitleScope(
   sessionId: string,
 ): Promise<PersistedThreadTitleScope | null> {
   return await withTranscriptRepository(env, async (repository) => {
-    const session = (await repository.listSessions(userId)).sessions.find(
+    const session = (await repository.listSessions(userId, sessionId)).sessions.find(
       (candidate) => candidate.id === sessionId,
     );
     if (

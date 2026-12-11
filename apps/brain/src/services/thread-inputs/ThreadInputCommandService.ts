@@ -387,7 +387,7 @@ export class ThreadInputCommandService {
       const session = await withTranscriptRepository(
         this.env,
         async (repository) => {
-          const listed = await repository.listSessions(input.userId);
+          const listed = await repository.listSessions(input.userId, input.sessionId);
           return (
             listed.sessions.find(
               (candidate) => candidate.id === input.sessionId,
