@@ -34,7 +34,6 @@ export function useDesktopConversation(
   const [messagesContinuation, setMessagesContinuation] = useState<LocalThreadHistoryMessagesContinuation | null>(null);
   const [navigation, setNavigation] = useState({ key: 0, intent: "latest" as "earlier" | "newer" | "latest" });
   const [completedNavigation, setCompletedNavigation] = useState(navigation);
-  const inputReadSequence = useRef({ turnId: "", sequence: 0 });
   const [replayedProjections, setProjections] = useState<Record<string, LifecycleProjection>>({});
   const [loading, setLoading] = useState(true);
   const [historyReady, setHistoryReady] = useState(false);
@@ -192,17 +191,28 @@ export function useDesktopConversation(
   }, [activeProjection]);
 
   useEffect(() => {
-    const sequence = activeProjection?.inputSequence ?? 0;
-    if (!activeProjection || !followsLatest || loading || delivering || interrupting || !historyReady) return;
-    const previous = inputReadSequence.current;
-    if (previous.turnId === activeProjection.turnId && sequence <= previous.sequence) return;
-    inputReadSequence.current = { turnId: activeProjection.turnId, sequence };
-    if (sequence === 0) return;
-    // Invalidate this read owner from canonical accepted/applied facts; their
-    // acknowledgement contains no transcript body and never supplies a row.
-    setMessagesContinuation(null);
-    setReload((value) => value + 1);
-  }, [activeProjection?.turnId, activeProjection?.inputSequence, followsLatest, loading, delivering, interrupting, historyReady]);
+    if (!activeProjection?.inputSequence || !followsLatest || loading || delivering || interrupting || !historyReady) return;
+    const owner = scope.current;
+    const controller = new AbortController();
+    // Refresh the bounded tail without resetting Stop, the composer, or the live subscription.
+    void readDesktopHistoryWindow(client, thread, {
+      workspaceId: thread.workspaceId, threadId: thread.id, afterCursor: null,
+      latest: true, limit: HISTORY_PAGE_SIZE, messageLimit: 100,
+    }, null, controller.signal).then((page) => {
+      if (controller.signal.aborted || owner !== scope.current || owner?.signal.aborted) return;
+      if (page.admissions.at(-1)?.turn.id !== activeProjection.turnId) {
+        setMessagesContinuation(null);
+        setReload((value) => value + 1);
+        return;
+      }
+      setBody({ messages: page.messages, window: page.window });
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted || owner !== scope.current || owner?.signal.aborted) return;
+      setHistoryError(error instanceof Error ? error.message : "Could not refresh messages.");
+    });
+    return () => controller.abort();
+  }, [client, thread.id, thread.workspaceId, activeProjection?.turnId, activeProjection?.inputSequence,
+    followsLatest, loading, delivering, interrupting, historyReady]);
 
   async function submit(
     prompt: string,
