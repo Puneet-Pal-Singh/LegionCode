@@ -9,7 +9,7 @@ export function createWindowOptions(
     minWidth: 640,
     minHeight: 480,
     show: false,
-    backgroundColor: "#0b1020",
+    backgroundColor: "#000000",
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,

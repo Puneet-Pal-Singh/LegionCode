@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ThreadSidebar } from "@legioncode/client-ui";
+import { ThreadSidebar, type ThreadSidebarProps } from "@legioncode/client-ui";
 import type { HostedSessionPullRequestsResponse } from "@legioncode/sdk";
 import type {
   AgentSession,
@@ -25,6 +25,7 @@ interface AgentSidebarProps {
   onUnpin?: (id: string) => void | Promise<void>;
   onArchive: (id: string) => void | Promise<void>;
   onUnarchive?: (id: string) => void | Promise<void>;
+  onActivityReview?: ThreadSidebarProps["onActivityReview"];
   onRenameSession?: (id: string, title: string) => Promise<void>;
   onRemoveRepository?: (repo: string) => void;
   onRenameRepository?: (oldName: string, newName: string) => void;
@@ -53,6 +54,7 @@ export function AgentSidebar({
   onUnpin,
   onArchive,
   onUnarchive,
+  onActivityReview,
   onRenameSession,
   onRemoveRepository,
   onRenameRepository,
@@ -97,6 +99,7 @@ export function AgentSidebar({
     <ThreadSidebar
       model={model}
       visible={visible}
+      onActivityReview={onActivityReview}
       recentWorkspaceSelectionId={PROJECTLESS_SELECTION_ID}
       onSelect={onSelect}
       onCreate={(workspaceSelectionId) =>

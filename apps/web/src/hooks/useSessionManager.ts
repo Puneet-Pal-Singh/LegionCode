@@ -30,6 +30,7 @@ export type SessionHydrationStatus = "idle" | "loading" | "ready" | "failed";
 
 interface UseSessionManagerOptions {
   hydrateFromServer?: boolean;
+  activityAccountId?: string | null;
 }
 
 function createSessionsMap(
@@ -92,11 +93,42 @@ function reconcileSessionPersistence(
   return replaceSessionById(sessions, next);
 }
 
+function retainSessionActivity(current: AgentSession, incoming: AgentSession): AgentSession {
+  // Metadata mutations do not include activity. Keep the last list projection
+  // until its terminal turn or active attempt changes.
+  const terminal = incoming.lastTerminalTurn;
+  const previousTerminal = current.lastTerminalTurn;
+  const retainTerminal =
+    previousTerminal &&
+    (terminal === undefined
+      ? previousTerminal.turnId === incoming.lastTerminalTurnId
+      : terminal?.turnId === previousTerminal.turnId &&
+        terminal.finishedAt === previousTerminal.finishedAt &&
+        terminal.outcome === previousTerminal.outcome);
+  const review = incoming.activityReview;
+  const previousReview = current.activityReview;
+  const retainReview = review === undefined || (
+    review !== null && previousReview?.turnId === review.turnId &&
+    previousReview.settledAt === review.settledAt
+  );
+  const retainInput = incoming.waitingForInputTurnId === undefined &&
+    incoming.activeRunId === current.activeRunId &&
+    (incoming.status === "running" || incoming.status === "waiting_for_approval");
+  return {
+    ...incoming,
+    ...(retainTerminal ? { lastTerminalTurn: previousTerminal } : {}),
+    ...(retainReview && previousReview !== undefined ? { activityReview: previousReview } : {}),
+    ...(retainInput && current.waitingForInputTurnId !== undefined
+      ? { waitingForInputTurnId: current.waitingForInputTurnId }
+      : {}),
+  };
+}
+
 function mergeProjectionIfChanged(
   current: AgentSession,
   incoming: AgentSession,
 ): AgentSession {
-  const merged = mergeServerSessionProjection(current, incoming);
+  const merged = mergeServerSessionProjection(current, retainSessionActivity(current, incoming));
   const keys = Object.keys(current) as Array<keyof AgentSession>;
   const unchanged =
     keys.length === Object.keys(merged).length &&
@@ -160,6 +192,7 @@ interface HydrationSessionCreationWindow {
 
 export function useSessionManager(options: UseSessionManagerOptions = {}) {
   const hydrateFromServer = options.hydrateFromServer ?? true;
+  const activityAccountId = options.activityAccountId ?? null;
   const [pendingActiveSessionId] = useState(() =>
     SessionStateService.loadActiveSessionId(),
   );
@@ -178,6 +211,8 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
   const localMutationVersionRef = useRef(0);
   const sessionProjectionRefreshRef = useRef<Promise<void> | null>(null);
   const isMountedRef = useRef(true);
+  const activityAccountIdRef = useRef(activityAccountId);
+  activityAccountIdRef.current = activityAccountId;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -767,27 +802,45 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
   );
 
   const refreshSessionProjection = useCallback(
-    async (id: string): Promise<void> => {
+    async (id: string, terminal?: { runId: string; status: AgentSession["status"] }): Promise<void> => {
+      if (!hydrateFromServer) return;
+      const scopeIsCurrent = () =>
+        isMountedRef.current && activityAccountIdRef.current === activityAccountId;
       try {
+        if (terminal) {
+          // Start a fresh read after any poll that began before terminal delivery.
+          await sessionProjectionRefreshRef.current?.catch(() => undefined);
+        }
+        if (!scopeIsCurrent()) return;
         const serverSessions =
           await SessionMetadata.hydrateSessionsFromServer();
         const serverSession = serverSessions[id];
-        if (!serverSession) {
-          return;
-        }
+        if (!serverSession || !scopeIsCurrent()) return;
         setSessions((current) => {
+          if (!scopeIsCurrent()) return current;
+          if (terminal) {
+            const target = current.find((session) => session.id === id);
+            if (
+              target?.latestRunId !== terminal.runId ||
+              target.status !== terminal.status ||
+              serverSession.latestRunId !== terminal.runId ||
+              serverSession.activeRunId !== null
+            ) return current;
+          }
           const next = replaceSessionById(current, serverSession);
           sessionsRef.current = next;
           return next;
         });
       } catch (error) {
-        console.warn(
-          "[useSessionManager] Failed to refresh session projection:",
-          error,
-        );
+        if (scopeIsCurrent()) {
+          console.warn(
+            "[useSessionManager] Failed to refresh session projection:",
+            error,
+          );
+        }
       }
     },
-    [],
+    [activityAccountId, hydrateFromServer],
   );
 
   const pinSession = useCallback(
@@ -906,22 +959,45 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
   }, []);
 
   const applySessionProjection = useCallback(
-    (id: string, project: (session: AgentSession) => AgentSession) => {
+    (id: string, project: (session: AgentSession) => AgentSession): boolean => {
       const current = sessionsRef.current.find((session) => session.id === id);
-      if (!current) return;
+      if (!current) return false;
       const updated = project(current);
-      if (updated === current) return;
+      if (updated === current) return false;
       if (!SessionStateService.validateSession(updated)) {
         console.warn("[useSessionManager] Rejected invalid session projection:", id);
-        return;
+        return false;
       }
       const next = sessionsRef.current.map((session) =>
         session.id === id ? updated : session,
       );
       sessionsRef.current = next;
       setSessions(next);
+      return true;
     },
     [],
+  );
+
+  const setSessionActivityReview = useCallback(
+    async (id: string, terminalTurnId: string, settled: boolean): Promise<void> => {
+      if (!hydrateFromServer || !activityAccountId) {
+        throw new Error("Session activity review requires an active account");
+      }
+      const receipt = await SessionMetadata.setSessionActivityReview(id, terminalTurnId, settled);
+      if (
+        receipt.sessionId !== id ||
+        (settled ? receipt.activityReview?.turnId !== terminalTurnId : receipt.activityReview !== null)
+      ) {
+        throw new Error("Session activity review response does not match the request");
+      }
+      if (!isMountedRef.current || activityAccountIdRef.current !== activityAccountId) return;
+      applySessionProjection(id, (session) =>
+        session.lastTerminalTurn?.turnId === terminalTurnId
+          ? { ...session, activityReview: receipt.activityReview }
+          : session,
+      );
+    },
+    [activityAccountId, applySessionProjection, hydrateFromServer],
   );
 
   const setSessionMode = useCallback(
@@ -945,6 +1021,9 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
           activeRunId: runId,
           latestRunId: runId,
           runIds: Array.from(new Set([...session.runIds, runId])),
+          ...(session.latestRunId !== runId
+            ? { lastTerminalTurn: null, waitingForInputTurnId: null }
+            : {}),
         };
       });
     },
@@ -954,17 +1033,19 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
   const applyCanonicalSessionStatus = useCallback(
     (id: string, runId: string, status: AgentSession["status"]) => {
       if (!isCanonicalRunId(runId)) return;
-      applySessionProjection(id, (session) => {
-        if (
-          session.activeRunId !== runId &&
-          !(session.activeRunId === null && session.latestRunId === runId)
-        ) {
-          return session;
-        }
-        return session.status === status ? session : { ...session, status };
+      const terminal = status === "completed" || status === "failed" || status === "paused";
+      const applied = applySessionProjection(id, (session) => {
+        if ((session.activeRunId ?? session.latestRunId) !== runId) return session;
+        // The completion may be the first status observed after a fast admission.
+        const awaitingTerminalProjection = terminal && session.activeRunId === runId;
+        if (session.status === status && !awaitingTerminalProjection) return session;
+        return awaitingTerminalProjection
+          ? { ...session, status, lastTerminalTurn: null, waitingForInputTurnId: null }
+          : { ...session, status };
       });
+      if (terminal && applied) void refreshSessionProjection(id, { runId, status });
     },
-    [applySessionProjection],
+    [applySessionProjection, refreshSessionProjection],
   );
 
   const applySessionWorkspaceProjection = useCallback(
@@ -1010,6 +1091,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
     archiveSession,
     unarchiveSession,
     acknowledgeSession,
+    setSessionActivityReview,
     setSessionMode,
     recordSessionRun,
     applyCanonicalSessionStatus,
