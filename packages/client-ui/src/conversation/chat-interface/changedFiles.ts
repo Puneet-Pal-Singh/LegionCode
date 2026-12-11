@@ -75,6 +75,7 @@ export function resolveTerminalChangedFilesSummary(input: {
   terminalViewModel: LifecycleTerminalViewModel;
   files: FileStatus[];
   turnDiff: TurnDiffPayload | null;
+  loadCanonicalFileDiff?: (file: FileStatus) => Promise<DiffContent>;
   loadArtifactFileDiff: (
     artifactId: string,
     file: FileStatus,
@@ -103,7 +104,7 @@ export function resolveTerminalChangedFilesSummary(input: {
 
   return {
     files: input.files,
-    loadFileDiff: (file) => loadTurnDiffFile(input, file),
+    loadFileDiff: input.loadCanonicalFileDiff ?? ((file) => loadTurnDiffFile(input, file)),
     onReviewOpen: input.onReviewOpen,
   };
 }

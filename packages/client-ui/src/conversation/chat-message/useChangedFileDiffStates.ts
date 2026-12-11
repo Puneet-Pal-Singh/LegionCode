@@ -1,67 +1,40 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
 import type { ChangedFileDiffState } from "./changed-files-types.js";
+
+type DiffStates = Record<string, ChangedFileDiffState>;
 
 export function useChangedFileDiffStates(
   files: FileStatus[],
   loadFileDiff: ((file: FileStatus) => Promise<DiffContent>) | undefined,
-): Record<string, ChangedFileDiffState> {
-  const [diffStates, setDiffStates] = useState<
-    Record<string, ChangedFileDiffState>
-  >({});
+): DiffStates {
+  // A path can occur in multiple turns. Keep results bound to their exact
+  // source and initialize the loading rows in a single pass.
+  const initial = useMemo<DiffStates>(() => Object.fromEntries(
+    files.map((file) => [file.path, { loading: Boolean(loadFileDiff) }]),
+  ), [files, loadFileDiff]);
+  const [result, setResult] = useState<{ initial: DiffStates; states: DiffStates } | null>(null);
 
   useEffect(() => {
-    if (!loadFileDiff) return;
+    if (!loadFileDiff || !files.length) return;
     let cancelled = false;
-    files.forEach((file) => {
-      setDiffStateLoading(setDiffStates, file.path);
-      void loadFileDiff(file)
-        .then((diff) => {
-          if (!cancelled) setDiffStateResult(setDiffStates, file.path, diff);
-        })
-        .catch((error: unknown) => {
-          if (!cancelled) setDiffStateError(setDiffStates, file.path, error);
-        });
-    });
-    return () => {
-      cancelled = true;
+    const update = (path: string, value: ChangedFileDiffState) => {
+      if (cancelled) return;
+      setResult((current) => ({
+        initial,
+        states: { ...(current?.initial === initial ? current.states : initial), [path]: value },
+      }));
     };
-  }, [files, loadFileDiff]);
+    for (const file of files) {
+      void loadFileDiff(file).then(
+        (diff) => update(file.path, { loading: false, diff }),
+        (error: unknown) => update(file.path, {
+          loading: false, error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+    return () => { cancelled = true; };
+  }, [initial, files, loadFileDiff]);
 
-  return diffStates;
-}
-
-function setDiffStateLoading(
-  setDiffStates: Dispatch<SetStateAction<Record<string, ChangedFileDiffState>>>,
-  path: string,
-): void {
-  setDiffStates((current) => ({
-    ...current,
-    [path]: current[path] ?? { loading: true },
-  }));
-}
-
-function setDiffStateResult(
-  setDiffStates: Dispatch<SetStateAction<Record<string, ChangedFileDiffState>>>,
-  path: string,
-  diff: DiffContent,
-): void {
-  setDiffStates((current) => ({
-    ...current,
-    [path]: { loading: false, diff },
-  }));
-}
-
-function setDiffStateError(
-  setDiffStates: Dispatch<SetStateAction<Record<string, ChangedFileDiffState>>>,
-  path: string,
-  error: unknown,
-): void {
-  setDiffStates((current) => ({
-    ...current,
-    [path]: {
-      loading: false,
-      error: error instanceof Error ? error.message : String(error),
-    },
-  }));
+  return result?.initial === initial ? result.states : initial;
 }

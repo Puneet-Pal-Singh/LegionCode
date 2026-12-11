@@ -497,6 +497,8 @@ function TerminalMessage(
                 terminalViewModel: terminal,
                 files: props.terminalReviewFiles,
                 turnDiff: props.terminalTurnDiff,
+                loadCanonicalFileDiff: !completedTurnReview.error && completedTurnReview.turnId &&
+                  props.terminalTurnDiff === props.projection.turnDiff ? completedTurnReview.loadFileDiff : undefined,
                 loadArtifactFileDiff: (_artifactId, file) =>
                   props.loadCompletedTurnFileDiff(file),
                 onPromptArtifactReview: (artifactId) => {
@@ -511,8 +513,11 @@ function TerminalMessage(
               })
             : resolveTerminalChangedFilesSummary({
                 terminalViewModel: terminal,
-                files: collectLifecycleTurnDiffFiles(props.projection),
+                files: completedTurnReview.turnId && !completedTurnReview.error
+                  ? completedTurnReview.files : collectLifecycleTurnDiffFiles(props.projection),
                 turnDiff: props.projection.turnDiff,
+                loadCanonicalFileDiff: completedTurnReview.turnId && !completedTurnReview.error
+                  ? completedTurnReview.loadFileDiff : undefined,
                 loadArtifactFileDiff: (artifactId, file) =>
                   props.loadArtifactChangedFileDiff(artifactId, file),
                 onPromptArtifactReview: (artifactId) => {
