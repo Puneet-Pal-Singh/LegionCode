@@ -1,5 +1,5 @@
 import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
-import { useDevicePreferences } from "../settings/devicePreferences.js";
+import { useDevicePreference } from "../settings/devicePreferences.js";
 import { motion } from "framer-motion";
 import {
   X,
@@ -178,7 +178,7 @@ function ChatInputBarView({
   permissionEnvironment,
   onPermissionModeChange,
 }: Omit<ChatInputBarProps, "imageDraft"> & { imageDraft: ChatImageAttachmentDraftBinding }) {
-  const { spellcheck } = useDevicePreferences();
+  const spellcheck = useDevicePreference("spellcheck");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [isFocused, setIsFocused] = useState(false);

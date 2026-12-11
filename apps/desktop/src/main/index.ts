@@ -1,5 +1,6 @@
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
 import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
+import { ENTIRE_CHANNEL, EntireCommandSchema } from "../shared/entire-connector";
 import { DesktopBrowserHost } from "./desktop-browser-host";
 import { BROWSER_COMMAND_CHANNEL } from "../shared/desktop-browser";
 import { DesktopTerminalTransport } from "./desktop-terminal-transport";
@@ -319,6 +320,20 @@ handleNativeInvoke(LOCAL_CODEX_CONNECTION_SAVE_CHANNEL, async (event, input) => 
   if (isQuitting || shutdownPromise || generation !== environmentGeneration)
     return { state: "workspace_changed" } as const;
   return result;
+});
+
+handleNativeInvoke(ENTIRE_CHANNEL, async (event, value) => {
+  const command = EntireCommandSchema.parse(value);
+  if (command.operation === "install") {
+    const { response } = await dialog.showMessageBox({
+      type: "question", buttons: ["Cancel", "Install connector"], defaultId: 0, cancelId: 0,
+      message: "Install the LegionCode connector for Entire?",
+      detail: "Adds entire-agent-legioncode to ~/.local/bin. You choose which repositories to enable with the Entire CLI.",
+    });
+    assertTrustedDesktopFrame(event);
+    if (response !== 1) return localAppServer.entire({ ...command, operation: "status" });
+  }
+  return localAppServer.entire(command);
 });
 
 handleNativeInvoke(CODEX_RUNTIME_PREPARE_CHANNEL, async (event) => {

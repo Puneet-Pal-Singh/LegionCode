@@ -1,3 +1,4 @@
+import { connectEntireHooks } from "./hooks/entire-runtime";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
 import { createLocalNativeRuntime } from "@legioncode/app-server/local-native-runtime";
 import { createLocalProviderModelDiscovery } from "@legioncode/app-server/local-provider-model-discovery";
@@ -121,6 +122,7 @@ export async function createDesktopNativeComposition(
         }, readSignal),
       }) : undefined;
       return createLocalNativeRuntime({
+        connectBuildHooks: connectEntireHooks,
         persistence,
         media,
         capability: captured?.(),

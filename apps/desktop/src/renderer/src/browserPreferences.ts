@@ -11,6 +11,7 @@ export const browserSearchProviders = {
 type SearchProvider = keyof typeof browserSearchProviders;
 export type BrowserPreferences = { search: SearchProvider; viewport: BrowserViewportPreset; zoom: number };
 
+const changeEvent = "legioncode:browser-preferences-changed";
 const storageKey = "legioncode.desktop.browser.preferences";
 export const defaultBrowserPreferences: BrowserPreferences = { search: "none", viewport: "Fit sidebar", zoom: 100 };
 
@@ -32,6 +33,23 @@ export function readBrowserPreferences(): BrowserPreferences {
 
 export function writeBrowserPreferences(value: BrowserPreferences) {
   window.localStorage.setItem(storageKey, JSON.stringify(value));
+  window.dispatchEvent(new Event(changeEvent));
+}
+
+export function subscribeBrowserPreferences(refresh: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === storageKey || event.key === null) refresh();
+  };
+  window.addEventListener(changeEvent, refresh);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(changeEvent, refresh);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function restoreBrowserPreferences() {
+  writeBrowserPreferences(defaultBrowserPreferences);
 }
 
 export function browserDestination(input: string, provider: SearchProvider): string | null {

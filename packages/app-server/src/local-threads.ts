@@ -282,7 +282,7 @@ export class LocalThreadService {
     const thread = await this.readAuthorizedThread(threadId, workspace);
     if ((thread.status === "archived") === archived) return thread;
     const timestamp = new Date().toISOString();
-    const metadataEvents = await this.eventStore.listAll();
+    const metadataEvents = await this.eventStore.listAll(threadId);
     const nextMetadataSequence = metadataEvents.reduce((last, event) =>
       event.scopeType === "thread" && event.scopeId === thread.id
         ? Math.max(last, event.sequence) : last, 0) + 1;
@@ -356,7 +356,7 @@ export class LocalThreadService {
   }
 
   private async projectThread(threadId: ThreadId, workspaceId: WorkspaceId): Promise<Thread> {
-    const allEvents = await this.eventStore.listAll();
+    const allEvents = await this.eventStore.listAll(threadId);
     const events = allEvents
       .filter((event) => event.threadId === threadId)
       .map((event, index) => ({ event, projectionSequence: index + 1 }));

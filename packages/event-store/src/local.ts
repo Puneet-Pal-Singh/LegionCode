@@ -108,7 +108,7 @@ type EventRow = {
  * before the local App Server can announce readiness.
  */
 export class LocalPersistence {
-  readonly events: EventStore & { listAll(): Promise<readonly PlatformEvent[]> };
+  readonly events: EventStore & { listAll(threadId?: PlatformEvent["threadId"]): Promise<readonly PlatformEvent[]> };
   readonly lifecycleEvents: LifecycleEventStore;
   readonly threadInputs: ThreadInputRepository & {
     reserveQueuedStart(input: LocalQueuedInputStart): Promise<ReturnType<LocalThreadInputRepository["reserveQueuedStart"]>>;
@@ -310,7 +310,7 @@ export class LocalPersistence {
       append: async (input) => this.appendPlatform(input),
       appendBatch: async (inputs) => this.appendPlatformBatch(inputs),
       replay: async (input) => this.replayPlatform(input),
-      listAll: async () => this.listAllPlatform(),
+      listAll: async (threadId) => this.listAllPlatform(threadId),
     };
     this.lifecycleEvents = {
       append: async (event) => this.appendLifecycle(event),
@@ -698,9 +698,14 @@ export class LocalPersistence {
     return page.result();
   }
 
-  private listAllPlatform(): readonly PlatformEvent[] {
+  private listAllPlatform(threadId?: PlatformEvent["threadId"]): readonly PlatformEvent[] {
     return this.guardStorage(() => {
-      const rows = this.database.prepare("SELECT event_json FROM events WHERE family = 'platform' ORDER BY insertion_order").all() as { event_json: string }[];
+      // A thread spans its metadata stream and multiple run streams. Preserve
+      // insertion order across them without decoding other conversations.
+      const rows = (threadId === undefined
+        ? this.database.prepare("SELECT event_json FROM events WHERE family = 'platform' ORDER BY insertion_order").all()
+        : this.database.prepare("SELECT event_json FROM events WHERE family = 'platform' AND thread_id = ? ORDER BY insertion_order").all(threadId)
+      ) as { event_json: string }[];
       return rows.map(({ event_json }) => parseStoredPlatformEvent(event_json));
     });
   }

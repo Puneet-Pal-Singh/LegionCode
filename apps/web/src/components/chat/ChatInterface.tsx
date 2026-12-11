@@ -229,7 +229,9 @@ export function ChatInterface({
   const queue = useThreadInputQueue(
     conversationScope ?? null,
     activeQueueTarget,
-    `${activeTurn.projection?.turnId ?? ""}:${activeTurn.projection?.lastSequence ?? 0}:${activeTurn.continuationStatus}`,
+    JSON.stringify([lifecycleProjection?.turnId, lifecycleProjection?.runtimeAttempt?.runAttemptId,
+      activeTurn.hasReplay, lifecycleProjection?.inputSequence, lifecycleProjection?.terminal?.state,
+      lifecycleProjection?.recovery?.state, activeTurn.continuationStatus]),
     isMutationAllowed,
     mutationClient,
   );

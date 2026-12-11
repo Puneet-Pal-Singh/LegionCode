@@ -9,6 +9,7 @@ import {
 
 const REPLAY_CONCURRENCY = 3;
 type ProjectionMap = Readonly<Record<string, LifecycleProjection>>;
+const EMPTY_PROJECTIONS: ProjectionMap = Object.freeze({});
 
 interface ConversationLifecycleProjectionState {
   readonly scope: HistoricalReadScope;
@@ -91,7 +92,7 @@ export function useConversationLifecycleProjections(
   // Identical turn IDs never make another account's historical state visible.
   const isCurrent = hasAuthenticatedOwner && state?.scope === ownedReadScope;
   return {
-    projections: isCurrent ? state.projections : {},
+    projections: isCurrent ? state.projections : EMPTY_PROJECTIONS,
     isLoading: hasAuthenticatedOwner && Boolean(turnIdsKey) && (!isCurrent || !state.complete),
   };
 }

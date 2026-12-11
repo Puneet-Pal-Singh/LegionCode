@@ -1,6 +1,6 @@
 import type { Message } from "@ai-sdk/react";
 import type { ArtifactOpenHandler } from "./artifactOpen.js";
-import { useDevicePreferences } from "../settings/devicePreferences.js";
+import { useDevicePreference } from "../settings/devicePreferences.js";
 import { useState } from "react";
 import { cn } from "../classnames.js";
 import { MessageContent } from "./chat-message/MessageContent.js";
@@ -42,7 +42,8 @@ export function ChatMessage({
   loadArtifactContent,
   historyStatus,
 }: ChatMessageProps) {
-  const { showChangedFiles, spellcheck } = useDevicePreferences();
+  const showChangedFiles = useDevicePreference("showChangedFiles");
+  const spellcheck = useDevicePreference("spellcheck");
   const isUser = message.role === "user";
   const [isEditing, setIsEditing] = useState(false);
   const [editedContent, setEditedContent] = useState(message.content);

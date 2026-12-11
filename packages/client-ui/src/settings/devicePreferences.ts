@@ -48,6 +48,7 @@ const device = preferenceStore<DevicePreferences>(
 );
 
 export const useDevicePreferences = device.useValue;
+export const useDevicePreference = device.useField;
 export const readDevicePreferences = device.read;
 
 export function updateDevicePreferences(patch: Partial<DevicePreferences>) {

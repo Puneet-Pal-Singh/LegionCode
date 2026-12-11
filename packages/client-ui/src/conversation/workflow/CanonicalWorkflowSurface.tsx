@@ -3,7 +3,7 @@ import {
   groupToolActivity,
   type TurnWorkflowProjection,
 } from "@legioncode/sdk";
-import { useDevicePreferences } from "../../settings/devicePreferences.js";
+import { useDevicePreference } from "../../settings/devicePreferences.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
@@ -23,7 +23,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
-  const { expandWorkflow } = useDevicePreferences();
+  const expandWorkflow = useDevicePreference("expandWorkflow");
   const [override, setOverride] = useState<boolean>();
   const expanded = override ?? expandWorkflow;
   const now = useWorkflowClock(Boolean(terminal));

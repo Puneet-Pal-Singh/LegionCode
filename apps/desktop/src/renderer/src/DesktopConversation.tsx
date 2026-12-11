@@ -218,9 +218,10 @@ function SelectedConversation({
       return lastUserMessageId ? [[item.turn.id, { rootUserMessageId: item.userMessage.id, lastUserMessageId }]] : [];
     }));
   }, [conversation.admissions, conversation.messagesWindow]);
-  const entries = useMemo(() => buildChatEntries(buildConversationTurns(messages), conversation.projections,
+  const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages]);
+  const entries = useMemo(() => buildChatEntries(conversationTurns, conversation.projections,
     conversation.activeProjection?.turnId ?? null, bounds),
-  [messages, conversation.projections, conversation.activeProjection?.turnId, bounds]);
+  [conversationTurns, conversation.projections, conversation.activeProjection?.turnId, bounds]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastEntry = entries.at(-1);
   useChatAutoScroll({ activeRun: conversation.executionActive,

@@ -124,6 +124,7 @@ export type WorkspaceSelection = {
 };
 
 export type DesktopApi = {
+  entire(command: import("./entire-connector").EntireCommand): Promise<import("./entire-connector").EntireStatus>;
   browser(command: BrowserCommand): Promise<void>;
   captureBrowser(id: string): Promise<string>;
   inspectBrowserElement(id: string, url: string, point: BrowserPoint): Promise<BrowserElement | null>;

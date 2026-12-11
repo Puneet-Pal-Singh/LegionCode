@@ -1,3 +1,5 @@
+import { createLocalBuildHooks, type LocalBuildHookConnection, type LocalBuildHookTarget } from "./local-build-hooks.js";
+export type { LocalBuildHookConnection, LocalBuildHookEvent, LocalBuildHookTarget } from "./local-build-hooks.js";
 import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import type { StoredThreadInput } from "@repo/event-store";
 import { localQueuedInputMediaRead, type LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
@@ -80,6 +82,7 @@ export interface LocalNativeQueuedPreparation {
 }
 
 export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialPorts {
+  readonly connectBuildHooks?: LocalBuildHookConnection;
   readonly persistence: Pick<
     LocalPersistence,
     "turnAdmissions" | "lifecycleEvents" | "turnArtifacts"
@@ -191,6 +194,7 @@ export function createLocalNativeRuntime(
         ...(folder ? { observeExecution: folder.observeNativeExecution } : {}),
       });
       const providerRequests = new NativeProviderRequests();
+      let hookTarget: LocalBuildHookTarget | null = null;
       let manifestGitClosureUnknown = false;
       let kernelPortsReturned = false;
       let attempt: LocalTurnAttemptIdentity | undefined;
@@ -343,8 +347,14 @@ export function createLocalNativeRuntime(
             signal,
             execution,
           });
+          if (execution && !("folderAnchor" in bound) && options.connectBuildHooks) {
+            hookTarget = await options.connectBuildHooks(bound);
+            bound.assertCurrent();
+            signal.throwIfAborted();
+          }
           const kernelPorts = {
             ...provider,
+            ...(hookTarget ? { hooks: createLocalBuildHooks(admission, bound.filesystemRoot, hookTarget) } : {}),
             ...("folderAnchor" in bound ? { folderReadScope: Object.freeze({
               kind: "folder_read_only" as const,
               userId: admission.run.userId,
@@ -371,6 +381,7 @@ export function createLocalNativeRuntime(
         // Keep the original adapter promises until they actually settle before
         // accepting writer release, closing this binding or publishing closure.
         await providerRequests.drain();
+        await hookTarget?.drain();
         return !manifestGitClosureUnknown;
       };
       let releasedWriter: LocalWorkspaceWriterReleaseReceipt | undefined;
