@@ -31,6 +31,7 @@ import {
 } from "./useCompletedTurnReview.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
+import { HookAuditAction } from "../chat-message/MessageActions.js";
 import { lifecyclePhaseLabel } from "@legioncode/sdk";
 import { CanonicalWorkflowSurface } from "../workflow/CanonicalWorkflowSurface.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
@@ -461,6 +462,9 @@ function TerminalMessage(
       <>
         {terminal.state !== "interrupted" ? (
           <ConversationTerminalMarker interrupted={false} content={terminal.content} />
+        ) : null}
+        {!props.projection.assistantText.trim() && props.hookAudits.length > 0 ? (
+          <div className="flex"><HookAuditAction audits={props.hookAudits} /></div>
         ) : null}
         {completedTurnReview.turnId && !completedTurnReview.error && completedTurnReview.files.length > 0 ? (
           <ChangedFilesCard

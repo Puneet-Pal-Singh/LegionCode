@@ -1,5 +1,7 @@
 import {
   HookInvocationSchema,
+  observerTool,
+  observerToolPattern,
   HookOutcomeSchemaByEventName,
   HookRequestSchemaByEventName,
   type HookAuditAppendInput,
@@ -13,7 +15,7 @@ import {
   type PrivateAlphaHookEventName,
 } from "@repo/hook-protocol";
 import { EventIdSchema, type EventId } from "@repo/platform-protocol";
-import { HookRegistry } from "./HookRegistry";
+import { HookRegistry } from "./HookRegistry.js";
 import type {
   HookAuditSink,
   HookClock,
@@ -24,7 +26,7 @@ import type {
   HookPayloadDigester,
   HookRunResult,
   HookScopeAuthorizer,
-} from "./HookRuntimePorts";
+} from "./HookRuntimePorts.js";
 
 export interface RunHooksOptions {
   triggerEventId: EventId;
@@ -55,6 +57,8 @@ export class HookRunner {
     request: HookRequestByEventName[EventName],
     options: RunHooksOptions,
   ): Promise<HookRunResult<EventName>> {
+    const enabled = this.dependencies.registry.enabledFor(eventName);
+    if (!enabled.length) return { eventName, handlers: [] };
     const validatedRequest = parseRequest(eventName, request);
     const triggerEventId = EventIdSchema.parse(options.triggerEventId);
     await this.dependencies.scopeAuthorizer.assertAuthorized(
@@ -62,8 +66,10 @@ export class HookRunner {
     );
     const handlers: HookHandlerRunResult<EventName>[] = [];
 
-    for (const definition of this.dependencies.registry.enabledFor(eventName)) {
+    for (const definition of enabled) {
       if (options.signal?.aborted) break;
+      const filter = observerTool(definition);
+      if (filter && (!("toolName" in validatedRequest) || validatedRequest.toolName !== filter)) continue;
       const result = await this.runHandler(
         eventName,
         definition,
@@ -283,6 +289,11 @@ function buildInvocation(input: BuildInvocationInput): HookInvocation {
     runId: input.request.context.runId,
     threadId: input.request.context.threadId,
     handlerId: input.definition.handlerId,
+    displayName: input.definition.displayName,
+    ...("toolName" in input.request && observerToolPattern.test(input.request.toolName)
+      ? { toolName: input.request.toolName } : {}),
+    ...("status" in input.request ? { observedStatus: input.request.status } : {}),
+    ...("stopReason" in input.request ? { observedStatus: input.request.stopReason } : {}),
     source: input.definition.source,
     order: input.definition.order,
     eventName: input.definition.eventName,
