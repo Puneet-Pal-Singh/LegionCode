@@ -517,6 +517,7 @@ export class LocalAppServerSupervisor {
     }
 
     const transport = createAppServerHttpTransport({
+      acceptThreadInputConflict: true,
       baseUrl,
       credential,
       requestHeaders: this.requestHeaders,

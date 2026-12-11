@@ -666,6 +666,7 @@ async function dispatch(
           localWorkspaceGitReadsAvailable: Boolean(composition.localWorkspaceGitReadsService),
           localWorkspaceWorktreesAvailable: Boolean(composition.localWorkspaceGitReadsService?.listWorktrees),
           localTurnExecutionAvailable: Boolean(composition.localTurnService),
+          localThreadInputsAvailable: Boolean(composition.hostedThreadInputOperationsService),
           localFolderPlanAvailable: composition.localTurnService?.supportsFolderPlan?.(),
           localTurnConfiguration: composition.localTurnService?.getConfigurationOptions(),
           localSavedReviewAvailable: Boolean(composition.localTurnArtifactReadsService),

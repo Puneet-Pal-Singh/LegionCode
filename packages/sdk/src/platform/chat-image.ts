@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { AppServerClient } from "./app-server-client.js";
 
 const ImageReadSourceSchema = z.union([
-  z.object({ turnId: TurnIdSchema, reference: ChatImageAttachmentRefSchema }).strict(),
+  z.object({ turnId: TurnIdSchema, queuedItemId: z.string().uuid().optional(), reference: ChatImageAttachmentRefSchema }).strict(),
   HostedSessionParamsSchema.extend({ reference: ChatImageAttachmentRefSchema }).strict(),
 ]);
 
@@ -13,7 +13,7 @@ const ImageReadSourceSchema = z.union([
  */
 export async function readChatImage(
   client: Pick<AppServerClient, "readChatImageChunk">,
-  input: { turnId: TurnId; reference: ChatImageAttachmentRef } | { sessionId: string; reference: ChatImageAttachmentRef },
+  input: { turnId: TurnId; queuedItemId?: string; reference: ChatImageAttachmentRef } | { sessionId: string; reference: ChatImageAttachmentRef },
   options: { signal?: AbortSignal } = {},
 ) {
   const signal = options.signal;
@@ -23,7 +23,8 @@ export async function readChatImage(
   const reference = Object.freeze(source.reference);
   const requestScope = "sessionId" in source
     ? Object.freeze({ sessionId: source.sessionId, reference })
-    : Object.freeze({ turnId: source.turnId, attachmentId: reference.attachmentId });
+    : Object.freeze({ turnId: source.turnId, attachmentId: reference.attachmentId,
+        ...(source.queuedItemId ? { queuedItemId: source.queuedItemId } : {}) });
   const readChunk = client.readChatImageChunk.bind(client);
   const bytes = new Uint8Array(reference.byteSize);
   let offset = 0;
