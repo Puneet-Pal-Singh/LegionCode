@@ -122,11 +122,11 @@ export const groups: PreferenceGroup[] = [
     { id: "richMarkdown", label: "Preview Markdown", description: "Open Markdown files as formatted documents. Switch to source in the file toolbar." },
   ] },
   { section: "terminal", title: "Terminal display", rows: [
-    { id: "terminalSize", label: "Font size", description: "Adjust the text size in terminal panes.", options: { ...codeSizes, default: "Default (13 px)", "18": "18 px" } },
+    { id: "terminalSize", label: "Font size", description: "Adjust the text size in terminal panes.", options: { "11": "11 px", ...sizes, "18": "18 px" } },
     { id: "cursorStyle", label: "Cursor shape", description: "Choose how the insertion point looks.",
       options: { block: "Block", bar: "Bar", underline: "Underline" } },
     { id: "cursorBlink", label: "Blink cursor", description: "Blink the cursor when the terminal has focus." },
     { id: "scrollback", label: "Scrollback", description: "Lines kept above the screen in new terminals.",
-      options: { default: "Default (5,000)", "1000": "1,000", "5000": "5,000", "10000": "10,000", "20000": "20,000" } },
+      options: { "1000": "1,000", "5000": "5,000", "10000": "10,000", "20000": "20,000" } },
   ] },
 ];

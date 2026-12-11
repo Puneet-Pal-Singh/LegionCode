@@ -61,6 +61,14 @@ export function Preferences({ section, desktop = false, composer }: {
           return <PreferenceControl key={id} field={field} value={settings[id as keyof typeof settings]}
             onChange={(value) => updateDevicePreferences({ [id]: value })} />;
         })}
+        {section === "terminal" && (
+          <div className="lc-code-sample" aria-label="Terminal preview">
+            <code className="lc-terminal-sample" style={{ fontSize: Number(settings.terminalSize) }}>
+              <em>~/project</em> $ git status
+              <span data-shape={settings.cursorStyle} data-blink={settings.cursorBlink && !settings.reduceMotion} />
+            </code>
+          </div>
+        )}
         {section === "files" && group.title === "Code review" && <DiffPreview />}
         {section === "appearance" && group.title === "Typography" &&
           <div className="lc-code-sample"><code><b>const</b> workspace = <em>"LegionCode"</em></code></div>}

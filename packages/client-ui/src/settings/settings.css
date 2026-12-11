@@ -273,6 +273,23 @@
 }
 .lc-code-sample b { color: #93c5fd; font-weight: 500; }
 .lc-code-sample em { color: #86efac; font-style: normal; }
+.lc-code-sample .lc-terminal-sample {
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  white-space: pre;
+}
+.lc-terminal-sample span {
+  display: inline-block;
+  width: 1ch;
+  height: 1.2em;
+  vertical-align: text-bottom;
+  background: currentColor;
+}
+.lc-terminal-sample [data-shape="bar"] { width: 1px; }
+.lc-terminal-sample [data-shape="underline"] { height: 2px; }
+@keyframes lc-cursor-blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .lc-terminal-sample [data-blink="true"] { animation: lc-cursor-blink 1.1s step-end infinite; }
+}
 .lc-diff-sample { display: grid; border-radius: 7px; overflow: auto; }
 .lc-diff-sample[data-split="true"] { grid-template-columns: 1fr 1fr; }
 .lc-diff-sample code { padding: 9px 12px; border-left: 2px solid; white-space: pre; }
@@ -285,7 +302,14 @@
 .lc-text-action:hover { text-decoration: underline; }
 .lc-settings-content .desktop-browser-settings { padding: 18px; }
 .lc-settings-content .desktop-browser-settings label { padding-inline: 0; }
-.lc-settings-content .desktop-browser-settings select { width: 14rem; min-height: 32px; }
+.lc-settings-content .desktop-browser-settings select,
+.lc-settings-content .desktop-browser-settings > button {
+  font-size: 1rem;
+  min-height: 2.55rem;
+  padding: 5px 11px;
+  background: var(--rail);
+}
+.lc-settings-content .desktop-browser-settings select { width: 14.4rem; }
 .lc-settings-content .desktop-browser-settings p { font-size: 0.96rem; }
 .lc-settings-status {
   position: absolute;

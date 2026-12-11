@@ -75,7 +75,7 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
     const { terminal, fit } = live.current;
     terminal.options.cursorBlink = cursorBlink;
     terminal.options.cursorStyle = cursorStyle;
-    terminal.options.fontSize = terminalSize === "default" ? 13 : Number(terminalSize);
+    terminal.options.fontSize = Number(terminalSize);
     if (container.current?.clientWidth && container.current.clientHeight) fit.fit();
   }, [cursorBlink, cursorStyle, terminalSize]);
 
@@ -86,8 +86,8 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
     const background = getComputedStyle(host).getPropertyValue("--desktop-terminal-bg").trim();
     const preferences = readDevicePreferences();
     const terminal = new Terminal({
-      scrollback: preferences.scrollback === "default" ? 5000 : Number(preferences.scrollback),
-      fontSize: preferences.terminalSize === "default" ? 13 : Number(preferences.terminalSize),
+      scrollback: Number(preferences.scrollback),
+      fontSize: Number(preferences.terminalSize),
       fontFamily: '"SF Mono", Menlo, Consolas, monospace',
       lineHeight: 1.2,
       cursorBlink: preferences.cursorBlink,

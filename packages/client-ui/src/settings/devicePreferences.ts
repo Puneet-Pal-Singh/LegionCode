@@ -33,10 +33,10 @@ const schema = z.object({
   diffColors: z.enum(["classic", "accessible"]).catch("classic"),
   ignoreWhitespace: z.boolean().catch(false),
   hideTests: z.boolean().catch(false),
-  terminalSize: z.enum(["default", "11", "12", "13", "14", "15", "16", "18"]).catch("default"),
+  terminalSize: z.enum(["11", "12", "13", "14", "15", "16", "18"]).catch("13"),
   cursorBlink: z.boolean().catch(true),
   cursorStyle: z.enum(["block", "bar", "underline"]).catch("block"),
-  scrollback: z.enum(["default", "1000", "5000", "10000", "20000"]).catch("default"),
+  scrollback: z.enum(["1000", "5000", "10000", "20000"]).catch("5000"),
 });
 
 export type DevicePreferences = Readonly<z.infer<typeof schema>>;
