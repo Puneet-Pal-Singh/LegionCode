@@ -197,12 +197,29 @@ export function applyLifecycleEvent(
     return projection;
   }
   const next = applyKnownEvent(projection, event);
-  const withPhase = deriveWaitingPhase(next);
+  // Derive all item-dependent fields in one pass per event. Metadata-only
+  // events keep the same immutable items and their existing answer text.
+  const changed = next.items !== projection.items;
+  let assistantText = changed ? "" : projection.assistantText;
+  let waitingForInput = false;
+  let thinking = false;
+  for (const item of next.items) {
+    if (item.status === "active") {
+      if (item.kind === "reasoning" || item.kind === "plan") thinking = true;
+      if (item.kind === "user_input_request" && item.request?.state === "pending") waitingForInput = true;
+    }
+    if (changed && item.kind === "assistant_message") {
+      const text = item.text.trim();
+      if (text) assistantText += (assistantText ? "\n\n" : "") + text;
+    }
+  }
   return {
-    ...withPhase,
-    lastSequence: Math.max(withPhase.lastSequence, event.sequence),
-    activeThinking: hasActiveThinking(withPhase),
-    assistantText: collectAssistantText(withPhase.items),
+    ...next,
+    lastSequence: Math.max(next.lastSequence, event.sequence),
+    phase: next.terminal ? next.phase : next.pendingApproval ? "waiting_for_approval"
+      : waitingForInput ? "waiting_for_user_input" : next.phase,
+    activeThinking: !next.terminal && thinking,
+    assistantText,
   };
 }
 
@@ -578,43 +595,6 @@ function settleTurn(
     phase: state,
     settledAt: event.createdAt,
   };
-}
-
-function deriveWaitingPhase(
-  projection: TurnWorkflowProjection,
-): TurnWorkflowProjection {
-  if (projection.terminal) return projection;
-  if (projection.pendingApproval) {
-    return { ...projection, phase: "waiting_for_approval" };
-  }
-  if (
-    projection.items.some(
-      (item) =>
-        item.kind === "user_input_request" &&
-        item.status === "active" &&
-        item.request?.state === "pending",
-    )
-  ) {
-    return { ...projection, phase: "waiting_for_user_input" };
-  }
-  return projection;
-}
-
-function hasActiveThinking(projection: TurnWorkflowProjection): boolean {
-  if (projection.terminal) return false;
-  return projection.items.some(
-    (item) =>
-      item.status === "active" &&
-      (item.kind === "reasoning" || item.kind === "plan"),
-  );
-}
-
-function collectAssistantText(items: readonly WorkflowItem[]): string {
-  return items
-    .filter((item) => item.kind === "assistant_message")
-    .map((item) => item.text.trim())
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 function readTurnDiff(
