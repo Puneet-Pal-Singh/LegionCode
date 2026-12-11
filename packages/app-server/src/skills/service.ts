@@ -5,6 +5,7 @@ import { NativeFilesystemBridge } from "@legioncode/execution-engine/runtime/des
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { LocalWorkspaceExecutionBinding, LocalWorkspaceFilesystemBinding, LocalWorkspaceService } from "../local-workspace.js";
 import type { LocalSkillsParams, LocalSkillsResult, SkillSummary } from "./contract.js";
+import { appSkills } from "./builtins.js";
 import { discoverSkills, readSkill, redactHome } from "./discovery.js";
 
 type Catalog = Awaited<ReturnType<typeof discoverSkills>>;
@@ -76,11 +77,17 @@ export class LocalSkills {
       // metadata between turns, but read selected instructions again on use.
       if (catalog !== cached?.catalog) this.cache = { key, catalog, expires: Date.now() + 300_000 };
       const disabled = this.preferences(workspace);
+      const defaults = appSkills.filter(skill => !catalog.entries.has(skill.name));
       const result = await use({
         incomplete: catalog.incomplete,
-        skills: Array.from(catalog.entries.values(), ({ directory, ...summary }) =>
-          ({ ...summary, enabled: !disabled.has(summary.name) })),
+        skills: [
+          ...Array.from(catalog.entries.values(), ({ directory, ...summary }) =>
+            ({ ...summary, enabled: !disabled.has(summary.name) })),
+          ...defaults.map(({ body, ...skill }) => ({ ...skill, enabled: !disabled.has(skill.name) })),
+        ],
         load: async name => {
+          const builtIn = defaults.find(skill => skill.name === name);
+          if (builtIn) return builtIn.body;
           const location = catalog.entries.get(name);
           const current = location && await readSkill(readers, location, signal);
           if (!current || current.entry.name !== name || location.implicit !== current.entry.implicit) {

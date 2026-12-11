@@ -13,11 +13,12 @@ export const LocalSkillsResultSchema = z.object({
   skills: z.array(z.object({
     name: SkillName,
     description: z.string().min(1).max(1024),
-    source: z.enum(["LegionCode", "Agents", "Claude", "OpenCode", "Codex", "OpenCode config"]),
-    scope: z.enum(["project", "personal"]),
+    source: z.enum(["LegionCode", "Agents", "Claude", "OpenCode", "Codex", "OpenCode config", "System", "App"]),
+    scope: z.enum(["project", "personal", "app"]),
+    displayName: z.string().max(96).optional(),
     implicit: z.boolean(),
     enabled: z.boolean(),
-  }).strict()).max(128),
+  }).strict()).max(131),
   incomplete: z.boolean(),
   preview: z.string().max(8192).optional(),
 }).strict();

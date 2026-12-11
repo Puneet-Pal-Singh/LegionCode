@@ -48,13 +48,19 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
   }, [reload]);
 
   const visible = result?.skills.filter(skill =>
-    [skill.name, skill.description, skill.scope, skill.source].some(value =>
+    [skill.name, skill.displayName ?? "", skill.description, skill.scope, skill.source].some(value =>
       value.toLowerCase().includes(query.trim().toLowerCase().replace(/^\$/, ""))));
   return (
     <section aria-label="Local skills" aria-busy={busy} className="space-y-4 text-sm text-zinc-300">
-      <p>Type <code>$</code> in chat to choose up to four skills. Without a selection, one skill can
+      <p>Type <code>$</code> or <code>/skill:</code> in chat to choose up to four skills. Without a selection, one skill can
         match your request automatically. Selected instructions go to your model on that turn.
         Project skills take priority over personal skills. Reload after adding or editing skills.</p>
+      <details className="text-xs leading-5 text-zinc-400">
+        <summary className="cursor-pointer text-zinc-200">Where skills live</summary>
+        <p>Place a folder containing SKILL.md under .agents/skills in your workspace or home folder.
+          Desktop also reads .legioncode/skills, .claude/skills, .opencode/skills and .codex/skills,
+          plus ~/.config/opencode/skills and ~/.codex/skills/.system. Switches apply to this workspace.</p>
+      </details>
       <div className="flex gap-3">
         <input type="search" aria-label="Search skills" placeholder="Search skills or sources"
           className="min-w-0 flex-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2"
@@ -65,7 +71,7 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
       {busy && <p role="status">Loading skills…</p>}
       {error && <p role="alert" className="text-amber-300">{error}</p>}
       {result?.incomplete && <p role="status">Some folders were invalid, unreadable or exceeded scan limits.</p>}
-      {result && !result.skills.length && <p>No skills found. Add a folder containing SKILL.md under
+      {result && !result.skills.some(s => s.scope !== "app") && <p>To add your own skills, put a folder containing SKILL.md under
         <code> .agents/skills</code> in your project or home directory, then reload.</p>}
       {Boolean(result?.skills.length) && !visible?.length && <p>No matching skills.</p>}
       <ul className="divide-y divide-white/10">
@@ -79,7 +85,7 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
                 <SettingsSwitch checked={skill.enabled} disabled={busy} label={"Enable " + skill.name}
                   onCheckedChange={enabled => void request({ ...target, action: "set", enabled })} />
               </div>
-              <p className="text-xs text-zinc-400">{skill.scope} · {skill.source}{!skill.implicit && " · Explicit only"}</p>
+              <p className="text-xs text-zinc-400">{skill.displayName && skill.displayName + " · "}{skill.scope} · {skill.source}{!skill.implicit && " · Explicit only"}</p>
               <p className="break-words">{skill.description}</p>
               <button type="button" aria-expanded={expanded} disabled={busy}
                 className="text-blue-300 hover:underline"

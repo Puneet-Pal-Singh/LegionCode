@@ -10,6 +10,7 @@ const roots = [
   [".claude/skills", "Claude"],
   [".opencode/skills", "OpenCode"],
   [".codex/skills", "Codex"],
+  [".codex/skills/.system", "System"],
   [".config/opencode/skills", "OpenCode config"],
 ] as const;
 
@@ -19,6 +20,7 @@ const header = z.object({
   "disable-model-invocation": z.boolean().optional(),
 });
 const policy = z.object({
+  interface: z.object({ display_name: z.string().optional() }).nullish(),
   policy: z.object({ allow_implicit_invocation: z.boolean().optional() }).optional(),
   allow_implicit_invocation: z.boolean().optional(),
 });
@@ -36,10 +38,11 @@ export function redactHome(text: string) {
 
 export type SkillLocation = Pick<SkillSummary, "scope" | "source"> & { directory: string };
 export type SkillEntry = SkillLocation & Omit<SkillSummary, "enabled">;
-export type SkillReaders = Record<SkillSummary["scope"], LocalWorkspaceFileReader>;
+export type SkillReaders = Record<"project" | "personal", LocalWorkspaceFileReader>;
 
 export async function readSkill(readers: SkillReaders, location: SkillLocation, signal: AbortSignal) {
   const { directory, scope, source } = location;
+  if (scope === "app") return;
   const reader = readers[scope];
   const read = async (path: string, limit: number) => {
     const file = await reader.readBytes({ path, signal });
@@ -56,9 +59,10 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
   const data = header.parse(yaml(match[1]!));
   const body = content.slice(match[0].length).trim();
   if (!body) return;
+  let displayName: string | undefined;
   let implicit = !data["disable-model-invocation"];
   const agents = page.entries.find(e => e.name === "agents");
-  if (agents && implicit) {
+  if (agents) {
     if (agents.kind !== "directory") return;
     const files = await reader.listDirectory({ path: directory + "/agents", signal });
     const config = files.entries.find(e => e.name === "openai.yaml");
@@ -66,11 +70,12 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
     if (config) {
       if (config.kind !== "file" || config.bytes > 8192) return;
       const flags = policy.parse(yaml(await read(directory + "/agents/openai.yaml", 8192)));
-      implicit = flags.policy?.allow_implicit_invocation !== false && flags.allow_implicit_invocation !== false;
+      displayName = flags.interface?.display_name?.replace(/\s+/g, " ").trim().slice(0, 96) || undefined;
+      implicit = implicit && flags.policy?.allow_implicit_invocation !== false && flags.allow_implicit_invocation !== false;
     }
   }
   const entry: SkillEntry = {
-    directory, scope, source, implicit, name: data.name,
+    directory, scope, source, implicit, name: data.name, displayName,
     description: redactHome(data.description.replace(/\s+/g, " ")),
   };
   return { entry, body };
@@ -82,7 +87,7 @@ export async function discoverSkills(readers: SkillReaders, signal: AbortSignal)
   let incomplete = false;
   for (const scope of ["project", "personal"] as const) {
     for (const [path, source] of roots) {
-      if (scope === "project" && source === "OpenCode config") continue;
+      if (scope === "project" && (source === "OpenCode config" || source === "System")) continue;
       signal.throwIfAborted();
       try {
         const page = await readers[scope].listDirectory({ path, signal });
