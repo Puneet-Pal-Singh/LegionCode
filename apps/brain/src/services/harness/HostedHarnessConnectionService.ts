@@ -112,6 +112,10 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
     readSelection: (context, params) => controlPlane.within(context, async (ports) =>
       HarnessSelectionResponseSchema.parse(await ports.repository.readSelection(scope(context), params))),
     select: (context, params) => controlPlane.within(context, async (ports) => {
+      // Resolve Antigravity replay and credential eligibility under the writer's
+      // conversation lock, so a revoked key cannot mask a committed receipt.
+      if (params.selection?.harness === "antigravity")
+        return HarnessSelectionResponseSchema.parse(await ports.repository.select(scope(context), params));
       const saved = await ports.repository.readSelectionReceipt(scope(context), params);
       if (saved) return HarnessSelectionResponseSchema.parse(saved);
       if (params.selection) {
