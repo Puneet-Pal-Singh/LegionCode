@@ -13,7 +13,7 @@ function preview({ config }: Draft) {
   const masked = Object.fromEntries(
     Object.entries(values).map(([key, value]) => [
       key,
-      value.match(variable)?.join(" ") || "••••••••",
+      value.match(variable)?.map(ref => ref.replace(/:-.*\}$/, ":-••••}")).join(" ") || "••••••••",
     ]),
   );
   if (config.type === "stdio") return { ...config, env: masked };
@@ -214,7 +214,7 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
             </div>
             <p className={hint}>
               {
-                "Use ${NAME}, ${env:NAME} or {env:NAME} to read variables at connection time. Keep secrets out of commands, arguments and URLs."
+                "Use ${NAME}, ${NAME:-default}, ${env:NAME} or {env:NAME} to read variables at connection time. Keep secrets out of commands, arguments and URLs."
               }{" "}
               {editing &&
                 "Leave masked values unchanged to keep them. Saving disables this server until you check it again."}

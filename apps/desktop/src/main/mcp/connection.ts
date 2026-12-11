@@ -10,11 +10,11 @@ export class McpProblem extends Error {}
 function connectOptions(config: Configuration, signal: AbortSignal) {
   const secrets = new Set<string>();
   function expand(template: string) {
-    return template.replace(variable, (_, first, second) => {
+    return template.replace(variable, (_, first, fallback, second) => {
       const key = first ?? second;
-      const resolved = process.env[key];
-      if (!Object.hasOwn(process.env, key) || !resolved)
-        throw new McpProblem("A referenced environment variable is missing. Set it before launching Desktop.");
+      const resolved = (Object.hasOwn(process.env, key) && process.env[key]) || fallback;
+      if (resolved === undefined)
+        throw new McpProblem(`Set ${key} before launching Desktop or supply the value in this server’s settings.`);
       secrets.add(resolved);
       return resolved;
     });

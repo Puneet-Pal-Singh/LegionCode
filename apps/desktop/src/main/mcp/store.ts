@@ -16,6 +16,7 @@ function mapConfig(config: Configuration, map: (value: string, key: string) => s
 
 function visible(entry: Server): Server {
   const config = mapConfig(entry.config, (value, key) => {
+    if (value.includes(":-")) return hidden;
     if (!value || !value.replace(variable, "").replace(/^Bearer $/i, "")) return value;
     if (key === ":url" && !/[?#@]/.test(value)) return value;
     return hidden;
