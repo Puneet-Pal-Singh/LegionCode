@@ -8,7 +8,7 @@ import {
   type AppServerClient, type LocalTurnConfiguration, type LocalTurnStartParams,
   type ThreadInputQueueSnapshot, type ThreadInputReceipt,
 } from "@legioncode/sdk";
-import type { Thread, TurnId } from "@repo/platform-protocol";
+import { ModelIdSchema, type Thread, type TurnId } from "@repo/platform-protocol";
 import type { useDesktopConversation } from "./useDesktopConversation";
 
 interface Options {
@@ -65,11 +65,12 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
 
   async function submit(
     delivery: ComposerDelivery, text: string, configuration: LocalTurnConfiguration,
-    provider: NonNullable<LocalTurnStartParams["expectedSelection"]>, images: LocalTurnStartParams["images"],
+    provider: NonNullable<Awaited<ReturnType<AppServerClient["getProviderSelection"]>>>,
+    images: LocalTurnStartParams["images"],
   ) {
     if (!allowed || !target || !admission) return false;
     const captured = createChatThreadInputConfiguration({
-      ...configuration, providerId: provider.providerId, modelId: provider.modelId,
+      ...configuration, providerId: provider.providerId, modelId: ModelIdSchema.parse(provider.modelId),
     });
     const content = { text, images: images ?? [] };
     const receipt = await commands.submitFollowUp(client, {
