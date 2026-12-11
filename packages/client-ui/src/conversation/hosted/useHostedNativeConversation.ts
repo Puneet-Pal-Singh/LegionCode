@@ -167,6 +167,13 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (!activeProjection?.terminal) return;
     if (observedTerminal.current?.identity === identity && observedTerminal.current.eventId === activeProjection.terminal.eventId) return;
     observedTerminal.current = { identity, eventId: activeProjection.terminal.eventId };
+    // The transcript was read after this turn had already finished. A live
+    // completion or a different attempt still needs a fresh saved transcript.
+    if (!visibleDelivery && history.historyReady && history.scope &&
+        identity.terminalTurnIdAtOpen === activeProjection.turnId &&
+        history.scope.turnId === activeProjection.turnId &&
+        activeProjection.runtimeAttempt?.threadId === history.scope.threadId &&
+        activeProjection.runtimeAttempt.runAttemptId === history.scope.runAttemptId) return;
     const captured = owner.current;
     if (active(captured)) updateDelivery(captured, { stopping: false });
     stopCommand.current = null;
