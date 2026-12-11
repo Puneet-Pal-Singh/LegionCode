@@ -23,10 +23,12 @@ export const tool = z.object({
   description: z.string().max(512),
   schema: z.string().max(16000),
 });
+const selection = z.array(tool.shape.name).max(200);
 export const server = draft.extend({
   revision: z.string().uuid(),
   enabled: z.boolean(),
-  tools: z.array(tool).max(100),
+  tools: z.array(tool).max(200),
+  selected: selection.optional(),
   checked: z.string().datetime().nullable(),
 });
 export type Server = z.infer<typeof server>;
@@ -35,7 +37,7 @@ export const command = z.discriminatedUnion("action", [
   z.object({ action: z.literal("list") }),
   z.object({ action: z.literal("add"), entries: z.array(draft).min(1).max(24) }),
   z.object({ action: z.literal("edit"), revision: z.string().uuid(), entry: draft }),
-  z.object({ action: z.literal("toggle"), revision: z.string().uuid(), enabled: z.boolean() }),
+  z.object({ action: z.literal("toggle"), revision: z.string().uuid(), enabled: z.boolean(), selected: selection.optional() }),
   z.object({ action: z.literal("remove"), revision: z.string().uuid() }),
   z.object({ action: z.literal("check"), revision: z.string().uuid() }),
 ]);

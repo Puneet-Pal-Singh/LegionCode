@@ -111,7 +111,7 @@ export async function discover(client: Client, signal: AbortSignal, redact: (s: 
           result.some(t => t.name === item.name)) throw new McpProblem("Ambiguous or sensitive tool metadata.");
       result.push(tool.parse({ name: item.name, description: redact(item.description ?? "").slice(0,512), schema }));
     }
-    if (result.length > 100 || JSON.stringify(result).length > 64000)
+    if (result.length > 200 || JSON.stringify(result).length > 256000)
       throw new McpProblem("This server's catalog exceeds the review limit.");
     cursor = list.nextCursor;
     if (!cursor) return result;
