@@ -104,6 +104,11 @@ const HookOutcomeSummaryBaseSchema = z.object({
 
 export const HookOutcomeSummarySchema = z.discriminatedUnion("eventName", [
   HookOutcomeSummaryBaseSchema.extend({
+    eventName: z.enum(["PreToolUse", "PostToolUse", "PreCompact", "PostCompact"]),
+    status: z.literal("continue"),
+    cleanupStatus: z.null(),
+  }).strict(),
+  HookOutcomeSummaryBaseSchema.extend({
     eventName: z.literal("SessionStart"),
     status: z.enum(["continue", "stop"]),
     cleanupStatus: z.null(),

@@ -51,6 +51,7 @@ export const PermissionRequestActionKindSchema = z.enum([
   "secret_access",
   "browser",
   "integration",
+  "tool",
 ]);
 export type PermissionRequestActionKind = z.infer<
   typeof PermissionRequestActionKindSchema
@@ -59,7 +60,7 @@ export type PermissionRequestActionKind = z.infer<
 export const PermissionRequestHookRequestSchema = z
   .object({
     context: HookRuntimeContextSchema,
-    permissionRequestId: z.string().min(1).max(128),
+    permissionRequestId: z.string().min(1),
     toolName: z.string().min(1).max(200),
     actionKind: PermissionRequestActionKindSchema,
     requestedAction: JsonRecordSchema,
@@ -101,7 +102,27 @@ export const StopRequestSchema = z
   .strict();
 export type StopRequest = z.infer<typeof StopRequestSchema>;
 
+const ToolObservation = z.object({
+  context: HookRuntimeContextSchema,
+  toolName: z.string().min(1),
+  toolCallId: z.string().min(1),
+}).strict();
+const ToolResultObservation = ToolObservation.extend({
+  status: z.enum(["completed", "failed", "declined", "interrupted"]),
+});
+const CompactionObservation = z.object({
+  context: HookRuntimeContextSchema,
+  mode: z.enum(["automatic", "manual"]),
+}).strict();
+const CompactionResultObservation = CompactionObservation.extend({
+  status: z.enum(["completed", "failed"]),
+});
+
 export type HookRequestByEventName = {
+  PreToolUse: z.infer<typeof ToolObservation>;
+  PostToolUse: z.infer<typeof ToolResultObservation>;
+  PreCompact: z.infer<typeof CompactionObservation>;
+  PostCompact: z.infer<typeof CompactionResultObservation>;
   SessionStart: SessionStartRequest;
   UserPromptSubmit: UserPromptSubmitRequest;
   PermissionRequest: PermissionRequestHookRequest;
@@ -109,6 +130,10 @@ export type HookRequestByEventName = {
 };
 
 export const HookRequestSchemaByEventName = {
+  PreToolUse: ToolObservation,
+  PostToolUse: ToolResultObservation,
+  PreCompact: CompactionObservation,
+  PostCompact: CompactionResultObservation,
   SessionStart: SessionStartRequestSchema,
   UserPromptSubmit: UserPromptSubmitRequestSchema,
   PermissionRequest: PermissionRequestHookRequestSchema,

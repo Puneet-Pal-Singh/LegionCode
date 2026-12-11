@@ -71,6 +71,10 @@ export {
   type PlatformHttpTransportOptions,
 } from "./platform/http-transport.js";
 export {
+  HOOK_OBSERVERS,
+  HookHandlerIdSchema,
+  HookDefinitionSchema,
+  type HookDefinition,
   HookInvocationAuditEventSchema,
   type HookInvocationAuditEvent,
 } from "@repo/hook-protocol";

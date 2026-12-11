@@ -1,3 +1,4 @@
+export { HOOK_OBSERVERS } from "./observers.js";
 export {
   HookAuditEventTypeSchema,
   HookAuditAppendInputSchema,
