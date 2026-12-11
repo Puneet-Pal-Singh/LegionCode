@@ -27,6 +27,8 @@ import {
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
   HostedAgentsOpenResultSchema,
+  INSTALLED_HARNESSES_CHANNEL,
+  InstalledDesktopHarnessSchema,
   CODEX_RUNTIME_PREPARE_CHANNEL,
   DesktopCodexRuntimePreparationSchema,
   WORKSPACE_OPEN_FILE_CHANNEL,
@@ -168,6 +170,9 @@ const desktopApi: DesktopApi = {
   openCloudAgents: async () => {
     return HostedAgentsOpenResultSchema.parse(await ipcRenderer.invoke(HOSTED_AGENTS_OPEN_CHANNEL));
   },
+  listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
+    .max(InstalledDesktopHarnessSchema.options.length)
+    .parse(await ipcRenderer.invoke(INSTALLED_HARNESSES_CHANNEL)),
   prepareCodexRuntime: async () => DesktopCodexRuntimePreparationSchema.parse(
     await ipcRenderer.invoke(CODEX_RUNTIME_PREPARE_CHANNEL),
   ),

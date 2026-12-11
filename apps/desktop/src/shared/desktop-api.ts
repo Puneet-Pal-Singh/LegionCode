@@ -23,6 +23,7 @@ export const DesktopOpenWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema
 export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSchema>;
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
+export const INSTALLED_HARNESSES_CHANNEL = "desktop:list-installed-harnesses";
 export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
 export const WORKSPACE_OPEN_REQUESTED_CHANNEL = "desktop:open-workspace-requested";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
@@ -33,6 +34,9 @@ export const DesktopGitHubPullRequestUrlSchema = z.string().max(512).regex(
 export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
 export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]);
 export type HostedAgentsOpenResult = z.infer<typeof HostedAgentsOpenResultSchema>;
+
+export const InstalledDesktopHarnessSchema = z.enum(["codex", "claude", "opencode", "gemini", "pi"]);
+export type InstalledDesktopHarness = z.infer<typeof InstalledDesktopHarnessSchema>;
 
 export const DesktopCodexSignInStatusSchema = z.union([
   z.object({ state: z.enum(["not_found", "unavailable"]) }).strict(),
@@ -109,6 +113,7 @@ export type DesktopApi = {
   openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
+  listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
   hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;

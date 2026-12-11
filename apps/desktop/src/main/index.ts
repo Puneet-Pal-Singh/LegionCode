@@ -24,6 +24,7 @@ import {
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
+  INSTALLED_HARNESSES_CHANNEL,
   CODEX_RUNTIME_PREPARE_CHANNEL,
   WORKSPACE_OPEN_FILE_CHANNEL,
   DesktopOpenWorkspaceFileSchema,
@@ -39,6 +40,7 @@ import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
 import { prepareLocalCodexRuntime } from "./local-codex-runtime";
+import { listInstalledHarnesses } from "./installed-harnesses";
 import { readLocalCodexSignIn } from "./local-codex-sign-in";
 import { LocalPublicationController } from "./local-publication-controller";
 import { LocalPublicationCredentials } from "./local-publication-credentials";
@@ -264,6 +266,10 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   );
   return { selectionToken, displayName: basename(path) };
 });
+handleNativeInvoke(INSTALLED_HARNESSES_CHANNEL, () =>
+  listInstalledHarnesses(app.getPath("home")),
+);
+
 handleNativeInvoke(CODEX_RUNTIME_PREPARE_CHANNEL, async (event) => {
   if (shutdownPromise || isQuitting) throw new Error("Desktop is closing");
   if (!codexPreparation) {
