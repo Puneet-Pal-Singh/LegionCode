@@ -8,7 +8,20 @@ import {
 
 // Single paragraphs without Markdown, links or mentions can use the same
 // paragraph markup without constructing a Markdown syntax tree.
-const plainParagraph = /^\p{L}[\p{L}\p{M}\p{N} .,!?'"()-]*$/u;
+const plainParagraph = /^\p{L}[\p{L}\p{M}\p{N} .,!?'"()‘’“”–—…。，？！-]*$/u;
+
+function isPlainParagraph(text: string): boolean {
+  return plainParagraph.test(text) && !text.endsWith(" ") && !/www\./i.test(text);
+}
+
+// Show the opening paragraph while a cold renderer loads the rich body.
+// Avoid exposing raw link destinations or unprocessed file mentions.
+function openingParagraph(text: string) {
+  const end = text.indexOf("\n\n");
+  if (end < 1) return null;
+  const opening = text.slice(0, end);
+  return isPlainParagraph(opening) ? <p>{opening}</p> : null;
+}
 
 export const MarkdownMessageContent = memo(function MarkdownMessageContent({
   content,
@@ -30,9 +43,10 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
           : "text-zinc-100 [&_blockquote]:border-zinc-600/80 [&_code]:border-zinc-700/90 [&_code]:bg-zinc-950/80 [&_th]:border-zinc-700/80 [&_td]:border-zinc-800/80",
       )}
     >
-      {plainParagraph.test(content) && !content.endsWith(" ") && !/www\./i.test(content) ? (
+      {isPlainParagraph(content) ? (
         <p>{content}</p>
       ) : <DeferredMarkdown
+        preview={openingParagraph(content)}
         remarkPlugins={isUser ? [remarkShortenUserFileMentions] : undefined}
         disallowedElements={["img"]}
         components={{

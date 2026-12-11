@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import type { Options } from "react-markdown";
 
 const load = () => import("./RichMarkdown.js");
@@ -10,9 +10,9 @@ export function warmMarkdown(): void {
   void load().catch(() => {});
 }
 
-export function DeferredMarkdown(props: Options) {
+export function DeferredMarkdown({ preview, ...props }: Options & { preview?: ReactNode }) {
   return (
-    <Suspense fallback={<div aria-busy="true" aria-label="Loading formatted text" className="min-h-5" />}>
+    <Suspense fallback={preview ?? <div aria-busy="true" aria-label="Loading formatted text" className="min-h-5" />}>
       <RichMarkdown {...props} />
     </Suspense>
   );
