@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type {
   HarnessGenerateRequest, HarnessGenerateResponse, HarnessModelsRequest, HarnessModelsResponse,
 } from "@repo/platform-protocol";
+import { DraftRepositoryFile, type RepositoryReader } from "./DraftRepositoryFile.js";
 import { harnessControlClass } from "./HarnessConnectionSetup.js";
 
 export interface DraftTarget {
@@ -12,11 +13,13 @@ export interface DraftTarget {
 
 type DraftState = { state: "idle" | "pending" | "error" } | { state: "complete"; output: string };
 
-export function CloudAgentDraft({ target, generate, onClose }: {
+export function CloudAgentDraft({ target, generate, repositoryClient, onClose }: {
+  repositoryClient: Partial<RepositoryReader>;
   target: DraftTarget;
   generate: (request: HarnessGenerateRequest) => Promise<HarnessGenerateResponse>;
   onClose: () => void;
 }) {
+  const { listRepositories, getRepositoryContents } = repositoryClient;
   const [selection, setSelection] = useState("");
   const [prompt, setPrompt] = useState("");
   const [draft, setDraft] = useState<DraftState>({ state: "idle" });
@@ -65,6 +68,11 @@ export function CloudAgentDraft({ target, generate, onClose }: {
           className={harnessControlClass + " min-w-0 resize-y"}
           onChange={(event) => setPrompt(event.target.value)} />
       </label>
+      {listRepositories && getRepositoryContents && (
+        <DraftRepositoryFile reader={{ listRepositories, getRepositoryContents }} disabled={busy}
+          remaining={32_000 - prompt.length} onInsert={(source) => setPrompt((value) =>
+            value.length + source.length <= 32_000 ? value + source : value)} />
+      )}
       <button type="button" className={harnessControlClass + " justify-self-start"}
         disabled={!model || !prompt.trim() || busy} onClick={() => void send()}>
         {busy ? "Generating…" : "Generate draft"}

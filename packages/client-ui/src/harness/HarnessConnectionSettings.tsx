@@ -22,6 +22,7 @@ import {
   healthLabels,
   matchesScope,
 } from "./HarnessConnectionDetails.js";
+import type { RepositoryReader } from "./DraftRepositoryFile.js";
 import { CloudAgentDraft, type DraftTarget } from "./CloudAgentDraft.js";
 import { AddProviderConnectionDialog } from "./AddProviderConnectionDialog.js";
 import { harnessCatalog, type CatalogEntry } from "./providerConnectionCatalog.js";
@@ -29,7 +30,7 @@ import type { LocalCodexConnection } from "./LocalCodexConnection.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 
 /** The settings operations on the AppServerClient. */
-export interface HarnessConnectionSettingsClient {
+export interface HarnessConnectionSettingsClient extends Partial<RepositoryReader> {
   generateHarnessText?(params: HarnessGenerateRequest): Promise<HarnessGenerateResponse>;
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   getHarnessStatus(
@@ -223,7 +224,7 @@ function ScopedSettings({
   }
 
   if (draft && client?.generateHarnessText && placement === "cloud") {
-    return <CloudAgentDraft target={draft} generate={client.generateHarnessText} onClose={() => setDraft(null)} />;
+    return <CloudAgentDraft target={draft} generate={client.generateHarnessText} repositoryClient={client} onClose={() => setDraft(null)} />;
   }
   const isLocalRow = (item: HarnessInstanceStatus) => item.harness === "codex" && item.connectionId === localCodex?.connectionId;
   const locked = setup.state === "submitting" || setup.state === "unconfirmed";
