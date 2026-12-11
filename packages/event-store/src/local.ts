@@ -8,6 +8,7 @@ import { LocalWorkspaceGrantRecords } from "./local-workspace-grants.js";
 import { parseStoredGrant, type LocalFilesystemWorkspaceIdentity, type StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
 export type { LocalFilesystemWorkspaceIdentity, StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
 import { readLocalPlatformThreadActivity, type LocalThreadRuntimeScope, type LocalThreadRuntimeSummary } from "./local-thread-runtime-summary.js";
+import { LocalThreadReads } from "./local-thread-reads.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { LocalHarnessControlPlane, LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "./local/harness-control-plane.js";
 import { LocalHarnessObservationCommitPort } from "./local/harness-observation-port.js";
@@ -207,6 +208,7 @@ export class LocalPersistence {
   private readonly idGenerator: EventStoreIdGenerator;
   private closed = false;
   private admissions?: LocalTurnAdmissions;
+  private readonly threadReads: LocalThreadReads;
   private inputQueue?: LocalThreadInputRepository;
 
   constructor(options: LocalPersistenceOptions) {
@@ -252,6 +254,7 @@ export class LocalPersistence {
         return environmentId;
       }).immediate();
       this.admissions = admissions;
+      this.threadReads = new LocalThreadReads(this.database, admissions);
       const inputs = new LocalThreadInputRepository(this.database, admissions, (input) => this.appendPlatformWithin(input));
       inputs.initialize();
       this.inputQueue = inputs;
@@ -278,8 +281,8 @@ export class LocalPersistence {
         matchesCredentialAcquisition: async (scope, expected) => this.guardStorage(() => admissions.matchesCredentialAcquisition(scope, expected)),
         findByRequest: async (threadId, requestId) => this.guardStorage(() => admissions.findByRequest(threadId, requestId)),
         getByTurn: async (turnId) => this.guardStorage(() => admissions.getByTurn(turnId)),
-        readThreadSummary: async (scope) => this.guardStorage(() => admissions.readThreadSummary(scope)),
-        readThreadActivity: async (scope) => this.guardStorage(() => admissions.readThreadActivity(scope)),
+        readThreadSummary: async (scope) => this.guardStorage(() => this.threadReads.summary(scope)),
+        readThreadActivity: async (scope) => this.guardStorage(() => this.threadReads.activity(scope)),
         listForRecovery: async (input) => this.guardStorage(() => admissions.listForRecovery(input)),
         listByThread: async (input) => this.guardStorage(() => admissions.listByThread(input)),
       };
@@ -636,6 +639,9 @@ export class LocalPersistence {
         INSERT INTO events(family, event_id, thread_id, turn_id, stream_type, stream_id, sequence, cursor, idempotency_key, fingerprint, event_json)
         VALUES (@family, @eventId, @threadId, @turnId, @streamType, @streamId, @sequence, @cursor, @idempotencyKey, @fingerprint, @eventJson)
       `).run({ ...input, eventJson: JSON.stringify(input.event) });
+      // Migration may insert events before the read cache exists. A rollback
+      // only costs a cache miss, as transactional reads always bypass it.
+      this.threadReads?.invalidate(input.threadId);
     } catch (error) {
       const code = error instanceof Error && "code" in error ? String(error.code) : "";
       if (code.startsWith("SQLITE_CONSTRAINT")) {
