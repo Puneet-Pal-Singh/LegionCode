@@ -1,4 +1,4 @@
-import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
 import { useDevicePreferences } from "../settings/devicePreferences.js";
 import { motion } from "framer-motion";
 import {
@@ -818,7 +818,7 @@ function ChatInputBarView({
                 Formatted Markdown preview
               </summary>
               <div className="mt-2 max-h-40 overflow-y-auto rounded-md bg-black/20 px-2 py-1.5">
-                <MarkdownMessageContent content={input} isUser />
+                <ComposerMarkdownPreview content={input} />
               </div>
             </details>
           ) : null}
@@ -941,6 +941,11 @@ function ChatInputBarView({
       {providerDialog}
     </>
   );
+}
+
+function ComposerMarkdownPreview({ content }: { content: string }) {
+  const preview = useDeferredValue(content);
+  return <MarkdownMessageContent content={preview} isUser />;
 }
 
 function getSuggestionIcon(path: string, entryType: string) {

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../classnames.js";
@@ -7,7 +7,11 @@ import {
   visitMarkdownTextNodes,
 } from "./markdownTransforms.js";
 
-export function MarkdownMessageContent({
+// Single paragraphs without Markdown, links or mentions can use the same
+// paragraph markup without constructing a Markdown syntax tree.
+const plainParagraph = /^\p{L}[\p{L}\p{M}\p{N} .,!?'"()-]*$/u;
+
+export const MarkdownMessageContent = memo(function MarkdownMessageContent({
   content,
   isUser = false,
 }: {
@@ -31,7 +35,9 @@ export function MarkdownMessageContent({
           : "text-zinc-100 [&_blockquote]:border-zinc-600/80 [&_code]:border-zinc-700/90 [&_code]:bg-zinc-950/80 [&_th]:border-zinc-700/80 [&_td]:border-zinc-800/80",
       )}
     >
-      <ReactMarkdown
+      {plainParagraph.test(content) && !content.endsWith(" ") && !/www\./i.test(content) ? (
+        <p>{content}</p>
+      ) : <ReactMarkdown
         remarkPlugins={remarkPlugins}
         disallowedElements={["img"]}
         components={{
@@ -55,10 +61,10 @@ export function MarkdownMessageContent({
         }}
       >
         {content}
-      </ReactMarkdown>
+      </ReactMarkdown>}
     </div>
   );
-}
+});
 
 function remarkShortenUserFileMentions() {
   return (tree: unknown) => visitMarkdownTextNodes(tree, shortenTextMentions);
