@@ -307,6 +307,7 @@ function SelectedConversation({
   return (
     <ChatInterfaceView
       ref={scrollRef}
+      summaryActive={active && !beforeSideSend}
       workspaceId={thread.workspaceId}
       threadId={thread.id}
       runAttemptId={admission?.runAttemptId ?? null}

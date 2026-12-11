@@ -1,3 +1,4 @@
+import { useSummaryConversation } from "../../workspace/SummaryContent.js";
 import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
 import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
 import { useDevicePreference } from "../../settings/devicePreferences.js";
@@ -48,6 +49,7 @@ import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { ChevronDown, Folder } from "lucide-react";
 
 export interface ChatInterfaceViewProps {
+  summaryActive?: boolean;
   workspaceId: string | null;
   threadId: string | null;
   runAttemptId: string | null;
@@ -122,6 +124,7 @@ export const ChatInterfaceView = forwardRef<
   HTMLDivElement,
   ChatInterfaceViewProps
 >(function ChatInterfaceView(props, scrollRef) {
+  useSummaryConversation(props.summaryActive === false ? null : props);
   const handoffHistory = useMemo(() => {
     const { chatEntries, hydrationStatus } = props;
     return () => hydrationStatus === "readable" || hydrationStatus === "partial"

@@ -1,3 +1,4 @@
+import { SummaryContentProvider } from "./SummaryContent.js";
 import {
   createContext,
   useCallback,
@@ -100,7 +101,11 @@ export function WorkspaceSummaryProvider({ children }: { children: ReactNode }) 
     dismissPopup,
   }), [headerInset, registerHeaderInset, inlineEligible, hasSummary, open, inlineTarget, overlayTarget,
     setInlineTarget, setOverlayTarget, setInlineEligible, registerTrigger, toggle, dismissPopup]);
-  return <SummaryLayoutContext.Provider value={value}>{children}</SummaryLayoutContext.Provider>;
+  return (
+    <SummaryLayoutContext.Provider value={value}>
+      <SummaryContentProvider open={open && hasSummary}>{children}</SummaryContentProvider>
+    </SummaryLayoutContext.Provider>
+  );
 }
 
 /** Fixed popovers stay outside animated headers and inside the frame's inert boundary. */

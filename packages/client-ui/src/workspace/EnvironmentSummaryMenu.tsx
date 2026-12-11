@@ -1,3 +1,5 @@
+import { SummaryFiles } from "./SummaryFiles.js";
+import { SectionHeading, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass } from "./SummaryRows.js";
 import {
   useCallback,
   useEffect,
@@ -21,9 +23,6 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
-  Image,
-  Images,
-  Loader2,
   Laptop,
 } from "lucide-react";
 import type {
@@ -275,6 +274,7 @@ function EnvironmentPanel({
     >
       <EnvironmentActions
         {...props}
+        onClose={onClose}
         onOpenChanges={closeAfter(props.onOpenChanges)}
         onOpenCommit={closeAfter(props.onOpenCommit)}
         onOpenSources={closeAfter(props.onOpenSources)}
@@ -289,7 +289,7 @@ interface EnvironmentActionsProps extends EnvironmentSummaryMenuProps {
   branchTriggerRef: RefObject<HTMLButtonElement | null>;
 }
 
-function EnvironmentActions(props: EnvironmentActionsProps) {
+function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => void }) {
   const {
     repo,
     branch,
@@ -303,9 +303,6 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
     onOpenChanges || (repo && (props.onBranchChange || props.readOnlyBranch)) ||
     (changedFileCount && onOpenCommit),
   );
-  const savedSources = props.savedSources ?? EMPTY_SOURCES;
-  const showSources =
-    savedSources.status !== "ready" || savedSources.images.length > 0;
   const hasExecutionDetails = Boolean(
     props.commandExecution?.plan || props.commandExecution?.build,
   );
@@ -316,12 +313,7 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
         result={pullRequestResult}
         onRetry={props.onRetryPullRequests}
       />
-      {showSources ? (
-        <SourcesSummary
-          sources={savedSources}
-          onOpenSources={props.onOpenSources}
-        />
-      ) : null}
+      <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
       {hasEnvironmentActions ? (
         <section aria-label="Repository">
           <BranchAction
@@ -359,20 +351,6 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
   );
 }
 
-const EMPTY_SOURCES: EnvironmentSavedSources = {
-  images: [],
-  status: "ready",
-  error: null,
-};
-
-function SectionHeading({ children }: { children: ReactNode }) {
-  return (
-    <h3 className="flex min-h-11 items-center justify-between gap-2 text-base font-normal text-neutral-400">
-      {children}
-    </h3>
-  );
-}
-
 function CloudEnvironmentSection() {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -390,82 +368,6 @@ function CloudEnvironmentSection() {
         </p>
       ) : null}
     </>
-  );
-}
-
-function SourcesSummary({
-  sources,
-  onOpenSources,
-}: {
-  sources: EnvironmentSavedSources;
-  onOpenSources?: () => void;
-}) {
-  const sourceCount = sources.images.length;
-  const statusMessage =
-    sources.status === "partial"
-      ? "Some saved sources could not be loaded."
-      : sources.status === "failed"
-        ? "Saved sources could not be loaded."
-        : sources.status === "recovery-required"
-          ? "Saved chat history needs recovery."
-          : null;
-
-  return (
-    <section aria-label="Sources">
-      <SectionHeading>
-        Sources
-        {sources.status === "loading" ? (
-          <SummaryLoading label="Loading saved sources" />
-        ) : null}
-      </SectionHeading>
-      {sourceCount > 0 ? (
-        <ul>
-          {sources.images.slice(0, 3).map((image) => (
-            <li
-              key={image.id}
-              className={summaryRowClass}
-              title={image.name}
-            >
-              <span className={cn(summaryIconClass, "overflow-hidden rounded border border-zinc-700 bg-zinc-900")}>
-                {image.src ? (
-                  <img
-                    src={image.src}
-                    alt=""
-                    className="size-full object-cover"
-                  />
-                ) : (
-                  <Image
-                    size={15}
-                    className="text-zinc-500"
-                    aria-hidden="true"
-                  />
-                )}
-              </span>
-              <span className="min-w-0 flex-1 truncate">
-                {image.name}
-              </span>
-            </li>
-          ))}
-          {sourceCount > 3 && !onOpenSources ? (
-            <li className="px-2.5 py-1 text-xs text-zinc-400">
-              +{sourceCount - 3} more
-            </li>
-          ) : null}
-        </ul>
-      ) : null}
-      {statusMessage || sources.error ? (
-        <p role="status" className="px-2.5 py-1 text-xs text-zinc-400">
-          {sources.error || statusMessage}
-        </p>
-      ) : null}
-      {onOpenSources ? (
-        <SummaryButton
-          icon={<Images size={16} />}
-          label="View all"
-          onClick={onOpenSources}
-        />
-      ) : null}
-    </section>
   );
 }
 
@@ -626,22 +528,6 @@ function PullRequestLink({
     </a>
   );
 }
-
-function SummaryLoading({ label }: { label: string }) {
-  return (
-    <span role="status">
-      <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />
-      <span className="sr-only">{label}</span>
-    </span>
-  );
-}
-
-const summaryRowClass =
-  "flex min-h-11 w-full min-w-0 items-center gap-3 py-1.5 text-left text-base text-neutral-200";
-const summaryIconClass =
-  "grid size-6 shrink-0 place-items-center text-neutral-400";
-const summaryActionClass =
-  "rounded-lg transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500";
 
 function SummaryButton({
   icon,

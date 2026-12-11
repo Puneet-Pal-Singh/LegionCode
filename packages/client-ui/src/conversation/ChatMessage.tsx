@@ -152,7 +152,7 @@ export function ChatMessage({
   );
 }
 
-function readMessageImagePreviews(
+export function readMessageImagePreviews(
   message: Message,
   resolveHydratedImageSource?: (source: string) => string | undefined,
 ): ChatImagePreview[] {
