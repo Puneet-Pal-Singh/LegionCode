@@ -84,6 +84,8 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
 }): React.JSX.Element {
   const lastNativeOpenRequest = useRef(0);
   const selectionRequest = useRef(0);
+  const openingThread = useRef<AbortController | null>(null);
+  useEffect(() => () => openingThread.current?.abort(), []);
   const threadScope = useRef(0);
   const threadListRequest = useRef(0);
   const [environment, setEnvironment] =
@@ -496,6 +498,8 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
     if (workspaceCommand.current || workspacePickerActive.current) return;
     const knownThread = sidebarThreads.find((thread) => thread.id === threadId);
     if (!knownThread) return;
+    openingThread.current?.abort();
+    openingThread.current = null;
     if (granted?.readiness !== "ready" || knownThread.workspaceId !== granted.workspaceId) {
       await requestProjectAccess({ workspaceId: knownThread.workspaceId, action: { kind: "open", threadId: knownThread.id } });
       return;
@@ -503,12 +507,24 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
     const scope = threadScope.current;
     drafts.cancelHandoff();
     setNewDraftRequested(false);
-    setPendingThreadSelections((count) => count + 1);
     const request = ++selectionRequest.current;
     setThreadError(null);
+    if (!appServerClient || !sdkReady) return;
+    // Only the current grant's authorized list contains full thread records.
+    // Navigation metadata from another project still needs an explicit read.
+    // The conversation independently authorizes each fresh history window.
+    const listed = workspace?.readiness === "ready" && workspace.workspaceId === granted.workspaceId &&
+      workspace.grantedAt === granted.grantedAt && threadLoadState === "ready"
+      ? threads.find((item) => item.id === threadId && item.workspaceId === granted.workspaceId) : null;
+    if (listed && listed.status !== "archived") {
+      setSelectedThread(listed);
+      return;
+    }
+    const controller = new AbortController();
+    openingThread.current = controller;
+    setPendingThreadSelections((count) => count + 1);
     try {
-      if (!appServerClient || !sdkReady) return;
-      const opened = await appServerClient.getThread(knownThread.id);
+      const opened = await appServerClient.getThread(knownThread.id, controller.signal);
       if (scope !== threadScope.current || request !== selectionRequest.current) return;
       if (opened.id !== knownThread.id || opened.workspaceId !== granted.workspaceId) {
         setThreadError("The task does not belong to the granted project.");
@@ -516,10 +532,11 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
       }
       setSelectedThread(opened);
     } catch {
-      if (scope === threadScope.current && request === selectionRequest.current) {
+      if (!controller.signal.aborted && scope === threadScope.current && request === selectionRequest.current) {
         setThreadError("The local thread could not be opened.");
       }
     } finally {
+      if (openingThread.current === controller) openingThread.current = null;
       setPendingThreadSelections((count) => count - 1);
     }
   }
