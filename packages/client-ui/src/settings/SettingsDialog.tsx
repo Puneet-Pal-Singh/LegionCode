@@ -86,7 +86,7 @@ function OpenSettings({
     <SettingsFrame active={section} available={available} view={selected ?? section}
       onSelect={handleSectionSelect} onClose={onClose} onRestoreBrowser={onRestoreBrowser}>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
-      {section === "account" && accountContent}
+      {section === "account" && <>{accountContent}<Preferences section="account" /></>}
       {section === "browser" && browserContent}
       {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
       {(section === "chat" || section === "files" || section === "terminal" ||

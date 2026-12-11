@@ -171,7 +171,7 @@ export { ArchivedChatsSettingsView, type ArchivedSettingsItem } from "./settings
 export { HooksSettingsView } from "./settings/HooksSettingsView.js";
 
 export { DeviceAppearance } from "./settings/DeviceAppearance.js";
-export { useDevicePreferences, readDevicePreferences } from "./settings/devicePreferences.js";
+export { useDevicePreferences, readDevicePreferences, updateDevicePreferences } from "./settings/devicePreferences.js";
 export { SharedSettingsDialog, SettingsGeneralPanel, type SharedSettingsDialogProps, type SettingsSection } from "./settings/SettingsDialog.js";
 
 export { ReviewDialogFrame, ReviewDialogCloseButton } from "./workspace/ReviewDialogFrame.js";

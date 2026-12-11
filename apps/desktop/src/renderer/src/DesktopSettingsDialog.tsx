@@ -47,6 +47,7 @@ interface Props {
   hostedAccount?: DesktopHostedAccountControls;
   initialSection?: SettingsSection;
   onChooseWorkspace?: () => void;
+  onOpenCloud?: () => void;
   onUnarchiveThread?: (threadId: Thread["id"]) => Promise<void>;
 }
 
@@ -61,6 +62,7 @@ export function DesktopSettingsDialog({
   initialSection = "general",
   onUnarchiveThread,
   onChooseWorkspace,
+  onOpenCloud,
   hostedAccount,
   build,
 }: Props) {
@@ -156,7 +158,7 @@ export function DesktopSettingsDialog({
         </div>}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
         terminalAvailable
-        accountContent={<DesktopHostedAccount controls={hostedAccount} />}
+        accountContent={<DesktopHostedAccount controls={hostedAccount} onOpenCloud={onOpenCloud} />}
         browserContent={<DesktopBrowserSettings />}
         onRestoreBrowser={restoreBrowserPreferences}
         composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}

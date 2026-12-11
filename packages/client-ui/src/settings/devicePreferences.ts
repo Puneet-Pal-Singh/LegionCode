@@ -5,6 +5,8 @@ import { preferenceStore } from "./preferenceStore.js";
 
 // Decode fields independently so a removed option doesn't discard other choices.
 const schema = z.object({
+  startupPlacement: z.enum(["local", "cloud", "last"]).catch("local"),
+  lastPlacement: z.enum(["local", "cloud"]).catch("local"),
   projectOrder: z.enum(["name", "recent"]).catch("name"),
   chatOrder: z.enum(["recent", "name", "oldest"]).catch("recent"),
   groupSize: z.enum(["3", "5", "10", "20"]).catch("5"),

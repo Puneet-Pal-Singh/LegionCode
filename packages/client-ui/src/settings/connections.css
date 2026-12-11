@@ -1,3 +1,8 @@
+.lc-cloud-account {
+  --stroke: var(--lc-color-border-subtle);
+  --panel: var(--lc-color-surface-elevated);
+  --muted: var(--lc-color-text-secondary);
+}
 .lc-connections {
   display: flex;
   flex-direction: column;

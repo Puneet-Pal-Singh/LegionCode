@@ -1,5 +1,5 @@
 import {
-  Anchor, Archive, Bell, BookOpenText, Bot, CircleUserRound, Cpu,
+  Anchor, Archive, Bell, BookOpenText, Bot, Cloud, Cpu,
   Files, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
@@ -26,7 +26,7 @@ export const sections = {
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
-  account: { title: "Account", icon: CircleUserRound, terms: "cloud sign in sign out github" },
+  account: { title: "Cloud account", icon: Cloud, terms: "cloud sign in sign out github reconnect reauthorize environment connections" },
 };
 
 export type SettingsSection = keyof typeof sections;
@@ -68,6 +68,10 @@ export const composerGroup = {
 } satisfies PreferenceGroup;
 
 export const groups: PreferenceGroup[] = [
+  { section: "account", title: "Startup", rows: [
+    { id: "startupPlacement", label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",
+      options: { local: "Local", cloud: "Cloud", last: "Last used" } },
+  ] },
   { section: "general", title: "Sidebar", rows: [
     { id: "sidebarView", label: "Sidebar view", description: "Group chats by project or by what needs your attention.",
       options: { projects: "Projects", activity: "Activity" } },

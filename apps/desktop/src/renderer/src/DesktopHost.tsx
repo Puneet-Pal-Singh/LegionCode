@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { ClientShellLoading } from "@legioncode/client-ui";
+import { ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
 import { useDesktopHostedAccount } from "./useDesktopHostedAccount";
@@ -12,8 +12,14 @@ const DesktopHostedWorkspace = lazy(async () => ({
 export function DesktopHost() {
   const account = useDesktopHostedAccount();
   const [build, setBuild] = useState<DesktopBuildInfo | null>(null);
-  const [placement, setPlacement] = useState<"local" | "cloud">("local");
-  const [cloudVisited, setCloudVisited] = useState(false);
+  const [placement, setPlacement] = useState<"local" | "cloud">(() => {
+    const { startupPlacement, lastPlacement } = readDevicePreferences();
+    return startupPlacement === "last" ? lastPlacement : startupPlacement;
+  });
+  const [cloudVisited, setCloudVisited] = useState(placement === "cloud");
+  useEffect(() => {
+    if (readDevicePreferences().lastPlacement !== placement) updateDevicePreferences({ lastPlacement: placement });
+  }, [placement]);
   const [nativeOpenRequestId, setNativeOpenRequestId] = useState(0);
   const currentPlacement = useRef(placement);
   currentPlacement.current = placement;
@@ -31,6 +37,7 @@ export function DesktopHost() {
     setPlacement("local");
     setNativeOpenRequestId((value) => value + 1);
   }), []);
+  if (!build && placement === "cloud") return <ClientShellLoading label="Loading Cloud" />;
   return <>
     <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
       <DesktopLocalWorkspace build={build} active={placement === "local"} onPlacementChange={choosePlacement}

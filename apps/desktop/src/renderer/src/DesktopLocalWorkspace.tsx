@@ -1270,6 +1270,11 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
           } : undefined}
           open={active && settingsTarget !== null}
           hostedAccount={hostedAccount}
+          onOpenCloud={onPlacementChange ? () => {
+            setSettingsTarget(null);
+            setProviderRevision(value => value + 1);
+            onPlacementChange("cloud");
+          } : undefined}
           initialSection={settingsTarget ?? "general"}
           onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
           onUnarchiveThread={unarchiveThread}

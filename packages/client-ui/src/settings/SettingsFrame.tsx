@@ -161,7 +161,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
       </div>
       <dialog ref={reset} aria-labelledby="lc-restore-title" className="lc-restore-dialog">
         <h3 id="lc-restore-title">Restore device defaults?</h3>
-        <p>Reset sidebar, appearance, chat, notification and review preferences{onRestoreBrowser ? ", plus browser and terminal defaults" : ""} on this device. Your chats, accounts, providers and models stay unchanged.</p>
+        <p>Reset sidebar, appearance, chat, notification and review preferences{onRestoreBrowser ? ", plus startup, browser and terminal defaults" : ""} on this device. Your chats, accounts, providers and models stay unchanged.</p>
         <div>
           <button type="button" onClick={() => reset.current?.close()}>Cancel</button>
           <button type="button" onClick={() => {
