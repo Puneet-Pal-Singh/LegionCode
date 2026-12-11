@@ -210,7 +210,12 @@ function ThreadComposer({
   const localChoice = draft.value.harnessChoice;
   const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
-  const localExecutionNotice = localChoice ? "Local harness execution is unavailable in this build." : undefined;
+  const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
+  const localExecutionNotice = localChoice
+    ? selectedAgent?.openTerminal
+      ? "Choose the model and enter your prompt in the CLI. Your chat draft stays here."
+      : "Open Provider connections to check the installed CLI."
+    : undefined;
   const unavailable =
     localExecutionNotice ??
     submissionUnavailableReason ??
@@ -330,7 +335,24 @@ function ThreadComposer({
               />
             )
         }
-        providerNotice={localExecutionNotice ? <p role="status" className="mt-2 text-sm text-zinc-400">{localExecutionNotice} <button type="button" className="underline" onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>Use LegionCode</button></p> : pendingEffort && !showReasoningPicker ? (
+        providerNotice={localExecutionNotice ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+            <span role="status">{localExecutionNotice}</span>
+            {selectedAgent?.openTerminal && (
+              <button type="button" className="underline" disabled={configurationLocked}
+                onClick={() => {
+                  if (!selectedAgent.openTerminal?.()) setError("Open a project or close an unused terminal.");
+                  else setError(null);
+                }}>
+                Open {selectedAgent.label} in terminal
+              </button>
+            )}
+            <button type="button" className="underline"
+              onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>
+              Use LegionCode
+            </button>
+          </div>
+        ) : pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
         ) : reasoningNeedsConfirmation ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">

@@ -42,6 +42,7 @@ export interface ModelPickerHarness {
   label: string;
   icon: string;
   unavailableReason: string;
+  openTerminal?: () => boolean;
   favorites?: readonly string[];
   models?: readonly { id: string; name: string; efforts: readonly string[] }[];
 }
@@ -268,6 +269,7 @@ export function ModelPickerPopover({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const modelListRef = useRef<HTMLDivElement>(null);
   const reasoningRef = useRef<HTMLElement>(null);
+  const [launchError, setLaunchError] = useState<string | null>(null);
   const browsedHarness = harnesses.find((item) => item.id === browsedHarnessId);
   const favorites = new Set(browsedHarness?.favorites);
   const matchingHarnessModels = browsedHarness?.models?.filter(model =>
@@ -498,6 +500,21 @@ export function ModelPickerPopover({
 
                 {browsedHarness ? (
                   <section aria-label={browsedHarness.label} className="flex min-h-0 min-w-0 flex-col">
+                    {browsedHarness.openTerminal && (
+                      <div className="border-b ui-muted-divider px-3 py-2">
+                        <button type="button" className="ui-popover-item px-2 py-1 text-sm"
+                          onClick={() => {
+                            if (!browsedHarness.openTerminal?.()) return setLaunchError(browsedHarness.id);
+                            setLaunchError(null);
+                            setIsOpen(false);
+                          }}>
+                          Open {browsedHarness.label} in terminal
+                        </button>
+                        {launchError === browsedHarness.id && <p role="alert" className="text-xs text-zinc-400">
+                          Choose a project with terminal access or close an unused terminal.
+                        </p>}
+                      </div>
+                    )}
                     <div className="flex h-11 shrink-0 items-center gap-2 border-b ui-muted-divider px-3">
                       <Search size={16} className="text-zinc-500" />
                       <input ref={searchInputRef} type="search" aria-label="Search harness models" placeholder="Search models"

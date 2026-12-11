@@ -2,7 +2,7 @@ import { preferredModels } from "../../shared/local-provider-profile";
 import { refreshProfile, useLocalProfiles } from "./localProviderProfiles";
 import { harnessCatalog, type ModelPickerHarness } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
-import type { HarnessStatusRequest } from "@repo/platform-protocol";
+import { HarnessKindSchema, type HarnessKind, type HarnessStatusRequest } from "@repo/platform-protocol";
 import { useEffect, useMemo, useState } from "react";
 import type { InstalledDesktopHarness } from "../../shared/desktop-api";
 
@@ -13,6 +13,7 @@ export function useDesktopPickerHarnesses(
   scope: (HarnessStatusRequest & { client: AppServerClient; grantedAt: string }) | null,
   active: boolean,
   revision: number,
+  launch: (kind: HarnessKind) => boolean,
 ): readonly ModelPickerHarness[] {
   const profiles = useLocalProfiles();
   const request = useMemo(() => active ? { scope, revision } : null, [active, revision, scope]);
@@ -44,12 +45,14 @@ export function useDesktopPickerHarnesses(
       const items = harnessCatalog.flatMap(({ kind, label, icon }): ModelPickerHarness[] => {
         const configured = savedKinds.has(kind);
         if (!configured && !installedKinds.has(kind)) return [];
+        const terminal = HarnessKindSchema.safeParse(kind);
         return [{
           id: kind,
+          ...(terminal.success && installedKinds.has(kind) ? { openTerminal: () => launch(terminal.data) } : {}),
           label,
           icon,
           unavailableReason: configured
-            ? "Connection saved. This harness is unavailable for local execution in this build."
+            ? "Connection saved. Open the CLI to run a local session."
             : "CLI installed. Open Provider connections to check account and runtime setup.",
         }];
       });
@@ -57,7 +60,7 @@ export function useDesktopPickerHarnesses(
       for (const { id } of items) if (id === "codex" || id === "opencode") void refreshProfile(id);
     });
     return () => { current = false; };
-  }, [request]);
+  }, [request, launch]);
 
   return useMemo(() => read?.request === request ? read.items.flatMap(item => {
     if (item.id !== "codex" && item.id !== "opencode") return [item];

@@ -215,7 +215,8 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
       : null,
     [sdkReady, initialization, appServerClient, environment, workspace],
   );
-  const pickerHarnesses = useDesktopPickerHarnesses(harnessScope, active && sdkReady, providerRevision);
+  const launchAgent = useCallback<OpenLocalAgent>((kind) => agentLauncher.current?.(kind) ?? false, []);
+  const pickerHarnesses = useDesktopPickerHarnesses(harnessScope, active && sdkReady, providerRevision, launchAgent);
 
   const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;
   const draftScope = boundDraft ? `${boundDraft.workspaceId}:${workspace.grantedAt}:${boundDraft.id}` : "welcome";
@@ -1258,7 +1259,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
         <DesktopSettingsDialog
           localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
             project: workspace.displayName,
-            open: (kind) => agentLauncher.current?.(kind) ?? false,
+            open: launchAgent,
           } : undefined}
           open={active && settingsTarget !== null}
           hostedAccount={hostedAccount}
