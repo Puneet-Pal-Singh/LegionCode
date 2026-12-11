@@ -1,9 +1,10 @@
-import { LocalMcpWorker, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import { LocalMcpWorker, scopeMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
   TurnAdmissionSchema,
+  LocalTurnConfigurationSchema,
   TurnWorkspaceSnapshotSchema,
   type TurnAdmission,
 } from "@repo/platform-protocol";
@@ -288,9 +289,14 @@ export function createLocalCapturedExecutionCapability(
         const git = await options.createCaptureGitService(lease, binding, activeSignal);
         await assertActive();
         const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
-        const catalog = await options.mcp?.catalog(activeSignal).catch(() => []);
+        const selection = admission.userMessage.type === "user_message"
+          ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools
+          : [];
+        const catalog = options.mcp && selection?.length !== 0
+          ? scopeMcpCatalog(await options.mcp.catalog(activeSignal, selection).catch(() => []), selection)
+          : [];
         await assertActive();
-        const mcp = options.mcp && catalog?.length ? new LocalMcpWorker(
+        const mcp = options.mcp && catalog.length ? new LocalMcpWorker(
           options.mcp, catalog, { admission, lifecycleEvents: options.persistence.lifecycleEvents },
           () => assertMutationReady(attempt), activeSignal,
         ) : undefined;

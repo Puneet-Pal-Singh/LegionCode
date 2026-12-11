@@ -1,3 +1,4 @@
+import type { LocalTurnConfiguration } from "@repo/platform-protocol";
 import type { WorkerProtocolPort, WorkerToolResult } from "@repo/runtime-kernel";
 import { McpCallSchema, type McpCall } from "../tools/McpCallTool.js";
 import { assertLocalToolApproved } from "./LocalToolApproval.js";
@@ -9,8 +10,19 @@ export type McpCatalog = Array<{
 }>;
 
 export interface LocalMcpPort {
-  catalog(signal: AbortSignal): Promise<McpCatalog>;
+  catalog(signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"]): Promise<McpCatalog>;
   call(input: McpCall, revision: string, signal: AbortSignal): Promise<string>;
+}
+
+export function scopeMcpCatalog(catalog: McpCatalog, selection: LocalTurnConfiguration["mcpTools"]) {
+  if (!selection) return catalog;
+  const scoped = catalog.map(server => ({
+    ...server,
+    tools: server.tools.filter(tool => selection.some(ref =>
+      ref.revision === server.revision && ref.server === server.name && ref.tool === tool.name)),
+  })).filter(server => server.tools.length > 0);
+  // A stale selection must never expand the catalog or resolve to another server.
+  return scoped.reduce((count, server) => count + server.tools.length, 0) === selection.length ? scoped : [];
 }
 
 type Approval = Parameters<typeof assertLocalToolApproved>[0];
