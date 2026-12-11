@@ -280,7 +280,7 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   );
   return { selectionToken, displayName: basename(path) };
 });
-handleNativeInvoke(WEB_MCP_LIST, event => browser.listWebMcp(event.sender.id));
+handleNativeInvoke(WEB_MCP_LIST, (event, discover) => browser.listWebMcp(event.sender.id, discover === true));
 handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
   return mcp.manage(command);

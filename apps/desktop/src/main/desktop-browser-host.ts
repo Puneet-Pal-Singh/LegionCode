@@ -287,9 +287,10 @@ type BrowserWindowState = { session: Session; tabs: Map<string, BrowserTab> };
 export class DesktopBrowserHost {
   private readonly windows = new Map<number, BrowserWindowState>();
 
-  async listWebMcp(sender: number) {
+  async listWebMcp(sender: number, discover: boolean) {
     const tabs = Array.from(this.windows.get(sender)?.tabs.values() ?? []);
-    const pages = await Promise.all(tabs.map(tab => tab.discoverWebMcp().catch(() => undefined)));
+    const pages = await Promise.all(tabs.map(tab => discover
+      ? tab.discoverWebMcp().catch(() => undefined) : tab.webMcp.snapshot));
     return webPages.parse(pages.filter(page => page !== undefined));
   }
 

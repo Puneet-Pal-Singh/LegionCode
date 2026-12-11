@@ -146,7 +146,7 @@ export type DesktopApi = {
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
   localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
-  listWebMcp(): Promise<WebMcpPage[]>;
+  listWebMcp(discover?: boolean): Promise<WebMcpPage[]>;
   manageMcp(command: McpCommand): Promise<McpReply>;
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
   saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
