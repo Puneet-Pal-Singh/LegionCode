@@ -28,7 +28,8 @@ export function createLocalBuildHooks(
   target: LocalBuildHookTarget,
 ): RuntimeHookDispatcher {
   const { run, turn, runAttemptId, userMessage } = admission;
-  if (run.mode !== "auto_edit" || userMessage.type !== "user_message")
+  if (run.mode !== "auto_edit" || userMessage.type !== "user_message" ||
+      typeof userMessage.content.text !== "string")
     throw new Error("Local integrations require an admitted Build turn.");
   const identity = { threadId: run.threadId, turnId: turn.id, model: run.modelId };
   return new RuntimeHookDispatcher({

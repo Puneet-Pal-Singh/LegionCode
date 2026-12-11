@@ -58,6 +58,7 @@ export class LiveHookSession {
 function describe(event: LifecycleEvent): RuntimeHookObservation | undefined {
   switch (event.type) {
     case "tool_call.started":
+      if (!event.payload.toolName) return;
       return { eventName: "PreToolUse", toolName: event.payload.toolName, toolCallId: event.toolCallId };
     case "tool_call.completed":
     case "tool_call.failed":
