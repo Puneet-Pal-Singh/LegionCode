@@ -49,7 +49,7 @@ function bindCustody(results: Results, scope: Root): ProtectedChildProviderCusto
   };
 }
 
-/** One supervisor per admitted Plan attempt. The maps hold live handles only.
+/** One supervisor per admitted Native attempt. The maps hold live handles only.
  * Membership, result order, waits and delivery all belong to the SQLite writer. */
 export function createSubagentSupervisor(options: Options) {
   const { admission, snapshot, binding, signal, results, gateway } = options;
@@ -102,7 +102,7 @@ export function createSubagentSupervisor(options: Options) {
       task,
     ].join("\n\n");
     const child = createLocalTurnAdmission({
-      thread, configuration: options.configuration, workspaceId: thread.workspaceId, prompt,
+      thread, configuration: { ...options.configuration, mode: "plan" }, workspaceId: thread.workspaceId, prompt,
       clientRequestId: callId, workerId: admission.run.workerId, permissionProfileId: admission.run.permissionProfileId,
       providerId: admission.run.providerId, modelId: admission.run.modelId,
     }, "plan");

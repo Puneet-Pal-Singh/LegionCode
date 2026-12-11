@@ -81,14 +81,14 @@ export function createLocalNativeProviderPorts(options: {
       tools[id] = tool;
     }
   }
-  if (options.childResultInference?.schedule && !options.attachedSourcesOnly && !options.execution) {
+  if (options.childResultInference?.schedule && !options.attachedSourcesOnly) {
     tools.subagent_spawn = {
       description: [
         "Delegate independent read-only investigations when parallel work will materially improve the answer.",
         "Handle simple or sequential tasks directly. For code tasks, read relevant sources with read_file first.",
         "Children see only their assignment and eligible frozen source files already read by you (up to 8 files).",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title and self-contained instructions.",
-        "Issue up to three calls in one batch. Reports return automatically for your final answer.",
+        "Issue up to three calls in one batch. Reports return automatically. Only the parent may make changes.",
       ].join(" "),
       parameters: LocalSubagentAssignmentSchema,
     };
@@ -103,7 +103,9 @@ export function createLocalNativeProviderPorts(options: {
     llmGateway: options.gateway,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
-    childResultInference: options.childResultInference,
+    childResultInference: options.childResultInference && {
+      ...options.childResultInference, continueAfterReports: Boolean(options.execution),
+    },
     maxSteps: options.maxSteps ?? getAgenticLoopMaxSteps(options.metadata),
   });
   return {

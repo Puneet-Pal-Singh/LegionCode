@@ -131,7 +131,7 @@ export function createLocalNativeRuntime(
     );
   }
   const childResults = options.persistence.childResults;
-  const subagents = childResults ? { mode: "plan" as const, providerId: ProviderIdSchema.parse("openai") } : undefined;
+  const subagents = childResults ? { mode: "plan" as const, build: options.capability?.artifactCapture === "required", providerId: ProviderIdSchema.parse("openai") } : undefined;
   const approvals = createApprovalWaitPort(options.persistence.lifecycleEvents);
   const availableCapability: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding> =
     options.capability
@@ -177,7 +177,13 @@ export function createLocalNativeRuntime(
             : undefined,
           createExecutionPorts(admission, bound, signal, authorization) {
             if ("folderAnchor" in bound) throw new Error("Captured execution requires a repository binding");
-            return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization);
+            return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization, snapshot ? {
+              remember: snapshot.remember,
+              execute: async (input) => {
+                if (!supervisor) throw new Error("No delegated task was scheduled for this attempt.");
+                return supervisor.delegate(input);
+              },
+            } : undefined);
           },
         } : repositoryCapability;
       let permissionPolicy: Promise<PermissionPolicy> | undefined;
@@ -196,7 +202,7 @@ export function createLocalNativeRuntime(
         ...(folder ? { observeExecution: folder.observeNativeExecution } : {}),
       });
       const providerRequests = new NativeProviderRequests();
-      const snapshot = subagents && !folder && configuration.mode === subagents.mode &&
+      const snapshot = subagents && !folder && (configuration.mode === subagents.mode || subagents.build) &&
         preparedAdmission.run.providerId === subagents.providerId && modelSnapshot.capabilities?.supportsTools !== false
         ? createSubagentSnapshot() : undefined;
       let supervisor: ReturnType<typeof createSubagentSupervisor> | undefined;
@@ -343,7 +349,7 @@ export function createLocalNativeRuntime(
                 return protectedGateway.generateText(request);
               }),
           };
-          if (snapshot && manifest && childResults && !execution && !("folderAnchor" in bound)) {
+          if (snapshot && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
               admission, configuration, snapshot, binding: bound, manifest, signal, results: childResults,
               gateway, toolAuthorization, approvals,

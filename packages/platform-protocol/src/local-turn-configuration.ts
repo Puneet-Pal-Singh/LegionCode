@@ -72,7 +72,7 @@ export const LocalTurnConfigurationOptionsSchema = z.object({
   /** Omitted entries are unknown, never an inferred execution or isolation promise. */
   commandExecution: z.record(ChatRunModeSchema, LocalCommandExecutionProfileSchema).optional(),
   attachments: LocalTurnMediaLimitsSchema.optional(),
-  subagents: z.object({ mode: z.literal("plan"), providerId: ProviderIdSchema }).strict().optional(),
+  subagents: z.object({ mode: z.literal("plan"), build: z.boolean().optional(), providerId: ProviderIdSchema }).strict().optional(),
 }).strict();
 
 export type LocalTurnConfigurationOptions = z.infer<typeof LocalTurnConfigurationOptionsSchema>;
