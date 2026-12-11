@@ -20,6 +20,10 @@ function mapConfig(config: Configuration, map: (value: string, key: string) => s
   return { ...config, args: config.args.map((arg,i) => map(arg, ":" + i)), env: entries(config.env) };
 }
 
+function publicServer({ grant: credentials, ...entry }: Entry): Server {
+  return server.parse({ ...entry, signedIn: !!credentials });
+}
+
 function visible(entry: Entry): Server {
   const config = mapConfig(entry.config, (value, key) => {
     if (value.includes(":-")) return hidden;
@@ -27,7 +31,7 @@ function visible(entry: Entry): Server {
     if (key === ":url" && !/[?#@]/.test(value)) return value;
     return hidden;
   });
-  return server.parse({ ...entry, config, signedIn: !!entry.grant });
+  return { ...publicServer(entry), config };
 }
 
 function disabled(entry: Draft, previous?: Server): Server {
@@ -189,7 +193,7 @@ export class ServerStore {
   // The private call channel and the catalog sent to the model share this filter.
   enabled() {
     return this.list.filter(s => s.enabled).map(s => ({
-      ...server.parse(s), tools: approvedTools(s), authorize: this.authorize(s.revision),
+      ...publicServer(s), tools: approvedTools(s), authorize: this.authorize(s.revision),
     }));
   }
 
