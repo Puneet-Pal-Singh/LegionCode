@@ -311,8 +311,15 @@ export class OpenCodeEventMapper {
         ];
       }
       case "session.text.ended": {
-        if (event.data.sessionID !== this.options.session.externalSessionId)
-          return [];
+        if (event.data.sessionID !== this.options.session.externalSessionId) {
+          const { sessionID, assistantMessageID, ordinal, text } = event.data;
+          if (!this.children.has(sessionID) || !text.trim() ||
+              !validNativeEvent(event) || event.durable.aggregateID !== sessionID) return [];
+          const id = createHash("sha256").update(JSON.stringify([assistantMessageID, ordinal])).digest("hex");
+          return this.observeChild(sessionID, {}, {
+            id, text: text.slice(0, 16_384), truncated: text.length > 16_384,
+          });
+        }
         if (this.pendingTerminal)
           throw new OpenCodeTransportError("root text after terminal", true);
         const key = `${event.data.assistantMessageID}:${event.data.ordinal}`;
@@ -548,6 +555,7 @@ export class OpenCodeEventMapper {
   private observeChild(
     providerChildId: string,
     update: Partial<Pick<ObservedDelegation, "status" | "reportedModel">> = {},
+    reportedReply?: ObservedDelegation["reportedReply"],
   ): ReadonlyArray<HarnessObservationPayload> {
     const child = this.children.get(providerChildId);
     if (!child) return [];
@@ -571,6 +579,7 @@ export class OpenCodeEventMapper {
           provider,
           providerChildId,
           ...next,
+          ...(reportedReply ? { reportedReply } : {}),
         },
       },
     ];

@@ -242,12 +242,14 @@ export class CodexDriver implements HarnessDriver {
       await observe({ session, externalTurnId, payload: owned });
     };
     const observedChildren = new Map<string, string>();
+    const receivedReports = new Set<string>();
     const deferredCompletions = new Map<string, NonNullable<ReturnType<typeof codexCompletedDelegation>>>();
     const updateKnownChild = async (delegation: NonNullable<ReturnType<typeof codexCompletedDelegation>>) => {
       const { providerChildId, status } = delegation;
       const previous = observedChildren.get(providerChildId);
-      if (previous === undefined || previous === status) return;
+      if (previous === undefined || (previous === status && (!delegation.reportedReply || receivedReports.has(providerChildId)))) return;
       await emit({ kind: "delegation_observed", delegation });
+      if (delegation.reportedReply) receivedReports.add(providerChildId);
       observedChildren.set(providerChildId, status);
     };
     const notification = (method: string, raw: unknown) => {
@@ -436,6 +438,14 @@ export class CodexDriver implements HarnessDriver {
             deferredCompletions.delete(providerChildId);
             if (deferred && (status === "working" || status === "unknown"))
               await updateKnownChild(deferred);
+          } else if (observedChildren.has(providerChildId) && payload.delegation.reportedAgentPath) {
+            // A spawn acknowledgement may precede the activity carrying the
+            // resolved model, effort and name. Never reopen a terminal child.
+            const previous = observedChildren.get(providerChildId);
+            if (previous === "working" || previous === "unknown") {
+              await emit(payload);
+              observedChildren.set(providerChildId, status);
+            }
           }
         } else if (payload) {
           await emit(payload);

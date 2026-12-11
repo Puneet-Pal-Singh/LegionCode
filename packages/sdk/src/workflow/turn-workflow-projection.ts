@@ -144,6 +144,7 @@ export interface WorkflowTerminal {
 export interface WorkflowDelegation extends Readonly<ObservedDelegation> {
   readonly firstSequence: number;
   readonly lastSequence: number;
+  readonly replies?: readonly NonNullable<ObservedDelegation["reportedReply"]>[];
   readonly firstObservedAt: string;
   readonly lastObservedAt: string;
 }
@@ -387,11 +388,15 @@ function applyDelegationObservation(
     (delegation) => delegation.delegationId === event.payload.delegationId,
   );
   if (previous && previous.lastSequence >= event.sequence) return projection;
+  const reply = event.payload.reportedReply;
+  const replies = previous?.replies ?? [];
   const observation: WorkflowDelegation = {
     ...event.payload,
     status: event.payload.status === "unknown"
       ? (previous?.status ?? "unknown")
       : event.payload.status,
+    replies: reply && !replies.some((entry) => entry.id === reply.id)
+      ? [...replies.slice(-15), reply] : replies,
     reportedModel: event.payload.reportedModel ?? previous?.reportedModel ?? null,
     reportedAgentPath: event.payload.reportedAgentPath ?? previous?.reportedAgentPath,
     reportedReasoningEffort: event.payload.reportedReasoningEffort ?? previous?.reportedReasoningEffort,

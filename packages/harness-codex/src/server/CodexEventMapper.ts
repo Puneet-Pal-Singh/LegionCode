@@ -186,8 +186,15 @@ export function codexWaitDelegations(raw: unknown, attempt: string): ObservedDel
     if (!targets.has(id) || !state.success) return [];
     const { status } = state.data;
     if (status === "errored" || status === "notFound") failed = true;
-    if (status === "completed" || status === "errored" || status === "interrupted")
-      delegations.push(observedCodexChild(attempt, id, status === "errored" ? "failed" : status, null));
+    if (status === "completed" || status === "errored" || status === "interrupted") {
+      const message = status === "completed" ? state.data.message?.trim() : undefined;
+      delegations.push({
+        ...observedCodexChild(attempt, id, status === "errored" ? "failed" : status, null),
+        ...(message ? { reportedReply: {
+          id: item.id, text: message.slice(0, 16_384), truncated: message.length > 16_384,
+        } } : {}),
+      });
+    }
   }
   if (failed !== (item.status === "failed")) return [];
   return delegations.sort((a, b) => a.providerChildId < b.providerChildId ? -1 : 1);
