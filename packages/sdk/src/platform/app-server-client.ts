@@ -2,6 +2,7 @@ import type { LocalWorkspaceGitComparisonRefsResult } from "@legioncode/app-serv
 import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse, type HarnessModelsRequest, type HarnessModelsResponse, type HarnessSelectionReadRequest, type HarnessSelectionResponse, type HarnessSelectRequest } from "@repo/platform-protocol";
+import { HarnessGenerateRequestSchema, type HarnessGenerateRequest, type HarnessGenerateResponse } from "@repo/platform-protocol";
 import { HarnessOpenCodeGoQuotaRequestSchema, type HarnessOpenCodeGoQuotaRequest, type HarnessOpenCodeGoQuotaResponse } from "@repo/platform-protocol";
 import { CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
 import type { CheckoutListFilesResult, CheckoutReadFileResult } from "@legioncode/app-server/protocol";
@@ -203,6 +204,7 @@ export type AppServerClient = {
   checkOpenCodeGoQuota?(params: HarnessOpenCodeGoQuotaRequest, signal?: AbortSignal): Promise<HarnessOpenCodeGoQuotaResponse>;
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   getHarnessStatus(params: HarnessStatusRequest): Promise<HarnessStatusResponse>;
+  generateHarnessText?(params: HarnessGenerateRequest): Promise<HarnessGenerateResponse>;
   getHarnessModels(params: HarnessModelsRequest): Promise<HarnessModelsResponse>;
   readHarnessSelection(params: HarnessSelectionReadRequest): Promise<HarnessSelectionResponse>;
   selectHarness(params: HarnessSelectRequest): Promise<HarnessSelectionResponse>;
@@ -332,6 +334,15 @@ export function createAppServerClient(
     },
     setupHarness: (params) => request(options, { method: "harness/setup", params: HarnessSetupRequestSchema.parse(params) }, AppServerResultSchemas["harness/setup"]),
     getHarnessStatus: (params) => request(options, { method: "harness/status", params: HarnessStatusRequestSchema.parse(params) }, AppServerResultSchemas["harness/status"]),
+    generateHarnessText: async (input) => {
+      const params = HarnessGenerateRequestSchema.parse(input);
+      const result = await request(options, { method: "harness/generate", params }, AppServerResultSchemas["harness/generate"]);
+      if (result.workspaceId !== params.workspaceId || result.environmentId !== params.environmentId ||
+          result.instanceId !== params.instanceId || result.connectionId !== params.connectionId ||
+          result.modelId !== params.modelId)
+        throw invalidResponse("harness/generate", "Agent response scope changed");
+      return result;
+    },
     getHarnessModels: (params) => request(options, { method: "harness/models", params: HarnessModelsRequestSchema.parse(params) }, AppServerResultSchemas["harness/models"]),
     readHarnessSelection: (params) => request(options, { method: "harness/selection/read", params: HarnessSelectionReadRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/read"]),
     selectHarness: (params) => request(options, { method: "harness/selection/select", params: HarnessSelectRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/select"]),

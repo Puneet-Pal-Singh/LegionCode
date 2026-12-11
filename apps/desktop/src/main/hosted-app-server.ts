@@ -31,6 +31,7 @@ export class DesktopHostedAppServer {
       case "harness/setup":
       case "harness/status":
       case "harness/models":
+      case "harness/generate":
         if (request.params.workspaceId !== expectedWorkspaceId || !WorkspaceScopeIdSchema.safeParse(expectedWorkspaceId).success) {
           throw new Error("Hosted agent settings require the current workspace");
         }
