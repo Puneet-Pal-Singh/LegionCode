@@ -18,11 +18,12 @@ export function useMessageDisplayContent(
     [message.content, message.role],
   );
 
+  const hasChangedFiles = Boolean(changedFilesSummary);
   return useMemo(
     () =>
-      !isUser && changedFilesSummary && content
+      !isUser && hasChangedFiles && content
         ? stripAssistantChangeCounts(content)
         : content,
-    [changedFilesSummary, content, isUser],
+    [hasChangedFiles, content, isUser],
   );
 }

@@ -194,15 +194,18 @@ function resolveTurnDurationMs(turn: ConversationTurn): number | undefined {
   return undefined;
 }
 
+let timeFormatter: Intl.DateTimeFormat | undefined;
 export function formatTimestamp(timestampMs?: number): string | undefined {
   if (!timestampMs) {
     return undefined;
   }
-  const localizedTime = new Date(timestampMs).toLocaleTimeString([], {
+  timeFormatter ??= new Intl.DateTimeFormat(undefined, {
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
   });
+  const date = new Date(timestampMs);
+  const localizedTime = Number.isFinite(date.getTime()) ? timeFormatter.format(date) : date.toString();
 
   return localizedTime.replace(/\b(a\.?m\.?|p\.?m\.?)\b/gi, (meridiem) =>
     meridiem.toUpperCase(),

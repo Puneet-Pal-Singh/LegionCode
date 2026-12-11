@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   groupToolActivity,
   type TurnWorkflowProjection,
@@ -18,7 +18,7 @@ interface CanonicalWorkflowSurfaceProps {
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
-export function CanonicalWorkflowSurface({
+export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   projection,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
@@ -27,9 +27,10 @@ export function CanonicalWorkflowSurface({
   const [override, setOverride] = useState<boolean>();
   const expanded = override ?? expandWorkflow;
   const now = useWorkflowClock(Boolean(terminal));
+  const showActivity = !terminal || expanded;
   const segments = useMemo(
-    () => groupToolActivity(projection.items, projection.turnDiff),
-    [projection.items, projection.turnDiff],
+    () => showActivity ? groupToolActivity(projection.items, projection.turnDiff) : [],
+    [showActivity, projection.items, projection.turnDiff],
   );
   const duration = formatTurnDuration(
     projection.startedAt,
@@ -53,7 +54,7 @@ export function CanonicalWorkflowSurface({
         collapsible={Boolean(terminal)}
         onToggle={() => setOverride(!expanded)}
       />
-      {!terminal || expanded ? (
+      {showActivity ? (
         <WorkflowDisclosure
           projection={projection}
           segments={segments}
@@ -63,4 +64,4 @@ export function CanonicalWorkflowSurface({
       ) : null}
     </section>
   );
-}
+});
