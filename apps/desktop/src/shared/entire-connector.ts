@@ -8,6 +8,6 @@ export const EntireCommandSchema = z.object({
   grantedAt: z.string().min(1).max(64),
 }).strict();
 export const EntireRequestSchema = EntireCommandSchema.extend({ type: z.literal("entire-connector") });
-export const EntireStatusSchema = z.enum(["missing", "installed", "connected", "changed", "unavailable"]);
+export const EntireStatusSchema = z.enum(["missing", "installed", "connected", "inactive", "changed", "unavailable"]);
 export type EntireCommand = z.infer<typeof EntireCommandSchema>;
 export type EntireStatus = z.infer<typeof EntireStatusSchema>;

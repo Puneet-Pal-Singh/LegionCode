@@ -1,7 +1,7 @@
 import type { LocalAppServerProcessControl } from "@legioncode/app-server/local-process";
 import { lstat } from "node:fs/promises";
 import type { EntireCommand, EntireStatus } from "../../shared/entire-connector";
-import { activeConnection, connectorInstalled, disconnect, installConnector } from "./entire-agent-legioncode.mjs";
+import { activeConnection, connection, connectorInstalled, disconnect, installConnector } from "./entire-agent-legioncode.mjs";
 import source from "./entire-agent-legioncode.mjs?raw";
 
 export async function manageEntire(
@@ -19,8 +19,10 @@ export async function manageEntire(
     if (request.operation === "disconnect") await disconnect(root);
     binding.assertCurrent();
     if (!await connectorInstalled()) return "missing";
-    try { return await activeConnection(root) ? "connected" : "installed"; }
-    catch { return "changed"; }
+    try {
+      if (await activeConnection(root)) return "connected";
+      return await connection(root) ? "inactive" : "installed";
+    } catch { return "changed"; }
   } finally {
     await binding.close();
   }
