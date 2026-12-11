@@ -411,21 +411,18 @@ export function SharedSettingsDialog({
           ) : null}
 
           {activeSection === "connect" && !selectedProviderIdForConnect && agentConnections ? (
-            <section className="ui-surface-section mt-8 overflow-hidden" aria-labelledby="provider-connections-title">
+            <section className="mt-10 border-t ui-muted-divider pt-2" aria-labelledby="provider-connections-title">
               <h3 id="provider-connections-title">
                 <button
                   ref={connectionsButton}
                   type="button"
                   aria-expanded={connectionsExpanded}
                   aria-controls="provider-connections-panel"
-                  className="flex w-full scroll-mt-6 items-center gap-3 px-4 py-4 text-left hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--lc-color-accent)]"
+                  className="flex w-full scroll-mt-6 items-center gap-3 rounded-lg px-2 py-4 text-left hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--lc-color-accent)]"
                   onClick={() => setConnectionsExpanded((expanded) => !expanded)}
                 >
                   <Plug size={17} aria-hidden="true" className="shrink-0 text-zinc-300" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold">Provider connections</span>
-                    <span className="block text-xs font-normal text-zinc-400">Manage coding harness accounts and runtimes.</span>
-                  </span>
+                  <span className="min-w-0 flex-1 text-base font-semibold">Provider connections</span>
                   <ChevronDown
                     size={16}
                     aria-hidden="true"
@@ -435,7 +432,7 @@ export function SharedSettingsDialog({
               </h3>
               <div id="provider-connections-panel" hidden={!connectionsExpanded}>
                 {connectionsExpanded ? (
-                  <div className="border-t ui-muted-divider p-4">{agentConnections}</div>
+                  <div className="pt-3">{agentConnections}</div>
                 ) : null}
               </div>
             </section>
