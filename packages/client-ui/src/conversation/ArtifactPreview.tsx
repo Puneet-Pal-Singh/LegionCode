@@ -1,7 +1,6 @@
 import { Maximize2, FileCode, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-async';
-import vscDarkPlus from 'react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus';
+import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { cn } from "../classnames.js";
 
 interface ArtifactPreviewProps {

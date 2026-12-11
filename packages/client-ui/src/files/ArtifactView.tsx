@@ -1,5 +1,4 @@
-import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-async";
-import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
+import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "../classnames.js";
