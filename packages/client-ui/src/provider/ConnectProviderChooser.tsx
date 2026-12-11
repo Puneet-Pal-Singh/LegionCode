@@ -34,6 +34,7 @@ export interface ConnectProviderChooserProps {
   error?: string | null;
   errorRecovery?: { message: string; remediation: string } | null;
   success?: string | null;
+  onBackToProviders?: () => void;
   onErrorClear?: () => void;
   presentation?: "card" | "plain";
   showTitle?: boolean;
@@ -71,6 +72,7 @@ export function ConnectProviderChooser({
   error = null,
   errorRecovery = null,
   success = null,
+  onBackToProviders,
   onErrorClear,
   presentation = "card",
   showTitle = true,
@@ -351,8 +353,9 @@ export function ConnectProviderChooser({
           <div className="flex items-center justify-between">
             <button
               type="button"
-              onClick={handleBackToProviders}
-              className="inline-flex items-center gap-2 text-sm text-neutral-400 hover:text-neutral-200"
+              onClick={onBackToProviders ?? handleBackToProviders}
+              disabled={Boolean(onBackToProviders) && isConnecting}
+              className="inline-flex items-center gap-2 text-sm text-neutral-400 hover:text-neutral-200 disabled:opacity-50"
               aria-label="Back to providers"
             >
               <ArrowLeft size={14} />

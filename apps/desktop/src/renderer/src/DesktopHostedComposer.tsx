@@ -3,7 +3,6 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import {
   ChatErrorNotice,
   ChatInputBar,
-  ControlledReasoningEffortPicker,
   captureHostedNativeDraft,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
@@ -159,25 +158,32 @@ export function DesktopHostedComposer({
       showContextWindowUsage={preferences.showContextWindowUsage}
       submissionUnavailableReason={blocked}
       showSubmissionUnavailableNotice={false}
-      renderModelPicker={hidden ? undefined : (onModelSwitchWarning) => <>
-      <DesktopHostedModelPicker
-        controls={{ ...controls, selectModel: async (providerId, modelId) => {
-          const capturedLifetime = lifetime.current;
-          const changed = controls.provider.selectedProviderId !== providerId || controls.provider.selectedModelId !== modelId;
-          await controls.selectModel(providerId, modelId);
-          if (changed && capturedLifetime === lifetime.current) onModelSwitchWarning();
-        } }}
-        disabled={locked}
-        onConnectProvider={onConnectProvider}
-        onManageAgents={onManageAgents}
-        onManageModels={onManageModels}
-      />
-      {reasoning?.efforts.length ? <ControlledReasoningEffortPicker selectionKey={reasoning.key}
-        efforts={reasoning.efforts} value={selectedEffort ?? "default"} disabled={locked}
-        onChange={(value) => { if (!locked && !hidden) onDraftChange({
-          reasoningEffort: value === "default" ? undefined : value, reasoningBinding: reasoning.key,
-        }); }} /> : null}
-      </>}
+      renderModelPicker={hidden ? undefined : (onModelSwitchWarning) => (
+        <DesktopHostedModelPicker
+          controls={{ ...controls, selectModel: async (providerId, modelId) => {
+            const capturedLifetime = lifetime.current;
+            const changed = controls.provider.selectedProviderId !== providerId || controls.provider.selectedModelId !== modelId;
+            await controls.selectModel(providerId, modelId);
+            if (changed && capturedLifetime === lifetime.current) onModelSwitchWarning();
+          } }}
+          disabled={locked}
+          onConnectProvider={onConnectProvider}
+          onManageAgents={onManageAgents}
+          onManageModels={onManageModels}
+          reasoning={reasoning?.efforts.length ? {
+            efforts: reasoning.efforts,
+            value: selectedEffort ?? "default",
+            disabled: locked,
+            onChange: (value) => {
+              if (locked || hidden) return;
+              onDraftChange({
+                reasoningEffort: value === "default" ? undefined : value,
+                reasoningBinding: reasoning.key,
+              });
+            },
+          } : undefined}
+        />
+      )}
       providerNotice={reasoningChanged ? <p role="status" className="mt-2 text-xs text-zinc-400">
         {configurationLocked ? `Kept message reasoning: ${draft.reasoningEffort}. Retry the unchanged message from its recovery control.`
           : !reasoning ? "Confirming the selected model reasoning options…"

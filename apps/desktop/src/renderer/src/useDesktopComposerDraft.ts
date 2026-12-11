@@ -8,6 +8,7 @@ import type { Thread, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 
 export interface DesktopComposerDraftValue {
   readonly input: string;
+  readonly harnessChoice?: { harnessId: string; modelId: string; effort?: string };
   readonly configuration: LocalTurnConfiguration;
   readonly configurationTouched: boolean;
   readonly reasoning?: { readonly modelKey: string; readonly effort: NonNullable<LocalTurnConfiguration["reasoningEffort"]> };

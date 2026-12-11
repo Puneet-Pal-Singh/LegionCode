@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, realpath, rmdir, stat, unlink } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { DesktopCodexSignInStatus } from "../shared/desktop-api";
 
@@ -9,42 +9,38 @@ const signingRequirement =
   '-R=anchor apple generic and identifier "codex" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "2DC432GLL2"';
 
 /** A read-only CLI check. The runtime still owns account binding and launch. */
-export async function readLocalCodexSignIn(
+export async function withVerifiedCodex<T>(
+  operation: (binary: string, options: { cwd: string; env: Record<string, string>; timeout: number; killSignal: "SIGKILL"; maxBuffer: number; encoding: "utf8" }) => Promise<T>,
   home: string,
   protectedDirectory: string,
-): Promise<DesktopCodexSignInStatus> {
-  if (process.platform !== "darwin") return { state: "unavailable" };
-  const command = join(home, ".local", "bin", "codex");
+  command = join(home, ".local", "bin", "codex"),
+  profileHome?: string,
+): Promise<T> {
+  if (process.platform !== "darwin") throw new Error("A verified Codex CLI is required.");
   let executable: string;
   try {
     executable = await realpath(command);
   } catch (error) {
-    return {
-      state:
-        error instanceof Error && "code" in error && error.code === "ENOENT"
-          ? "not_found"
-          : "unavailable",
-    };
+    throw new Error("Codex binary not found", { cause: error });
   }
 
   let directory: string | undefined;
   let privateBinary: string | undefined;
   try {
-    const standalone = await realpath(join(home, ".codex", "packages", "standalone"));
-    if (!executable.startsWith(`${standalone}${sep}`)) return { state: "unavailable" };
+
     const original = await stat(executable);
     if (
       !original.isFile() ||
-      original.uid !== process.getuid?.() ||
+      (original.uid !== process.getuid?.() && original.uid !== 0) ||
       original.size > 512 * 1024 * 1024 ||
       (original.mode & 0o022) !== 0
-    ) return { state: "unavailable" };
+    ) throw new Error("A verified Codex CLI is required.");
 
     directory = await mkdtemp(join(await realpath(protectedDirectory), "codex-status-"));
     privateBinary = join(directory, "codex");
     const options = {
       cwd: directory,
-      env: { HOME: home, PATH: "/usr/bin:/bin" },
+      env: { HOME: home, PATH: "/usr/bin:/bin", ...(profileHome ? { CODEX_HOME: profileHome } : {}) },
       timeout: 5_000,
       killSignal: "SIGKILL" as const,
       maxBuffer: 8_192,
@@ -52,12 +48,25 @@ export async function readLocalCodexSignIn(
     };
     // Verify and execute an independent inode beyond workspace write grants.
     // Darwin's copy tool uses copy-on-write on APFS.
-    if (original.dev !== (await stat(directory)).dev) return { state: "unavailable" };
+    if (original.dev !== (await stat(directory)).dev) throw new Error("A verified Codex CLI is required.");
     await runFile("/bin/cp", ["-c", executable, privateBinary], options);
     await runFile("/usr/bin/codesign", [
       "--verify", "--strict", signingRequirement, privateBinary,
     ], options);
 
+    return await operation(privateBinary, options);
+  } catch {
+    // Provider output and local filesystem paths stay in Main.
+    throw new Error("A verified Codex CLI is required.");
+  } finally {
+    if (privateBinary) await unlink(privateBinary).catch(() => undefined);
+    if (directory) await rmdir(directory).catch(() => undefined);
+  }
+}
+
+export async function readLocalCodexSignIn(home: string, protectedDirectory: string, binary?: string, profileHome?: string): Promise<DesktopCodexSignInStatus> {
+  try {
+    return await withVerifiedCodex<DesktopCodexSignInStatus>(async (privateBinary, options) => {
     const release = await runFile(privateBinary, ["--version"], options);
     const version = /^codex-cli ([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)$/u
       .exec(release.stdout.trim())?.[1];
@@ -81,11 +90,8 @@ export async function readLocalCodexSignIn(
       ) return { state: "signed_out", version };
       return { state: "unavailable" };
     }
-  } catch {
-    // Provider output and local filesystem paths stay in Main.
-    return { state: "unavailable" };
-  } finally {
-    if (privateBinary) await unlink(privateBinary).catch(() => undefined);
-    if (directory) await rmdir(directory).catch(() => undefined);
+    }, home, protectedDirectory, binary, profileHome);
+  } catch (error) {
+    return { state: error instanceof Error && error.message === "Codex binary not found" ? "not_found" : "unavailable" };
   }
 }

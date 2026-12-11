@@ -12,15 +12,19 @@ import type { AppServerClient } from "@legioncode/sdk";
 import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Thread } from "@repo/platform-protocol";
-import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopLocalAgents } from "./DesktopLocalAgents";
 import type { OpenLocalAgent } from "./DesktopRightPanel";
-import { DesktopCodexOnboarding } from "./DesktopCodexOnboarding";
+import { DesktopProviderProfile } from "./DesktopProviderProfile";
+import { refreshProfile, changeProfile, useLocalProfiles } from "./localProviderProfiles";
+import type { CatalogKind } from "../../shared/local-provider-profile";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { DesktopProviderSetup } from "./DesktopProviderSetup";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
+
+const loadInstalledHarnesses = () => window.desktop.listInstalledHarnesses();
 
 interface Props {
   localAgents?: { project: string; open: OpenLocalAgent };
@@ -38,6 +42,7 @@ interface Props {
   hostedAccount?: DesktopHostedAccountControls;
   initialSection?: SettingsSection;
   providerDialogVariant?: "connect-only" | "manage-models-only" | null;
+  onChooseWorkspace?: () => void;
   onUnarchiveThread?: (threadId: Thread["id"]) => Promise<void>;
 }
 
@@ -51,9 +56,25 @@ export function DesktopSettingsDialog({
   initialSection = "general",
   providerDialogVariant,
   onUnarchiveThread,
+  onChooseWorkspace,
   hostedAccount,
   build,
 }: Props) {
+  const profiles = useLocalProfiles();
+  const [profileError, setProfileError] = useState("");
+  const profileProps = (kind: CatalogKind) => {
+    const data = profiles[kind];
+    const prefs = data?.profile?.prefs;
+    return {
+      status: data?.catalog?.account?.plan ? `ChatGPT · ${data.catalog.account.plan}` : data?.catalog?.account?.label ? (kind === "codex" ? "Signed in with ChatGPT" : "Credentials configured") : undefined,
+      label: prefs?.label, enabled: prefs?.enabled, version: data?.catalog?.version,
+      toggle: prefs ? () => {
+        void changeProfile(kind, { action: "update", changes: { enabled: !prefs.enabled } })
+          .then(() => setProfileError("")).catch(() => setProfileError("Could not update the provider connection."));
+      } : undefined,
+      details: (instanceId?: string) => <DesktopProviderProfile key={kind} kind={kind} arch={build.arch} instanceId={instanceId} />,
+    };
+  };
   const provider = useDesktopProviderSettings(ready ? client : null, open);
   const preferences = useComposerPreferences();
   const [harnessContainer] = useState(() => document.createElement("div"));
@@ -93,22 +114,25 @@ export function DesktopSettingsDialog({
               : null
           }
           placement="local"
-          runtimeSetup={<>
-            {localAgents && <DesktopLocalAgents project={localAgents.project} onOpen={(kind) => {
-              if (!localAgents.open(kind)) return false;
-              onClose();
-              return true;
-            }} />}
-            {build.platform === "darwin" && (
-              <details className="group rounded-lg border ui-muted-divider">
-                <summary className="cursor-pointer px-4 py-3 font-medium">Codex setup on this Mac</summary>
-                <div className="border-t ui-muted-divider p-3">
-                  <DesktopCodexOnboarding arch={build.arch} />
-                </div>
-              </details>
-            )}
-          </>}
-          active={harnessAttached && open && ready && !providerDialogVariant}
+          loadInstalledHarnesses={loadInstalledHarnesses}
+          localCodex={build.platform === "darwin" ? {
+            connectionId: LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
+            binary: profiles.codex?.profile?.prefs.binary || "~/.local/bin/codex",
+            signIn: async () => { await changeProfile("codex", { action: "login" }); },
+            verify: async () => {
+              const result = await window.desktop.credential({ operation: "codex-sign-in-status" });
+              return "codexSignIn" in result ? result.codexSignIn : { state: "unavailable" };
+            },
+            save: currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
+              workspaceId: currentHarnessScope.workspaceId,
+              environmentId: currentHarnessScope.environmentId,
+              grantedAt: currentHarnessScope.grantedAt,
+            }) : undefined,
+            chooseWorkspace: onChooseWorkspace,
+          } : undefined}
+          localProfiles={{ ...(build.platform === "darwin" ? { codex: profileProps("codex") } : {}), opencode: profileProps("opencode") }}
+          onRefreshProfiles={() => { for (const kind of ["codex","opencode"] as const) if (profiles[kind]) void refreshProfile(kind, true); }}
+          active={harnessAttached && open && !providerDialogVariant}
         />,
         harnessContainer,
       )}
@@ -125,8 +149,15 @@ export function DesktopSettingsDialog({
           onClose={onClose}
           initialSection={initialSection}
           provider={provider}
-          agentSetupAvailable={build.platform === "darwin" || Boolean(currentHarnessScope)}
-          agentConnections={<div ref={mountHarnessSettings} />}
+          agentConnections={<div className="grid gap-4">
+            {localAgents && <DesktopLocalAgents project={localAgents.project} onOpen={(kind) => {
+              if (!localAgents.open(kind)) return false;
+              onClose();
+              return true;
+            }} />}
+            {profileError && <p role="alert">{profileError}</p>}
+            <div ref={mountHarnessSettings} />
+          </div>}
           generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and protected credentials stay in protected storage."
           composerSettings={
             <>

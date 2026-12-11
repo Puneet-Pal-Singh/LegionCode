@@ -126,7 +126,6 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     initialSection={initialSection}
     provider={provider}
     agentConnections={<div ref={mountAgents} />}
-    agentSetupAvailable={target !== null}
     generalScopeDescription="Provider connections and model visibility belong to the selected hosted workspace. Keys saved on this computer are not uploaded to Cloud."
     composerSettings={<>
       <DesktopHostedAccount controls={hostedAccount} />

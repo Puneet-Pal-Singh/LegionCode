@@ -45,7 +45,7 @@ import {
   type ChatSubmitAttachments,
 } from "@legioncode/client-ui";
 import { PermissionModeControl } from "@legioncode/client-ui";
-import { ReasoningEffortPicker } from "../chat/ReasoningEffortPicker.js";
+import { useReasoningEffortSelection } from "../chat/useReasoningEffortSelection.js";
 import { ChatBranchSelector } from "../chat/ChatBranchSelector";
 import { WebComposerWorkspaceBar } from "../chat/WebComposerWorkspaceBar";
 import {
@@ -199,6 +199,11 @@ export function AgentSetup({
         : undefined,
     [manageProviderModels, providerModels, selectedModelId, selectedProviderId],
   );
+  const reasoningSelection = useReasoningEffortSelection(
+    selectedProviderId,
+    selectedModelId,
+  );
+  const reasoningEfforts = selectedModel?.capabilities?.reasoningEfforts;
   const { isSelectedProviderModelHydrationPending } =
     useSelectedProviderModelHydration({
       selectedProviderId,
@@ -710,6 +715,11 @@ export function AgentSetup({
                   visibleModelIds={visibleModelIds}
                   selectedProviderId={selectedProviderId}
                   selectedModelId={selectedModelId}
+                  reasoning={
+                    reasoningEfforts?.length
+                      ? { ...reasoningSelection, efforts: reasoningEfforts }
+                      : undefined
+                  }
                   selectedModelView={selectedModelView}
                   selectedProviderMetadata={
                     selectedProviderId
@@ -740,7 +750,7 @@ export function AgentSetup({
                       setProviderDialogInitialView("default");
                       setProviderDialogVariant("connect-only");
                       setShowProviderDialog(true);
-                      return;
+                      return "close";
                     }
                     await applySessionSelection({
                       providerId,
@@ -769,16 +779,6 @@ export function AgentSetup({
                   }
                 />
               </div>
-              {selectedProviderId &&
-              selectedModelId &&
-              selectedModel?.capabilities?.reasoningEfforts?.length ? (
-                <ReasoningEffortPicker
-                  providerId={selectedProviderId}
-                  modelId={selectedModelId}
-                  efforts={selectedModel.capabilities.reasoningEfforts}
-                  disabled={false}
-                />
-              ) : null}
             </div>
 
             <div className="flex items-center gap-1.5">

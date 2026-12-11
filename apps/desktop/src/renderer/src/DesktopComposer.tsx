@@ -2,9 +2,9 @@ import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding 
 import {
   ChatErrorNotice,
   ChatInputBar,
-  ControlledReasoningEffortPicker,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
+  type ModelPickerHarness,
 } from "@legioncode/client-ui";
 import {
   type LocalWorkspaceGrant,
@@ -64,6 +64,7 @@ export interface DesktopComposerProps {
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
+  harnesses?: readonly ModelPickerHarness[];
   providerRevision: number;
   configurationOptions: LocalTurnConfigurationOptions | null;
   initialConfiguration: LocalTurnConfiguration | null;
@@ -112,6 +113,7 @@ function ThreadComposer({
   onConnectProvider,
   onManageAgents,
   onManageModels,
+  harnesses,
   providerRevision,
   configurationOptions,
   initialConfiguration,
@@ -205,7 +207,10 @@ function ThreadComposer({
     : !configurationOptions?.attachments
     ? "Image attachments are unavailable in the current Desktop runtime."
     : "Select a model that supports images to send these attachments.";
+  const localChoice = draft.value.harnessChoice;
+  const localExecutionNotice = localChoice ? "Local harness execution is unavailable in this build." : undefined;
   const unavailable =
+    localExecutionNotice ??
     submissionUnavailableReason ??
     (!scopeReady
       ? "Choose or restore a workspace and create a task before sending."
@@ -300,33 +305,30 @@ function ThreadComposer({
           isHidden || !showNativeRoute
             ? undefined
             : (onModelSwitchWarning) => (
-                <>
-                  <DesktopModelPicker
-                    controls={modelPicker}
-                    selectionOverride={pendingSelection ?? undefined}
-                    disabled={configurationLocked}
-                    onModelSwitchWarning={onModelSwitchWarning}
-                    onConnectProvider={onConnectProvider}
-                    onManageAgents={onManageAgents}
-                    onManageModels={onManageModels}
-                  />
-                  {showReasoningPicker && reasoningKey ? (
-                    <ControlledReasoningEffortPicker
-                      selectionKey={reasoningKey}
-                      efforts={reasoningEfforts}
-                      value={visibleEffort ?? "default"}
-                      disabled={configurationLocked || modelPicker.saving}
-                      onChange={(effort) => updateDraft((current) => ({
-                        ...current,
-                        configurationTouched: true,
-                        reasoning: effort === "default" ? undefined : { modelKey: reasoningKey, effort },
-                      }))}
-                    />
-                  ) : null}
-                </>
-              )
+              <DesktopModelPicker
+                controls={modelPicker}
+                selectionOverride={pendingSelection ?? undefined}
+                disabled={configurationLocked}
+                onModelSwitchWarning={onModelSwitchWarning}
+                onConnectProvider={onConnectProvider}
+                onManageAgents={onManageAgents}
+                onManageModels={onManageModels}
+                harnesses={harnesses}
+                harnessChoice={localChoice} onHarnessChoice={choice => updateDraft(current => ({ ...current, configurationTouched: true, harnessChoice: choice }))}
+                reasoning={showReasoningPicker && reasoningKey ? {
+                  efforts: reasoningEfforts,
+                  value: visibleEffort ?? "default",
+                  disabled: configurationLocked || modelPicker.saving,
+                  onChange: (effort) => updateDraft((current) => ({
+                    ...current,
+                    configurationTouched: true,
+                    reasoning: effort === "default" ? undefined : { modelKey: reasoningKey, effort },
+                  })),
+                } : undefined}
+              />
+            )
         }
-        providerNotice={pendingEffort && !showReasoningPicker ? (
+        providerNotice={localExecutionNotice ? <p role="status" className="mt-2 text-sm text-zinc-400">{localExecutionNotice} <button type="button" className="underline" onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>Use LegionCode</button></p> : pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
         ) : !pendingConfiguration && requestedReasoning && !selectedEffort && reasoningKey ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Reasoning is Default for this model.</p>
