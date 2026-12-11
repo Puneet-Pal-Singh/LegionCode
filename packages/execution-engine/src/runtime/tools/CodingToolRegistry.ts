@@ -1327,7 +1327,9 @@ export function getCodingToolDefinitions(): ToolDefinition[] {
 }
 
 export function getCodingToolIds(): CodingToolId[] {
-  return [...CODING_TOOL_IDS];
+  // Local control operations are validated by the registry but cannot be
+  // advertised to a tool consumer or dispatched by a provider.
+  return CODING_TOOL_IDS.filter((id) => getCodingToolDefinition(id)?.route.plugin !== "internal");
 }
 
 export function getCodingCoreToolRegistry(
