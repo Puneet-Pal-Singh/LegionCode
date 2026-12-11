@@ -414,7 +414,12 @@ async function projectChildResultContext(
     }
     byteLength += carrier.byteLength;
     if (byteLength > MAX_CHILD_PROVIDER_REQUEST_BYTES) throw invalidChildProviderRequest();
-    carriers.push(carrier);
+    // Both the serialized output and the dispatch attestation must use the
+    // provider call ID. The durable binding continues to use the kernel ID.
+    const spawnCallId = readRegisteredProviderCallId(carrier.modelResult.spawnCallId);
+    if (!spawnCallId || readRegisteredCanonicalCallId(spawnCallId) !== carrier.modelResult.spawnCallId)
+      throw invalidChildProviderRequest();
+    carriers.push({ ...carrier, modelResult: { ...carrier.modelResult, spawnCallId } });
   }
   const pending = new Map(carriers.map((carrier) => [carrier.providerCallId, carrier]));
   const projected = messages.map((message) => message.role !== "tool" ? message : {
@@ -430,10 +435,7 @@ async function projectChildResultContext(
         throw invalidChildProviderRequest();
       }
       pending.delete(part.toolCallId);
-      const spawnCallId = readRegisteredProviderCallId(carrier.modelResult.spawnCallId);
-      if (!spawnCallId || readRegisteredCanonicalCallId(spawnCallId) !== carrier.modelResult.spawnCallId)
-        throw invalidChildProviderRequest();
-      return { ...part, result: { ...carrier.modelResult, spawnCallId } };
+      return { ...part, result: carrier.modelResult };
     }),
   });
   if (pending.size !== 0) throw invalidChildProviderRequest();
@@ -457,7 +459,7 @@ function validateChildResultCarrier(
   }
   return {
     ...artifact, order: input.order, status: input.status, parentToolCallId, parentToolStartedEventId,
-    waitCarrier, providerCallId, modelResult: { spawnCallId: parentToolCallId, status: input.status, output },
+    waitCarrier, providerCallId, modelResult: { spawnCallId: String(parentToolCallId), status: input.status, output },
   };
 }
 
