@@ -891,6 +891,7 @@ function AppContent() {
 
   return (
     <CloudAgentProvider
+      sessionId={activeSessionId}
       client={harnessScope && providerScopeWorkspaceId === harnessScope.workspaceId ? hostedContext?.client ?? null : null}
       workspaceId={harnessScope?.workspaceId}
     >

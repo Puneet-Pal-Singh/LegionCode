@@ -1,4 +1,5 @@
 import { createContext, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { HarnessConnectionSettingsClient } from "./HarnessConnectionSettings.js";
 import type { ComposerHandoff } from "./composerHandoff.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
 import type { HandoffMessage, AppServerClient } from "@legioncode/sdk";
@@ -17,16 +18,17 @@ export const OpenCloudDraft = createContext<OpenDraft | null>(null);
 
 // The popup belongs to the hosted account and workspace. Changing either
 // drops the draft and any late results without remounting the conversation.
-export function CloudAgentProvider({ client, workspaceId, children }: {
+export function CloudAgentProvider({ client, workspaceId, sessionId, children }: {
   client: AppServerClient | null;
   workspaceId?: string | null;
+  sessionId?: string | null;
   children: ReactNode;
 }) {
   const owner = useMemo(() => {
     const id = WorkspaceScopeIdSchema.safeParse(workspaceId);
     return client?.generateHarnessText && id.success
-      ? { client, workspaceId: id.data, generate: client.generateHarnessText } : null;
-  }, [client, workspaceId]);
+      ? { client, sessionId, workspaceId: id.data, generate: client.generateHarnessText } : null;
+  }, [client, workspaceId, sessionId]);
   const [dialog, setDialog] = useState<{
     owner: NonNullable<typeof owner>; source?: ComposerHandoff; history: readonly HandoffMessage[]; manage?: () => void;
   }>();
@@ -40,13 +42,15 @@ export function CloudAgentProvider({ client, workspaceId, children }: {
   return <OpenCloudDraft.Provider value={owner ? open : null}>
     {children}
     {owner && dialog?.owner === owner && (
-      <CloudDraftDialog {...owner} source={dialog.source} initialHistory={dialog.history} manage={dialog.manage} close={() => setDialog(undefined)} />
+      <CloudAgentSession {...owner} initialize={owner.client.initialize} source={dialog.source} initialHistory={dialog.history} manage={dialog.manage} close={() => setDialog(undefined)} />
     )}
   </OpenCloudDraft.Provider>;
 }
 
-function CloudDraftDialog({ client, workspaceId, source, initialHistory, generate, manage, close }: {
-  client: AppServerClient;
+export function CloudAgentSession({ client, workspaceId, source, initialHistory, generate, manage, close, initialTarget, initialize }: {
+  client: HarnessConnectionSettingsClient;
+  initialTarget?: DraftTarget;
+  initialize?: AppServerClient["initialize"];
   workspaceId: HarnessInstanceStatus["workspaceId"];
   source?: ComposerHandoff;
   initialHistory: readonly HandoffMessage[];
@@ -61,17 +65,21 @@ function CloudDraftDialog({ client, workspaceId, source, initialHistory, generat
   const [accounts, setAccounts] = useState<HarnessInstanceStatus[]>();
   const [loading, setLoading] = useState<string>();
   const [error, setError] = useState("");
-  const [target, setTarget] = useState<DraftTarget>();
+  const [target, setTarget] = useState<DraftTarget | undefined>(initialTarget);
   const [busy, setBusy] = useState(false);
   const checking = useRef(false);
 
   useEffect(() => {
+    if (target) return;
     let active = true;
+    setAccounts(undefined);
+    setError("");
     void (async () => {
-      const handshake = await client.initialize();
+      const handshake = await initialize?.();
       if (!active) return;
-      if (handshake.environment !== "hosted" || !handshake.environmentId) throw new Error("Hosted scope required");
-      const scope = { workspaceId, environmentId: handshake.environmentId };
+      const environmentId = initialTarget?.scope.environmentId ?? (handshake?.environment === "hosted" && handshake.environmentId);
+      if (!environmentId) throw new Error("Hosted scope required");
+      const scope = { workspaceId, environmentId };
       const { instances } = await client.getHarnessStatus(scope);
       if (instances.some(item => !matchesScope(scope, item))) throw new Error("Agent scope changed");
       if (active) setAccounts(instances.filter(item => item.accountLabel && item.connectionId &&
@@ -80,7 +88,7 @@ function CloudDraftDialog({ client, workspaceId, source, initialHistory, generat
       if (active) setError("Could not load agents for this workspace. Check your account and try again.");
     });
     return () => { active = false; };
-  }, [client, workspaceId]);
+  }, [client, workspaceId, initialTarget, initialize, target]);
 
   async function choose(instance: HarnessInstanceStatus) {
     const { workspaceId, environmentId, connectionId, instanceId, harness, accountLabel } = instance;
@@ -101,13 +109,12 @@ function CloudDraftDialog({ client, workspaceId, source, initialHistory, generat
     }
   }
 
-  return <PickerModal layer="dialog">
-    <WorkspaceDialogFrame labelledBy={title} onClose={close} closeDisabled={busy}>
-      <div className="grid min-h-0 gap-4 overflow-y-auto p-5 text-sm sm:p-6">
-        <h2 className="text-lg font-semibold" id={title}>Cloud agents</h2>
+  const content = <>
+        {!initialTarget && <h2 className="text-lg font-semibold" id={title}>Cloud agents</h2>}
+        {initialTarget && !target && <button type="button" className="justify-self-start underline" onClick={close}>Back to connections</button>}
         {target ? (
           <CloudAgentDraft target={target} generate={generate} repositoryClient={client}
-            initialPrompt={text} initialHistory={history} onBusy={setBusy}
+            initialPrompt={text} initialHistory={history} onBusy={setBusy} onClose={initialTarget && close}
             onTransfer={(next, prompt) => { setHistory(next); setText(prompt); setTarget(undefined); }}
             onReturn={source && (proposal => {
               if (!source.append(proposal)) return false;
@@ -138,7 +145,11 @@ function CloudDraftDialog({ client, workspaceId, source, initialHistory, generat
             }}>Manage connections</button>}
           </>
         )}
-      </div>
+  </>;
+  if (initialTarget) return <div className="grid gap-3">{content}</div>;
+  return <PickerModal layer="dialog">
+    <WorkspaceDialogFrame labelledBy={title} onClose={close} closeDisabled={busy}>
+      <div className="grid min-h-0 gap-4 overflow-y-auto p-5 text-sm sm:p-6">{content}</div>
     </WorkspaceDialogFrame>
   </PickerModal>;
 }

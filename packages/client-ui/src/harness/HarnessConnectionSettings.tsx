@@ -23,7 +23,8 @@ import {
   matchesScope,
 } from "./HarnessConnectionDetails.js";
 import type { RepositoryReader } from "./DraftRepositoryFile.js";
-import { CloudAgentDraft, type DraftTarget } from "./CloudAgentDraft.js";
+import { CloudAgentSession } from "./CloudAgentProvider.js";
+import type { DraftTarget } from "./CloudAgentDraft.js";
 import { AddProviderConnectionDialog } from "./AddProviderConnectionDialog.js";
 import { harnessCatalog, type CatalogEntry } from "./providerConnectionCatalog.js";
 import type { LocalCodexConnection } from "./LocalCodexConnection.js";
@@ -224,7 +225,8 @@ function ScopedSettings({
   }
 
   if (draft && client?.generateHarnessText && placement === "cloud") {
-    return <CloudAgentDraft target={draft} generate={client.generateHarnessText} repositoryClient={client} onClose={() => setDraft(null)} />;
+    return <CloudAgentSession initialTarget={draft} generate={client.generateHarnessText} initialHistory={[]}
+      client={client} workspaceId={draft.scope.workspaceId} close={() => setDraft(null)} />;
   }
   const isLocalRow = (item: HarnessInstanceStatus) => item.harness === "codex" && item.connectionId === localCodex?.connectionId;
   const locked = setup.state === "submitting" || setup.state === "unconfirmed";
@@ -373,7 +375,7 @@ function ScopedSettings({
                   key={selectedInstance.instanceId}
                   instance={selectedInstance}
                   onDraft={placement === "cloud" && client.generateHarnessText && selectedInstance.accountLabel &&
-                    selectedInstance.state !== "reauthentication_required" ? setDraft : undefined}
+                    selectedInstance.state !== "reauthentication_required" ? target => setDraft({ ...target, agent: harnessLabels[selectedInstance.harness] }) : undefined}
                   client={client}
                   locked={!active || locked || status.state !== "ready"}
                   location={location}

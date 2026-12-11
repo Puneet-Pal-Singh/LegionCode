@@ -261,7 +261,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
-    <CloudAgentProvider client={active ? workspaceClient : null} workspaceId={workspaceId}>
+    <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
       <WorkspaceFrame className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
