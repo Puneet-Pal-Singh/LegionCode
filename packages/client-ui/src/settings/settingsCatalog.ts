@@ -1,6 +1,6 @@
 import {
-  Archive, Bell, Bot, Cable, Cpu, CircleUserRound,
-  Files, Globe, Keyboard, MessageSquareText, Palette, Settings2, Sparkles, Terminal,
+  Archive, Bell, BookOpenText, Bot, Cable, Cpu, CircleUserRound,
+  Files, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
 import type { ComposerPreferences } from "../conversation/composerPreferences.js";
@@ -15,6 +15,8 @@ export const sections = {
   files: { title: "Files & diffs", icon: Files, terms: "review changes preview source code" },
   terminal: { title: "Terminal", icon: Terminal, terms: "shell console" },
   browser: { title: "Browser", icon: Globe, terms: "search provider engine viewport zoom" },
+  mcp: { title: "MCP servers", icon: PlugZap, terms: "model context protocol tools import stdio http environment variables headers" },
+  skills: { title: "Skills", icon: BookOpenText, terms: "agent skill.md instructions $ mention project personal" },
   hooks: { title: "Hooks", icon: Cable, terms: "audit events" },
   connect: { title: "Providers", icon: Cpu, terms: "connect disconnect api keys credentials" },
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness" },
@@ -27,7 +29,7 @@ export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Preferences", items: ["general", "appearance", "chat", "notifications", "shortcuts"] },
   { title: "Workspace", items: ["files", "terminal", "browser", "archived"] },
-  { title: "Connections", items: ["connect", "agents", "models", "hooks", "account"] },
+  { title: "Connections", items: ["connect", "agents", "models", "mcp", "skills", "hooks", "account"] },
 ];
 
 export type PreferenceValues = DevicePreferences & ComposerPreferences & { sidebarView: SidebarView };

@@ -51,6 +51,8 @@ export interface SharedSettingsDialogProps {
   agentSetupAvailable?: boolean;
   composerSettings?: ReactNode;
   archivedContent?: ReactNode;
+  mcpContent?: ReactNode;
+  skillsContent?: ReactNode;
   hooksContent?: ReactNode;
   generalScopeDescription?: string;
 }
@@ -90,6 +92,8 @@ export function SharedSettingsDialog({
   agentSetupAvailable = Boolean(agentConnections),
   composerSettings,
   archivedContent,
+  mcpContent,
+  skillsContent,
   hooksContent,
   generalScopeDescription,
 }: SharedSettingsDialogProps): React.ReactElement | null {
@@ -280,6 +284,8 @@ export function SharedSettingsDialog({
       case "account": return Boolean(accountContent);
       case "agents": return Boolean(agentConnections);
       case "archived": return Boolean(archivedContent);
+      case "mcp": return Boolean(mcpContent);
+      case "skills": return Boolean(skillsContent);
       case "hooks": return Boolean(hooksContent);
       case "terminal": return Boolean(terminalAvailable);
       case "browser": return Boolean(browserContent);
@@ -351,6 +357,8 @@ export function SharedSettingsDialog({
         />
       ) : null}
 
+      {section === "mcp" && mcpContent}
+      {section === "skills" && skillsContent}
       {section === "hooks" ? hooksContent : null}
       {disconnectToasts.length > 0 ? (
         <div className="pointer-events-none absolute bottom-5 right-5 z-10 flex w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-2">
