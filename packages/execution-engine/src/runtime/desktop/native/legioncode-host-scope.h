@@ -181,7 +181,7 @@ static inline lc_host_command_preparation lc_host_prepare_command_internal(int s
   if (scopes) for (size_t i = 0; i < LC_HOST_MAX_SCOPES; i++) if (&scopes[i] == scope) member = true;
   if (!member || !requested || scope->record.purpose != purpose ||
       (purpose != LC_HOST_RESOURCE_NATIVE && purpose != LC_HOST_RESOURCE_SETUP_QUALIFICATION) ||
-      (codex_probe ? (purpose != LC_HOST_RESOURCE_NATIVE || scope->record.command_count ||
+      (codex_probe ? ((purpose == LC_HOST_RESOURCE_NATIVE && (scope->record.command_count || !approval->codex_qualified)) ||
         !approval->codex_installed || !lc_host_fields(request, probe_fields, sizeof(probe_fields) / sizeof(probe_fields[0]))) :
         (scope->bootstrap.codex_probe || !lc_host_fields(request, fields, sizeof(fields) / sizeof(fields[0])))) || scope->sealed || scope->access_epoch_active ||
       scope->record.phase != LC_HOST_IDLE || scope->record.command_count >= 256 || !lc_host_scope_current(scope) || !lc_host_scope_path_current(scope) ||

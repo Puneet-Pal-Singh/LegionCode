@@ -19,7 +19,7 @@ typedef struct {
   SecRequirementRef bundle_requirement, bridge_requirement;
   lc_host_principal principals[LC_HOST_MAX_PRINCIPALS];
   size_t principal_count;
-  bool qualified, platform_matches, setup_authorized, reauthorization_sealed, codex_installed;
+  bool qualified, platform_matches, setup_authorized, reauthorization_sealed, codex_installed, codex_qualified;
   char setup_permit_id[65], writer_namespace_path[PATH_MAX];
   lc_host_file_identity writer_namespace;
   unsigned char manifest_sha256[32];

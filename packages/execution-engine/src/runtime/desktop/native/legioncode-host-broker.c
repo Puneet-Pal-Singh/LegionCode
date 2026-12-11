@@ -69,13 +69,13 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
       !lc_host_writer_supported() ? "writerABIUnavailable" : "okay");
     lc_host_put(reply, "generation", approval.generation); lc_host_put(reply, "policy", approval.policy);
     lc_host_put(reply, "policyGeneration", approval.policy_generation);
-    lc_host_put(reply, "codexProbe", ready && approval.codex_installed ? "true" : "false"); return reply;
+    lc_host_put(reply, "codexProbe", ready && approval.codex_qualified ? "true" : "false"); return reply;
   }
   if (!strcmp(operation, "setupReauthorizationSeal"))
     return lc_host_reauthorization_request(state_directory, &approval, request, &reauthorization, &qualification, scopes);
   if (!strcmp(operation, "setupQualificationDescribe") || !strcmp(operation, "setupQualificationStart") ||
       !strcmp(operation, "setupQualificationStatus") || !strcmp(operation, "setupQualificationCancel") ||
-      !strcmp(operation, "setupQualificationBridgeClosed"))
+      !strcmp(operation, "setupQualificationBridgeClosed") || !strcmp(operation, "setupQualificationCodexEOF"))
     return lc_host_setup_request(state_directory, &approval, request, operation, &qualification, scopes, owners, peer);
   if (approval.reauthorization_sealed && (!strcmp(operation, "prepareScope") || !strcmp(operation, "prepareCommand") || !strcmp(operation, "releaseCommand") ||
       !strcmp(operation, "prepareCodexProbe") || !strcmp(operation, "releaseCodexProbe")))

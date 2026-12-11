@@ -223,7 +223,7 @@ export type MacHostSetupDescription = Readonly<{
 export type MacHostSetupObservation = Readonly<
   { state: "not_started" } |
   { state: "running" | "awaiting_bridge" | "passed" | "cancelled" | "unknown";
-    generation: string; qualificationId: string; stage: string; receiptSHA256: string | null }
+    generation: string; qualificationId: string; stage: string; receiptSHA256: string | null; codexProbeQualified?: true }
 >;
 /** Deny-only setup admission observation, never a permit or qualified runtime. */
 export type MacHostReauthorizationSealObservation = Readonly<{
@@ -305,20 +305,38 @@ export class MacHostBrokerSetupClient {
     }
     throw new MacHostBrokerError("original_setup_bridge_disconnect_unconfirmed", true);
   }
-  status(input: { generation: string; qualificationId: string }): Promise<MacHostSetupObservation> {
-    return this.observe("setupQualificationStatus", input);
+  async status(input: { generation: string; qualificationId: string }): Promise<MacHostSetupObservation> {
+    this.digest(input.generation); this.digest(input.qualificationId);
+    const inspect = await this.exchange("setupQualificationStatus", input, (reply) => {
+      const observation = this.checkedObservation(reply, input);
+      const frame = reply.get("codexInitialize");
+      if (frame === undefined) return { observation };
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(frame);
+        if (!isProtectedCodexInitializeResponse(JSON.parse(text), macHostText(reply, "codexHome")))
+          return { observation, rejected: true };
+        return { observation, outputSHA256: createHash("sha256").update(frame).digest("hex") };
+      } catch {
+        return { observation, rejected: true };
+      }
+    });
+    if (inspect.rejected) return this.cancel(input);
+    if (!inspect.outputSHA256) return inspect.observation;
+    return this.exchange("setupQualificationCodexEOF", { ...input, outputSHA256: inspect.outputSHA256 },
+      (reply) => this.checkedObservation(reply, input));
   }
   cancel(input: { generation: string; qualificationId: string }): Promise<MacHostSetupObservation> {
     return this.observe("setupQualificationCancel", input);
   }
   private observe(operation: string, input: { generation: string; qualificationId: string }): Promise<MacHostSetupObservation> {
     this.digest(input.generation); this.digest(input.qualificationId);
-    return this.exchange(operation, input, (reply) => {
-      const observation = this.observation(reply);
-      if (observation.state !== "not_started" && (observation.generation !== input.generation || observation.qualificationId !== input.qualificationId))
-        throw new MacHostBrokerError("setup_identity_changed", true);
-      return observation;
-    });
+    return this.exchange(operation, input, (reply) => this.checkedObservation(reply, input));
+  }
+  private checkedObservation(reply: Reply, input: { generation: string; qualificationId: string }): MacHostSetupObservation {
+    const observation = this.observation(reply);
+    if (observation.state !== "not_started" && (observation.generation !== input.generation || observation.qualificationId !== input.qualificationId))
+      throw new MacHostBrokerError("setup_identity_changed", true);
+    return observation;
   }
   private digest(value: string): void {
     if (typeof value !== "string" || value.length !== 64 || !/^[a-f0-9]{64}$/u.test(value))
@@ -333,15 +351,24 @@ export class MacHostBrokerSetupClient {
     if (state === "unknown" && code === "setupQualificationNotStarted" && !additional.length) {
       this.validate(reply, ["version", "state", "code"]); return Object.freeze({ state: "not_started" });
     }
-    this.validate(reply, ["version", "state", "code", "generation", "qualificationId", "stage", "receiptSHA256", ...additional]);
+    const stage = macHostText(reply, "stage", 40);
+    const frame = reply.get("codexInitialize");
+    const codexQualified = reply.has("codexProbeQualified");
+    if ((frame !== undefined && (state !== "setupRunning" || stage !== "codexInitialize" || !frame.length || frame.length > 4096)) ||
+        (codexQualified && (state !== "setupPassed" || macHostText(reply, "codexProbeQualified", 5) !== "true")))
+      throw new MacHostBrokerError("invalid_codex_setup_reply", true);
+    this.validate(reply, ["version", "state", "code", "generation", "qualificationId", "stage", "receiptSHA256",
+      ...(frame === undefined ? [] : ["codexInitialize", "codexHome"]),
+      ...(codexQualified ? ["codexProbeQualified"] : []), ...additional]);
     const states = { setupRunning: "running", setupAwaitingBridge: "awaiting_bridge", setupPassed: "passed", setupCancelled: "cancelled", unknown: "unknown" } as const;
     if (!(state in states) || (state === "unknown" ? code !== "qualificationRecoveryRequired" : code !== "okay")) throw new MacHostBrokerError(code, true);
-    const receipt = macHostDigest(reply, "receiptSHA256"), stage = macHostText(reply, "stage", 40);
-    const stages = ["history", "acquiringWriter", "inspectingMetadata", "networkControl", "packageTest", "packageBuild", "checkingStop", "closing", "awaitingBridge", "passed", "cancelled", "recoveryRequired"];
+    const receipt = macHostDigest(reply, "receiptSHA256");
+    const stages = ["history", "acquiringWriter", "inspectingMetadata", "networkControl", "packageTest", "packageBuild", "codexInitialize", "checkingStop", "closing", "awaitingBridge", "passed", "cancelled", "recoveryRequired"];
     if (!stages.includes(stage) || (state === "setupPassed" ? /^0+$/u.test(receipt) || stage !== "passed" : !/^0+$/u.test(receipt)))
       throw new MacHostBrokerError("invalid_setup_receipt", true);
     return Object.freeze({ state: states[state as keyof typeof states], generation: macHostDigest(reply, "generation"),
-      qualificationId: macHostDigest(reply, "qualificationId"), stage, receiptSHA256: state === "setupPassed" ? receipt : null });
+      qualificationId: macHostDigest(reply, "qualificationId"), stage, receiptSHA256: state === "setupPassed" ? receipt : null,
+      ...(codexQualified ? { codexProbeQualified: true as const } : {}) });
   }
   private async exchange<T>(operation: string, fields: Readonly<Record<string, string>>, decode: (reply: Reply) => T,
     namespace?: FileHandle): Promise<T> {
