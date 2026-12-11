@@ -74,6 +74,7 @@ function OpenSettings({
   const available = (section: SettingsSection): boolean => {
     switch (section) {
       case "account": return Boolean(accountContent);
+      case "handoffs":
       case "agents": return Boolean(agentConnections);
       case "archived": return Boolean(archivedContent);
       case "mcp": return Boolean(mcpContent);
@@ -94,7 +95,7 @@ function OpenSettings({
       {section === "account" && <>{accountContent}<Preferences section="account" /></>}
       {section === "browser" && browserContent}
       {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
-      {(section === "chat" || section === "files" || section === "git" || section === "terminal" ||
+      {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&
         <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}
       {section === "git" && <div className="lc-connection-heading">

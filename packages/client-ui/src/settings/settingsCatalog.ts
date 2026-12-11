@@ -1,5 +1,5 @@
 import {
-  Anchor, Archive, Bell, BookOpenText, Bot, Cloud, Cpu,
+  Anchor, Archive, ArrowRightLeft, Bell, BookOpenText, Bot, Cloud, Cpu,
   Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
@@ -24,6 +24,7 @@ export const sections = {
     terms: "audit events activity workspace observers entire.com git checkpoints tools approvals permissions compaction prompts session start stop",
   },
   connect: { title: "Providers", icon: Cpu, terms: "connect disconnect api keys credentials BYOK LegionCode OpenAI Claude Anthropic Google Gemini OpenRouter" },
+  handoffs: { title: "Handoffs", icon: ArrowRightLeft, terms: "harness context handover continue history codex claude opencode antigravity transfer" },
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
@@ -34,7 +35,7 @@ export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Preferences", items: ["general", "appearance", "chat", "notifications", "shortcuts"] },
   { title: "Workspace", items: ["files", "git", "terminal", "browser", "archived"] },
-  { title: "Connections", items: ["connect", "models", "agents", "mcp", "skills", "hooks", "account"] },
+  { title: "Connections", items: ["connect", "models", "agents", "handoffs", "mcp", "skills", "hooks", "account"] },
 ];
 
 export type PreferenceValues = DevicePreferences & ComposerPreferences & { sidebarView: SidebarView };
@@ -69,6 +70,15 @@ export const composerGroup = {
 } satisfies PreferenceGroup;
 
 export const groups: PreferenceGroup[] = [
+  { section: "handoffs", title: "Agent handoffs", rows: [
+    { id: "preferredHarness", label: "Preferred agent", description: "List this agent first when available. You still choose the account and model.",
+      options: { none: "Default order", codex: "Codex", claude: "Claude Code", opencode: "OpenCode", antigravity: "Antigravity (Gemini)" } },
+    { id: "handoffHistory", label: "Conversation history", description: "Choose the starting context for a handoff. You can review it before sending.",
+      options: { none: "New request only", recent: "Last four entries", history: "First request and recent history" } },
+    { id: "handoffBudget", label: "History limit", description: "Limit quoted history in UTF-8 bytes. Your new request takes priority.",
+      options: { "4000": "4 KB", "8000": "8 KB", "16000": "16 KB", "24000": "24 KB" } },
+    { id: "handoffActivity", label: "Include work summaries", description: "Include completed turn status and changed file names. Command output and attachments stay out." },
+  ] },
   { section: "git", title: "Commits", rows: [
     { id: "commitAllChanges", label: "Include all saved changes", description: "Select all files from the chosen turn in new commits. Turn off to pick files individually." },
   ] },

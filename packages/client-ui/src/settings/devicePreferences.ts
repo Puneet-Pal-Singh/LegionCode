@@ -5,6 +5,10 @@ import { preferenceStore } from "./preferenceStore.js";
 
 // Decode fields independently so a removed option doesn't discard other choices.
 const schema = z.object({
+  handoffHistory: z.enum(["none", "recent", "history"]).catch("history"),
+  handoffBudget: z.enum(["4000", "8000", "16000", "24000"]).catch("16000"),
+  handoffActivity: z.boolean().catch(false),
+  preferredHarness: z.enum(["none", "codex", "claude", "opencode", "antigravity"]).catch("none"),
   startupPlacement: z.enum(["local", "cloud", "last"]).catch("local"),
   lastPlacement: z.enum(["local", "cloud"]).catch("local"),
   projectPicker: z.enum(["worktrees", "folder"]).catch("worktrees"),
