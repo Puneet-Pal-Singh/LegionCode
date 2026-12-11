@@ -3,7 +3,7 @@ import { DesktopLocalAgents } from "./DesktopLocalAgents";
 import { Resizer } from "@legioncode/client-ui";
 import { FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
+import { BrowserUrlSchema, browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
 import type { DesktopSidebarTab } from "./useDesktopSidebarTabs";
 
 const tools = [
@@ -17,7 +17,7 @@ const tabIcons = { new: Plus, terminal: SquareTerminal, files: FolderOpen, chang
 export type DesktopSidebarTools = Partial<Record<(typeof tools)[number]["id"], () => void>>;
 
 export function DesktopSidebarFrame({
-  tabs, activeId, dockedTabId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onSearchFiles, onOpenBrowser, onOpenAgent, actions, visible = true, children,
+  tabs, activeId, dockedTabId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onShow, onSearchFiles, onOpenBrowser, onOpenAgent, actions, visible = true, children,
 }: {
   tabs: readonly DesktopSidebarTab[];
   activeId: string;
@@ -27,6 +27,7 @@ export function DesktopSidebarFrame({
   onAddTab: () => void;
   onResize?: (width: number) => void;
   onClose?: () => void;
+  onShow: () => void;
   onSearchFiles?: (query: string) => void;
   onOpenBrowser?: (url?: string) => void;
   onOpenAgent?: (kind: HarnessKind) => boolean;
@@ -37,11 +38,33 @@ export function DesktopSidebarFrame({
   const [expanded, setExpanded] = useState(false);
   const [dockHeight, setDockHeight] = useState(260);
   const [invalidAddressTab, setInvalidAddressTab] = useState<string | null>(null);
+  const [browserLimitReached, setBrowserLimitReached] = useState(false);
   const launcherSearch = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
   const tablist = useRef<HTMLDivElement>(null);
   const baseId = useId();
   const activeTabId = baseId + "-tab-" + activeId;
+
+  // Electron blocks popups. Keep source links inside their own workspace,
+  // including when its browser panel is currently hidden.
+  useEffect(() => {
+    const workspace = panel.current?.closest<HTMLElement>(".desktop-workspace-frame");
+    if (!workspace) return;
+    if (onOpenBrowser) setBrowserLimitReached(false);
+    const openSource = (event: MouseEvent) => {
+      if (!event.isTrusted || event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) return;
+      const anchor = event.target.closest("a[data-conversation-link]");
+      if (!anchor) return;
+      event.preventDefault();
+      const url = BrowserUrlSchema.safeParse(anchor.getAttribute("href"));
+      if (!url.success) return;
+      onShow();
+      if (onOpenBrowser) onOpenBrowser(url.data);
+      else setBrowserLimitReached(true);
+    };
+    workspace.addEventListener("click", openSource);
+    return () => workspace.removeEventListener("click", openSource);
+  }, [onOpenBrowser, onShow]);
 
   useEffect(() => {
     if (!visible) {
@@ -136,6 +159,9 @@ export function DesktopSidebarFrame({
           ) : null}
         </div>
       </header>
+      {browserLimitReached && <p className="desktop-sidebar-browser-input-error" role="status">
+        Close a browser tab to open this link.
+      </p>}
       {tabs.map((tab) => {
         const active = tab.id === activeId;
         const docked = !active && tab.id === dockedTabId;

@@ -120,7 +120,7 @@ export function DesktopHostedRightPanel({
   return (
     <DesktopSidebarFrame tabs={tabs} activeId={activeId}
       onSelectTab={selectTab} onCloseTab={closeTab} onAddTab={addTab}
-      onResize={onResize} onClose={onClose} visible={visible}
+      onResize={onResize} onClose={onClose} onShow={onShow} visible={visible}
       onOpenBrowser={openBrowser} actions={{ browser: openBrowser, changes: openChanges }}>
       {(tab, active) => tab.kind === "browser"
         ? <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl}

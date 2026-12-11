@@ -55,6 +55,7 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
             return (
               <a
                 {...props}
+                data-conversation-link={isUser ? undefined : ""}
                 target="_blank"
                 rel="noreferrer noopener"
                 className={cn(
