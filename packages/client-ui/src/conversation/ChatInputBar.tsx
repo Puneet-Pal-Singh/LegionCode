@@ -15,7 +15,7 @@ import {
   type ProductMode,
   type RunMode,
 } from "@repo/shared-types";
-import { ChatComposerPlusMenu } from "./ChatComposerPlusMenu.js";
+import { ChatComposerPlusMenu, type OpenToolSettings } from "./ChatComposerPlusMenu.js";
 import {
   applyFileMention,
   filterFileMentionCandidates,
@@ -103,6 +103,8 @@ export interface ChatInputBarProps {
   repoTreeNotice?: string | null;
   loadSkills?: LoadSkills;
   onFileMentionQueryChange?: (query: string | null) => void;
+  onOpenToolSettings?: OpenToolSettings;
+  onOpenMcp?: () => void;
   retryRepoTree?: () => void;
   layout?: "docked" | "hero";
   contextBudget?: ContextBudgetSnapshot | null;
@@ -174,6 +176,8 @@ function ChatInputBarView({
   contextBudget = null,
   usage = null,
   onCompact,
+  onOpenToolSettings,
+  onOpenMcp,
   onContextOpen,
   permissionMode,
   availablePermissionModes,
@@ -859,6 +863,8 @@ function ChatInputBarView({
                 onModeChange={onModeChange ? handleModeChange : undefined}
                 onAttachImages={() => { if (attachmentsAvailable) imageInputRef.current?.click(); }}
                 onAddRepositoryContext={insertMentionTrigger}
+                onOpenToolSettings={onOpenToolSettings}
+                onOpenMcp={onOpenMcp}
               />
             }
             modelPicker={renderModelPicker?.(() =>

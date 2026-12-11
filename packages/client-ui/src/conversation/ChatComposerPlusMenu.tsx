@@ -7,8 +7,15 @@ import {
 import { createPortal } from "react-dom";
 import type { RunMode } from "@repo/shared-types";
 import { motion } from "framer-motion";
-import { Check, FileCode2, ImagePlus, ListTodo, Paperclip } from "lucide-react";
+import { BookOpenText, Check, ChevronRight, FileCode2, ImagePlus, ListTodo, Paperclip, PlugZap } from "lucide-react";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
+
+const toolLinks = [
+  { section: "mcp", label: "MCP servers", icon: PlugZap },
+  { section: "skills", label: "Skills", icon: BookOpenText },
+] as const;
+
+export type OpenToolSettings = (section: (typeof toolLinks)[number]["section"]) => void;
 
 interface ChatComposerPlusMenuProps {
   mode: RunMode;
@@ -17,6 +24,8 @@ interface ChatComposerPlusMenuProps {
   attachmentsAvailable?: boolean;
   onAttachImages: () => void;
   onAddRepositoryContext: () => void;
+  onOpenToolSettings?: OpenToolSettings;
+  onOpenMcp?: () => void;
   onModeChange?: (mode: RunMode) => void;
 }
 
@@ -27,6 +36,8 @@ export function ChatComposerPlusMenu({
   attachmentsAvailable = true,
   onAttachImages,
   onAddRepositoryContext,
+  onOpenToolSettings,
+  onOpenMcp,
   onModeChange,
 }: ChatComposerPlusMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -144,7 +155,7 @@ export function ChatComposerPlusMenu({
         whileHover={{ scale: disabled ? 1 : 1.1 }}
         whileTap={{ scale: disabled ? 1 : 0.9 }}
         className="inline-flex size-8 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
-        title="Attach images, add repository context or change mode"
+        title={onOpenToolSettings || onOpenMcp ? "Attachments, agent tools and mode" : "Attachments and mode"}
         aria-label="Open composer options"
         aria-expanded={isMenuOpen}
         aria-haspopup="menu"
@@ -197,6 +208,40 @@ export function ChatComposerPlusMenu({
                 <FileCode2 size={16} className="text-zinc-400" />
                 Add repository context
               </button>
+
+              {onOpenMcp && (
+                <button type="button" role="menuitem" aria-haspopup="dialog" className="ui-popover-item gap-3"
+                  onClick={() => {
+                    setIsOpen(false);
+                    triggerRef.current?.focus();
+                    onOpenMcp();
+                  }}>
+                  <PlugZap size={16} aria-hidden className="text-zinc-400" />
+                  <span className="flex-1">Add MCP tools</span>
+                  <ChevronRight size={14} aria-hidden className="text-zinc-500" />
+                </button>
+              )}
+              {onOpenToolSettings && <>
+                <div role="separator" className="my-1.5 h-px bg-zinc-800" />
+                {toolLinks.filter(item => item.section !== "mcp" || !onOpenMcp).map(({ section, label, icon: Icon }) => (
+                  <button
+                    key={section}
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="dialog"
+                    className="ui-popover-item gap-3"
+                    onClick={() => {
+                      setIsOpen(false);
+                      triggerRef.current?.focus();
+                      onOpenToolSettings(section);
+                    }}
+                  >
+                    <Icon size={16} aria-hidden="true" className="text-zinc-400" />
+                    <span className="flex-1">{label}</span>
+                    <ChevronRight size={14} aria-hidden="true" className="text-zinc-500" />
+                  </button>
+                ))}
+              </>}
 
               <div role="separator" className="my-1.5 h-px bg-zinc-800" />
 

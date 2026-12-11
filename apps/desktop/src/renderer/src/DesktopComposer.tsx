@@ -2,6 +2,7 @@ import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding 
 import {
   ChatErrorNotice,
   ChatInputBar,
+  type ChatInputBarProps,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
   type ModelPickerHarness,
@@ -64,6 +65,7 @@ export interface DesktopComposerProps {
   onStop?: () => Promise<void>;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
+  onOpenToolSettings?: ChatInputBarProps["onOpenToolSettings"];
   onManageModels: () => void;
   harnesses?: readonly ModelPickerHarness[];
   providerRevision: number;
@@ -113,6 +115,7 @@ function ThreadComposer({
   onStop,
   onConnectProvider,
   onManageAgents,
+  onOpenToolSettings,
   onManageModels,
   harnesses,
   providerRevision,
@@ -245,6 +248,7 @@ function ThreadComposer({
         />
       ) : null}
       <ChatInputBar
+        onOpenToolSettings={localChoice ? undefined : onOpenToolSettings}
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
         draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
@@ -253,7 +257,10 @@ function ThreadComposer({
         isHidden={isHidden}
         viewActive={viewActive}
         {...mentions}
-        loadSkills={client && workspaceId && grantedAt ? loadSkills : undefined}
+        loadSkills={!localChoice && client && workspaceId && grantedAt ? loadSkills : undefined}
+        placeholder={!localChoice && workspaceId && grantedAt && configuration.mode === "build"
+          ? "Ask LegionCode anything, @ for files, $ for skills"
+          : undefined}
         onFileMentionQueryChange={setMentionQuery}
         layout={layout}
         sessionId={threadId ?? inputDomId}
