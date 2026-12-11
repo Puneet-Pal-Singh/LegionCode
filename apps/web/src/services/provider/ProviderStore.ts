@@ -495,6 +495,9 @@ export class ProviderStore {
       void preloadConnectedProviderModels({
         catalog,
         credentials,
+        selectedProviderId: selection.selectedProviderId,
+        selectedModelId: selection.selectedModelId,
+        visibleModelIds,
         loadPickerModels: (providerId) =>
           this.ensureProviderModelsFresh(providerId),
         loadManageModels: (providerId) =>
