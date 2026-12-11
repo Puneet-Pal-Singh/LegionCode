@@ -1,5 +1,6 @@
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
 import type { LocalCapturedExecutionPorts } from "./LocalTurnExecutionCapability.js";
+import { LocalSubagentAssignmentSchema } from "@repo/platform-protocol";
 import type { CoreMessage, CoreTool } from "ai";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
 import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
@@ -79,6 +80,18 @@ export function createLocalNativeProviderPorts(options: {
       if (!tool) throw new Error("Registered local read tool is unavailable");
       tools[id] = tool;
     }
+  }
+  if (options.childResultInference?.schedule && !options.attachedSourcesOnly && !options.execution) {
+    tools.subagent_spawn = {
+      description: [
+        "Delegate independent read-only investigations when parallel work will materially improve the answer.",
+        "Handle simple or sequential tasks directly. For code tasks, read relevant sources with read_file first.",
+        "Children see only their assignment and eligible frozen source files already read by you (up to 8 files).",
+        "Choose explore for evidence, review for risks or plan for options. Give each a short task title and self-contained instructions.",
+        "Issue up to three calls in one batch. Reports return automatically for your final answer.",
+      ].join(" "),
+      parameters: LocalSubagentAssignmentSchema,
+    };
   }
   const provider = new KernelAgenticProvider({
     runId: admission.run.id,

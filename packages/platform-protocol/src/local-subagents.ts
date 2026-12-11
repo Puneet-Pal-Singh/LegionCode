@@ -1,5 +1,5 @@
-/** Only explicit leading mentions delegate. Quoted text and file mentions in a
- * normal message never change the execution profile. */
+import { z } from "zod";
+
 export const LOCAL_SUBAGENT_ROLES = {
   explore: { name: "Explorer", description: "Trace code and find evidence" },
   review: { name: "Reviewer", description: "Find bugs and edge cases" },
@@ -16,22 +16,10 @@ export function isSubagentSource(path: string) {
     !path.startsWith("/") && !path.includes("//");
 }
 
-export function parseLocalSubagents(prompt: string) {
-  const roles = new Set<LocalSubagentRole>();
-  let task = prompt.trimStart();
-  for (;;) {
-    const mention = /^@([a-z]+)(?:\s+|$)/iu.exec(task);
-    if (!mention) break;
-    const role = mention[1]!.toLowerCase();
-    if (!Object.hasOwn(LOCAL_SUBAGENT_ROLES, role)) break;
-    roles.add(role as LocalSubagentRole);
-    task = task.slice(mention[0].length);
-  }
-  const files = new Set<string>();
-  if (roles.size) {
-    for (const match of task.matchAll(/(?:^|\s)@([\w./-]+\.[a-z0-9]+)(?=[\s,;:!?)\]]|\.(?:\s|$)|$)/giu)) {
-      files.add(match[1]!);
-    }
-  }
-  return { roles: [...roles], task, files: [...files] };
-}
+export const LocalSubagentAssignmentSchema = z.object({
+  role: z.enum(["explore", "review", "plan"]),
+  title: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/u),
+  task: z.string().trim().min(1).max(2000),
+}).strict();
+
+export type LocalSubagentAssignment = z.infer<typeof LocalSubagentAssignmentSchema>;

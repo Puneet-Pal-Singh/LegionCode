@@ -430,7 +430,10 @@ async function projectChildResultContext(
         throw invalidChildProviderRequest();
       }
       pending.delete(part.toolCallId);
-      return { ...part, result: carrier.modelResult };
+      const spawnCallId = readRegisteredProviderCallId(carrier.modelResult.spawnCallId);
+      if (!spawnCallId || readRegisteredCanonicalCallId(spawnCallId) !== carrier.modelResult.spawnCallId)
+        throw invalidChildProviderRequest();
+      return { ...part, result: { ...carrier.modelResult, spawnCallId } };
     }),
   });
   if (pending.size !== 0) throw invalidChildProviderRequest();

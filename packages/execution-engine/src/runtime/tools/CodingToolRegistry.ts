@@ -7,6 +7,7 @@ export {
   type RunExecutableToolInput,
 } from "./RunExecutableTool.js";
 import { readPreExecutionRejection } from "./PreExecutionRejection.js";
+import { LocalSubagentAssignmentSchema as SPAWN_INPUT } from "@repo/platform-protocol";
 import type { CoreTool } from "ai";
 import { isModelFacingCodingTool } from "./ModelFacingCodingTools.js";
 import { z } from "zod";
@@ -436,7 +437,6 @@ export const GREP_TOOL_INPUT_SCHEMA = createToolInputSchema({
   caseSensitive: z.boolean().optional(),
 });
 
-const SPAWN_INPUT = z.object({ role: z.enum(["explore", "review", "plan"]) }).strict();
 const WAIT_INPUT = z.object({}).strict();
 
 export const CODING_TOOL_IDS = [
@@ -890,13 +890,13 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     return createRoutedToolDefinition({
       id,
       title: spawn ? "Start subagent" : "Collect subagent result",
-      description: spawn ? "Start an explicitly requested read-only task." : "Collect the next attached result.",
+      description: spawn ? "Delegate a focused read-only task to a specialist." : "Collect the next attached result.",
       inputSchema: spawn ? SPAWN_INPUT : WAIT_INPUT,
       permission: WORKSPACE_READ_PERMISSION,
       sandboxClass: "read",
       tokenPolicy: READ_TOKEN_POLICY,
       outputRenderer: "text",
-      preferredFor: ["explicit local delegation"],
+      preferredFor: ["local delegation"],
       route: { plugin: "internal", action: id },
     });
   }),
