@@ -9,10 +9,8 @@ import { useProviderStore } from "../../hooks/useProviderStore.js";
 import { findCredentialByProviderId } from "../../lib/provider-helpers.js";
 import { ProviderDialog, ModelPickerPopover } from "../provider/index.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
-import {
-  isProviderModelBootstrapLoading,
-  isProviderVisibleModelHydrationPending,
-} from "../../lib/provider-model-bootstrap-loading.js";
+import { isProviderModelBootstrapLoading } from "../../lib/provider-model-bootstrap-loading.js";
+import { useSelectedProviderModelHydration } from "../agent/hooks/useSelectedProviderModelHydration.js";
 import { useReasoningEffortSelection } from "./useReasoningEffortSelection.js";
 
 const WEB_PROVIDER_POLICY = resolveWebProviderProductPolicy();
@@ -86,16 +84,14 @@ export function useWebComposerProviderControls({
       }),
     [status, providerModels, selectedProviderId],
   );
-  const isSelectedProviderModelHydrationPending = useMemo(
-    () =>
-      isProviderVisibleModelHydrationPending({
-        selectedProviderId,
-        providerModels,
-        visibleModelIds,
-        manageProviderModels: manageProviderModels ?? {},
-      }),
-    [manageProviderModels, providerModels, selectedProviderId, visibleModelIds],
-  );
+  const { isSelectedProviderModelHydrationPending } = useSelectedProviderModelHydration({
+    selectedProviderId,
+    providerModels,
+    visibleModelIds,
+    manageProviderModels: manageProviderModels ?? {},
+    loadingManageModelsForProviderIds,
+    loadManageProviderModels,
+  });
   const selectedModel = selectedProviderId
     ? (providerModels[selectedProviderId]?.find(
         (model) => model.id === selectedModelId,
@@ -124,31 +120,8 @@ export function useWebComposerProviderControls({
     void ensureProviderModelsFresh(selectedProviderId);
   }, [ensureProviderModelsFresh, selectedProviderId]);
 
-  useEffect(() => {
-    if (!selectedProviderId || !isSelectedProviderModelHydrationPending) {
-      return;
-    }
-    if (loadingManageModelsForProviderIds?.[selectedProviderId]) {
-      return;
-    }
-    if (!loadManageProviderModels) {
-      return;
-    }
-
-    void loadManageProviderModels(selectedProviderId).catch((error) => {
-      console.warn(
-        "[chat-input/model-picker] failed to hydrate selected visible models",
-        error,
-      );
-    });
-  }, [
-    isSelectedProviderModelHydrationPending,
-    loadManageProviderModels,
-    loadingManageModelsForProviderIds,
-    selectedProviderId,
-  ]);
-
   return {
+    hasProviderConnection: credentials.length > 0,
     renderModelPicker: (onModelSwitchWarning: () => void) =>
       isComposerAvailable ? (
         <ModelPickerPopover
@@ -228,28 +201,9 @@ export function useWebComposerProviderControls({
       ) : null,
     providerNotice: (
       <>
-        {providerStoreError?.startsWith("Your selected") ? (
+        {providerStoreError && (status === "error" || providerStoreError.startsWith("Your selected")) ? (
           <div role="alert" className="mt-2 text-xs text-amber-200">
             {providerStoreError}
-          </div>
-        ) : null}
-        {WEB_PROVIDER_POLICY.isByokFirstProduction &&
-        credentials.length === 0 ? (
-          <div className="ui-control-surface mt-3 px-3 py-2 text-xs text-zinc-300">
-            Connect a BYOK provider to pick a model before sending prompts.
-            <button
-              type="button"
-              onClick={() => {
-                setProviderDialogInitialTab("available");
-                setProviderDialogInitialView("default");
-                setProviderDialogVariant("connect-only");
-                setShowProviderDialog(true);
-              }}
-              className="ml-1 text-cyan-300 hover:text-cyan-200 underline-offset-2 hover:underline"
-            >
-              Open provider setup
-            </button>
-            .
           </div>
         ) : null}
       </>
@@ -259,7 +213,7 @@ export function useWebComposerProviderControls({
       axisQuota &&
       canShowProviderInPrimaryUi(WEB_PROVIDER_POLICY, AXIS_PROVIDER_ID) ? (
         <span
-          className="rounded border border-emerald-800/60 bg-emerald-950/40 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
+          className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-xs font-medium text-zinc-300"
           title={`Axis daily usage resets at ${new Date(axisQuota.resetsAt).toLocaleString()}`}
         >
           Axis {axisQuota.used}/{axisQuota.limit}

@@ -1,3 +1,4 @@
+import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
 import {
   ChatErrorNotice,
   type ChatErrorNoticeProps,
@@ -527,34 +528,37 @@ function TerminalMessage(
 export function HeroComposer({
   children,
   projectName,
+  renderProjectTrigger,
   onProjectClick,
   projectUnavailableReason,
   showProjectChip = true,
 }: {
   children: ReactNode;
   projectName?: string;
+  renderProjectTrigger?: ComposerWorkspaceBarProps["renderProjectTrigger"];
   onProjectClick?: () => void;
   projectUnavailableReason?: string;
   showProjectChip?: boolean;
 }) {
+  const projectTrigger = projectName ? (
+    <button
+      type="button"
+      onClick={onProjectClick}
+      disabled={(!onProjectClick && !renderProjectTrigger) || Boolean(projectUnavailableReason)}
+      title={projectUnavailableReason}
+      className="inline-flex min-w-0 max-w-full items-center gap-2 transition hover:text-zinc-100"
+      aria-label={`Change project from ${projectName}`}
+    >
+      <span className="min-w-0 [overflow-wrap:anywhere]">{projectName}?</span>
+      <ChevronDown size={22} className="shrink-0" aria-hidden="true" />
+    </button>
+  ) : null;
   return (
     <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full justify-center">
       <div className="min-w-0 w-full">
         <h1 className="lc-composer-hero-heading text-center">
           What should we build{projectName ? " in " : "?"}
-          {projectName ? (
-            <button
-              type="button"
-              onClick={onProjectClick}
-              disabled={!onProjectClick || Boolean(projectUnavailableReason)}
-              title={projectUnavailableReason}
-              className="inline-flex min-w-0 max-w-full items-center gap-2 transition hover:text-zinc-100"
-              aria-label={`Change project from ${projectName}`}
-            >
-              <span className="min-w-0 [overflow-wrap:anywhere]">{projectName}?</span>
-              <ChevronDown size={22} className="shrink-0" aria-hidden="true" />
-            </button>
-          ) : null}
+          {renderProjectTrigger && projectTrigger ? renderProjectTrigger(projectTrigger) : projectTrigger}
         </h1>
         {projectName && showProjectChip ? (
           <div className="mb-4 flex justify-center">
