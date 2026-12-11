@@ -12,7 +12,7 @@ import {
   useChatImageAttachmentDraft,
 } from "@legioncode/client-ui";
 import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import type { Thread } from "@repo/platform-protocol";
 
@@ -25,7 +25,6 @@ import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
 import { desktopWorkspaceAvailability } from "./desktop-workspace-availability";
-import { DesktopSettingsDialog } from "./DesktopSettingsDialog";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { DesktopRightPanel } from "./DesktopRightPanel";
 import { DesktopWorkspaceFilesMount } from "./DesktopWorkspaceFilesMount";
@@ -42,6 +41,10 @@ import { useDesktopSavedReviewSelection, type DesktopSavedReviewTurn } from "./u
 import { DesktopWorkspaceBootstrapHero, useDesktopWorkspaceBootstrap } from "./DesktopWorkspaceBootstrap";
 
 type ThreadLoadState = "loading" | "ready" | "error";
+
+const DesktopSettingsDialog = lazy(async () => ({
+  default: (await import("./DesktopSettingsDialog")).DesktopSettingsDialog,
+}));
 
 const localPublication: DesktopSavedPublication = {
   async publish(receipt, input) {
@@ -68,7 +71,8 @@ function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: st
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
 
-export function DesktopLocalWorkspace({ active = true, onPlacementChange, hostedAccount, nativeOpenRequestId = 0 }: {
+export function DesktopLocalWorkspace({ build, active = true, onPlacementChange, hostedAccount, nativeOpenRequestId = 0 }: {
+  build: DesktopBuildInfo | null;
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
   hostedAccount?: DesktopHostedAccountControls;
@@ -78,7 +82,6 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const selectionRequest = useRef(0);
   const threadScope = useRef(0);
   const threadListRequest = useRef(0);
-  const [build, setBuild] = useState<DesktopBuildInfo | null>(null);
   const [environment, setEnvironment] =
     useState<AppServerEnvironmentSnapshot | null>(null);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
@@ -87,7 +90,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [threadLoadState, setThreadLoadState] =
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
-  const [settingsTarget, setSettingsTarget] = useState<"general" | "connect" | "agents" | "manage-models-only" | null>(null);
+  // Keep the harness portal mounted after the first visit, even while hidden.
+  const [settingsTarget, setSettingsTarget] = useState<"general" | "connect" | "agents" | "manage-models-only" | null>();
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
   const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
@@ -183,7 +187,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       setThreadError(null);
       setThreadLoadState("loading");
     },
-    onWorkspaceReady: () => { void refreshThreads(); },
+    onWorkspaceReady: () => { void refreshThreads(undefined, false); },
     onWorkspaceUnavailable: () => {
       selectionRequest.current += 1;
       threadListRequest.current += 1;
@@ -217,7 +221,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
 
   const projects = useDesktopProjectNavigation({
     client: appServerClient,
-    enabled: sdkReady,
+    enabled: sdkReady && (workspaceBootstrapState.status === "ready" || workspaceBootstrapState.status === "error"),
     revision: workspace?.grantedAt ?? null,
   });
   const sidebarThreads = useMemo(() => {
@@ -283,7 +287,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     ? ["branch-changes", "git-changes", "latest-turn"] : ["latest-turn"];
   if (savedReview.manualSelection) availableReviewScopes.push("turn-diff");
 
-  useEffect(() => { setSettingsTarget(null); }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
+  useEffect(() => { setSettingsTarget((target) => target === undefined ? undefined : null); }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
   useEffect(() => { setCommitOpen(false); }, [
     appServerClient, sdkReady, workspace?.workspaceId,
     workspace?.grantedAt, workspace?.readiness,
@@ -301,7 +305,6 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   }, []);
 
   useEffect(() => {
-    void window.desktop.getBuildInfo().then(setBuild);
     void window.desktop.getEnvironment().then(setEnvironment);
     return window.desktop.onEnvironmentStatus(setEnvironment);
   }, []);
@@ -349,7 +352,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     workspaceBusy,
   ]);
 
-  async function refreshThreads(preferredSelectionId?: string): Promise<void> {
+  async function refreshThreads(preferredSelectionId?: string, refreshProjects = true): Promise<void> {
     const scope = threadScope.current;
     const request = ++threadListRequest.current;
     const selection = selectionRequest.current;
@@ -363,7 +366,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       )
         return;
       setThreads(nextThreads);
-      void projects.refresh();
+      if (refreshProjects) void projects.refresh();
       setThreadLoadState("ready");
       if (selection === selectionRequest.current) {
         setSelectedThread((current) => {
@@ -1190,32 +1193,34 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           }
         />
       ) : null}
-      <DesktopSettingsDialog
-        open={active && settingsTarget !== null}
-        hostedAccount={hostedAccount}
-        initialSection={settingsTarget === "agents" || settingsTarget === "connect" ? settingsTarget : "general"}
-        providerDialogVariant={settingsTarget === "manage-models-only" ? settingsTarget : null}
-        onUnarchiveThread={unarchiveThread}
-        onClose={() => {
-          setSettingsTarget(null);
-          setProviderRevision((value) => value + 1);
-        }}
-        client={appServerClient}
-        ready={sdkReady}
-        harnessScope={
-          sdkReady && initialization?.client === appServerClient &&
-          environment?.status === "ready" && environment.kind === "local" &&
-          workspace?.readiness === "ready" && workspace.capabilities.includes("git")
-            ? {
-                client: initialization.client,
-                environmentId: initialization.environmentId,
-                workspaceId: workspace.workspaceId,
-                grantedAt: workspace.grantedAt,
-              }
-            : null
-        }
-        build={build}
-      />
+      {settingsTarget !== undefined && <Suspense fallback={null}>
+        <DesktopSettingsDialog
+          open={active && settingsTarget !== null}
+          hostedAccount={hostedAccount}
+          initialSection={settingsTarget === "agents" || settingsTarget === "connect" ? settingsTarget : "general"}
+          providerDialogVariant={settingsTarget === "manage-models-only" ? settingsTarget : null}
+          onUnarchiveThread={unarchiveThread}
+          onClose={() => {
+            setSettingsTarget(null);
+            setProviderRevision((value) => value + 1);
+          }}
+          client={appServerClient}
+          ready={sdkReady}
+          harnessScope={
+            sdkReady && initialization?.client === appServerClient &&
+            environment?.status === "ready" && environment.kind === "local" &&
+            workspace?.readiness === "ready" && workspace.capabilities.includes("git")
+              ? {
+                  client: initialization.client,
+                  environmentId: initialization.environmentId,
+                  workspaceId: workspace.workspaceId,
+                  grantedAt: workspace.grantedAt,
+                }
+              : null
+          }
+          build={build}
+        />
+      </Suspense>}
     </>
   );
 }

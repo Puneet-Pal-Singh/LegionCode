@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
   ClientShellLoading,
@@ -27,7 +27,6 @@ import {
   GitHubContextProvider,
   useGitHub,
 } from "./components/github/GitHubContextProvider";
-import { RepositoryPickerModal } from "./components/github/RepositoryPickerModal";
 import type { Repository } from "./services/GitHubService";
 import * as WorkspaceSelection from "./services/api/workspaceSelection";
 import { Resizer } from "./components/ui/Resizer";
@@ -43,7 +42,6 @@ import { doesSessionContextMatchRepository } from "./lib/repository-context-matc
 import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
 import { GitHubSignInPage } from "./components/onboarding/GitHubSignInPage";
-import { SettingsDialog } from "./components/settings/SettingsDialog";
 import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
@@ -67,6 +65,13 @@ import {
 import { isSessionPersistenceReady } from "./lib/session-persistence";
 
 const DEFAULT_LEFT_SIDEBAR_WIDTH = 320;
+
+const RepositoryPickerModal = lazy(async () => ({
+  default: (await import("./components/github/RepositoryPickerModal")).RepositoryPickerModal,
+}));
+const SettingsDialog = lazy(async () => ({
+  default: (await import("./components/settings/SettingsDialog")).SettingsDialog,
+}));
 
 const HOSTED_ENVIRONMENT: AppServerEnvironmentSnapshot = {
   kind: "hosted",
@@ -303,7 +308,8 @@ function AppContent() {
     }
     return "files";
   });
-  const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState(false);
+  // Retain in-flight harness setup after the first visit.
+  const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState<boolean>();
   const [settingsInitialSection, setSettingsInitialSection] =
     useState<SettingsSection>("general");
   const [hookSettingsContext, setHookSettingsContext] = useState<{
@@ -1260,32 +1266,36 @@ function AppContent() {
           </AnimatePresence>
 
           {showRepoPicker && isAuthenticated ? (
-            <RepositoryPickerModal
-              onRepoSelect={handleRepoSelect}
-              onClose={() => setShowRepoPicker(false)}
-            />
+            <Suspense fallback={null}>
+              <RepositoryPickerModal
+                onRepoSelect={handleRepoSelect}
+                onClose={() => setShowRepoPicker(false)}
+              />
+            </Suspense>
           ) : null}
 
-          <SettingsDialog
-            isOpen={isSettingsDialogOpen}
-            harnessClient={harnessScope ? hostedContext?.client ?? null : null}
-            harnessScope={harnessScope}
-            harnessAccountId={verifiedUserId ?? null}
-            runId={
-              isAuthenticated
-                ? providerScopeRunId
-                : undefined
-            }
-            workspaceId={providerScopeWorkspaceId ?? null}
-            hookAudits={
-              hookSettingsContext?.sessionId === activeSessionId
-                ? hookSettingsContext.audits
-                : []
-            }
-            initialSection={settingsInitialSection}
-            onUnarchiveSession={unarchiveSession}
-            onClose={() => setIsSettingsDialogOpen(false)}
-          />
+          {isSettingsDialogOpen !== undefined && <Suspense fallback={null}>
+            <SettingsDialog
+              isOpen={isSettingsDialogOpen}
+              harnessClient={harnessScope ? hostedContext?.client ?? null : null}
+              harnessScope={harnessScope}
+              harnessAccountId={verifiedUserId ?? null}
+              runId={
+                isAuthenticated
+                  ? providerScopeRunId
+                  : undefined
+              }
+              workspaceId={providerScopeWorkspaceId ?? null}
+              hookAudits={
+                hookSettingsContext?.sessionId === activeSessionId
+                  ? hookSettingsContext.audits
+                  : []
+              }
+              initialSection={settingsInitialSection}
+              onUnarchiveSession={unarchiveSession}
+              onClose={() => setIsSettingsDialogOpen(false)}
+            />
+          </Suspense>}
         </div>
       </WorkspaceFrame>
     </ClientShell>

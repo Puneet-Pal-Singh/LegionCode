@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { ClientShellLoading } from "@legioncode/client-ui";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
-import { DesktopHostedWorkspace } from "./DesktopHostedWorkspace";
 import { useDesktopHostedAccount } from "./useDesktopHostedAccount";
+
+const DesktopHostedWorkspace = lazy(async () => ({
+  default: (await import("./DesktopHostedWorkspace")).DesktopHostedWorkspace,
+}));
 
 /** Placement is a view choice. Mounted controllers retain their original request custody. */
 export function DesktopHost() {
@@ -29,12 +33,14 @@ export function DesktopHost() {
   }), []);
   return <>
     <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
-      <DesktopLocalWorkspace active={placement === "local"} onPlacementChange={choosePlacement}
+      <DesktopLocalWorkspace build={build} active={placement === "local"} onPlacementChange={choosePlacement}
         hostedAccount={account} nativeOpenRequestId={nativeOpenRequestId} />
     </div>
     {cloudVisited && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
-      <DesktopHostedWorkspace active={placement === "cloud"} build={build}
-        account={account} onPlacementChange={choosePlacement} />
+      <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
+        <DesktopHostedWorkspace active={placement === "cloud"} build={build}
+          account={account} onPlacementChange={choosePlacement} />
+      </Suspense>
     </div> : null}
   </>;
 }
