@@ -38,6 +38,7 @@ import {
 import { RegistryToolAuthorization } from "@legioncode/execution-engine/runtime/contracts/RegistryToolAuthorization";
 import { reconcileLocalNativePlanTurn } from "@legioncode/execution-engine/runtime/desktop/LocalNativePlanRecovery";
 import { createLocalTurnAdmission } from "@legioncode/execution-engine/runtime/desktop/LocalTurnAdmission";
+import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtime/desktop/LocalTurnPreparationFailure";
 import { LocalTurnExecutor } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnAttemptIdentity } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnExecutionCapability } from "@legioncode/execution-engine/runtime/desktop/LocalTurnExecutionCapability";
@@ -55,12 +56,12 @@ import {
   type LocalNativeRuntimeCredentialPorts,
 } from "./local-native-credential.js";
 import type { LocalTurnRuntime } from "./local-turns.js";
-import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+import type { LocalWorkspaceExecutionBinding, LocalWorkspaceNativeTurnBinding } from "./local-workspace.js";
 import type { LocalTurnMediaPort } from "./local-turn-media.js";
 import { attachPreparedLocalImages, localUserProviderMessage } from "./local-turn-images.js";
-import { captureLocalTurnModel } from "./local-turn-model.js";
+import { assertLocalTurnReasoningEffort, captureLocalTurnModel } from "./local-turn-model.js";
 import { createLocalNativeThreadTitleGenerator } from "./local-native-thread-titles.js";
-import { prepareLocalNativeSettlement } from "./local-native-settlement.js";
+import { prepareLocalFolderSettlement, prepareLocalNativeSettlement } from "./local-native-settlement.js";
 import { NativeProviderRequests } from "@legioncode/execution-engine/runtime/llm/NativeProviderRequests";
 import type { LocalWorkspaceWriterReleaseReceipt } from "./local-workspace-writer-lease.js";
 
@@ -138,7 +139,7 @@ export function createLocalNativeRuntime(
     );
   }
   const createExecutor = (
-    binding: LocalWorkspaceExecutionBinding,
+    binding: LocalWorkspaceNativeTurnBinding,
     preparedAdmission: TurnAdmission,
     model: BYOKDiscoveredProviderModel,
     heldCapability?: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding>,
@@ -149,13 +150,31 @@ export function createLocalNativeRuntime(
       });
       binding.assertCurrent();
       const configuration = readConfiguration(preparedAdmission);
+      assertLocalTurnReasoningEffort(modelSnapshot, configuration.reasoningEffort);
       const selectedProfileId = profileFor(configuration);
-      const capability: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding> =
-        heldCapability ?? (configuration.mode === "build" ? availableCapability : { artifactCapture: "omitted_read_only" });
+      const folder = "folderAnchor" in binding ? binding : undefined;
+      if ((preparedAdmission.run.executionCapability === "folder_read_only") !== (folder !== undefined) ||
+          (folder && (configuration.mode !== "plan" || heldCapability))) {
+        throw new Error("Folder execution requires its direct Native Plan admission");
+      }
+      const repositoryCapability = heldCapability ??
+        (configuration.mode === "build" ? availableCapability : { artifactCapture: "omitted_read_only" as const });
       if (heldCapability && heldCapability.artifactCapture !==
           (configuration.mode === "build" ? "required" : "omitted_read_only")) {
         throw new Error("Queued capability must match the exact admitted execution mode");
       }
+      const capability: LocalTurnExecutionCapability<LocalWorkspaceNativeTurnBinding> =
+        repositoryCapability.artifactCapture === "required" ? {
+          ...repositoryCapability,
+          proveUnusedReservation: repositoryCapability.proveUnusedReservation
+            ? async (admission, bound) => !("folderAnchor" in bound) &&
+              await repositoryCapability.proveUnusedReservation!(admission, bound)
+            : undefined,
+          createExecutionPorts(admission, bound, signal, authorization) {
+            if ("folderAnchor" in bound) throw new Error("Captured execution requires a repository binding");
+            return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization);
+          },
+        } : repositoryCapability;
       let permissionPolicy: Promise<PermissionPolicy> | undefined;
       const resolvePolicy = () => permissionPolicy ??= Promise.resolve()
         .then(() => options.resolvePermissionPolicy(configuration.productMode))
@@ -169,12 +188,13 @@ export function createLocalNativeRuntime(
       const filesystem = new NativeFilesystemBridge({
         helperPath,
         rootDirectory: binding.rootDirectory,
+        ...(folder ? { observeExecution: folder.observeNativeExecution } : {}),
       });
       const providerRequests = new NativeProviderRequests();
       let manifestGitClosureUnknown = false;
       let kernelPortsReturned = false;
       let attempt: LocalTurnAttemptIdentity | undefined;
-      const executor = new LocalTurnExecutor<LocalWorkspaceExecutionBinding>({
+      const executor = new LocalTurnExecutor<LocalWorkspaceNativeTurnBinding>({
         capability,
         toolAuthorization,
         producerId: workerId,
@@ -195,16 +215,57 @@ export function createLocalNativeRuntime(
             // settled execution and exact durable canonical terminal evidence.
             return !kernelPortsReturned && !manifestGitClosureUnknown;
           },
-        } : {}),
+        } : {
+          proveUninvokedCapturedPreparation(
+            admission: TurnAdmission,
+            bound: LocalWorkspaceNativeTurnBinding | undefined,
+            cause: unknown,
+          ) {
+            const expected = TurnAdmissionSchema.parse(preparedAdmission);
+            return new LocalTurnPreparationFailure({
+              attempt: {
+                workspaceId: expected.run.workspaceId,
+                threadId: expected.run.threadId,
+                runId: expected.run.id,
+                turnId: expected.turn.id,
+                runAttemptId: expected.runAttemptId,
+              },
+              async awaitQuiescence() {
+                if ((bound !== undefined && bound !== binding) ||
+                    !isDeepStrictEqual(TurnAdmissionSchema.parse(admission), expected) ||
+                    binding.workspace.workspaceId !== expected.run.workspaceId ||
+                    !isDeepStrictEqual(await options.persistence.turnAdmissions.getByTurn(expected.turn.id), expected))
+                  return false;
+                // bindWorkspace only checks this retained binding; it starts no
+                // helpers. A direct writer is acquired only by captured construction.
+                binding.assertSettlementCurrent();
+                if (!(await binding.rootDirectory.stat()).isDirectory()) return false;
+                const unused = heldCapability
+                  ? !("folderAnchor" in binding) && heldCapability.artifactCapture === "required" &&
+                    await heldCapability.proveUnusedReservation?.(expected, binding) === true
+                  : true;
+                binding.assertSettlementCurrent();
+                return unused;
+              },
+            }, cause);
+          },
+        }),
         async bindWorkspace(admission, signal) {
           signal.throwIfAborted();
+          binding.assertCurrent();
+          const admittedConfiguration = readConfiguration(admission);
+          if (folder && (!isDeepStrictEqual(TurnAdmissionSchema.parse(admission), TurnAdmissionSchema.parse(preparedAdmission)) ||
+              !isDeepStrictEqual(await options.persistence.turnAdmissions.readFolderAnchor(admission.turn.id), folder.folderAnchor))) {
+            throw new Error("Folder admission does not match its original grant");
+          }
           binding.assertCurrent();
           if (
             admission.run.workspaceId !== binding.workspace.workspaceId ||
             admission.run.workerId !== workerId ||
             admission.run.permissionProfileId !== selectedProfileId ||
-            readConfiguration(admission).mode !== configuration.mode ||
-            readConfiguration(admission).productMode !== configuration.productMode ||
+            admittedConfiguration.mode !== configuration.mode ||
+            admittedConfiguration.productMode !== configuration.productMode ||
+            admittedConfiguration.reasoningEffort !== configuration.reasoningEffort ||
             admission.run.mode !== (configuration.mode === "build" ? "auto_edit" : "plan")
           ) {
             throw new Error(
@@ -224,6 +285,7 @@ export function createLocalNativeRuntime(
             },
             binding: bound,
             readFile: filesystem.readFile.bind(filesystem),
+            listDirectory: filesystem.listDirectory.bind(filesystem),
           });
         },
         async createKernelPorts(admission, bound, signal, execution) {
@@ -233,7 +295,7 @@ export function createLocalNativeRuntime(
           await resolvePolicy();
           signal.throwIfAborted();
           const manifests = new MemoryWorkspaceManifestRepository();
-          try {
+          if (!("folderAnchor" in bound)) try {
             const git = await options.createGitService(bound, signal);
             await manifests.create(
               await readManifest(admission, bound, git, signal),
@@ -270,15 +332,30 @@ export function createLocalNativeRuntime(
             admission,
             messages,
             gateway,
-            ...(modelSnapshot.contextWindow !== undefined ? {
-              metadata: { contextWindowTokens: modelSnapshot.contextWindow },
+            ...(modelSnapshot.contextWindow !== undefined || configuration.reasoningEffort !== undefined ? {
+              metadata: {
+                ...(modelSnapshot.contextWindow !== undefined
+                  ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
+                ...(configuration.reasoningEffort !== undefined
+                  ? { reasoningEffort: configuration.reasoningEffort } : {}),
+              },
             } : {}),
             signal,
             execution,
           });
           const kernelPorts = {
             ...provider,
-            workspaceManifests: manifests,
+            ...("folderAnchor" in bound ? { folderReadScope: Object.freeze({
+              kind: "folder_read_only" as const,
+              userId: admission.run.userId,
+              workspaceId: admission.run.workspaceId,
+              threadId: admission.run.threadId,
+              runId: admission.run.id,
+              turnId: admission.turn.id,
+              runAttemptId: admission.runAttemptId,
+              workerId: admission.run.workerId,
+              permissionProfileId: admission.run.permissionProfileId,
+            }) } : { workspaceManifests: manifests }),
             toolAuthorization,
             approvals,
           };
@@ -346,6 +423,9 @@ export function createLocalNativeRuntime(
               attempt.runAttemptId !== savedAdmission.runAttemptId) {
             throw new Error("Native resource settlement requires the original positive release");
           }
+          if ("folderAnchor" in binding) return prepareLocalFolderSettlement({
+            persistence: options.persistence, admission: savedAdmission, binding,
+          });
           const writerFence = releasedWriter
             ? { kind: "released" as const, identity: releasedWriter.writerFence }
             : capability.artifactCapture === "omitted_read_only" && !heldCapability ? { kind: "read_only" as const }
@@ -372,9 +452,19 @@ export function createLocalNativeRuntime(
       signal?.throwIfAborted();
       return requireLocalNativeCredentialReference(reference, providerId);
     },
-    reconcileLostTurn(admission) {
+    async reconcileLostTurn(admission) {
+      const folder = admission.run.executionCapability === "folder_read_only";
+      if (folder) {
+        const admissions = options.persistence.turnAdmissions;
+        const saved = await admissions.getByTurn(admission.turn.id);
+        // Use the original admission and its private anchor. The current grant
+        // and process-loss history cannot prove the original binding closed.
+        if (!saved || !isDeepStrictEqual(saved, TurnAdmissionSchema.parse(admission)) ||
+            !(await admissions.readFolderAnchor(saved.turn.id))) return "unsupported";
+      }
       return reconcileLocalNativePlanTurn({
         admission,
+        ...(folder ? { verifiedFolderAdmission: true as const } : {}),
         lifecycleEvents: options.persistence.lifecycleEvents,
         workerId,
         permissionProfileId,
@@ -382,6 +472,7 @@ export function createLocalNativeRuntime(
         clock: { now: () => new Date().toISOString() },
       });
     },
+    folderPlanAvailable: true,
     configurationOptions: {
       modes: availableCapability.artifactCapture === "required" ? ["plan", "build"] : ["plan"],
       productModes: Object.values(PRODUCT_MODES),
@@ -389,12 +480,20 @@ export function createLocalNativeRuntime(
         plan: Object.values(PRODUCT_MODES),
         ...(availableCapability.artifactCapture === "required" ? { build: Object.values(PRODUCT_MODES) } : {}),
       },
+      commandExecution: {
+        plan: "unavailable",
+        ...(availableCapability.artifactCapture === "required" && availableCapability.commandExecution
+          ? { build: availableCapability.commandExecution }
+          : {}),
+      },
       ...(options.media ? { attachments: options.media.limits } : {}),
     },
     async createAdmission(input) {
       if (input.workspace.readiness !== "ready")
         throw new Error("Native workspace is unavailable");
       const configuration = LocalTurnConfigurationSchema.parse(input.configuration);
+      if (input.folderPlan && configuration.mode !== "plan")
+        throw new Error("Filesystem-only workspaces support Native Plan only");
       if (configuration.mode === "build" && availableCapability.artifactCapture !== "required") {
         throw new Error("Local Build mode requires the actual captured execution ports");
       }
@@ -409,6 +508,7 @@ export function createLocalNativeRuntime(
           workerId,
           permissionProfileId: profileFor(configuration),
           configuration,
+          ...(input.folderPlan ? { executionCapability: "folder_read_only" as const } : {}),
           imageFingerprint: input.media?.preparation.fingerprint,
           harnessSelection: input.harnessSelection,
         },

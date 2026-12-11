@@ -5,6 +5,9 @@ import type { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
 import { LocalTurnArtifactCommitService } from "./local-turn-artifact-commit.js";
 import type { LocalWorkspaceService, LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { LocalWorkspaceWriterLeaseError, type LocalWorkspaceWriterLeaseOwner, type LocalWorkspaceWriterLease } from "./local-workspace-writer-lease.js";
+import type { LocalReviewedCommitExport } from "./local-reviewed-commit-export.js";
+
+export { createLocalReviewedCommitExport } from "./local-reviewed-commit-export.js";
 
 export type LocalArtifactCommitCompositionOptions = {
   readonly persistence: Pick<LocalPersistence, "turnAdmissions" | "workspaceGrants" | "turnArtifacts" | "lifecycleEvents">;
@@ -12,11 +15,13 @@ export type LocalArtifactCommitCompositionOptions = {
   readonly reads: LocalTurnArtifactReads;
   readonly leases: LocalWorkspaceWriterLeaseOwner;
   readonly createGitService: (lease: LocalWorkspaceWriterLease, binding: LocalWorkspaceExecutionBinding) => ReturnType<typeof createArtifactGitService>;
+  readonly reviewedCommitExport?: LocalReviewedCommitExport;
 };
 
 /** Private host port. HTTP/SDK still expose only the existing commit command. */
 export type LocalArtifactCommitComposition = LocalTurnArtifactCommitService & {
   shutdown(): Promise<void>;
+  readonly exportReviewedCommit?: LocalReviewedCommitExport;
 };
 
 type CommitResources = {
@@ -38,27 +43,36 @@ export function createLocalArtifactCommitComposition(
   };
   let stopping = false;
   let shutdownPromise: Promise<void> | undefined;
+  const reviewedCommitExport = options.reviewedCommitExport;
+  const exportReviewedCommit: LocalReviewedCommitExport | undefined = reviewedCommitExport
+    ? (request, signal) => own(() => reviewedCommitExport(request, signal))
+    : undefined;
+
+  function own<T>(run: () => Promise<T>): Promise<T> {
+    if (stopping || retainedBindings.size) throw unavailable();
+    // Register original work before its first await, including private exports.
+    const operation = Promise.resolve().then(run);
+    resources.operations.add(operation);
+    retainedCommitOwners.add(resources);
+    const settled = () => {
+      resources.operations.delete(operation);
+      if (!resources.operations.size && !retainedBindings.size && !resources.leases.size)
+        retainedCommitOwners.delete(resources);
+    };
+    void operation.then(settled, settled);
+    return operation;
+  }
+
   const service = new LocalTurnArtifactCommitService({
     reads: options.reads,
     git: {
       commit(command) {
-        if (stopping || retainedBindings.size) throw unavailable();
-        // Register the ORIGINAL complete operation before its first await. A
-        // pre-fence commit remains owned even if its response was disconnected.
-        const operation = Promise.resolve().then(() => commitOwned(command));
-        resources.operations.add(operation);
-        retainedCommitOwners.add(resources);
-        const settled = () => {
-          resources.operations.delete(operation);
-          if (!resources.operations.size && !retainedBindings.size && !resources.leases.size)
-            retainedCommitOwners.delete(resources);
-        };
-        void operation.then(settled, settled);
-        return operation;
+        return own(() => commitOwned(command));
       },
     },
   });
   return Object.assign(service, {
+    ...(exportReviewedCommit ? { exportReviewedCommit } : {}),
     shutdown(): Promise<void> {
       stopping = true; // Synchronous fence before waiting for original work.
       shutdownPromise ??= Promise.resolve().then(async () => {
@@ -99,9 +113,12 @@ export function createLocalArtifactCommitComposition(
       turnId: command.turnId,
       runAttemptId: command.runAttemptId,
     };
+    const { repositoryIdentity, grantedAt } = binding.workspace;
     let lease: LocalWorkspaceWriterLease | undefined;
     let acquisitionQuiescent = false;
     let operationSettled = false;
+    let cleanupConfirmed = false;
+    let committed: Awaited<ReturnType<LocalGitService["commit"]>>;
     try {
       try {
         lease = await options.leases.acquire({ binding, attempt });
@@ -124,7 +141,7 @@ export function createLocalArtifactCommitComposition(
           return operation(binding);
         },
       });
-      return await git.commit(command);
+      committed = await git.commit(command);
     } finally {
       operationSettled = true;
       // The read owner proved this exact immutable publication terminal.
@@ -142,11 +159,31 @@ export function createLocalArtifactCommitComposition(
         try {
           await binding.close();
           if (lease) resources.leases.delete(lease);
+          cleanupConfirmed = true;
         } catch { retainedBindings.add(binding); }
       } else retainedBindings.add(binding);
-      // Preserve a real irreversible commit receipt even if resource
-      // cleanup is uncertain; the retained authority prevents another write.
     }
+    // An irreversible commit keeps its SHA even when the original owner
+    // cannot confirm closure.
+    const cleanupStatus: "closed" | "retained" = cleanupConfirmed ? "closed" : "retained";
+    if (cleanupStatus === "closed" && repositoryIdentity) {
+      try {
+        await options.persistence.turnArtifacts.forAttempt({
+          ...attempt, userId: source.admission.run.userId,
+        }).putReviewedCommit({
+          artifactId: command.artifactId,
+          commitSha: committed.commitSha,
+          parentSha: committed.parentSha,
+          branchName: committed.branchName,
+          repositoryIdentity,
+          grantedAt,
+          cleanupStatus,
+        });
+      } catch {
+        // Preserve the known Git result. Publishing requires the durable receipt.
+      }
+    }
+    return { ...committed, cleanupStatus };
   }
 }
 

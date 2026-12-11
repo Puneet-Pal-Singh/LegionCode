@@ -52,20 +52,33 @@ export async function prepareLocalCapturedExecution(
     lease.signal.throwIfAborted();
     await binding.assertCurrent();
     await lease.assertCurrent();
+    binding.signal.throwIfAborted();
     lease.signal.throwIfAborted();
   };
-  let capturesInFlight = 0;
+  let toolsInFlight = 0;
+  let toolDispatched = false;
+  let startCaptureRequested = false;
+  let terminalDrainStarted = false;
+  let captureInProgress = false;
   let captureClosureUnknown = false;
+  // Hold admission closed from capture preflight through the last lease check.
+  const withCaptureGate = async <T>(operation: () => Promise<T>): Promise<T> => {
+    if (captureInProgress || captureClosureUnknown) {
+      throw new RuntimeKernelError(
+        "worker_failed",
+        "Another capture is in progress or its physical closure is unknown",
+      );
+    }
+    captureInProgress = true;
+    try {
+      return await operation();
+    } finally {
+      captureInProgress = false;
+    }
+  };
   const runCaptureOperation = async <T>(
     operation: () => Promise<T>,
   ): Promise<T> => {
-    if (captureClosureUnknown) {
-      throw new RuntimeKernelError(
-        "worker_failed",
-        "Capture requires physical closure reconciliation before further work",
-      );
-    }
-    capturesInFlight += 1;
     try {
       return await operation();
     } catch (error) {
@@ -73,17 +86,22 @@ export async function prepareLocalCapturedExecution(
       // never positive closure proof; retain this same attempt's root/fence.
       captureClosureUnknown = true;
       throw error;
-    } finally {
-      capturesInFlight -= 1;
     }
   };
-  const assertSettlementCurrent = async () => {
+  const drainOriginalWorker: LocalQuiescentWorker["awaitQuiescence"] = async (
+    input,
+  ) => {
+    terminalDrainStarted = true;
+    const closed = await supplied.worker.awaitQuiescence(input);
+    return closed && toolsInFlight === 0;
+  };
+  const requireSettlementQuiescence = async () => {
     // Revoke aborts tools, but the host retains this exact writer fence/root until capture finishes.
     await lease.assertSettlementCurrent();
-    // Check the supplied tool worker here, not our aggregate, so a capture
-    // never waits for its own operation to finish.
+    // This drain excludes the capture itself and includes the original worker's
+    // terminal stop/seal and any tool still in wrapper preflight.
     while (
-      !(await supplied.worker.awaitQuiescence({
+      !(await drainOriginalWorker({
         turnId: expected.turnId,
         timeoutMs: 500,
       }))
@@ -109,40 +127,64 @@ export async function prepareLocalCapturedExecution(
   };
   await assertCurrent();
   const tools = selectLocalCapturedTools(supplied);
+  const assertSnapshotRequest = (
+    input: Parameters<typeof supplied.gitSnapshots.captureSnapshot>[0],
+  ) => {
+    assertWorkspace(input.workspace);
+    if (input.snapshotKey !== expected.turnId)
+      throw new RuntimeKernelError(
+        "invalid_turn_identity",
+        "Capture key does not match the admitted turn",
+      );
+  };
+  const assertDispatchOpen = () => {
+    if (captureInProgress || captureClosureUnknown || terminalDrainStarted)
+      throw new RuntimeKernelError("worker_failed", "Captured tool dispatch is sealed");
+  };
   const worker: LocalQuiescentWorker = {
     executionCapability: "guarded_mutation",
     awaitQuiescence: async (input) => {
       if (
         input.turnId !== expected.turnId ||
-        capturesInFlight > 0 ||
+        !Number.isFinite(input.timeoutMs) ||
+        input.timeoutMs < 0 ||
+        captureInProgress ||
         captureClosureUnknown
       )
         return false;
-      const workerClosed = await supplied.worker.awaitQuiescence(input);
-      return workerClosed && capturesInFlight === 0 && !captureClosureUnknown;
+      const closed = await drainOriginalWorker(input);
+      return closed && !captureInProgress && !captureClosureUnknown;
     },
     executeTool: async (input) => {
-      await assertCurrent();
-      if (
-        input.runId !== expected.runId ||
-        input.turnId !== expected.turnId ||
-        input.runAttemptId !== expected.runAttemptId ||
-        input.workspace.workspaceId !== expected.workspaceId ||
-        input.workspace.runId !== expected.runId ||
-        input.workspace.filesystemRoot !== binding.filesystemRoot ||
-        !tools[input.toolCall.toolName]
-      ) {
-        throw new RuntimeKernelError(
-          "invalid_turn_identity",
-          "Captured tool is outside its configured exact attempt",
-        );
+      assertDispatchOpen();
+      toolsInFlight += 1;
+      try {
+        await assertCurrent();
+        if (
+          input.runId !== expected.runId ||
+          input.turnId !== expected.turnId ||
+          input.runAttemptId !== expected.runAttemptId ||
+          input.workspace.workspaceId !== expected.workspaceId ||
+          input.workspace.runId !== expected.runId ||
+          input.workspace.filesystemRoot !== binding.filesystemRoot ||
+          !tools[input.toolCall.toolName]
+        ) {
+          throw new RuntimeKernelError(
+            "invalid_turn_identity",
+            "Captured tool is outside its configured exact attempt",
+          );
+        }
+        assertDispatchOpen();
+        toolDispatched = true;
+        return await supplied.worker.executeTool({
+          ...input,
+          signal: input.signal
+            ? AbortSignal.any([input.signal, lease.signal])
+            : lease.signal,
+        });
+      } finally {
+        toolsInFlight -= 1;
       }
-      return supplied.worker.executeTool({
-        ...input,
-        signal: input.signal
-          ? AbortSignal.any([input.signal, lease.signal])
-          : lease.signal,
-      });
     },
   };
   return {
@@ -151,52 +193,78 @@ export async function prepareLocalCapturedExecution(
     tools,
     turnArtifacts: supplied.turnArtifacts,
     gitSnapshots: {
-      captureSnapshot: async (
+      captureStartSnapshot: (
         input: Parameters<typeof supplied.gitSnapshots.captureSnapshot>[0],
-      ) => {
-        await assertSettlementCurrent();
-        assertWorkspace(input.workspace);
-        if (input.snapshotKey !== expected.turnId)
+      ) => withCaptureGate(async () => {
+        assertSnapshotRequest(input);
+        if (
+          startCaptureRequested ||
+          terminalDrainStarted ||
+          toolDispatched ||
+          toolsInFlight > 0
+        ) {
+          throw new RuntimeKernelError("worker_failed", "Start capture requires a pristine attempt");
+        }
+        startCaptureRequested = true;
+        await assertCurrent();
+        const activeSignal = await supplied.proveStartCapture?.(expected);
+        if (!activeSignal) {
           throw new RuntimeKernelError(
-            "invalid_turn_identity",
-            "Capture key does not match the admitted turn",
+            "worker_failed",
+            "Original worker did not prove startup capture readiness",
           );
+        }
+        activeSignal.throwIfAborted();
+        binding.signal.throwIfAborted();
+        lease.signal.throwIfAborted();
         const result = await runCaptureOperation(() =>
           supplied.gitSnapshots.captureSnapshot(input),
         );
         assertWorkspace(result);
-        await assertSettlementCurrent();
+        await lease.assertSettlementCurrent();
         return result;
-      },
-      getSnapshotDiff: async (
+      }),
+      captureSnapshot: (
+        input: Parameters<typeof supplied.gitSnapshots.captureSnapshot>[0],
+      ) => withCaptureGate(async () => {
+        await requireSettlementQuiescence();
+        assertSnapshotRequest(input);
+        const result = await runCaptureOperation(() =>
+          supplied.gitSnapshots.captureSnapshot(input),
+        );
+        assertWorkspace(result);
+        await requireSettlementQuiescence();
+        return result;
+      }),
+      getSnapshotDiff: (
         input: Parameters<typeof supplied.gitSnapshots.getSnapshotDiff>[0],
-      ) => {
-        await assertSettlementCurrent();
+      ) => withCaptureGate(async () => {
+        await requireSettlementQuiescence();
         assertWorkspace(input.workspace);
         assertWorkspace(input.start);
         assertWorkspace(input.terminal);
         const result = await runCaptureOperation(() =>
           supplied.gitSnapshots.getSnapshotDiff(input),
         );
-        await assertSettlementCurrent();
+        await requireSettlementQuiescence();
         return result;
-      },
+      }),
       ...(supplied.gitSnapshots.captureResumeSnapshot
         ? {
-            captureResumeSnapshot: async (
+            captureResumeSnapshot: (
               input: Parameters<
                 NonNullable<typeof supplied.gitSnapshots.captureResumeSnapshot>
               >[0],
-            ) => {
-              await assertSettlementCurrent();
+            ) => withCaptureGate(async () => {
+              await requireSettlementQuiescence();
               assertWorkspace(input.workspace);
               assertWorkspace(input.terminal);
               const result = await runCaptureOperation(() =>
                 supplied.gitSnapshots.captureResumeSnapshot!(input),
               );
-              await assertSettlementCurrent();
+              await requireSettlementQuiescence();
               return result;
-            },
+            }),
           }
         : {}),
     },
