@@ -37,6 +37,14 @@ export class NativePermissionPolicyResolver {
       rules: [
         ...tools.rules,
         {
+          id: "desktop-mcp-approval",
+          pattern: "mcp_call",
+          effect: "ask",
+          riskLevel: "high",
+          reason: "Configured servers may access local files or external services.",
+          approvalPrompt: "Allow this MCP call with your user permissions? It may send data externally or modify files.",
+        },
+        {
           id: "native-single-executable-approval",
           pattern: "run_executable",
           effect: "ask",

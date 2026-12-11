@@ -70,6 +70,10 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
+    const mcp = resolved.definition.id === "mcp_call";
+    if (mcp && decision.effect !== "ask") {
+      return reject("tool_policy_denied", "MCP requires explicit approval.");
+    }
     if (decision.effect === "allow") {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
@@ -81,7 +85,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     );
     if (
       decision.effect === "ask" &&
-      this.grants &&
+      !mcp && this.grants &&
       (isGitHubPrReadTool(resolved.definition.id)
         ? hasAuthenticatedGrantIdentity(
             input.run,
@@ -101,7 +105,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       resolved,
       input,
       matcherKey,
-      this.grants !== undefined &&
+      !mcp && this.grants !== undefined &&
         (!isGitHubPrReadTool(resolved.definition.id) ||
           hasAuthenticatedGrantIdentity(
             input.run,
@@ -156,6 +160,7 @@ function resolveRegisteredToolCall(
 function resolveWorkflowFamily(
   definition: ToolDefinition,
 ): LifecycleToolFamily {
+  if (definition.id === "mcp_call") return "mcp";
   if (definition.evidenceKinds.includes("file_edit")) return "edit";
   if (definition.evidenceKinds.includes("file_search")) return "search";
   if (definition.evidenceKinds.includes("file_read")) return "read";
@@ -180,6 +185,9 @@ function buildSafeInputSummary(
   }
   const family = resolveWorkflowFamily(definition);
   const record = input as Record<string, unknown>;
+  if (definition.id === "mcp_call") {
+    return { inputSummary: `${record.server} / ${record.tool}` };
+  }
   if (definition.id === "run_executable") {
     return {
       inputSummary: JSON.stringify({
@@ -222,7 +230,9 @@ function mapAskDecision(
     request: {
       approvalId: createApprovalId(toolCall.toolCallId),
       itemId: createApprovalItemId(toolCall.toolCallId),
-      question: decision.approval.prompt,
+      question: definition.id === "mcp_call"
+        ? `${decision.approval.prompt}\n${JSON.stringify(toolCall.input)}`
+        : decision.approval.prompt,
       options: [
         {
           id: "approve",
@@ -264,7 +274,7 @@ function mapAskDecision(
 function resolveApprovalCategory(
   definition: ToolDefinition,
 ): RiskyActionCategory | undefined {
-  if (definition.id === "run_executable") return "outside_workspace";
+  if (definition.id === "mcp_call" || definition.id === "run_executable") return "outside_workspace";
   switch (definition.permissionMetadata.domain) {
     case "command":
       return "shell_command";
