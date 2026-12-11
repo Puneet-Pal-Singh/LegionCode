@@ -32,11 +32,13 @@ export function HarnessConnectionDetails({
   instance,
   client,
   locked,
+  location,
   onReconnect,
 }: {
   instance: HarnessInstanceStatus;
   client: HarnessConnectionSettingsClient;
   locked: boolean;
+  location: string;
   onReconnect: () => void;
 }) {
   const { instanceId, connectionId, workspaceId, environmentId } = instance;
@@ -76,6 +78,13 @@ export function HarnessConnectionDetails({
               <dd className="break-all text-right">{instance.protocolVersion}</dd>
             </>
           ) : null}
+        </dl>
+      </section>
+      <section className={groupClass}>
+        <h4 className="font-medium">Environment</h4>
+        <dl className="flex flex-wrap justify-between gap-2 text-zinc-400">
+          <dt>Runs in</dt>
+          <dd>{location}</dd>
         </dl>
       </section>
       {client.getHarnessModels && connectionId ? (

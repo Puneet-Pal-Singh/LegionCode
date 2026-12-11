@@ -11,6 +11,7 @@ import {
   ArrowLeft,
   Cable,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Cpu,
   Plug,
@@ -26,13 +27,6 @@ import type {
   ProviderSettingsModel as ProviderModelOption,
 } from "../provider/ProviderSettingsPort.js";
 import { providerCredentialKey } from "../provider/ProviderSettingsPort.js";
-export type SettingsSection =
-  | "general"
-  | "connect"
-  | "agents"
-  | "models"
-  | "archived"
-  | "hooks";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
@@ -41,6 +35,16 @@ import { formatModelDisplayName } from "../provider/modelDisplayName.js";
 import type { ReactNode } from "react";
 import { useModalFocus } from "../hooks/modal-focus.js";
 import { setSidebarView, useSidebarView } from "../navigation/sidebarViewPreference.js";
+
+// "agents" opens the Provider connections item within Providers.
+export type SettingsSection =
+  | "general"
+  | "connect"
+  | "agents"
+  | "models"
+  | "archived"
+  | "hooks";
+type SettingsPage = Exclude<SettingsSection, "agents">;
 
 const DISCONNECT_TOAST_DURATION_MS = 4_000;
 
@@ -99,7 +103,8 @@ export function SharedSettingsDialog({
   } = provider;
 
   const [activeSection, setActiveSection] =
-    useState<SettingsSection>(initialSection);
+    useState<SettingsPage>(initialSection === "agents" ? "connect" : initialSection);
+  const [connectionsExpanded, setConnectionsExpanded] = useState(initialSection === "agents");
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectSuccess, setConnectSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -114,12 +119,16 @@ export function SharedSettingsDialog({
   );
   const modalRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLElement>(null);
+  const connectionsButton = useRef<HTMLButtonElement>(null);
+  const revealConnections = useRef(false);
 
   useEffect(() => {
     if (!isOpen) {
       return;
     }
-    setActiveSection(initialSection);
+    setActiveSection(initialSection === "agents" ? "connect" : initialSection);
+    setConnectionsExpanded(initialSection === "agents");
+    revealConnections.current = initialSection === "agents";
     setSelectedProviderIdForConnect(null);
     setConnectError(null);
     setConnectSuccess(null);
@@ -131,6 +140,18 @@ export function SharedSettingsDialog({
   useEffect(() => {
     if (contentRef.current) contentRef.current.scrollTop = 0;
   }, [activeSection, selectedProviderIdForConnect]);
+
+  useEffect(() => {
+    const button = connectionsButton.current;
+    if (!isOpen || !revealConnections.current || !connectionsExpanded || !button) return;
+    // Run after the dialog's initial focus is assigned.
+    const frame = requestAnimationFrame(() => {
+      revealConnections.current = false;
+      button.focus({ preventScroll: true });
+      button.scrollIntoView({ block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeSection, connectionsExpanded, initialSection, isOpen, selectedProviderIdForConnect]);
 
   const connectedProviders = useMemo(
     () => buildConnectedProviderRows(catalog, [
@@ -167,7 +188,7 @@ export function SharedSettingsDialog({
     setSelectedProviderIdForConnect(providerId);
   }, []);
 
-  const handleSectionSelect = useCallback((section: SettingsSection): void => {
+  const handleSectionSelect = useCallback((section: SettingsPage): void => {
     setActiveSection(section);
     setSelectedProviderIdForConnect(null);
     setConnectError(null);
@@ -309,9 +330,6 @@ export function SharedSettingsDialog({
                 label: "Providers",
                 icon: <Cpu size={16} />,
               },
-              ...(agentConnections
-                ? [{ id: "agents" as const, label: "Connections", icon: <Plug size={16} /> }]
-                : []),
               {
                 id: "models",
                 label: "Models",
@@ -347,9 +365,7 @@ export function SharedSettingsDialog({
                 ? "Archived"
                 : activeSection === "connect"
                   ? "Providers"
-                  : activeSection === "agents"
-                    ? "Connections"
-                    : activeSection === "models"
+                  : activeSection === "models"
                     ? "Models"
                     : "Hooks"}
           </h2>
@@ -375,8 +391,6 @@ export function SharedSettingsDialog({
             <SavedProviderAccess access={provider.savedProviderAccess} />
           )}
 
-          {activeSection === "agents" ? agentConnections : null}
-
           {activeSection === "connect" ? (
             <SettingsConnectPanel
               connectError={connectError}
@@ -394,6 +408,37 @@ export function SharedSettingsDialog({
               onDisconnect={handleDisconnect}
               onClearConnectError={() => setConnectError(null)}
             />
+          ) : null}
+
+          {activeSection === "connect" && !selectedProviderIdForConnect && agentConnections ? (
+            <section className="ui-surface-section mt-8 overflow-hidden" aria-labelledby="provider-connections-title">
+              <h3 id="provider-connections-title">
+                <button
+                  ref={connectionsButton}
+                  type="button"
+                  aria-expanded={connectionsExpanded}
+                  aria-controls="provider-connections-panel"
+                  className="flex w-full scroll-mt-6 items-center gap-3 px-4 py-4 text-left hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--lc-color-accent)]"
+                  onClick={() => setConnectionsExpanded((expanded) => !expanded)}
+                >
+                  <Plug size={17} aria-hidden="true" className="shrink-0 text-zinc-300" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold">Provider connections</span>
+                    <span className="block text-xs font-normal text-zinc-400">Manage coding harness accounts and runtimes.</span>
+                  </span>
+                  <ChevronDown
+                    size={16}
+                    aria-hidden="true"
+                    className={`shrink-0 text-zinc-400 ${connectionsExpanded ? "rotate-180" : ""}`}
+                  />
+                </button>
+              </h3>
+              <div id="provider-connections-panel" hidden={!connectionsExpanded}>
+                {connectionsExpanded ? (
+                  <div className="border-t ui-muted-divider p-4">{agentConnections}</div>
+                ) : null}
+              </div>
+            </section>
           ) : null}
 
           {activeSection === "models" ? (
@@ -458,9 +503,9 @@ function SettingsNavSection({
   onSelect,
 }: {
   label: string;
-  items: Array<{ id: SettingsSection; label: string; icon: React.ReactNode }>;
-  activeSection: SettingsSection;
-  onSelect: (section: SettingsSection) => void;
+  items: Array<{ id: SettingsPage; label: string; icon: React.ReactNode }>;
+  activeSection: SettingsPage;
+  onSelect: (section: SettingsPage) => void;
 }): React.ReactElement {
   return (
     <div className="contents sm:block">

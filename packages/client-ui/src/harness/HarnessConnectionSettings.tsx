@@ -1,8 +1,7 @@
-import { ChevronRight, Cloud, Laptop, RefreshCw } from "lucide-react";
+import { ChevronRight, Cloud, Laptop, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
   HarnessInstanceStatus,
-  HarnessKind,
   HarnessModelsRequest,
   HarnessModelsResponse,
   HarnessSetupRequest,
@@ -11,7 +10,6 @@ import type {
   HarnessStatusResponse,
 } from "@repo/platform-protocol";
 import {
-  HarnessConnectionSetup,
   harnessControlClass,
   harnessLabels,
   type HarnessConnectionLoader,
@@ -22,6 +20,8 @@ import {
   healthLabels,
   matchesScope,
 } from "./HarnessConnectionDetails.js";
+import { AddProviderConnectionDialog } from "./AddProviderConnectionDialog.js";
+import { harnessCatalog, type CatalogEntry } from "./providerConnectionCatalog.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 
 /** The settings operations on the AppServerClient. */
@@ -42,18 +42,10 @@ export interface HarnessConnectionSettingsProps {
   /** Pause reads while hidden and retain any in-memory pending configuration. */
   active?: boolean;
   loadConnections?: HarnessConnectionLoader;
+  loadInstalledHarnesses?: () => Promise<readonly CatalogEntry["kind"][]>;
   runtimeSetup?: ReactNode;
 }
 
-const harnessCatalog = [
-  { kind: "codex", label: harnessLabels.codex, icon: "openai" },
-  { kind: "claude", label: harnessLabels.claude, icon: "anthropic" },
-  { kind: "opencode", label: harnessLabels.opencode, icon: "opencode" },
-  { kind: "gemini", label: "Gemini CLI", icon: "google" },
-  { kind: "pi", label: "Pi", icon: "pi" },
-] as const;
-
-type CatalogEntry = (typeof harnessCatalog)[number];
 type Selection = { kind: "instance"; id: string } | { kind: "catalog"; entry: CatalogEntry };
 
 export function HarnessConnectionSettings(props: HarnessConnectionSettingsProps) {
@@ -87,9 +79,15 @@ function ScopedSettings({
   placement,
   active,
   loadConnections,
+  loadInstalledHarnesses,
   runtimeSetup,
 }: HarnessConnectionSettingsProps & { active: boolean }) {
   const [status, setStatus] = useState<StatusRead>({ state: "loading", instances: [] });
+  const [installation, setInstallation] = useState<{
+    state: "checking" | "found" | "error";
+    kinds: readonly CatalogEntry["kind"][];
+  }>({ state: "checking", kinds: [] });
+  const [adding, setAdding] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [setup, setSetup] = useState<SetupState>({ state: "idle" });
   const [refresh, setRefresh] = useState(0);
@@ -144,8 +142,19 @@ function ScopedSettings({
     };
   }, [client, workspaceId, environmentId, refresh, active]);
 
+  useEffect(() => {
+    if (!active || !loadInstalledHarnesses) return;
+    let current = true;
+    setInstallation((previous) => ({ ...previous, state: "checking" }));
+    void loadInstalledHarnesses().then(
+      (kinds) => { if (current) setInstallation({ state: "found", kinds }); },
+      () => { if (current) setInstallation((previous) => ({ ...previous, state: "error" })); },
+    );
+    return () => { current = false; };
+  }, [active, loadInstalledHarnesses, refresh]);
+
   function reload() {
-    setStatus((previous) => ({ ...previous, state: "loading" }));
+    if (client && scope) setStatus((previous) => ({ ...previous, state: "loading" }));
     setRefresh((value) => value + 1);
   }
 
@@ -180,6 +189,7 @@ function ScopedSettings({
       }
       command.current = null;
       setSetup({ state: "saved" });
+      setAdding(false);
       setStatus((previous) => ({
         ...previous,
         instances: [...previous.instances.filter((item) => item.instanceId !== instance.instanceId), instance],
@@ -195,33 +205,42 @@ function ScopedSettings({
   }
 
   const locked = setup.state === "submitting" || setup.state === "unconfirmed";
+  const savedInstances = placement === "local"
+    ? status.instances.filter((instance) => installation.kinds.includes(instance.harness))
+    : status.instances;
+  const installed = harnessCatalog.filter((item) =>
+    placement === "local" &&
+    installation.kinds.includes(item.kind) &&
+    !savedInstances.some((instance) => instance.harness === item.kind),
+  );
   const selectedInstance = selection?.kind === "instance"
-    ? status.instances.find((instance) => instance.instanceId === selection.id)
-    : selection === null ? status.instances[0] : undefined;
+    ? savedInstances.find((instance) => instance.instanceId === selection.id)
+    : selection === null ? savedInstances[0] : undefined;
   const entry = selectedInstance
-    ? harnessCatalog.find((item) => item.kind === selectedInstance.harness) ?? harnessCatalog[0]
-    : selection?.kind === "catalog" ? selection.entry : harnessCatalog[0];
-  const selectedHarness: HarnessKind | null =
-    entry.kind === "gemini" || entry.kind === "pi" ? null : entry.kind;
+    ? harnessCatalog.find((item) => item.kind === selectedInstance.harness)
+    : selection?.kind === "catalog" ? selection.entry : installed[0];
+  const showRuntimeSetup = !selectedInstance && entry?.kind === "codex" && Boolean(runtimeSetup);
   const scopeAvailable = Boolean(client && scope);
   const location = placement === "local" ? "This computer" : "Cloud workspace";
   const LocationIcon = placement === "local" ? Laptop : Cloud;
 
   return (
-    <section className="grid gap-4 text-sm" aria-label="Harness connections">
+    <section className="grid gap-4 text-sm" aria-label="Coding harnesses">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-zinc-400">Set up and manage coding harnesses.</p>
+        <p className="text-zinc-400">Account, runtime, and model details for each harness.</p>
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-md border ui-muted-divider px-2.5 py-1 text-xs text-zinc-300">
             <LocationIcon size={13} aria-hidden="true" />
             {location}
           </span>
-          {scopeAvailable ? (
+          {scopeAvailable || loadInstalledHarnesses ? (
             <button
               type="button"
               className={`${harnessControlClass} inline-flex items-center gap-1.5`}
               onClick={reload}
-              disabled={status.state === "loading" || setup.state === "submitting"}
+              disabled={(scopeAvailable && status.state === "loading") ||
+                (Boolean(loadInstalledHarnesses) && installation.state === "checking") ||
+                setup.state === "submitting"}
             >
               <RefreshCw size={13} aria-hidden="true" />
               Refresh status
@@ -229,6 +248,12 @@ function ScopedSettings({
           ) : null}
         </div>
       </header>
+      {loadInstalledHarnesses && installation.state === "checking" ? (
+        <p role="status" className="text-zinc-400">Checking for installed CLIs…</p>
+      ) : null}
+      {loadInstalledHarnesses && installation.state === "error" ? (
+        <p role="alert" className="text-zinc-400">Installed CLIs could not be checked. Refresh to try again.</p>
+      ) : null}
       {scopeAvailable && status.state === "loading" ? (
         <p role="status" className="text-zinc-400">Checking connections…</p>
       ) : null}
@@ -252,10 +277,10 @@ function ScopedSettings({
 
       <div className="grid overflow-hidden rounded-xl border ui-muted-divider bg-[var(--lc-color-surface)] lg:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)]">
         <nav aria-label="Choose a connection" className="min-w-0 border-b ui-muted-divider bg-[var(--lc-color-surface-elevated)] lg:border-r lg:border-b-0">
-          {status.instances.length > 0 ? (
+          {savedInstances.length > 0 ? (
             <>
               <h3 className="px-4 pt-4 pb-2 text-xs font-medium text-zinc-400">Saved connections</h3>
-              {status.instances.map((instance) => {
+              {savedInstances.map((instance) => {
                 const catalog = harnessCatalog.find((item) => item.kind === instance.harness);
                 return (
                   <ConnectionRow
@@ -270,80 +295,109 @@ function ScopedSettings({
               })}
             </>
           ) : null}
-          <h3 className="px-4 pt-4 pb-2 text-xs font-medium text-zinc-400">Harnesses</h3>
-          {harnessCatalog.map((item) => (
+          {installed.length > 0 ? (
+            <h3 className="px-4 pt-4 pb-2 text-xs font-medium text-zinc-400">Installed CLIs</h3>
+          ) : null}
+          {installed.map((item) => (
             <ConnectionRow
               key={item.kind}
               label={item.label}
               icon={item.icon}
-              current={!selectedInstance && item.kind === entry.kind}
+              detail="Installed"
+              current={!selectedInstance && item.kind === entry?.kind}
               onSelect={() => setSelection({ kind: "catalog", entry: item })}
             />
           ))}
+          <button
+            type="button"
+            className="flex w-full items-center gap-2 border-t ui-muted-divider px-4 py-3 text-left text-sm font-medium text-zinc-200 hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--lc-color-accent)]"
+            onClick={() => setAdding(true)}
+            disabled={locked}
+          >
+            <Plus size={16} aria-hidden="true" />
+            Add provider connection
+          </button>
         </nav>
 
-        <section aria-label={`${entry.label} connection`} className="min-w-0">
-          <header className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-            <h3 className="flex items-center gap-2 text-base font-semibold">
-              <ProviderIcon providerId={entry.icon} />
-              {entry.label}
-            </h3>
-            {selectedInstance ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md border ui-muted-divider px-2 py-1 text-xs text-zinc-300">
-                <span
-                  aria-hidden="true"
-                  className={`size-1.5 rounded-full ${selectedInstance.state === "ready" ? "bg-emerald-400" : "bg-zinc-400"}`}
-                />
-                {healthLabels[selectedInstance.state]}
-              </span>
-            ) : null}
-          </header>
+        <section aria-label={entry ? `${entry.label} connection` : "Connection details"} className="min-w-0">
+          {entry ? (
+            <>
+              <header className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                <h3 className="flex items-center gap-2 text-base font-semibold">
+                  <ProviderIcon providerId={entry.icon} />
+                  {entry.label}
+                </h3>
+                {selectedInstance ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-md border ui-muted-divider px-2 py-1 text-xs text-zinc-300">
+                    <span
+                      aria-hidden="true"
+                      className={`size-1.5 rounded-full ${selectedInstance.state === "ready" ? "bg-emerald-400" : "bg-zinc-400"}`}
+                    />
+                    {healthLabels[selectedInstance.state]}
+                  </span>
+                ) : null}
+              </header>
 
-          {selectedInstance && client ? (
-            <HarnessConnectionDetails
-              key={selectedInstance.instanceId}
-              instance={selectedInstance}
-              client={client}
-              locked={!active || locked || status.state !== "ready"}
-              onReconnect={() => {
-                if (selectedInstance.connectionId !== null)
-                  void submit({
-                    instanceId: selectedInstance.instanceId,
-                    harness: selectedInstance.harness,
-                    connectionId: selectedInstance.connectionId,
-                  });
-              }}
-            />
-          ) : (
-            <div className="grid gap-4 border-t ui-muted-divider px-5 py-4">
-              {entry.kind === "codex" ? runtimeSetup : null}
-              {!selectedHarness ? (
-                <p className="text-zinc-400">
-                  {entry.label} connections are unavailable in this build.
-                </p>
-              ) : scope && client && loadConnections ? (
-                <HarnessConnectionSetup
-                  key={selectedHarness}
-                  harness={selectedHarness}
-                  scope={scope}
-                  placement={placement}
-                  loadConnections={loadConnections}
-                  refresh={refresh}
-                  active={active}
-                  locked={locked}
-                  onConfigure={(choice) => void submit(choice)}
+              {runtimeSetup ? (
+                <div hidden={!showRuntimeSetup} className="border-t ui-muted-divider px-5 py-4">
+                  {runtimeSetup}
+                </div>
+              ) : null}
+              {selectedInstance && client ? (
+                <HarnessConnectionDetails
+                  key={selectedInstance.instanceId}
+                  instance={selectedInstance}
+                  client={client}
+                  locked={!active || locked || status.state !== "ready"}
+                  location={location}
+                  onReconnect={() => {
+                    if (selectedInstance.connectionId !== null)
+                      void submit({
+                        instanceId: selectedInstance.instanceId,
+                        harness: selectedInstance.harness,
+                        connectionId: selectedInstance.connectionId,
+                      });
+                  }}
                 />
-              ) : (
-                <p className="text-zinc-400">
-                  {scopeAvailable
-                    ? "Adding a connection is unavailable in this environment."
-                    : "Open an initialized workspace to view saved connections."}
+              ) : !showRuntimeSetup ? (
+                <p className="border-t ui-muted-divider px-5 py-4 text-zinc-400">
+                  {placement === "local" && installation.kinds.includes(entry.kind)
+                    ? "The CLI is installed. Account and model settings are managed in the CLI."
+                    : "A saved connection is required for account and runtime details."}
                 </p>
-              )}
-            </div>
+              ) : null}
+            </>
+          ) : (
+            <p className="px-5 py-4 text-zinc-400">
+              {placement === "local"
+                ? installation.state === "found"
+                ? "No supported CLI detected."
+                : "Installed coding CLIs will appear here."
+                : "Add a provider connection for this workspace."}
+            </p>
           )}
         </section>
       </div>
+      {adding && active ? (
+        <AddProviderConnectionDialog
+          location={location}
+          placement={placement}
+          codexSetupAvailable={Boolean(runtimeSetup)}
+          installed={installation.kinds}
+          scope={scope}
+          loadConnections={loadConnections}
+          refresh={refresh}
+          locked={locked}
+          submitting={setup.state === "submitting"}
+          unconfirmed={setup.state === "unconfirmed"}
+          onClose={() => setAdding(false)}
+          onOpenDetails={(chosen) => {
+            setSelection({ kind: "catalog", entry: chosen });
+            setAdding(false);
+          }}
+          onSave={(intent) => void submit(intent)}
+        />
+      ) : null}
     </section>
   );
 }

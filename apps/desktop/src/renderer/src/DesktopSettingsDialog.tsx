@@ -20,6 +20,8 @@ import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { DesktopProviderSetup } from "./DesktopProviderSetup";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
+const loadInstalledHarnesses = () => window.desktop.listInstalledHarnesses();
+
 interface Props {
   open: boolean;
   onClose: () => void;
@@ -89,10 +91,11 @@ export function DesktopSettingsDialog({
               : null
           }
           placement="local"
+          loadInstalledHarnesses={loadInstalledHarnesses}
           runtimeSetup={build.platform === "darwin" ? (
             <DesktopCodexOnboarding arch={build.arch} />
           ) : undefined}
-          active={harnessAttached && open && ready && !providerDialogVariant}
+          active={harnessAttached && open && !providerDialogVariant}
         />,
         harnessContainer,
       )}

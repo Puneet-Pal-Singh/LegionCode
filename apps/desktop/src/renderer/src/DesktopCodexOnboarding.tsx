@@ -50,9 +50,11 @@ function runtimeMessage(preparation: RuntimePreparation): string {
 }
 
 export function DesktopCodexOnboarding({ arch }: { arch: string }) {
+  const statusTitle = useId();
   const accountTitle = useId();
   const runtimeTitle = useId();
   const [status, setStatus] = useState<SignInCheck>({ state: "idle" });
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [preparation, setPreparation] = useState<RuntimePreparation>(null);
   const checking = status.state === "checking";
   const preparing = preparation === "preparing";
@@ -65,6 +67,8 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
       setStatus("codexSignIn" in result ? result.codexSignIn : { state: "unavailable" });
     } catch {
       setStatus({ state: "unavailable" });
+    } finally {
+      setCheckedAt(new Date());
     }
   }
 
@@ -79,14 +83,14 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
 
   return (
     <div className="divide-y divide-[var(--lc-color-border-subtle)] text-sm">
-      <section aria-labelledby={accountTitle} className="grid gap-3 pb-4">
+      <section aria-labelledby={statusTitle} className="grid gap-3 pb-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="grid gap-1">
-            <h3 id={accountTitle} className="font-semibold">Account</h3>
+            <h4 id={statusTitle} className="font-semibold">Status</h4>
             <p role="status" className="text-zinc-400">{signInMessage(status)}</p>
-            {"version" in status ? (
+            {checkedAt && !checking ? (
               <p className="text-xs text-zinc-400">
-                Standalone CLI <span className="font-mono">{status.version}</span>
+                Checked <time dateTime={checkedAt.toISOString()}>{checkedAt.toLocaleString()}</time>
               </p>
             ) : null}
           </div>
@@ -94,6 +98,14 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
             Check sign-in
           </button>
         </div>
+      </section>
+
+      <section aria-labelledby={accountTitle} className="grid gap-3 py-4">
+        <h4 id={accountTitle} className="font-semibold">Account</h4>
+        <dl className="grid grid-cols-[1fr_auto] gap-2 text-zinc-400">
+          <dt>Sign-in method</dt>
+          <dd>{status.state === "chatgpt" ? "ChatGPT" : status.state === "api_key" ? "API key" : status.state === "signed_out" ? "Signed out" : "Not verified"}</dd>
+        </dl>
         <details className="rounded-md border ui-muted-divider">
           <summary className="cursor-pointer px-3 py-2 font-medium">Sign in with ChatGPT using the CLI</summary>
           <p className="px-3 pb-3 text-zinc-400">
@@ -103,13 +115,10 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
         </details>
       </section>
 
-      <section aria-labelledby={runtimeTitle} className="grid gap-2 pt-4">
+      <section aria-labelledby={runtimeTitle} className="grid gap-3 pt-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="grid gap-1">
-            <h3 id={runtimeTitle} className="flex flex-wrap items-baseline gap-x-2 font-semibold">
-              Runtime
-              {hasRuntimePin ? <span className="font-mono text-xs font-normal text-zinc-400">{codexPinnedRuntimeVersion}</span> : null}
-            </h3>
+            <h4 id={runtimeTitle} className="font-semibold">Runtime</h4>
             <p role="status" className="text-zinc-400">
               {hasRuntimePin ? runtimeMessage(preparation) : "This build has no verified Codex runtime for this Mac."}
             </p>
@@ -120,6 +129,22 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
             </button>
           ) : null}
         </div>
+        <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-2 text-zinc-400">
+          <dt>Standalone binary checked</dt>
+          <dd><code className="break-all">~/.local/bin/codex</code></dd>
+          {"version" in status ? (
+            <>
+              <dt>Standalone version</dt>
+              <dd><code>{status.version}</code></dd>
+            </>
+          ) : null}
+          {hasRuntimePin ? (
+            <>
+              <dt>Managed version</dt>
+              <dd><code>{codexPinnedRuntimeVersion}</code></dd>
+            </>
+          ) : null}
+        </dl>
         <p className="text-xs text-zinc-400">Running Codex inside LegionCode is unavailable in this build.</p>
       </section>
     </div>
