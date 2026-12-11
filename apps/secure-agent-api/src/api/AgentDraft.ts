@@ -1,5 +1,5 @@
 import { getSandbox } from "@cloudflare/sandbox";
-import { AgentDraftRequestSchema, AgentDraftResultSchema } from "@repo/worker-protocol/private/agent-draft";
+import { AgentDraftRequestSchema, AgentDraftResultSchema } from "@repo/shared-types/private/agent-draft";
 import type { Env } from "../index";
 
 const unavailable = () => new Response(null, { status: 503 });

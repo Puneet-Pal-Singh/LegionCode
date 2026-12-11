@@ -3,7 +3,7 @@ import {
   HarnessGenerateRequestSchema, HarnessGenerateResponseSchema, HarnessModelsResponseSchema,
 } from "@repo/platform-protocol";
 
-// Service binding only. Never exported from the public worker protocol or SDK.
+// Service binding only. Never exported from the public protocol or SDK.
 export const AGENT_DRAFT_PATH = "/api/v1/internal/agent/draft";
 export const AgentDraftRouteSchema = z.discriminatedUnion("harness", [
   z.object({ harness: z.literal("codex"), provider: z.literal("openai") }).strict(),

@@ -16,7 +16,6 @@
     "./git": "./src/git.ts",
     "./protocol": "./src/protocol.ts",
     "./workspaces": "./src/workspaces.ts",
-    "./private/agent-draft": "./src/private/agent-draft.ts",
     "./private/execution-domain": "./src/private/execution-domain.ts"
   },
   "scripts": {

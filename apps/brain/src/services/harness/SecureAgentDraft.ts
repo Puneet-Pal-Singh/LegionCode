@@ -5,7 +5,7 @@ import type { HarnessGenerateRequest, HarnessModelsRequest } from "@repo/platfor
 import {
   AGENT_DRAFT_PATH, AgentDraftRequestSchema, AgentDraftResultSchema, AgentDraftRouteSchema,
   type AgentDraftResult,
-} from "@repo/worker-protocol/private/agent-draft";
+} from "@repo/shared-types/private/agent-draft";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../../types/ai";
 import { getProviderEncryptionConfig } from "../providers/stores/ProviderEncryptionConfig";
