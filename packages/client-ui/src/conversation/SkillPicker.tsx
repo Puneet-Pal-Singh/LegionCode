@@ -7,11 +7,10 @@ import {
 
 function useCatalog<T>(load: (() => Promise<T[]>) | undefined, session: string) {
   const [result, setResult] = useState<{ load: () => Promise<T[]>; session: string; items?: T[] }>();
+  const current = result && result.load === load && result.session === session ? result : undefined;
+  if (result && !current) setResult(undefined);
   useEffect(() => {
-    if (!load) {
-      setResult(undefined);
-      return;
-    }
+    if (!load) return;
     let active = true;
     void Promise.resolve().then(load).then(
       items => { if (active) setResult({ load, session, items }); },
@@ -19,7 +18,6 @@ function useCatalog<T>(load: (() => Promise<T[]>) | undefined, session: string) 
     );
     return () => { active = false; };
   }, [load, session]);
-  const current = result && result.load === load && result.session === session ? result : undefined;
   return { items: current?.items ?? [], loading: Boolean(load && !current), failed: Boolean(current && !current.items) };
 }
 
@@ -49,10 +47,8 @@ export function useSkillPicker(
   const open = Boolean(key && key !== dismissed &&
     (loadSkills || needsWorkspace || toolsEnabled || (token?.slash && composerCommands.length)));
 
-  useEffect(() => {
-    if (key !== dismissed && dismissed) dismiss("");
-    if (key !== navigation.key && navigation.key) navigate({ key: "", row: "" });
-  }, [key, dismissed, navigation.key]);
+  if (key !== dismissed && dismissed) dismiss("");
+  if (key !== navigation.key && navigation.key) navigate({ key: "", row: "" });
 
   const skills = useCatalog(open ? loadSkills : undefined, session);
   const tools = useCatalog(open && toolsEnabled ? loadMcpTools : undefined, session);
@@ -79,8 +75,12 @@ export function useSkillPicker(
       const delta = event.key === "ArrowDown" ? 1 : -1;
       navigate({ key, row: rows[(index + delta + rows.length) % rows.length]!.id });
     } else if (event.key === "Tab" || event.key === "Enter") {
-      if (rows[index]) select(rows[index]);
-      else if (!loading || event.key === "Tab") return false;
+      const row = rows[index];
+      if (!row && (!loading || event.key === "Tab")) return false;
+      // Keep fast typing from selecting a tool while a better skill match
+      // is still loading. Explicitly navigated rows keep their identity.
+      const settling = loading && row?.badge !== "Command" && navigation.key !== key;
+      if (row && !event.repeat && !settling) select(row);
     } else return false;
     event.preventDefault();
     event.stopPropagation();
@@ -115,7 +115,7 @@ export function useSkillPicker(
             );
           })}
         </div>
-        {(unavailable || showWorkspaceHint || !rows.length) && <div role="status" className="px-2.5 py-2 text-xs text-zinc-400">
+        {(unavailable || showWorkspaceHint || loading || !rows.length) && <div role="status" className="px-2.5 py-2 text-xs text-zinc-400">
           {unavailable ? unavailable + " unavailable" : loading ? "Loading suggestions…"
             : showWorkspaceHint ? "Open a local workspace to choose skills." : "No matching suggestions"}
         </div>}
