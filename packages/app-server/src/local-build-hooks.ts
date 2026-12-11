@@ -49,12 +49,14 @@ export function createLocalBuildHooks(
     backendId: "local_desktop", selectedMode: run.mode, prompt: userMessage.content.text,
     includeTurnContent: !!target,
     async loadRegistry() {
-      return new HookRegistry([...plugins, ...definitions.filter(row => row.source === "user")]);
+      // Plugin registrations only come from the trusted host connection.
+      const configured = definitions.filter(row => row.source === "user" || row.source === "project");
+      return new HookRegistry([...plugins, ...configured]);
     },
     executor: {
       async execute(input) {
         const { definition, request, signal } = input;
-        if (definition.source === "user") return observers.execute(input);
+        if (definition.source !== "plugin") return observers.execute(input);
         if (!target) throw new Error("Missing local hook target.");
         const name = definition.eventName;
         const result = { status: "continue", userVisibleMessage: null, modelContextAdditions: [], auditMetadata: {} };
@@ -74,7 +76,7 @@ export function createLocalBuildHooks(
         throw new Error("Unsupported local integration event.");
       },
       async cleanup(input) {
-        if (input.definition.source === "user") return observers.cleanup(input);
+        if (input.definition.source !== "plugin") return observers.cleanup(input);
         await target?.drain();
       },
     },
