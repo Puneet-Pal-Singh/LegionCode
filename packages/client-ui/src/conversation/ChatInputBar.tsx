@@ -227,7 +227,7 @@ function ChatInputBarView({
     : hasImageAttachments && !attachmentsAvailable
       ? attachmentsUnavailableReason
       : undefined;
-  const submissionAvailable = !submissionUnavailableReason &&
+  const submissionAvailable = !imageDraft.isReading && !submissionUnavailableReason &&
     (attachmentsAvailable || !hasImageAttachments);
   const canSubmit = submissionAvailable && (hasInput || hasReviewComments || hasImageAttachments || Boolean(draftContext));
   const shouldShowStop = canStop && onStop !== undefined;
@@ -275,7 +275,7 @@ function ChatInputBarView({
     : [];
   useEffect(() => { onFileMentionQueryChange?.(!isHidden && shouldShowFilePicker ? activeMention?.query ?? null : null); }, [isHidden, shouldShowFilePicker, activeMention?.query, onFileMentionQueryChange]);
   const canCompactContext =
-    Boolean(onCompact) &&
+    Boolean(onCompact) && !hasImageAttachments && !imageDraft.isReading &&
     contextBudget !== null &&
     contextBudget.utilizationPercent >= contextBudget.warningThresholdPercent;
   const shouldShowCompactCommand =
@@ -410,7 +410,7 @@ function ChatInputBarView({
   };
 
   const submitComposer = async (delivery?: ComposerDelivery) => {
-    if (!submissionAvailable) return;
+    if (!submissionAvailable || !imageDraft.canDetach()) return;
     if (followUpRequest.current || (delivery && !onFollowUpSubmit)) return;
     if (hasImageAttachments && hasReviewComments) {
       imageDraft.reportError(
@@ -716,7 +716,10 @@ function ChatInputBarView({
           onDragLeave={imageDraft.handleDragLeave}
           onDrop={(event) => {
             if (attachmentsAvailable) imageDraft.handleDrop(event);
-            else if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+            else if (event.dataTransfer.types.includes("Files")) {
+              event.preventDefault();
+              imageDraft.reportError(attachmentsUnavailableReason ?? "Image attachments are unavailable.");
+            }
           }}
           className={`
             ui-control-surface composer-surface relative
@@ -820,7 +823,13 @@ function ChatInputBarView({
               );
               setDismissedMentionKey(null);
             }}
-            onPaste={attachmentsAvailable ? imageDraft.handlePaste : undefined}
+            onPaste={(event) => {
+              if (attachmentsAvailable) imageDraft.handlePaste(event);
+              else if (Array.from(event.clipboardData.files).some((file) => file.type.startsWith("image/"))) {
+                event.preventDefault();
+                imageDraft.reportError(attachmentsUnavailableReason ?? "Image attachments are unavailable.");
+              }
+            }}
             onKeyDown={handleKeyDown}
             onFocus={() => setIsFocused(true)}
             onBlur={() => setIsFocused(false)}
@@ -854,9 +863,16 @@ function ChatInputBarView({
             </div>
           ) : null}
 
+          {imageDraft.isReading && (
+            <p role="status" className="mt-2 text-xs text-zinc-400">Preparing images…</p>
+          )}
           {imageDraft.error ? (
-            <div className="ui-control-surface mt-3 px-3 py-2 text-xs text-amber-100">
-              {imageDraft.error}
+            <div role="alert" className="mt-2 flex items-center gap-2 text-xs text-amber-200">
+              <span className="min-w-0 break-words">{imageDraft.error}</span>
+              <button type="button" className="shrink-0 rounded p-1 hover:bg-white/10"
+                aria-label="Dismiss attachment notice" onClick={() => imageDraft.reportError(null)}>
+                <X size={14} />
+              </button>
             </div>
           ) : null}
 
@@ -872,7 +888,9 @@ function ChatInputBarView({
                 mode={mode}
                 availableModes={availableModes}
                 attachmentsAvailable={attachmentsAvailable}
-                disabled={isComposerActiveRun || isHidden}
+                attachmentsUnavailableReason={attachmentsUnavailableReason}
+                disabled={isHidden || (isComposerActiveRun && !onFollowUpSubmit)}
+                modeLocked={isComposerActiveRun}
                 onModeChange={onModeChange ? handleModeChange : undefined}
                 onAttachImages={() => { if (attachmentsAvailable) imageInputRef.current?.click(); }}
                 onAddRepositoryContext={insertMentionTrigger}

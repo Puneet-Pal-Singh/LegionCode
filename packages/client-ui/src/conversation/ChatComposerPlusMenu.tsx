@@ -22,6 +22,8 @@ interface ChatComposerPlusMenuProps {
   availableModes?: readonly RunMode[];
   disabled?: boolean;
   attachmentsAvailable?: boolean;
+  attachmentsUnavailableReason?: string;
+  modeLocked?: boolean;
   onAttachImages: () => void;
   onAddRepositoryContext: () => void;
   onOpenToolSettings?: OpenToolSettings;
@@ -33,6 +35,8 @@ export function ChatComposerPlusMenu({
   availableModes,
   disabled = false,
   attachmentsAvailable = true,
+  attachmentsUnavailableReason,
+  modeLocked = false,
   onAttachImages,
   onAddRepositoryContext,
   onOpenToolSettings,
@@ -139,7 +143,7 @@ export function ChatComposerPlusMenu({
 
   const isPlanMode = mode === "plan";
   const canToggleMode =
-    !disabled &&
+    !disabled && !modeLocked &&
     Boolean(onModeChange) &&
     (!availableModes || availableModes.includes(isPlanMode ? "build" : "plan"));
 
@@ -177,7 +181,7 @@ export function ChatComposerPlusMenu({
                 title={
                   attachmentsAvailable
                     ? undefined
-                    : "Image attachments are unavailable in this environment"
+                    : attachmentsUnavailableReason ?? "Image attachments are unavailable in this environment"
                 }
                 onClick={() => {
                   if (disabled || !attachmentsAvailable) {
@@ -191,6 +195,9 @@ export function ChatComposerPlusMenu({
                 <ImagePlus size={16} className="text-zinc-400" />
                 Attach images
               </button>
+              {!attachmentsAvailable && attachmentsUnavailableReason && (
+                <p className="mb-1 px-3 pb-1 pl-10 text-xs leading-4 text-zinc-400">{attachmentsUnavailableReason}</p>
+              )}
 
               <button
                 type="button"

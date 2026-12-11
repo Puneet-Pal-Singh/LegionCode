@@ -242,7 +242,7 @@ function SelectedConversation({
             ? "Load the latest saved conversation before changing projects."
             : undefined);
   const projectChangeReason = workspaceControlsReason ??
-    (draft.value.input.length > 0 || imageDraft.attachments.length > 0
+    (draft.value.input.length > 0 || imageDraft.attachments.length > 0 || imageDraft.isReading
       ? "Send or clear your draft before changing projects."
       : undefined);
   const projectChoice = useRef({ reason: projectChangeReason, onProjectClick });

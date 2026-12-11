@@ -346,7 +346,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
     )
       return;
     const latest = threads.find((thread) => thread.status !== "archived");
-    if (latest && !drafts.hasUnboundDraft && !browserDrafts.draft.entries.length && !imageDraft.attachments.length && !newDraftRequested) {
+    if (latest && !drafts.hasUnboundDraft && !browserDrafts.draft.entries.length && !imageDraft.attachments.length && !imageDraft.isReading && !newDraftRequested) {
       setSelectedThread(latest);
       return;
     }
@@ -367,6 +367,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
     drafts.hasUnboundDraft,
     browserDrafts.draft.entries.length,
     imageDraft.attachments.length,
+    imageDraft.isReading,
     newDraftRequested,
     pendingThreadSelections,
     projects.intent,
