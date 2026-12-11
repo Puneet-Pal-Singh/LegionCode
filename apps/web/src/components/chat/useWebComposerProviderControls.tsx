@@ -36,6 +36,7 @@ export function useWebComposerProviderControls({
     status,
     error: providerStoreError,
     selectedProviderId,
+    selectedCredentialId,
     selectedModelId,
     axisQuota,
     selectedModelView,
@@ -143,10 +144,9 @@ export function useWebComposerProviderControls({
             // Model selection is scoped to the next turn. The current
             // run was already admitted with its own model and must not
             // be interrupted or rewritten when the picker changes.
-            const credential = findCredentialByProviderId(
-              credentials,
-              providerId,
-            );
+            const credential = credentials.find(item =>
+              item.providerId === providerId && item.credentialId === selectedCredentialId
+            ) ?? findCredentialByProviderId(credentials, providerId);
             if (!credential) {
               dispatchOpenSettingsDialog("connect");
               return "close";

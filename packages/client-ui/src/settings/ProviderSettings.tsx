@@ -101,13 +101,18 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
         return <div className="lc-catalog-row" key={key}>
           <ProviderIcon providerId={id} />
           <div className="lc-connection-label"><strong>{label}</strong>
-            <small>{[credential.label, credential.keyFingerprint, credential.status || "API key"].filter(Boolean).join(" · ")}</small></div>
+            <small>{[credential.label, credential.keyFingerprint, cloud ? "Cloud key" : "Device key",
+              provider.selectedProviderId === id && (!credential.credentialId || provider.selectedCredentialId === credential.credentialId)
+                ? "Selected" : null].filter(Boolean).join(" · ")}</small></div>
           {confirm === key ? <>
             <span>Remove this key?</span>
             <button type="button" className="lc-key-action" onClick={() => setConfirm(undefined)}>Cancel</button>
             <button type="button" className="lc-key-action lc-remove" onClick={() => void change(
               () => provider.disconnectCredential(credential), label + " key removed.")}>Remove key</button>
           </> : <>
+            {cloud && !provider.credentialValidationUnavailableReason &&
+              <button type="button" className="lc-key-action" disabled={pending} onClick={() => void change(
+                () => provider.validateCredential(credential, "format"), label + " key format checked.")}>Check format</button>}
             <button type="button" className="lc-key-action" disabled={pending} onClick={() => onModels(id)}>Manage models</button>
             <button type="button" className="lc-key-action" disabled={pending} onClick={() => setConfirm(key)}>Disconnect</button>
           </>}

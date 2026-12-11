@@ -76,6 +76,7 @@ export function SettingsDialog({
         harnessContainer,
       )}
       <SharedSettingsDialog
+        key={JSON.stringify([harnessAccountId, workspaceId])}
         isOpen={isOpen}
         onClose={onClose}
         initialSection={initialSection}

@@ -114,6 +114,7 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     </p>
   ), container);
   return <>{agents}<SharedSettingsDialog
+    key={JSON.stringify([accountKey, workspaceId])}
     isOpen={isOpen}
     onClose={onClose}
     initialSection={initialSection}
