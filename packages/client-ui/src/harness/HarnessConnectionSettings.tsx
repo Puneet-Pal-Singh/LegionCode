@@ -241,7 +241,7 @@ function ScopedSettings({
   const LocationIcon = placement === "local" ? Laptop : Cloud;
 
   return (
-    <section className="lc-provider-connections grid gap-4 text-sm" aria-label="Coding harnesses">
+    <section className="lc-provider-connections @container grid gap-4 text-sm" aria-label="Coding harnesses">
       {loadInstalledHarnesses && installation.state === "checking" ? (
         <p role="status" className="text-zinc-400">Checking for installed CLIs…</p>
       ) : null}
@@ -269,8 +269,8 @@ function ScopedSettings({
         </div>
       ) : null}
 
-      <div className="grid ui-surface-section overflow-hidden lg:grid-cols-[minmax(12rem,0.82fr)_minmax(0,2fr)]">
-        <nav aria-label="Choose a connection" className="min-w-0 border-b ui-muted-divider lg:border-r lg:border-b-0">
+      <div className="grid ui-surface-section overflow-hidden @[35rem]:grid-cols-[minmax(10.5rem,0.8fr)_minmax(0,2fr)]">
+        <nav aria-label="Choose a connection" className="min-w-0 border-b ui-muted-divider @[35rem]:border-r @[35rem]:border-b-0">
           <div className="flex min-h-12 items-center justify-between gap-2 border-b ui-muted-divider px-3.5">
             <span className="inline-flex min-w-0 items-center gap-2 text-sm text-zinc-400">
               <LocationIcon size={14} aria-hidden="true" className="shrink-0" />
@@ -329,7 +329,7 @@ function ScopedSettings({
           </button>
         </nav>
 
-        <section key={entry?.kind} aria-label={entry ? `${entry.label} connection` : "Connection details"} className="min-w-0 lg:max-h-[min(74vh,48rem)] lg:overflow-y-auto lg:overscroll-contain">
+        <section key={entry?.kind} aria-label={entry ? `${entry.label} connection` : "Connection details"} className="min-w-0 max-h-[min(74vh,48rem)] overflow-y-auto overscroll-contain">
           {entry ? (
             <>
               <header className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b ui-muted-divider px-4 py-3 sm:px-6">

@@ -9,6 +9,7 @@ type Catalog = Awaited<ReturnType<typeof window.desktop.localProviderCatalog>>;
 type Entry = {
   profile?: ProfileSnapshot;
   catalog?: Catalog;
+  checkedAt?: number;
   loading?: boolean;
   error?: string;
 };
@@ -35,6 +36,14 @@ export function refreshProfile(
   force = false,
 ): Promise<void> {
   if (!force && pending.has(kind)) return pending.get(kind)!;
+  const current = entries[kind];
+  if (
+    !force &&
+    current?.checkedAt &&
+    Date.now() - current.checkedAt < 30_000 &&
+    !current.catalog?.error
+  )
+    return Promise.resolve();
   const generation = ++generations[kind];
   update(kind, { loading: true, error: undefined });
   const read = Promise.all([
@@ -43,7 +52,12 @@ export function refreshProfile(
   ])
     .then(([profile, catalog]) => {
       if (generation === generations[kind])
-        update(kind, { profile, catalog, loading: false });
+        update(kind, {
+          profile,
+          catalog,
+          checkedAt: Date.now(),
+          loading: false,
+        });
     })
     .catch(() => {
       if (generation === generations[kind])
