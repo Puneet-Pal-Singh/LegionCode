@@ -63,7 +63,7 @@ export function SubagentActivity({ agents }: { agents: readonly Subagent[] }) {
         <span className="ml-1 min-w-0 truncate" role="status">{summary}</span>
         {expanded ? <ChevronDown size={14} className="shrink-0" /> : <ChevronRight size={14} className="shrink-0" />}
       </button>
-      <div id={id} hidden={!expanded} className="ml-2 mt-2 border-l border-white/10 pl-4">
+      <div id={id} hidden={!expanded} className="ml-2 mt-2 border-l border-[var(--lc-color-border)] pl-4">
         {events.map(({ agent, status }) => (
           <div key={agent.id + status} className="flex items-center gap-1">
             <button type="button" aria-label={"Open " + agent.title + " subagent, " + statusLabels[status]}

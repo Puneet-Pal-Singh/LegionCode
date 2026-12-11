@@ -39,6 +39,34 @@ function age(agent: Subagent, now: number) {
     title={new Date(date).toLocaleString()}>{live ? elapsed : seconds < 60 ? "just now" : elapsed + " ago"}</time>;
 }
 
+function Conversation({ agent, visible }: { agent: Subagent; visible: boolean }) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const area = viewport.current;
+    const messages = content.current;
+    if (!visible || !area || !messages) return;
+    const scrollToLatest = () => {
+      if (follow.current) area.scrollTop = area.scrollHeight;
+    };
+    const resize = new ResizeObserver(scrollToLatest);
+    resize.observe(messages);
+    resize.observe(area);
+    scrollToLatest();
+    return () => resize.disconnect();
+  }, [visible]);
+
+  return (
+    <div ref={viewport} className="min-h-0 flex-1 overflow-y-auto" onScroll={(event) => {
+      const area = event.currentTarget;
+      follow.current = area.scrollHeight - area.clientHeight - area.scrollTop < 40;
+    }}>
+      <div ref={content} className="mx-auto max-w-4xl px-5 py-4">{agent.detail}</div>
+    </div>
+  );
+}
+
 export function SubagentPanel({ visible }: { visible: boolean }) {
   const workspace = useSubagentWorkspace();
   const agents = workspace?.agents ?? [];
@@ -47,7 +75,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   const other = agents.filter((agent) => agent.status !== "working" && agent.status !== "completed");
   const current = agents.find((agent) => agent.id === workspace?.selected);
   const [more, setMore] = useState(false);
-  const now = useWorkflowClock(!visible || !!current || !active.length);
+  const now = useWorkflowClock(!visible || !!current || !agents.length, active.length ? 1_000 : 60_000);
   const heading = useRef<HTMLHeadingElement>(null);
   const lastRow = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
@@ -102,7 +130,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         </div>
       </div>
       {current && <>
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-white/[0.08] px-3">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-[var(--lc-color-border)] px-3">
           <button type="button" aria-label="Back to subagents" title="Back to subagents" onClick={workspace?.back}
             className="grid size-7 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-white">
             <ArrowLeft size={16} />
@@ -113,9 +141,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           {model && <span title={model} className="max-w-[42%] truncate text-xs text-zinc-400">{model}</span>}
           <StopSubagent agent={current} />
         </header>
-        <div key={current.id} className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-4xl px-5 py-4">{current.detail}</div>
-        </div>
+        <Conversation key={current.id} agent={current} visible={visible} />
       </>}
     </div>
   );

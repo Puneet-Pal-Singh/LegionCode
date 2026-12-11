@@ -59,7 +59,9 @@ export function SubagentWorkspace({ scope, show, children }: {
       if (registration.scope !== scope) continue;
       for (const agent of registration.group) unique.set(agent.id, agent);
     }
-    return [...unique.values()].sort((a, b) => (b.started ?? "").localeCompare(a.started ?? ""));
+    return [...unique.values()].sort((a, b) =>
+      (b.ended ?? b.started ?? "").localeCompare(a.ended ?? a.started ?? ""),
+    );
   }, [scope, groups]);
   const value = useMemo<Directory>(() => ({
     agents,

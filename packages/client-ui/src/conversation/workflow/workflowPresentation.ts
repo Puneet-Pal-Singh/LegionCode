@@ -4,14 +4,15 @@ import {
   type WorkflowItem,
 } from "@legioncode/sdk";
 
-export function useWorkflowClock(settled: boolean): number {
+export function useWorkflowClock(settled: boolean, intervalMs = 1_000): number {
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     if (settled) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
     return () => window.clearInterval(timer);
-  }, [settled]);
+  }, [settled, intervalMs]);
 
   return now;
 }
