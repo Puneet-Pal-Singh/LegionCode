@@ -54,7 +54,7 @@ export interface DesktopComposerProps {
   layout?: "hero" | "docked";
   isHidden?: boolean;
   showNativeRoute?: boolean;
-  recoveredPrompt?: { clientRequestId: string; prompt: string } | null;
+  recoveredPrompt?: { clientRequestId: string; prompt: string; imageIds: readonly string[] } | null;
   viewActive?: boolean;
   submissionUnavailableReason?: string;
   onSubmit?: (
@@ -65,6 +65,7 @@ export interface DesktopComposerProps {
     >,
     images?: LocalTurnStartParams["images"],
     delivery?: ComposerDelivery,
+    draftImageIds?: readonly string[],
   ) => Promise<boolean>;
   canFollowUp?: boolean;
   onStop?: () => Promise<void>;
@@ -135,13 +136,16 @@ function ThreadComposer({
   const preferences = useComposerPreferences();
   const scopeReady = Boolean(client && providerReady && workspaceId && grantedAt && threadId);
   const updateDraft = draft.update;
+  const removeImage = imageDraft?.remove;
+  const handledRecovery = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (recoveredPrompt) {
-      updateDraft((current) => current.input === recoveredPrompt.prompt
-        ? { ...current, input: "" }
-        : current);
-    }
-  }, [recoveredPrompt, updateDraft]);
+    if (!recoveredPrompt || handledRecovery.current === recoveredPrompt.clientRequestId) return;
+    handledRecovery.current = recoveredPrompt.clientRequestId;
+    updateDraft((current) => current.input === recoveredPrompt.prompt
+      ? { ...current, input: "" }
+      : current);
+    for (const id of recoveredPrompt.imageIds) removeImage?.(id);
+  }, [recoveredPrompt, updateDraft, removeImage]);
   const initialMode = initialConfiguration?.mode ?? (configurationOptions
     ? configurationOptions.modes.includes("build") ? "build" : "plan"
     : undefined);
@@ -287,6 +291,7 @@ function ThreadComposer({
         expectedSelection,
         images,
         delivery,
+        attachments?.imageAttachments.map((attachment) => attachment.id),
       );
       if (accepted) {
         updateDraft((current) => editVersion.current === version && current.input === prompt ? { ...current, input: "" } : current);

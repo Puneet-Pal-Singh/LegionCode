@@ -429,14 +429,14 @@ function SelectedConversation({
               providerReady={providerReady}
               busy={execution.available && conversation.executionActive}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={(prompt, configuration, provider, images, delivery) => {
+              onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
                 if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
                 return conversation.submit(prompt, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: agent.selection.selection,
-                }, images, beforeSideSend);
+                }, images, beforeSideSend, draftImageIds);
               }}
               onStop={
                 !isApprovalVisible && conversation.canStop

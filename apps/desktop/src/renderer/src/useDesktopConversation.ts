@@ -12,7 +12,7 @@ import {
   type LocalThreadHistoryMessagesContinuation,
 } from "@legioncode/sdk";
 import { useConversationTurnLifecycle } from "@legioncode/client-ui";
-import type { EventCursor, Thread, TurnAdmission } from "@repo/platform-protocol";
+import { ChatImageAttachmentRefSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { readDesktopHistoryWindow, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
@@ -54,7 +54,12 @@ export function useDesktopConversation(
   const loadedScope = useRef({ client, workspaceId: thread.workspaceId, threadId: thread.id });
   const scopeMatches = loadedScope.current.client === client && loadedScope.current.workspaceId === thread.workspaceId && loadedScope.current.threadId === thread.id;
   const pendingRequest = useRef<LocalTurnStartParams | null>(null);
-  const [recoveredPrompt, setRecoveredPrompt] = useState<Pick<LocalTurnStartParams, "clientRequestId" | "prompt"> | null>(null);
+  // Draft IDs stay local. A history receipt can arrive after an unconfirmed
+  // send restored its attachments alongside new files in the same composer.
+  const pendingImageIds = useRef<readonly string[]>([]);
+  const [recoveredPrompt, setRecoveredPrompt] = useState<{
+    clientRequestId: string; prompt: string; imageIds: readonly string[];
+  } | null>(null);
   const commandPending = useRef(false);
   const admittedDelivery = useRef<{
     client: AppServerClient;
@@ -124,7 +129,7 @@ export function useDesktopConversation(
       if (pending && receipt) {
         assertReceiptMatchesPrompt(receipt, pending);
         pendingRequest.current = null;
-        setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt });
+        setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt, imageIds: pendingImageIds.current });
         setError(null);
       }
       const visibleTurnIds = new Set<string>(history.map((item) => item.turn.id));
@@ -236,6 +241,7 @@ export function useDesktopConversation(
     harnessSelection: NonNullable<LocalTurnStartParams["harnessSelection"]>,
     images?: LocalTurnStartParams["images"],
     beforeSideSend?: () => Promise<boolean>,
+    draftImageIds: readonly string[] = [],
   ): Promise<boolean> {
     const controller = scope.current;
     if (
@@ -292,6 +298,7 @@ export function useDesktopConversation(
     // must never result in a duplicate send in the side conversation.
     if (beforeSideSend && !retryingUnconfirmedRequest && !await beforeSideSend()) return false;
     const request = pendingRequest.current ?? params.data;
+    if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
     pendingRequest.current = request;
     commandPending.current = true;
     setDelivering(true);
@@ -370,12 +377,18 @@ export function useDesktopConversation(
           if (operationCode === "local_credential_binding_unavailable") {
             throw new Error("Open provider setup to unlock or reconnect the selected provider, then retry your draft.");
           }
+          if (operationCode === "local_image_model_unsupported") {
+            throw new Error("This conversation includes images. Choose a model that accepts images and retry.");
+          }
+          if (operationCode === "local_image_unavailable") {
+            throw new Error("An image in this conversation could not be loaded. Check project access and retry.");
+          }
           throw new Error(
             operationCode === "local_provider_selection_changed"
               ? "The selected model changed before delivery. Select your model again and retry your kept draft."
               : operationCode === "local_model_unavailable" || operationCode === "local_provider_discovery_unavailable"
               ? "The selected model is unavailable. Open provider setup, choose an available model, then retry your kept draft."
-              : "The runtime could not accept these images. Check the attachments and selected model, then retry your kept draft.",
+              : "An image could not be processed. Remove it or export it again and retry.",
           );
         }
         if (
@@ -519,4 +532,10 @@ function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurn
       admission.run.modelId !== request.expectedSelection?.modelId) {
     throw new Error("Saved admission does not match the submitted prompt and route");
   }
+  const sent = request.images ?? [];
+  const images = ChatImageAttachmentRefSchema.array().safeParse(admission.userMessage.content.images ?? []);
+  if (!images.success || images.data.length !== sent.length || images.data.some((image, index) => {
+    const original = sent[index]!;
+    return image.name !== original.name || image.mediaType !== original.mediaType;
+  })) throw new Error("Saved images do not match the submitted attachments");
 }
