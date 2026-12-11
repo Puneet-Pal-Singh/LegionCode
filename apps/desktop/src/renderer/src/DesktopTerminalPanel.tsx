@@ -1,7 +1,7 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { useEffect, useRef, useState } from "react";
-import { harnessLabels } from "@legioncode/client-ui";
+import { harnessLabels, readDevicePreferences, useDevicePreferences } from "@legioncode/client-ui";
 import type { HarnessKind, LocalWorkspaceGrant } from "@repo/platform-protocol";
 import "@xterm/xterm/css/xterm.css";
 import { TERMINAL_CHUNK_SIZE } from "../../shared/desktop-terminal";
@@ -66,23 +66,38 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string | null>("Starting terminal…");
   const { workspaceId, grantedAt } = workspace;
+  const { cursorBlink, cursorStyle, terminalSize } = useDevicePreferences();
+  const live = useRef<{ terminal: Terminal; fit: FitAddon } | null>(null);
+
+  // Refit the existing emulator without restarting the shell or its agent.
+  useEffect(() => {
+    if (!live.current) return;
+    const { terminal, fit } = live.current;
+    terminal.options.cursorBlink = cursorBlink;
+    terminal.options.cursorStyle = cursorStyle;
+    terminal.options.fontSize = terminalSize === "default" ? 13 : Number(terminalSize);
+    if (container.current?.clientWidth && container.current.clientHeight) fit.fit();
+  }, [cursorBlink, cursorStyle, terminalSize]);
 
   useEffect(() => {
     const host = container.current;
     if (!host) return;
     const id = crypto.randomUUID();
     const background = getComputedStyle(host).getPropertyValue("--desktop-terminal-bg").trim();
+    const preferences = readDevicePreferences();
     const terminal = new Terminal({
-      scrollback: 5000,
-      fontSize: 13,
+      scrollback: preferences.scrollback === "default" ? 5000 : Number(preferences.scrollback),
+      fontSize: preferences.terminalSize === "default" ? 13 : Number(preferences.terminalSize),
       fontFamily: '"SF Mono", Menlo, Consolas, monospace',
       lineHeight: 1.2,
-      cursorBlink: true,
+      cursorBlink: preferences.cursorBlink,
+      cursorStyle: preferences.cursorStyle,
       theme: { ...terminalPalette, background, cursorAccent: background },
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
+    live.current = { terminal, fit };
     const releaseStyles = terminal.element && adoptTerminalStyles(terminal.element);
     let started = false;
     let ready = false;
@@ -156,6 +171,7 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
       unsubscribe();
       input.dispose();
       dimensions.dispose();
+      live.current = null;
       terminal.dispose();
       releaseStyles?.();
       if (started) void window.desktop.terminal({ operation: "close", id }).catch(() => {});
