@@ -296,6 +296,7 @@ function ChatInputBarView({
     contextBudget !== null &&
     contextBudget.utilizationPercent >= contextBudget.warningThresholdPercent;
   const shouldShowCompactCommand =
+    !composerCommands?.some(c => c.name === "compact") &&
     canCompactContext &&
     !shouldShowFilePicker &&
     input.trimStart().startsWith("/") &&
