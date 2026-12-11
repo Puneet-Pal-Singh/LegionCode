@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import {
-  Image as ImageIcon,
   Play,
   Trash2,
 } from "lucide-react";
@@ -9,6 +8,7 @@ import type {
   ThreadInputReceipt,
 } from "@legioncode/sdk";
 
+import { ChatImageGallery } from "../ChatImageGallery.js";
 import { QueueIcon, QueueSteerButton, queueButton } from "./QueueControls.js";
 import { QueueActionsMenu } from "./QueueActionsMenu.js";
 
@@ -155,9 +155,12 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
       <ol className="max-h-[min(28vh,10rem)] space-y-0 overflow-y-auto overscroll-contain">
         {items.map((item) => {
           const image = item.mediaRefs[0];
-          const imageSource = image
-            ? props.resolveImageSource?.(image.attachmentId)
-            : undefined;
+          const previews = item.mediaRefs.map((ref) => ({
+            ...ref,
+            id: ref.attachmentId,
+            src: props.resolveImageSource?.(ref.attachmentId),
+            sourceId: props.resolveImageSourceId?.(ref.attachmentId),
+          }));
           const canEditOrRemove =
             item.state === "pending" && item.delivery === "queue";
           const editVersionChanged =
@@ -190,6 +193,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
             >
               {editing?.itemId === item.itemId ? (
                 <div className="flex min-w-0 flex-1 flex-col gap-2 py-1">
+                  <ChatImageGallery compact images={previews} />
                   {editVersionChanged && canEditOrRemove ? (
                     <div role="status" className="w-full rounded-lg border border-amber-400/20 bg-amber-400/5 p-2 text-xs text-amber-100">
                       <p>This queued message changed. Review the latest text before saving your draft.</p>
@@ -256,25 +260,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
               ) : (
                 <>
                   <span className="text-[var(--lc-color-text-tertiary)]"><QueueIcon /></span>
-                  {image ? (
-                    imageSource ? (
-                      <img
-                        data-chat-image-source={props.resolveImageSourceId?.(image.attachmentId)}
-                        src={imageSource}
-                        alt={image.name}
-                        className="size-[28px] shrink-0 rounded-md border border-zinc-700/80 object-cover"
-                      />
-                    ) : (
-                      <span
-                        data-chat-image-source={props.resolveImageSourceId?.(image.attachmentId)}
-                        aria-label={`Image attachment: ${image.name}`}
-                        role="img"
-                        className="flex size-[28px] shrink-0 items-center justify-center rounded-md border border-zinc-700/80 bg-zinc-900 text-zinc-500"
-                      >
-                        <ImageIcon size={15} aria-hidden="true" />
-                      </span>
-                    )
-                  ) : null}
+                  <ChatImageGallery compact images={previews} />
                   <div className="min-w-0 flex-1 py-0.5">
                     <p
                       className="truncate text-base leading-5"
