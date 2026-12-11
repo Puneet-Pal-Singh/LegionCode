@@ -41,6 +41,7 @@ interface Props {
   active?: boolean;
   onThreadsChanged?: () => void;
   openSideChat?: OpenSideChat;
+  beforeSideSend?: () => Promise<boolean>;
   onPlacementChange?: (placement: "local" | "cloud") => void;
   client: AppServerClient;
   thread: Thread;
@@ -84,7 +85,7 @@ export function DesktopConversation(props: Props) {
 }
 
 function ConversationPair(props: Props) {
-  const { open, side, close, imageDraft } = useQueueSideChat(props);
+  const { open, side, close, imageDraft, beforeSend, moving } = useQueueSideChat(props);
   const [hidden, setHidden] = useState(false);
   const visible = Boolean(side && !hidden);
   return (
@@ -109,13 +110,18 @@ function ConversationPair(props: Props) {
                 className="rounded-full px-3 py-1 text-zinc-400 hover:bg-white/10 hover:text-white">
                 Hide
               </button>
-              <button type="button" onClick={close}
+              <button type="button" disabled={moving} onClick={close}
                 className="rounded-full px-3 py-1 text-zinc-400 hover:bg-white/10 hover:text-white">
                 Close
               </button>
             </div>
           </div>
-          <SelectedConversation {...props} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
+          {beforeSend && (
+            <p role="status" className="px-5 pb-2 text-xs leading-5 text-[var(--lc-color-text-secondary)]">
+              This message stays in the original queue until you send it here. It may start there first.
+            </p>
+          )}
+          <SelectedConversation {...props} beforeSideSend={beforeSend} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
             draftHandoff={side.handoff} browserDraft={undefined}
             onPlacementChange={undefined} onProjectClick={undefined} onReviewTurn={undefined}
             onLatestReviewTurn={undefined} onAdmissionConfirmed={props.onThreadsChanged} />
@@ -128,6 +134,7 @@ function ConversationPair(props: Props) {
 function SelectedConversation({
   active = true,
   openSideChat,
+  beforeSideSend,
   onPlacementChange,
   client,
   thread,
@@ -431,7 +438,7 @@ function SelectedConversation({
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: agent.selection.selection,
-                }, images);
+                }, images, beforeSideSend);
               }}
               onStop={
                 !isApprovalVisible && conversation.canStop

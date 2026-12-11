@@ -206,6 +206,7 @@ export function useDesktopConversation(
         return;
       }
       setBody({ messages: page.messages, window: page.window });
+      setHistoryError(null);
     }).catch((error: unknown) => {
       if (controller.signal.aborted || owner !== scope.current || owner?.signal.aborted) return;
       setHistoryError(error instanceof Error ? error.message : "Could not refresh messages.");
@@ -220,6 +221,7 @@ export function useDesktopConversation(
     expectedSelection: NonNullable<Awaited<ReturnType<AppServerClient["getProviderSelection"]>>>,
     harnessSelection: NonNullable<LocalTurnStartParams["harnessSelection"]>,
     images?: LocalTurnStartParams["images"],
+    beforeSideSend?: () => Promise<boolean>,
   ): Promise<boolean> {
     const controller = scope.current;
     if (
@@ -272,6 +274,9 @@ export function useDesktopConversation(
       );
       return false;
     }
+    // Validate before releasing the source. A changed or already started item
+    // must never result in a duplicate send in the side conversation.
+    if (beforeSideSend && !retryingUnconfirmedRequest && !await beforeSideSend()) return false;
     const request = pendingRequest.current ?? params.data;
     pendingRequest.current = request;
     commandPending.current = true;

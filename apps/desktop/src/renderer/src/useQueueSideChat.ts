@@ -9,10 +9,11 @@ interface SideChat {
   thread: Thread;
   handoff: DesktopComposerDraftHandoff;
   images: ChatImageAttachment[];
+  releaseSource?: () => Promise<boolean>;
 }
 
-/** The main conversation stays mounted. Only a confirmed removal makes a
- * queued message sendable in the new thread. Opening never invokes the model. */
+/** Opening is a preview. Keep the original in the durable queue until a
+ * validated side-chat send wins the version check against auto-advancement. */
 export function useQueueSideChat({ client, thread, workspaceGrantAt, onThreadsChanged, active = true }: {
   client: AppServerClient;
   thread: Thread;
@@ -51,9 +52,7 @@ export function useQueueSideChat({ client, thread, workspaceGrantAt, onThreadsCh
       if (created.workspaceId !== workspaceId || created.id === thread.id || created.status !== "active") {
         throw new Error("The side chat is unavailable in this project.");
       }
-      if (!await remove()) throw new Error("Could not move this message. Refresh the queue to check its status.");
-      signal.throwIfAborted();
-      setSide({ thread: created, images, handoff: {
+      setSide({ thread: created, images, releaseSource: remove, handoff: {
         id: item.version, workspaceId, threadId: created.id,
         value: { ...createDesktopComposerDraft(configuration), input: item.text },
         consume() {},
@@ -64,5 +63,20 @@ export function useQueueSideChat({ client, thread, workspaceGrantAt, onThreadsCh
       if (!moved) for (const image of images) URL.revokeObjectURL(image.previewUrl);
     }
   };
-  return { side, open, imageDraft, close: () => setSide(null) };
+  const [moving, setMoving] = useState(false);
+  const releaseSource = side?.releaseSource;
+  const beforeSend = releaseSource ? async () => {
+    if (owner.current?.signal.aborted) return false;
+    setMoving(true);
+    try {
+      if (!await releaseSource()) {
+        throw new Error("The original message changed or already started. Check the queue before sending again.");
+      }
+      setSide(current => current === side ? { ...current, releaseSource: undefined } : current);
+      return true;
+    } finally {
+      setMoving(false);
+    }
+  } : undefined;
+  return { side, open, imageDraft, beforeSend, moving, close: () => setSide(null) };
 }
