@@ -1,309 +1,134 @@
-import type { Dispatch, SetStateAction } from "react";
+import { useEffect, useState } from "react";
+import { LoaderCircle, Pencil, Plus, RotateCw, Trash2 } from "lucide-react";
 import {
-  Anchor,
-  ChevronRight,
-  LoaderCircle,
-  RotateCw,
-  ShieldCheck,
-  Trash2,
-} from "lucide-react";
-export interface HookSettingsRow {
-  readonly key: string;
-  readonly handlerId: string;
-  readonly displayName: string;
-  readonly sourceLabel: string;
-  readonly canEdit: boolean;
-  readonly enabled: boolean;
-  readonly statusLabel: string;
-  readonly statusTone: "muted" | "running" | "success" | "failure";
-  readonly observedLabel: string;
-  readonly durationLabel: string | null;
-  readonly configurationLabel: string | null;
-}
-export interface HooksSettingsViewProps {
-  workspaceAvailable?: boolean;
+  HOOK_OBSERVERS, HookDefinitionsClientError, observerTool,
+  type HookDefinition, type HookDefinitionsClient, type HookSettingsAuditReadModel,
+} from "@legioncode/sdk";
+import { HookEditor, hookButton } from "./HookEditor.js";
+import { SettingsSwitch } from "./Switch.js";
+
+interface Props {
+  workspaceId?: string | null;
+  client?: HookDefinitionsClient;
+  audits?: readonly HookSettingsAuditReadModel[];
   unavailableReason?: string;
-  sourceGroups?: readonly (readonly [string, readonly HookSettingsRow[]])[];
-  groupCount?: number;
-  loadState?: "idle" | "loading" | "ready" | "error";
-  error?: string | null;
-  savingHandlerId?: string | null;
-  pendingRemovalHandlerId?: string | null;
-  expandedSource?: string | null;
-  onRefresh?: () => void | Promise<void>;
-  onUpdateEnabled?: (handlerId: string) => void | Promise<void>;
-  onRemoveDefinition?: (handlerId: string) => void | Promise<void>;
-  setPendingRemovalHandlerId?: Dispatch<SetStateAction<string | null>>;
-  setExpandedSource?: Dispatch<SetStateAction<string | null>>;
 }
-export function HooksSettingsView({
-  workspaceAvailable = false,
-  unavailableReason,
-  sourceGroups = [],
-  groupCount = 0,
-  loadState = "idle",
-  error = null,
-  savingHandlerId = null,
-  pendingRemovalHandlerId = null,
-  expandedSource = null,
-  onRefresh,
-  onUpdateEnabled,
-  onRemoveDefinition,
-  setPendingRemovalHandlerId,
-  setExpandedSource,
-}: HooksSettingsViewProps): React.ReactElement {
-  if (unavailableReason)
-    return <SettingsNotice>{unavailableReason}</SettingsNotice>;
-  if (!workspaceAvailable) {
-    return (
-      <SettingsNotice>
-        Open a task with a server-owned workspace before managing its hooks.
-      </SettingsNotice>
-    );
+
+export function HooksSettingsView({ client, workspaceId, audits, unavailableReason }: Props) {
+  if (!client || !workspaceId) return <p className="text-sm text-zinc-400">
+    {unavailableReason ?? "Select a cloud workspace to manage its hooks."}
+  </p>;
+  return <WorkspaceHooks key={workspaceId} client={client} workspaceId={workspaceId} audits={audits} />;
+}
+
+function WorkspaceHooks({ client, workspaceId, audits }: {
+  client: HookDefinitionsClient; workspaceId: string; audits?: readonly HookSettingsAuditReadModel[];
+}) {
+  const [rows, setRows] = useState<HookDefinition[]>([]);
+  const [editing, setEditing] = useState<HookDefinition | HookDefinition["eventName"] | null>(null);
+  const [remove, setRemove] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState<"loading" | "saving" | null>("loading");
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setBusy("loading");
+    setError("");
+    void client.list(workspaceId, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setRows(result);
+      setLoaded(true);
+    }).catch(reason => {
+      if (!controller.signal.aborted) setError(message(reason));
+    }).finally(() => { if (!controller.signal.aborted) setBusy(null); });
+    return () => controller.abort();
+  }, [client, workspaceId, refresh]);
+
+  function reset() { setEditing(null); setRemove(null); setError(""); }
+  async function save(row: HookDefinition, deleting = false) {
+    if (busy || row.source !== "user") return;
+    setBusy("saving");
+    setError("");
+    try {
+      if (deleting) {
+        await client.delete(workspaceId, row.handlerId);
+        setRows(old => old.filter(other => other.handlerId !== row.handlerId));
+      } else {
+        const result = await client.update(workspaceId, row);
+        setRows(old => [...old.filter(other => other.handlerId !== row.handlerId), result]);
+      }
+      reset();
+    } catch (reason) { setError(message(reason)); }
+    finally { setBusy(null); }
   }
 
-  return (
-    <div className="space-y-8">
-      <div className="flex items-start justify-between gap-4">
-        <p className="max-w-2xl text-sm leading-6 text-zinc-400">
-          Manage lifecycle hooks from your configuration and enabled plugins.
-          Runtime audit status appears here after a hook is observed.
-        </p>
-        <button
-          type="button"
-          aria-label="Refresh hooks"
-          onClick={() => void onRefresh?.()}
-          className="rounded-lg p-2 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-        >
-          <RotateCw size={16} aria-hidden="true" />
-        </button>
+  const locked = !!busy || !!editing;
+  return <section className="space-y-5 text-sm" aria-busy={!!busy}>
+    <p className="leading-6 text-zinc-400">Record activity during hosted Build turns in this workspace. Observers report timing and failures in the conversation. They can’t run scripts or grant approvals.</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 className="mr-auto font-medium">{loaded ? rows.filter(row => row.enabled).length + " enabled" : "Workspace hooks"}</h3>
+      <button type="button" aria-label="Refresh hooks" className={hookButton} disabled={locked}
+        onClick={() => { reset(); setRefresh(value => value + 1); }}>
+        {busy === "loading" ? <LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" /> : <RotateCw size={15} />}
+      </button>
+      <button type="button" className={hookButton} disabled={locked || !loaded}
+        onClick={() => { reset(); setEditing("PostToolUse"); }}><Plus size={15} />Add hook</button>
+    </div>
+    {error && <p role="alert" className="text-red-300">{error}</p>}
+    {editing && <HookEditor initialEvent={typeof editing === "string" ? editing : undefined} current={typeof editing === "string" ? undefined : editing} busy={!!busy} cancel={reset} save={row => void save(row)} />}
+    {loaded && !rows.length && !editing && <div className="space-y-3 rounded-xl border border-zinc-700/70 p-4">
+      <p className="font-medium">Choose when to record activity</p>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
+        {Object.entries(HOOK_OBSERVERS).map(([event, info]) =>
+          <button key={event} type="button" className="rounded-lg p-2 text-left hover:bg-white/5"
+            disabled={locked} onClick={() => setEditing(event as HookDefinition["eventName"])}>
+            <span className="flex items-center gap-2"><Plus size={13} className="text-zinc-500" />{info.label}</span>
+            <span className="mt-1 block text-xs leading-5 text-zinc-400">{info.description}</span>
+          </button>)}
       </div>
-
-      {error ? (
-        <div
-          role="alert"
-          className="rounded-lg border border-red-900/70 bg-red-950/25 px-4 py-3 text-sm text-red-200"
-        >
-          {error}
-        </div>
-      ) : null}
-
-      {loadState === "loading" ? (
-        <SettingsNotice>
-          <LoaderCircle className="animate-spin" size={16} /> Loading hooks…
-        </SettingsNotice>
-      ) : null}
-
-      {loadState === "error" ? (
-        <button
-          type="button"
-          className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 px-3 py-2 text-sm text-zinc-300 transition hover:border-zinc-500 hover:text-zinc-100"
-          onClick={() => void onRefresh?.()}
-        >
-          <RotateCw size={15} /> Retry
-        </button>
-      ) : null}
-
-      {loadState === "ready" && groupCount === 0 ? (
-        <SettingsNotice>
-          No server-owned hook definitions are configured for this workspace.
-        </SettingsNotice>
-      ) : null}
-
-      {sourceGroups.length > 0 ? (
-        <section className="space-y-3" aria-labelledby="hooks-from-config">
-          <h3
-            id="hooks-from-config"
-            className="text-sm font-semibold text-zinc-300"
-          >
-            From config
-          </h3>
-          {sourceGroups.map(([source, rows]) => {
-            const isExpanded = expandedSource === source;
-            return (
-              <div key={source} className="ui-surface-section overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedSource?.((current) =>
-                      current === source ? null : source,
-                    )
-                  }
-                  className="flex min-h-20 w-full items-center gap-4 px-5 text-left transition hover:bg-zinc-800/45"
-                  aria-expanded={isExpanded}
-                >
-                  <ShieldCheck size={18} className="text-zinc-400" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium text-zinc-100">
-                      {source === "Personal"
-                        ? "User config"
-                        : `${source} config`}
-                    </span>
-                    <span className="mt-1 block text-xs text-zinc-500">
-                      {rows.length} {rows.length === 1 ? "hook" : "hooks"}
-                    </span>
-                  </span>
-                  <ChevronRight
-                    size={16}
-                    className={`text-zinc-500 transition-transform ${
-                      isExpanded ? "rotate-90" : ""
-                    }`}
-                  />
-                </button>
-
-                {isExpanded ? (
-                  <div className="divide-y divide-zinc-800 border-t border-zinc-800/80">
-                    {rows.map((row) => {
-                      const isSaving = savingHandlerId === row.handlerId;
-                      const confirmRemoval =
-                        pendingRemovalHandlerId === row.handlerId;
-                      return (
-                        <div key={row.key} className="px-5 py-4">
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div className="flex min-w-0 gap-3">
-                              <Anchor
-                                size={16}
-                                className="mt-0.5 shrink-0 text-zinc-500"
-                              />
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <p className="font-medium text-zinc-100">
-                                    {row.displayName}
-                                  </p>
-                                  <StatusPill
-                                    tone={row.statusTone}
-                                    label={row.statusLabel}
-                                  />
-                                </div>
-                                <p className="mt-1 text-xs text-zinc-500">
-                                  {row.observedLabel}
-                                  {row.durationLabel
-                                    ? ` · ${row.durationLabel}`
-                                    : ""}
-                                </p>
-                                {row.configurationLabel ? (
-                                  <p className="mt-1 text-xs text-zinc-500">
-                                    {row.configurationLabel}
-                                  </p>
-                                ) : null}
-                              </div>
-                            </div>
-
-                            <div className="flex shrink-0 items-center gap-2">
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={row.enabled}
-                                aria-label={`${row.enabled ? "Disable" : "Enable"} ${row.displayName}`}
-                                disabled={!row.canEdit || isSaving}
-                                title={
-                                  row.canEdit
-                                    ? "Toggle this personal hook"
-                                    : "Managed by its project or plugin source"
-                                }
-                                onClick={() =>
-                                  void onUpdateEnabled?.(row.handlerId)
-                                }
-                                className={`relative h-6 w-10 rounded-full transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                                  row.enabled ? "bg-zinc-200" : "bg-zinc-700"
-                                }`}
-                              >
-                                <span
-                                  className={`absolute top-0.5 h-5 w-5 rounded-full bg-zinc-950 shadow transition-transform ${
-                                    row.enabled
-                                      ? "translate-x-4"
-                                      : "translate-x-0.5"
-                                  }`}
-                                />
-                              </button>
-                              {row.canEdit ? (
-                                confirmRemoval ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={isSaving}
-                                      onClick={() =>
-                                        void onRemoveDefinition?.(row.handlerId)
-                                      }
-                                      className="rounded-md border border-red-900/80 px-2 py-1 text-xs font-medium text-red-200 transition hover:border-red-700 hover:bg-red-950/40 disabled:opacity-50"
-                                    >
-                                      Confirm remove
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isSaving}
-                                      onClick={() =>
-                                        setPendingRemovalHandlerId?.(null)
-                                      }
-                                      className="rounded-md px-2 py-1 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
-                                    >
-                                      Cancel
-                                    </button>
-                                  </>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={isSaving}
-                                    aria-label={`Remove ${row.displayName}`}
-                                    onClick={() =>
-                                      setPendingRemovalHandlerId?.(
-                                        row.handlerId,
-                                      )
-                                    }
-                                    className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-300 disabled:opacity-50"
-                                  >
-                                    <Trash2 size={15} />
-                                  </button>
-                                )
-                              ) : null}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </section>
-      ) : null}
-    </div>
-  );
+    </div>}
+    {rows.length > 0 && <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-700/70">
+      {[...rows].sort((a,b) => a.order - b.order || a.handlerId.localeCompare(b.handlerId)).map(row => {
+        const id = row.handlerId;
+        const audit = audits?.find(item => item.handlerId === id && item.source === row.source && item.eventName === row.eventName);
+        const tool = observerTool(row);
+        const owned = row.source === "user";
+        const label = row.displayName;
+        return <li key={id} className="flex flex-wrap items-center gap-3 px-4 py-4">
+          <div className="min-w-0 flex-[1_1_12rem]">
+            <div className="break-words font-medium">{label}</div>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+              <code>{row.eventName}</code>
+              {tool && <code className="break-all rounded bg-zinc-800 px-1">{tool}</code>}
+              {!owned && <span>Managed by {row.source}</span>}
+            </div>
+            {tool === null && owned && <p className="mt-1 text-xs text-amber-300">Edit this hook to select an available handler.</p>}
+            {audit && <p className={"mt-1 text-xs " + (audit.lastError ? "text-red-300" : "text-zinc-400")}>
+              <span className="capitalize">{audit.lastStatus.replaceAll("_", " ")}</span>
+              {audit.lastDurationMs !== null && " · " + audit.lastDurationMs + " ms"} · {new Date(audit.lastRunAt).toLocaleString()}
+              {audit.lastError && " · " + audit.lastError.message}
+            </p>}
+          </div>
+          {owned ? remove === id ? <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={hookButton} disabled={locked} onClick={reset}>Cancel</button>
+            <button type="button" className={hookButton + " text-red-300"} disabled={locked} onClick={() => void save(row, true)}>Confirm removal</button>
+          </div> : <div className="flex items-center gap-2">
+            <button aria-label={"Edit " + label} type="button" className={hookButton} disabled={locked}
+              onClick={() => { reset(); setEditing(row); }}><Pencil size={14} /></button>
+            <button aria-label={"Remove " + label} type="button" className={hookButton} disabled={locked}
+              onClick={() => setRemove(id)}><Trash2 size={14} /></button>
+            <SettingsSwitch label={label} checked={row.enabled} disabled={locked || (!row.enabled && tool === null)}
+              onCheckedChange={enabled => void save({ ...row, enabled })} />
+          </div> : <span className="text-xs text-zinc-400">{row.enabled ? "Enabled" : "Disabled"}</span>}
+        </li>;
+      })}
+    </ul>}
+    <p className="text-xs leading-5 text-zinc-500">Changes apply on the next turn. To capture checkpoints with Entire, open Hooks in a local Desktop repository.</p>
+  </section>;
 }
 
-function SettingsNotice({
-  children,
-}: {
-  children: React.ReactNode;
-}): React.ReactElement {
-  return (
-    <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/30 px-4 py-3 text-sm text-zinc-400">
-      {children}
-    </div>
-  );
-}
-
-function StatusPill({
-  tone,
-  label,
-}: {
-  tone: "muted" | "running" | "success" | "failure";
-  label: string;
-}): React.ReactElement {
-  const toneClass =
-    tone === "running"
-      ? "border-blue-900/80 bg-blue-950/30 text-blue-200"
-      : tone === "success"
-        ? "border-emerald-900/70 bg-emerald-950/25 text-emerald-200"
-        : tone === "failure"
-          ? "border-red-900/70 bg-red-950/25 text-red-200"
-          : "border-zinc-700 text-zinc-400";
-  return (
-    <span
-      className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${toneClass}`}
-    >
-      {label}
-    </span>
-  );
+function message(reason: unknown) {
+  return reason instanceof HookDefinitionsClientError ? reason.message : "Could not update hooks. Refresh and try again.";
 }
