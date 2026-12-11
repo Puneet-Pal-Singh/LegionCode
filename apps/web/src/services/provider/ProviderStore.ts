@@ -1318,6 +1318,9 @@ export class ProviderStore {
     epoch: number,
   ): Promise<ProviderResolution> {
     this.log("[resolveForChat] Starting");
+    // A different session may own the picker by the time the request resolves.
+    const explicitSelection = this.hasExplicitSessionSelection;
+    const { providerModels, visibleModelIds } = this.state;
     const request: {
       providerId?: string;
       credentialId?: string;
@@ -1337,7 +1340,7 @@ export class ProviderStore {
       const config = await this.apiClient.resolveForChat(request);
       const normalizedCredentialId =
         config.credentialId.trim().length > 0 ? config.credentialId : null;
-      const effectiveModelId = this.hasExplicitSessionSelection
+      const effectiveModelId = explicitSelection
         ? config.providerId === selection.selectedProviderId &&
           normalizedCredentialId === selection.selectedCredentialId &&
           config.modelId === selection.selectedModelId
@@ -1346,12 +1349,12 @@ export class ProviderStore {
         : resolveModelForResolvedProvider(
             config.providerId,
             config.modelId,
-            this.state.providerModels,
-            this.state.visibleModelIds,
+            providerModels,
+            visibleModelIds,
           );
       if (!effectiveModelId) {
         throw new Error(
-          this.hasExplicitSessionSelection
+          explicitSelection
             ? "The selected provider, credential, or model is unavailable. Select an available option and retry."
             : `No visible model is selected for provider "${config.providerId}". Select at least one visible model and retry.`,
         );
