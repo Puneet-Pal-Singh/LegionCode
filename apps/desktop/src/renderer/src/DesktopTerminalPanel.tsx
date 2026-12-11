@@ -2,6 +2,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { useEffect, useRef, useState } from "react";
 import { harnessLabels, readDevicePreferences, useDevicePreferences } from "@legioncode/client-ui";
+import type { OpenLocalAgent } from "./DesktopRightPanel";
+import { TerminalHandoff } from "./TerminalHandoff";
 import type { LocalAgentTab } from "./useDesktopSidebarTabs";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import "@xterm/xterm/css/xterm.css";
@@ -63,8 +65,10 @@ function adoptTerminalStyles(element: HTMLElement) {
   };
 }
 
-export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: TerminalWorkspace; label: string; agent?: LocalAgentTab }) {
+export function DesktopTerminalPanel({ workspace, label, agent, launch }: { launch: OpenLocalAgent; workspace: TerminalWorkspace; label: string; agent?: LocalAgentTab }) {
   const draft = agent?.draft;
+  const [hasSelection, setHasSelection] = useState(false);
+  const [selection, setSelection] = useState("");
   const [paste, setPaste] = useState<"ready" | "waiting" | "inserted">("ready");
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string | null>("Starting terminal…");
@@ -152,6 +156,7 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
         case "error": showUnavailable(); break;
       }
     });
+    const selectionChange = agent && terminal.onSelectionChange(() => setHasSelection(terminal.hasSelection()));
     const input = terminal.onData((value) => {
       if (!ready) return;
       let offset = 0;
@@ -173,6 +178,7 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
       observer.disconnect();
       unsubscribe();
       input.dispose();
+      selectionChange?.dispose();
       dimensions.dispose();
       live.current = null;
       terminal.dispose();
@@ -184,6 +190,16 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
   return (
     <div className="desktop-sidebar-terminal">
       <div ref={container} className="desktop-sidebar-terminal-screen" aria-label={label} />
+      {agent && <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+        <button type="button" disabled={!hasSelection} className="underline disabled:opacity-50" aria-haspopup="dialog"
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            const value = live.current?.terminal.getSelection() ?? "";
+            setSelection(value.replace(/\p{Cc}/gu, char => "\t\r\n".includes(char) ? char : "").trim());
+          }}>Hand off selection</button>
+        {!hasSelection && <span>Select a reply to share it.</span>}
+        {selection && <TerminalHandoff agent={agent} selection={selection} launch={launch} close={() => setSelection("")} />}
+      </div>}
       {draft && !status && paste !== "inserted" && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
           <button type="button" className="underline" onClick={() => {
@@ -194,7 +210,7 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
             terminal.paste(draft.replace(/\p{Cc}/gu, char => "\t\r\n".includes(char) ? char : ""));
             terminal.focus();
             setPaste("inserted");
-          }}>Insert chat draft</button>
+          }}>Insert handoff</button>
           <span role="status">{paste === "waiting" ? "Wait for the CLI prompt and try again." : "Review in the CLI before sending."}</span>
         </div>
       )}

@@ -203,7 +203,7 @@ function ScopedRightPanel({
         if (tab.kind === "terminal" && workspaceReady) {
           const panes = terminalGroups[tab.id] ?? tab.id;
           return <Suspense fallback={status("Loading terminal…")}>
-            <DesktopTerminalGroup workspace={workspace} panes={panes}
+            <DesktopTerminalGroup launch={openAgent} workspace={workspace} panes={panes}
               agentPane={tab.agent && { id: tab.id, agent: tab.agent }}
               docked={tab.id === dockedTerminal} canSplit={canOpenTerminal} onDock={() => toggleTerminalDock(tab.id)}
               onSplit={(id, direction) => {
