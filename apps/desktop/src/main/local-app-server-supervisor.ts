@@ -1,3 +1,4 @@
+import type { DesktopBrowserHost } from "./desktop-browser-host";
 import { createMcpHost } from "./mcp/runtime";
 import type { ServerStore } from "./mcp/store";
 import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
@@ -82,6 +83,7 @@ export class LocalAppServerSupervisor {
     ) => Promise<RuntimeCredentialLease | null>,
     private readonly runtimeCredentialReferences?: RuntimeCredentialReferencePort,
     private readonly mcp?: ServerStore,
+    private readonly browser?: DesktopBrowserHost,
   ) {}
 
   // Timed-out deliveries still occupy a slot until their resolver settles.
@@ -162,7 +164,7 @@ export class LocalAppServerSupervisor {
       () => this.checkChildLiveness(child),
       LIVENESS_CHECK_MS,
     );
-    const host = this.mcp ? createMcpHost(this.mcp, message => child.postMessage(message)) : undefined;
+    const host = this.mcp ? createMcpHost(this.mcp, message => child.postMessage(message), this.browser) : undefined;
     this.mcpHost = host;
     child.once("exit", () => host?.close());
     child.on("message", (message) => {

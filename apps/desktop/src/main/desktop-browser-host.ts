@@ -1,5 +1,7 @@
 import { inspectBrowserElement } from "./browser-element-inspector";
 import type { BrowserElement, BrowserPoint } from "../shared/browser-annotation";
+import { WebMcpDocument } from "./mcp/web-document";
+import { webPages } from "../shared/web-mcp";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { BrowserWindow, clipboard, dialog, session, shell, WebContentsView, type IpcMainInvokeEvent, type Session } from "electron";
@@ -20,6 +22,12 @@ function createBrowserSession(): Session {
 }
 
 class BrowserTab {
+  readonly webMcp: WebMcpDocument;
+
+  async discoverWebMcp() {
+    if (!this.closed && !this.error && !this.loading && this.url) return this.webMcp.discover();
+  }
+
   private readonly view: WebContentsView;
   private url: string | null = null;
   private loading = false;
@@ -50,6 +58,7 @@ class BrowserTab {
     this.view.setBackgroundColor("#111113");
     window.contentView.addChildView(this.view);
     const contents = this.view.webContents;
+    this.webMcp = new WebMcpDocument(contents);
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
     contents.on("will-frame-navigate", (event) => {
       if (event.isMainFrame && !BrowserUrlSchema.safeParse(event.url).success) event.preventDefault();
@@ -73,6 +82,7 @@ class BrowserTab {
       }
     });
     contents.on("did-start-navigation", (event) => {
+      if (event.isMainFrame) this.webMcp.clear();
       if (!event.isMainFrame || event.isSameDocument || !BrowserUrlSchema.safeParse(event.url).success) return;
       this.findRequest = null;
       this.findResult = null;
@@ -106,6 +116,7 @@ class BrowserTab {
   }
 
   private fail(error: NonNullable<BrowserEvent["error"]>): void {
+    this.webMcp.clear();
     this.error = error;
     this.loading = false;
     this.layout(this.bounds);
@@ -124,6 +135,7 @@ class BrowserTab {
   }
 
   navigate(url: string): void {
+    this.webMcp.clear();
     this.url = url;
     this.loading = true;
     this.error = null;
@@ -263,6 +275,7 @@ class BrowserTab {
 
   close(): void {
     if (this.closed) return;
+    this.webMcp.clear();
     this.closed = true;
     if (!this.window.isDestroyed()) this.window.contentView.removeChildView(this.view);
     if (!this.view.webContents.isDestroyed()) this.view.webContents.close({ waitForBeforeUnload: false });
@@ -273,6 +286,18 @@ type BrowserWindowState = { session: Session; tabs: Map<string, BrowserTab> };
 
 export class DesktopBrowserHost {
   private readonly windows = new Map<number, BrowserWindowState>();
+
+  async listWebMcp(sender: number) {
+    const tabs = Array.from(this.windows.get(sender)?.tabs.values() ?? []);
+    const pages = await Promise.all(tabs.map(tab => tab.discoverWebMcp().catch(() => undefined)));
+    return webPages.parse(pages.filter(page => page !== undefined));
+  }
+
+  findWebMcp(revision: string) {
+    for (const state of this.windows.values()) {
+      for (const tab of state.tabs.values()) if (tab.webMcp.snapshot?.revision === revision) return tab.webMcp;
+    }
+  }
 
   dispatch(event: IpcMainInvokeEvent, input: unknown): void | Promise<string | boolean | BrowserElement | null> {
     const command = BrowserCommandSchema.parse(input);

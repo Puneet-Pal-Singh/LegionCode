@@ -1,3 +1,4 @@
+import type { WebMcpPage } from "./web-mcp";
 import type { McpCommand, McpReply } from "./mcp";
 import type { CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "./local-provider-profile";
 import type { BrowserElement, BrowserPoint } from "./browser-annotation";
@@ -145,6 +146,7 @@ export type DesktopApi = {
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
   localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
+  listWebMcp(): Promise<WebMcpPage[]>;
   manageMcp(command: McpCommand): Promise<McpReply>;
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
   saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;

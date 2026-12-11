@@ -3,6 +3,7 @@ import { LocalTurnConfigurationSchema, type LocalTurnConfiguration } from "@repo
 import { scopeMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { McpCallSchema } from "@legioncode/execution-engine/runtime/tools/McpCallTool";
 import { server } from "../../shared/mcp";
+import type { DesktopBrowserHost } from "../desktop-browser-host";
 import type { ServerStore } from "./store";
 import { invoke } from "./connection";
 
@@ -18,17 +19,23 @@ const response = z.object({ type: z.literal("mcp-result"), id, result: z.union([
 export type Request = z.infer<typeof request>;
 type Response = z.infer<typeof response>;
 
-export function createMcpHost(store: ServerStore, send: (message: Response) => void) {
+export function createMcpHost(store: ServerStore, send: (message: Response) => void, browser?: DesktopBrowserHost) {
   const active = new Map<string, AbortController>();
   async function execute(message: Request, signal: AbortSignal) {
-    const entries = store.enabled();
     if (message.type === "mcp-catalog") {
       const selection = message.tools;
-      return scopeMcpCatalog(entries.map(({ name, revision, tools }) => ({ name, revision, tools })), selection);
+      const entries = store.enabled().map(({ name, revision, tools }) => ({ name, revision, tools }));
+      for (const revision of new Set(selection?.map(ref => ref.revision))) {
+        const page = browser?.findWebMcp(revision)?.snapshot;
+        if (page) entries.push({ name: page.name, revision, tools: page.tools });
+      }
+      return scopeMcpCatalog(entries, selection);
     }
     if (message.type !== "mcp-call") return null;
     const { input, revision } = message;
-    const entry = entries.find(s => s.name === input.server && s.revision === revision);
+    const document = browser?.findWebMcp(revision);
+    if (document) return document.invoke(input, revision, signal);
+    const entry = store.enabled().find(s => s.name === input.server && s.revision === revision);
     if (!entry?.tools.some(t => t.name === input.tool)) return null;
     return store.use(entry, revoked => invoke(entry, input.tool, input.arguments, AbortSignal.any([signal, revoked])));
   }

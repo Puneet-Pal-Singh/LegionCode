@@ -1,4 +1,5 @@
 import { ServerStore } from "./mcp/store";
+import { WEB_MCP_LIST } from "../shared/web-mcp";
 import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
 import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
@@ -76,6 +77,7 @@ const codexSignInReads = new Map<string, ReturnType<typeof readLocalCodexSignIn>
 let workspaceGrantTail = Promise.resolve();
 let hostedAccount: DesktopHostedAccount | null = null;
 let hostedAppServer: DesktopHostedAppServer | null = null;
+const browser = new DesktopBrowserHost();
 const mcp = new ServerStore();
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
@@ -85,8 +87,8 @@ const localAppServer = new LocalAppServerSupervisor(
     acquireRuntimeCredential: async (reference, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(reference, signal) ?? null,
   },
   mcp,
+  browser,
 );
-const browser = new DesktopBrowserHost();
 const terminals = new DesktopTerminalTransport((request, port) => localAppServer.connectTerminal(request, port));
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
@@ -278,6 +280,7 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   );
   return { selectionToken, displayName: basename(path) };
 });
+handleNativeInvoke(WEB_MCP_LIST, event => browser.listWebMcp(event.sender.id));
 handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
   return mcp.manage(command);
