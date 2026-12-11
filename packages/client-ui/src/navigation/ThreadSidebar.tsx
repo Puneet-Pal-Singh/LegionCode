@@ -485,7 +485,9 @@ export function ThreadSidebar({
                         />
                       </div>
                     ) : section.expanded && activityReady && !normalizedQuery ? (
-                      <p className="px-2 py-2 text-xs text-zinc-500">{section.empty}</p>
+                      <p className="px-2 py-2 text-xs text-zinc-500">{section.value === "settled" && !onActivityReview
+                          ? "Settle chats in a Local workspace."
+                          : section.empty}</p>
                     ) : null}
                   </div>
                 </section>

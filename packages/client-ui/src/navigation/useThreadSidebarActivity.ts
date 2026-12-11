@@ -36,6 +36,7 @@ function groupsFor(
       groups.working.push(item);
     } else if (
       item.activityRun?.outcome ||
+      item.activityRun?.isTerminal ||
       item.displayStatus === "completed" ||
       item.displayStatus === "failed"
     ) {

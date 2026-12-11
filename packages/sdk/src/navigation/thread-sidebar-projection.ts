@@ -14,6 +14,8 @@ export interface ThreadSidebarActivityRun {
   /** The turn is the review boundary. A run ID can span multiple turns. */
   readonly id: string;
   readonly finishedAt?: string;
+  /** A terminal receipt can provide the turn identity without an outcome. */
+  readonly isTerminal?: true;
   readonly outcome?: "completed" | "failed" | "stopped";
   readonly needsInput?: boolean;
 }

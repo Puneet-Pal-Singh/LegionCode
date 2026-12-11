@@ -185,6 +185,9 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
       workspaceId: null, workspaceSelectionId: item.workspaceId ?? "hosted-projectless",
       title: item.title, updatedAt: item.updatedAt, pinnedAt: item.pinnedAt, archivedAt: item.archivedAt,
       displayStatus: item.status, isUnread: Boolean(item.lastTerminalTurnId && item.lastTerminalTurnId !== item.lastAcknowledgedTerminalTurnId),
+      activityRun: item.lastTerminalTurnId
+        ? { id: item.lastTerminalTurnId, isTerminal: true as const }
+        : undefined,
     })), selectedSelectionId: session?.id ?? null,
   }), [sessions.loading, sessions.workspaces, sessions.sessions, session?.id]);
 
