@@ -262,6 +262,10 @@ function ThreadComposer({
         selection={attached}
         build={build}
         onChange={selectTools}
+        onInsert={context => {
+          setPickingTools(false);
+          updateDraft(current => ({ ...current, input: current.input ? current.input + "\n\n" + context : context }));
+        }}
         onClose={() => setPickingTools(false)}
         onManage={onOpenToolSettings ? () => {
           setPickingTools(false);

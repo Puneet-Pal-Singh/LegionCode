@@ -1,3 +1,4 @@
+import { DesktopMcpContent } from "./DesktopMcpContent";
 import { Globe, Plug, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { LocalTurnConfiguration } from "@legioncode/sdk";
@@ -22,6 +23,13 @@ async function sources(discover = false) {
   return { servers: [...servers, ...pages], error: "error" in reply ? reply.error : "", count: pages.length };
 }
 
+export async function loadMcpTools() {
+  const { servers } = await sources();
+  return servers.flatMap(({ name, origin, tools, revision }) => tools.map(tool => ({
+    server: name, revision, origin, tool: tool.name, description: tool.description,
+  })));
+}
+
 export async function validateAttachments(selection: Selection) {
   if (!selection?.length) return;
   const { servers } = await sources();
@@ -35,10 +43,13 @@ type Props = {
   build: boolean;
   onChange: (selection: Selection) => void;
   onManage?: () => void;
+  onInsert: (context: string) => void;
+  showContent?: boolean;
   onClose: () => void;
 };
 
-export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose }: Props) {
+export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose, onInsert, showContent }: Props) {
+  const [content, setContent] = useState(Boolean(showContent));
   const dialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState(selection);
   const [catalog, setCatalog] = useState<Source[]>([]);
@@ -82,9 +93,17 @@ export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose
       <div className="flex max-h-[80vh] flex-col">
         <div className="flex items-center gap-2 px-4 pt-3">
           <Plug size={16} />
-          <h2 id="mcp-picker-title" className="flex-1 font-medium">MCP tools for this message</h2>
+          <h2 id="mcp-picker-title" className="flex-1 font-medium">MCP for this message</h2>
           <button className={action} aria-label="Close" onClick={onClose}><X size={16} /></button>
         </div>
+        <div className="flex gap-1 px-3 py-2">
+          <button className={action + " aria-pressed:bg-white/15"} aria-pressed={!content}
+            onClick={() => setContent(false)}>Tools</button>
+          <button className={action + " aria-pressed:bg-white/15"} aria-pressed={content} disabled={busy}
+            onClick={() => setContent(true)}>Prompts & resources</button>
+        </div>
+        {content ? busy ? <p className="p-4">Loading servers…</p> :
+          <DesktopMcpContent servers={catalog.filter(s => !s.origin)} onInsert={onInsert} /> : <>
         <p className="px-4 pt-1 text-xs leading-5 text-zinc-400">
           {build ? "Pick tools to limit this message to your selection. Each call needs your approval."
             : "Switch to Build in the composer to attach tools. Plan has no MCP access."}
@@ -135,15 +154,16 @@ export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose
             ))}
           </>}
         </div>
+        </>}
         <div className="border-t border-white/10 p-3">
-          <p className="px-1 pb-2 text-xs text-zinc-400">WebMCP tools must be selected individually. They expire when you leave the page.</p>
+          {!content && <p className="px-1 pb-2 text-xs text-zinc-400">WebMCP tools must be selected individually. They expire when you leave the page.</p>}
           <div className="flex items-center gap-1">
             {onManage && <button className={action} onClick={onManage}>Manage servers</button>}
             <button className={action + " ml-auto"} onClick={onClose}>Cancel</button>
-            <button className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 disabled:opacity-50"
+            {!content && <button className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 disabled:opacity-50"
               disabled={!build || busy || stale.length > 0} onClick={() => onChange(selected)}>
               {selected?.length ? "Attach " + selected.length + (selected.length === 32 ? " (limit)" : "") : "Apply"}
-            </button>
+            </button>}
           </div>
         </div>
       </div>
