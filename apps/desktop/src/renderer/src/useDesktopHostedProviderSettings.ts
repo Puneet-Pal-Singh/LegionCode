@@ -142,8 +142,9 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       ? await loadCompletePickerInventory({ providerId, loadPage: load })
       : await load({ view: "popular", surface: "picker", limit: 50 });
     const visible = visibleModels(preferences)[providerId];
-    const missing = [...(visible ?? []), ...(selectedModelId ? [selectedModelId] : [])]
-      .some((id) => !page.models.some((model) => model.id === id));
+    const availableIds = new Set<string>(page.models.map((model) => model.id));
+    const missing = (selectedModelId !== undefined && !availableIds.has(selectedModelId)) ||
+      [...(visible ?? [])].some((id) => !availableIds.has(id));
     const managed = missing ? await loadManageProviderModelInventory({ providerId, loadPage: load }) : null;
     return { ...page, models: includeManagedPickerModels(page.models, managed?.models ?? [], visible, selectedModelId) };
   }, [loadPage]);
@@ -162,69 +163,6 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       throw new Error("Hosted provider resolution changed the selected provider, credential or model.");
     return resolved;
   }, [requireCurrent]);
-
-  const reload = useCallback(async (): Promise<void> => {
-    const expected = requireCurrent();
-    const revision = ++expected.revision;
-    expected.reads.clear();
-    publish(expected, { status: "loading", error: null, resolution: null, loadingModels: {}, loadingManageModels: {} });
-    const [catalog, credentials, preferences] = await Promise.all([
-      expected.client.getProviderCatalog(expected.binding.runId),
-      expected.client.listProviderCredentials(expected.binding.runId),
-      expected.client.readProviderPreferences(expected.binding.runId),
-    ]);
-    requireCurrent(expected);
-    if (revision !== expected.revision) throw new DOMException("Hosted provider inventory changed.", "AbortError");
-    verifyOwner(expected, preferences);
-    for (const credential of credentials) verifyOwner(expected, credential);
-    const connected = credentials.filter((item) => item.status === "connected" && item.deletedAt === null);
-    const inventories = await Promise.allSettled([...new Set(connected.map((item) => item.providerId))].map(async (id) =>
-      [id, await pickerPage(expected, id, preferences,
-        expected.snapshot.selected.selectedProviderId === id ? expected.snapshot.selected.selectedModelId ?? undefined
-          : preferences.defaultProviderId === id ? preferences.defaultModelId : undefined)] as const));
-    requireCurrent(expected);
-    if (revision !== expected.revision) throw new DOMException("Hosted provider inventory changed.", "AbortError");
-    const pages = Object.fromEntries(inventories.flatMap((item) => item.status === "fulfilled" ? [item.value] : []));
-    const selected = deriveSelectionSnapshot({ catalog, credentials: connected, preferences,
-      providerModels: Object.fromEntries(Object.entries(pages).map(([id, page]) => [id, page.models])),
-      visibleModelIds: visibleModels(preferences), ...expected.snapshot.selected,
-      hasExplicitSessionSelection: expected.explicitSelection });
-    publish(expected, { catalog, credentials: connected, preferences, pages, selected,
-      status: "ready", error: inventories.some((item) => item.status === "rejected") ? "Some hosted provider models could not be loaded. Retry discovery." : null });
-    if (selected.selectedProviderId && selected.selectedCredentialId && selected.selectedModelId) {
-      try {
-        const resolution = await resolveSelection(expected, selected);
-        if (revision === expected.revision) publish(expected, { resolution });
-      } catch (error) {
-        requireCurrent(expected);
-        if (revision !== expected.revision) throw new DOMException("Hosted provider inventory changed.", "AbortError");
-        publish(expected, { resolution: null, error: "The selected hosted provider or model is unavailable. Choose another model or reconnect the provider." });
-      }
-    }
-  }, [requireCurrent, publish, pickerPage, resolveSelection]);
-  useEffect(() => {
-    if (!scope) return;
-    void reload().catch((error: unknown) => {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      if (active.current === scope) publish(scope, { status: "error", error: "Hosted provider configuration could not be loaded. Retry provider setup." });
-    });
-  }, [scope, reload, publish]);
-
-  const write = useCallback(<T,>(operation: (expected: Scope) => Promise<T>): Promise<T> => {
-    const expected = requireCurrent();
-    const pending = expected.writes.then(async () => {
-      requireCurrent(expected);
-      const result = await operation(expected);
-      requireCurrent(expected);
-      return result;
-    });
-    expected.writes = pending.then(() => undefined, () => undefined);
-    return pending.catch((error: unknown) => {
-      if (active.current === expected && !(error instanceof DOMException && error.name === "AbortError"))
-        publish(expected, { error: "The hosted provider change could not be confirmed. Reload before retrying.", resolution: null });
-      throw error;
-    });
-  }, [requireCurrent, publish]);
 
   const loadModels = useCallback((providerId: string, surface: "picker" | "manage", limit?: number): Promise<ProviderSettingsModel[]> => {
     const expected = requireCurrent();
@@ -264,6 +202,75 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     expected.reads.set(key, pending);
     return pending;
   }, [requireCurrent, publish, loadPage, pickerPage]);
+
+  const reload = useCallback(async (): Promise<void> => {
+    const expected = requireCurrent();
+    const revision = ++expected.revision;
+    expected.reads.clear();
+    publish(expected, { status: "loading", error: null, resolution: null, loadingModels: {}, loadingManageModels: {} });
+    const [catalog, credentials, preferences] = await Promise.all([
+      expected.client.getProviderCatalog(expected.binding.runId),
+      expected.client.listProviderCredentials(expected.binding.runId),
+      expected.client.readProviderPreferences(expected.binding.runId),
+    ]);
+    requireCurrent(expected);
+    if (revision !== expected.revision) throw new DOMException("Hosted provider inventory changed.", "AbortError");
+    verifyOwner(expected, preferences);
+    for (const credential of credentials) verifyOwner(expected, credential);
+    const connected = credentials.filter((item) => item.status === "connected" && item.deletedAt === null);
+    // Selection chooses a provider from the verified catalog and credentials.
+    // Only that provider's picker page is needed to resolve its actual model.
+    const selectionInput = { catalog, credentials: connected, preferences,
+      visibleModelIds: visibleModels(preferences), ...expected.snapshot.selected,
+      hasExplicitSessionSelection: expected.explicitSelection };
+    const preferred = deriveSelectionSnapshot({ ...selectionInput, providerModels: {} });
+    const primary = preferred.selectedProviderId;
+    publish(expected, { catalog, credentials: connected, preferences, pages: {}, selected: preferred });
+    const ids = new Set<string>(connected.map(({ providerId }) => providerId));
+    const primaryRead = primary && ids.delete(primary) ? loadModels(primary, "picker") : null;
+    // loadModels owns in-flight deduplication, errors and revision checks.
+    for (const id of ids) void loadModels(id, "picker").catch(() => undefined);
+    await primaryRead?.catch(() => undefined);
+    requireCurrent(expected);
+    if (revision !== expected.revision) throw new DOMException("Hosted provider inventory changed.", "AbortError");
+    const selected = deriveSelectionSnapshot({ ...selectionInput,
+      providerModels: primary ? { [primary]: expected.snapshot.pages[primary]?.models ?? [] } : {} });
+    publish(expected, { selected, status: "ready" });
+    if (selected.selectedProviderId && selected.selectedCredentialId && selected.selectedModelId) {
+      const stillSelected = () => revision === expected.revision && expected.snapshot.selected === selected;
+      try {
+        const resolution = await resolveSelection(expected, selected);
+        if (stillSelected() && !selectionUnavailableReason(expected.snapshot, selected)) publish(expected, { resolution });
+      } catch (error) {
+        requireCurrent(expected);
+        if (!stillSelected()) throw new DOMException("Hosted provider inventory changed.", "AbortError");
+        publish(expected, { resolution: null, error: "The selected hosted provider or model is unavailable. Choose another model or reconnect the provider." });
+      }
+    }
+  }, [requireCurrent, publish, loadModels, resolveSelection]);
+  useEffect(() => {
+    if (!scope) return;
+    void reload().catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      if (active.current === scope) publish(scope, { status: "error", error: "Hosted provider configuration could not be loaded. Retry provider setup." });
+    });
+  }, [scope, reload, publish]);
+
+  const write = useCallback(<T,>(operation: (expected: Scope) => Promise<T>): Promise<T> => {
+    const expected = requireCurrent();
+    const pending = expected.writes.then(async () => {
+      requireCurrent(expected);
+      const result = await operation(expected);
+      requireCurrent(expected);
+      return result;
+    });
+    expected.writes = pending.then(() => undefined, () => undefined);
+    return pending.catch((error: unknown) => {
+      if (active.current === expected && !(error instanceof DOMException && error.name === "AbortError"))
+        publish(expected, { error: "The hosted provider change could not be confirmed. Reload before retrying.", resolution: null });
+      throw error;
+    });
+  }, [requireCurrent, publish]);
 
   const applySessionSelection: ProviderSettingsPort["applySessionSelection"] = useCallback((request) => write(async (expected) => {
     if (!request.credentialId) throw new Error("Select the exact hosted provider credential.");
@@ -316,15 +323,22 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     persistVisibility(providerId, () => [...ids]), [persistVisibility]);
   const current = read?.scope === scope ? read.value : null;
   const snapshot = current ?? emptySnapshot();
+  const credentials = useMemo(() => snapshot.credentials.map(({ providerId, credentialId, label, keyFingerprint, status }) =>
+    ({ providerId, credentialId, label, keyFingerprint, status })), [snapshot.credentials]);
+  const providerModels = useMemo(() => Object.fromEntries(
+    Object.entries(snapshot.pages).map(([id, page]) => [id, page.models]),
+  ), [snapshot.pages]);
+  const visibleModelIds = useMemo(() => visibleModels(snapshot.preferences), [snapshot.preferences]);
+  const loadManageProviderModels = useCallback((id: string, limit?: number) =>
+    loadModels(id, "manage", limit), [loadModels]);
   const provider: ProviderSettingsPort = {
     status: scope ? snapshot.status : "idle", error: snapshot.error,
     credentialStorage: "cloud",
     catalog: snapshot.catalog,
-    credentials: snapshot.credentials.map(({ providerId, credentialId, label, keyFingerprint, status }) =>
-      ({ providerId, credentialId, label, keyFingerprint, status })),
-    providerModels: Object.fromEntries(Object.entries(snapshot.pages).map(([id, page]) => [id, page.models])),
+    credentials,
+    providerModels,
     manageProviderModels: snapshot.manageModels,
-    visibleModelIds: visibleModels(snapshot.preferences),
+    visibleModelIds,
     loadingModelsForProviderId: Object.keys(snapshot.loadingModels).find((id) => snapshot.loadingModels[id]) ?? null,
     loadingManageModelsForProviderIds: snapshot.loadingManageModels,
     preferences: snapshot.preferences, ...snapshot.selected,
@@ -351,7 +365,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       await reload();
     }),
     loadProviderModels: (id) => loadModels(id, "picker"),
-    loadManageProviderModels: (id, limit) => loadModels(id, "manage", limit),
+    loadManageProviderModels,
     applySessionSelection,
     toggleModelVisibility: (id, modelId) => {
       persistVisibility(id, (expected) => {
