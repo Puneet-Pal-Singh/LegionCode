@@ -1,7 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import { BlockList } from "node:net";
-import { Readable } from "node:stream";
 import { oauthEndpoint } from "../../shared/mcp";
 
 const reserved = new BlockList();
@@ -68,13 +67,20 @@ export function oauthFetch(origin: string, parent: AbortSignal) {
             return;
           }
           let bytes = 0;
-          const body = Readable.toWeb(res).pipeThrough(new TransformStream({
-            transform(chunk: Uint8Array, controller) {
-              bytes += chunk.length;
-              if (bytes > 1024 * 1024) throw new Error("Oversized OAuth response");
-              controller.enqueue(chunk);
+          const chunks = res.iterator();
+          const body = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              const chunk = await chunks.next();
+              if (chunk.done) return controller.close();
+              bytes += chunk.value.length;
+              if (bytes > 1024 * 1024) {
+                res.destroy();
+                throw new Error("Oversized OAuth response");
+              }
+              controller.enqueue(chunk.value);
             },
-          }));
+            cancel() { res.destroy(); },
+          });
           resolve(new Response(body, { status, headers }));
         } catch (error) {
           res.destroy();
