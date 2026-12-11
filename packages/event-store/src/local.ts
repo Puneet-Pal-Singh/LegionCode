@@ -226,8 +226,9 @@ export class LocalPersistence {
       this.database = new Database(databasePath, { timeout: 0 });
       if (!existed) chmodSync(databasePath, 0o600);
       this.assertArchiveMarkerInOpenDatabase();
+      let validatedRevision: string | undefined;
       if (existed) {
-        this.validateExistingDatabaseBeforeMutation();
+        validatedRevision = this.validateExistingDatabaseBeforeMutation();
         const hasMetadata = this.database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='metadata'").get();
         if (hasMetadata) {
           validateLocalHarnessBindings(this.database);
@@ -237,7 +238,12 @@ export class LocalPersistence {
       this.configureAndAcquireExclusiveLock();
       this.createSchemaIfNew();
       this.migrateOrValidate();
-      this.validateDatabase();
+      // Preflight already verified every row. Only reuse it on this connection
+      // after exclusive lock acquisition, with no intervening writes or migration.
+      if (validatedRevision === undefined || validatedRevision !== this.databaseRevision()) {
+        this.checkIntegrity();
+        this.validateDatabase();
+      }
       this.turnArtifacts = createLocalTurnArtifactStore(this.database, (operation) => this.guardStorage(operation));
       const admissions = new LocalTurnAdmissions(this.database, (input) => this.appendPlatformWithin(input),
         (admission) => this.inputQueue?.onAdmissionWithin(admission),
@@ -820,9 +826,21 @@ export class LocalPersistence {
     }
   }
 
-  private validateDatabase(): void {
+  private checkIntegrity(): void {
     const result = this.database.pragma("quick_check") as { quick_check: string }[];
     if (result.length !== 1 || result[0]?.quick_check !== "ok") throw corruptStore("Local database integrity check failed");
+  }
+
+  private databaseRevision(): string {
+    // data_version tracks commits by other connections. total_changes covers
+    // our own writes, and schema_version also covers DDL without row changes.
+    const data = this.database.pragma("data_version", { simple: true });
+    const schema = this.database.pragma("schema_version", { simple: true });
+    const writes = this.database.prepare("SELECT total_changes()").pluck().get();
+    return `${data}:${schema}:${writes}`;
+  }
+
+  private validateDatabase(): void {
     const marker = this.database.prepare("SELECT value FROM metadata WHERE key = 'legacy_migration_complete'").get() as { value: string } | undefined;
     const version = this.database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get() as { value: string } | undefined;
     if (marker?.value !== "1" || !supportedSchemaVersion(version?.value)) throw corruptStore("Local database metadata is invalid");
@@ -840,7 +858,7 @@ export class LocalPersistence {
       SELECT family, event_json, fingerprint, event_id, thread_id, turn_id,
         stream_type, stream_id, sequence, cursor, idempotency_key
       FROM events ORDER BY insertion_order
-    `).all() as EventRow[];
+    `).iterate() as Iterable<EventRow>;
     if (version?.value === "1" && this.database.prepare("SELECT 1 FROM workspace_grant WHERE id != 1 LIMIT 1").get()) {
       throw corruptStore("Stored workspace grant identity is invalid");
     }
@@ -985,11 +1003,10 @@ export class LocalPersistence {
     }
   }
 
-  private validateExistingDatabaseBeforeMutation(): void {
-    const check = this.database.pragma("quick_check") as { quick_check: string }[];
-    if (check.length !== 1 || check[0]?.quick_check !== "ok") {
-      throw corruptStore("Local database integrity check failed");
-    }
+  private validateExistingDatabaseBeforeMutation(): string | undefined {
+    const revision = this.database.pragma("journal_mode", { simple: true }) === "wal"
+      ? this.databaseRevision() : undefined;
+    this.checkIntegrity();
     const tables = this.database.prepare(`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
     `).all() as { name: string }[];
@@ -1006,16 +1023,16 @@ export class LocalPersistence {
       .get(LOCAL_FOLDER_PROFILE_MARKER) as { value: string } | undefined;
     if (version?.value === LOCAL_FOLDER_PROFILE_VERSION ? folderMarker?.value !== "1" : folderMarker !== undefined)
       throw corruptStore("Local database folder migration marker is invalid");
-    this.assertRequiredIndexes();
-    this.validateProviderSelectionMetadata();
     const marker = this.database.prepare("SELECT value FROM metadata WHERE key = 'legacy_migration_complete'").get() as { value: string } | undefined;
     if (marker) {
       if (marker.value !== "1" || !supportedSchemaVersion(version?.value)) {
         throw corruptStore("Local database metadata is invalid");
       }
       this.validateDatabase();
-      return;
+      return revision;
     }
+    this.assertRequiredIndexes();
+    this.validateProviderSelectionMetadata();
     const records = this.database.prepare("SELECT 1 FROM events UNION ALL SELECT 1 FROM workspace_grant LIMIT 1").get();
     if (records) throw corruptStore("Local database is populated without a migration marker");
   }
