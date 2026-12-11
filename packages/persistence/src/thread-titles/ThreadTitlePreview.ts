@@ -37,7 +37,7 @@ export function buildThreadTitlePreview(prompt: string): string {
 
 /** Remove client context before flattening Markdown or applying either title budget. */
 function requestText(prompt: string): string {
-  const text = prompt
+  const text = composerText(prompt.replace(/\r\n?/gu, "\n"))
     .replace(
       /<(environment_context|external_codex_apps_open_page|system-reminder|instructions)>[\s\S]*?<\/\1>/giu,
       " ",
@@ -46,6 +46,31 @@ function requestText(prompt: string): string {
     .replace(/```[\s\S]*?(?:```|$)/gu, " ");
   const heading = /^#{1,6}[ \t]+My request(?: for Codex)?:[ \t]*/imu.exec(text);
   return heading ? text.slice(heading.index + heading[0].length) : text;
+}
+
+/** Keep review notes and browser annotations free of source lines and viewport geometry. */
+function composerText(prompt: string): string {
+  let text = prompt;
+  const reviewHeading = "Please address the following review comments:\n\n";
+  if (text.startsWith(reviewHeading + "# Request 1\n")) {
+    text = text
+      .slice(reviewHeading.length)
+      .replace(
+        /^# Request \d+\nFile: (.+)\nLine: \d+.*\n(?:Line preview: .*\n)?Comment: (.*)$/gmu,
+        (_, path: string, note: string) => {
+          const file = fileBasename(path).trim();
+          return file ? `${note.replace(/\.$/u, "")} (${file}).` : note;
+        },
+      )
+      .replace(/^Additional instructions:\n/mu, "");
+  }
+  if (!text.includes("Browser annotation\n")) return text;
+  return text
+    .replace(
+      /^Browser annotation\n(?:.*\n){1,2}Viewport region \(% x, y, width, height\): .*$/gmu,
+      "",
+    )
+    .replace(/^Drawn paths \(% x,y, origin top-left\)(?:\n[\d, ]+)+/gmu, "");
 }
 
 /** Both the sidebar and the title model see only the sanitized request. */
