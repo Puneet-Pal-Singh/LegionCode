@@ -103,7 +103,7 @@ export function ContextDetailsPanel({
 
       <section className="mt-8 border-t border-zinc-800 pt-6">
         <div className="flex items-center justify-between gap-4">
-          <h3 className="font-medium text-zinc-100">Context breakdown</h3>
+          <h3 className="font-medium text-zinc-100">Estimated context breakdown</h3>
           <span className="text-zinc-400">
             {formatTokenCount(budget.tokensUsed)} /{" "}
             {formatTokenCount(budget.effectiveInputBudget)}
@@ -127,6 +127,12 @@ export function ContextDetailsPanel({
             </span>
           ))}
         </div>
+        {budget.attachmentTokens ? (
+          <p className="mt-3 text-zinc-400">
+            Images account for about {formatTokenCount(budget.attachmentTokens)} input tokens.
+            {" "}Compaction summarizes earlier text and keeps the images.
+          </p>
+        ) : null}
       </section>
 
       <p className="mt-8 border-t border-zinc-800 pt-5 text-zinc-500">
@@ -181,7 +187,7 @@ function buildContextBreakdown(
     ["System", budget.systemTokens, "bg-cyan-400"],
     ["Conversation", budget.conversationTokens, "bg-orange-300"],
     ["Tools", budget.toolDefinitionTokens, "bg-violet-400"],
-    ["Attachments", budget.attachmentTokens, "bg-emerald-400"],
+    ["Images", budget.attachmentTokens, "bg-emerald-400"],
     ["Repository", budget.repositoryContextTokens, "bg-blue-400"],
   ] as const;
   const knownTotal = known.reduce(
@@ -196,7 +202,8 @@ function buildContextBreakdown(
       "bg-zinc-500",
     ] as const,
   ];
-  const denominator = Math.max(1, budget.tokensUsed);
+  // Provider totals may be lower than the sum of the local estimates.
+  const denominator = Math.max(1, knownTotal, budget.tokensUsed);
 
   return withOther.flatMap(([label, tokens, color]) => {
     if (tokens === null || tokens <= 0) {
