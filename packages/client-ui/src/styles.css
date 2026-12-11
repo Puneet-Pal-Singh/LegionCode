@@ -12,6 +12,7 @@
   --lc-color-border: #1a1a1a;
   --lc-color-border-subtle: #262626;
   --lc-color-accent: #10b981;
+  --lc-color-focus: #e4e4e7;
   --lc-color-text-primary: #ffffff;
   --lc-color-text-secondary: #a1a1aa;
   --lc-color-text-tertiary: #71717a;
@@ -178,11 +179,14 @@ body {
 }
 
 .lc-client-error button:focus-visible {
-  outline: 2px solid var(--lc-color-accent);
+  outline: 2px solid var(--lc-color-focus);
   outline-offset: 3px;
 }
 
+button:focus-visible { outline-color: var(--lc-color-focus); }
+
 .lc-workspace-frame {
+  --lc-color-surface: var(--lc-color-background);
   display: flex;
   width: 100%;
   height: 100%;
@@ -250,6 +254,7 @@ body {
 .lc-workspace-summary-conversation { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .lc-workspace-summary-rail { width: calc(var(--lc-summary-card-width) + var(--lc-summary-card-clearance) + var(--lc-summary-edge-gap)); flex: 0 0 auto; max-height: 100%; align-self: flex-start; overflow-y: auto; padding: var(--lc-summary-edge-gap) var(--lc-summary-edge-gap) var(--lc-summary-edge-gap) var(--lc-summary-card-clearance); }
 .lc-workspace-body { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.lc-workspace-right-panel > aside { background-color: var(--lc-color-surface); }
 .lc-workspace-right-panel { display: flex; width: var(--lc-workspace-panel-width, 320px); flex: 0 0 auto; min-width: 0; min-height: 0; overflow: hidden; border-left: 1px solid var(--lc-color-border); background: var(--lc-color-surface); }
 .lc-workspace-right-panel[hidden] { display: none; }
 .lc-workspace-right-panel > * { width: 100%; min-width: 0; }
@@ -286,10 +291,10 @@ body {
 .lc-thread-sidebar-new span { display: inline-block; width: 2rem; text-align: center; }
 .lc-thread-sidebar-search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .lc-thread-sidebar-search { width: 100%; min-height: 2.25rem; border: 1px solid var(--lc-color-border-subtle); border-radius: 0.5rem; background: var(--lc-color-background); color: var(--lc-color-text-primary); font: inherit; padding: 0 0.65rem; }
-.lc-thread-sidebar-search:focus-visible { outline: 2px solid var(--lc-color-accent); outline-offset: 1px; }
+.lc-thread-sidebar-search:focus-visible { outline: 2px solid var(--lc-color-focus); outline-offset: 1px; }
 .lc-thread-sidebar-filter-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .lc-thread-sidebar-filter { min-height: 2rem; border: 1px solid var(--lc-color-border-subtle); border-radius: 0.45rem; background: var(--lc-color-background); color: var(--lc-color-text-secondary); font: inherit; padding: 0 0.5rem; }
-.lc-thread-sidebar-filter:focus-visible { outline: 2px solid var(--lc-color-accent); outline-offset: 1px; }
+.lc-thread-sidebar-filter:focus-visible { outline: 2px solid var(--lc-color-focus); outline-offset: 1px; }
 .lc-thread-sidebar-list { flex: 1; overflow: auto; padding: 0.5rem 0.75rem; }
 .lc-thread-sidebar-list ul { display: grid; gap: 0.15rem; margin: 0; padding: 0; list-style: none; }
 .lc-thread-sidebar-group { margin: 0 0 0.65rem; }
@@ -445,7 +450,7 @@ body {
 .lc-composer-welcome-surface textarea { min-height: 3.5rem; font-size: 15px; }
 .lc-composer-toolbar { container: lc-composer-toolbar / inline-size; margin-top: 6px; }
 .lc-composer-toolbar button { font-size: 1rem; }
-.lc-composer-toolbar button:focus-visible { outline: 1px solid #e4e4e7; outline-offset: -2px; }
+.lc-composer-toolbar button:focus-visible { outline: 1px solid var(--lc-color-focus); outline-offset: -2px; }
 .lc-composer-workspace-row { margin-top: 5px; }
 .lc-composer-hero {
   container: lc-composer-hero / inline-size;
@@ -490,6 +495,6 @@ body {
 
 .lc-model-picker :is(button, summary):focus-visible,
 button.lc-composer-model-trigger:focus-visible {
-  outline: 1px solid #e4e4e7;
+  outline: 1px solid var(--lc-color-focus);
   outline-offset: -2px;
 }
