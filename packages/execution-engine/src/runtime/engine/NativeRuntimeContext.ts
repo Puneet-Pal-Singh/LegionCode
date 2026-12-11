@@ -23,6 +23,7 @@ export function createNativeContextAssembly(
     toolResults?: readonly ToolResult[],
   ) => Promise<readonly CoreMessage[]>,
   tools: Readonly<Record<string, CoreTool>>,
+  skillContextTokens = 0,
 ): ContextAssemblyPort {
   return {
     assemble: async ({ toolResults }) => {
@@ -40,7 +41,8 @@ export function createNativeContextAssembly(
       }
       const repositoryText = JSON.stringify(input.repositoryContext ?? {});
       const conversationTokens = estimateConversationTokens(messages);
-      const repositoryContextTokens = Math.ceil(repositoryText.length / 4);
+      // Count the provider-only skill reference without putting its contents into replay metadata.
+      const repositoryContextTokens = Math.ceil(repositoryText.length / 4) + skillContextTokens;
       const systemTokens = Math.ceil(
         buildAgenticLoopSystemPrompt({
           finalSynthesisOnly: false,

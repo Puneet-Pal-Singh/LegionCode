@@ -22,6 +22,7 @@ import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 export function createLocalNativeProviderPorts(options: {
   readonly admission: TurnAdmission;
   readonly messages: CoreMessage[];
+  readonly skillContext?: string;
   readonly gateway: Pick<ILLMGateway, "generateText">;
   readonly signal: AbortSignal;
   readonly routing?: Pick<
@@ -76,6 +77,15 @@ export function createLocalNativeProviderPorts(options: {
       tools[id] = tool;
     }
   }
+  // Only the original user input is eligible for history and compaction.
+  // Send the reference as user-level data, including on retries after compaction.
+  const skills = options.skillContext;
+  const gateway: Pick<ILLMGateway, "generateText"> = skills ? {
+    generateText: request => options.gateway.generateText({
+      ...request,
+      messages: [{ role: "user", content: skills }, ...request.messages],
+    }),
+  } : options.gateway;
   const provider = new KernelAgenticProvider({
     runId: admission.run.id,
     conversationId: admission.run.threadId,
@@ -83,7 +93,7 @@ export function createLocalNativeProviderPorts(options: {
     input,
     messages: options.messages,
     tools,
-    llmGateway: options.gateway,
+    llmGateway: gateway,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
     maxSteps: getAgenticLoopMaxSteps(options.metadata),
@@ -95,6 +105,7 @@ export function createLocalNativeProviderPorts(options: {
       input,
       provider.readContextMessages.bind(provider),
       tools,
+      skills ? Math.ceil((skills.length + 16) / 4) : 0,
     ),
     contextCompaction: createNativeContextCompaction(
       input,
