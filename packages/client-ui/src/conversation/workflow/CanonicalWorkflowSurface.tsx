@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   groupToolActivity,
   type TurnWorkflowProjection,
@@ -14,11 +14,13 @@ import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
 interface CanonicalWorkflowSurfaceProps {
   projection: TurnWorkflowProjection;
+  subagents?: ReactNode;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
 export function CanonicalWorkflowSurface({
   projection,
+  subagents,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
@@ -31,9 +33,12 @@ export function CanonicalWorkflowSurface({
       const reports = terminal ? projection.delegations?.map((report) =>
         report.status === "working" ? { ...report, status: "unknown" as const } : report,
       ) : projection.delegations;
-      return groupToolActivity(projection.items, projection.turnDiff, reports);
+      const items = projection.nativeSubagentSpawnWorkerId && subagents
+        ? projection.items.filter((item) => item.toolName !== "subagent_spawn" && item.toolName !== "subagent_wait")
+        : projection.items;
+      return groupToolActivity(items, projection.turnDiff, reports);
     },
-    [projection.items, projection.turnDiff, projection.delegations, terminal],
+    [projection.items, projection.turnDiff, projection.delegations, terminal, projection.nativeSubagentSpawnWorkerId, subagents],
   );
   const duration = formatTurnDuration(
     projection.startedAt,
@@ -66,6 +71,7 @@ export function CanonicalWorkflowSurface({
           onArtifactOpen={onArtifactOpen}
         />
       ) : null}
+      {subagents && <div hidden={Boolean(terminal) && !expanded} className="mt-1">{subagents}</div>}
     </section>
   );
 }

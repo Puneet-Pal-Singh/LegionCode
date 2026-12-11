@@ -1,12 +1,11 @@
-import { useCallback, useLayoutEffect, useId, useMemo, type ReactNode, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
   createLocalSubagentGraphReadOwner, followLocalSubagentGraph, type AppServerClient, type LifecycleProjection,
 } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
-import { ArrowLeft, ChevronDown, ChevronRight, GitFork } from "lucide-react";
-import { SubagentMark } from "./SubagentMark.js";
-import { SubagentRow, isActive } from "./SubagentRow.js";
+import { SubagentActivity } from "./SubagentActivity.js";
+import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
@@ -49,31 +48,20 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
   const [page, setPage] = useState<Exclude<Graph, { status: "unchanged" }> | null>(null);
   const [requests, setRequests] = useState<RequestPage | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selected, setSelected] = useState<{ member: Member; row: HTMLButtonElement } | null>(null);
-  const [expanded, setExpanded] = useState<boolean>();
+  const workspace = useSubagentWorkspace();
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string>();
   const following = useRef<ReturnType<typeof followLocalSubagentGraph> | null>(null);
-  const selection = useRef<typeof selected>(null);
-  const heading = useRef<HTMLButtonElement>(null);
-  const id = useId();
   const [laterPage, setLaterPage] = useState(false);
   useLayoutEffect(() => {
     const continuation = followLocalSubagentGraph({
       client, scope, owner,
       visible: () => document.visibilityState !== "hidden",
       includeRequests: () => true,
-      publish(graph, pending, busy, completeFirstPage) {
+      publish(graph, pending, busy) {
         setPage(graph);
         setRequests(pending);
         setLoading(busy);
-        const member = selection.current?.member;
-        if (member && (graph?.status !== "available" ||
-            (completeFirstPage && graph.status === "available" && !graph.children.some((child) =>
-              child.delegationId === member.delegationId && sameScope(child.scope, member.scope))))) {
-          selection.current = null;
-          setSelected(null);
-        }
       },
     });
     following.current = continuation;
@@ -87,22 +75,7 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
     };
   }, [client, scope, owner]);
 
-
-  function closeChild() {
-    if (!selected) return;
-    selection.current = null;
-    setSelected(null);
-    if (selected.row.isConnected) selected.row.focus();
-    else heading.current?.focus();
-  }
-
-  function openChild(member: Member, row: HTMLButtonElement) {
-    setExpanded(true);
-    selection.current = { member, row };
-    setSelected(selection.current);
-  }
-
-  async function stop(member: Member) {
+  const stop = useCallback(async (member: Member) => {
     const target = member.scope;
     const controller = following.current;
     if (!controller || stopping.has(target.turnId)) return;
@@ -121,82 +94,62 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
     } finally {
       controller.refresh();
     }
-  }
+  }, [client, stopping]);
 
   const graph = page?.status === "available" ? page : null;
-  const members = graph?.children ?? [];
-  const active = members.filter(isActive).length;
-  const completed = members.filter((item) => item.executionEvidence === "completed").length;
-  const live = !!graph && isActive(graph.root) && graph.root.seal !== "stopped";
-  const show = expanded ?? (live || active > 0 || !members.length);
-  const current = selected && members.find((item) => item.delegationId === selected.member.delegationId &&
-    sameScope(item.scope, selected.member.scope));
-  const label = members.length ? members.length + (members.length === 1 ? " subagent" : " subagents") : "Subagents";
-  const summary = active ? active + " running" : !members.length ? "" :
-    completed === members.length ? (live ? "Combining findings" : "Completed") :
-    completed + " of " + members.length + " completed";
+  const live = !!graph && (graph.root.executionEvidence === "started" || graph.root.executionEvidence === "bound") &&
+    graph.root.seal !== "stopped";
+  const agents = useMemo(() => (graph?.children ?? []).map((member): Subagent => {
+    const active = member.executionEvidence === "started" || member.executionEvidence === "bound";
+    const status = member.executionEvidence === "started" || member.executionEvidence === "bound" || member.executionEvidence === "attempt_terminal"
+      ? live ? "working" : "unknown"
+      : member.executionEvidence;
+    return {
+      id: member.delegationId, title: member.name, status,
+      started: member.startedAt, ended: member.settledAt,
+      model: member.modelId, effort: member.reasoningEffort,
+      stop: live && active ? () => void stop(member) : undefined,
+      stopping: stopping.has(member.scope.turnId),
+      detail: <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
+        drain={transcriptDrain} sequenceHint={member.sequence}
+        renderApproval={live ? (projection) => renderApproval?.({
+          scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
+        }) : undefined} />,
+    };
+  }), [graph, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
+  usePublishSubagents(scope.runAttemptId, agents);
+
   return (
-    <section aria-label="Subagents" className="min-w-0" onKeyDown={(event) => {
-      if (event.key !== "Escape" || event.defaultPrevented || !show) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (selected) closeChild();
-      else { setExpanded(false); heading.current?.focus(); }
-    }}>
-      <button ref={heading} type="button" className="flex w-full items-center gap-2 rounded-lg py-1.5 text-sm text-zinc-300 hover:text-white"
-        aria-controls={id} aria-expanded={show} onClick={() => { if (show) closeChild(); setExpanded(!show); }}>
-        <GitFork size={16} className="rotate-180 text-zinc-400" />
-        <span className="font-medium">{label}</span>
-        <span role="status" className="text-xs text-zinc-400">{summary}</span>
-        {show ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      </button>
+    <div className="min-w-0">
       {live && requests?.revision === graph?.revision ? (
-        <LocalSubagentRequests page={requests} members={members} rootTurnId={scope.turnId}
-          loading={loading} open={openChild} load={(after) => { void following.current?.requests(after); }} />
+        <LocalSubagentRequests page={requests} members={graph?.children ?? []} rootTurnId={scope.turnId}
+          loading={loading} open={(member) => workspace?.open(member.delegationId)}
+          load={(after) => { void following.current?.requests(after); }} />
       ) : null}
       {error ? <p role="alert" className="py-1 text-xs text-amber-200">{error}</p> : null}
-      <div id={id} hidden={!show}>
-        {!graph || !members.length ? (
-          <p role="status" className="ml-6 text-xs text-zinc-400">
-            {loading || live ? "Starting subagents…" : page?.status === "stale" ? "Assignments changed." :
-              graph ? "No subagents started." : "Couldn’t load subagents."}
-            {!loading && !live ? <button className={button} type="button" onClick={() => {
-              setLaterPage(false); void following.current?.graph(null);
-            }}>Retry</button> : null}
-          </p>
-        ) : (
-          <ul aria-label="Assignments" className="ml-[7px]">
-            {members.map((member) => (
-              <SubagentRow member={member} key={member.delegationId} selected={current === member}
-                stopping={stopping.has(member.scope.turnId) || graph.root.seal === "stopped"}
-                canStop={live} onStop={() => { void stop(member); }}
-                onSelect={(row) => current === member ? closeChild() : openChild(member, row)} />
-            ))}
-          </ul>
-        )}
-        {laterPage ? <button type="button" className={button} disabled={loading}
-          onClick={() => { closeChild(); setLaterPage(false); void following.current?.graph(null); }}>First assignments</button> : null}
-        {graph?.next ? <button type="button" className={button} disabled={loading}
-          onClick={() => { closeChild(); setLaterPage(true); void following.current?.graph(graph.next); }}>More assignments</button> : null}
-        {current && selected ? (
-          <ChildTranscript key={current.delegationId} client={client} root={scope} child={selected.member}
-            drain={transcriptDrain} sequenceHint={current.sequence} onClose={closeChild}
-            renderApproval={live ? (projection) => renderApproval?.({
-              scope: current.scope, projection, stop: () => stop(current), refresh: () => following.current?.refresh(),
-            }) : undefined} />
-        ) : null}
-      </div>
-    </section>
+      {agents.length ? <SubagentActivity agents={agents} /> : (
+        <p role="status" className="text-sm text-zinc-400">
+          {loading || live ? "Starting subagents…" : page?.status === "stale" ? "Assignments changed." :
+            graph ? "No subagents started." : "Couldn’t load subagents."}
+          {!loading && !live ? <button className={button} type="button" onClick={() => {
+            setLaterPage(false); void following.current?.graph(null);
+          }}>Retry</button> : null}
+        </p>
+      )}
+      {laterPage ? <button type="button" className={button} disabled={loading}
+        onClick={() => { setLaterPage(false); void following.current?.graph(null); }}>First assignments</button> : null}
+      {graph?.next ? <button type="button" className={button} disabled={loading}
+        onClick={() => { setLaterPage(true); void following.current?.graph(graph.next); }}>More assignments</button> : null}
+    </div>
   );
 }
 
-function ChildTranscript({ client, root, child, drain, sequenceHint, onClose, renderApproval }: {
+function ChildTranscript({ client, root, child, drain, sequenceHint, renderApproval }: {
   client: Client;
   root: Scope;
   child: Member;
   drain: TranscriptDrain;
   sequenceHint: number | undefined;
-  onClose: () => void;
   renderApproval?: (projection: LifecycleProjection) => ReactNode;
 }) {
   const [projection, setProjection] = useState(() => createLifecycleProjection(child.scope.turnId));
@@ -205,7 +158,6 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose, re
 
   const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
   const active = useRef<AbortController | null>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback((hint: number | undefined) => {
     if (active.current) return;
@@ -267,7 +219,6 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose, re
   }, [client, root, child, drain]);
 
   useLayoutEffect(() => {
-    heading.current?.focus();
     return () => {
       active.current?.abort();
       active.current = null;
@@ -295,14 +246,7 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose, re
   const loading = state === "idle" || state === "loading";
 
   return (
-    <section aria-label={child.name + " transcript"} className="mt-2 space-y-3 rounded-xl bg-white/[0.025] px-3 py-3 ring-1 ring-inset ring-white/[0.07]">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={button} onClick={onClose}><ArrowLeft size={14} /> Back to subagents</button>
-        <h4 ref={heading} tabIndex={-1} className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-zinc-100 outline-none">
-          <SubagentMark name={child.name} /><span className="truncate">{child.name}</span>
-        </h4>
-        <span className="max-w-full truncate text-xs text-zinc-400">{child.modelId} · Read only</span>
-      </div>
+    <section aria-label={child.name + " transcript"} className="min-w-0 space-y-4 text-zinc-200">
       {state === "unavailable" ? (
         <p role="status" className="text-sm text-zinc-400">
           Couldn’t load this conversation. <button type="button" className={button} onClick={() => load(sequenceHint)}>Retry</button>
@@ -320,9 +264,4 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, onClose, re
       ) : null}
     </section>
   );
-}
-
-function sameScope(left: Scope, right: Scope): boolean {
-  return left.workspaceId === right.workspaceId && left.threadId === right.threadId &&
-    left.runId === right.runId && left.turnId === right.turnId && left.runAttemptId === right.runAttemptId;
 }

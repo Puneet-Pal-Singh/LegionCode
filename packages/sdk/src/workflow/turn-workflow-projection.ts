@@ -558,6 +558,8 @@ function handleToolCallEvent(
         inputSummary: readDisplayInput(payload),
         outputSummary: readDisplayOutput(payload),
         ...readToolDetails(payload),
+        ...(payload.toolName === "subagent_spawn" || payload.toolName === "subagent_wait"
+          ? { toolName: payload.toolName } : {}),
         planSteps: [],
         compactionPhase: null,
         startedAt: event.createdAt,

@@ -346,13 +346,11 @@ function TurnWorkflowEntry({
           <span aria-hidden="true" className="h-px flex-1 bg-zinc-800" />
         </div>
       ) : null}
-      {!subagents || terminal ? (
-        <CanonicalWorkflowSurface
-          projection={entry.projection}
-          onArtifactOpen={props.onArtifactOpen}
-        />
-      ) : null}
-      {subagents}
+      <CanonicalWorkflowSurface
+        projection={entry.projection}
+        onArtifactOpen={props.onArtifactOpen}
+        subagents={subagents}
+      />
       {terminal?.state !== "completed" &&
       entry.projection.assistantText.trim() ? (
         <ChatMessage
