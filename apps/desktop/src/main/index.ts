@@ -20,6 +20,7 @@ import {
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
+  CODEX_RUNTIME_PREPARE_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
 } from "../shared/desktop-api";
@@ -27,6 +28,7 @@ import { createWindowOptions } from "./window-options";
 import { HostedAgentsWindow } from "./hosted-agents-window";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
+import { prepareLocalCodexRuntime } from "./local-codex-runtime";
 import { readLocalCodexSignIn } from "./local-codex-sign-in";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
@@ -57,6 +59,10 @@ const hostedAgentsWindow = new HostedAgentsWindow(
 let isQuitting = false;
 let shutdownPromise: Promise<void> | null = null;
 let environmentGeneration = 0;
+let codexPreparation: {
+  controller: AbortController;
+  result: ReturnType<typeof prepareLocalCodexRuntime>;
+} | null = null;
 
 async function providerRequestHeaders(
   request: AppServerRequest,
@@ -136,6 +142,19 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
     Date.now() + 5 * 60 * 1_000,
   );
   return { selectionToken, displayName: basename(path) };
+});
+handleNativeInvoke(CODEX_RUNTIME_PREPARE_CHANNEL, async (event) => {
+  if (shutdownPromise || isQuitting) throw new Error("Desktop is closing");
+  if (!codexPreparation) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]);
+    const result = prepareLocalCodexRuntime(app.getPath("userData"), signal)
+      .finally(() => { codexPreparation = null; });
+    codexPreparation = { controller, result };
+  }
+  const prepared = await codexPreparation.result;
+  assertTrustedDesktopFrame(event);
+  return prepared;
 });
 handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   const parsedCommand = DesktopCredentialCommandSchema.safeParse(value);
@@ -299,7 +318,8 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (!shutdownPromise) {
     pendingWorkspaceSelections.clear();
-    shutdownPromise = localAppServer.stop().then(() => {
+    codexPreparation?.controller.abort();
+    shutdownPromise = Promise.all([localAppServer.stop(), codexPreparation?.result]).then(() => {
       isQuitting = true;
       app.quit();
     }).catch(() => {

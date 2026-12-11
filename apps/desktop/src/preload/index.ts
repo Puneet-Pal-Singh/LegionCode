@@ -17,6 +17,8 @@ import {
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
   HostedAgentsOpenResultSchema,
+  CODEX_RUNTIME_PREPARE_CHANNEL,
+  DesktopCodexRuntimePreparationSchema,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
   DesktopCredentialResultSchema,
@@ -79,6 +81,9 @@ const desktopApi: DesktopApi = {
   openCloudAgents: async () => {
     return HostedAgentsOpenResultSchema.parse(await ipcRenderer.invoke(HOSTED_AGENTS_OPEN_CHANNEL));
   },
+  prepareCodexRuntime: async () => DesktopCodexRuntimePreparationSchema.parse(
+    await ipcRenderer.invoke(CODEX_RUNTIME_PREPARE_CHANNEL),
+  ),
   credential: async (command) => {
     const parsedCommand = DesktopCredentialCommandSchema.parse(command);
     const result: unknown = await ipcRenderer.invoke(CREDENTIAL_COMMAND_CHANNEL, parsedCommand);

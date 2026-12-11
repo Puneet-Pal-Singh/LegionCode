@@ -10,6 +10,7 @@ export default defineConfig({
           "@legioncode/app-server",
           "@legioncode/execution-engine",
           "@repo/git-service",
+          "@repo/harness-codex",
           "@legioncode/sdk",
           "@repo/event-store/local",
           "@repo/platform-protocol",
