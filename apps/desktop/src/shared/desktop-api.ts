@@ -135,7 +135,7 @@ export type HostedHooksCommand = {
 );
 
 export type DesktopApi = {
-  localHooks(command: import("./local-hooks").LocalHooksCommand): Promise<import("@legioncode/sdk").HookDefinition[]>;
+  localHooks(command: import("./local-hooks").LocalHooksCommand): Promise<import("./local-hooks").LocalHookRow[]>;
   hostedHooks(command: HostedHooksCommand): Promise<unknown>;
   entire(command: import("./entire-connector").EntireCommand): Promise<import("./entire-connector").EntireStatus>;
   browser(command: BrowserCommand): Promise<void>;

@@ -2,6 +2,15 @@ import { HookDefinitionSchema, HookHandlerIdSchema } from "@legioncode/sdk";
 import { ProtocolTimestampSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
+const executable = z.object({
+  path: z.string().startsWith("/").max(4096),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export const LocalHookRowSchema = HookDefinitionSchema.extend({
+  command: executable.optional(),
+}).strict();
+export type LocalHookRow = z.infer<typeof LocalHookRowSchema>;
+
 const scope = {
   workspaceId: WorkspaceIdSchema,
   grantedAt: ProtocolTimestampSchema,
@@ -17,4 +26,4 @@ export const LocalHooksRequestSchema = z.object({
   type: z.literal("local-hooks"),
   command: LocalHooksCommandSchema,
 }).strict();
-export const LocalHooksResultSchema = HookDefinitionSchema.array();
+export const LocalHooksResultSchema = LocalHookRowSchema.array();
