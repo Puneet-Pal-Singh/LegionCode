@@ -24,6 +24,8 @@ import {
 } from "./workflow-request-projection.js";
 import { updateItem, upsertItem } from "./workflow-item-operations.js";
 
+const MAX_TOOL_OUTPUT_CONTENT_LENGTH = 16_000;
+
 export type WorkflowTerminalState = "completed" | "failed" | "interrupted";
 
 export type WorkflowPhase =
@@ -522,13 +524,25 @@ function handleToolCallEvent(
     }));
   }
   if (eventType === "tool_call.output_delta") {
-    return updateItem(projection, itemId, (item) => ({
-      ...item,
-      outputSummary: appendBounded(
-        item.outputSummary,
-        readTextPayload(payload),
-      ),
-    }));
+    return updateItem(projection, itemId, (item) => {
+      if (item.toolFamily === "shell" && typeof payload.output === "string") {
+        return {
+          ...item,
+          outputContent: appendBounded(
+            item.outputContent,
+            payload.output,
+            MAX_TOOL_OUTPUT_CONTENT_LENGTH,
+          ),
+        };
+      }
+      return {
+        ...item,
+        outputSummary: appendBounded(
+          item.outputSummary,
+          readTextPayload(payload),
+        ),
+      };
+    });
   }
   const statusMap: Record<string, WorkflowItemStatus> = {
     "tool_call.completed": "completed",
@@ -764,7 +778,10 @@ function readToolDetails(
       readBoundedString(input?.path, 500) ??
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
-    outputContent: readBoundedString(result?.content, 16_000),
+    outputContent: readBoundedString(
+      result?.content,
+      MAX_TOOL_OUTPUT_CONTENT_LENGTH,
+    ),
     diffPreview: readBoundedString(activity?.diffPreview, 16_000),
     additions: readFiniteNumber(activity?.additions),
     deletions: readFiniteNumber(activity?.deletions),
@@ -817,9 +834,13 @@ function readPlanSteps(
   });
 }
 
-function appendBounded(current: string | null, next: string): string | null {
+function appendBounded(
+  current: string | null,
+  next: string,
+  maxLength = 4_000,
+): string | null {
   if (!next) return current;
-  return `${current ?? ""}${next}`.slice(0, 4_000);
+  return `${current ?? ""}${next}`.slice(0, maxLength);
 }
 
 function readDisplayDetail(payload: Record<string, unknown>): string | null {

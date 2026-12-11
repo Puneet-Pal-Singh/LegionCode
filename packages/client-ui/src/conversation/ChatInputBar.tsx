@@ -94,7 +94,6 @@ export interface ChatInputBarProps {
   placeholder?: string;
   sessionId: string;
   mode?: RunMode;
-  compactPlanMode?: boolean;
   availableModes?: readonly RunMode[];
   onModeChange?: (mode: RunMode) => void;
   repoTree?: Array<{ path: string; type: string; sha?: string }>;
@@ -160,7 +159,6 @@ function ChatInputBarView({
   placeholder,
   sessionId,
   mode = DEFAULT_RUN_MODE,
-  compactPlanMode = false,
   onModeChange,
   availableModes,
   repoTree = [],
@@ -183,6 +181,7 @@ function ChatInputBarView({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [isFocused, setIsFocused] = useState(false);
   const unavailableDescriptionId = useId();
+  const planDescriptionId = useId();
   useLayoutEffect(() => imageDraft.bindCapture(!isHidden && attachmentsAvailable, viewActive),
     [imageDraft.bindCapture, isHidden, attachmentsAvailable, viewActive]);
   const [cursorPosition, setCursorPosition] = useState(0);
@@ -230,7 +229,7 @@ function ChatInputBarView({
     (!availableModes || availableModes.includes("build"));
   const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
   const effectivePlaceholder =
-    placeholder ?? (isPlanMode && !compactPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
+    placeholder ?? (isPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
   const suggestionEntries = useMemo(
     () =>
       repoTree.map((entry) => ({
@@ -693,10 +692,11 @@ function ChatInputBarView({
             else if (event.dataTransfer.types.includes("Files")) event.preventDefault();
           }}
           className={`
-            ui-control-surface composer-surface relative p-3
+            ui-control-surface composer-surface relative
+            ${layout === "hero" ? "lc-composer-welcome-surface" : ""}
             transition-all duration-200
             ${isFocused ? "composer-surface-focused shadow-lg shadow-black/20" : ""}
-            ${imageDraft.isDraggingImages ? "ring-1 ring-cyan-400/70" : ""}
+            ${imageDraft.isDraggingImages ? "ring-1 ring-white/70" : ""}
           `}
         >
           <input
@@ -820,29 +820,6 @@ function ChatInputBarView({
             </details>
           ) : null}
 
-          {isPlanMode && !compactPlanMode ? (
-            <div className="mt-3 rounded-xl border border-cyan-900/60 bg-cyan-950/20 px-3 py-2 text-xs text-cyan-100">
-              <div className="font-semibold uppercase tracking-[0.18em] text-cyan-300">
-                Plan Mode
-              </div>
-              <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  Plan mode inspects and outlines steps without running normal
-                  mutating execution.
-                </span>
-                {canSwitchToBuild ? (
-                  <button
-                    type="button"
-                    onClick={() => handleModeChange("build")}
-                    className="rounded-full border border-cyan-700/70 px-2.5 py-1 font-medium text-cyan-100 transition hover:border-cyan-500 hover:bg-cyan-900/40"
-                  >
-                    Switch to Build
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
           {reviewCommentError ? (
             <div className="ui-control-surface mt-3 px-3 py-2 text-xs text-amber-100">
               {reviewCommentError}
@@ -886,26 +863,28 @@ function ChatInputBarView({
                 disabled={isComposerActiveRun || isHidden}
               />
             }
-            planControl={isPlanMode && compactPlanMode ? (
+            planControl={isPlanMode ? (
               <button
                 type="button"
                 disabled={planControlDisabled}
+                aria-describedby={planDescriptionId}
                 onClick={() => {
                   handleModeChange("build");
                   textareaRef.current?.focus();
                 }}
-                title={planControlDisabled ? "Plan mode" : "Switch to Build"}
-                aria-label={planControlDisabled ? "Plan mode active" : "Plan mode active. Switch to Build"}
+                title={planControlDisabled ? "Plan mode" : "Plan mode · Switch to Build"}
+                aria-label={planControlDisabled ? "Plan mode active" : "Switch to Build"}
                 className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-zinc-300 transition-colors enabled:hover:bg-zinc-800/70 enabled:hover:text-zinc-100 disabled:cursor-default"
               >
                 <ListTodo size={14} aria-hidden="true" />
                 Plan
+                <span id={planDescriptionId} className="sr-only">Plan mode inspects and outlines steps without running normal mutating execution.</span>
               </button>
             ) : undefined}
             providerQuota={providerQuota}
             actions={
               <>
-                {showContextWindowUsage ? (
+                {layout === "docked" && showContextWindowUsage ? (
                   <ChatComposerContextControl
                     budget={contextBudget}
                     usage={usage}
@@ -919,6 +898,7 @@ function ChatInputBarView({
                   onResume={onResume}
                   canSubmit={canSubmit}
                   canSendMessage={canSendMessage}
+                  unavailableReason={hasInput && !showSubmissionUnavailableNotice ? unavailableReason : undefined}
                   canStop={shouldShowStop}
                   followUpAvailable={
                     submissionAvailable && onFollowUpSubmit !== undefined && !hasReviewComments
@@ -933,7 +913,7 @@ function ChatInputBarView({
             }
           />
         </div>
-        {!isHidden && layout === "hero" && workspaceBar ? <div className="mt-2 min-w-0">{workspaceBar}</div> : null}
+        {!isHidden && layout === "hero" && workspaceBar ? <div className="lc-composer-workspace-row min-w-0">{workspaceBar}</div> : null}
       </form>
       {providerDialog}
     </>

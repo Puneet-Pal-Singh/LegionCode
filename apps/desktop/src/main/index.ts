@@ -5,6 +5,8 @@ import { BROWSER_COMMAND_CHANNEL } from "../shared/desktop-browser";
 import { DesktopTerminalTransport } from "./desktop-terminal-transport";
 import { TERMINAL_COMMAND_CHANNEL } from "../shared/desktop-terminal";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { execFile } from "node:child_process";
+import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -466,11 +468,22 @@ function createWindow(): void {
   void window.loadURL(rendererUrl);
 }
 
-handleNativeInvoke(BUILD_INFO_CHANNEL, () => ({
+function getMachineName(): Promise<string> {
+  const fallback = hostname().trim().slice(0, 255) || "This computer";
+  if (process.platform !== "darwin") return Promise.resolve(fallback);
+  return new Promise((resolve) => {
+    execFile("/usr/sbin/scutil", ["--get", "ComputerName"], { timeout: 1500, maxBuffer: 4096 },
+      (error, stdout) => resolve(error ? fallback : stdout.trim().slice(0, 255) || fallback));
+  });
+}
+
+const machineName = getMachineName();
+handleNativeInvoke(BUILD_INFO_CHANNEL, async () => ({
   version: app.getVersion(),
   platform: process.platform,
   arch: process.arch,
   packaged: app.isPackaged,
+  machineName: await machineName,
 }));
 
 desktopStartup = app.whenReady().then(async () => {
