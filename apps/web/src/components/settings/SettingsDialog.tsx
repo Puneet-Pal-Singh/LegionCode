@@ -1,3 +1,4 @@
+import { WebMcpSettings } from "../mcp/WebMcpSettings";
 import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -95,6 +96,7 @@ export function SettingsDialog({
           </>
         }
         composerSettings={<ComposerSettingsSection />}
+        mcpContent={<WebMcpSettings />}
         archivedContent={
           <ArchivedChatsSettings
             isActive
