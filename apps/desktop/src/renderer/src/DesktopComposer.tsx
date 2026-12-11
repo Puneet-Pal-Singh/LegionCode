@@ -1,3 +1,4 @@
+import { DesktopMcpPicker, McpDraftChips, validateAttachments } from "./DesktopMcpPicker";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
@@ -132,7 +133,7 @@ function ThreadComposer({
   useLayoutEffect(() => {
     if (recoveredPrompt) {
       updateDraft((current) => current.input === recoveredPrompt.prompt
-        ? { ...current, input: "" }
+        ? { ...current, input: "", mcpTools: undefined }
         : current);
     }
   }, [recoveredPrompt, updateDraft]);
@@ -217,6 +218,16 @@ function ThreadComposer({
     ? "Image attachments are unavailable in the current Desktop runtime."
     : "Select a model that supports images to send these attachments.";
   const localChoice = draft.value.harnessChoice;
+  const [pickingTools, setPickingTools] = useState(false);
+  const build = !localChoice && configuration.mode === "build";
+  const attached = build ? (pendingConfiguration ? pendingConfiguration.mcpTools : draft.value.mcpTools) : undefined;
+  const openPicker = !localChoice && !configurationLocked && !submitting ? () => setPickingTools(true) : undefined;
+  const selectTools = (mcpTools: LocalTurnConfiguration["mcpTools"]) => {
+    updateDraft(current => ({ ...current, mcpTools }));
+    setPickingTools(false);
+    setError(null);
+  };
+  const hasBrowserChips = browserDraft?.entries.some(entry => entry.kind === "browser");
   const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
   const localExecutionNotice = localChoice ? "Local harness execution is unavailable in this build." : undefined;
@@ -247,11 +258,26 @@ function ThreadComposer({
           onOpen={modelPicker.error ? onConnectProvider : undefined}
         />
       ) : null}
+      {pickingTools && openPicker && <DesktopMcpPicker
+        selection={attached}
+        build={build}
+        onChange={selectTools}
+        onClose={() => setPickingTools(false)}
+        onManage={onOpenToolSettings ? () => {
+          setPickingTools(false);
+          onOpenToolSettings("mcp");
+        } : undefined}
+      />}
       <ChatInputBar
+        onOpenMcp={openPicker}
         onOpenToolSettings={localChoice ? undefined : onOpenToolSettings}
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
-        draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
+        hasDraftContent={Boolean(hasBrowserChips || attached?.length)}
+        draftContext={hasBrowserChips || attached ? <>
+          {hasBrowserChips && <DesktopBrowserDraftChips draft={browserDraft} />}
+          {attached && <McpDraftChips selection={attached} onOpen={openPicker} onChange={openPicker ? selectTools : undefined} />}
+        </> : undefined}
         reviewComments={browserDraft?.reviewComments}
         onRemoveReviewComment={(id) => browserDraft?.remove([id])}
         isHidden={isHidden}
@@ -373,7 +399,7 @@ function ThreadComposer({
             unavailable ||
             busy ||
             submittingRequest.current ||
-            (!input.trim() && !images?.length && !annotations.length)
+            (!input.trim() && !images?.length && !annotations.length && !attached?.length)
           )
             return false;
           const prompt = input;
@@ -384,17 +410,25 @@ function ThreadComposer({
             const expectedSelection = pendingSelection ?? modelPicker.selection;
             if (!expectedSelection)
               throw new Error("Select a provider and model before sending.");
+            if (!pendingConfiguration) await validateAttachments(attached);
+            const message = !prompt.trim() && attached?.length && !annotations.length && !images?.length
+              ? "Use the attached MCP tools. Ask for any missing details before calling them." : prompt;
             const accepted = await onSubmit(
-              desktopDraftPrompt(prompt, annotations),
+              desktopDraftPrompt(message, annotations),
               pendingConfiguration ?? {
                 ...configuration,
+                ...(attached ? { mcpTools: attached } : {}),
                 ...(selectedEffort !== undefined ? { reasoningEffort: selectedEffort } : {}),
               },
               expectedSelection,
               images,
             );
             if (accepted) {
-              updateDraft((current) => current.input === prompt ? { ...current, input: "" } : current);
+              updateDraft(current => ({
+                ...current,
+                input: current.input === prompt ? "" : current.input,
+                mcpTools: current.mcpTools === draft.value.mcpTools ? undefined : current.mcpTools,
+              }));
               browserDraft?.remove(annotations.map(({ id }) => id));
             }
             return accepted;

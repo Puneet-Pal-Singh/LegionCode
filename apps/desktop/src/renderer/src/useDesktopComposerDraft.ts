@@ -8,6 +8,7 @@ import type { Thread, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 
 export interface DesktopComposerDraftValue {
   readonly input: string;
+  readonly mcpTools?: LocalTurnConfiguration["mcpTools"];
   readonly harnessChoice?: { harnessId: string; modelId: string; effort?: string };
   readonly configuration: LocalTurnConfiguration;
   readonly configurationTouched: boolean;
@@ -72,7 +73,7 @@ export function useDesktopComposerDraft() {
     if (pendingTicket.current !== ticket || ticket.draftId !== currentDraft.current.id) return false;
     pendingTicket.current = null;
     const value = currentDraft.current.value;
-    setTransfer(value.input.length > 0 || value.configurationTouched ? {
+    setTransfer(value.input.length > 0 || value.configurationTouched || value.mcpTools !== undefined ? {
       id: ticket.id,
       workspaceId: thread.workspaceId,
       threadId: thread.id,
@@ -105,7 +106,7 @@ export function useDesktopComposerDraft() {
 
   return {
     unbound,
-    hasUnboundDraft: draft.value.input.length > 0 || draft.value.configurationTouched,
+    hasUnboundDraft: draft.value.input.length > 0 || draft.value.configurationTouched || draft.value.mcpTools !== undefined,
     captureHandoff,
     adoptCreatedThread,
     cancelHandoff,
