@@ -1,3 +1,4 @@
+import { DesktopMcpSettings } from "./DesktopMcpSettings";
 import { DesktopSkillsSettings } from "./DesktopSkillsSettings";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import { DesktopEntireSettings } from "./DesktopEntireSettings";
@@ -170,6 +171,7 @@ export function DesktopSettingsDialog({
           browserContent={<DesktopBrowserSettings />}
           onRestoreBrowser={restoreBrowserPreferences}
           composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
+          mcpContent={<DesktopMcpSettings />}
           skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
           archivedContent={
             <DesktopArchivedSettings
