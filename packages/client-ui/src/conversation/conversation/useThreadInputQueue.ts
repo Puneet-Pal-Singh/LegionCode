@@ -47,6 +47,8 @@ export function useThreadInputQueue(
   isMutationAllowed?: () => boolean,
 ) {
   const scopeKey = scope?.key ?? null;
+  const threadId = scope?.threadId;
+  const workspaceId = scope?.workspaceId;
   const binding = useMemo<QueueBinding>(() => ({ scopeKey, client }), [scopeKey, client]);
   const [snapshotState, setSnapshotState] = useState<{
     binding: QueueBinding;
@@ -89,14 +91,14 @@ export function useThreadInputQueue(
   }, [binding]);
 
   const refresh = useCallback(async () => {
-    if (!scope || bindingRef.current !== binding) return null;
+    if (!threadId || !workspaceId || bindingRef.current !== binding) return null;
     const capturedBinding = binding;
     const requestVersion = ++requestVersionRef.current;
     try {
       const next = await client.listThreadInputs({
         operation: "thread.input.list",
-        threadId: ThreadIdSchema.parse(scope.threadId),
-        workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+        threadId: ThreadIdSchema.parse(threadId),
+        workspaceId: WorkspaceScopeIdSchema.parse(workspaceId),
         ...(snapshotRef.current?.binding === capturedBinding
           ? { knownRevision: snapshotRef.current.value.revision }
           : {}),
@@ -106,6 +108,19 @@ export function useThreadInputQueue(
         requestVersionRef.current !== requestVersion
       ) {
         return null;
+      }
+      if (next.threadId !== threadId || next.workspaceId !== workspaceId) {
+        throw new Error("This queue belongs to another conversation.");
+      }
+      const current = snapshotRef.current?.value;
+      if (current && next.revision < current.revision) return current;
+      // Preserve image previews and live edit state across unchanged reads.
+      if (current && current.revision === next.revision &&
+          current.activeRunId === next.activeRunId && current.paused === next.paused &&
+          current.pauseReason === next.pauseReason &&
+          current.latestStarted?.receipt.runId === next.latestStarted?.receipt.runId) {
+        setErrorState(null);
+        return current;
       }
       const nextState = { binding: capturedBinding, value: next };
       setSnapshotState(nextState);
@@ -124,30 +139,40 @@ export function useThreadInputQueue(
       }
       return null;
     }
-  }, [binding, client, scope]);
+  }, [binding, client, threadId, workspaceId]);
 
   useEffect(() => {
-    if (!scope) return;
+    if (scopeKey === null) return;
     const timer = window.setTimeout(() => void refresh(), 0);
     return () => window.clearTimeout(timer);
-  }, [refresh, scope, invalidationKey]);
+  }, [refresh, scopeKey, invalidationKey]);
 
+  const waitingForStart = !activeTarget && hasPendingItems && !snapshot?.paused;
+  const shouldPoll = scopeKey !== null && Boolean(activeTarget || hasPendingItems);
   useEffect(() => {
-    if (!scope || (!activeTarget && !hasPendingItems)) return;
-    const timer = window.setInterval(() => void refresh(), 5_000);
+    if (!shouldPoll) return;
     const refreshOnFocus = () => {
       if (document.visibilityState === "visible") void refresh();
     };
+    // Avoid overlapping reads on slow connections while a turn releases its workspace.
+    let stopped = false;
+    let timer: number;
+    const poll = async () => {
+      if (document.visibilityState === "visible") await refresh();
+      if (!stopped) timer = window.setTimeout(poll, waitingForStart ? 1000 : 5000);
+    };
+    timer = window.setTimeout(poll, waitingForStart ? 500 : 5000);
     window.addEventListener("focus", refreshOnFocus);
     window.addEventListener("online", refreshOnFocus);
     document.addEventListener("visibilitychange", refreshOnFocus);
     return () => {
-      window.clearInterval(timer);
+      stopped = true;
+      window.clearTimeout(timer);
       window.removeEventListener("focus", refreshOnFocus);
       window.removeEventListener("online", refreshOnFocus);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
-  }, [activeTarget, hasPendingItems, refresh, scope]);
+  }, [shouldPoll, waitingForStart, refresh]);
 
   const runMutation = useCallback(
     async (

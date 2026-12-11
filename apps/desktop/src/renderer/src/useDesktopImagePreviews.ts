@@ -64,7 +64,7 @@ export function useDesktopImagePreviews(
     return { sources, byMessage, invalid };
   }, [messages]);
   const readOriginal = useCallback<ChatImageOriginalReader<Source>>(
-    (source, options) => readChatImage(client, source, options),
+    ({ turnId, reference }, options) => readChatImage(client, { turnId, reference }, options),
     [client],
   );
   const previews = useChatImagePreviews({

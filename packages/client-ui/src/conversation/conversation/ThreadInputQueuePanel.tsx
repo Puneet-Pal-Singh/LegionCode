@@ -1,8 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import {
-  CornerDownRight,
   Image as ImageIcon,
-  List,
   Play,
   Trash2,
 } from "lucide-react";
@@ -11,11 +9,13 @@ import type {
   ThreadInputReceipt,
 } from "@legioncode/sdk";
 
+import { QueueIcon, QueueSteerButton, queueButton } from "./QueueControls.js";
 import { QueueActionsMenu } from "./QueueActionsMenu.js";
 
 interface ThreadInputQueuePanelProps {
   snapshot: ThreadInputQueueSnapshot | null;
   error: string | null;
+  onOpenSideChat?: (item: ThreadInputQueueSnapshot["items"][number]) => Promise<void>;
   onRetry?: () => void | Promise<unknown>;
   mutationUnavailableReason?: string;
   isMutationAllowed?: () => boolean;
@@ -44,10 +44,11 @@ interface ThreadInputQueuePanelProps {
   resolveImageSourceId?: (attachmentId: string) => string | undefined;
 }
 
-type QueueActionKind = "save" | "remove" | "steer" | "start" | "retry";
+type QueueActionKind = "save" | "remove" | "steer" | "start" | "side" | "retry";
 type PendingAction = { scope: string | null; itemId: string | null; kind: QueueActionKind };
 type QueueEdit = { scope: string; itemId: string; version: number; draft: string };
 const ACTION_LABELS: Record<QueueActionKind, string> = {
+  side: "Opening side chat…",
   save: "Saving queued message…", remove: "Removing queued message…",
   steer: "Sending steering input…", start: "Starting queued message…", retry: "Refreshing queue…",
 };
@@ -94,13 +95,15 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
     try {
       const result = await action();
       if (current()) settle?.(result);
-    } catch {
-      if (current()) setLocalError({ scope, message: "Queue action could not be confirmed. Refresh the queue before retrying." });
+    } catch (error) {
+      if (current() && kind === "side") {
+        setLocalError({ scope, message: error instanceof Error ? error.message : "Could not open a side chat." });
+      } else if (current()) setLocalError({ scope, message: "Queue action could not be confirmed. Refresh the queue before retrying." });
     } finally {
       if (current()) { pendingRef.current = null; setPending(null); }
     }
   }
-  const mutate = (kind: Exclude<QueueActionKind, "retry">, itemId: string, action: () => Promise<ThreadInputReceipt | null>, settle?: (receipt: ThreadInputReceipt) => void) =>
+  const mutate = (kind: Exclude<QueueActionKind, "retry" | "side">, itemId: string, action: () => Promise<ThreadInputReceipt | null>, settle?: (receipt: ThreadInputReceipt) => void) =>
     runAction(kind, itemId, action, (receipt) => {
       if (!receipt || receipt.status === "unconfirmed")
         setLocalError({ scope, message: "Input delivery could not be confirmed. Refresh the queue before retrying." });
@@ -110,8 +113,8 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
   const items =
     props.snapshot?.items.filter(
       (item) =>
-        item.state === "pending" ||
-        item.state === "consuming" ||
+        ((item.delivery === "queue" || !item.receipt) &&
+          (item.state === "pending" || item.state === "consuming")) ||
         item.receipt?.status === "unconfirmed" || item.receipt?.status === "conflict",
     ) ?? [];
   const queuedCount = items.filter(
@@ -123,38 +126,20 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
   if (
     props.snapshot &&
     items.length === 0 &&
-    !props.snapshot.paused &&
     !error && !pending && !editing
   ) {
     return null;
   }
 
   return (
-    <section
-      aria-busy={Boolean(pending)}
-      aria-label={`Queued follow-ups${queuedCount ? ` (${queuedCount})` : ""}`}
-      title={props.mutationUnavailableReason}
-      className="relative rounded-t-2xl border border-zinc-800/80 border-b-0 bg-[#242425] px-2.5 py-1.5 sm:px-3"
-    >
-      {props.snapshot?.paused ? (
-        <div className="flex min-h-8 items-center gap-2 px-1 text-[11px] text-amber-200">
-          <span className="min-w-0 flex-1 truncate">
-            Queue paused
-            {props.snapshot.pauseReason
-              ? `: ${props.snapshot.pauseReason}`
-              : "."}
-          </span>
-          {items.length === 0 && props.queuingEnabled ? (
-            <button
-              type="button"
-              disabled={mutationsDisabled}
-              className="shrink-0 rounded-md px-2 py-1 text-zinc-300 hover:bg-white/[0.06] hover:text-white focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400 disabled:cursor-wait disabled:opacity-50"
-              onClick={() => props.onQueuingChange(false)}
-            >
-              Turn off queuing
-            </button>
-          ) : null}
-        </div>
+    <div className="lc-queue relative mx-auto w-full max-w-4xl">
+      <section className="lc-queue-strip" title={props.mutationUnavailableReason}
+        aria-busy={Boolean(pending)}
+        aria-label={`Queued follow-ups${queuedCount ? ` (${queuedCount})` : ""}`}>
+      {props.snapshot?.paused && queuedCount > 0 ? (
+        <p role="status" className="px-1 pt-2 text-[12px] text-amber-200">
+          Queue paused. Start a message when you’re ready.
+        </p>
       ) : null}
       {error ? (
         <div role="alert" className="flex items-center gap-2 px-1 py-1 text-[11px] text-rose-300">
@@ -166,7 +151,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
           ) : null}
         </div>
       ) : null}
-      {pending ? <p role="status" className="px-1 py-1 text-[11px] text-zinc-400">{ACTION_LABELS[pending.kind]}</p> : null}
+      {pending ? <p role="status" className="sr-only">{ACTION_LABELS[pending.kind]}</p> : null}
       <ol className="max-h-[min(28vh,10rem)] space-y-0 overflow-y-auto overscroll-contain">
         {items.map((item) => {
           const image = item.mediaRefs[0];
@@ -180,27 +165,35 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
           const status =
             item.receipt?.status === "conflict" ? item.receipt.message : item.receipt?.status === "unconfirmed"
               ? "Input delivery could not be confirmed."
-              : item.delivery === "steer" && item.receipt?.status === "applied"
-                ? `Applied at model step ${item.receipt.modelStep}`
-                : item.delivery === "steer" &&
-                    item.receipt?.status === "accepted"
-                  ? "Steering pending delivery"
-                  : item.state === "consuming" ||
-                      item.receipt?.status === "started"
-                    ? "Starting in a new run"
-                    : null;
+              : item.delivery === "steer"
+                ? props.snapshot?.paused ? "Delivery uncertain. Refresh to check this message." : "Sending…"
+                : item.state === "consuming" ? "Starting…" : null;
+          const canSave = canEditOrRemove && !editVersionChanged && !mutationsDisabled &&
+            Boolean(editing?.draft.trim() || item.mediaRefs.length);
+          const cancelEdit = () => {
+            editRef.current = null;
+            setEdit(null);
+          };
+          const saveEdit = () => {
+            const captured = editRef.current;
+            if (!canSave || !captured || captured !== editing || captured.itemId !== item.itemId) return;
+            void mutate("save", item.itemId, () => props.onUpdate(item.itemId, captured.version, captured.draft), (receipt) => {
+              if (receipt.status === "pending" && receipt.itemId === captured.itemId &&
+                  receipt.version > captured.version && editRef.current === captured) cancelEdit();
+            });
+          };
           return (
             <li
               key={item.itemId}
               aria-busy={pending?.itemId === item.itemId}
-              className="relative flex min-w-0 items-center gap-2 border-b border-zinc-700/50 px-1.5 py-1.5 last:border-b-0 sm:gap-2.5 sm:px-2"
+              className="relative flex min-h-[44px] min-w-0 items-center gap-[8px] px-1 py-1.5"
             >
               {editing?.itemId === item.itemId ? (
                 <div className="flex min-w-0 flex-1 flex-col gap-2 py-1">
                   {editVersionChanged && canEditOrRemove ? (
                     <div role="status" className="w-full rounded-lg border border-amber-400/20 bg-amber-400/5 p-2 text-xs text-amber-100">
                       <p>This queued message changed. Review the latest text before saving your draft.</p>
-                      <p className="my-2 max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-zinc-300">{item.text || "Image follow-up"}</p>
+                      <p className="my-2 max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-zinc-300">{item.text || image?.name || "Image follow-up"}</p>
                       <button
                         type="button"
                         disabled={mutationsDisabled}
@@ -220,17 +213,22 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                     <p role="status" className="text-xs text-zinc-400">This message is no longer editable. You can copy your draft below.</p>
                   ) : null}
                   <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
-                    <List
-                      size={17}
-                      aria-hidden="true"
-                      className="shrink-0 text-zinc-500"
-                    />
+                    <QueueIcon />
                     <textarea
                       ref={editInputRef}
                       aria-label="Edit queued follow-up"
                       disabled={mutationsDisabled}
-                      className="min-h-9 min-w-0 flex-1 resize-y rounded-lg border border-zinc-700 bg-zinc-900/80 p-2 text-xs text-zinc-100 outline-none focus-visible:border-zinc-500 focus-visible:ring-1 focus-visible:ring-zinc-500"
+                      className="ui-input min-h-9 min-w-0 flex-1 resize-y p-2 text-sm outline-none"
                       value={editing.draft}
+                      maxLength={100000}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                        if (event.key !== "Escape" && (event.key !== "Enter" || event.shiftKey)) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (event.key === "Escape") cancelEdit();
+                        else if (!event.repeat) saveEdit();
+                      }}
                       onChange={(event) => {
                         if (pendingRef.current || editRef.current !== editing) return;
                         const next = { ...editing, draft: event.target.value };
@@ -241,28 +239,15 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                     <button
                       type="button"
                       className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400"
-                      onClick={() => {
-                        editRef.current = null;
-                        setEdit(null);
-                      }}
+                      onClick={cancelEdit}
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
-                      disabled={mutationsDisabled || editVersionChanged || !canEditOrRemove}
+                      disabled={!canSave}
                       className="shrink-0 rounded-lg bg-zinc-700 px-2.5 py-1.5 text-xs text-white hover:bg-zinc-600 focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-300 disabled:cursor-wait disabled:opacity-50"
-                      onClick={() => {
-                        const captured = editRef.current;
-                        if (!captured || captured !== editing || !canEditOrRemove || captured.version !== item.version) return;
-                        void mutate("save", item.itemId, () => props.onUpdate(item.itemId, captured.version, captured.draft), (receipt) => {
-                          if (receipt.status === "pending" && receipt.itemId === captured.itemId &&
-                              receipt.version > captured.version && editRef.current === captured) {
-                            editRef.current = null;
-                            setEdit(null);
-                          }
-                        });
-                      }}
+                      onClick={saveEdit}
                     >
                       Save
                     </button>
@@ -270,37 +255,32 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                 </div>
               ) : (
                 <>
+                  <span className="text-[var(--lc-color-text-tertiary)]"><QueueIcon /></span>
                   {image ? (
                     imageSource ? (
                       <img
                         data-chat-image-source={props.resolveImageSourceId?.(image.attachmentId)}
                         src={imageSource}
                         alt={image.name}
-                        className="h-8 w-8 shrink-0 rounded-md border border-zinc-700/80 object-cover"
+                        className="size-[28px] shrink-0 rounded-md border border-zinc-700/80 object-cover"
                       />
                     ) : (
                       <span
                         data-chat-image-source={props.resolveImageSourceId?.(image.attachmentId)}
                         aria-label={`Image attachment: ${image.name}`}
                         role="img"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-700/80 bg-zinc-900 text-zinc-500"
+                        className="flex size-[28px] shrink-0 items-center justify-center rounded-md border border-zinc-700/80 bg-zinc-900 text-zinc-500"
                       >
                         <ImageIcon size={15} aria-hidden="true" />
                       </span>
                     )
-                  ) : (
-                    <List
-                      size={18}
-                      aria-hidden="true"
-                      className="shrink-0 text-zinc-500"
-                    />
-                  )}
+                  ) : null}
                   <div className="min-w-0 flex-1 py-0.5">
                     <p
-                      className="truncate text-[13px] leading-5 text-zinc-100"
-                      title={item.text || "Image follow-up"}
+                      className="truncate text-base leading-5"
+                      title={item.text || image?.name || "Image follow-up"}
                     >
-                      {item.text || "Image follow-up"}
+                      {item.text || image?.name || "Image follow-up"}
                     </p>
                     {status || item.mediaRefs.length > 1 ? (
                       <p className="truncate text-[10px] leading-4 text-zinc-400">
@@ -308,21 +288,12 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                       </p>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+                  <div className="flex shrink-0 items-center gap-[3px]">
                     {props.active && canEditOrRemove && props.onSteer ? (
-                      <button
-                        type="button"
+                      <QueueSteerButton
                         disabled={mutationsDisabled}
-                        className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 text-xs text-zinc-300 transition-colors hover:bg-white/[0.07] hover:text-white focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400 disabled:cursor-wait disabled:opacity-50 sm:px-3"
-                        aria-label="Steer queued message"
-                        title="Submit without interrupting the model"
-                        onClick={() =>
-                          void mutate("steer", item.itemId, () => props.onSteer!(item.itemId, item.version))
-                        }
-                      >
-                        <CornerDownRight size={15} aria-hidden="true" />
-                        <span>Steer</span>
-                      </button>
+                        onSteer={() => void mutate("steer", item.itemId, () => props.onSteer!(item.itemId, item.version))}
+                      />
                     ) : !props.active && canEditOrRemove && props.onStart ? (
                       <button
                         type="button"
@@ -345,7 +316,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                         <button
                           type="button"
                           disabled={mutationsDisabled}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400 disabled:cursor-wait disabled:opacity-50"
+                          className={queueButton}
                           aria-label="Remove queued message"
                           title="Remove queued message"
                           onClick={() =>
@@ -357,6 +328,8 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                         <QueueActionsMenu
                           disabled={mutationsDisabled}
                           queuingEnabled={props.queuingEnabled}
+                          onOpenSideChat={props.onOpenSideChat ? () =>
+                            void runAction("side", item.itemId, () => props.onOpenSideChat!(item)) : undefined}
                           onEdit={() => {
                             if (!scope || scopeRef.current !== scope || pendingRef.current) return;
                             const next = { scope, itemId: item.itemId, version: item.version, draft: item.text };
@@ -391,6 +364,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
           </button>
         </div>
       ) : null}
-    </section>
+      </section>
+    </div>
   );
 }

@@ -65,8 +65,8 @@ export function ChatMessage({
       <div
         className={cn(
           isUser
-            ? "flex w-fit max-w-[92%] flex-col items-end sm:max-w-[68%]"
-            : "max-w-4xl flex-1",
+            ? "flex min-w-0 w-fit max-w-[92%] flex-col items-end sm:max-w-[62%]"
+            : "max-w-4xl min-w-0 flex-1",
         )}
       >
         {historyStatus ? (

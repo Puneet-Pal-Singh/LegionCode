@@ -163,6 +163,7 @@ export function useChat(
         ? `${activeRunId}:${activeTurnProjection.turnId}:started`
         : `${activeRunId}:initial`,
     isSessionPersistenceReady,
+    activeTurnProjection.projection?.inputSequence,
   );
   const reviseTurnAfterAcceptance = useCallback(
     async (turnId: string, content: string) => {
