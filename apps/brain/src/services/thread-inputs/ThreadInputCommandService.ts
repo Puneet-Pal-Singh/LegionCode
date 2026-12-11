@@ -386,16 +386,10 @@ export class ThreadInputCommandService {
       if (item.mediaRefs.length > 0) assertChatImageModelSupport(modelMetadata);
       const session = await withTranscriptRepository(
         this.env,
-        async (repository) => {
-          const listed = await repository.listSessions(input.userId, input.sessionId);
-          return (
-            listed.sessions.find(
-              (candidate) => candidate.id === input.sessionId,
-            ) ?? null
-          );
-        },
+        (repository) => repository.findSessionScope(input.userId, { sessionId: input.sessionId }),
       );
-      if (!session) throw new Error("Conversation not found.");
+      if (!session || session.id !== input.sessionId || session.userId !== input.userId)
+        throw new Error("Conversation not found.");
       const requestFingerprint = await fingerprint({
         itemId: item.itemId,
         version: command.expectedVersion,

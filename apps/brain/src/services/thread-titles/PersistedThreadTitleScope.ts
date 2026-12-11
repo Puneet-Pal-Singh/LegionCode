@@ -15,11 +15,10 @@ export async function readPersistedThreadTitleScope(
   sessionId: string,
 ): Promise<PersistedThreadTitleScope | null> {
   return await withTranscriptRepository(env, async (repository) => {
-    const session = (await repository.listSessions(userId, sessionId)).sessions.find(
-      (candidate) => candidate.id === sessionId,
-    );
+    const session = await repository.findSessionScope(userId, { sessionId });
     if (
       !session?.threadId ||
+      session.id !== sessionId || session.userId !== userId ||
       !session.activeRunId ||
       !session.workspaceId
     ) {

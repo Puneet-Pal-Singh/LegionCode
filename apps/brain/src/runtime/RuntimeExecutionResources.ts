@@ -81,13 +81,10 @@ async function prepareOwnedRuntimeResources(
   parseNativeProviderBindingForAdmission(nativeCredentials.binding, nativeCredentials.scope);
   const session = await withTranscriptRepository(
     env,
-    async (repository) =>
-      (await repository.listSessions(userId, sessionId)).sessions.find(
-        (candidate) => candidate.id === sessionId,
-      ) ?? null,
+    (repository) => repository.findSessionScope(userId, { sessionId }),
   );
   if (
-    !session ||
+    !session || session.id !== sessionId || session.userId !== userId ||
     (session.workspaceId !== null && session.workspaceId !== workspaceId)
   ) {
     throw new DomainError(
