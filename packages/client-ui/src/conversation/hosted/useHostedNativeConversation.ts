@@ -218,8 +218,9 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (missingRunningScope && !retrying) return { status: "inactive" };
     if (!retrying && scope && !activeProjection?.terminal) return { status: "inactive" };
     const intentKey = `explicit:${identity.submissionKey}:${draft.id}`;
+    const submissionSignal = captured.controller.signal;
     const isInvocationActive = () => active(captured) || Boolean(
-      captured.controller.signal.aborted && owner.current === null && current.current === identity &&
+      submissionSignal.aborted && owner.current === null && current.current === identity &&
       options.canFinishSubmission?.(identity.sessionId, frozenDraft.id),
     );
     const stopExact = async (selected: ConversationScope) => {
