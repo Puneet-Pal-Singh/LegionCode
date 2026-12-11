@@ -1,3 +1,4 @@
+import { DesktopHostedHooks } from "./DesktopHostedHooks";
 import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
 import { restoreBrowserPreferences } from "./browserPreferences";
 import { createPortal } from "react-dom";
@@ -135,7 +136,10 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
     archivedContent={<HostedArchivedSettings client={client} account={hostedAccount}
       enabled={isOpen} onSessionsChanged={onSessionsChanged} />}
-    hooksContent={<HooksSettingsView unavailableReason="Hook definition management is not connected in Desktop Cloud settings. This panel does not enable or execute hooks." />}
+    hooksContent={target && snapshot?.state === "signed_in" && snapshot.account
+      ? <DesktopHostedHooks key={target.accountKey} accountId={snapshot.account.id}
+          target={snapshot.target} generation={snapshot.generation} expectedWorkspaceId={target.workspaceId} />
+      : <HooksSettingsView />}
   /></>;
 }
 

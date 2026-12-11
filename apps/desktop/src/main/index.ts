@@ -24,6 +24,7 @@ import {
 import {
   APP_SERVER_REQUEST_CHANNEL,
   BUILD_INFO_CHANNEL,
+  HOSTED_HOOKS_CHANNEL,
   ENVIRONMENT_SNAPSHOT_CHANNEL,
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
@@ -53,6 +54,7 @@ import { saveLocalCodexConnection } from "./local-codex-connection";
 import { LocalPublicationController } from "./local-publication-controller";
 import { LocalPublicationCredentials } from "./local-publication-credentials";
 import { DesktopLocalPublicationCommandSchema } from "../shared/local-publication";
+import { manageHostedHooks } from "./hooks/hosted-hooks";
 import { DesktopHostedAccount } from "./hosted-account";
 import { resolveDesktopNativeHostBrokerConfiguration } from "./native-host-broker-composition";
 import { DesktopNativeHostSetup } from "./native-host-setup";
@@ -204,6 +206,13 @@ handleNativeInvoke(HOSTED_AGENTS_OPEN_CHANNEL, async (event) => {
   if (!owner || shutdownPromise || isQuitting) throw new Error("Desktop is closing");
   return hostedAgentsWindow.open(owner);
 });
+handleNativeInvoke(HOSTED_HOOKS_CHANNEL, async (event, value) => {
+  if (!hostedAccount || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
+  const result = await manageHostedHooks(hostedAccount, value);
+  assertTrustedDesktopFrame(event);
+  return result;
+});
+
 handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
   if (!hostedAppServer || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
   try {

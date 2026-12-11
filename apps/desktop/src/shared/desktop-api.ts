@@ -123,7 +123,18 @@ export type WorkspaceSelection = {
   displayName: string;
 };
 
+export const HOSTED_HOOKS_CHANNEL = "desktop:hosted-hooks";
+export type HostedHooksCommand = {
+  scope: import("./hosted-request").HostedRequestScope;
+  workspaceId: string;
+} & (
+  | { operation: "list" }
+  | { operation: "update"; definition: import("@legioncode/sdk").HookDefinition }
+  | { operation: "delete"; handlerId: string }
+);
+
 export type DesktopApi = {
+  hostedHooks(command: HostedHooksCommand): Promise<unknown>;
   entire(command: import("./entire-connector").EntireCommand): Promise<import("./entire-connector").EntireStatus>;
   browser(command: BrowserCommand): Promise<void>;
   captureBrowser(id: string): Promise<string>;

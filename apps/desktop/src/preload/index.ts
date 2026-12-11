@@ -23,6 +23,7 @@ import {
 import {
   APP_SERVER_REQUEST_CHANNEL,
   BUILD_INFO_CHANNEL,
+  HOSTED_HOOKS_CHANNEL,
   ENVIRONMENT_SNAPSHOT_CHANNEL,
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
@@ -68,6 +69,7 @@ const BuildInfoSchema = z
   .strict();
 
 const desktopApi: DesktopApi = {
+  hostedHooks: command => ipcRenderer.invoke(HOSTED_HOOKS_CHANNEL, command),
   entire: async command => EntireStatusSchema.parse(
     await ipcRenderer.invoke(ENTIRE_CHANNEL, EntireCommandSchema.parse(command)),
   ),
