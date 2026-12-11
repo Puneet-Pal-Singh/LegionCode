@@ -28,6 +28,7 @@ type NativeHostSetupDependencies = {
   readonly bridgePath: string;
   readonly inspectorPath: string;
   readonly namespacePath: string;
+  readonly resolvePreparedCodex?: () => Promise<string | undefined>;
   readonly getWindow: () => BrowserWindow | undefined;
   readonly canContinue: () => boolean;
   readonly stopLocalRuntime: () => Promise<void>;
@@ -101,9 +102,12 @@ export class DesktopNativeHostSetup {
     // deny seal validate configuration and resource truth; Main reads no permit.
     if (configured) return this.reauthorize();
     if (this.uncertain) throw new NativeHostSetupUnconfirmedError();
+    const codexSource = await options.resolvePreparedCodex?.();
+    this.continueBeforeEffect();
     const accepted = await this.message({
       type: "question", title: "Set up local execution", message: "Set up LegionCode Native on this Mac?",
-      detail: "Choose your Node and npm installation. LegionCode will capture these tools and ask macOS to create isolated execution accounts. Current local work will stop before setup begins.",
+      detail: "Choose your Node and npm installation. LegionCode will capture these tools and ask macOS to create isolated execution accounts. Current local work will stop before setup begins."
+        + (codexSource === undefined ? "" : " Setup will also install the prepared Codex release and check it without signing in or contacting a provider."),
       buttons: ["Continue", "Cancel"], defaultId: 0, cancelId: 1,
     });
     if (accepted !== 0) return;
@@ -135,11 +139,12 @@ export class DesktopNativeHostSetup {
       effectsMayExist = true;
       const permit = await runNativeHostConfigure({
         installerPath: INSTALLED_INSTALLER, actorUid, namespacePath: options.namespacePath, nodePath, npmDirectory,
+        ...(codexSource === undefined ? {} : { codexSource }),
       });
       // The positive configure receipt closes that original invocation. No
       // qualification resource exists until this owner actually dispatches Start.
       effectsMayExist = false;
-      await this.qualify(namespace, permit.setupPermitId, (value) => { effectsMayExist = value; });
+      await this.qualify(namespace, permit.setupPermitId, (value) => { effectsMayExist = value; }, undefined, codexSource !== undefined);
     } catch (error) {
       if (effectsMayExist) this.uncertain = true;
       else if (canRecoverStoppedRuntime) await this.recoverStoppedRuntime(namespace);
@@ -248,7 +253,7 @@ export class DesktopNativeHostSetup {
   }
 
   private async qualify(namespace: FileHandle, setupPermitId: string, setEffects: (value: boolean) => void,
-    expected?: { configurationSHA256: string; previousGeneration: string }): Promise<void> {
+    expected?: { configurationSHA256: string; previousGeneration: string }, codexRequired = false): Promise<void> {
     const options = this.dependencies;
     const progress = new AbortController();
     let terminal = false;
@@ -294,7 +299,10 @@ export class DesktopNativeHostSetup {
       if (observation.state === "passed") {
         if (!observation.receiptSHA256) throw new NativeHostSetupUnconfirmedError();
         const ready = await MacHostBrokerClient.connect(descriptor.options);
-        if (ready.generation !== descriptor.generation) throw new NativeHostSetupUnconfirmedError();
+        if (ready.generation !== descriptor.generation ||
+            ready.codexProbeAvailable !== (observation.codexProbeQualified === true) ||
+            (codexRequired && !observation.codexProbeQualified))
+          throw new NativeHostSetupUnconfirmedError();
       }
       await this.closeNamespace(namespace);
       setEffects(false);
@@ -304,7 +312,11 @@ export class DesktopNativeHostSetup {
       if (!this.closing && options.canContinue()) await this.message({
         type: "info", title: "Local execution setup",
         message: observation.state === "passed" ? "Local execution is ready" : "Local execution setup stopped",
-        detail: observation.state === "passed" ? "LegionCode Native can now use the verified local execution boundary." : "The verification task stopped and its resources closed.",
+        detail: observation.state === "passed"
+          ? observation.codexProbeQualified
+            ? "LegionCode Native is ready. The protected Codex process completed its credentialless probe."
+            : "LegionCode Native is ready. This approval does not include protected Codex."
+          : "The verification task stopped and its resources closed.",
         buttons: ["OK"],
       });
     } finally {

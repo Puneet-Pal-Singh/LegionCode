@@ -38,7 +38,7 @@ import { HostedAgentsWindow } from "./hosted-agents-window";
 import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
-import { prepareLocalCodexRuntime } from "./local-codex-runtime";
+import { prepareLocalCodexRuntime, resolvePreparedCodexExecutable } from "./local-codex-runtime";
 import { readLocalCodexSignIn } from "./local-codex-sign-in";
 import { LocalPublicationController } from "./local-publication-controller";
 import { LocalPublicationCredentials } from "./local-publication-credentials";
@@ -468,6 +468,7 @@ desktopStartup = app.whenReady().then(async () => {
     nativeHostSetup = new DesktopNativeHostSetup({
       bundlePath: realpathSync(join(process.resourcesPath, "..", "..")),
       bridgePath, inspectorPath, namespacePath: nativeWriterFenceDirectory,
+      resolvePreparedCodex: () => resolvePreparedCodexExecutable(app.getPath("userData")),
       getWindow: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
       canContinue: () => !isQuitting && !shutdownPromise && !localRuntimeRestart,
       stopLocalRuntime: async () => {

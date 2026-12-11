@@ -161,7 +161,7 @@ static bool cfg_installed_helpers(void) {
     install_same_bytes(LC_INSTALL_SELF, LC_INSTALL_APP "/Contents/Resources/native/legioncode-native-installer");
 }
 static CFMutableDictionaryRef cfg_manifest(uid_t actor, const char *home, const char *namespace_path,
-    const struct stat *namespace, CFArrayRef principals, const char *permit) {
+    const struct stat *namespace, CFArrayRef principals, const char *permit, bool codex_installed) {
   CFMutableDictionaryRef manifest = cfg_dictionary(), resources = cfg_dictionary(), setup = cfg_dictionary(), toolchain = cfg_dictionary(), core = cfg_dictionary();
   CFMutableArrayRef reads = cfg_array(), executables = cfg_array(), protected = cfg_array();
   bool okay = manifest && resources && setup && toolchain && core && reads && executables && protected;
@@ -231,6 +231,17 @@ static CFMutableDictionaryRef cfg_manifest(uid_t actor, const char *home, const 
     if (okay) cfg_put_string(manifest, CFSTR("PolicySHA256"), digest);
     unsigned char random[32]; arc4random_buf(random, sizeof(random)); lc_host_hex(random, 32, digest, 65);
     cfg_put_string(manifest, CFSTR("PolicyGeneration"), digest);
+    if (codex_installed) {
+      CFMutableDictionaryRef codex = cfg_dictionary();
+      if (!codex) _exit(78);
+      cfg_put_string(codex, CFSTR("Path"), LC_HOST_CODEX_PATH);
+      cfg_put_string(codex, CFSTR("Version"), LC_HOST_CODEX_VERSION);
+      cfg_put_number(codex, CFSTR("Size"), LC_HOST_CODEX_SIZE);
+      cfg_put_string(codex, CFSTR("SHA256"), LC_HOST_CODEX_SHA);
+      cfg_put_string(codex, CFSTR("PolicyGeneration"), digest);
+      CFDictionarySetValue(manifest, CFSTR("CodexInstallation"), codex);
+      CFRelease(codex);
+    }
     okay = okay && !sysctlbyname("kern.osrelease", kernel, &kernel_size, NULL, 0) && kernel_size > 0 && kernel_size <= sizeof(kernel) && memchr(kernel, 0, kernel_size);
     if (okay) cfg_put_string(manifest, CFSTR("KernelRelease"), kernel);
     CFDictionarySetValue(manifest, CFSTR("ResourceSHA256"), resources); CFDictionarySetValue(manifest, CFSTR("Principals"), principals);
@@ -267,10 +278,19 @@ enum lc_configure_failure {
   LC_CONFIGURE_APPROVAL = 83,
 };
 
-/* CLI: --configure ACTOR_UID NAMESPACE NODE_SOURCE NPM_DIRECTORY (argc == 6).
+static bool cfg_install_codex(int source, int toolchain, uid_t actor) {
+  lc_install_copy_budget budget = { actor, 0, 0 }; struct stat st;
+  return !fstat(source, &st) && st.st_size == LC_HOST_CODEX_SIZE &&
+    cfg_copy_file(source, toolchain, "codex.pending", &budget, LC_HOST_CODEX_SIZE) &&
+    lc_host_codex_bytes_valid(LC_INSTALL_TOOLCHAIN "/codex.pending") &&
+    !renameatx_np(toolchain, "codex.pending", toolchain, "codex", RENAME_EXCL) &&
+    lc_host_sync(toolchain);
+}
+
+/* CLI: --configure ACTOR_UID NAMESPACE NODE_SOURCE NPM_DIRECTORY [CODEX_SOURCE].
  * Explicit OS authorization belongs to Main/Installer, never this function. */
-static int install_configure(const char *actor_uid, const char *namespace_path, const char *node_source, const char *npm_source) {
-  uid_t actor = 0; char home[PATH_MAX]; int namespace = -1, state = -1, resources = -1, node = -1, npm = -1, toolchain = -1, npm_output = -1;
+static int install_configure(const char *actor_uid, const char *namespace_path, const char *node_source, const char *npm_source, const char *codex_source) {
+  uid_t actor = 0; char home[PATH_MAX]; int namespace = -1, state = -1, resources = -1, node = -1, npm = -1, codex = -1, toolchain = -1, npm_output = -1;
   struct stat namespace_identity; CFArrayRef principals = NULL; CFMutableDictionaryRef manifest = NULL;
   enum lc_configure_failure failure = LC_CONFIGURE_PREREQUISITES;
   bool okay = !getuid() && !geteuid() && install_application_valid() && cfg_installed_helpers() && install_absent(LC_HOST_APPROVAL) &&
@@ -285,7 +305,18 @@ static int install_configure(const char *actor_uid, const char *namespace_path, 
   if (okay) {
     failure = LC_CONFIGURE_TOOLCHAIN;
     node = cfg_source_open(node_source, actor, false); npm = cfg_source_open(npm_source, actor, true);
-    okay = node >= 0 && npm >= 0;
+    if (codex_source) {
+      static const char *const app_names[] = { "LegionCode", "LegionCode Desktop" };
+      bool matches = false;
+      for (size_t i = 0; i < sizeof(app_names) / sizeof(app_names[0]); i++) {
+        char expected[PATH_MAX];
+        int length = snprintf(expected, sizeof(expected), "%s/Library/Application Support/%s/codex-runtimes/"
+          LC_HOST_CODEX_VERSION "-darwin-arm64/bin/codex", home, app_names[i]);
+        if (length > 0 && length < (int)sizeof(expected) && !strcmp(expected, codex_source)) matches = true;
+      }
+      if (matches) codex = cfg_source_open(codex_source, actor, false);
+    }
+    okay = okay && node >= 0 && npm >= 0 && (!codex_source || codex >= 0);
   }
   lc_install_copy_budget preflight = { actor, 0, 0 };
   if (okay) okay = cfg_selected_node_valid(node_source, node, actor, &preflight) &&
@@ -297,6 +328,7 @@ static int install_configure(const char *actor_uid, const char *namespace_path, 
   if (okay) okay = cfg_copy_file(node, toolchain, "node", &budget, 256U * 1024U * 1024U);
   if (okay) { npm_output = install_directory(toolchain, "npm", 0755); okay = npm_output >= 0 && cfg_copy_tree(npm, npm_output, &budget) && cfg_npm_package(npm_output, actor); }
   if (okay) okay = cfg_install_npm_launcher(toolchain);
+  if (okay && codex >= 0) okay = cfg_install_codex(codex, toolchain, actor);
   char copied_hash[129], copied_requirement[180];
   if (okay) {
     int copied_node = lc_host_open_protected(LC_INSTALL_TOOLCHAIN "/node", false); struct stat copied;
@@ -311,7 +343,7 @@ static int install_configure(const char *actor_uid, const char *namespace_path, 
   }
   if (okay) {
     failure = LC_CONFIGURE_APPROVAL;
-    manifest = cfg_manifest(actor, home, namespace_path, &namespace_identity, principals, permit); okay = manifest != NULL;
+    manifest = cfg_manifest(actor, home, namespace_path, &namespace_identity, principals, permit, codex >= 0); okay = manifest != NULL;
   }
   if (okay) okay = cfg_directory_empty(resources) && cfg_namespace_current(namespace_path, namespace, actor, &namespace_identity) &&
     install_application_valid() && cfg_installed_helpers() && cfg_write_plist(state, "approval.plist", manifest);
@@ -324,7 +356,7 @@ static int install_configure(const char *actor_uid, const char *namespace_path, 
   }
   if (okay) failure = LC_CONFIGURE_UNCONFIRMED;
   if (manifest) CFRelease(manifest); if (principals) CFRelease(principals);
-  int fds[] = { npm_output, toolchain, npm, node, resources, state, namespace };
+  int fds[] = { npm_output, toolchain, codex, npm, node, resources, state, namespace };
   for (size_t i = 0; i < sizeof(fds) / sizeof(fds[0]); i++) if (fds[i] >= 0 && close(fds[i])) okay = false;
   /* Only the successful ORIGINAL authorized invocation hands the permit to Main.
    * A lost response never authorizes another configure or qualification start. */
