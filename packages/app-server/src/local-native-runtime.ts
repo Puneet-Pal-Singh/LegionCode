@@ -1,7 +1,13 @@
 import type { LocalSkills } from "./skills/service.js";
 import { skillContext } from "./skills/activation.js";
-import { createLocalBuildHooks, type LocalBuildHookConnection, type LocalBuildHookTarget, type LocalBuildObservers } from "./local-build-hooks.js";
-export type { LocalBuildHookConnection, LocalBuildHookEvent, LocalBuildHookTarget } from "./local-build-hooks.js";
+import {
+  createLocalBuildHooks, type LocalBuildHookConnection, type LocalBuildHookTarget,
+  type LocalBuildObservers, type LocalCommandHookConnection, type LocalCommandHookTarget,
+} from "./local-build-hooks.js";
+export type {
+  LocalBuildHookConnection, LocalBuildHookEvent, LocalBuildHookTarget,
+  LocalCommandHookConnection, LocalCommandHookEvent, LocalCommandHookTarget,
+} from "./local-build-hooks.js";
 import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import type { StoredThreadInput } from "@repo/event-store";
 import { localQueuedInputMediaRead, type LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
@@ -85,6 +91,7 @@ export interface LocalNativeQueuedPreparation {
 
 export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialPorts {
   readonly connectBuildHooks?: LocalBuildHookConnection;
+  readonly connectCommandHooks?: LocalCommandHookConnection;
   readonly loadBuildObservers?: LocalBuildObservers;
   readonly persistence: Pick<
     LocalPersistence,
@@ -199,6 +206,7 @@ export function createLocalNativeRuntime(
       });
       const providerRequests = new NativeProviderRequests();
       let hookTarget: LocalBuildHookTarget | null = null;
+      let commandHooks: LocalCommandHookTarget | undefined;
       let manifestGitClosureUnknown = false;
       let kernelPortsReturned = false;
       let attempt: LocalTurnAttemptIdentity | undefined;
@@ -362,11 +370,13 @@ export function createLocalNativeRuntime(
             execution,
           });
           let hooks: ReturnType<typeof createLocalBuildHooks> | undefined;
-          if (execution && !("folderAnchor" in bound)) {
+          if (execution && admission.run.mode === "auto_edit" && !("folderAnchor" in bound)) {
             hookTarget = await options.connectBuildHooks?.(bound) ?? null;
             const observers = await options.loadBuildObservers?.(bound.workspace) ?? [];
+            if (observers.some(row => row.enabled && row.command))
+              commandHooks = options.connectCommandHooks?.(bound);
             if (hookTarget || observers.some(row => row.enabled))
-              hooks = createLocalBuildHooks(admission, bound.filesystemRoot, hookTarget, observers);
+              hooks = createLocalBuildHooks(admission, bound.filesystemRoot, hookTarget, observers, commandHooks);
             bound.assertCurrent();
             signal.throwIfAborted();
           }
@@ -400,6 +410,7 @@ export function createLocalNativeRuntime(
         // accepting writer release, closing this binding or publishing closure.
         await providerRequests.drain();
         await hookTarget?.drain();
+        await commandHooks?.drain();
         return !manifestGitClosureUnknown;
       };
       let releasedWriter: LocalWorkspaceWriterReleaseReceipt | undefined;
