@@ -32,11 +32,14 @@ async function loadPty() {
 
 function terminalArguments({ agent, model }: TerminalOpen): string[] {
   if (!agent) return ["-l"];
-  if (!model) return [];
+  // An update dialog can take focus after a handoff was inserted. Suppress
+  // that startup question for this interactive invocation only.
+  const defaults = agent === "codex" ? ["-c", "check_for_update_on_startup=false"] : [];
+  if (!model) return defaults;
   if (agent === "opencode") return ["mini", "--model", model.modelId];
   if (agent === "claude" || agent === "antigravity") return ["--model", model.modelId];
   if (agent !== "codex") throw new Error("This agent selects its own model");
-  const args = ["--model", model.modelId];
+  const args = [...defaults, "--model", model.modelId];
   if (model.effort) args.push("-c", "model_reasoning_effort=" + JSON.stringify(model.effort));
   return args;
 }
