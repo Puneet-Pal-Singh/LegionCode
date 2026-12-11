@@ -1,3 +1,5 @@
+import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
+import { restoreBrowserPreferences } from "./browserPreferences";
 import {
   SharedSettingsDialog,
   ComposerSettingsSection,
@@ -128,15 +130,11 @@ export function DesktopSettingsDialog({
           agentSetupAvailable={build.platform === "darwin" || Boolean(currentHarnessScope)}
           agentConnections={<div ref={mountHarnessSettings} />}
           generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and protected credentials stay in protected storage."
-          composerSettings={
-            <>
-              <DesktopHostedAccount controls={hostedAccount} />
-              <ComposerSettingsSection
-                preferences={preferences}
-                onChange={updateComposerPreferences}
-              />
-            </>
-          }
+          terminalAvailable
+          accountContent={<DesktopHostedAccount controls={hostedAccount} />}
+          browserContent={<DesktopBrowserSettings />}
+          onRestoreBrowser={restoreBrowserPreferences}
+          composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
           archivedContent={
             <DesktopArchivedSettings
               client={client}

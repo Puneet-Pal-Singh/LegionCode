@@ -1,3 +1,5 @@
+import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
+import { restoreBrowserPreferences } from "./browserPreferences";
 import { createPortal } from "react-dom";
 import { WorkspaceScopeIdSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -128,10 +130,10 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     agentConnections={<div ref={mountAgents} />}
     agentSetupAvailable={target !== null}
     generalScopeDescription="Provider connections and model visibility belong to the selected hosted workspace. Keys saved on this computer are not uploaded to Cloud."
-    composerSettings={<>
-      <DesktopHostedAccount controls={hostedAccount} />
-      <ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />
-    </>}
+    accountContent={<DesktopHostedAccount controls={hostedAccount} />}
+    browserContent={<DesktopBrowserSettings />}
+    onRestoreBrowser={restoreBrowserPreferences}
+    composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
     archivedContent={<HostedArchivedSettings client={client} account={hostedAccount}
       enabled={isOpen} onSessionsChanged={onSessionsChanged} />}
     hooksContent={<HooksSettingsView unavailableReason="Hook definition management is not connected in Desktop Cloud settings. This panel does not enable or execute hooks." />}
