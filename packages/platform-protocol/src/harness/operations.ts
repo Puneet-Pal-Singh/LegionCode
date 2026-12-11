@@ -21,16 +21,18 @@ export const HarnessScopeSchema = z.object({
 const InventoryReference = z.string().min(1).max(256)
   .refine((value) => value.trim() === value, "Stored identities must not be normalized")
   .pipe(Reference);
+const InventoryHarness = HarnessKindSchema.or(z.literal("antigravity"));
 const OpenCodeGoProvider = z.literal("opencode-go");
 export const HarnessConnectionsListRequestSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
-  harness: HarnessKindSchema.optional(),
+  harness: InventoryHarness.optional(),
   providerId: OpenCodeGoProvider.optional(),
 }).strict().refine(
-  (input) => !input.providerId ||
-    (input.harness === "opencode" && WorkspaceScopeIdSchema.safeParse(input.workspaceId).success),
-  "OpenCode Go inventory requires a hosted workspace",
+  (input) => input.providerId
+    ? input.harness === "opencode" && WorkspaceScopeIdSchema.safeParse(input.workspaceId).success
+    : input.harness !== "antigravity" || WorkspaceScopeIdSchema.safeParse(input.workspaceId).success,
+  "Named account inventory requires a hosted workspace",
 );
 export const HarnessConnectionMetadataSchema = z.object({
   connectionId: InventoryReference,
@@ -42,7 +44,7 @@ export const HarnessConnectionMetadataSchema = z.object({
 export const HarnessConnectionsListResponseSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
-  harness: HarnessKindSchema.nullable(),
+  harness: InventoryHarness.nullable(),
   providerId: OpenCodeGoProvider.optional(),
   connections: z.array(HarnessConnectionMetadataSchema).max(200),
   availability: z.enum(["available", "unavailable"]),
@@ -55,6 +57,10 @@ export const HarnessConnectionsListResponseSchema = z.object({
         !WorkspaceScopeIdSchema.safeParse(result.workspaceId).success ||
         result.connections.some((entry) => entry.providerId !== result.providerId ||
           !WorkspaceScopeIdSchema.safeParse(entry.connectionId).success))) ||
+      (result.harness === "antigravity" &&
+        (!WorkspaceScopeIdSchema.safeParse(result.workspaceId).success ||
+          result.connections.some((entry) => entry.providerId !== "google" ||
+            !WorkspaceScopeIdSchema.safeParse(entry.connectionId).success))) ||
       new Set(result.connections.map((entry) => entry.connectionId)).size !== result.connections.length) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid saved connection inventory" });
   }
