@@ -67,7 +67,7 @@ export function readLocalThreadActivity(
   if (admission.run.threadId !== scope.threadId || admission.run.userId !== scope.userId ||
       admission.run.workspaceId !== scope.workspaceId) throw corrupt();
   const row = database.prepare(`SELECT * FROM events
-    WHERE family = 'lifecycle' AND turn_id = ?
+    WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id
       AND json_extract(event_json, '$.type') IN ('turn.blocking_changed', 'turn.completed', 'turn.failed', 'turn.interrupted')
     ORDER BY sequence DESC LIMIT 1`).get(admission.turn.id) as StoredEvent | undefined;
   let activity: ThreadActivity = { turnId: admission.turn.id, blocking: "none" };
@@ -100,9 +100,9 @@ export function readLocalThreadRuntimeSummary(
   let terminalOrder = 0;
   let lastTerminalTurnId: TurnId | null = null;
   const lifecycle = database.prepare(`SELECT * FROM events
-    WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence`);
+    WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id ORDER BY sequence`);
   const startForItem = database.prepare(`SELECT * FROM events
-    WHERE family = 'lifecycle' AND turn_id = ? AND sequence < ?
+    WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id AND sequence < ?
       AND json_extract(event_json, '$.type') = 'item.started'
       AND json_extract(event_json, '$.itemId') = ? ORDER BY sequence DESC LIMIT 1`);
   for (const admission of admissions) {
