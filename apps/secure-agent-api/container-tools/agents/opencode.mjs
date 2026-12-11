@@ -1,6 +1,20 @@
 import { randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { OpenCode } from "@opencode/client";
 import { lines, models, text, withProcess } from "./native.mjs";
+
+// On a cold Linux host the loopback server can be ready before its location
+// plugins. Only retry idempotent discovery reads, never login or prompt calls.
+async function readCatalog(read, signal) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await read();
+    } catch (error) {
+      if (attempt >= 4 || error?._tag !== "ServiceUnavailableError" || error.service !== "plugin") throw error;
+      await delay(500 * (attempt + 1), undefined, { signal });
+    }
+  }
+}
 
 export async function opencode(input) {
   const password = randomBytes(32).toString("base64url");
@@ -33,7 +47,7 @@ export async function opencode(input) {
     const events = api.event.subscribe({}, options)[Symbol.asyncIterator]();
     if ((await events.next()).value?.type !== "server.connected") throw new Error("No event subscription");
     if (input.apiKey) {
-      const initial = await api.integration.list({ location }, options);
+      const initial = await readCatalog(() => api.integration.list({ location }, options), input.signal);
       if (initial.data.some((item) => item.connections.length)) throw new Error("OpenCode profile is not empty");
       await api.integration.connect.key({ integrationID, location, key: input.apiKey, label: "LegionCode" }, options);
       let activeId;
@@ -45,14 +59,14 @@ export async function opencode(input) {
           throw new Error("Unexpected OpenCode login");
         activeId = event.data.credentialID;
       }
-      const integrations = await api.integration.list({ location }, options);
+      const integrations = await readCatalog(() => api.integration.list({ location }, options), input.signal);
       const connections = integrations.data.flatMap((item) => item.connections);
       const [current] = connections;
       if (connections.length !== 1 || current.type !== "credential" || current.method !== "key" ||
           current.id !== activeId || current.status !== undefined)
         throw new Error("OpenCode account changed");
     }
-    const available = await api.model.list({ location, types: ["chat"] }, options);
+    const available = await readCatalog(() => api.model.list({ location, types: ["chat"] }, options), input.signal);
     const catalog = models(available.data.filter((m) => m.enabled && m.providerID === providerID && m.modelID === m.id)
       .map((m) => ({ id: m.id, label: m.name || m.id })), input);
     if (!input.task) return catalog;
