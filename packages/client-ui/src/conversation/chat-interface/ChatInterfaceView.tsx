@@ -33,6 +33,7 @@ import { ChatMessage } from "../ChatMessage.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { WorkflowTimeline } from "../workflow/WorkflowTimeline.js";
 import { groupToolActivity, lifecyclePhaseLabel } from "@legioncode/sdk";
+import { HookAuditAction } from "../chat-message/MessageActions.js";
 import { CanonicalWorkflowSurface } from "../workflow/CanonicalWorkflowSurface.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
 import {
@@ -471,6 +472,9 @@ function TerminalMessage(
       <>
         {terminal.state !== "interrupted" ? (
           <ConversationTerminalMarker interrupted={false} content={terminal.content} />
+        ) : null}
+        {!props.projection.assistantText.trim() && props.hookAudits.length > 0 ? (
+          <div className="flex"><HookAuditAction audits={props.hookAudits} /></div>
         ) : null}
         {completedTurnReview.turnId && !completedTurnReview.error && completedTurnReview.files.length > 0 ? (
           <ChangedFilesCard

@@ -15,6 +15,10 @@ export const HookEventNameSchema = z.enum([
 export type HookEventName = z.infer<typeof HookEventNameSchema>;
 
 export const PrivateAlphaHookEventNameSchema = z.enum([
+  "PreToolUse",
+  "PostToolUse",
+  "PreCompact",
+  "PostCompact",
   "SessionStart",
   "UserPromptSubmit",
   "PermissionRequest",

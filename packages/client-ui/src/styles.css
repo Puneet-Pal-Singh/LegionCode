@@ -1,3 +1,5 @@
+@import "./settings/hooks.css";
+
 :root {
   font-size: 13px;
   color-scheme: dark;
