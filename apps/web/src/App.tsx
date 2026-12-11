@@ -1280,7 +1280,9 @@ function AppContent() {
             }
             workspaceId={providerScopeWorkspaceId ?? null}
             hookAudits={
-              hookSettingsContext?.sessionId === activeSessionId
+              hookSettingsContext &&
+              hookSettingsContext.sessionId === activeSessionId &&
+              hookSettingsContext.workspaceId === providerScopeWorkspaceId
                 ? hookSettingsContext.audits
                 : []
             }

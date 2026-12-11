@@ -2,6 +2,7 @@ import { MCP_CONTENT, contentRequest, contentReply } from "../shared/mcp-content
 import { WEB_MCP_LIST, webPages } from "../shared/web-mcp";
 import { MCP_CHANNEL, command as mcpCommand, reply as mcpReply } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "../shared/local-provider-profile";
+import { ENTIRE_CHANNEL, EntireCommandSchema, EntireStatusSchema } from "../shared/entire-connector";
 import { BrowserElementSchema } from "../shared/browser-annotation";
 import { BROWSER_COMMAND_CHANNEL, BROWSER_EVENT_CHANNEL, BrowserCommandSchema, BrowserEventSchema, BrowserScreenshotSchema } from "../shared/desktop-browser";
 import { TERMINAL_COMMAND_CHANNEL, TERMINAL_EVENT_CHANNEL, TerminalCommandSchema, TerminalEventSchema } from "../shared/desktop-terminal";
@@ -25,6 +26,8 @@ import {
 import {
   APP_SERVER_REQUEST_CHANNEL,
   BUILD_INFO_CHANNEL,
+  HOSTED_HOOKS_CHANNEL,
+  LOCAL_HOOKS_CHANNEL,
   ENVIRONMENT_SNAPSHOT_CHANNEL,
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
@@ -70,6 +73,11 @@ const BuildInfoSchema = z
   .strict();
 
 const desktopApi: DesktopApi = {
+  localHooks: command => ipcRenderer.invoke(LOCAL_HOOKS_CHANNEL, command),
+  hostedHooks: command => ipcRenderer.invoke(HOSTED_HOOKS_CHANNEL, command),
+  entire: async command => EntireStatusSchema.parse(
+    await ipcRenderer.invoke(ENTIRE_CHANNEL, EntireCommandSchema.parse(command)),
+  ),
   openWorkspaceFile: async (command) => {
     await ipcRenderer.invoke(WORKSPACE_OPEN_FILE_CHANNEL, DesktopOpenWorkspaceFileSchema.parse(command));
   },

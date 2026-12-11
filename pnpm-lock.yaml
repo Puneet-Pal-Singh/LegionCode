@@ -1332,6 +1332,9 @@ importers:
       '@repo/event-store':
         specifier: workspace:*
         version: link:../event-store
+      '@repo/hook-protocol':
+        specifier: workspace:*
+        version: link:../hook-protocol
       '@repo/platform-protocol':
         specifier: workspace:*
         version: link:../platform-protocol

@@ -4,6 +4,9 @@ import { WEB_MCP_LIST } from "../shared/web-mcp";
 import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
 import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
+import { LocalHooksCommandSchema } from "../shared/local-hooks";
+import { chooseHookCommand } from "./hooks/choose-hook-command";
+import { ENTIRE_CHANNEL, EntireCommandSchema } from "../shared/entire-connector";
 import { DesktopBrowserHost } from "./desktop-browser-host";
 import { BROWSER_COMMAND_CHANNEL } from "../shared/desktop-browser";
 import { DesktopTerminalTransport } from "./desktop-terminal-transport";
@@ -27,6 +30,8 @@ import {
 import {
   APP_SERVER_REQUEST_CHANNEL,
   BUILD_INFO_CHANNEL,
+  HOSTED_HOOKS_CHANNEL,
+  LOCAL_HOOKS_CHANNEL,
   ENVIRONMENT_SNAPSHOT_CHANNEL,
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
@@ -56,6 +61,7 @@ import { saveLocalCodexConnection } from "./local-codex-connection";
 import { LocalPublicationController } from "./local-publication-controller";
 import { LocalPublicationCredentials } from "./local-publication-credentials";
 import { DesktopLocalPublicationCommandSchema } from "../shared/local-publication";
+import { manageHostedHooks } from "./hooks/hosted-hooks";
 import { DesktopHostedAccount } from "./hosted-account";
 import { resolveDesktopNativeHostBrokerConfiguration } from "./native-host-broker-composition";
 import { DesktopNativeHostSetup } from "./native-host-setup";
@@ -210,6 +216,13 @@ handleNativeInvoke(HOSTED_AGENTS_OPEN_CHANNEL, async (event) => {
   if (!owner || shutdownPromise || isQuitting) throw new Error("Desktop is closing");
   return hostedAgentsWindow.open(owner);
 });
+handleNativeInvoke(HOSTED_HOOKS_CHANNEL, async (event, value) => {
+  if (!hostedAccount || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
+  const result = await manageHostedHooks(hostedAccount, value);
+  assertTrustedDesktopFrame(event);
+  return result;
+});
+
 handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
   if (!hostedAppServer || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
   try {
@@ -335,6 +348,38 @@ handleNativeInvoke(LOCAL_CODEX_CONNECTION_SAVE_CHANNEL, async (event, input) => 
   if (isQuitting || shutdownPromise || generation !== environmentGeneration)
     return { state: "workspace_changed" } as const;
   return result;
+});
+
+handleNativeInvoke(LOCAL_HOOKS_CHANNEL, async (event, value) => {
+  const command = LocalHooksCommandSchema.parse(value);
+  const generation = environmentGeneration;
+  const assertCurrent = () => {
+    assertTrustedDesktopFrame(event);
+    if (isQuitting || shutdownPromise || generation !== environmentGeneration)
+      throw new Error("Local hook settings are unavailable.");
+  };
+  assertCurrent();
+  const parent = BrowserWindow.fromWebContents(event.sender);
+  if (!parent) throw new Error("Desktop window is unavailable.");
+  const result = command.operation === "choose-command"
+    ? await chooseHookCommand(command, parent, localAppServer, assertCurrent, withCurrentWorkspace)
+    : await localAppServer.localHooks(command);
+  assertCurrent();
+  return result;
+});
+
+handleNativeInvoke(ENTIRE_CHANNEL, async (event, value) => {
+  const command = EntireCommandSchema.parse(value);
+  if (command.operation === "install") {
+    const { response } = await dialog.showMessageBox({
+      type: "question", buttons: ["Cancel", "Install connector"], defaultId: 0, cancelId: 0,
+      message: "Install the LegionCode connector for Entire?",
+      detail: "Adds entire-agent-legioncode to ~/.local/bin. You choose which repositories to enable with the Entire CLI.",
+    });
+    assertTrustedDesktopFrame(event);
+    if (response !== 1) return localAppServer.entire({ ...command, operation: "status" });
+  }
+  return localAppServer.entire(command);
 });
 
 handleNativeInvoke(CODEX_RUNTIME_PREPARE_CHANNEL, async (event) => {

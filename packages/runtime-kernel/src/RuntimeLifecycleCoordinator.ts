@@ -1,3 +1,4 @@
+import { LiveHookSession } from "./hooks/LiveHookSession.js";
 import { HarnessCommitAckSchema, type HarnessCommitAck, type HarnessObservation } from "@repo/worker-protocol";
 import { createStableEventFingerprint } from "@repo/event-store/fingerprint";
 import type { HarnessObservationCommitPort } from "./harness/DelegatedHarnessPort.js";
@@ -132,6 +133,8 @@ export class RuntimeLifecycleCoordinator {
   private readonly acceptedInputSequences = new Map<string, number>();
   private readonly appliedInputs = new Map<string, { acceptedSequence: number; modelStep: number; contextRevision: number; sequence: number }>();
   private sequence: number;
+  private liveHooks?: LiveHookSession;
+  private settlingHooks = false;
   private operationQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: RuntimeLifecycleCoordinatorOptions) {
@@ -732,7 +735,7 @@ export class RuntimeLifecycleCoordinator {
 
   /** Terminal append is the linearization point. An ambiguous append keeps this
    * outcome frozen for durable recovery rather than attempting a conflicting one. */
-  get isTerminalDecided(): boolean { return this.isTerminal || this.terminalOutcome !== null; }
+  get isTerminalDecided(): boolean { return this.isTerminal || this.settlingHooks || this.terminalOutcome !== null; }
 
   get terminalStatus(): "completed" | "interrupted" | "failed" | null {
     return this.status === "completed" || this.status === "interrupted" || this.status === "failed" ? this.status : null;
@@ -937,6 +940,24 @@ export class RuntimeLifecycleCoordinator {
     );
   }
 
+  async attachHooks(
+    port: ConstructorParameters<typeof LiveHookSession>[0],
+    scope: ConstructorParameters<typeof LiveHookSession>[1],
+    start: ConstructorParameters<typeof LiveHookSession>[3],
+  ): Promise<void> {
+    await this.enqueue(async () => {
+      if (this.liveHooks || !this.accepted || this.isTerminalDecided ||
+          scope.turn.id !== this.options.turnId || scope.runAttemptId !== this.options.runAttemptId)
+        throw new Error("Hooks require a new live attempt");
+      // Already in the lifecycle queue. Re-enqueueing an audit here would deadlock.
+      const session = new LiveHookSession(port, scope, {
+        appendHookAudit: (type, payload) => this.emitHookAudit(type, payload),
+      }, start);
+      this.liveHooks = session;
+      await session.begin();
+    });
+  }
+
   /**
    * Appends a sanitized hook invocation through the same serialized sequence
    * owner as every other runtime event. Hook execution and outcome application
@@ -946,15 +967,12 @@ export class RuntimeLifecycleCoordinator {
     eventType: RuntimeHookAuditEventType,
     payload: JsonRecord,
   ): Promise<void> {
-    await this.enqueue(async () => {
-      if (!RUNTIME_HOOK_AUDIT_EVENT_TYPES.has(eventType)) {
-        throw new Error("Unsupported runtime hook audit event type.");
-      }
-      await this.emit({
-        type: eventType,
-        payload: JsonRecordSchema.parse(payload),
-      });
-    });
+    await this.enqueue(() => this.emitHookAudit(eventType, payload));
+  }
+
+  private async emitHookAudit(type: RuntimeHookAuditEventType, payload: JsonRecord): Promise<void> {
+    if (!RUNTIME_HOOK_AUDIT_EVENT_TYPES.has(type)) throw new Error("Unsupported runtime hook audit event type.");
+    await this.emit({ type, payload: JsonRecordSchema.parse(payload) });
   }
 
   async createTurnArtifact(artifact: unknown): Promise<void> {
@@ -1337,7 +1355,7 @@ export class RuntimeLifecycleCoordinator {
     }
     await this.settleItem(itemId, "completed", { result: { output } });
     this.assertCompletionAllowed(canComplete);
-    await this.settleTurn({ status: "completed" });
+    await this.settleTurn({ status: "completed" }, output);
   }
 
   private assertCompletionAllowed(canComplete: () => boolean): void {
@@ -1461,9 +1479,19 @@ export class RuntimeLifecycleCoordinator {
     }
   }
 
-  private async settleTurn(outcome: TurnTerminalOutcome): Promise<void> {
+  private async settleTurn(outcome: TurnTerminalOutcome, output = ""): Promise<void> {
     if (this.isTerminal) {
       return;
+    }
+    if (this.liveHooks) {
+      const hooks = this.liveHooks;
+      this.liveHooks = undefined;
+      this.settlingHooks = true;
+      try {
+        await hooks.stop(outcome.status, output);
+      } finally {
+        this.settlingHooks = false;
+      }
     }
     const proposed = this.terminalBatch(outcome);
     this.terminalOutcome = outcome.status;
@@ -1645,6 +1673,7 @@ export class RuntimeLifecycleCoordinator {
     const event = this.createEvent(fields, 1);
     await this.options.sink.appendBatch([event]);
     this.sequence = event.sequence;
+    await this.liveHooks?.committed(event);
   }
 
   private async enqueue(operation: () => Promise<void>): Promise<void> {

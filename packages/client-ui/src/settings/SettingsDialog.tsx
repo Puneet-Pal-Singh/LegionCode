@@ -7,10 +7,10 @@ import {
   type ProviderRegistryEntry,
 } from "@repo/shared-types";
 import {
+  Anchor,
   Archive,
   BookOpen,
   ArrowLeft,
-  Cable,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -351,7 +351,7 @@ export function SharedSettingsDialog({
             items={[
               ...(mcpContent ? [{ id: "mcp" as const, label: "MCP servers", icon: <Plug size={16} /> }] : []),
               ...(skillsContent ? [{ id: "skills" as const, label: "Skills", icon: <BookOpen size={16} /> }] : []),
-              { id: "hooks", label: "Hooks", icon: <Cable size={16} /> },
+              { id: "hooks", label: "Hooks", icon: <Anchor size={16} /> },
             ]}
             activeSection={activeSection}
             onSelect={handleSectionSelect}
@@ -366,7 +366,7 @@ export function SharedSettingsDialog({
         <div className="mx-auto w-full max-w-[62rem] px-4 pt-6 pb-8 sm:px-8 sm:pt-11 lg:px-12 lg:pt-16">
           <h2
             id="settings-dialog-title"
-            className="mb-6 text-3xl font-semibold tracking-tight sm:mb-8"
+            className={activeSection === "hooks" ? "sr-only" : "mb-6 text-3xl font-semibold tracking-tight sm:mb-8"}
           >
             {activeSection === "general"
               ? "General"

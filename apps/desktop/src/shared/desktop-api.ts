@@ -126,7 +126,21 @@ export type WorkspaceSelection = {
   displayName: string;
 };
 
+export const LOCAL_HOOKS_CHANNEL = "desktop:local-hooks";
+export const HOSTED_HOOKS_CHANNEL = "desktop:hosted-hooks";
+export type HostedHooksCommand = {
+  scope: import("./hosted-request").HostedRequestScope;
+  workspaceId: string;
+} & (
+  | { operation: "list" }
+  | { operation: "update"; definition: import("@legioncode/sdk").HookDefinition }
+  | { operation: "delete"; handlerId: string }
+);
+
 export type DesktopApi = {
+  localHooks(command: import("./local-hooks").LocalHooksCommand): Promise<import("./local-hooks").LocalHookRow[]>;
+  hostedHooks(command: HostedHooksCommand): Promise<unknown>;
+  entire(command: import("./entire-connector").EntireCommand): Promise<import("./entire-connector").EntireStatus>;
   browser(command: BrowserCommand): Promise<void>;
   captureBrowser(id: string): Promise<string>;
   inspectBrowserElement(id: string, url: string, point: BrowserPoint): Promise<BrowserElement | null>;

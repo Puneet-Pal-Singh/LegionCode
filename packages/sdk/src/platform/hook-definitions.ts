@@ -1,39 +1,6 @@
 import { z } from "zod";
-import { getBrainHttpBase } from "../../lib/platform-endpoints.js";
-
-const WorkspaceIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/);
-
-const HookHandlerIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-z][a-z0-9_.:-]{0,127}$/);
-const HookEventNameSchema = z.enum([
-  "SessionStart",
-  "UserPromptSubmit",
-  "PermissionRequest",
-  "Stop",
-]);
-const HookSourceSchema = z.enum(["user", "project", "plugin"]);
-const HookDefinitionSchema = z
-  .object({
-    handlerId: HookHandlerIdSchema,
-    eventName: HookEventNameSchema,
-    source: HookSourceSchema,
-    displayName: z.string().min(1).max(120),
-    enabled: z.boolean(),
-    order: z.number().int().min(0).max(10_000),
-    timeoutMs: z.number().int().min(50).max(30_000),
-    configurationKey: z.string().min(1).max(256).nullable(),
-  })
-  .strict();
-
-/** A narrow Web API facade over the server-owned hook-definition protocol. */
-export type HookDefinition = z.infer<typeof HookDefinitionSchema>;
+import { HookDefinitionSchema, HookHandlerIdSchema, type HookDefinition } from "@repo/hook-protocol";
+import { WorkspaceScopeIdSchema } from "@repo/platform-protocol";
 
 const HookDefinitionsResponseSchema = z
   .object({ hooks: z.array(HookDefinitionSchema) })
@@ -43,7 +10,7 @@ const HookDefinitionResponseSchema = z
   .strict();
 
 type FetchLike = (
-  input: RequestInfo | URL,
+  input: string,
   init?: RequestInit,
 ) => Promise<Response>;
 
@@ -78,19 +45,20 @@ export class HookDefinitionsClientError extends Error {
 }
 
 export function createHookDefinitionsClient(
+  baseUrl: string,
   fetchImpl: FetchLike = browserFetch,
 ): HookDefinitionsClient {
-  return new HttpHookDefinitionsClient(fetchImpl);
+  return new HttpHookDefinitionsClient(baseUrl, fetchImpl);
 }
 
 class HttpHookDefinitionsClient implements HookDefinitionsClient {
-  constructor(private readonly fetchImpl: FetchLike) {}
+  constructor(private readonly baseUrl: string, private readonly fetchImpl: FetchLike) {}
 
   async list(
     workspaceId: string,
     signal?: AbortSignal,
   ): Promise<HookDefinition[]> {
-    const response = await this.fetchImpl(buildHooksPath(workspaceId), {
+    const response = await this.fetchImpl(buildHooksPath(this.baseUrl, workspaceId), {
       credentials: "include",
       signal,
     });
@@ -112,7 +80,7 @@ class HttpHookDefinitionsClient implements HookDefinitionsClient {
     }
 
     const response = await this.fetchImpl(
-      buildHooksPath(workspaceId, parsedDefinition.handlerId),
+      buildHooksPath(this.baseUrl, workspaceId, parsedDefinition.handlerId),
       {
         method: "PUT",
         credentials: "include",
@@ -130,7 +98,7 @@ class HttpHookDefinitionsClient implements HookDefinitionsClient {
     handlerId: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const response = await this.fetchImpl(buildHooksPath(workspaceId, handlerId), {
+    const response = await this.fetchImpl(buildHooksPath(this.baseUrl, workspaceId, handlerId), {
       method: "DELETE",
       credentials: "include",
       signal,
@@ -139,13 +107,13 @@ class HttpHookDefinitionsClient implements HookDefinitionsClient {
   }
 }
 
-function buildHooksPath(workspaceId: string, handlerId?: string): string {
-  const parsedWorkspaceId = WorkspaceIdSchema.safeParse(workspaceId);
+function buildHooksPath(baseUrl: string, workspaceId: string, handlerId?: string): string {
+  const parsedWorkspaceId = WorkspaceScopeIdSchema.safeParse(workspaceId);
   if (!parsedWorkspaceId.success) {
     throw new HookDefinitionsClientError(400, "The active workspace is invalid.");
   }
 
-  const basePath = `${getBrainHttpBase()}/api/workspaces/${encodeURIComponent(
+  const basePath = `${baseUrl}/api/workspaces/${encodeURIComponent(
     parsedWorkspaceId.data,
   )}/hooks`;
   if (!handlerId) {
