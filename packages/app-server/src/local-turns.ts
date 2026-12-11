@@ -352,8 +352,10 @@ export class LocalTurnService {
       );
       assertLocalTurnReasoningEffort(model, configuration.reasoningEffort);
       const imageCount = queued?.item.mediaRefs.length ?? images.length;
-      const hasImages = imageCount > 0 || await this.hasImageHistory(thread.id);
-      if (hasImages && model.capabilities?.supportsVision !== true) {
+      // Only a model that cannot accept images needs a history preflight.
+      // Execution still resolves and validates each attachment from its owner.
+      if (model.capabilities?.supportsVision !== true &&
+          (imageCount > 0 || await this.hasImageHistory(thread.id))) {
         throw new AppServerOperationError(409, "conflict", "The selected model does not support image input", "local_image_model_unsupported", false);
       }
       const mediaSignal = AbortSignal.any([binding.signal, this.resources.admissionSignal]);
@@ -420,6 +422,10 @@ export class LocalTurnService {
           credentialAcquisition: credentialReference }) : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
       published();
       if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
+      // The initial preview can only be created at version one. A title
+      // already present before this admission belongs to an earlier turn or
+      // the user, so this turn cannot claim initial title generation either.
+      if (thread.titleSource !== "none" || thread.titleVersion !== 1) return admission;
       return await this.confirmAdmission(admission, newlyAdmitted ? model : undefined);
     } catch (error) {
       // Another identical request can commit while this request prepares its
