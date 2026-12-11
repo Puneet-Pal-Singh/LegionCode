@@ -112,6 +112,6 @@ export function WebMcpSettings() {
       <button className={primary} disabled={saving}>{saving ? "Adding…" : "Add server"}</button>
     </form>
     {!account.servers.length && <p>No servers saved yet. Add a trusted endpoint, then select Recheck.</p>}
-    <ul>{account.servers.map(server => <ServerRow key={server.id} account={account} server={server} />)}</ul>
+    <ul>{account.servers.map(server => <ServerRow key={JSON.stringify([server.id, server.enabled, server.endpoint])} account={account} server={server} />)}</ul>
   </section>;
 }

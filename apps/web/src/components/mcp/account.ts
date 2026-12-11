@@ -4,6 +4,7 @@ import type { Catalog } from "./client";
 
 export type Account = {
   servers: McpServer[];
+  checkedTools: Map<string, Array<{ name: string; description?: string }>>;
   loading: boolean;
   error: string;
   add(name: string, endpoint: string, bearer: string): Promise<void>;

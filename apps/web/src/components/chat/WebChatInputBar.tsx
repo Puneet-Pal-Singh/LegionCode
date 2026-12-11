@@ -1,4 +1,4 @@
-import { useCallback, useContext, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useState } from "react";
 import { McpAccount } from "../mcp/account";
 import { McpDialog } from "../mcp/McpDialog";
 import type { ProviderId } from "@repo/shared-types";
@@ -28,13 +28,21 @@ export function WebChatInputBar({
   ...props
 }: WebChatInputBarProps) {
   const account = useContext(McpAccount);
-  const [mcp, openMcp] = useState<{ session: string; serverId?: string } | null>(null);
+  const [mcp, openMcp] = useState<{ session: string; serverId?: string; tool?: string } | null>(null);
   // Typing a command never contacts a server. Select the endpoint first,
   // then explicitly load and approve its operation in the existing dialog.
   const servers = account?.servers;
-  const listServers = useCallback(async () => (servers ?? []).filter(s => s.enabled).map(s => ({
-    server: s.name, revision: s.id, tool: "browse", description: "Browse tools, prompts and resources",
-  })), [servers]);
+  const checkedTools = account?.checkedTools;
+  const listServers = useCallback(async () => (servers ?? []).filter(s => s.enabled).flatMap(s => {
+    const known = checkedTools?.get(s.id) ?? [];
+    return [
+      { server: s.name, revision: s.id, tool: "*", description: "Browse tools, prompts and resources" },
+      ...known.map(t => ({ server: s.name, revision: s.id, tool: t.name, description: t.description ?? "" })),
+    ];
+  }), [servers, checkedTools]);
+  useLayoutEffect(() => {
+    if (props.isHidden || mcp?.session !== props.sessionId) openMcp(null);
+  }, [props.isHidden, props.sessionId, mcp]);
   const preferences = useComposerPreferences();
   const { hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
     runId,
@@ -51,7 +59,7 @@ export function WebChatInputBar({
       {...providerControls}
       onOpenMcp={() => openMcp({ session: props.sessionId })}
       loadMcpTools={servers?.some(s => s.enabled) ? listServers : undefined}
-      onAttachMcpTool={({ revision }) => openMcp({ session: props.sessionId, serverId: revision })}
+      onAttachMcpTool={({ revision, tool }) => openMcp({ session: props.sessionId, serverId: revision, tool })}
       composerCommands={[
         ...(providerControls.composerCommands ?? []),
         ...(props.composerCommands ?? []),
@@ -71,7 +79,7 @@ export function WebChatInputBar({
     <>
       {inputBar}
       {!props.isHidden && mcp && mcp.session === props.sessionId && (
-        <McpDialog key={props.sessionId} serverId={mcp.serverId} close={() => openMcp(null)} attach={context => {
+        <McpDialog key={props.sessionId} serverId={mcp.serverId} tool={mcp.tool} close={() => openMcp(null)} attach={context => {
           props.onChange(props.input ? props.input + "\n\n" + context : context);
           openMcp(null);
         }} />

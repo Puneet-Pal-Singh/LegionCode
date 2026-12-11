@@ -98,7 +98,7 @@ export function completionRows(
     for (const { server, tool, revision, description, origin } of tools) {
       add({
         id: JSON.stringify([server, tool, revision]),
-        label: (slash ? "/mcp:" : "$") + server + ":" + tool,
+        label: (slash ? "/mcp:" : "$") + server + (tool === "*" ? "" : ":" + tool),
         description, badge: origin ? "WebMCP" : "MCP",
         run: () => attach({ server, tool, revision }),
       }, tool);

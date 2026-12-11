@@ -12,7 +12,7 @@ import { notice, useMcpRequest } from "./useMcpRequest";
 type Attach = (value: string) => void;
 type Result = Awaited<ReturnType<Catalog["execute"]>>;
 
-export function McpDialog({ close, attach, serverId }: { serverId?: string; close: () => void; attach: Attach }) {
+export function McpDialog({ close, attach, serverId, tool }: { serverId?: string; tool?: string; close: () => void; attach: Attach }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const account = useContext(McpAccount);
   const servers = account?.servers.filter(server => server.enabled) ?? [];
@@ -46,14 +46,14 @@ export function McpDialog({ close, attach, serverId }: { serverId?: string; clos
             <option value="">Select an enabled server</option>
             {servers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>}
-        {account && server && <ServerBrowser key={server.id} server={server} account={account} attach={attach} />}
+        {account && server && <ServerBrowser key={server.id} server={server} account={account} attach={attach} tool={server.id === serverId ? tool : undefined} />}
       </div>
     </dialog>,
     document.body,
   );
 }
 
-function ServerBrowser({ server, account, attach }: { server: McpServer; account: Account; attach: Attach }) {
+function ServerBrowser({ server, account, attach, tool }: { tool?: string; server: McpServer; account: Account; attach: Attach }) {
   const request = useMcpRequest(server);
   const [catalog, setCatalog] = useState<Catalog>();
   const [search, setSearch] = useState("");
@@ -83,6 +83,7 @@ function ServerBrowser({ server, account, attach }: { server: McpServer; account
   return <>
     <div className="rounded-lg bg-white/5 px-3 py-2 text-xs text-zinc-400">
       <p className="break-all font-mono text-zinc-200">{server.endpoint}</p>
+      {tool && tool !== "*" && !catalog && <p>Refresh the catalog to review {tool}.</p>}
       <p>{account.hasBearer(server) ? "Uses this tab’s bearer token" : "No bearer token"} · Direct browser request</p>
     </div>
     {error && <p className="text-amber-300" role="alert">{error}</p>}
@@ -91,7 +92,10 @@ function ServerBrowser({ server, account, attach }: { server: McpServer; account
       <button type="button" className={secondary} onClick={() => request.cancel()}>Cancel</button>
     </div> : request.error ? <button type="button" className={secondary} onClick={reset}>Start over</button>
       : !catalog ? <button type="button" className={primary}
-        onClick={() => void request.run(signal => account.connect(server, signal), setCatalog, true)}>
+        onClick={() => void request.run(signal => account.connect(server, signal), fresh => {
+          setCatalog(fresh);
+          if (tool && tool !== "*") choose(fresh.entries.find(e => e.kind === "tool" && e.name === tool));
+        }, true)}>
         Connect and browse
       </button> : !entry ? <>
         <input autoComplete="off" type="search" className={field} aria-label="Search MCP catalog"

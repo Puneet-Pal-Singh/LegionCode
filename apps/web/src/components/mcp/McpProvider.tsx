@@ -12,6 +12,7 @@ function VerifiedAccount({ account, children }: { account: string; children: Rea
   const [servers, setServers] = useState<McpServer[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [checkedTools] = useState<Account["checkedTools"]>(() => new Map());
   const [tokens] = useState(() => new Map<string, { endpoint: string; token: string }>());
 
   useEffect(() => {
@@ -19,6 +20,7 @@ function VerifiedAccount({ account, children }: { account: string; children: Rea
     const load = () => {
       void preferences(account).then(next => {
         if (!active) return;
+        checkedTools.clear();
         for (const [id, auth] of tokens) {
           if (!next.some(s => s.id === id && s.enabled && s.endpoint === auth.endpoint)) tokens.delete(id);
         }
@@ -36,8 +38,8 @@ function VerifiedAccount({ account, children }: { account: string; children: Rea
     const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("legioncode.mcp:" + account) : null;
     changes.current = channel;
     if (channel) channel.onmessage = load;
-    return () => { active = false; tokens.clear(); channel?.close(); changes.current = null; };
-  }, [account, tokens]);
+    return () => { active = false; checkedTools.clear(); tokens.clear(); channel?.close(); changes.current = null; };
+  }, [account, tokens, checkedTools]);
 
   async function save(update: (items: McpServer[]) => McpServer[]) {
     const next = await preferences(account, update);
@@ -47,13 +49,14 @@ function VerifiedAccount({ account, children }: { account: string; children: Rea
 
   function authorize(server: McpServer, bearer: string) {
     if (!validBearer(bearer)) throw new McpNotice("Enter the token only, without the Bearer prefix.");
+    checkedTools.delete(server.id);
     if (bearer) tokens.set(server.id, { endpoint: server.endpoint, token: bearer });
     else tokens.delete(server.id);
     setServers(items => items.map(item => item.id === server.id ? { ...item } : item));
   }
 
   const value: Account = {
-    servers, loading, error, authorize,
+    servers, loading, error, authorize, checkedTools,
     hasBearer: server => tokens.get(server.id)?.endpoint === server.endpoint,
     async add(name, endpoint, bearer) {
       let server: McpServer;
@@ -78,6 +81,7 @@ function VerifiedAccount({ account, children }: { account: string; children: Rea
         if (item.id !== server.id) return [item];
         return action === "remove" ? [] : [{ ...item, enabled: action === "enable" }];
       }));
+      checkedTools.delete(server.id);
       tokens.delete(server.id);
     },
     async connect(server, signal) {
@@ -86,7 +90,12 @@ function VerifiedAccount({ account, children }: { account: string; children: Rea
       const auth = tokens.get(server.id);
       if (!server.enabled || !servers.includes(server) || (auth && auth.endpoint !== server.endpoint))
         throw new McpNotice("Select an enabled server.");
-      return discover(server.endpoint, auth?.token ?? "", signal);
+      checkedTools.delete(server.id);
+      const catalog = await discover(server.endpoint, auth?.token ?? "", signal);
+      signal.throwIfAborted();
+      checkedTools.set(server.id, catalog.entries.filter(e => e.kind === "tool")
+        .map(({ name, description }) => ({ name, description: description?.slice(0, 512) })));
+      return catalog;
     },
   };
   return <McpAccount.Provider value={value}>{children}</McpAccount.Provider>;
