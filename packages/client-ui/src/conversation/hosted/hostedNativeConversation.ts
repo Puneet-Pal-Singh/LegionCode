@@ -26,6 +26,8 @@ export interface HostedNativeConversationBinding {
 }
 
 export interface HostedNativeConversationOptions {
+  /** Only a parent still holding this exact send may finish it after navigation. */
+  readonly canFinishSubmission?: (sessionId: string, draftId: string) => boolean;
   readonly client: AppServerClient;
   readonly binding: HostedNativeConversationBinding;
   readonly session: HostedSession;

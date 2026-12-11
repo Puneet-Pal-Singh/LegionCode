@@ -91,6 +91,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const handoff = useDesktopHostedComposerHandoff({
     accountKey,
     accountId,
+    sessions: sessions.sessions,
     createSession: sessions.createSession,
     retrySessionCreation: sessions.retryPendingCreation,
     onAccepted: (capture) => {
@@ -313,6 +314,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                 actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
             </div>
             {binding && workspaceClient && session && runId ? <DesktopHostedConversation
+              key={JSON.stringify([accountKey, session.id, workspaceId, runId])}
+              canFinishSubmission={handoff.canFinishSubmission}
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
               active={active} projectName={projectName} onControllerReady={observe}

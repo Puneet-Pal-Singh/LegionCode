@@ -36,6 +36,7 @@ export interface DesktopHostedConversationProps {
   readonly runId: string;
   /** Account/session readiness only; changing placement visibility must not detach execution. */
   readonly enabled?: boolean;
+  readonly canFinishSubmission?: (sessionId: string, draftId: string) => boolean;
   readonly active: boolean;
   readonly projectName?: string;
   readonly renderComposer: (context: DesktopHostedComposerContext) => ReactNode;
@@ -50,10 +51,10 @@ export interface DesktopHostedConversationProps {
 
 /** Hosted transport/controller bindings only; shared components own the presentation. */
 export function DesktopHostedConversation({
-  client, binding, session, runId, enabled = true, active, projectName,
+  client, binding, session, runId, enabled = true, active, projectName, canFinishSubmission,
   renderComposer, onReviewTurn, onLatestSavedReview, onControllerReady, onAcceptedDraft, onSessionRefresh, inputQueueCustody,
 }: DesktopHostedConversationProps) {
-  const controller = useHostedNativeConversation({ client, binding, session, runId, enabled });
+  const controller = useHostedNativeConversation({ client, binding, session, runId, enabled, canFinishSubmission });
   const imagePreviews = useDesktopHostedImagePreviews(client, session.id, { messages: controller.canonicalMessages });
   const queue = useDesktopHostedInputQueue({ custody: inputQueueCustody, client, session, controller, active,
     bindingKey: JSON.stringify([binding.target, binding.accountId, binding.generation,

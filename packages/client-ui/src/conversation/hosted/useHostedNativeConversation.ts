@@ -218,7 +218,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (missingRunningScope && !retrying) return { status: "inactive" };
     if (!retrying && scope && !activeProjection?.terminal) return { status: "inactive" };
     const intentKey = `explicit:${identity.submissionKey}:${draft.id}`;
-    const isInvocationActive = () => active(captured);
+    const isInvocationActive = () => active(captured) || Boolean(
+      captured.controller.signal.aborted && owner.current === null && current.current === identity &&
+      options.canFinishSubmission?.(identity.sessionId, frozenDraft.id),
+    );
     const stopExact = async (selected: ConversationScope) => {
       assertMutationAllowed(identity, selected);
       if (active(captured) && stopCommand.current) return stopCommand.current;
@@ -251,7 +254,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         return reservedScope;
       },
       onReserved: (reserved) => {
-        if (!active(captured)) return false;
+        if (!isInvocationActive()) return false;
         assertMutationAllowed(identity, reserved);
         hostedConversationScope(identity, reserved, context);
         recoveryObserver.selectReservedScope(reserved);
@@ -263,6 +266,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         const request = ChatRequestBodySchema.parse(hostedNativeRequest(frozenDraft, reserved, context));
         await dispatchHostedConversationSubmission({
           client: hostedSubmissionClient(client, () => {
+            if (!isInvocationActive()) throw new Error("The original hosted task is no longer available.");
             assertMutationAllowed(identity, reserved);
             if (!sameConversationScope(recoveryObserver.selectedScope, reserved))
               throw new Error("The hosted task changed before command dispatch.");
