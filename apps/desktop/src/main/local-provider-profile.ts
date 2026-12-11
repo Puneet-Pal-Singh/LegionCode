@@ -1,3 +1,4 @@
+import { readCodexCatalog } from "./local-codex-catalog";
 import { app, dialog, safeStorage } from "electron";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -100,15 +101,10 @@ export async function localProviderProfile(kind: CatalogKind, command: ProfileCo
   return { prefs, variables: Object.keys(variables), passwordSet: Boolean(password), device: hostname(), lastActivity };
 }
 
-const rawCodex = z.object({ models: z.array(z.object({
-  slug: z.string(), display_name: z.string(), visibility: z.string(),
-  supported_reasoning_levels: z.array(z.object({ effort: z.string() })).optional(),
-  additional_speed_tiers: z.array(z.string()).optional(),
-})) });
 const inFlight = new Map<string, Promise<z.infer<typeof CatalogResult>>>();
 export function localProviderCatalog(kind: CatalogKind) {
   const profile = read(kind);
-  const key = JSON.stringify([kind, profile.prefs.binary, profile.prefs.home, profile.prefs.shadow, profile.prefs.serverUrl, profile.password, profile.variables]);
+  const key = JSON.stringify([kind, profile.prefs.binary, profile.prefs.home, profile.prefs.shadow, profile.prefs.serverUrl, profile.prefs.usageAccess, profile.password, profile.variables]);
   const existing = inFlight.get(key);
   if (existing) return existing;
   const task = discover(kind, profile).catch(() => ({
@@ -120,16 +116,17 @@ export function localProviderCatalog(kind: CatalogKind) {
 async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
   let version: string | null = null;
   let models: CatalogModel[];
+  let account: {label: string; plan: string | null} | null = null;
+  let usage: {label: string; percent: number}[] = [];
   if (kind === "codex") {
     const { binary, profileHome } = codexProfilePaths();
-    models = await withVerifiedCodex(async (exe, opts) => {
-      const result = await run(exe, ["debug", "models"], { ...opts, timeout: 20000, maxBuffer: 16 * 1024 * 1024 });
+    const result = await withVerifiedCodex(async (exe, opts) => {
+      const metadata = await readCodexCatalog(exe, opts);
       version = (await run(exe, ["--version"], opts)).stdout.trim().split(" ").pop() ?? null;
-      return rawCodex.parse(JSON.parse(result.stdout)).models.filter(m => m.visibility === "list").map(m => ({
-        id: m.slug, name: m.display_name, efforts: m.supported_reasoning_levels?.map(option => option.effort) ?? [],
-        fast: m.additional_speed_tiers?.includes("fast") ?? false,
-      }));
+      return metadata;
     }, home(), directory(), binary, profileHome);
+    models = result.models;
+    account = result.account;
   } else {
     const exe = profile.prefs.binary || [
       join(home(), ".opencode/bin/opencode"), "/opt/homebrew/bin/opencode", "/usr/local/bin/opencode", join(home(), ".local/bin/opencode"), "/usr/bin/opencode",
@@ -145,23 +142,31 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
     const release = (await run(exe, ["--version"], opts)).stdout.trim().match(/(?:^|\s)v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/);
     version = release?.[1] ?? null;
     const flags = profile.prefs.serverUrl ? ["--server", profile.prefs.serverUrl] : Number(version?.split(".")[0]) >= 2 ? ["--standalone"] : [];
-    const result = await run(exe, [...flags, "models"], opts);
-    const ids = new Set(result.stdout.split(/\r?\n/).map(line => line.trim()).filter(line => /^[\w.-]+\/[\w./:@+-]+$/.test(line)));
-    const names = openCodeNames();
-    models = [...ids].map(id => ({ id, name: names.get(id) || id.slice(id.indexOf("/") + 1), efforts: [], fast: false }))
-      .sort((a,b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const cli = (args: string[]) => run(exe, [...flags, ...args], opts).then(result => result.stdout);
+    if (Number(version?.split(".")[0]) >= 2) {
+      const modelPage = z.object({ data: z.array(z.object({
+        providerID: z.string(), id: z.string(), name: z.string(), enabled: z.boolean().optional(),
+        variants: z.array(z.object({ id: z.string() })).optional(),
+      })) }).parse(JSON.parse(await cli(["api", "GET", "/api/model"])));
+      models = modelPage.data.filter(m => m.enabled !== false).map(m => ({
+        id: m.providerID + "/" + m.id, name: m.name, efforts: m.variants?.map(v => v.id) ?? [], fast: false,
+      }));
+      if (profile.prefs.usageAccess) {
+        try {
+          const meter = z.object({ percent: z.number().finite() });
+          const report = z.object({data: z.object({go: z.object({rolling: meter, weekly: meter, monthly: meter}).optional()}).nullable()})
+            .parse(JSON.parse(await cli(["api", "GET", "/api/experimental/usage/limits"])));
+          if (report.data?.go) usage = Object.entries(report.data.go).map(([label, v]) => ({label, percent: v.percent}));
+        } catch { /* Account limits are optional and independent of model discovery. */ }
+      }
+    } else {
+      const lines = (await cli(["models"])).split(/\r?\n/).map(line => line.trim());
+      const ids = [...new Set(lines.filter(line => /^[\w.-]+\/[\w./:@+-]+$/.test(line)))];
+      models = ids.map(id => ({ id, name: id.slice(id.indexOf("/") + 1), efforts: [], fast: false }));
+    }
+    models.sort((a,b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const auth = await cli(["auth","list"]).catch(() => "");
+    if (/\b(?:API key|OAuth)\b/i.test(auth)) account = {label:"Credentials configured", plan:null};
   }
-  return CatalogResult.parse({ version, models, error: null });
-}
-function openCodeNames() {
-  const names = new Map<string,string>();
-  try {
-    const path = join(process.env.XDG_CACHE_HOME || join(home(), ".cache"), "opencode/models.json");
-    if (statSync(path).size > 32 * 1024 * 1024) return names;
-    const cache = JSON.parse(readFileSync(path, "utf8")) as Record<string,{models?: Record<string,{name?:string}>}>;
-    for (const [provider, entry] of Object.entries(cache))
-      for (const [id, model] of Object.entries(entry.models ?? {}))
-        if (typeof model.name === "string") names.set(provider + "/" + id, model.name);
-  } catch { /* Names are optional. The CLI owns membership. */ }
-  return names;
+  return CatalogResult.parse({ version, models, account, usage, error: null });
 }

@@ -10,6 +10,8 @@ export const CatalogModel = z.object({
 });
 export type CatalogModel = z.infer<typeof CatalogModel>;
 export const CatalogResult = z.object({
+  account: z.object({label: z.string(), plan: z.string().nullable()}).nullable().optional(),
+  usage: z.array(z.object({label: z.string(), percent: z.number()})).optional(),
   version: z.string().nullable(), models: z.array(CatalogModel).max(20000), error: z.string().nullable(),
 });
 const ids = z.array(modelId).max(20000);

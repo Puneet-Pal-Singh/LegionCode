@@ -54,7 +54,7 @@ export function DesktopProviderProfile({ kind, arch, instanceId }: {kind: Catalo
   const signedIn = account.startsWith("Signed in");
   return <div className="local-provider-profile">
     <div className="lp-status">
-      <div><h4>Status</h4><p role="status">{!prefs.enabled ? "Disabled" : codex ? account : catalog?.error ? "Catalog unavailable" : catalog ? "CLI connected" : "Reading catalog…"}{catalog?.version && ` · v${catalog.version}`}{catalog && !catalog.error && ` · ${rows.length} models`}</p></div>
+      <div><h4>Status</h4><p role="status">{!prefs.enabled ? "Disabled" : codex ? (catalog?.account?.plan ? `${account} · ${catalog.account.plan}` : account) : catalog?.error ? "Catalog unavailable" : catalog ? (catalog.account?.label ?? "CLI connected") : "Reading catalog…"}{catalog?.version && ` · v${catalog.version}`}{catalog && !catalog.error && ` · ${rows.length} models`}</p></div>
       <button className="lp-button" aria-label="Refresh account and models" disabled={state.loading || busy} onClick={() => { void refreshProfile(kind, true); setRevision(v => v + 1); }}><RefreshCw size={14} />Refresh</button>
     </div>
     {catalog?.error && <p role="alert" className="lp-feedback">{catalog.error}</p>}
@@ -65,6 +65,7 @@ export function DesktopProviderProfile({ kind, arch, instanceId }: {kind: Catalo
         <button type="button" role="switch" className="lp-switch" aria-label="Usage access" aria-checked={prefs.usageAccess} onClick={() => save({ usageAccess: !prefs.usageAccess })} />
       </Row>
       {prefs.usageAccess && <Row label="Last activity"><span>{profile.lastActivity ? new Date(profile.lastActivity).toLocaleString() : "No recorded activity"}</span></Row>}
+      {!codex && prefs.usageAccess && <Row label="OpenCode Go limits"><span>{catalog?.usage?.length ? catalog.usage.map(m => `${m.label} ${m.percent}%`).join(" · ") : "No limits reported"}</span></Row>}
       {codex && <section className="lp-section"><h4>Setup</h4>
         <Row label="Environment" hint="Computer that runs this CLI."><span>{profile.device}</span></Row>
         <Row label="Managed runtime" hint={`LegionCode runtime v${codexPinnedRuntimeVersion}`}><span>{preparation}</span>
@@ -73,7 +74,7 @@ export function DesktopProviderProfile({ kind, arch, instanceId }: {kind: Catalo
             catch { setPreparation("Could not prepare runtime"); } finally { setBusy(false); }
           }}>Prepare</button>}
         </Row>
-        <Row label="Account" hint={account}>
+        <Row label="Account" hint={catalog?.account?.label ?? account}>
           <button type="button" className="lp-button" onClick={async () => { await command({ action: "login" }); setRevision(n => n + 1); }}>{signedIn ? "Change account" : "Sign in"}</button>
           {signedIn && <button type="button" className="lp-button" onClick={async () => { await command({ action: "logout" }); setRevision(n => n + 1); }}>Sign out</button>}
         </Row>
