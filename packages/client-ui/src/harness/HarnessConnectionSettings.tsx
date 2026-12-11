@@ -44,7 +44,11 @@ export interface HarnessConnectionSettingsProps {
   active?: boolean;
   loadConnections?: HarnessConnectionLoader;
   loadInstalledHarnesses?: () => Promise<readonly CatalogEntry["kind"][]>;
-  runtimeSetup?: (instanceId?: string) => ReactNode;
+  localProfiles?: Partial<Record<CatalogEntry["kind"], {
+    label?: string; version?: string | null; enabled?: boolean;
+    toggle?: () => void; details: (instanceId?: string) => ReactNode;
+  }>>;
+  onRefreshProfiles?: () => void;
   localCodex?: LocalCodexConnection;
 }
 
@@ -82,7 +86,7 @@ function ScopedSettings({
   active,
   loadConnections,
   loadInstalledHarnesses,
-  runtimeSetup,
+  localProfiles, onRefreshProfiles,
   localCodex,
 }: HarnessConnectionSettingsProps & { active: boolean }) {
   const [status, setStatus] = useState<StatusRead>({ state: "loading", instances: [] });
@@ -157,6 +161,7 @@ function ScopedSettings({
   }, [active, loadInstalledHarnesses, refresh]);
 
   function reload() {
+    onRefreshProfiles?.();
     if (client && scope) setStatus((previous) => ({ ...previous, state: "loading" }));
     setRefresh((value) => value + 1);
   }
@@ -211,6 +216,7 @@ function ScopedSettings({
     }
   }
 
+  const isLocalRow = (item: HarnessInstanceStatus) => item.harness === "codex" && item.connectionId === localCodex?.connectionId;
   const locked = setup.state === "submitting" || setup.state === "unconfirmed";
   const savedInstances = placement === "local"
     ? status.instances.filter((instance) => installation.kinds.includes(instance.harness))
@@ -228,8 +234,8 @@ function ScopedSettings({
     : selection?.kind === "catalog" ? selection.entry : installed[0];
   const isLocalCodexSubscription = selectedInstance?.harness === "codex" &&
     selectedInstance.connectionId === localCodex?.connectionId;
-  const showRuntimeSetup = entry?.kind === "codex" && Boolean(runtimeSetup) &&
-    (!selectedInstance || isLocalCodexSubscription);
+  const profile = entry && (!selectedInstance || isLocalCodexSubscription) ? localProfiles?.[entry.kind] : undefined;
+  const showRuntimeSetup = Boolean(profile);
   const scopeAvailable = Boolean(client && scope);
   const location = placement === "local" ? "This computer" : "Cloud workspace";
   const LocationIcon = placement === "local" ? Laptop : Cloud;
@@ -290,7 +296,8 @@ function ScopedSettings({
                 return (
                   <ConnectionRow
                     key={instance.instanceId}
-                    label={harnessLabels[instance.harness]}
+                    label={isLocalRow(instance) ? localProfiles?.[instance.harness]?.label ?? harnessLabels[instance.harness] : harnessLabels[instance.harness]}
+                    profile={isLocalRow(instance) ? localProfiles?.[instance.harness] : undefined}
                     icon={catalog?.icon ?? "harness"}
                     detail={instance.connectionId === localCodex?.connectionId
                       ? "ChatGPT subscription"
@@ -303,7 +310,8 @@ function ScopedSettings({
           {installed.map((item) => (
             <ConnectionRow
               key={item.kind}
-              label={item.label}
+              label={localProfiles?.[item.kind]?.label ?? item.label}
+              profile={localProfiles?.[item.kind]}
               icon={item.icon}
               detail="Installed"
               current={!selectedInstance && item.kind === entry?.kind}
@@ -321,15 +329,16 @@ function ScopedSettings({
           </button>
         </nav>
 
-        <section aria-label={entry ? `${entry.label} connection` : "Connection details"} className="min-w-0">
+        <section aria-label={entry ? `${entry.label} connection` : "Connection details"} className="min-w-0 lg:max-h-[min(74vh,48rem)] lg:overflow-y-auto lg:overscroll-contain">
           {entry ? (
             <>
               <header className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b ui-muted-divider px-4 py-3 sm:px-6">
                 <h3 className="flex items-center gap-2 text-base font-semibold">
                   <ProviderIcon providerId={entry.icon} />
-                  {entry.label}
+                  {profile?.label ?? entry.label}
                 </h3>
-                {selectedInstance ? (
+                {profile?.version && <span className="font-mono text-sm text-zinc-400">v{profile.version}</span>}
+                {selectedInstance && !profile ? (
                   <span className="inline-flex items-center gap-1.5 text-sm text-zinc-400">
                     <span
                       aria-hidden="true"
@@ -340,9 +349,7 @@ function ScopedSettings({
                 ) : null}
               </header>
 
-              {showRuntimeSetup && runtimeSetup
-                ? runtimeSetup(isLocalCodexSubscription ? selectedInstance?.instanceId : undefined)
-                : null}
+              {profile?.details(isLocalCodexSubscription ? selectedInstance?.instanceId : undefined)}
               {selectedInstance && client && !isLocalCodexSubscription ? (
                 <HarnessConnectionDetails
                   key={selectedInstance.instanceId}
@@ -407,28 +414,33 @@ function ConnectionRow({
   label,
   icon,
   detail,
-  current,
+  profile, current,
   onSelect,
 }: {
   label: string;
   icon: string;
   detail?: string;
+  profile?: {enabled?: boolean; toggle?: () => void; version?: string | null};
   current: boolean;
   onSelect: () => void;
 }) {
   return (
+    <div className="flex items-center border-b ui-muted-divider has-[button[aria-current=true]]:bg-white/[0.06]">
     <button
       type="button"
       aria-current={current ? "true" : undefined}
-      className="flex w-full items-center gap-2 border-b ui-muted-divider px-3.5 py-3 text-left hover:bg-white/5 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-white/80 aria-[current=true]:bg-white/[0.06]"
+      className="flex min-w-0 flex-1 items-center gap-2 px-3.5 py-3 text-left hover:bg-white/5 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-white/80"
       onClick={onSelect}
     >
       <ProviderIcon providerId={icon} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-medium">{label}</span>
-        {detail ? <span className="block truncate text-sm text-zinc-400">{detail}</span> : null}
+        <span className="block truncate font-medium">{label} {profile?.version && <small className="font-mono font-normal text-zinc-400">v{profile.version}</small>}</span>
+        {detail ? <span className="block truncate text-sm text-zinc-400">{profile?.enabled === false ? "Disabled" : detail}</span> : null}
       </span>
-      {current ? <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-zinc-400" /> : null}
+      {current && !profile?.toggle ? <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-zinc-400" /> : null}
     </button>
+    {profile?.toggle && <button type="button" role="switch" aria-label={`Enable ${label}`} aria-checked={profile.enabled}
+      className="lp-switch mr-3" onClick={profile.toggle} />}
+    </div>
   );
 }

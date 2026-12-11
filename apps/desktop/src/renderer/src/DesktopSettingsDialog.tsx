@@ -13,7 +13,9 @@ import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Thread } from "@repo/platform-protocol";
 import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from "../../shared/desktop-api";
-import { DesktopCodexOnboarding } from "./DesktopCodexOnboarding";
+import { DesktopProviderProfile } from "./DesktopProviderProfile";
+import { refreshProfile, changeProfile, useLocalProfiles } from "./localProviderProfiles";
+import type { CatalogKind } from "../../shared/local-provider-profile";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
@@ -54,6 +56,20 @@ export function DesktopSettingsDialog({
   hostedAccount,
   build,
 }: Props) {
+  const profiles = useLocalProfiles();
+  const [profileError, setProfileError] = useState("");
+  const profileProps = (kind: CatalogKind) => {
+    const data = profiles[kind];
+    const prefs = data?.profile?.prefs;
+    return {
+      label: prefs?.label, enabled: prefs?.enabled, version: data?.catalog?.version,
+      toggle: prefs ? () => {
+        void changeProfile(kind, { action: "update", changes: { enabled: !prefs.enabled } })
+          .then(() => setProfileError("")).catch(() => setProfileError("Could not update the provider connection."));
+      } : undefined,
+      details: (instanceId?: string) => <DesktopProviderProfile key={kind} kind={kind} arch={build.arch} instanceId={instanceId} />,
+    };
+  };
   const provider = useDesktopProviderSettings(ready ? client : null, open);
   const preferences = useComposerPreferences();
   const [harnessContainer] = useState(() => document.createElement("div"));
@@ -107,9 +123,8 @@ export function DesktopSettingsDialog({
             }) : undefined,
             chooseWorkspace: onChooseWorkspace,
           } : undefined}
-          runtimeSetup={build.platform === "darwin"
-            ? (instanceId) => <DesktopCodexOnboarding arch={build.arch} instanceId={instanceId} />
-            : undefined}
+          localProfiles={{ ...(build.platform === "darwin" ? { codex: profileProps("codex") } : {}), opencode: profileProps("opencode") }}
+          onRefreshProfiles={() => { for (const kind of ["codex","opencode"] as const) if (profiles[kind]) void refreshProfile(kind, true); }}
           active={harnessAttached && open && !providerDialogVariant}
         />,
         harnessContainer,
@@ -127,7 +142,7 @@ export function DesktopSettingsDialog({
           onClose={onClose}
           initialSection={initialSection}
           provider={provider}
-          agentConnections={<div ref={mountHarnessSettings} />}
+          agentConnections={<>{profileError && <p role="alert">{profileError}</p>}<div ref={mountHarnessSettings} /></>}
           generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and protected credentials stay in protected storage."
           composerSettings={
             <>
