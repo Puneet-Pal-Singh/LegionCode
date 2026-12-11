@@ -46,6 +46,11 @@ function disabled(entry: Draft, previous?: Server): Server {
   return { name: entry.name, config, revision: crypto.randomUUID(), enabled: false, tools: [], checked: null };
 }
 
+function approvedTools(server: Server) {
+  const names = server.selected;
+  return names ? server.tools.filter(tool => names.includes(tool.name)) : server.tools;
+}
+
 export class ServerStore {
   private entries?: Server[];
   private readonly active = new Map<string,AbortController>();
@@ -68,9 +73,9 @@ export class ServerStore {
       throw new McpProblem("Unlock the system keychain to store MCP settings securely.");
     if (next.length > 24) throw new McpProblem("Remove a server before exceeding the 24-server limit.");
     const checked = servers.parse(next);
-    const catalog = checked.filter(s => s.enabled).map(s => s.tools);
+    const catalog = checked.filter(s => s.enabled).map(approvedTools);
     if (JSON.stringify(catalog).length > 96000)
-      throw new McpProblem("The combined tool catalog is too large. Disable another server first.");
+      throw new McpProblem("The enabled catalog is too large. Select fewer tools or disable another server.");
     const encrypted = safeStorage.encryptString(JSON.stringify(checked));
     prepareDesktopPrivateDirectory(getDesktopProtectedProfilePath(app.getPath("userData")));
     const temporary = this.file + "." + crypto.randomUUID();
@@ -97,10 +102,16 @@ export class ServerStore {
         switch (request.action) {
           case "remove": this.save(this.list.filter(s => s !== current)); break;
           case "edit": replace(disabled(request.entry, current)); break;
-          case "toggle":
+          case "toggle": {
             if (request.enabled && !current.tools.length) throw new McpProblem("Check this connection before enabling.");
-            replace({ ...current, enabled: request.enabled, revision });
+            const selected = (request.enabled ? request.selected : undefined)
+              ?? current.selected ?? current.tools.map(tool => tool.name);
+            const next = { ...current, selected, enabled: request.enabled, revision };
+            if (request.enabled && (!selected.length || approvedTools(next).length !== selected.length))
+              throw new McpProblem("Choose at least one tool from the current catalog.");
+            replace(next);
             break;
+          }
           case "check": {
             const tools = await this.use(current, signal => withServer(current.config, signal, discover))
               .catch(error => {
@@ -109,7 +120,10 @@ export class ServerStore {
                   ? "Could not start or initialize this server. Check the executable, arguments and absolute paths."
                   : "Could not reach this Streamable HTTP server. Check the URL, headers and network access.");
               });
-            replace({ ...current, revision, enabled: false, checked: new Date().toISOString(), tools });
+            // A refresh never expands a previous selection to include newly discovered tools.
+            const prior = current.selected ?? (current.checked ? current.tools.map(t => t.name) : undefined);
+            const selected = tools.filter(t => !prior || prior.includes(t.name)).map(t => t.name);
+            replace({ ...current, revision, enabled: false, checked: new Date().toISOString(), tools, selected });
           }
         }
       }
@@ -120,7 +134,10 @@ export class ServerStore {
     }
   }
 
-  enabled() { return this.list.filter(s => s.enabled); }
+  // The private call channel and the catalog sent to the model share this filter.
+  enabled() {
+    return this.list.filter(s => s.enabled).map(s => ({ ...s, tools: approvedTools(s) }));
+  }
 
   async use<T>(server: Server, run: (signal: AbortSignal) => Promise<T>) {
     if (this.active.has(server.revision)) throw new McpProblem("Server busy. Retry after the current call.");
