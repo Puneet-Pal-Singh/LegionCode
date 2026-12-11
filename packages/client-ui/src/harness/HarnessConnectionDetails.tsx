@@ -27,6 +27,14 @@ export function matchesScope(
   );
 }
 
+export async function loadHarnessModels(client: HarnessConnectionSettingsClient, request: HarnessModelsRequest) {
+  if (!client.getHarnessModels) throw new Error("Model discovery unavailable");
+  const result = await client.getHarnessModels(request);
+  if (!matchesScope(request, result) || result.instanceId !== request.instanceId ||
+      result.connectionId !== request.connectionId) throw new Error("Mismatched harness model catalog");
+  return result;
+}
+
 const groupClass = "grid gap-2 border-t ui-muted-divider px-5 py-4";
 
 export function HarnessConnectionDetails({
@@ -145,14 +153,7 @@ function HarnessModelCheck({
     pending.current = token;
     setCheck({ state: "loading" });
     try {
-      const result = await client.getHarnessModels(request);
-      if (
-        !matchesScope(request, result) ||
-        result.instanceId !== instanceId ||
-        result.connectionId !== connectionId
-      ) {
-        throw new Error("Mismatched harness model catalog");
-      }
+      const result = await loadHarnessModels(client, request);
       if (pending.current !== token) return;
       const count = result.models.length;
       setCheck({

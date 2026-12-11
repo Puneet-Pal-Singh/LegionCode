@@ -1,0 +1,132 @@
+import { createContext, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import type { AppServerClient } from "@legioncode/sdk";
+import { WorkspaceScopeIdSchema, type HarnessInstanceStatus } from "@repo/platform-protocol";
+import { PickerModal } from "../workspace/PickerModal.js";
+import { WorkspaceDialogFrame } from "../workspace/WorkspaceDialogFrame.js";
+import { ProviderIcon } from "../provider/ProviderIcon.js";
+import { CloudAgentDraft, type DraftTarget } from "./CloudAgentDraft.js";
+import { loadHarnessModels, matchesScope } from "./HarnessConnectionDetails.js";
+import { harnessControlClass, harnessLabels } from "./HarnessConnectionSetup.js";
+import { harnessCatalog } from "./providerConnectionCatalog.js";
+
+type OpenDraft = (text: string, manage?: () => void) => void;
+export const OpenCloudDraft = createContext<OpenDraft | null>(null);
+export const ComposerDraftText = createContext<RefObject<HTMLTextAreaElement | null> | null>(null);
+
+// The popup belongs to the hosted account and workspace. Changing either
+// drops the draft and any late results without remounting the conversation.
+export function CloudAgentProvider({ client, workspaceId, children }: {
+  client: AppServerClient | null;
+  workspaceId?: string | null;
+  children: ReactNode;
+}) {
+  const owner = useMemo(() => {
+    const id = WorkspaceScopeIdSchema.safeParse(workspaceId);
+    return client?.generateHarnessText && id.success
+      ? { client, workspaceId: id.data, generate: client.generateHarnessText } : null;
+  }, [client, workspaceId]);
+  const [dialog, setDialog] = useState<{
+    owner: NonNullable<typeof owner>; text: string; manage?: () => void;
+  }>();
+  const open = useCallback<OpenDraft>((text, manage) => {
+    if (owner) setDialog({ owner, text, manage });
+  }, [owner]);
+  useEffect(() => {
+    setDialog(current => current?.owner === owner ? current : undefined);
+  }, [owner]);
+
+  return <OpenCloudDraft.Provider value={owner ? open : null}>
+    {children}
+    {owner && dialog?.owner === owner && (
+      <CloudDraftDialog {...owner} text={dialog.text} manage={dialog.manage} close={() => setDialog(undefined)} />
+    )}
+  </OpenCloudDraft.Provider>;
+}
+
+function CloudDraftDialog({ client, workspaceId, text, generate, manage, close }: {
+  client: AppServerClient;
+  workspaceId: HarnessInstanceStatus["workspaceId"];
+  text: string;
+  generate: NonNullable<AppServerClient["generateHarnessText"]>;
+  manage?: () => void;
+  close: () => void;
+}) {
+  const title = useId();
+  const [accounts, setAccounts] = useState<HarnessInstanceStatus[]>();
+  const [loading, setLoading] = useState<string>();
+  const [error, setError] = useState("");
+  const [target, setTarget] = useState<DraftTarget>();
+  const [busy, setBusy] = useState(false);
+  const checking = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const handshake = await client.initialize();
+      if (!active) return;
+      if (handshake.environment !== "hosted" || !handshake.environmentId) throw new Error("Hosted scope required");
+      const scope = { workspaceId, environmentId: handshake.environmentId };
+      const { instances } = await client.getHarnessStatus(scope);
+      if (instances.some(item => !matchesScope(scope, item))) throw new Error("Agent scope changed");
+      if (active) setAccounts(instances.filter(item => item.accountLabel && item.connectionId &&
+        item.state !== "reauthentication_required"));
+    })().catch(() => {
+      if (active) setError("Could not load agents for this workspace. Check your account and try again.");
+    });
+    return () => { active = false; };
+  }, [client, workspaceId]);
+
+  async function choose(instance: HarnessInstanceStatus) {
+    const { workspaceId, environmentId, connectionId, instanceId, harness, accountLabel } = instance;
+    if (!connectionId || checking.current) return;
+    checking.current = true;
+    setLoading(instanceId);
+    setError("");
+    try {
+      const scope = { workspaceId, environmentId, instanceId, connectionId };
+      const result = await loadHarnessModels(client, scope);
+      if (!result.models.length || result.availability !== "available") throw new Error("No models available");
+      setTarget({ label: harnessLabels[harness] + " · " + accountLabel, scope, models: result.models });
+    } catch {
+      setError("Could not load models for this account. Check the connection or try another agent.");
+    } finally {
+      checking.current = false;
+      setLoading(undefined);
+    }
+  }
+
+  return <PickerModal layer="dialog">
+    <WorkspaceDialogFrame labelledBy={title} onClose={close} closeDisabled={busy}>
+      <div className="grid min-h-0 gap-4 overflow-y-auto p-5 text-sm sm:p-6">
+        <h2 className="text-lg font-semibold" id={title}>Cloud agents</h2>
+        {target ? (
+          <CloudAgentDraft target={target} generate={generate} repositoryClient={client}
+            initialPrompt={text} onBusy={setBusy} />
+        ) : (
+          <>
+            {!accounts && !error && <p role="status">Loading saved accounts…</p>}
+            {accounts && <p className="text-zinc-400">{accounts.length
+              ? "Choose an account to load its models. You can review the text from your composer before sending."
+              : "Connect Codex, Claude Code, OpenCode or Antigravity in this workspace to start a draft."}</p>}
+            {accounts?.map(item => (
+              <button key={item.instanceId} type="button" disabled={Boolean(loading)} onClick={() => void choose(item)}
+                className={harnessControlClass + " flex min-w-0 items-center gap-3 text-left hover:bg-white/5"}>
+                <ProviderIcon providerId={harnessCatalog.find(entry => entry.kind === item.harness)?.icon ?? "harness"} />
+                <span className="grid min-w-0 gap-1 py-2">
+                  <span className="font-medium">{harnessLabels[item.harness]}</span>
+                  <span className="break-words text-xs text-zinc-400">{item.accountLabel}</span>
+                </span>
+                {loading === item.instanceId && <span role="status" className="ml-auto">Loading models…</span>}
+              </button>
+            ))}
+            {error && <p role="alert">{error}</p>}
+            {manage && <button type="button" className="justify-self-start underline" onClick={() => {
+              close();
+              manage();
+            }}>Manage connections</button>}
+          </>
+        )}
+      </div>
+    </WorkspaceDialogFrame>
+  </PickerModal>;
+}

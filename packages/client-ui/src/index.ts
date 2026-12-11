@@ -26,6 +26,7 @@ export {
   type ModelPickerPopoverProps,
   type ModelPickerReasoning,
 } from "./provider/ModelPickerPopover.js";
+export { CloudAgentProvider } from "./harness/CloudAgentProvider.js";
 export { harnessCatalog } from "./harness/providerConnectionCatalog.js";
 export { ModelPickerDetailsPanel, type ModelPickerDetailsPanelProps } from "./provider/ModelPickerDetailsPanel.js";
 export type { ModelPickerModel, ModelPickerDiscoveryView, ModelPickerModelsMetadata } from "./provider/modelPickerTypes.js";

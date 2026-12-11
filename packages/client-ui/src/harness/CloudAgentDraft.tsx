@@ -13,22 +13,25 @@ export interface DraftTarget {
 
 type DraftState = { state: "idle" | "pending" | "error" } | { state: "complete"; output: string };
 
-export function CloudAgentDraft({ target, generate, repositoryClient, onClose }: {
+export function CloudAgentDraft({ target, generate, repositoryClient, onClose, initialPrompt = "", onBusy }: {
+  initialPrompt?: string;
+  onBusy?: (busy: boolean) => void;
   repositoryClient: Partial<RepositoryReader>;
   target: DraftTarget;
   generate: (request: HarnessGenerateRequest) => Promise<HarnessGenerateResponse>;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   const { listRepositories, getRepositoryContents } = repositoryClient;
   const [selection, setSelection] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt);
   const [draft, setDraft] = useState<DraftState>({ state: "idle" });
   const pending = useRef(false);
   const model = target.models.find(({ id }) => id === selection);
   const busy = draft.state === "pending";
 
   async function send() {
-    if (pending.current || !model || !prompt.trim()) return;
+    if (pending.current || !model || !prompt.trim() || prompt.length > 32_000) return;
+    onBusy?.(true);
     pending.current = true;
     setDraft({ state: "pending" });
     try {
@@ -38,6 +41,7 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose }:
       setDraft({ state: "error" });
     } finally {
       pending.current = false;
+      onBusy?.(false);
     }
   }
 
@@ -45,7 +49,7 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose }:
     <section className="grid min-w-0 gap-3 rounded-lg border ui-muted-divider p-4" aria-label="Cloud draft">
       <div className="flex items-center justify-between gap-2">
         <h4 className="min-w-0 break-words font-medium">Ask {target.label}</h4>
-        <button type="button" className={harnessControlClass} onClick={onClose} disabled={busy}>Close</button>
+        {onClose && <button type="button" className={harnessControlClass} onClick={onClose} disabled={busy}>Close</button>}
       </div>
       <p className="text-xs text-zinc-400">
         Each request starts in an empty sandbox without your repository or chat history.
@@ -68,13 +72,14 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose }:
           className={harnessControlClass + " min-w-0 resize-y"}
           onChange={(event) => setPrompt(event.target.value)} />
       </label>
+      {prompt.length > 32_000 && <p role="alert">Shorten your draft to 32,000 characters before sending.</p>}
       {listRepositories && getRepositoryContents && (
         <DraftRepositoryFile reader={{ listRepositories, getRepositoryContents }} disabled={busy}
           remaining={32_000 - prompt.length} onInsert={(source) => setPrompt((value) =>
             value.length + source.length <= 32_000 ? value + source : value)} />
       )}
       <button type="button" className={harnessControlClass + " justify-self-start"}
-        disabled={!model || !prompt.trim() || busy} onClick={() => void send()}>
+        disabled={!model || !prompt.trim() || prompt.length > 32_000 || busy} onClick={() => void send()}>
         {busy ? "Generating…" : "Generate draft"}
       </button>
       {busy && <p role="status">Starting the cloud agent and waiting for its reply. This can take a few minutes.</p>}
