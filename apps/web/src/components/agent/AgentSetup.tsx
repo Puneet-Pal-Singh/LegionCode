@@ -36,7 +36,7 @@ import { useGitHubTree } from "../layout/workspace/useGitHubTree";
 import { useFileLoader } from "../layout/workspace/useFileLoader";
 import { Resizer } from "../ui/Resizer";
 import type { FileExplorerHandle } from "../FileExplorer";
-import { ChatComposerPlusMenu } from "@legioncode/client-ui";
+import { ChatComposerPlusMenu, useDevicePreferences } from "@legioncode/client-ui";
 import { ChatImageAttachmentStrip } from "@legioncode/client-ui";
 import { ChatImageDropOverlay } from "@legioncode/client-ui";
 import { useChatImageAttachmentDraft } from "@legioncode/client-ui";
@@ -116,6 +116,7 @@ export function AgentSetup({
 }: AgentSetupProps) {
   const { repo, branch } = useGitHub();
   const { runId } = useRunContext();
+  const { spellcheck } = useDevicePreferences();
   const composerPreferences = useComposerPreferences();
   const [task, setTask] = useState(initialDraft?.task ?? "");
   const imageDraft = useChatImageAttachmentDraft(
@@ -519,7 +520,7 @@ export function AgentSetup({
   const repoName = repo?.name || "Select project";
   const renderSetupComposer = () => (
     <motion.div
-      className="w-full max-w-4xl"
+      className="w-full lc-chat-width"
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: 0.4, duration: 0.4 }}
@@ -651,6 +652,7 @@ export function AgentSetup({
             </div>
           ) : null}
           <textarea
+            spellCheck={spellcheck}
             ref={textareaRef}
             value={task}
             onChange={(e) =>
@@ -951,7 +953,7 @@ export function AgentSetup({
                 </motion.button>
               </ProjectChooser>
             </motion.div>
-            <div className="mb-6 w-full max-w-4xl">{renderSetupComposer()}</div>
+            <div className="mb-6 w-full lc-chat-width">{renderSetupComposer()}</div>
           </div>
         </main>
 

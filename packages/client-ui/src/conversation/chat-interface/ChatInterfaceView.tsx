@@ -118,7 +118,7 @@ export const ChatInterfaceView = forwardRef<
 >(function ChatInterfaceView(props, scrollRef) {
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-black"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-color-background)]"
       data-thread-surface={props.threadId ?? undefined}
     >
       {props.lifecycleProjection ? (
@@ -140,7 +140,7 @@ export const ChatInterfaceView = forwardRef<
             {props.renderComposer("hero")}
           </HeroComposer>
         ) : props.showSessionPlaceholder ? (
-          <div className="mx-auto max-w-4xl space-y-3">
+          <div className="mx-auto lc-chat-width space-y-3">
             {props.placeholderError ? (
               <ChatErrorNotice {...props.placeholderError} />
             ) : null}
@@ -171,7 +171,7 @@ export const ChatInterfaceView = forwardRef<
             ) : null}
           </div>
         ) : (
-          <div className="mx-auto max-w-4xl space-y-5 sm:space-y-6">
+          <div className="mx-auto lc-chat-width space-y-5 sm:space-y-6">
             {props.hydrationStatus === "recovery-required" ||
             props.hydrationStatus === "failed" ||
             props.hydrationStatus === "partial" ? (
@@ -206,7 +206,7 @@ export const ChatInterfaceView = forwardRef<
       </div>
       {props.showHeroComposer || props.showSessionPlaceholder ? null : (
         <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4">
-          <div className="mx-auto max-w-4xl">
+          <div className="mx-auto lc-chat-width">
             {props.renderComposer("docked")}
           </div>
         </div>
@@ -538,7 +538,7 @@ export function HeroComposer({
   showProjectChip?: boolean;
 }) {
   return (
-    <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full max-w-4xl items-center justify-center py-8">
+    <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full lc-chat-width items-center justify-center py-8">
       <div className="min-w-0 w-full">
         <h1 className="lc-composer-hero-heading mb-5 text-center text-3xl font-semibold tracking-tight text-zinc-100 sm:text-5xl">
           What should we build{projectName ? " in " : "?"}
@@ -579,7 +579,7 @@ export function HeroComposer({
 
 function ChatLoadingIndicator() {
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-4xl items-center justify-center py-8">
+    <div className="mx-auto flex min-h-full w-full lc-chat-width items-center justify-center py-8">
       <div
         role="status"
         aria-label="Loading conversation"

@@ -1,5 +1,7 @@
+@import "./settings/appearance.css";
+
 :root {
-  font-size: 13px;
+  font-size: var(--lc-interface-size, 13px);
   color-scheme: dark;
   color: #fafafa;
   background: #000000;
@@ -38,7 +40,7 @@ body {
   min-height: 0;
   overflow: hidden;
   font-family: var(--lc-font-sans);
-  font-size: 13px;
+  font-size: 1rem;
 }
 
 .lc-client-shell {

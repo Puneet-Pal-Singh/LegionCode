@@ -21,7 +21,7 @@ export function MarkdownMessageContent({
   return (
     <div
       className={cn(
-        "break-words text-sm leading-relaxed",
+        "lc-markdown break-words text-sm leading-relaxed",
         "[&_p]:m-0 [&_p+*]:mt-3 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1",
         "[&_hr]:my-4 [&_hr]:border-zinc-700/60 [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:italic",
         "[&_code]:rounded [&_code]:border [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em] [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:p-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0",

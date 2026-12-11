@@ -1,4 +1,5 @@
 import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useDevicePreferences } from "../settings/devicePreferences.js";
 import { motion } from "framer-motion";
 import {
   X,
@@ -179,6 +180,7 @@ function ChatInputBarView({
   permissionEnvironment,
   onPermissionModeChange,
 }: Omit<ChatInputBarProps, "imageDraft"> & { imageDraft: ChatImageAttachmentDraftBinding }) {
+  const { spellcheck } = useDevicePreferences();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [isFocused, setIsFocused] = useState(false);
@@ -576,8 +578,8 @@ function ChatInputBarView({
         }}
         className={
           layout === "hero"
-            ? "relative w-full max-w-4xl mx-auto"
-            : "relative w-full max-w-4xl mx-auto px-4 pb-3"
+            ? "relative w-full lc-chat-width mx-auto"
+            : "relative w-full lc-chat-width mx-auto px-4 pb-3"
         }
       >
         {shouldShowFilePicker ? (
@@ -783,6 +785,7 @@ function ChatInputBarView({
           />
 
           <textarea
+            spellCheck={spellcheck}
             ref={textareaRef}
             value={input}
             onChange={(e) => {
