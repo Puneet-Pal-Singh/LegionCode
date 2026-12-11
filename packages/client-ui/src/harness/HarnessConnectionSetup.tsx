@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   HarnessKindSchema,
   HarnessSetupRequestSchema,
   type HarnessKind,
+  type HarnessConnectionsListRequest,
+  type HarnessConnectionsListResponse,
   type HarnessStatusRequest,
 } from "@repo/platform-protocol";
 
@@ -33,10 +35,50 @@ export type HarnessConnectionLoader = (
   query: HarnessConnectionQuery,
 ) => Promise<ConnectionInventory>;
 
+/** Scope the saved-connection inventory to the active, authenticated Cloud workspace. */
+export function useCloudHarnessConnectionLoader(
+  client: { listHarnessConnections?(request: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse> } | null,
+  scope: HarnessStatusRequest | null,
+): HarnessConnectionLoader | undefined {
+  const workspaceId = scope?.workspaceId;
+  const environmentId = scope?.environmentId;
+  return useMemo(() => {
+    if (!client || !client.listHarnessConnections || !workspaceId || !environmentId) return undefined;
+    const list = client.listHarnessConnections.bind(client);
+    return async (query) => {
+      if (query.placement !== "cloud" || query.workspaceId !== workspaceId ||
+          query.environmentId !== environmentId) {
+        throw new Error("Cloud connection inventory scope changed");
+      }
+      const result = await list({ workspaceId, environmentId, harness: query.harness });
+      if (result.workspaceId !== workspaceId || result.environmentId !== environmentId ||
+          result.harness !== query.harness) {
+        throw new Error("Cloud connection inventory scope changed");
+      }
+      if (result.availability === "unavailable") {
+        return {
+          scope: query,
+          availability: "unavailable",
+          reason: result.reason ?? "Cloud connections are unavailable for this agent.",
+        };
+      }
+      return {
+        scope: query,
+        connections: result.connections.filter((item) => item.status === "saved").map((item) => ({
+          connectionId: item.connectionId,
+          label: item.label,
+          provider: item.providerId,
+          authKind: item.credentialKind,
+        })),
+      };
+    };
+  }, [client, workspaceId, environmentId]);
+}
+
 export const harnessLabels: Record<HarnessKind, string> = {
   codex: "Codex",
   opencode: "OpenCode",
-  claude: "Claude Agent",
+  claude: "Claude Code",
 };
 
 const authLabels: Record<HarnessConnectionOption["authKind"], string> = {
@@ -170,9 +212,9 @@ export function HarnessConnectionSetup({
 
   return (
     <div className="grid gap-2 rounded-lg border border-[var(--lc-color-border-subtle)] p-3">
-      <h4 className="font-medium">Configure an agent</h4>
+      <h4 className="font-medium">Add an agent</h4>
       <label className="grid gap-1">
-        Harness
+        Agent
         <select
           className={harnessControlClass}
           disabled={locked}
@@ -185,7 +227,7 @@ export function HarnessConnectionSetup({
             setSelected(null);
           }}
         >
-          <option value="">Choose a harness</option>
+          <option value="">Choose an agent</option>
           <option value="codex">{harnessLabels.codex}</option>
           <option value="opencode">{harnessLabels.opencode}</option>
           <option value="claude">{harnessLabels.claude}</option>
