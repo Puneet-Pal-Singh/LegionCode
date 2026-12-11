@@ -2,7 +2,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { useEffect, useRef, useState } from "react";
 import { harnessLabels, readDevicePreferences, useDevicePreferences } from "@legioncode/client-ui";
-import type { HarnessKind, LocalWorkspaceGrant } from "@repo/platform-protocol";
+import type { LocalAgentTab } from "./useDesktopSidebarTabs";
+import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import "@xterm/xterm/css/xterm.css";
 import { TERMINAL_CHUNK_SIZE } from "../../shared/desktop-terminal";
 
@@ -62,7 +63,8 @@ function adoptTerminalStyles(element: HTMLElement) {
   };
 }
 
-export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: TerminalWorkspace; label: string; agent?: HarnessKind }) {
+export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: TerminalWorkspace; label: string; agent?: LocalAgentTab }) {
+  const [paste, setPaste] = useState<"ready" | "waiting" | "inserted">("ready");
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string | null>("Starting terminal…");
   const { workspaceId, grantedAt } = workspace;
@@ -113,7 +115,7 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
       if (started) return;
       started = true;
       void window.desktop.terminal({
-        operation: "open", id, workspaceId, grantedAt, agent, cols: terminal.cols, rows: terminal.rows,
+        operation: "open", id, workspaceId, grantedAt, agent: agent?.kind, model: agent?.model, cols: terminal.cols, rows: terminal.rows,
       }).catch(showUnavailable);
     };
     const sendSize = ({ cols, rows }: { cols: number; rows: number }) => {
@@ -136,11 +138,11 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
           break;
         case "agent_missing":
           ready = false;
-          setStatus(`Install ${agent ? harnessLabels[agent] : "the agent CLI"} on this computer, then open a new tab.`);
+          setStatus(`Install ${agent ? harnessLabels[agent.kind] : "the agent CLI"} on this computer, then open a new tab.`);
           break;
         case "exit":
           ready = false;
-          setStatus(`${agent ? harnessLabels[agent] : "Shell"} exited with status ${event.exitCode}.`);
+          setStatus(`${agent ? harnessLabels[agent.kind] : "Shell"} exited with status ${event.exitCode}.`);
           break;
         case "closed":
           ready = false;
@@ -181,6 +183,20 @@ export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: T
   return (
     <div className="desktop-sidebar-terminal">
       <div ref={container} className="desktop-sidebar-terminal-screen" aria-label={label} />
+      {agent?.draft && !status && paste !== "inserted" && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          <button type="button" className="underline" onClick={() => {
+            const terminal = live.current?.terminal;
+            // Wait until the interactive CLI can accept literal multi-line text.
+            // The draft never enters argv, terminal startup or the clipboard.
+            if (!terminal?.modes.bracketedPasteMode) return setPaste("waiting");
+            terminal.paste(agent.draft!.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ""));
+            terminal.focus();
+            setPaste("inserted");
+          }}>Insert chat draft</button>
+          <span role="status">{paste === "waiting" ? "Wait for the CLI prompt and try again." : "Review in the CLI before sending."}</span>
+        </div>
+      )}
       {status ? <p role="status" className="desktop-sidebar-terminal-status">{status}</p> : null}
     </div>
   );

@@ -5,7 +5,7 @@ import type { HarnessKind, LocalWorkspaceGrant, ThreadId } from "@repo/platform-
 import type { DesktopReviewSelection } from "./DesktopReview";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
-import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
+import { useDesktopSidebarTabs, type LocalAgentTab } from "./useDesktopSidebarTabs";
 import { LOCAL_TERMINAL_LIMIT } from "../../shared/desktop-terminal";
 import { replaceTerminalPane, terminalPaneCount, type TerminalPanes } from "./desktop-terminal-panes";
 
@@ -35,7 +35,7 @@ export interface DesktopRightPanelReview {
   content: (controls: DesktopRightPanelControls) => ReactNode;
 }
 
-export type OpenLocalAgent = (kind: HarnessKind) => boolean;
+export type OpenLocalAgent = (kind: HarnessKind, model?: LocalAgentTab["model"], draft?: string) => boolean;
 
 export interface DesktopRightPanelProps {
   agentLauncher?: Ref<OpenLocalAgent>;
@@ -125,9 +125,9 @@ function ScopedRightPanel({
   const terminals = terminalTabs.reduce((count, tab) =>
     count + terminalPaneCount(terminalGroups[tab.id] ?? tab.id), 0);
   const canOpenTerminal = workspaceReady && terminals < LOCAL_TERMINAL_LIMIT;
-  const openAgent: OpenLocalAgent = (agent) => {
+  const openAgent: OpenLocalAgent = (kind, model, draft) => {
     if (!canOpenTerminal) return false;
-    openTool({ id: crypto.randomUUID(), kind: "terminal", title: harnessLabels[agent], agent });
+    openTool({ id: crypto.randomUUID(), kind: "terminal", title: harnessLabels[kind], agent: { kind, model, draft } });
     onShow();
     return true;
   };
@@ -203,7 +203,7 @@ function ScopedRightPanel({
           const panes = terminalGroups[tab.id] ?? tab.id;
           return <Suspense fallback={status("Loading terminal…")}>
             <DesktopTerminalGroup workspace={workspace} panes={panes}
-              agentPane={tab.agent && { id: tab.id, kind: tab.agent }}
+              agentPane={tab.agent && { id: tab.id, agent: tab.agent }}
               docked={tab.id === dockedTerminal} canSplit={canOpenTerminal} onDock={() => toggleTerminalDock(tab.id)}
               onSplit={(id, direction) => {
                 if (!canOpenTerminal) return;

@@ -215,7 +215,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
       : null,
     [sdkReady, initialization, appServerClient, environment, workspace],
   );
-  const launchAgent = useCallback<OpenLocalAgent>((kind) => agentLauncher.current?.(kind) ?? false, []);
+  const launchAgent = useCallback<OpenLocalAgent>((...args) => agentLauncher.current?.(...args) ?? false, []);
   const pickerHarnesses = useDesktopPickerHarnesses(harnessScope, active && sdkReady, providerRevision, launchAgent);
 
   const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;

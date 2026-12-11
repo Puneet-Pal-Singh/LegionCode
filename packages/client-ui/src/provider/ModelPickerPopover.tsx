@@ -42,7 +42,7 @@ export interface ModelPickerHarness {
   label: string;
   icon: string;
   unavailableReason: string;
-  openTerminal?: () => boolean;
+  openTerminal?: (choice?: PickerHarnessChoice, draft?: string) => boolean;
   favorites?: readonly string[];
   models?: readonly { id: string; name: string; efforts: readonly string[] }[];
 }
@@ -504,7 +504,8 @@ export function ModelPickerPopover({
                       <div className="border-b ui-muted-divider px-3 py-2">
                         <button type="button" className="ui-popover-item px-2 py-1 text-sm"
                           onClick={() => {
-                            if (!browsedHarness.openTerminal?.()) return setLaunchError(browsedHarness.id);
+                            const choice = harnessChoice?.harnessId === browsedHarness.id ? harnessChoice : undefined;
+                            if (!browsedHarness.openTerminal?.(choice)) return setLaunchError(browsedHarness.id);
                             setLaunchError(null);
                             setIsOpen(false);
                           }}>

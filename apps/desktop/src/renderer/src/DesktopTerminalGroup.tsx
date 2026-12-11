@@ -1,6 +1,7 @@
 import { Columns2, PanelBottom, Rows2, SquareTerminal, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
-import type { HarnessKind, LocalWorkspaceGrant } from "@repo/platform-protocol";
+import type { LocalAgentTab } from "./useDesktopSidebarTabs";
+import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import { DesktopTerminalPanel } from "./DesktopTerminalPanel";
 
 import { panePositions, type TerminalPanes, type TerminalSplit } from "./desktop-terminal-panes";
@@ -8,7 +9,7 @@ import { panePositions, type TerminalPanes, type TerminalSplit } from "./desktop
 export function DesktopTerminalGroup({ workspace, panes, agentPane, docked, canSplit, onDock, onSplit, onClose }: {
   workspace: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">;
   panes: TerminalPanes;
-  agentPane?: { id: string; kind: HarnessKind };
+  agentPane?: { id: string; agent: LocalAgentTab };
   docked: boolean;
   canSplit: boolean;
   onDock: () => void;
@@ -54,7 +55,7 @@ export function DesktopTerminalGroup({ workspace, panes, agentPane, docked, canS
           onFocusCapture={() => setFocused(id)}
           onPointerDown={() => setFocused(id)}
           style={{ left: left + "%", top: top + "%", width: width + "%", height: height + "%" }}>
-          <DesktopTerminalPanel workspace={workspace} agent={agentPane?.id === id ? agentPane.kind : undefined} label={positions.length === 1 ? "Terminal" : `Terminal pane ${index + 1}`} />
+          <DesktopTerminalPanel workspace={workspace} agent={agentPane?.id === id ? agentPane.agent : undefined} label={positions.length === 1 ? "Terminal" : `Terminal pane ${index + 1}`} />
         </div>
       ))}
     </div>

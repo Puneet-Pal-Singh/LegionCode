@@ -1,8 +1,10 @@
+import type { OpenLocalAgent } from "./DesktopRightPanel";
+import { TerminalModelSchema } from "../../shared/desktop-terminal";
 import { preferredModels } from "../../shared/local-provider-profile";
 import { refreshProfile, useLocalProfiles } from "./localProviderProfiles";
 import { harnessCatalog, type ModelPickerHarness } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
-import { HarnessKindSchema, type HarnessKind, type HarnessStatusRequest } from "@repo/platform-protocol";
+import { HarnessKindSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
 import { useEffect, useMemo, useState } from "react";
 import type { InstalledDesktopHarness } from "../../shared/desktop-api";
 
@@ -13,7 +15,7 @@ export function useDesktopPickerHarnesses(
   scope: (HarnessStatusRequest & { client: AppServerClient; grantedAt: string }) | null,
   active: boolean,
   revision: number,
-  launch: (kind: HarnessKind) => boolean,
+  launch: OpenLocalAgent,
 ): readonly ModelPickerHarness[] {
   const profiles = useLocalProfiles();
   const request = useMemo(() => active ? { scope, revision } : null, [active, revision, scope]);
@@ -48,7 +50,13 @@ export function useDesktopPickerHarnesses(
         const terminal = HarnessKindSchema.safeParse(kind);
         return [{
           id: kind,
-          ...(terminal.success && installedKinds.has(kind) ? { openTerminal: () => launch(terminal.data) } : {}),
+          openTerminal: terminal.success && installedKinds.has(kind) ? (choice, draft) => {
+            if (!choice) return launch(terminal.data);
+            if (choice.harnessId !== kind || (kind !== "codex" && kind !== "opencode")) return false;
+            const model = TerminalModelSchema.safeParse({ modelId: choice.modelId, effort: choice.effort });
+            if (!model.success || (kind === "opencode" && (!choice.modelId.includes("/") || choice.effort))) return false;
+            return launch(terminal.data, model.data, draft);
+          } : undefined,
           label,
           icon,
           unavailableReason: configured
@@ -72,7 +80,9 @@ export function useDesktopPickerHarnesses(
       ...item, label: prefs?.label ?? item.label,
       favorites: prefs?.favorites,
       models: prefs ? preferredModels(entry?.catalog?.models ?? [], prefs)
-        .filter(model => !hidden.has(model.id)) : [],
+        .filter(model => !hidden.has(model.id))
+        // OpenCode mini accepts a provider/model but has no variant flag.
+        .map(model => item.id === "opencode" ? { ...model, efforts: [] } : model) : [],
       unavailableReason: entry?.error ?? entry?.catalog?.error ?? (entry?.loading || !entry
         ? "Reading CLI models…" : "No enabled models. Open Provider connections to manage this catalog."),
     }];

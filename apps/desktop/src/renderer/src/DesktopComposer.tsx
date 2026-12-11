@@ -213,7 +213,9 @@ function ThreadComposer({
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
   const localExecutionNotice = localChoice
     ? selectedAgent?.openTerminal
-      ? "Choose the model and enter your prompt in the CLI. Your chat draft stays here."
+      ? input.trim()
+        ? "Open the selected model, then insert your draft in the CLI. Only text is included."
+        : "The selected model opens in the CLI. Approve changes in its terminal."
       : "Open Provider connections to check the installed CLI."
     : undefined;
   const unavailable =
@@ -341,7 +343,8 @@ function ThreadComposer({
             {selectedAgent?.openTerminal && (
               <button type="button" className="underline" disabled={configurationLocked}
                 onClick={() => {
-                  if (!selectedAgent.openTerminal?.()) setError("Open a project or close an unused terminal.");
+                  if (!selectedAgent.openTerminal?.(localChoice, input.trim() ? input : undefined))
+                    setError("Check the model, open a project and make sure a terminal is available.");
                   else setError(null);
                 }}>
                 Open {selectedAgent.label} in terminal
