@@ -47,26 +47,43 @@ export function preferenceStore<T>(
     window.dispatchEvent(new Event(eventName));
   }
 
+  // A long transcript may have hundreds of consumers. Only read storage
+  // on subscription, an explicit read, or a change to this particular key.
+  const listeners = new Set<() => void>();
+  function refresh() {
+    read();
+    for (const notify of listeners) notify();
+  }
+
+  function onStorage(event: StorageEvent) {
+    if (event.key !== null && event.key !== key) return;
+    volatile = false;
+    refresh();
+  }
+
   function subscribe(notify: () => void) {
-    function onStorage(event: StorageEvent) {
-      if (event.key !== null && event.key !== key) return;
-      volatile = false;
-      previous = null;
-      cached = defaults;
-      notify();
+    if (!listeners.size) {
+      window.addEventListener(eventName, refresh);
+      window.addEventListener("storage", onStorage);
+      read();
     }
-    window.addEventListener(eventName, notify);
-    window.addEventListener("storage", onStorage);
+    listeners.add(notify);
     return () => {
-      window.removeEventListener(eventName, notify);
+      listeners.delete(notify);
+      if (listeners.size) return;
+      window.removeEventListener(eventName, refresh);
       window.removeEventListener("storage", onStorage);
     };
   }
 
+  const snapshot = () => listeners.size ? cached : read();
   return {
     read,
     write,
     reset: () => write(defaults),
-    useValue: () => useSyncExternalStore(subscribe, read, () => defaults),
+    useValue: () => useSyncExternalStore(subscribe, snapshot, () => defaults),
+    useField<K extends keyof T>(field: K) {
+      return useSyncExternalStore(subscribe, () => snapshot()[field], () => defaults[field]);
+    },
   };
 }

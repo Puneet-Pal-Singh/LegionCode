@@ -1,4 +1,4 @@
-import { useDevicePreferences } from "../../settings/devicePreferences.js";
+import { useDevicePreference } from "../../settings/devicePreferences.js";
 import {
   ChatErrorNotice,
   type ChatErrorNoticeProps,
@@ -217,7 +217,7 @@ export const ChatInterfaceView = forwardRef<
 });
 
 function Transcript(props: ChatInterfaceViewProps) {
-  const { showTimeMarkers } = useDevicePreferences();
+  const showTimeMarkers = useDevicePreference("showTimeMarkers");
   const dateMarkers = useMemo(
     () => showTimeMarkers ? conversationDateMarkers(props.chatEntries) : null,
     [showTimeMarkers, props.chatEntries],
