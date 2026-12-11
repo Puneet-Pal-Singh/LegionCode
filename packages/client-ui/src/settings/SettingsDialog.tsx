@@ -279,6 +279,9 @@ export function SharedSettingsDialog({
   }
   const visibleError = (status === "error" ? error : null) ?? actionError;
 
+  const pendingCatalog = !catalog.length && !connectedProviders.length &&
+    (status === "loading" || status === "error");
+
   const available = (section: SettingsSection): boolean => {
     switch (section) {
       case "account": return Boolean(accountContent);
@@ -320,7 +323,12 @@ export function SharedSettingsDialog({
 
       {section === "agents" ? agentConnections : null}
 
-      {section === "connect" ? (
+      {(section === "connect" || section === "models") && pendingCatalog && !visibleError && (
+        <p className="lc-settings-note" role="status">
+          {status === "loading" ? "Loading providers…" : "Provider setup is unavailable."}
+        </p>
+      )}
+      {section === "connect" && !pendingCatalog ? (
         <SettingsConnectPanel
           connectView={connectView}
           connectError={connectError}
@@ -343,7 +351,7 @@ export function SharedSettingsDialog({
         />
       ) : null}
 
-      {section === "models" ? (
+      {section === "models" && !pendingCatalog ? (
         <SettingsModelsPanel
           catalog={catalog}
           credentials={credentials}
@@ -581,7 +589,9 @@ function SettingsConnectPanel({
         <div className="ui-surface-section">
           {availableProviders.length === 0 ? (
             <div className="px-4 py-6 text-sm text-zinc-400">
-              All available providers are already connected.
+              {connectedProviders.length
+                ? "All available providers are already connected."
+                : "No API providers are available for this workspace."}
             </div>
           ) : (
             availableProviders.map((provider, index) => (
