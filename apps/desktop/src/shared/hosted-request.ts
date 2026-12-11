@@ -108,7 +108,8 @@ export function parseHostedEnvelope(serializedEnvelope: string): AppServerReques
   if ((request.method === "provider/preferences/read" || request.method === "provider/preferences/update") && request.params.localScope !== undefined) {
     throw new Error("Local provider scope cannot use the hosted connection");
   }
-  const limit = Object.keys(hostedRequestHeaders(request.method)).length ? MAX_IMAGE_REQUEST_BYTES : MAX_REQUEST_BYTES;
+  const limit = request.method === "harness/generate" ? 200 * 1024 :
+    Object.keys(hostedRequestHeaders(request.method)).length ? MAX_IMAGE_REQUEST_BYTES : MAX_REQUEST_BYTES;
   if (new TextEncoder().encode(serializedEnvelope).byteLength > limit) throw new Error("Hosted request is too large");
   return request;
 }
