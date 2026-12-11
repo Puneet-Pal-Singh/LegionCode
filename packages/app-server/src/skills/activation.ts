@@ -16,13 +16,18 @@ function relevance(query: Set<string>, skill: SkillSummary) {
 // Local ranking keeps disclosure to one strong implicit match without a model round trip.
 export async function skillContext(access: SkillAccess, prompt: string, contextWindow?: number) {
   const enabled = access.skills.filter(skill => skill.enabled);
+  if (!enabled.length) return;
+  // Examples and pasted shell snippets are data, not skill requests.
+  const prose = prompt.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, " ");
   const explicit = new Set<string>();
-  for (const match of prompt.matchAll(/(?:^|[\s([{])\$([a-z0-9]+(?:-[a-z0-9]+)*)(?=$|[\s.,;:!?)}\]])/g)) {
+  for (const match of prose.matchAll(/(?:^|[\s([{])\$([a-z0-9]+(?:-[a-z0-9]+)*)(?=$|[\s.,;:!?)}\]])/g)) {
+    if (/^\d+[km]?$/.test(match[1]!)) continue;
     if (enabled.some(skill => skill.name === match[1])) explicit.add(match[1]!);
   }
-  const query = words(prompt);
+  const query = words(prose.replace(/\$(?:\{[^}\n]*\}|[\w-]+)/g, " "));
   const ranked = enabled.filter(skill => skill.implicit && !explicit.has(skill.name))
     .map(skill => ({ skill, score: relevance(query, skill) }))
+    .filter(({ score }) => score > 0)
     .sort((a, b) => b.score - a.score);
   const selected = [...explicit];
   const best = ranked[0];

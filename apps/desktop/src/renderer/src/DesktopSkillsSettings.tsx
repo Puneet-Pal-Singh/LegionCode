@@ -52,8 +52,9 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
       value.toLowerCase().includes(query.trim().toLowerCase().replace(/^\$/, ""))));
   return (
     <section aria-label="Local skills" aria-busy={busy} className="space-y-4 text-sm text-zinc-300">
-      <p>Type <code>$</code> in chat to choose a skill. Enabled skills can also match your request automatically.
-        Changes apply to new turns in this workspace. Project skills take priority over personal skills.</p>
+      <p>Type <code>$</code> in chat to choose up to four skills. Without a selection, one skill can
+        match your request automatically. Selected instructions go to your model on that turn.
+        Project skills take priority over personal skills. Reload after adding or editing skills.</p>
       <div className="flex gap-3">
         <input type="search" aria-label="Search skills" placeholder="Search skills or sources"
           className="min-w-0 flex-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2"
