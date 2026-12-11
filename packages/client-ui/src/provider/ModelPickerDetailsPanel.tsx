@@ -27,7 +27,7 @@ export function ModelPickerDetailsPanel({
 
   const details = (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1.5">
-      <ModelDetail label="Model" value={formatModelDisplayName(model)} />
+      <ModelDetail label={side ? "Model" : "Model ID"} value={side ? formatModelDisplayName(model) : model.id} />
       <ModelDetail label="Provider" value={providerName} />
       <ModelDetail label="Inputs" value={inputs || "Not published"} />
       <ModelDetail label="Reasoning" value={reasoning} />
