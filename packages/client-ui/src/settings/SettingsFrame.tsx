@@ -80,7 +80,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
   return <div className="lc-settings-backdrop" onClick={(event) => event.stopPropagation()}>
     <div ref={modal} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="settings-dialog-title"
       className="lc-settings" onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.defaultPrevented || reset.current?.open) return;
+        if (event.nativeEvent.isComposing || event.defaultPrevented || event.currentTarget.querySelector('dialog:modal')) return;
         if (event.key === "Escape" && query) {
           event.preventDefault();
           setQuery("");
