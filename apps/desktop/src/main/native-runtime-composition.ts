@@ -101,7 +101,7 @@ export async function createDesktopNativeComposition(
         inspectMetadataLayout: binding.inspectMetadataLayout,
       }),
     }) : undefined,
-    createTurnRuntime: (persistence, media) => {
+    createTurnRuntime: (persistence, media, skills) => {
       const captured = leases ? (reservedLease?: LocalCapturedReservedLease) => createLocalCapturedExecutionCapability({
         persistence,
         leases,
@@ -123,6 +123,7 @@ export async function createDesktopNativeComposition(
       return createLocalNativeRuntime({
         persistence,
         media,
+        skills,
         capability: captured?.(),
         prepareQueuedExecution: leases && captured ? (input: LocalNativeQueuedPreparationInput) => prepareLocalNativeQueuedExecution({
           persistence, leases, createCapturedCapability: (reservedLease) => captured(reservedLease),
