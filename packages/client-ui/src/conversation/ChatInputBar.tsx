@@ -136,7 +136,7 @@ function ChatInputBarView({
   composerPreferences = {
     plainTextComposer: true,
     sendShortcut: "enter",
-    followUpBehavior: "queue",
+    followUpBehavior: "steer",
   },
   renderModelPicker,
   providerNotice,
@@ -380,6 +380,10 @@ function ChatInputBarView({
       preferences: composerPreferences,
     });
     if (keyboardAction.type === "submit") {
+      if (e.repeat) {
+        e.preventDefault();
+        return;
+      }
       if (!submissionAvailable) {
         e.preventDefault();
         return;

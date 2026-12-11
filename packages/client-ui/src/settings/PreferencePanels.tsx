@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { setSidebarView, useSidebarView } from "../navigation/sidebarViewPreference.js";
+import { followUpShortcuts } from "../conversation/conversation/composer-keyboard.js";
 import { useComposerPreferences } from "../conversation/composerPreferences.js";
 import { updateDevicePreferences, useDevicePreferences } from "./devicePreferences.js";
 import { PreferenceControl, PreferenceGroupView } from "./PreferenceControls.js";
@@ -88,14 +89,16 @@ function DiffPreview() {
 }
 
 export function Shortcuts({ openChat, skills }: { openChat: () => void; skills: boolean }) {
-  const { sendShortcut } = useComposerPreferences();
+  const preferences = useComposerPreferences();
+  const { sendShortcut } = preferences;
+  const { queue, steer } = followUpShortcuts(preferences);
   const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
   const rows = [
     ["Send a message", sendShortcut === "enter" ? ["Enter"] : [modifier, "Enter"]],
     ["Add a new line", ["Shift", "Enter"]],
     ...(skills ? [["Choose a skill in chat", ["$"]]] as const : []),
-    ["Queue while running", ["Enter"]],
-    ["Steer while running", [modifier, "Enter"]],
+    ["Queue while running", queue],
+    ["Steer while running", steer],
     ["Search settings", ["/"]],
     ["Clear search or close settings", ["Esc"]],
   ] as const;

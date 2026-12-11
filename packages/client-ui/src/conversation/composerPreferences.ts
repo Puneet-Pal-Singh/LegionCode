@@ -5,7 +5,7 @@ const schema = z.object({
   plainTextComposer: z.boolean().catch(true),
   showContextWindowUsage: z.boolean().catch(false),
   sendShortcut: z.enum(["enter", "modifier_enter"]).catch("enter"),
-  followUpBehavior: z.enum(["queue", "steer"]).catch("queue"),
+  followUpBehavior: z.enum(["queue", "steer"]).catch("steer"),
 });
 
 export type ComposerPreferences = Readonly<z.infer<typeof schema>>;
