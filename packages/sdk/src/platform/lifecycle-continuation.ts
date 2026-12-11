@@ -12,6 +12,7 @@ import type { PlatformClientOperationOptions } from "./types.js";
 import { PlatformClientOperationError } from "./errors.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 500;
+const ACTIVE_POLL_INTERVAL_MS = 150;
 const MAX_RETRY_DELAY_MS = 2_000;
 const NON_RETRYABLE_LIFECYCLE_ERROR_CODES = new Set([
   "ABORTED",
@@ -50,15 +51,13 @@ function isTerminalLifecycleEventType(type: string): boolean {
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    const timeout = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timeout);
-        resolve();
-      },
-      { once: true },
-    );
+    const finish = () => {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timeout = setTimeout(finish, ms);
+    signal?.addEventListener("abort", finish, { once: true });
   });
 }
 
@@ -178,8 +177,10 @@ async function* pollLiveEvents(
 ): AsyncIterable<LifecycleEvent> {
   let attempt = 0;
   input.options?.onLifecycleContinuationStatus?.("following");
-
+  let interval = ACTIVE_POLL_INTERVAL_MS;
   while (!input.options?.signal?.aborted) {
+    if (interval > 0) await delay(interval, input.options?.signal);
+    if (input.options?.signal?.aborted) return;
     try {
       const response = await input.replay(
         {
@@ -189,9 +190,9 @@ async function* pollLiveEvents(
         },
         input.options,
       );
-      input.options?.onLifecycleContinuationStatus?.("following");
-
       const page = acceptLifecycleReplayPage(response, state);
+      if (attempt > 0) input.options?.onLifecycleContinuationStatus?.("following");
+      attempt = 0;
       if (page.recovery) input.options?.onLifecycleRecovery?.(page.recovery);
       const hasNew = page.events.length > 0;
       for (const event of page.events) {
@@ -199,20 +200,20 @@ async function* pollLiveEvents(
         if (isTerminalLifecycleEventType(event.type)) return;
       }
 
-      if (hasNew) {
-        attempt = 0;
-      }
-      await delay(DEFAULT_POLL_INTERVAL_MS, input.options?.signal);
+      // Drain bounded pages immediately. Only an exhausted cursor needs
+      // a timer, backing off to the idle cadence when nothing is arriving.
+      interval = page.nextSequence !== null ? 0 : hasNew || interval === 0
+        ? ACTIVE_POLL_INTERVAL_MS
+        : Math.min(interval * 2, DEFAULT_POLL_INTERVAL_MS);
     } catch (error) {
       if (input.options?.signal?.aborted) return;
       if (isRetryableLifecycleTransportError(error)) {
         attempt += 1;
         input.options?.onLifecycleContinuationStatus?.("reconnecting");
-        const delayMs = Math.min(
+        interval = Math.min(
           DEFAULT_POLL_INTERVAL_MS * Math.pow(2, attempt),
           MAX_RETRY_DELAY_MS,
         );
-        await delay(delayMs, input.options?.signal);
         continue;
       }
       throw error;
