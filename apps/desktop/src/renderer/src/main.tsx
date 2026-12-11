@@ -36,6 +36,7 @@ function DesktopApp(): React.JSX.Element {
   const [environment, setEnvironment] =
     useState<AppServerEnvironmentSnapshot | null>(null);
   const [sdkReady, setSdkReady] = useState(false);
+  const [subagentProvider, setSubagentProvider] = useState<string>();
   const [workspace, setWorkspace] = useState<LocalWorkspaceGrant | null>(null);
   const [selection, setSelection] = useState<WorkspaceSelection | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -99,8 +100,10 @@ function DesktopApp(): React.JSX.Element {
     setSelectedThread(null);
     if (!appServerClient || environment?.status !== "ready") return;
     let active = true;
-    void appServerClient.initialize().then(() => {
-      if (active) setSdkReady(true);
+    void appServerClient.initialize().then((response) => {
+      if (!active) return;
+      setSubagentProvider(response.localTurnConfiguration?.subagents?.providerId);
+      setSdkReady(true);
     }).catch(() => {
       if (active) setThreadLoadState("error");
     });
@@ -475,6 +478,7 @@ function DesktopApp(): React.JSX.Element {
         >
           {workspace?.readiness === "ready" && selectedThread && appServerClient && sdkReady ? (
             <DesktopConversation
+              subagentProvider={subagentProvider}
               key={`${workspace.workspaceId}:${workspace.grantedAt}:${workspace.readiness}`}
               client={appServerClient}
               thread={selectedThread}

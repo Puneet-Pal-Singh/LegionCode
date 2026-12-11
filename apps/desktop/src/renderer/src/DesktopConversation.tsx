@@ -18,6 +18,7 @@ interface Props {
   execution: DesktopExecutionAvailability;
   onOpenSettings: () => void;
   providerRevision: number;
+  subagentProvider?: string;
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
 }
 
@@ -36,6 +37,7 @@ function SelectedConversation({
   execution,
   onOpenSettings,
   providerRevision,
+  subagentProvider,
   onReviewTurn,
 }: Props) {
   // The current local history owner is composed with turn execution. Do not issue
@@ -194,6 +196,7 @@ function SelectedConversation({
           ) : null}
           <div hidden={isApprovalVisible}>
             <DesktopComposer
+              subagentProvider={subagentProvider}
               isHidden={isApprovalVisible}
               client={client}
               workspaceId={thread.workspaceId}
