@@ -8,6 +8,7 @@ type HookScope = Omit<RuntimeHookTriggerInput, "triggerEventId" | "auditAppender
 
 /** One live attempt only. Drafts, replay, recovery and model retries never attach. */
 export class LiveHookSession {
+  private started = false;
   private changedFiles: string[] = [];
   private lastEventId: EventId;
 
@@ -22,13 +23,16 @@ export class LiveHookSession {
 
   async begin(): Promise<void> {
     await this.port.runSessionStart(this.input(this.start.sessionStart.eventId));
+    // A rejected registry must never be consulted again during failure settlement.
+    // Once started, retain Stop even if cancellation interrupts prompt dispatch.
+    this.started = true;
     this.scope.signal?.throwIfAborted();
     await this.port.runUserPromptSubmit(this.input(this.start.userPromptSubmit.eventId));
     this.scope.signal?.throwIfAborted();
   }
 
   async committed(event: LifecycleEvent): Promise<void> {
-    if (!this.port.observe || event.type.startsWith("hook.")) return;
+    if (!this.started || !this.port.observe || event.type.startsWith("hook.")) return;
     this.lastEventId = event.eventId;
     if (event.type === "turn.diff_updated") {
       const diff = TurnDiffPayloadSchema.safeParse(event.payload.diff);
@@ -44,6 +48,7 @@ export class LiveHookSession {
   }
 
   async stop(status: "completed" | "failed" | "interrupted", output: string): Promise<void> {
+    if (!this.started) return;
     // Cleanup must be allowed to finish even when the model was interrupted.
     await this.port.observe?.({ ...this.input(this.lastEventId), signal: undefined }, {
       eventName: "Stop", status, output, changedFiles: this.changedFiles,
