@@ -93,13 +93,6 @@ export function HarnessConnectionSettings({
           connections.
         </p>
       )}
-      <details className="group rounded-lg border ui-muted-divider px-4 py-3">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium">
-          Gemini CLI and Pi
-          <ChevronDown size={16} aria-hidden="true" className="text-zinc-400 group-open:rotate-180" />
-        </summary>
-        <p className="mt-2 text-zinc-400">Agent connections for Gemini CLI and Pi are unavailable in this build. For Gemini models with an API key, use API providers.</p>
-      </details>
     </section>
   );
 }

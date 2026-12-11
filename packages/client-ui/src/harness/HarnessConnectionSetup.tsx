@@ -50,26 +50,31 @@ export function useCloudHarnessConnectionLoader(
           query.environmentId !== environmentId) {
         throw new Error("Cloud connection inventory scope changed");
       }
-      const result = await list({ workspaceId, environmentId, harness: query.harness });
-      if (result.workspaceId !== workspaceId || result.environmentId !== environmentId ||
-          result.harness !== query.harness) {
-        throw new Error("Cloud connection inventory scope changed");
-      }
-      if (result.availability === "unavailable") {
+      const read = async (providerId?: "opencode-go") => {
+        const result = await list({ workspaceId, environmentId, harness: query.harness, providerId });
+        if (result.workspaceId !== workspaceId || result.environmentId !== environmentId ||
+            result.harness !== query.harness || result.providerId !== providerId)
+          throw new Error("Cloud connection inventory scope changed");
+        return result;
+      };
+      const inventories = await Promise.all(query.harness === "opencode"
+        ? [read(), read("opencode-go")] : [read()]);
+      if (inventories.every((result) => result.availability === "unavailable")) {
         return {
           scope: query,
           availability: "unavailable",
-          reason: result.reason ?? "Cloud connections are unavailable for this agent.",
+          reason: inventories[0]?.reason ?? "Cloud connections are unavailable for this agent.",
         };
       }
       return {
         scope: query,
-        connections: result.connections.filter((item) => item.status === "saved").map((item) => ({
-          connectionId: item.connectionId,
-          label: item.label,
-          provider: item.providerId,
-          authKind: item.credentialKind,
-        })),
+        connections: inventories.flatMap((result) =>
+          result.connections.filter((item) => item.status === "saved").map((item) => ({
+            connectionId: item.connectionId,
+            label: item.label,
+            provider: item.providerId,
+            authKind: item.credentialKind,
+          }))),
       };
     };
   }, [client, workspaceId, environmentId]);
@@ -80,6 +85,13 @@ export const harnessLabels: Record<HarnessKind, string> = {
   opencode: "OpenCode",
   claude: "Claude Code",
   antigravity: "Antigravity (Gemini)",
+};
+
+const providerHints: Record<HarnessKind, string> = {
+  codex: "an OpenAI key",
+  opencode: "an OpenCode Go or OpenAI key",
+  claude: "an Anthropic key",
+  antigravity: "a Gemini Developer API key for this workspace",
 };
 
 const authLabels: Record<HarnessConnectionOption["authKind"], string> = {
@@ -229,9 +241,9 @@ export function HarnessConnectionSetup({
           }}
         >
           <option value="">Choose an agent</option>
-          <option value="codex">{harnessLabels.codex}</option>
-          <option value="opencode">{harnessLabels.opencode}</option>
-          <option value="claude">{harnessLabels.claude}</option>
+          {HarnessKindSchema.options.map((kind) => (
+            <option key={kind} value={kind}>{harnessLabels[kind]}</option>
+          ))}
         </select>
       </label>
       {harness && !result ? (
@@ -245,7 +257,7 @@ export function HarnessConnectionSetup({
       {inventory?.availability === "unavailable" ? (
         <p role="status">{inventory.reason}</p>
       ) : inventory && choices.length === 0 ? (
-        <p>No eligible saved connections for this harness.</p>
+        <p>Save {harness ? providerHints[harness] : "a provider key"} in API providers, then refresh.</p>
       ) : null}
       {choices.length > 0 ? (
         <label className="grid gap-1">
