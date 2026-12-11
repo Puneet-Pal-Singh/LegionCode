@@ -644,7 +644,7 @@ export function ModelPickerPopover({
                 <span className="text-xs font-medium text-zinc-300">LegionCode Native</span>
                 <button type="button" className="ui-popover-item px-2 py-1 text-xs"
                   onClick={() => { setIsOpen(false); onManageAgents(); }}>
-                  Coding agents
+                  Connections
                 </button>
               </div>
             ) : null}

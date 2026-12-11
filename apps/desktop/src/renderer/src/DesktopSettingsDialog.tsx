@@ -114,7 +114,6 @@ export function DesktopSettingsDialog({
           onClose={onClose}
           initialSection={initialSection}
           provider={provider}
-          agentSetupAvailable={build.platform === "darwin" || Boolean(currentHarnessScope)}
           agentConnections={<div ref={mountHarnessSettings} />}
           generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and protected credentials stay in protected storage."
           composerSettings={
