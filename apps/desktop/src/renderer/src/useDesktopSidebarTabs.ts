@@ -1,9 +1,11 @@
+import type { HarnessKind } from "@repo/platform-protocol";
 import { useCallback, useState } from "react";
 import { BROWSER_TAB_LIMIT } from "../../shared/desktop-browser";
 
 export type DesktopSidebarTabKind = "new" | "files" | "changes" | "terminal";
 export type DesktopSidebarTab = { id: string; title: string } & (
-  | { kind: DesktopSidebarTabKind }
+  | { kind: Exclude<DesktopSidebarTabKind, "terminal"> }
+  | { kind: "terminal"; agent?: HarnessKind }
   | { kind: "browser"; initialUrl?: string }
 );
 

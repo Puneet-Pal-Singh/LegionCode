@@ -186,6 +186,8 @@ button:focus-visible { outline-color: var(--lc-color-accent); }
   background: var(--lc-color-surface-elevated);
 }
 
+.desktop-agent-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.desktop-agent-tools button { min-height: 38px; text-align: left; overflow-wrap: anywhere; }
 .desktop-sidebar-tools button:enabled:hover { background: var(--lc-color-border-subtle); }
 .desktop-sidebar-tools button:disabled { color: var(--lc-color-text-tertiary); }
 

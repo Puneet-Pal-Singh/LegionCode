@@ -1,7 +1,8 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { useEffect, useRef, useState } from "react";
-import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
+import { harnessLabels } from "@legioncode/client-ui";
+import type { HarnessKind, LocalWorkspaceGrant } from "@repo/platform-protocol";
 import "@xterm/xterm/css/xterm.css";
 import { TERMINAL_CHUNK_SIZE } from "../../shared/desktop-terminal";
 
@@ -61,7 +62,7 @@ function adoptTerminalStyles(element: HTMLElement) {
   };
 }
 
-export function DesktopTerminalPanel({ workspace, label }: { workspace: TerminalWorkspace; label: string }) {
+export function DesktopTerminalPanel({ workspace, label, agent }: { workspace: TerminalWorkspace; label: string; agent?: HarnessKind }) {
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string | null>("Starting terminal…");
   const { workspaceId, grantedAt } = workspace;
@@ -97,7 +98,7 @@ export function DesktopTerminalPanel({ workspace, label }: { workspace: Terminal
       if (started) return;
       started = true;
       void window.desktop.terminal({
-        operation: "open", id, workspaceId, grantedAt, cols: terminal.cols, rows: terminal.rows,
+        operation: "open", id, workspaceId, grantedAt, agent, cols: terminal.cols, rows: terminal.rows,
       }).catch(showUnavailable);
     };
     const sendSize = ({ cols, rows }: { cols: number; rows: number }) => {
@@ -118,9 +119,13 @@ export function DesktopTerminalPanel({ workspace, label }: { workspace: Terminal
               void window.desktop.terminal({ operation: "ack", id, size: event.data.length }).catch(showUnavailable);
           });
           break;
+        case "agent_missing":
+          ready = false;
+          setStatus(`Install ${agent ? harnessLabels[agent] : "the agent CLI"} on this computer, then open a new tab.`);
+          break;
         case "exit":
           ready = false;
-          setStatus(`Shell exited with status ${event.exitCode}.`);
+          setStatus(`${agent ? harnessLabels[agent] : "Shell"} exited with status ${event.exitCode}.`);
           break;
         case "closed":
           ready = false;
@@ -155,7 +160,7 @@ export function DesktopTerminalPanel({ workspace, label }: { workspace: Terminal
       releaseStyles?.();
       if (started) void window.desktop.terminal({ operation: "close", id }).catch(() => {});
     };
-  }, [workspaceId, grantedAt]);
+  }, [workspaceId, grantedAt, agent]);
 
   return (
     <div className="desktop-sidebar-terminal">

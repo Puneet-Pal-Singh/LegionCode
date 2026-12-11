@@ -1,4 +1,4 @@
-import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
+import { harnessLabels, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding, ReviewDraftBinding } from "./DesktopBrowserDraft";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
@@ -142,7 +142,7 @@ function ScopedRightPanel({
   } : undefined;
   const visibleTabs = tabs.map((tab) => {
     if (tab.kind === "files" && selectedPath) return { ...tab, title: selectedPath.split("/").at(-1) ?? "Files" };
-    if (tab.kind === "terminal" && terminalTabs.length > 1) {
+    if (tab.kind === "terminal" && !tab.agent && terminalTabs.length > 1) {
       return { ...tab, title: `Terminal ${terminalTabs.indexOf(tab) + 1}` };
     }
     return tab;
@@ -179,6 +179,9 @@ function ScopedRightPanel({
       onResize={onResize}
       onSearchFiles={matchingFiles ? (query) => { setFileQuery(query); openFiles(); } : undefined}
       onOpenBrowser={openBrowser}
+      onOpenAgent={canOpenTerminal ? (agent) => openTool({
+        id: crypto.randomUUID(), kind: "terminal", title: harnessLabels[agent], agent,
+      }) : undefined}
       actions={{ browser: openBrowser, terminal: openTerminal, files: openFiles, changes: openChanges }}
     >
       {(tab, active) => {
@@ -192,6 +195,7 @@ function ScopedRightPanel({
           const panes = terminalGroups[tab.id] ?? tab.id;
           return <Suspense fallback={status("Loading terminal…")}>
             <DesktopTerminalGroup workspace={workspace} panes={panes}
+              agentPane={tab.agent && { id: tab.id, kind: tab.agent }}
               docked={tab.id === dockedTerminal} canSplit={canOpenTerminal} onDock={() => toggleTerminalDock(tab.id)}
               onSplit={(id, direction) => {
                 if (!canOpenTerminal) return;

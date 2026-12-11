@@ -1,4 +1,5 @@
-import { Resizer } from "@legioncode/client-ui";
+import { HarnessKindSchema, type HarnessKind } from "@repo/platform-protocol";
+import { harnessLabels, Resizer } from "@legioncode/client-ui";
 import { FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
@@ -15,7 +16,7 @@ const tabIcons = { new: Plus, terminal: SquareTerminal, files: FolderOpen, chang
 export type DesktopSidebarTools = Partial<Record<(typeof tools)[number]["id"], () => void>>;
 
 export function DesktopSidebarFrame({
-  tabs, activeId, dockedTabId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onSearchFiles, onOpenBrowser, actions, visible = true, children,
+  tabs, activeId, dockedTabId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onSearchFiles, onOpenBrowser, onOpenAgent, actions, visible = true, children,
 }: {
   tabs: readonly DesktopSidebarTab[];
   activeId: string;
@@ -27,6 +28,7 @@ export function DesktopSidebarFrame({
   onClose?: () => void;
   onSearchFiles?: (query: string) => void;
   onOpenBrowser?: (url?: string) => void;
+  onOpenAgent?: (kind: HarnessKind) => void;
   actions: DesktopSidebarTools;
   visible?: boolean;
   children: (tab: DesktopSidebarTab, active: boolean) => ReactNode;
@@ -185,6 +187,19 @@ export function DesktopSidebarFrame({
                     </button>
                   ))}
                 </div>
+                {onOpenAgent && (
+                  <section className="grid gap-2" aria-label="Local agents">
+                    <h3 className="text-sm font-medium">Local agents</h3>
+                    <div className="desktop-sidebar-tools desktop-agent-tools">
+                      {HarnessKindSchema.options.map((kind) => (
+                        <button key={kind} type="button" onClick={() => onOpenAgent(kind)}>
+                          {harnessLabels[kind]}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-zinc-400">Opens the installed CLI in this project. Sign in and approve changes in its terminal.</p>
+                  </section>
+                )}
               </div>
             ) : children(tab, active)}
           </div>
