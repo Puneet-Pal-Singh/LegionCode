@@ -205,6 +205,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           client: initialization.client,
           environmentId: initialization.environmentId,
           workspaceId: workspace.workspaceId,
+          projectName: workspace.displayName,
           grantedAt: workspace.grantedAt,
         }
       : null,

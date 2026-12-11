@@ -1,7 +1,7 @@
+import { DesktopEntireSettings } from "./DesktopEntireSettings";
 import {
   SharedSettingsDialog,
   ComposerSettingsSection,
-  HooksSettingsView,
   updateComposerPreferences,
   useComposerPreferences,
   HarnessConnectionSettings,
@@ -33,6 +33,7 @@ interface Props {
     | (NonNullable<HarnessConnectionSettingsProps["scope"]> & {
         client: AppServerClient;
         grantedAt: string;
+        projectName?: string;
       })
     | null;
   build: DesktopBuildInfo;
@@ -164,7 +165,8 @@ export function DesktopSettingsDialog({
             />
           }
           hooksContent={
-            <HooksSettingsView unavailableReason="Hook definition management is not available in this local environment. No hook has been enabled or executed by these settings." />
+            <DesktopEntireSettings key={harnessKey} scope={currentHarnessScope}
+              projectName={currentHarnessScope?.projectName} />
           }
         />
       )}
