@@ -51,6 +51,7 @@ interface Props {
   workspaceGrantAt: string;
   fileAvailability: { available: true } | { available: false; reason: string };
   projectName?: string;
+  localMachine: import("@legioncode/client-ui").ComposerWorkspaceBarProps["localMachine"];
   onProjectClick?: () => void;
   projectChangeUnavailableReason?: string;
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
@@ -96,6 +97,7 @@ function SelectedConversation({
   onLatestReviewTurn,
   onAdmissionConfirmed,
   projectName,
+  localMachine,
   onProjectClick,
   projectChangeUnavailableReason,
   draftHandoff,
@@ -341,6 +343,7 @@ function SelectedConversation({
             <DesktopComposer
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar
+                  localMachine={localMachine}
                   active={active}
                   onPlacementChange={onPlacementChange}
                   scopeKey={`${thread.workspaceId}:${workspaceGrantAt}:${thread.id}`}

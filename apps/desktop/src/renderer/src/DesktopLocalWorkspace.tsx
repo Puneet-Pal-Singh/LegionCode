@@ -882,6 +882,10 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     return <ClientShellLoading label="Loading Desktop" />;
   }
 
+  const localMachine = {
+    name: build.machineName,
+    platformLabel: build.platform === "darwin" ? "This Mac" : "This computer",
+  };
   const projectChangeUnavailableReason = !sdkReady || environment.status !== "ready"
     ? "Reconnect Desktop before changing projects."
     : workspaceBusy || workspacePickerOpen || pendingThreadSelections > 0 ||
@@ -1126,6 +1130,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               workspaceGrantAt={workspace.grantedAt}
               fileAvailability={workspaceAvailability.files ? { available: true } : { available: false, reason: "Workspace file suggestions are unavailable in this environment." }}
               projectName={workspace.displayName}
+              localMachine={localMachine}
               projectChangeUnavailableReason={projectChangeUnavailableReason}
               onProjectClick={openComposerProjectPicker}
               execution={workspaceAvailability.execution}
@@ -1160,7 +1165,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               threadLoadState={threadLoadState}
               threadError={threadError}
               onRetryThreads={() => { if (sdkReady) void refreshThreads(); }}
-              onChoose={() => void chooseWorkspace(Boolean(projects.currentIntent.current))}
+              onChoose={openComposerProjectPicker}
               onRetry={retryWorkspaceRead}
               onRetryRetainedSelection={retryRetainedSelection}
               canRetry={environment.status === "ready" && !workspaceBusy && !workspacePickerOpen}
@@ -1168,6 +1173,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               <DesktopComposer
                 workspaceBar={
                   <DesktopComposerWorkspaceBar
+                    localMachine={localMachine}
                     active={active}
                     onPlacementChange={onPlacementChange}
                     scopeKey={`unbound:${workspace?.workspaceId ?? "none"}:${workspace?.grantedAt ?? "none"}:${projects.intent?.workspaceId ?? "none"}`}

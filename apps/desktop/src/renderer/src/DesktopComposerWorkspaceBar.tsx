@@ -1,8 +1,9 @@
-import { ComposerWorkspaceBar } from "@legioncode/client-ui";
+import { ComposerWorkspaceBar, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
 
 /** Native selection stays with Main's existing picker/token/grant owner. */
 export function DesktopComposerWorkspaceBar({
   scopeKey,
+  localMachine,
   projectName,
   onChooseProject,
   projectUnavailableReason,
@@ -11,6 +12,7 @@ export function DesktopComposerWorkspaceBar({
   onPlacementChange,
 }: {
   scopeKey: string;
+  localMachine: ComposerWorkspaceBarProps["localMachine"];
   projectName?: string;
   /** The existing host chooser reports command failures through its own notice. */
   onChooseProject?: () => void;
@@ -22,6 +24,7 @@ export function DesktopComposerWorkspaceBar({
   return (
     <ComposerWorkspaceBar
       scopeKey={scopeKey}
+      localMachine={localMachine}
       project={{
         label: projectName ?? "Choose project",
         onOpen: onChooseProject,

@@ -115,6 +115,7 @@ export type DesktopBuildInfo = {
   platform: NodeJS.Platform;
   arch: NodeJS.Architecture;
   packaged: boolean;
+  machineName: string;
 };
 
 export type WorkspaceSelection = {
