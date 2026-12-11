@@ -14,33 +14,45 @@ import {
 } from "../tools/WebSearchTool.js";
 import { boundedMcpFetch } from "./BoundedMcpFetch.js";
 
-const reply = z.object({
+const envelope = z.object({
   jsonrpc: z.literal("2.0"),
   id: z.literal(1),
   method: z.never().optional(),
-  error: z.never().optional(),
-  result: z.object({
-    isError: z.boolean().optional(),
-    content: z.array(z.object({ type: z.literal("text"), text: z.string() })),
-  }),
 });
+const reply = envelope
+  .extend({
+    error: z.never().optional(),
+    result: z.object({
+      isError: z.boolean().optional(),
+      content: z.array(z.object({ type: z.literal("text"), text: z.string() })),
+    }),
+  })
+  .or(
+    envelope.extend({
+      result: z.never().optional(),
+      error: z.object({ code: z.number().int(), message: z.string() }),
+    }),
+  );
 
 // Exa supports a stateless MCP tools/call. Consume only its matching reply,
 // without waiting for a long-lived event stream to close.
 async function readReply(response: Response) {
   if (
-    response.headers.get("content-type")?.split(";")[0]?.trim() ===
-    "application/json"
+    response.headers
+      .get("content-type")
+      ?.split(";")[0]
+      ?.trim()
+      .toLowerCase() === "application/json"
   ) {
-    return reply.parse(await response.json()).result;
+    return reply.parse(await response.json());
   }
   if (!response.body) throw new Error("Missing MCP response");
-  let result: z.infer<typeof reply>["result"] | undefined;
+  let result: z.infer<typeof reply> | undefined;
   const parser = createParser({
     onEvent({ data }) {
       if (result || !data.trim()) return;
       const message = reply.safeParse(JSON.parse(data));
-      if (message.success) result = message.data.result;
+      if (message.success) result = message.data;
     },
   });
   const reader = response.body.getReader();
@@ -132,8 +144,14 @@ export const searchWithExa: WebSearchPort = async (input, parent) => {
       await response.body?.cancel();
       throw new Error("Search unavailable");
     }
-    const result = await readReply(response);
+    const { result, error } = await readReply(response);
     signal.throwIfAborted();
+    if (!result) {
+      rateLimited =
+        error?.code === 429 ||
+        /rate.limit|quota|429/i.test(error?.message ?? "");
+      throw new Error("Search request failed");
+    }
     const text = result.content.map((item) => item.text).join("\n\n---\n\n");
     if (result.isError) {
       rateLimited = /rate.limit|quota|429/i.test(text);
