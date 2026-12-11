@@ -34,99 +34,55 @@ export function groupToolActivity(
   turnDiff: TurnDiffPayload | null = null,
 ): readonly ToolActivitySegment[] {
   const segments: ToolActivitySegment[] = [];
-  let current: ToolActivitySegment | null = null;
-
-  for (const sourceItem of items) {
-    const item = enrichEditFromCanonicalTurnDiff(sourceItem, turnDiff);
-    current = groupWorkflowItem(segments, current, item);
-  }
-
-  return segments;
-}
-
-function groupWorkflowItem(
-  segments: ToolActivitySegment[],
-  current: ToolActivitySegment | null,
-  item: WorkflowItem,
-): ToolActivitySegment | null {
-  if (isRequestItem(item)) {
-    segments.push(createStandaloneSegment(item));
-    return null;
-  }
-  if (item.toolName === "multi_edit") return current;
-  if (item.kind === "commentary") {
-    segments.push(createStandaloneSegment(item));
-    return null;
-  }
-  if (item.kind === "reasoning") {
-    segments.push(createStandaloneSegment(item));
-    return null;
-  }
-  if (item.kind === "plan") {
-    return appendReasoningSegment(segments, current, item) ?? current;
-  }
-  if (isToolItem(item)) {
-    return appendToolItem(segments, current, item);
-  }
-  if (HARD_BOUNDARY_KINDS.has(item.kind)) {
-    segments.push(createStandaloneSegment(item));
-  }
-  return null;
-}
-
-function appendReasoningSegment(
-  segments: ToolActivitySegment[],
-  current: ToolActivitySegment | null,
-  item: WorkflowItem,
-): ToolActivitySegment | null {
-  const hasContent = Boolean(item.safeSummary?.trim() || item.text.trim());
-  if (
-    !hasContent ||
-    (item.status !== "active" && item.status !== "completed")
-  ) {
-    return null;
-  }
-  if (current) {
-    const updated = {
-      ...current,
-      reasoning: item,
-      isActive: isSegmentActive(item, current.children),
-    };
-    segments[segments.length - 1] = updated;
-    return updated;
-  }
-  const created = createSegment(item);
-  segments.push(created);
-  return created;
-}
-
-function appendToolItem(
-  segments: ToolActivitySegment[],
-  current: ToolActivitySegment | null,
-  item: WorkflowItem,
-): ToolActivitySegment {
-  const segment = shouldStartToolSegment(current)
-    ? createSegment(item)
-    : current!;
-  if (segment !== current) segments.push(segment);
-  const children = coalesceRepeatedFileActivity(segment.children, item);
-  const next = {
-    ...segment,
-    children,
-    familyLabels: deriveFamilyLabels(children.slice(0, -1), item),
-    isActive: isSegmentActive(segment.reasoning, children),
+  // Only the open segment is mutable. Finalize its labels and active flag
+  // once instead of rebuilding every prefix of a long sequence of tools.
+  let first: WorkflowItem | undefined;
+  let reasoning: WorkflowItem | null = null;
+  let children: WorkflowItem[] = [];
+  let lastTool: WorkflowItem | undefined;
+  const filePositions = new Map<string, number>();
+  const flush = () => {
+    if (!first) return;
+    segments.push({
+      key: `segment:${first.itemId}`,
+      reasoning,
+      children,
+      familyLabels: lastTool ? deriveFamilyLabels(children.slice(0, -1), lastTool) : [],
+      isActive: isSegmentActive(reasoning, children),
+    });
+    first = undefined;
+    reasoning = null;
+    children = [];
+    lastTool = undefined;
+    filePositions.clear();
   };
-  segments[segments.length - 1] = next;
-  return next;
-}
 
-function shouldStartToolSegment(current: ToolActivitySegment | null): boolean {
-  return (
-    !current ||
-    (current.children.length > 0 &&
-      !current.children.some(isToolItem) &&
-      !current.children.every((item) => item.kind === "commentary"))
-  );
+  for (const source of items) {
+    const item = enrichEditFromCanonicalTurnDiff(source, turnDiff);
+    if (isRequestItem(item)) {
+      flush();
+      segments.push(createStandaloneSegment(item));
+    } else if (item.toolName === "multi_edit") {
+      continue;
+    } else if (item.kind === "plan") {
+      if ((item.status === "active" || item.status === "completed") &&
+          (item.safeSummary?.trim() || item.text.trim())) {
+        first ??= item;
+        reasoning = item;
+      }
+    } else if (isToolItem(item)) {
+      first ??= item;
+      appendTool(children, filePositions, item);
+      lastTool = item;
+    } else {
+      flush();
+      if (item.kind === "commentary" || item.kind === "reasoning" || HARD_BOUNDARY_KINDS.has(item.kind)) {
+        segments.push(createStandaloneSegment(item));
+      }
+    }
+  }
+  flush();
+  return segments;
 }
 
 function enrichEditFromCanonicalTurnDiff(
@@ -172,35 +128,30 @@ function extractFilePatch(
   return section?.trim().slice(0, 16_000) || null;
 }
 
-function coalesceRepeatedFileActivity(
-  children: readonly WorkflowItem[],
+function appendTool(
+  children: WorkflowItem[],
+  positions: Map<string, number>,
   item: WorkflowItem,
-): readonly WorkflowItem[] {
-  if (
-    (item.toolFamily !== "read" && item.toolFamily !== "edit") ||
-    !activityTarget(item)
-  ) {
-    return [...children, item];
+): void {
+  const target = item.toolFamily === "read" || item.toolFamily === "edit"
+    ? activityTarget(item) : null;
+  if (target) {
+    const key = `${item.toolFamily}:${target}`;
+    const index = positions.get(key);
+    if (index !== undefined) {
+      const original = children[index]!;
+      children[index] = {
+        ...item,
+        outputContent: selectCoalescedOutputContent(original, item),
+        itemId: original.itemId,
+        sequence: original.sequence,
+        startedAt: original.startedAt,
+      };
+      return;
+    }
+    positions.set(key, children.length);
   }
-  const matchingIndex = children.findIndex(
-    (candidate) =>
-      candidate.toolFamily === item.toolFamily &&
-      activityTarget(candidate) === activityTarget(item),
-  );
-  if (matchingIndex < 0) {
-    return [...children, item];
-  }
-  return children.map((candidate, index) =>
-    index === matchingIndex
-      ? {
-          ...item,
-          outputContent: selectCoalescedOutputContent(candidate, item),
-          itemId: candidate.itemId,
-          sequence: candidate.sequence,
-          startedAt: candidate.startedAt,
-        }
-      : candidate,
-  );
+  children.push(item);
 }
 
 function selectCoalescedOutputContent(
@@ -230,17 +181,6 @@ function isToolItem(item: WorkflowItem): boolean {
 
 function isRequestItem(item: WorkflowItem): boolean {
   return item.kind === "approval_request" || item.kind === "user_input_request";
-}
-
-function createSegment(item: WorkflowItem): ToolActivitySegment {
-  const key = `segment:${item.itemId}`;
-  return {
-    key,
-    reasoning: item.kind === "reasoning" || item.kind === "plan" ? item : null,
-    children: [],
-    familyLabels: [],
-    isActive: item.status === "active",
-  };
 }
 
 function createStandaloneSegment(item: WorkflowItem): ToolActivitySegment {
