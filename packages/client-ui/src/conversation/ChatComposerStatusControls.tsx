@@ -47,7 +47,6 @@ export function ChatComposerToolbar({
   modelPicker,
   permissionControl,
   planControl,
-  subagentControl,
   providerQuota,
   actions,
 }: {
@@ -55,7 +54,6 @@ export function ChatComposerToolbar({
   modelPicker: ReactNode;
   permissionControl: ReactNode;
   planControl?: ReactNode;
-  subagentControl?: ReactNode;
   providerQuota: ReactNode;
   actions: ReactNode;
 }) {
@@ -65,7 +63,6 @@ export function ChatComposerToolbar({
         <div className="shrink-0">{addControl}</div>
         {permissionControl}
         {planControl}
-        {subagentControl}
         {providerQuota}
       </div>
       <div className="lc-composer-toolbar-actions ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">

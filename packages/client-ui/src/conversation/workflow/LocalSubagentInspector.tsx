@@ -5,7 +5,7 @@ import {
 } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
 import { ArrowLeft, ChevronDown, ChevronRight, GitFork } from "lucide-react";
-import { SubagentMark } from "../SubagentPicker.js";
+import { SubagentMark } from "./SubagentMark.js";
 import { SubagentRow, isActive } from "./SubagentRow.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";

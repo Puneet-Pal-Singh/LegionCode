@@ -14,8 +14,6 @@ import {
   type ProductMode,
   type RunMode,
 } from "@repo/shared-types";
-import { SubagentPicker, SubagentMark, type SubagentPickerOptions } from "./SubagentPicker.js";
-import { LOCAL_SUBAGENT_ROLES, parseLocalSubagents, type LocalSubagentRole } from "@repo/platform-protocol";
 import { ChatComposerPlusMenu } from "./ChatComposerPlusMenu.js";
 import {
   applyFileMention,
@@ -72,7 +70,6 @@ export interface ChatInputBarProps {
   attachmentsUnavailableReason?: string;
   renderModelPicker?: (onModelSwitchWarning: () => void) => ReactNode;
   providerNotice?: ReactNode;
-  subagents?: SubagentPickerOptions;
   providerQuota?: ReactNode;
   providerDialog?: ReactNode;
   showContextWindowUsage?: boolean;
@@ -138,7 +135,6 @@ function ChatInputBarView({
   },
   renderModelPicker,
   providerNotice,
-  subagents,
   providerQuota,
   providerDialog,
   showContextWindowUsage = true,
@@ -252,36 +248,29 @@ function ChatInputBarView({
     ? `${activeMention.start}:${activeMention.end}:${activeMention.query}`
     : null;
   const filePickerListId = `chat-input-file-picker-${sessionId}`;
-  const agentSuggestions = useMemo(() => {
-    if (!subagents || !activeMention) return [];
-    const prefix = parseLocalSubagents(input.slice(0, activeMention.start));
-    if (prefix.task.trim()) return [];
-    return (Object.keys(LOCAL_SUBAGENT_ROLES) as LocalSubagentRole[])
-      .filter((role) => !prefix.roles.includes(role) && role.startsWith(activeMention.query.toLowerCase()));
-  }, [input, activeMention, subagents]);
   const suggestedFiles = useMemo(
     () =>
-      agentSuggestions.length ? agentSuggestions : activeMention
+      activeMention
         ? filterFileMentionCandidates(
             suggestionEntries.map((entry) => entry.path),
             activeMention.query,
           )
         : [],
-    [activeMention, suggestionEntries, agentSuggestions],
+    [activeMention, suggestionEntries],
   );
   const suggestedEntries = useMemo(
     () =>
       suggestedFiles
-        .map((path) => agentSuggestions.length ? { path, type: "agent" } : suggestionEntries.find((entry) => entry.path === path))
+        .map((path) => suggestionEntries.find((entry) => entry.path === path))
         .filter(
           (entry): entry is { path: string; type: string } =>
             entry !== undefined,
         ),
-    [suggestedFiles, suggestionEntries, agentSuggestions],
+    [suggestedFiles, suggestionEntries],
   );
   const shouldShowFilePicker =
     activeMention !== null && dismissedMentionKey !== activeMentionKey;
-  useEffect(() => { onFileMentionQueryChange?.(!isHidden && shouldShowFilePicker && !agentSuggestions.length ? activeMention?.query ?? null : null); }, [isHidden, shouldShowFilePicker, agentSuggestions.length, activeMention?.query, onFileMentionQueryChange]);
+  useEffect(() => { onFileMentionQueryChange?.(!isHidden && shouldShowFilePicker ? activeMention?.query ?? null : null); }, [isHidden, shouldShowFilePicker, activeMention?.query, onFileMentionQueryChange]);
   const canCompactContext =
     Boolean(onCompact) &&
     contextBudget !== null &&
@@ -328,8 +317,8 @@ function ChatInputBarView({
       if (e.key === "ArrowDown" && suggestedFiles.length > 0) {
         e.preventDefault();
         setMentionNavigationKey(activeMentionKey);
-        setHighlightedFileIndex(
-          highlightedSuggestionIndex >= suggestedFiles.length - 1 ? 0 : highlightedSuggestionIndex + 1,
+        setHighlightedFileIndex((current) =>
+          current >= suggestedFiles.length - 1 ? 0 : current + 1,
         );
         return;
       }
@@ -337,8 +326,8 @@ function ChatInputBarView({
       if (e.key === "ArrowUp" && suggestedFiles.length > 0) {
         e.preventDefault();
         setMentionNavigationKey(activeMentionKey);
-        setHighlightedFileIndex(
-          highlightedSuggestionIndex <= 0 ? suggestedFiles.length - 1 : highlightedSuggestionIndex - 1,
+        setHighlightedFileIndex((current) =>
+          current <= 0 ? suggestedFiles.length - 1 : current - 1,
         );
         return;
       }
@@ -474,23 +463,12 @@ function ChatInputBarView({
     onModeChange?.(nextMode);
   };
 
-  const insertedMention = useRef<{ nextValue: string; nextCaret: number } | null>(null);
-  useLayoutEffect(() => {
-    const pending = insertedMention.current;
-    if (!pending) return;
-    insertedMention.current = null;
-    if (pending.nextValue !== input) return;
-    const field = textareaRef.current;
-    field?.focus();
-    field?.setSelectionRange(pending.nextCaret, pending.nextCaret);
-  }, [input]);
-
   const selectSuggestedFile = (filePath: string) => {
     if (!activeMention) {
       return;
     }
 
-    const insertedPath = subagents && (agentSuggestions.length || parseLocalSubagents(input).roles.length) ? filePath : getPreferredMentionPath(
+    const insertedPath = getPreferredMentionPath(
       filePath,
       suggestionEntries.map((entry) => entry.path),
     );
@@ -500,12 +478,18 @@ function ChatInputBarView({
       filePath,
       insertedPath,
     );
-    insertedMention.current = { nextValue, nextCaret };
     onChange(nextValue);
     setDismissedMentionKey(null);
     setMentionNavigationKey(null);
-    setHighlightedFileIndex(0);
     setCursorPosition(nextCaret);
+    requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) {
+        return;
+      }
+      textarea.focus();
+      textarea.setSelectionRange(nextCaret, nextCaret);
+    });
   };
 
   const insertMentionTrigger = () => {
@@ -600,15 +584,15 @@ function ChatInputBarView({
             <div
               id={filePickerListId}
               role="listbox"
-              aria-label={agentSuggestions.length ? "Subagents" : "Repository files"}
+              aria-label="Repository files"
               className="max-h-[19rem] overflow-y-auto p-2"
             >
-              {repoTreeNotice && !agentSuggestions.length && !isLoadingRepoTree && !repoTreeError ? <div role="status" className="px-3 py-2 text-[11px] text-amber-200">{repoTreeNotice}</div> : null}
-              {isLoadingRepoTree && !agentSuggestions.length ? (
+              {repoTreeNotice && !isLoadingRepoTree && !repoTreeError ? <div role="status" className="px-3 py-2 text-[11px] text-amber-200">{repoTreeNotice}</div> : null}
+              {isLoadingRepoTree ? (
                 <div className="px-3 py-4 text-[11px] text-zinc-500">
                   Loading repository files...
                 </div>
-              ) : repoTreeError && !agentSuggestions.length ? (
+              ) : repoTreeError ? (
                 <div className="flex items-center justify-between gap-3 px-3 py-4 text-[11px] text-amber-200" role="alert">
                   <span>{repoTreeError}</span>
                   {retryRepoTree ? (
@@ -631,7 +615,6 @@ function ChatInputBarView({
                     lastSlashIndex >= 0
                       ? entry.path.slice(0, lastSlashIndex)
                       : "";
-                  const agent = entry.type === "agent" ? LOCAL_SUBAGENT_ROLES[entry.path as LocalSubagentRole] : undefined;
                   const Icon = getSuggestionIcon(entry.path, entry.type);
 
                   return (
@@ -651,7 +634,7 @@ function ChatInputBarView({
                           : "text-zinc-300 hover:bg-white/[0.04]"
                       }`}
                     >
-                      {agent ? <SubagentMark name={agent.name} /> : <div className="flex h-5 w-5 shrink-0 items-center justify-center">
+                      <div className="flex h-5 w-5 shrink-0 items-center justify-center">
                         <Icon
                           size={15}
                           strokeWidth={1.9}
@@ -660,12 +643,11 @@ function ChatInputBarView({
                             entry.type,
                           )}
                         />
-                      </div>}
+                      </div>
                       <div className="min-w-0 flex items-baseline gap-1 overflow-hidden">
                         <span className="truncate text-[13px] font-medium text-zinc-100">
-                          {agent ? agent.name : entry.path}
+                          {entry.path}
                         </span>
-                        {agent ? <span className="ml-1 truncate text-xs text-zinc-400">@{entry.path} · {agent.description}</span> : null}
                         {directory ? (
                           <span className="truncate text-[11px] text-zinc-600">
                             {directory}
@@ -871,15 +853,6 @@ function ChatInputBarView({
             modelPicker={renderModelPicker?.(() =>
               showSwitchWarning(IDLE_SWITCH_WARNING),
             )}
-            subagentControl={subagents ? (
-              <SubagentPicker {...subagents} input={input} disabled={isComposerActiveRun || isHidden}
-                update={(value) => { onChange(value); setCursorPosition(value.length); }}
-                focusComposer={() => {
-                  const field = textareaRef.current;
-                  field?.focus();
-                  field?.setSelectionRange(input.length, input.length);
-                }} />
-            ) : null}
             permissionControl={
               <ChatComposerPermissionControl
                 key={sessionId}

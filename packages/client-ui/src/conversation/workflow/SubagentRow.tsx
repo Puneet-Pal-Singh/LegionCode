@@ -1,5 +1,5 @@
 import { Check, ChevronRight, CircleAlert, LoaderCircle, Minus, Square } from "lucide-react";
-import { SubagentMark } from "../SubagentPicker.js";
+import { SubagentMark } from "./SubagentMark.js";
 import type { Member } from "./LocalSubagentInspector.js";
 
 export function isActive(member: Pick<Member, "executionEvidence">) {

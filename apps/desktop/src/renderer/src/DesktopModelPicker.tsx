@@ -373,7 +373,6 @@ export function useDesktopModelPicker(
 }
 
 export function DesktopModelPicker({
-  openSearchRef,
   controls,
   onConnectProvider,
   onManageAgents,
@@ -385,7 +384,6 @@ export function DesktopModelPicker({
   harnesses,
   harnessChoice, onHarnessChoice,
 }: {
-  openSearchRef?: React.Ref<(query: string) => void>;
   controls: ReturnType<typeof useDesktopModelPicker>;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
@@ -402,7 +400,6 @@ export function DesktopModelPicker({
   const selection = selectionOverride ?? controls.selection;
   return (
     <ModelPickerPopover
-      openSearchRef={openSearchRef}
       policy={DESKTOP_PROVIDER_POLICY}
       disabled={disabled}
       reasoning={reasoning}
