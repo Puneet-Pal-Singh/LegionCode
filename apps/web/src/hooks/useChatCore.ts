@@ -1,4 +1,4 @@
-import { useChat as useVercelChat, type Message } from "@ai-sdk/react";
+import type { Message } from "@ai-sdk/react";
 import {
   TurnIdSchema,
   dispatchHostedConversationSubmission,
@@ -120,12 +120,7 @@ interface UseChatCoreResult {
   reviseTurn: (turnId: string, content: string) => Promise<boolean>;
 }
 
-/**
- * useChatCore
- * Minimal wrapper around Vercel AI SDK with UUID runId generation
- * Single Responsibility: Manage Vercel AI SDK integration and run lifecycle
- * Now includes provider/model selection from session state (reactive)
- */
+/** Own the visible draft and bind submissions to the saved session and run. */
 export function useChatCore(
   sessionId: string,
   externalRunId?: string,
@@ -365,9 +360,6 @@ export function useChatCore(
     [],
   );
 
-  // Keep the composer input state in useChat; hosted submissions use the
-  // typed App Server operation below and lifecycle history remains canonical.
-  const instanceKey = runScopeKey;
   const {
     status,
     credentials,
@@ -390,10 +382,7 @@ export function useChatCore(
   const selectedModelEfforts = selectedModel?.capabilities?.reasoningEfforts;
   const hasConnectedCredential = credentials.length > 0;
   const isModelConfigReady = status === "ready" && hasConnectedCredential;
-  const { input, handleInputChange: updateInput } = useVercelChat({
-    initialMessages: [],
-    id: instanceKey,
-  });
+  const [input, setInput] = useState("");
   const abortSubmissionTransport = useCallback(() => {
     activeSubmissionAttemptRef.current?.transportAbortController?.abort();
   }, []);
@@ -401,14 +390,11 @@ export function useChatCore(
   const handleInputChange = useCallback(
     (event: ChangeEvent<HTMLTextAreaElement>) => {
       composerInputVersionRef.current += 1;
-      updateInput(event);
+      latestComposerInputRef.current = event.target.value;
+      setInput(event.target.value);
     },
-    [updateInput],
+    [],
   );
-
-  useEffect(() => {
-    latestComposerInputRef.current = input;
-  }, [input]);
 
   const activeTurnProjection = useActiveTurnProjection({
     turnId: resolveActiveProjectionTurnId({
