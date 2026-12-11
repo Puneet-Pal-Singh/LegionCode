@@ -109,6 +109,19 @@ export function useThreadInputQueue(
       ) {
         return null;
       }
+      if (next.threadId !== threadId || next.workspaceId !== workspaceId) {
+        throw new Error("This queue belongs to another conversation.");
+      }
+      const current = snapshotRef.current?.value;
+      if (current && next.revision < current.revision) return current;
+      // Preserve image previews and live edit state across unchanged reads.
+      if (current && current.revision === next.revision &&
+          current.activeRunId === next.activeRunId && current.paused === next.paused &&
+          current.pauseReason === next.pauseReason &&
+          current.latestStarted?.receipt.runId === next.latestStarted?.receipt.runId) {
+        setErrorState(null);
+        return current;
+      }
       const nextState = { binding: capturedBinding, value: next };
       setSnapshotState(nextState);
       snapshotRef.current = nextState;
@@ -134,23 +147,32 @@ export function useThreadInputQueue(
     return () => window.clearTimeout(timer);
   }, [refresh, scopeKey, invalidationKey]);
 
+  const waitingForStart = !activeTarget && hasPendingItems && !snapshot?.paused;
   const shouldPoll = scopeKey !== null && Boolean(activeTarget || hasPendingItems);
   useEffect(() => {
     if (!shouldPoll) return;
     const refreshOnFocus = () => {
       if (document.visibilityState === "visible") void refresh();
     };
-    const timer = window.setInterval(refreshOnFocus, 5_000);
+    // Avoid overlapping reads on slow connections while a turn releases its workspace.
+    let stopped = false;
+    let timer: number;
+    const poll = async () => {
+      if (document.visibilityState === "visible") await refresh();
+      if (!stopped) timer = window.setTimeout(poll, waitingForStart ? 1000 : 5000);
+    };
+    timer = window.setTimeout(poll, waitingForStart ? 500 : 5000);
     window.addEventListener("focus", refreshOnFocus);
     window.addEventListener("online", refreshOnFocus);
     document.addEventListener("visibilitychange", refreshOnFocus);
     return () => {
-      window.clearInterval(timer);
+      stopped = true;
+      window.clearTimeout(timer);
       window.removeEventListener("focus", refreshOnFocus);
       window.removeEventListener("online", refreshOnFocus);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
-  }, [shouldPoll, refresh]);
+  }, [shouldPoll, waitingForStart, refresh]);
 
   const runMutation = useCallback(
     async (

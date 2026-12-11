@@ -43,10 +43,11 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
   const activeRunId = queue.snapshot?.activeRunId;
   const currentRunId = admission?.run.id;
   useEffect(() => {
-    if (!atTail || !started || conversation.deliveryPending || conversation.interrupting ||
-        (activeRunId && activeRunId !== started.runId) || observed.current === started.runId) return;
-    observed.current = started.runId;
-    if (started.runId !== currentRunId && !conversation.admissions.some((item) => item.run.id === started.runId)) {
+    const runId = activeRunId ?? started?.runId;
+    if (!atTail || !runId || conversation.deliveryPending || conversation.interrupting ||
+        observed.current === runId) return;
+    observed.current = runId;
+    if (runId !== currentRunId && !conversation.admissions.some((item) => item.run.id === runId)) {
       conversation.reload();
     }
   }, [atTail, started, activeRunId, currentRunId, conversation]);

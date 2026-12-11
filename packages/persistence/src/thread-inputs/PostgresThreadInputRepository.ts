@@ -317,7 +317,7 @@ const ASSERT_SCOPE_SQL = `SELECT s.id FROM sessions s WHERE s.id = $1 AND s.user
 const LOCK_STATE_SQL = `INSERT INTO thread_input_state (session_id, thread_id, workspace_id) VALUES ($1,$2,$3) ON CONFLICT (session_id) DO UPDATE SET updated_at = now() WHERE thread_input_state.thread_id = EXCLUDED.thread_id AND thread_input_state.workspace_id = EXCLUDED.workspace_id RETURNING revision, paused`;
 const READ_STATE_SQL = `SELECT revision, paused, pause_reason FROM thread_input_state WHERE session_id = $1`;
 const READ_ACTIVE_RUN_SQL = `SELECT active_run_id FROM sessions WHERE id = $1 AND user_id = $2 AND thread_id = $3 AND workspace_id = $4`;
-const READ_LATEST_STARTED_SQL = `SELECT order_number, receipt_json FROM thread_inputs WHERE session_id = $1 AND receipt_json->>'status' = 'started' ORDER BY order_number DESC LIMIT 1`;
+const READ_LATEST_STARTED_SQL = `SELECT order_number, receipt_json FROM thread_inputs WHERE session_id = $1 AND receipt_json->>'status' = 'started' ORDER BY consumed_at DESC NULLS LAST, updated_at DESC, order_number DESC LIMIT 1`;
 const READ_INPUTS_SQL = `SELECT * FROM thread_inputs WHERE session_id = $1 AND delivery IN ('queue','steer') AND state IN ('pending','consuming') ORDER BY order_number ASC`;
 const READ_CLIENT_INPUT_SQL = `SELECT * FROM thread_inputs WHERE thread_id = $1 AND workspace_id = $2 AND client_input_id = $3 FOR UPDATE`;
 const ALLOCATE_INPUT_ORDER_SQL = `UPDATE thread_input_state SET next_order = next_order + 1 WHERE session_id = $1 RETURNING next_order AS order_number`;

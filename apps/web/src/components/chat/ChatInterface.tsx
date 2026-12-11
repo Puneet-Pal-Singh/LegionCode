@@ -240,14 +240,22 @@ export function ChatInterface({
   );
   const { applyStartedQueueReceipt } = chatProps;
   const refreshQueue = queue.refresh;
+  const lastQueue = useRef<typeof queue.snapshot>(null);
   useEffect(() => {
     const snapshot = queue.snapshot;
+    const previous = lastQueue.current;
+    lastQueue.current = snapshot;
     const started = snapshot?.latestStarted?.receipt;
+    // A short queued run can finish between two reads. Only follow a terminal
+    // receipt when this view actually saw that message waiting in its queue.
+    const justStarted = snapshot && started && previous &&
+      previous.workspaceId === snapshot.workspaceId && previous.threadId === snapshot.threadId &&
+      previous.items.some((item) => item.itemId === started.itemId && item.delivery === "queue");
     if (
       !snapshot ||
       !started ||
       !conversationScope ||
-      snapshot.activeRunId !== started.runId ||
+      (snapshot.activeRunId !== started.runId && !(snapshot.activeRunId === null && justStarted)) ||
       conversationScope.runId === started.runId
     ) {
       return;
