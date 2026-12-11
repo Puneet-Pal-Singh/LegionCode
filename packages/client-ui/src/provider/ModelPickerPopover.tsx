@@ -49,6 +49,7 @@ export interface PickerHarnessChoice { harnessId: string; modelId: string; effor
 
 
 export interface ModelPickerPopoverProps {
+  openSearchRef?: React.Ref<(query: string) => void>;
   policy: ProviderProductPolicy;
   catalog: ProviderRegistryEntry[];
   credentials: ReadonlyArray<Pick<ProviderCredential, "providerId">>;
@@ -231,6 +232,7 @@ function buildConnectedProviderIds(
 }
 
 export function ModelPickerPopover({
+  openSearchRef,
   policy,
   catalog,
   credentials,
@@ -382,14 +384,20 @@ export function ModelPickerPopover({
     }
   }, [browsedHarnessId, isLoading, isOpen, popoverVisible]);
 
+  function openPicker(query: string, harnessId: string | null) {
+    if (disabled) return;
+    setSearchQuery(query);
+    setBrowsedHarnessId(harnessId);
+    setFavoritesOnly(false);
+    setSelectionError(null);
+    setIsOpen(true);
+  }
+
+  React.useImperativeHandle(openSearchRef, () => (query: string) => openPicker(query, null));
+
   function togglePopover() {
-    if (!isOpen) {
-      setSearchQuery("");
-      setBrowsedHarnessId(harnessChoice?.harnessId ?? null);
-      setFavoritesOnly(false);
-      setSelectionError(null);
-    }
-    setIsOpen(!isOpen);
+    if (isOpen) closePopover();
+    else openPicker("", harnessChoice?.harnessId ?? null);
   }
 
   function focusReasoning() {

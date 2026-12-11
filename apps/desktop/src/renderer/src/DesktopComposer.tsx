@@ -215,7 +215,14 @@ function ThreadComposer({
   const localExecutionNotice = localChoice ? "Local harness execution is unavailable in this build." : undefined;
   const delegation = parseLocalSubagents(input);
   const capability = showNativeRoute && !localChoice ? configurationOptions?.subagents : undefined;
-  const supported = !!capability && selectedRoute?.providerId === capability.providerId;
+  const openSearch = useRef<((query: string) => void) | null>(null);
+  const connected = capability && modelPicker.current?.credentials.some((entry) => entry.providerId === capability.providerId);
+  const supported = Boolean(connected && selectedRoute?.providerId === capability?.providerId);
+  const openSettings = () => {
+    if (connected && openSearch.current) openSearch.current("OpenAI");
+    else onConnectProvider();
+  };
+  const setupLabel = connected ? "Choose model" : "Connect";
   const switchToPlan = capability && configuration.mode !== capability.mode && !configurationLocked ? () => {
     const allowed = configurationOptions?.productModesByMode?.plan ?? configurationOptions?.productModes;
     updateDraft((current) => ({
@@ -230,7 +237,7 @@ function ThreadComposer({
   const { roles, files, task } = delegation;
   const issue = !roles.length ? undefined :
     !capability ? "Subagents require a Git workspace and LegionCode Native." :
-    !supported ? "Choose an OpenAI model to use subagents." :
+    !supported ? connected ? "Choose an OpenAI model for subagents." : "Connect OpenAI to use subagents." :
     configuration.mode !== capability.mode ? "Subagents work in read-only Plan mode." :
     imageDraft?.attachments.length || browserDraft?.entries.length ? "Remove attachments before sending this task to subagents." :
     !task.trim() ? "Describe the task to share with your subagents." :
@@ -266,7 +273,7 @@ function ThreadComposer({
         />
       ) : null}
       <ChatInputBar
-        subagents={capability ? { available: supported, switchToPlan, openSettings: onManageModels } : undefined}
+        subagents={capability ? { available: supported, switchToPlan, setupLabel, openSettings } : undefined}
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
         draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
@@ -336,6 +343,7 @@ function ThreadComposer({
             ? undefined
             : (onModelSwitchWarning) => (
               <DesktopModelPicker
+                openSearchRef={openSearch}
                 controls={modelPicker}
                 selectionOverride={pendingSelection ?? undefined}
                 disabled={configurationLocked}
@@ -358,12 +366,12 @@ function ThreadComposer({
               />
             )
         }
-        providerNotice={roles.length && !localExecutionNotice ? (
+        providerNotice={roles.length && !localExecutionNotice && !reasoningNeedsConfirmation && !pendingEffort ? (
           <div role="status" className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-400">
             {issue ?? (files.length
               ? `Read only · ${files.length} source ${files.length === 1 ? "file" : "files"} shared`
               : "Task text only · Mention @files to share code")}
-            {capability && !supported ? <button type="button" className="font-medium text-zinc-200 hover:underline" onClick={onManageModels}>Choose model</button> :
+            {capability && !supported ? <button type="button" className="font-medium text-zinc-200 hover:underline" onClick={openSettings}>{setupLabel}</button> :
               switchToPlan ? <button type="button" className="font-medium text-emerald-300 hover:underline" onClick={switchToPlan}>Use Plan</button> : null}
           </div>
         ) : localExecutionNotice ? <p role="status" className="mt-2 text-sm text-zinc-400">{localExecutionNotice} <button type="button" className="underline" onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>Use LegionCode</button></p> : pendingEffort && !showReasoningPicker ? (

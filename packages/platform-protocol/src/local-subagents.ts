@@ -1,9 +1,9 @@
 /** Only explicit leading mentions delegate. Quoted text and file mentions in a
  * normal message never change the execution profile. */
 export const LOCAL_SUBAGENT_ROLES = {
-  explore: { name: "Explorer", description: "Trace code paths and find supporting evidence" },
-  review: { name: "Reviewer", description: "Check correctness, edge cases and regressions" },
-  plan: { name: "Planner", description: "Outline an approach and weigh trade-offs" },
+  explore: { name: "Explorer", description: "Trace code and find evidence" },
+  review: { name: "Reviewer", description: "Find bugs and edge cases" },
+  plan: { name: "Planner", description: "Compare options and outline steps" },
 } as const;
 
 export type LocalSubagentRole = keyof typeof LOCAL_SUBAGENT_ROLES;
