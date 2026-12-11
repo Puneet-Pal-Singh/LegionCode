@@ -2,6 +2,7 @@ import { Plus, Unplug, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { McpCommand, Server } from "../../shared/mcp";
 import { button, primary, McpEditor } from "./McpEditor";
+import { McpServerAccess } from "./McpServerAccess";
 import { McpImport } from "./McpImport";
 
 export function DesktopMcpSettings() {
@@ -107,7 +108,7 @@ export function DesktopMcpSettings() {
             </div>
           )}
           {servers?.map((s) => {
-            const { revision, tools, checked, enabled } = s;
+            const { revision, checked } = s;
             const checking =
               busy?.action === "check" && busy.revision === revision;
             return (
@@ -115,79 +116,7 @@ export function DesktopMcpSettings() {
                 key={revision}
                 className="ui-surface-section space-y-4 p-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <h3 className="break-all font-semibold">{s.name}</h3>
-                    <p className="mt-1 text-xs text-zinc-400" role="status">
-                      {s.config.type === "stdio"
-                        ? "Local · stdio"
-                        : "Streamable HTTP"}{" "}
-                      ·{" "}
-                      {checking
-                        ? "Checking…"
-                        : checked
-                          ? "Checked " + new Date(checked).toLocaleString()
-                          : "Not checked"}
-                    </p>
-                  </div>
-                  <button
-                    className={button}
-                    disabled={!tools.length}
-                    role="switch"
-                    aria-checked={enabled}
-                    aria-label={"Enable " + s.name}
-                    onClick={() =>
-                      run({ action: "toggle", revision, enabled: !enabled })
-                    }
-                  >
-                    <span
-                      className={
-                        "size-2 rounded-full " +
-                        (enabled ? "bg-emerald-400" : "bg-zinc-500")
-                      }
-                    />
-                    {enabled
-                      ? "Enabled"
-                      : tools.length
-                        ? "Confirm & enable"
-                        : "Disabled"}
-                  </button>
-                </div>
-                {!!tools.length && (
-                  <details>
-                    <summary className="cursor-pointer text-zinc-300">
-                      {tools.length} {tools.length === 1 ? "tool" : "tools"} ·
-                      Review access
-                    </summary>
-                    <div className="mt-3 max-h-64 divide-y divide-zinc-800 overflow-auto">
-                      {tools.map((t) => (
-                        <details key={t.name} className="py-2">
-                          <summary className="cursor-pointer break-all font-mono text-xs">
-                            {t.name}
-                          </summary>
-                          <p className="my-2 break-words text-zinc-400">
-                            {t.description || "No description provided."}
-                          </p>
-                          <pre className="whitespace-pre-wrap break-all text-xs text-zinc-500">
-                            {t.schema}
-                          </pre>
-                        </details>
-                      ))}
-                    </div>
-                  </details>
-                )}
-                {checked && !tools.length && (
-                  <p className="text-amber-300">
-                    Connected, but no tools were returned. Check server
-                    permissions and refresh.
-                  </p>
-                )}
-                {enabled && (
-                  <p className="text-xs text-zinc-400">
-                    Refreshing replaces the tool list and requires confirmation
-                    again.
-                  </p>
-                )}
+                <McpServerAccess server={s} checking={checking} run={run} />
                 <div className="flex flex-wrap items-center gap-2">
                   {remove === revision ? (
                     <>
