@@ -439,6 +439,49 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   }
 }
 
+/* The dock shares the composer's gutters and sits behind its top edge. */
+.lc-queue {
+  container: lc-queue / inline-size;
+  padding-inline: 1rem;
+  margin-bottom: -0.75rem;
+}
+.lc-queue-strip {
+  margin-inline: 1rem;
+  padding: 0 0.5rem 0.75rem;
+  border: 1px solid var(--lc-color-border-subtle);
+  border-bottom: 0;
+  border-radius: 1rem 1rem 0 0;
+  background: var(--lc-color-surface-elevated);
+  color: var(--lc-color-text-primary);
+}
+.lc-queue-strip li + li {
+  border-top: 1px solid var(--lc-color-border-subtle);
+}
+.lc-queue-action {
+  color: var(--lc-color-text-secondary);
+  transition: background-color 120ms, color 120ms;
+}
+.lc-queue-action:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--lc-color-text-primary) 7%, transparent);
+  color: var(--lc-color-text-primary);
+}
+.lc-queue-action:focus-visible { outline: 1px solid var(--lc-color-focus); }
+.lc-queue-action:disabled { opacity: 0.5; }
+.lc-queue-action:enabled { cursor: pointer; }
+.lc-queue-strip .lc-queue-steer:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--lc-color-accent) 12%, transparent);
+}
+.lc-queue-steer:is(:hover, :focus-visible) svg { color: var(--lc-color-accent); }
+@container lc-queue (width < 390px) {
+  .lc-queue-strip { margin-inline: 0.25rem; padding-inline: 0.25rem; }
+  .lc-queue-strip li { gap: 0.25rem; }
+  .lc-queue-strip li > span:first-child { display: none; }
+}
+@container lc-queue (width < 300px) {
+  .lc-queue-steer span { display: none; }
+  .lc-queue-steer { padding-inline: 0.5rem; }
+}
+
 /* Reflow by the actual conversation width, including zoom and surrounding rails. */
 .composer-surface textarea {
   display: block;
