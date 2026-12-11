@@ -26,7 +26,10 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
       workspaceId: stored.workspaceId, environmentId: stored.environmentId, instanceId: stored.instanceId,
       harness: stored.harness, connectionId: stored.connectionId, accountLabel: null, usage: null,
       state: reauthenticationRequired ? "reauthentication_required" : "unavailable",
-      reason: reauthenticationRequired ? "Selected connection is unavailable" : "Hosted account and execution boundary have not been verified",
+      reason: reauthenticationRequired ? "Selected connection is unavailable"
+        : stored.harness === "antigravity"
+          ? "Gemini Developer API key configured; Antigravity execution requires a qualified host"
+          : "Hosted account and execution boundary have not been verified",
       capabilities: { approvals: false, questions: false, steer: false, resume: false, fork: false,
         images: false, terminal: false, contextTelemetry: false, accountQuota: false, experimental: false },
       runtimeVersion: null, protocolVersion: null, observedAt,
