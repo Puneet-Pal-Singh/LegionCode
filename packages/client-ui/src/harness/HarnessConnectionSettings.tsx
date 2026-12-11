@@ -234,14 +234,14 @@ function ScopedSettings({
     : selection?.kind === "catalog" ? selection.entry : installed[0];
   const isLocalCodexSubscription = selectedInstance?.harness === "codex" &&
     selectedInstance.connectionId === localCodex?.connectionId;
-  const profile = entry && (!selectedInstance || isLocalCodexSubscription) ? localProfiles?.[entry.kind] : undefined;
+  const profile = entry && (!selectedInstance || isLocalCodexSubscription || entry.kind === "opencode") ? localProfiles?.[entry.kind] : undefined;
   const showRuntimeSetup = Boolean(profile);
   const scopeAvailable = Boolean(client && scope);
   const location = placement === "local" ? "This computer" : "Cloud workspace";
   const LocationIcon = placement === "local" ? Laptop : Cloud;
 
   return (
-    <section className="grid gap-4 text-sm" aria-label="Coding harnesses">
+    <section className="lc-provider-connections grid gap-4 text-sm" aria-label="Coding harnesses">
       {loadInstalledHarnesses && installation.state === "checking" ? (
         <p role="status" className="text-zinc-400">Checking for installed CLIs…</p>
       ) : null}

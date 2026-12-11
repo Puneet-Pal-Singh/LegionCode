@@ -18,6 +18,7 @@ export async function listInstalledHarnesses(home: string): Promise<InstalledDes
     : [
         join(home, ".local", "bin"),
         join(home, ".npm-global", "bin"),
+        join(home, ".opencode", "bin"),
         join(home, ".bun", "bin"),
         join(home, ".local", "share", "pnpm"),
         join(home, "Library", "pnpm"),

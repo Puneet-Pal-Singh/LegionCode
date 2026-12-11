@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
-import { join, relative, isAbsolute } from "node:path";
+import { join, relative, isAbsolute, dirname, sep } from "node:path";
 
 /** Catalog probes run in stdio mode; transport, login and daemon subcommands belong to the host. */
 export function discoveryArguments(value: string): string[] {
@@ -19,10 +19,17 @@ export function prepareShadowHome(shared: string, shadow: string) {
   const current = lstatSync(shadow, {throwIfNoEntry:false});
   if (current && (!current.isDirectory() || current.uid !== process.getuid?.() || (current.mode & 0o077) !== 0))
     throw new Error("Choose a private directory owned by your account.");
-  mkdirSync(shadow, {recursive:true, mode:0o700});
-  const shadowRoot = realpathSync(shadow);
-  const inside = (parent:string, child:string) => { const path = relative(parent,child); return !path || (!path.startsWith("..") && !isAbsolute(path)); };
-  if (inside(sharedRoot,shadowRoot) || inside(shadowRoot,sharedRoot)) throw new Error("Choose a shadow home outside the shared Codex home.");
+  let ancestor = shadow;
+  while (!existsSync(ancestor)) ancestor = dirname(ancestor);
+  const shadowRoot = join(realpathSync(ancestor), relative(ancestor, shadow));
+  const inside = (parent: string, child: string) => {
+    const path = relative(parent, child);
+    return path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path);
+  };
+  if (inside(sharedRoot, shadowRoot) || inside(shadowRoot, sharedRoot)) {
+    throw new Error("Choose a shadow home outside the shared Codex home.");
+  }
+  mkdirSync(shadowRoot, {recursive:true, mode:0o700});
   for (const name of ["auth.json","auth.lock"]) {
     const item = lstatSync(join(shadowRoot,name), {throwIfNoEntry:false});
     if (item && (!item.isFile() || item.nlink !== 1)) throw new Error("Shadow credentials must be private files.");

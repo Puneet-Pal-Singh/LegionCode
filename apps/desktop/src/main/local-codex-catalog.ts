@@ -43,7 +43,7 @@ export async function readCodexCatalog(exe: string, options: {cwd: string; env: 
       if (cursor) seen.add(cursor);
     } while (cursor);
     return { models, account: account?.type === "chatgpt" ? {
-      label: account.email ?? "ChatGPT", plan: account.planType ?? null,
+      label: account.email ?? "ChatGPT", plan: account.planType ? (account.planType === "prolite" ? "Pro Lite" : account.planType[0]!.toUpperCase() + account.planType.slice(1)) : null,
     } : null };
   } finally {
     rpc.close();

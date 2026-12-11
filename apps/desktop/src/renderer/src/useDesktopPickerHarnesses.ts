@@ -64,11 +64,12 @@ export function useDesktopPickerHarnesses(
     const entry = profiles[item.id];
     const prefs = entry?.profile?.prefs;
     if (prefs && !prefs.enabled) return [];
+    const hidden = new Set(prefs?.hidden);
     return [{
       ...item, label: prefs?.label ?? item.label,
       favorites: prefs?.favorites,
       models: prefs ? preferredModels(entry?.catalog?.models ?? [], prefs)
-        .filter(model => !prefs.hidden.includes(model.id)) : [],
+        .filter(model => !hidden.has(model.id)) : [],
       unavailableReason: entry?.error ?? entry?.catalog?.error ?? (entry?.loading || !entry
         ? "Reading CLI models…" : "No enabled models. Open Provider connections to manage this catalog."),
     }];

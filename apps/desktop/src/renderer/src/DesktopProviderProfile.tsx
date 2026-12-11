@@ -51,10 +51,11 @@ export function DesktopProviderProfile({ kind, arch, instanceId }: {kind: Catalo
   const save = (changes: Partial<LocalProfilePreferences>) => { void command({ action: "update", changes }); };
   if (!profile || !prefs) return <p className="p-5 text-sm text-zinc-400">{state?.error || "Reading local settings…"}</p>;
   const rows = catalog?.models ?? [];
+  const signInLabel = catalog?.account && account === "Checking sign-in…" ? "Signed in with ChatGPT" : account;
   const signedIn = account.startsWith("Signed in") || Boolean(catalog?.account);
   return <div className="local-provider-profile">
     <div className="lp-status">
-      <div><h4>Status</h4><p role="status">{!prefs.enabled ? "Disabled" : codex ? (catalog?.account?.plan ? `${account} · ${catalog.account.plan}` : account) : catalog?.error ? "Catalog unavailable" : catalog ? (catalog.account?.label ?? "CLI connected") : "Reading catalog…"}{catalog?.version && ` · v${catalog.version}`}{catalog && !catalog.error && ` · ${rows.length} models`}</p></div>
+      <div><h4>Status</h4><p role="status">{!prefs.enabled ? "Disabled" : codex ? (catalog?.account?.plan ? `${signInLabel} · ${catalog.account.plan}` : signInLabel) : catalog?.error ? "Catalog unavailable" : catalog ? (catalog.account?.label ?? "CLI connected") : "Reading catalog…"}{catalog?.version && ` · v${catalog.version}`}{catalog && !catalog.error && ` · ${rows.length} models`}</p></div>
       <button className="lp-button" aria-label="Refresh account and models" disabled={state.loading || busy} onClick={() => { void refreshProfile(kind, true); setRevision(v => v + 1); }}><RefreshCw size={14} />Refresh</button>
     </div>
     {catalog?.error && <p role="alert" className="lp-feedback">{catalog.error}</p>}
