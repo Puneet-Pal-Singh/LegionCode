@@ -281,7 +281,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           onOpenSettings={() => { closeCompactSidebar(); setSettings("general"); }}
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
-          {active && session && runId ? <EnvironmentSummaryMenu key={draftKey} repo={branch ? { default_branch: branch } : null}
+          {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}

@@ -887,6 +887,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     return (
       <EnvironmentSummaryMenu
         key={reviewSourceKey}
+        enableKeyboardShortcut
         commandExecution={commandExecution}
         repo={{ default_branch: workspace.branch ?? "" }}
         branch={workspace.branch ?? ""}
