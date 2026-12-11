@@ -1,4 +1,5 @@
 import { createContext, useLayoutEffect, useMemo } from "react";
+import { ThreadInputContentSchema } from "@repo/platform-protocol";
 
 export interface ComposerHandoff {
   text: string;
@@ -25,7 +26,11 @@ export function useComposerSnapshot(sessionId: string, text: string, enabled: bo
         const write = slot.write;
         if (!write || !proposal.trim()) return false;
         const original = slot.owner.text;
-        write(original ? original + "\n\n" + proposal : proposal);
+        const text = original ? original + "\n\n" + proposal : proposal;
+        if (!ThreadInputContentSchema.safeParse({ text, images: [] }).success) return false;
+        // Consume the captured draft before React commits its next render.
+        delete slot.write;
+        write(text);
         return true;
       },
     };

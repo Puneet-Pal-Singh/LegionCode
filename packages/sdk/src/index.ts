@@ -1,4 +1,4 @@
-export { prepareAgentHandoff, type HandoffMessage, type HandoffMode, type HandoffOptions } from "./workflow/agent-handoff.js";
+export { prepareAgentHandoff, quoteAgentReply, type HandoffMessage, type HandoffMode, type HandoffOptions } from "./workflow/agent-handoff.js";
 export { APP_SERVER_PROTOCOL_VERSION } from "@legioncode/app-server/protocol";
 export {
   createProviderAppServerTransport,

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { HandoffMessage } from "@legioncode/sdk";
+import { quoteAgentReply, type HandoffMessage } from "@legioncode/sdk";
 import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
 import type {
   HarnessGenerateRequest, HarnessGenerateResponse, HarnessModelsRequest, HarnessModelsResponse,
@@ -139,8 +139,8 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
               onClick={() => onTransfer(draft.history, "")}>Hand off to another agent</button>}
             {onReturn && <button type="button" className={harnessControlClass} onClick={() => {
               const label = target.agent ?? model?.label ?? "cloud agent";
-              if (!onReturn("Proposal from " + label + " for review\n" + draft.output)) {
-                setNotice("The original composer changed or is unavailable. Copy the reply to keep it.");
+              if (!onReturn(quoteAgentReply(label, draft.output))) {
+                setNotice("The original draft changed, is unavailable or would be too long. Copy the reply to keep it.");
               }
             }}>Insert in chat</button>}
             <button type="button" className={harnessControlClass} onClick={async () => {

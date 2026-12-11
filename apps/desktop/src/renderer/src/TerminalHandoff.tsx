@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { harnessLabels, PickerModal, useDevicePreferences, WorkspaceDialogFrame } from "@legioncode/client-ui";
-import { prepareAgentHandoff } from "@legioncode/sdk";
+import { prepareAgentHandoff, quoteAgentReply } from "@legioncode/sdk";
 import type { LocalAgentTab } from "./useDesktopSidebarTabs";
 import type { OpenLocalAgent } from "./DesktopRightPanel";
 import { useDesktopPickerHarnesses } from "./useDesktopPickerHarnesses";
@@ -52,8 +52,8 @@ export function TerminalHandoff({ agent, selection, lines, launch, close }: {
         <p className="text-xs text-zinc-400">Remove sensitive details before sharing. Only this selection will leave the terminal.</p>
         {agent.append && <button type="button" className={control} disabled={!text.trim() || text.length > 32_000}
           onClick={() => {
-            if (agent.append?.("Selection from " + label + " for review\n" + text.trim())) close();
-            else setError("The original composer changed or is unavailable. Copy the text to keep it.");
+            if (agent.append?.(quoteAgentReply(label, text))) close();
+            else setError("The original draft changed, is unavailable or would be too long. Copy the text to keep it.");
           }}>Insert selection in original chat</button>}
         {text.length > 32_000 && <p role="alert">Shorten the selection to 32,000 characters to insert it in chat.</p>}
         <label className="grid gap-1">Local agent
