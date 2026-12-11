@@ -35,26 +35,18 @@ async function loadInventory<Page extends InventoryPage>(input: {
   let cursor: string | undefined;
   const models = new Map<string, Page["models"][number]>();
   const cursors = new Set<string>();
-  let firstModels: Array<Page["models"][number]> = [];
   for (let page = 0; page < (input.maxPages ?? Infinity); page += 1) {
     const latest = await input.loadPage({ view: "all", surface: input.surface, limit: input.limit, cursor });
-    if (input.duplicatePolicy === "first") {
-      if (firstModels.length === 0) firstModels = [...latest.models];
-      else {
-        const known = new Set(firstModels.map((model) => model.id));
-        for (const model of latest.models) {
-          if (known.has(model.id)) continue;
-          known.add(model.id);
-          firstModels.push(model);
-        }
-      }
-    } else for (const model of latest.models) models.set(model.id, model);
+    for (const model of latest.models) {
+      if (input.duplicatePolicy === "first" && models.has(model.id)) continue;
+      models.set(model.id, model);
+    }
     if (latest.page.hasMore && !latest.page.nextCursor)
       throw new Error(`Model discovery for ${input.providerId} did not provide its continuation cursor.`);
     cursor = latest.page.hasMore ? latest.page.nextCursor : undefined;
     if (!cursor) return {
       ...latest,
-      models: input.duplicatePolicy === "first" ? firstModels : [...models.values()],
+      models: [...models.values()],
       page: { limit: input.limit, hasMore: false },
     };
     if (cursors.has(cursor)) throw new Error(`Model discovery for ${input.providerId} repeated its page cursor.`);
