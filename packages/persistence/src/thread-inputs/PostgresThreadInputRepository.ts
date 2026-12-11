@@ -235,7 +235,11 @@ export class PostgresThreadInputRepository implements ThreadInputRepository {
       if (!current || current.version !== input.expectedVersion) {
         return { status: "conflict", code: current && current.state !== "pending" ? "queue_item_consumed" : "queue_item_changed" };
       }
-      const result = await tx.query<InputRow>(RECORD_RECEIPT_SQL, [input.sessionId, input.itemId, input.expectedVersion, input.state, JSON.stringify(receipt)]);
+      const release = receipt.status === "conflict" && input.state === "pending";
+      const result = release
+        ? await tx.query<InputRow>(RELEASE_STEERING_CLAIM_SQL, [input.sessionId, input.itemId, input.expectedVersion])
+        : await tx.query<InputRow>(RECORD_RECEIPT_SQL, [input.sessionId, input.itemId, input.expectedVersion, input.state, JSON.stringify(receipt)]);
+      if (!result.rows[0]) return { status: "conflict", code: "queue_item_changed" };
       const revision = await incrementRevision(tx, input.sessionId);
       return { status: "changed", item: mapInput(requiredRow(result.rows[0])), revision };
     });
@@ -317,7 +321,7 @@ const ASSERT_SCOPE_SQL = `SELECT s.id FROM sessions s WHERE s.id = $1 AND s.user
 const LOCK_STATE_SQL = `INSERT INTO thread_input_state (session_id, thread_id, workspace_id) VALUES ($1,$2,$3) ON CONFLICT (session_id) DO UPDATE SET updated_at = now() WHERE thread_input_state.thread_id = EXCLUDED.thread_id AND thread_input_state.workspace_id = EXCLUDED.workspace_id RETURNING revision, paused`;
 const READ_STATE_SQL = `SELECT revision, paused, pause_reason FROM thread_input_state WHERE session_id = $1`;
 const READ_ACTIVE_RUN_SQL = `SELECT active_run_id FROM sessions WHERE id = $1 AND user_id = $2 AND thread_id = $3 AND workspace_id = $4`;
-const READ_LATEST_STARTED_SQL = `SELECT order_number, receipt_json FROM thread_inputs WHERE session_id = $1 AND receipt_json->>'status' = 'started' ORDER BY order_number DESC LIMIT 1`;
+const READ_LATEST_STARTED_SQL = `SELECT order_number, receipt_json FROM thread_inputs WHERE session_id = $1 AND receipt_json->>'status' = 'started' ORDER BY consumed_at DESC NULLS LAST, updated_at DESC, order_number DESC LIMIT 1`;
 const READ_INPUTS_SQL = `SELECT * FROM thread_inputs WHERE session_id = $1 AND delivery IN ('queue','steer') AND state IN ('pending','consuming') ORDER BY order_number ASC`;
 const READ_CLIENT_INPUT_SQL = `SELECT * FROM thread_inputs WHERE thread_id = $1 AND workspace_id = $2 AND client_input_id = $3 FOR UPDATE`;
 const ALLOCATE_INPUT_ORDER_SQL = `UPDATE thread_input_state SET next_order = next_order + 1 WHERE session_id = $1 RETURNING next_order AS order_number`;
@@ -329,4 +333,9 @@ const CLAIM_QUEUED_INPUT_FOR_STEERING_SQL = `UPDATE thread_inputs SET delivery =
 const REMOVE_INPUT_SQL = `UPDATE thread_inputs SET state = 'cancelled', version = version + 1, updated_at = now() WHERE session_id = $1 AND id = $2 AND version = $3 AND state = 'pending' RETURNING *`;
 const RECORD_CANCELLATION_RECEIPT_SQL = `UPDATE thread_inputs SET receipt_json = $3::jsonb WHERE session_id = $1 AND id = $2 RETURNING *`;
 const SET_PAUSED_SQL = `UPDATE thread_input_state SET paused = $2, pause_reason = $3, revision = revision + CASE WHEN paused IS DISTINCT FROM $2 OR pause_reason IS DISTINCT FROM $3 THEN 1 ELSE 0 END, updated_at = now() WHERE session_id = $1 RETURNING revision`;
+const RELEASE_STEERING_CLAIM_SQL = `UPDATE thread_inputs
+  SET delivery = 'queue', state = 'pending', target_turn_id = NULL, target_run_attempt_id = NULL,
+      version = version + 1, updated_at = now()
+  WHERE session_id = $1 AND id = $2 AND version = $3 AND delivery = 'steer' AND state = 'consuming'
+    AND receipt_json IS NULL AND accepted_sequence IS NULL RETURNING *`;
 const RECORD_RECEIPT_SQL = `UPDATE thread_inputs SET state = $4, receipt_json = $5::jsonb, version = version + 1, updated_at = now(), consumed_at = CASE WHEN $4 IN ('consumed','cancelled') THEN now() ELSE consumed_at END WHERE session_id = $1 AND id = $2 AND version = $3 RETURNING *`;

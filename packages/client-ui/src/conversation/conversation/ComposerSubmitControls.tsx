@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowUp, Play, Square } from "lucide-react";
-import type { ComposerPreferences } from "./composer-keyboard.js";
+import { followUpShortcuts, type ComposerPreferences } from "./composer-keyboard.js";
 import type { ComposerDelivery } from "./composer-keyboard.js";
 
 interface ComposerSubmitControlsProps {
@@ -9,6 +9,7 @@ interface ComposerSubmitControlsProps {
   readonly canResume: boolean;
   readonly onResume?: () => Promise<boolean>;
   readonly canSubmit: boolean;
+  readonly sendingFollowUp: boolean;
   readonly canSendMessage: boolean;
   readonly unavailableReason?: string;
   readonly canStop: boolean;
@@ -28,6 +29,7 @@ export function ComposerSubmitControls({
   canResume,
   onResume,
   canSubmit,
+  sendingFollowUp,
   canSendMessage,
   unavailableReason,
   canStop,
@@ -40,45 +42,28 @@ export function ComposerSubmitControls({
 }: ComposerSubmitControlsProps) {
   const [resumePending, setResumePending] = useState(false);
   if (isActive) {
-    const behavior = preferences.followUpBehavior;
-    const label =
-      behavior === "queue" ? "Queue follow-up message" : "Steer active task";
+    const send = sendingFollowUp || (followUpAvailable && canSubmit);
+    if (!send && (!canStop || !onStop)) return null;
+    const { steer, queue } = followUpShortcuts(preferences);
+    const label = preferences.followUpBehavior === "queue" ? "Queue follow-up message" : "Steer active task";
     return (
-      <div className="flex shrink-0 items-center gap-1.5">
-        {followUpAvailable ? <motion.button
-          type="button"
-          onClick={() => onFollowUp(behavior)}
-          disabled={!canSubmit || !followUpAvailable}
-          aria-label={label}
-          title={
-            followUpAvailable
-              ? `${label} · Enter to queue · ${modifierShortcutLabel} to steer`
-              : "Follow-up delivery is unavailable"
-          }
-          whileHover={{ scale: canSubmit && followUpAvailable ? 1.05 : 1 }}
-          whileTap={{ scale: canSubmit && followUpAvailable ? 0.95 : 1 }}
-          className={`p-1.5 rounded-full transition-all ${
-            canSubmit && followUpAvailable
-              ? "bg-white text-black hover:bg-zinc-200"
-              : "bg-zinc-800 text-zinc-600 cursor-not-allowed"
-          }`}
-        >
-          <ArrowUp size={16} />
-        </motion.button> : null}
-        {canStop && onStop ? (
-          <motion.button
-            type="button"
-            onClick={onStop}
-            aria-label="Stop generation"
-            title="Stop generation"
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            className="p-1.5 rounded-full bg-white text-black transition-all hover:bg-zinc-200"
-          >
-            <Square size={14} />
-          </motion.button>
-        ) : null}
-      </div>
+      <motion.button
+        key={send ? "follow-up" : "stop"}
+        type="button"
+        disabled={sendingFollowUp}
+        aria-busy={sendingFollowUp}
+        onClick={(event) => {
+          if (send) onFollowUp(preferences.followUpBehavior);
+          else if (event.detail < 2) onStop?.();
+        }}
+        aria-label={send ? label : "Stop generation"}
+        title={send ? `Steer · ${steer.join("+")}  /  Queue · ${queue.join("+")}` : "Stop generation"}
+        whileHover={{ scale: 1.05 }}
+        whileTap={{ scale: 0.95 }}
+        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--lc-color-text-primary)] text-[var(--lc-color-background)] transition-opacity hover:opacity-90 disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-[var(--lc-color-focus)]"
+      >
+        {send ? <ArrowUp size={16} /> : <Square size={13} fill="currentColor" />}
+      </motion.button>
     );
   }
 
@@ -109,9 +94,9 @@ export function ComposerSubmitControls({
       }
       whileHover={{ scale: enabled ? 1.05 : 1 }}
       whileTap={{ scale: enabled ? 0.95 : 1 }}
-      className={`p-1.5 rounded-full transition-all ${
+      className={`flex size-8 items-center justify-center rounded-full transition-colors ${
         enabled
-          ? "bg-white text-black hover:bg-zinc-200"
+          ? "bg-[var(--lc-color-text-primary)] text-[var(--lc-color-background)] hover:opacity-90"
           : "bg-zinc-800 text-zinc-600 cursor-not-allowed"
       }`}
     >

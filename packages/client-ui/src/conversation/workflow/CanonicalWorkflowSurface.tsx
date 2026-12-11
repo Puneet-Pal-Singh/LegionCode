@@ -18,6 +18,7 @@ import type { ArtifactOpenHandler } from "../artifactOpen.js";
 interface CanonicalWorkflowSurfaceProps {
   projection: TurnWorkflowProjection & Pick<LifecycleProjection, "runtimeAttempt">;
   subagents?: ReactNode;
+  activityStart?: number;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
@@ -35,6 +36,7 @@ function NativeWorkflowTitle({ projection, duration, attemptId }: {
 export function CanonicalWorkflowSurface({
   projection,
   subagents,
+  activityStart = 0,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
@@ -48,12 +50,13 @@ export function CanonicalWorkflowSurface({
   usePublishSubagents(projection.turnId, agents);
   const segments = useMemo(
     () => {
+      const activity = activityStart ? projection.items.slice(activityStart) : projection.items;
       const items = projection.nativeSubagentSpawnWorkerId && subagents
-        ? projection.items.filter((item) => item.toolName !== "subagent_spawn" && item.toolName !== "subagent_wait")
-        : projection.items;
+        ? activity.filter((item) => item.toolName !== "subagent_spawn" && item.toolName !== "subagent_wait")
+        : activity;
       return groupToolActivity(items, projection.turnDiff, reports);
     },
-    [projection.items, projection.turnDiff, reports, projection.nativeSubagentSpawnWorkerId, subagents],
+    [projection.items, activityStart, projection.turnDiff, reports, projection.nativeSubagentSpawnWorkerId, subagents],
   );
   const duration = formatTurnDuration(
     projection.startedAt,

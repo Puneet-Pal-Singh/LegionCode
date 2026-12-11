@@ -385,6 +385,9 @@ export class KernelAgenticProvider implements ProviderPort {
         }
         responseParts = response.parts ?? [];
       }
+      // A request promise can reject during credential resolution, before dispatch.
+      // Publish once, outside provider recovery, only after a successful response.
+      await this.acknowledgeStagedThreadInputs(input);
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
       assertSignalNotAborted(input.signal);
       this.stepsExecuted += 1;
@@ -610,23 +613,13 @@ export class KernelAgenticProvider implements ProviderPort {
         (toolCallId) => this.providerToolCallIdentities.readRegisteredProtocolId(toolCallId),
       );
       if (!response && this.delegated) throw new Error("Missing delegated results for synthesis");
-      if (response) {
-        await this.acknowledgeStagedThreadInputs(input);
-        return response;
-      }
+      if (response) return response;
     }
     return this.requestWithProviderRecovery(input, context, async (attemptContext) => {
       const attempt = { ...request, context: attemptContext };
-      const pending = context.phase === "synthesis"
+      return context.phase === "synthesis"
         ? generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
         : this.options.llmGateway.generateText(attempt);
-      try {
-        await this.acknowledgeStagedThreadInputs(input);
-      } catch (error) {
-        await pending.catch(() => undefined);
-        throw error;
-      }
-      return await pending;
     });
   }
 

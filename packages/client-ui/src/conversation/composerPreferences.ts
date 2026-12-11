@@ -14,7 +14,7 @@ const DEFAULT_PREFERENCES: ComposerPreferences = {
   plainTextComposer: true,
   showContextWindowUsage: false,
   sendShortcut: "enter",
-  followUpBehavior: "queue",
+  followUpBehavior: "steer",
 };
 
 export function readComposerPreferences(): ComposerPreferences {

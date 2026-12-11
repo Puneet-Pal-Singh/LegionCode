@@ -391,8 +391,15 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
   }
   async recordReceipt(input: ThreadInputScope & { itemId: string; expectedVersion: number; receipt: StoredThreadInput["receipt"]; state: StoredThreadInput["state"] }): Promise<ThreadInputMutation> {
     if (!input.receipt || input.receipt.status !== "conflict") throw corrupt("Only canonical lifecycle/admission may write input delivery receipts");
-    return this.change(input, (current) => current.version !== input.expectedVersion || current.receipt !== null ? null : ({ ...current,
-      state: input.state, receipt: input.receipt, version: current.version + 1 }));
+    return this.change(input, (current) => {
+      if (current.version !== input.expectedVersion || current.receipt !== null) return null;
+      if (input.state === "pending") {
+        if (current.state !== "consuming" || current.delivery !== "steer") return null;
+        return { ...current, delivery: "queue", state: "pending", targetTurnId: null,
+          targetRunAttemptId: null, version: current.version + 1 };
+      }
+      return { ...current, state: input.state, receipt: input.receipt, version: current.version + 1 };
+    });
   }
 
   reserveQueuedStart(input: LocalQueuedInputStart) {
@@ -577,7 +584,13 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     const state = this.state(scope); const latest = this.latest(scope);
     const rows = this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND delivery IN ('queue','steer') AND state IN ('pending','consuming') ORDER BY order_number LIMIT 501").all(scope.threadId) as Row[];
     if (rows.length > 500) throw corrupt("Local queue exceeds its public item bound");
-    const started = this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND json_extract(record_json,'$.receipt.status')='started' ORDER BY order_number DESC LIMIT 1").get(scope.threadId) as Row | undefined;
+    // Explicit Start can skip ahead. The most recently admitted run owns the
+    // continuation even when its message was queued before another one.
+    const started = this.database.prepare(`SELECT i.* FROM local_thread_inputs i
+      JOIN turn_admissions a ON a.thread_id=i.thread_id AND a.run_id=json_extract(i.record_json,'$.receipt.runId')
+      JOIN events e ON e.event_id=a.run_event_id
+      WHERE i.thread_id=? AND json_extract(i.record_json,'$.receipt.status')='started'
+      ORDER BY e.insertion_order DESC LIMIT 1`).get(scope.threadId) as Row | undefined;
     const lastStarted = started ? this.parseRow(started) : null;
     return ThreadInputQueueSnapshotSchema.parse({ threadId: scope.threadId, workspaceId: scope.workspaceId, revision: state?.revision ?? 0,
       paused: state?.paused === 1, pauseReason: state?.pause_reason ?? null, activeRunId: latest && !latest.terminal ? latest.admission.run.id : null,

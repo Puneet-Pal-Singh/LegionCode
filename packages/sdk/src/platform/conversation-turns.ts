@@ -1,4 +1,4 @@
-import { TurnIdSchema } from "@repo/platform-protocol";
+import { EventSequenceSchema, RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema } from "@repo/platform-protocol";
 
 /** Fields consumed by transcript grouping; callers retain their full message type. */
 export interface ConversationMessage {
@@ -15,6 +15,7 @@ export interface ConversationTurn<
   key: string;
   turnId?: string;
   userMessage?: TMessage;
+  steer?: { threadId: string; runAttemptId: string; acceptedSequence: number };
   assistantMessages?: TMessage[];
   userAtMs?: number;
   assistantAtMs?: number;
@@ -33,6 +34,7 @@ export function buildConversationTurns<TMessage extends ConversationMessage>(
         key: message.id,
         ...(canonicalTurnId ? { turnId: canonicalTurnId } : {}),
         userMessage: message,
+        steer: readSteerBoundary(message),
         userAtMs: messageAtMs,
       };
       turns.push(turn);
@@ -59,6 +61,20 @@ export function buildConversationTurns<TMessage extends ConversationMessage>(
     });
   }
   return turns;
+}
+
+/** A persisted steer is part of its original attempt, even after replay. */
+function readSteerBoundary(message: ConversationMessage) {
+  const identity = readMessageMetadata(message)?.canonicalIdentity;
+  if (!identity || typeof identity !== "object" || Array.isArray(identity)) return;
+  const fields = identity as Record<string, unknown>;
+  if (typeof fields.inputId !== "string" || !fields.inputId) return;
+  const sequence = EventSequenceSchema.safeParse(fields.acceptedSequence);
+  const thread = ThreadIdSchema.safeParse(fields.threadId);
+  const attempt = RunAttemptIdSchema.safeParse(fields.runAttemptId);
+  if (sequence.success && thread.success && attempt.success) {
+    return { acceptedSequence: sequence.data, threadId: thread.data, runAttemptId: attempt.data };
+  }
 }
 
 export function readCanonicalTurnId(
