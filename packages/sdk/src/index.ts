@@ -443,3 +443,6 @@ export {
 export { readChatImage } from "./platform/chat-image.js";
 
 export { loadCompletePickerInventory, loadManageProviderModelInventory, shouldLoadCompletePickerInventory, includeManagedPickerModels, assertProviderModelDiscoveryAvailable, PROVIDER_MODEL_CACHE_MAX_AGE_MS } from "./providers/model-inventory.js";
+export {
+  createHookDefinitionsClient, HookDefinitionsClientError, type HookDefinitionsClient,
+} from "./platform/hook-definitions.js";
