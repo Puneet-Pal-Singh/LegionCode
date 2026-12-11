@@ -148,6 +148,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
   }
 
   const FolderIcon = props.expanded ? FolderOpen : Folder;
+  const expanded = props.expanded || !props.onToggle;
 
   return (
     <section role="group" className="space-y-0.5" aria-label={props.label}>
@@ -233,66 +234,68 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
       </div>
       ) : null}
 
-      <AnimatePresence initial={false}>
-        {props.expanded || !props.onToggle ? (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.15 }} className="overflow-hidden">
-            <ul role="group" aria-label={`${props.label} threads`} className="space-y-0.5">
-              {props.entries.map(({ item, workspaceLabel }, offset) => {
-                const index = props.startIndex + offset;
-                const confirming = props.pendingArchiveId === item.selectionId;
-                const relativeTime = getRelativeTime(item.updatedAt);
-                const hasThreadActions = Boolean(
-                  props.archived
-                    ? props.onUnarchive
-                    : props.onPin || props.onUnpin || props.onArchive,
-                );
-                return (
-                  <ThreadSidebarRow
-                    key={item.selectionId}
-                    item={item}
-                    workspaceLabel={workspaceLabel}
-                    relativeTime={relativeTime}
-                    index={index}
-                    focusedIndex={props.focusedIndex}
-                    confirming={confirming}
-                    hasThreadActions={hasThreadActions}
-                    onFocus={props.onFocus}
-                    onKeyDown={props.onKeyDown}
-                    onSelect={props.onSelect}
-                    previewSelectionId={props.previewSelectionId}
-                    onPreviewOpen={props.onPreviewOpen}
-                    onPreviewClose={props.onPreviewClose}
-                    rowRefs={props.rowRefs}
-                    onPin={props.onPin}
-                    onUnpin={props.onUnpin}
-                    onArchive={props.onArchive}
-                    onUnarchive={props.onUnarchive}
-                    onRenameSession={props.onRenameSession}
-                    mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId)}
-                    pullRequestResult={props.pullRequestsBySessionId?.get(item.selectionId)}
-                    pullRequestUnavailableReason={props.pullRequestUnavailableReason}
-                    onVisibleSelectionChange={props.onVisibleSelectionChange}
-                    archived={props.archived}
-                    setPendingArchiveId={props.setPendingArchiveId}
-                    onConfirmArchive={props.onConfirmArchive}
-                    onCancelArchive={props.onCancelArchive}
-                  />
-                );
-              })}
-            </ul>
-            {props.hasMore ? (
-              <button
-                type="button"
-                onClick={props.onShowMore}
-                className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-300"
-              >
-                <span>Show more</span>
-                <ChevronDown size={13} aria-hidden="true" />
-              </button>
-            ) : null}
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
+      <div aria-hidden={!expanded || undefined} inert={!expanded}>
+        <AnimatePresence initial={false}>
+          {expanded ? (
+            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.15 }} className="overflow-hidden">
+              <ul role="group" aria-label={`${props.label} threads`} className="space-y-0.5">
+                {props.entries.map(({ item, workspaceLabel }, offset) => {
+                  const index = props.startIndex + offset;
+                  const confirming = props.pendingArchiveId === item.selectionId;
+                  const relativeTime = getRelativeTime(item.updatedAt);
+                  const hasThreadActions = Boolean(
+                    props.archived
+                      ? props.onUnarchive
+                      : props.onPin || props.onUnpin || props.onArchive,
+                  );
+                  return (
+                    <ThreadSidebarRow
+                      key={item.selectionId}
+                      item={item}
+                      workspaceLabel={workspaceLabel}
+                      relativeTime={relativeTime}
+                      index={index}
+                      focusedIndex={props.focusedIndex}
+                      confirming={confirming}
+                      hasThreadActions={hasThreadActions}
+                      onFocus={props.onFocus}
+                      onKeyDown={props.onKeyDown}
+                      onSelect={props.onSelect}
+                      previewSelectionId={props.previewSelectionId}
+                      onPreviewOpen={props.onPreviewOpen}
+                      onPreviewClose={props.onPreviewClose}
+                      rowRefs={props.rowRefs}
+                      onPin={props.onPin}
+                      onUnpin={props.onUnpin}
+                      onArchive={props.onArchive}
+                      onUnarchive={props.onUnarchive}
+                      onRenameSession={props.onRenameSession}
+                      mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId)}
+                      pullRequestResult={props.pullRequestsBySessionId?.get(item.selectionId)}
+                      pullRequestUnavailableReason={props.pullRequestUnavailableReason}
+                      onVisibleSelectionChange={props.onVisibleSelectionChange}
+                      archived={props.archived}
+                      setPendingArchiveId={props.setPendingArchiveId}
+                      onConfirmArchive={props.onConfirmArchive}
+                      onCancelArchive={props.onCancelArchive}
+                    />
+                  );
+                })}
+              </ul>
+              {props.hasMore ? (
+                <button
+                  type="button"
+                  onClick={props.onShowMore}
+                  className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-300"
+                >
+                  <span>Show more</span>
+                  <ChevronDown size={13} aria-hidden="true" />
+                </button>
+              ) : null}
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+      </div>
     </section>
   );
 }
