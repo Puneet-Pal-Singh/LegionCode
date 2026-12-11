@@ -15,11 +15,13 @@ import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
 interface CanonicalWorkflowSurfaceProps {
   projection: TurnWorkflowProjection;
+  activityStart?: number;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
 export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   projection,
+  activityStart = 0,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
@@ -29,8 +31,8 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const now = useWorkflowClock(Boolean(terminal));
   const showActivity = !terminal || expanded;
   const segments = useMemo(
-    () => showActivity ? groupToolActivity(projection.items, projection.turnDiff) : [],
-    [showActivity, projection.items, projection.turnDiff],
+    () => showActivity ? groupToolActivity(activityStart ? projection.items.slice(activityStart) : projection.items, projection.turnDiff) : [],
+    [showActivity, projection.items, projection.turnDiff, activityStart],
   );
   const duration = formatTurnDuration(
     projection.startedAt,

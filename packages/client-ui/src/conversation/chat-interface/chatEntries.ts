@@ -14,6 +14,7 @@ export type ChatInterfaceEntry =
       kind: "message";
       message: Message;
       projection?: LifecycleProjection;
+      precedingActivity?: LifecycleProjection["items"];
       editTargetTurnId?: string;
       editTargetTerminal?: boolean;
       editUnavailable?: boolean;
@@ -25,6 +26,7 @@ export type ChatInterfaceEntry =
       turnId: string;
       projection: LifecycleProjection;
       assistantMessage?: Message;
+      activityStart?: number;
       workflowHistory?: Extract<ChatInterfaceEntry, { kind: "workflow" }>[];
       historyStatus?: "revised" | "edited";
     };
@@ -64,6 +66,9 @@ export function buildChatEntries(
     assistants.push(...(turn.assistantMessages ?? []));
     assistantsByTurnId.set(turn.turnId, assistants);
   }
+  // Split only the displayed activity. The entire projection remains available
+  // to the single live indicator, final answer, approval and review owners.
+  const offsets = new Map<string, number>();
   const entriesByTurn = new Map<
     (typeof conversationTurns)[number],
     ChatInterfaceEntry[]
@@ -75,9 +80,21 @@ export function buildChatEntries(
       workflowAnchorByTurnId.has(turnId));
     const turnEntries: ChatInterfaceEntry[] = [];
     if (conversationTurn.userMessage) {
+      const boundary = conversationTurn.steer;
+      let precedingActivity: LifecycleProjection["items"] | undefined;
+      if (turnId && hasWorkflow && projection && boundary &&
+          projection.runtimeAttempt?.threadId === boundary.threadId &&
+          projection.runtimeAttempt.runAttemptId === boundary.runAttemptId) {
+        const from = offsets.get(turnId) ?? 0;
+        let to = from;
+        while (to < projection.items.length && projection.items[to]!.sequence < boundary.acceptedSequence) to++;
+        if (to > from) precedingActivity = projection.items.slice(from, to);
+        offsets.set(turnId, to);
+      }
       turnEntries.push({
         kind: "message",
         message: conversationTurn.userMessage,
+        ...(precedingActivity ? { precedingActivity } : {}),
         ...(projection ? { projection } : {}),
         ...(projection?.revisionOfTurnId ? { historyStatus: "edited" } : {}),
         ...(turnId && rootPromptByTurnId.get(turnId) !== conversationTurn.userMessage.id
@@ -99,6 +116,7 @@ export function buildChatEntries(
         key: `workflow:${turnId}`,
         turnId,
         projection,
+        activityStart: offsets.get(turnId),
         ...(assistantMessage ? { assistantMessage } : {}),
       });
       emittedWorkflowTurnIds.add(turnId);
