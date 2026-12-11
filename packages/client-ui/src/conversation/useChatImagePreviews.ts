@@ -10,6 +10,8 @@ export type ChatImageOriginalReader<Source extends ChatImagePreviewSource> = (
 ) => Promise<{ readonly bytes: Uint8Array<ArrayBuffer>; readonly mediaType: ChatMediaImageType }>;
 
 const PREVIEW_CONCURRENCY = 2;
+const PREVIEW_BYTES = 4 * 1024 * 1024;
+const IMAGE_SELECTOR = "[data-chat-image-source]";
 
 /** Transient presentation only. The injected reader authenticates immutable originals. */
 export function useChatImagePreviews<Source extends ChatImagePreviewSource>({
@@ -31,15 +33,37 @@ export function useChatImagePreviews<Source extends ChatImagePreviewSource>({
   } | null>(null);
 
   useEffect(() => {
+    setRead(null);
     if (scope.sources.length === 0) return;
     const controller = new AbortController();
     const urls = new Map<string, string>();
+    const sizes = new Map<string, number>();
+    const visible = new Map<Element, string>();
+    const pinned = new Map<Element, string>();
+    let retained = 0;
     const known = new Map(scope.sources.map((source) => [source.token, source]));
     const queued = new Set<string>();
     const failures = new Set<string>();
     const queue: Source[] = [];
     let active = true;
     let loading = 0;
+    // Keep visible thumbnails and the open viewer usable even if their
+    // originals exceed the budget. Evict older offscreen blobs first.
+    const trim = (): boolean => {
+      if (!observer || retained <= PREVIEW_BYTES) return false;
+      const keep = new Set([...visible.values(), ...pinned.values()]);
+      let changed = false;
+      for (const [token, url] of urls) {
+        if (retained <= PREVIEW_BYTES) break;
+        if (keep.has(token)) continue;
+        URL.revokeObjectURL(url);
+        retained -= sizes.get(token) ?? 0;
+        sizes.delete(token);
+        urls.delete(token);
+        changed = true;
+      }
+      return changed;
+    };
     const publish = () => {
       if (active)
         setRead({ scope, urls: new Map(urls), failed: failures.size > 0 });
@@ -47,6 +71,10 @@ export function useChatImagePreviews<Source extends ChatImagePreviewSource>({
     const pump = () => {
       while (active && loading < PREVIEW_CONCURRENCY && queue.length) {
         const source = queue.shift()!;
+        if (observer && ![...visible.values(), ...pinned.values()].includes(source.token)) {
+          queued.delete(source.token);
+          continue;
+        }
         loading += 1;
         void (async () => {
           try {
@@ -56,6 +84,9 @@ export function useChatImagePreviews<Source extends ChatImagePreviewSource>({
               source.token,
               URL.createObjectURL(new Blob([image.bytes], { type: image.mediaType })),
             );
+            sizes.set(source.token, image.bytes.byteLength);
+            retained += image.bytes.byteLength;
+            trim();
             publish();
           } catch {
             if (active && !controller.signal.aborted) {
@@ -63,6 +94,7 @@ export function useChatImagePreviews<Source extends ChatImagePreviewSource>({
               publish();
             }
           } finally {
+            queued.delete(source.token);
             loading -= 1;
             if (active) pump();
           }
@@ -77,33 +109,59 @@ export function useChatImagePreviews<Source extends ChatImagePreviewSource>({
       queue.push(source);
       pump();
     };
-    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
+    const observer: IntersectionObserver | null = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
       (entries) => {
-        for (const entry of entries)
-          if (entry.isIntersecting) enqueue(entry.target.getAttribute("data-chat-image-source"));
+        if (!active) return;
+        for (const entry of entries) {
+          const token = observed.get(entry.target);
+          if (entry.isIntersecting && token && entry.target.isConnected) {
+            visible.set(entry.target, token);
+            enqueue(token);
+          } else visible.delete(entry.target);
+        }
+        if (trim()) publish();
       },
       { rootMargin: "160px" },
     );
     const observed = new WeakMap<Element, string>();
-    const discover = () => {
-      for (const element of document.querySelectorAll("[data-chat-image-source]")) {
-        const token = element.getAttribute("data-chat-image-source");
-        if (!token || !known.has(token) || observed.get(element) === token) continue;
-        observed.set(element, token);
-        if (observer) {
-          observer.unobserve(element);
-          observer.observe(element);
-        } else enqueue(token);
+    const track = (element: Element) => {
+      const token = element.isConnected ? element.getAttribute("data-chat-image-source") : null;
+      if (token && known.has(token) && element.hasAttribute("data-chat-image-pinned")) pinned.set(element, token);
+      else pinned.delete(element);
+      if (token && observed.get(element) === token) return;
+      if (observed.delete(element)) {
+        observer?.unobserve(element);
+        visible.delete(element);
       }
+      if (!token || !known.has(token)) return;
+      observed.set(element, token);
+      if (observer) observer.observe(element);
+      else enqueue(token);
     };
-    const mutations = new MutationObserver(discover);
+    const discover = (node: Node) => {
+      if (!(node instanceof Element)) return;
+      if (node.matches(IMAGE_SELECTOR)) track(node);
+      for (const element of node.querySelectorAll(IMAGE_SELECTOR)) track(element);
+    };
+    // Streaming text can mutate the DOM hundreds of times per reply. Visit
+    // only the changed subtrees after the first discovery pass.
+    const mutations = new MutationObserver((changes) => {
+      for (const change of changes) {
+        if (change.type === "attributes" && change.target instanceof Element) track(change.target);
+        else {
+          change.removedNodes.forEach(discover);
+          change.addedNodes.forEach(discover);
+        }
+      }
+      if (trim()) publish();
+    });
     mutations.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-chat-image-source"],
+      attributeFilter: ["data-chat-image-source", "data-chat-image-pinned"],
     });
-    discover();
+    discover(document.body);
     return () => {
       active = false;
       controller.abort();

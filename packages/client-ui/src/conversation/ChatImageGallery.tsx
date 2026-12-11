@@ -55,6 +55,7 @@ export function ChatImageGallery({
             <figure
               key={image.id}
               data-chat-image-source={image.sourceId ?? image.id}
+              data-chat-image-pinned={index >= 0 ? "true" : undefined}
               title={label}
               className={cn("relative min-w-0 max-w-full", compact ? "size-7" : onRemove
                 ? "w-[clamp(64px,calc((100%_-_30px)/4),96px)]"
