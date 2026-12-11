@@ -8,6 +8,7 @@ import type { Thread, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 
 export interface DesktopComposerDraftValue {
   readonly input: string;
+  readonly goal?: string;
   readonly mcpTools?: LocalTurnConfiguration["mcpTools"];
   readonly harnessChoice?: { harnessId: string; modelId: string; effort?: string };
   readonly configuration: LocalTurnConfiguration;

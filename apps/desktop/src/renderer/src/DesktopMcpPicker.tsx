@@ -45,10 +45,11 @@ type Props = {
   onManage?: () => void;
   onInsert: (context: string) => void;
   showContent?: boolean;
+  scanWeb?: boolean;
   onClose: () => void;
 };
 
-export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose, onInsert, showContent }: Props) {
+export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose, onInsert, showContent, scanWeb }: Props) {
   const [content, setContent] = useState(Boolean(showContent));
   const dialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState(selection);
@@ -58,7 +59,7 @@ export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose
   const [error, setError] = useState("");
   const [scanned, setScanned] = useState(false);
   const [empty, setEmpty] = useState(false);
-  const [request, setRequest] = useState(0);
+  const [request, setRequest] = useState(scanWeb ? 1 : 0);
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();

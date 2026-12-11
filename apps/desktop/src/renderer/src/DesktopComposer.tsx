@@ -1,4 +1,5 @@
-import { DesktopMcpPicker, McpDraftChips, validateAttachments } from "./DesktopMcpPicker";
+import { ComposerCommandDialog, type ComposerPanel } from "./ComposerCommandDialog";
+import { loadMcpTools, DesktopMcpPicker, McpDraftChips, validateAttachments } from "./DesktopMcpPicker";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
@@ -66,6 +67,7 @@ export interface DesktopComposerProps {
   onStop?: () => Promise<void>;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
+  onSideChat?: () => void;
   onOpenToolSettings?: ChatInputBarProps["onOpenToolSettings"];
   onManageModels: () => void;
   harnesses?: readonly ModelPickerHarness[];
@@ -117,6 +119,7 @@ function ThreadComposer({
   onConnectProvider,
   onManageAgents,
   onOpenToolSettings,
+  onSideChat,
   onManageModels,
   harnesses,
   providerRevision,
@@ -133,7 +136,7 @@ function ThreadComposer({
   useLayoutEffect(() => {
     if (recoveredPrompt) {
       updateDraft((current) => current.input === recoveredPrompt.prompt
-        ? { ...current, input: "", mcpTools: undefined }
+        ? { ...current, input: "", mcpTools: undefined, configuration: { ...current.configuration, contextAction: undefined } }
         : current);
     }
   }, [recoveredPrompt, updateDraft]);
@@ -218,16 +221,50 @@ function ThreadComposer({
     ? "Image attachments are unavailable in the current Desktop runtime."
     : "Select a model that supports images to send these attachments.";
   const localChoice = draft.value.harnessChoice;
-  const [pickingTools, setPickingTools] = useState(false);
+  const [pickingTools, setPickingTools] = useState<"tools" | "content" | "web" | false>(false);
+  const [modelRequest, requestModel] = useState(0);
+  const [panel, setPanel] = useState<ComposerPanel>();
+  const goal = draft.value.goal;
+  const contextAction = configuration.contextAction;
+  function changeContext(action?: LocalTurnConfiguration["contextAction"]) {
+    updateDraft(current => ({ ...current, configurationTouched: true,
+      configuration: { ...current.configuration, contextAction: action } }));
+  }
+  function changeGoal(value: string) {
+    updateDraft(current => ({ ...current, goal: value || undefined }));
+    setPanel(undefined);
+  }
   const build = !localChoice && configuration.mode === "build";
   const attached = build ? (pendingConfiguration ? pendingConfiguration.mcpTools : draft.value.mcpTools) : undefined;
-  const openPicker = !localChoice && !configurationLocked && !submitting ? () => setPickingTools(true) : undefined;
+  const openPicker = !localChoice && !configurationLocked && !submitting ? () => setPickingTools("tools") : undefined;
   const selectTools = (mcpTools: LocalTurnConfiguration["mcpTools"]) => {
     updateDraft(current => ({ ...current, mcpTools }));
     setPickingTools(false);
     setError(null);
   };
   const hasBrowserChips = browserDraft?.entries.some(entry => entry.kind === "browser");
+  const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
+  if (!configurationLocked && !submitting) {
+    if (showNativeRoute) commands.push({ name: "model", description: "Choose the model for this chat", run: () => requestModel(n => n + 1) });
+    if (onSideChat && !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached && !goal &&
+        !contextAction && /^\s*\/[\w-]*\s*$/.test(input)) {
+      commands.push({ name: "side", description: "Start a separate chat in this workspace", run: onSideChat },
+        { name: "btw", description: "Start a side chat", run: onSideChat });
+    }
+    if (!localChoice && threadId) commands.push(
+      { name: "clear", description: "Start fresh on your next message and keep earlier messages visible", run: () => changeContext("clear") },
+      { name: "compact", description: "Condense earlier context for your next message", run: () => changeContext("compact") },
+      { name: "goal", description: "Pin a goal to messages in this task", run: () => setPanel("goal") },
+    );
+    if (openPicker) commands.push(
+      { name: "prompts", description: "Preview MCP prompts and resources", run: () => setPickingTools("content") },
+      { name: "webmcp", description: "Find tools in open browser tabs", run: () => setPickingTools("web") },
+    );
+  }
+  commands.push(
+    { name: "feedback", description: "Draft feedback to copy and share", run: () => setPanel("feedback") },
+    { name: "usage-limits", description: "Show reported usage and context limits", run: () => setPanel("usage") },
+  );
   const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
   const localExecutionNotice = localChoice ? "Local harness execution is unavailable in this build." : undefined;
@@ -258,7 +295,11 @@ function ThreadComposer({
           onOpen={modelPicker.error ? onConnectProvider : undefined}
         />
       ) : null}
+      {panel && <ComposerCommandDialog panel={panel} goal={goal} budget={contextBudget} usage={usage}
+        onSetGoal={changeGoal} onClose={() => setPanel(undefined)} />}
       {pickingTools && openPicker && <DesktopMcpPicker
+        showContent={pickingTools === "content"}
+        scanWeb={pickingTools === "web"}
         selection={attached}
         build={build}
         onChange={selectTools}
@@ -273,12 +314,23 @@ function ThreadComposer({
         } : undefined}
       />}
       <ChatInputBar
+        composerCommands={commands}
+        loadMcpTools={build && openPicker ? loadMcpTools : undefined}
+        onAttachMcpTool={build && openPicker ? ref => {
+          if (attached?.some(t => t.revision === ref.revision && t.tool === ref.tool)) return;
+          if (attached && attached.length >= 32) return setError("Remove a tool before attaching more than 32.");
+          selectTools([...(attached ?? []), ref]);
+        } : undefined}
         onOpenMcp={openPicker}
         onOpenToolSettings={localChoice ? undefined : onOpenToolSettings}
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
         hasDraftContent={Boolean(hasBrowserChips || attached?.length)}
-        draftContext={hasBrowserChips || attached ? <>
+        draftContext={hasBrowserChips || attached || contextAction || goal ? <>
+          {contextAction && <button className="m-1 rounded-md bg-white/10 px-2 py-1 text-xs" disabled={configurationLocked || submitting}
+            onClick={() => changeContext()}>{contextAction === "clear" ? "Fresh context" : "Compact context"} on send ×</button>}
+          {goal && <button className="m-1 max-w-[90%] truncate rounded-md bg-white/10 px-2 py-1 text-xs"
+            title={goal} disabled={configurationLocked || submitting} onClick={() => setPanel("goal")}>Goal · {goal}</button>}
           {hasBrowserChips && <DesktopBrowserDraftChips draft={browserDraft} />}
           {attached && <McpDraftChips selection={attached} onOpen={openPicker} onChange={openPicker ? selectTools : undefined} />}
         </> : undefined}
@@ -288,9 +340,6 @@ function ThreadComposer({
         viewActive={viewActive}
         {...mentions}
         loadSkills={!localChoice && client && workspaceId && grantedAt ? loadSkills : undefined}
-        placeholder={!localChoice && workspaceId && grantedAt && configuration.mode === "build"
-          ? "Ask LegionCode anything, @ for files, $ for skills"
-          : undefined}
         onFileMentionQueryChange={setMentionQuery}
         layout={layout}
         sessionId={threadId ?? inputDomId}
@@ -352,6 +401,7 @@ function ThreadComposer({
             ? undefined
             : (onModelSwitchWarning) => (
               <DesktopModelPicker
+                openRequest={modelRequest}
                 controls={modelPicker}
                 selectionOverride={pendingSelection ?? undefined}
                 disabled={configurationLocked}
@@ -418,7 +468,7 @@ function ThreadComposer({
             const message = !prompt.trim() && attached?.length && !annotations.length && !images?.length
               ? "Use the attached MCP tools. Ask for any missing details before calling them." : prompt;
             const accepted = await onSubmit(
-              desktopDraftPrompt(message, annotations),
+              desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + message : message, annotations),
               pendingConfiguration ?? {
                 ...configuration,
                 ...(attached ? { mcpTools: attached } : {}),
@@ -432,6 +482,7 @@ function ThreadComposer({
                 ...current,
                 input: current.input === prompt ? "" : current.input,
                 mcpTools: current.mcpTools === draft.value.mcpTools ? undefined : current.mcpTools,
+                configuration: { ...current.configuration, contextAction: undefined },
               }));
               browserDraft?.remove(annotations.map(({ id }) => id));
             }

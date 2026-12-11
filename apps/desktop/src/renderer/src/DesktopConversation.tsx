@@ -44,6 +44,7 @@ interface Props {
   environmentId: string | null;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
+  onSideChat?: () => void;
   onOpenToolSettings?: DesktopComposerProps["onOpenToolSettings"];
   onManageModels: () => void;
   harnesses?: readonly ModelPickerHarness[];
@@ -89,6 +90,7 @@ function SelectedConversation({
   onConnectProvider,
   onManageAgents,
   onOpenToolSettings,
+  onSideChat,
   onManageModels,
   harnesses,
   providerRevision,
@@ -191,7 +193,7 @@ function SelectedConversation({
             ? "Load the latest saved conversation before changing projects."
             : undefined);
   const projectChangeReason = workspaceControlsReason ??
-    (draft.value.input.length > 0 || imageDraft.attachments.length > 0
+    (draft.value.input.length > 0 || draft.value.mcpTools !== undefined || draft.value.configuration.contextAction || draft.value.goal || imageDraft.attachments.length > 0
       ? "Send or clear your draft before changing projects."
       : undefined);
   const projectChoice = useRef({ reason: projectChangeReason, onProjectClick });
@@ -383,6 +385,7 @@ function SelectedConversation({
               }
               onConnectProvider={onConnectProvider}
               onManageAgents={onManageAgents}
+              onSideChat={onSideChat}
               onOpenToolSettings={onOpenToolSettings}
               onManageModels={onManageModels}
               harnesses={harnesses}

@@ -1138,6 +1138,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               execution={workspaceAvailability.execution}
               onConnectProvider={() => setSettingsTarget("connect")}
               onManageAgents={() => setSettingsTarget("agents")}
+              onSideChat={() => startNewTask()}
               onOpenToolSettings={setSettingsTarget}
               onManageModels={() => setSettingsTarget("manage-models-only")}
               harnesses={pickerHarnesses}
