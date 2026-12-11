@@ -1,9 +1,9 @@
+import { DesktopEntireSettings } from "./DesktopEntireSettings";
 import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
 import { restoreBrowserPreferences } from "./browserPreferences";
 import {
   SharedSettingsDialog,
   ComposerSettingsSection,
-  HooksSettingsView,
   updateComposerPreferences,
   useComposerPreferences,
   HarnessConnectionSettings,
@@ -143,7 +143,7 @@ export function DesktopSettingsDialog({
             />
           }
           hooksContent={
-            <HooksSettingsView unavailableReason="Hook definition management is not available in this local environment. No hook has been enabled or executed by these settings." />
+            <DesktopEntireSettings key={harnessKey} scope={currentHarnessScope} />
           }
         />
       )}
