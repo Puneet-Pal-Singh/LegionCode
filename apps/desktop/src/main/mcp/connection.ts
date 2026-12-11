@@ -1,4 +1,5 @@
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { boundedMcpFetch } from "@legioncode/execution-engine/runtime/mcp/BoundedMcpFetch";
 import { tmpdir } from "node:os";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -63,22 +64,7 @@ function connectOptions(config: Configuration, signal: AbortSignal) {
   for (const value of url.searchParams.values()) secrets.add(value);
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: { headers: values(config.headers) },
-    fetch: async (input, init) => {
-      const response = await fetch(input, {
-        ...init, redirect: "error",
-        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-      });
-      if (!response.body) return response;
-      let bytes = 0;
-      const body = response.body.pipeThrough(new TransformStream({
-        transform(chunk: Uint8Array, controller) {
-          bytes += chunk.length;
-          if (bytes > 1024 * 1024) throw new Error("Oversized MCP response");
-          controller.enqueue(chunk);
-        },
-      }));
-      return new Response(body, response);
-    },
+    fetch: (input, init) => boundedMcpFetch(input, init, signal, 1024 * 1024),
   });
   return { transport, redact };
 }
