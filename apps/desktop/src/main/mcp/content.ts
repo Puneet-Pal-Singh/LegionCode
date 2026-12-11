@@ -78,7 +78,7 @@ export async function browseContent(client: Client, signal: AbortSignal, redact:
   } else {
     const uri = item.kind === "template" ? new UriTemplate(item.id).expand(args) : item.id;
     const result = await client.readResource({ uri }, options);
-    text = result.contents.flatMap(r => typeof r.text === "string" ? [r.text] : []).join("\n\n");
+    text = result.contents.flatMap(r => "text" in r && typeof r.text === "string" ? [r.text] : []).join("\n\n");
   }
   if (!text.trim()) throw new McpProblem("No text returned. Only text can be added to your draft.");
   const safe = redact(text);
