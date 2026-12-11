@@ -12,7 +12,7 @@ export interface ComposerPreferences {
 
 const DEFAULT_PREFERENCES: ComposerPreferences = {
   plainTextComposer: true,
-  showContextWindowUsage: true,
+  showContextWindowUsage: false,
   sendShortcut: "enter",
   followUpBehavior: "queue",
 };

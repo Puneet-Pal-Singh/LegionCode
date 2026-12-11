@@ -226,6 +226,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     project={{ label: projectName ?? "Choose project", onOpen: openPicker,
       unavailableReason: !binding ? "Connect your hosted account to choose a project."
         : sessions.pendingCreation ? "Confirm the pending task before changing projects." : undefined }}
+    localMachine={{ name: build.machineName, platformLabel: build.platform === "darwin" ? "This Mac" : "This computer" }}
     placement="cloud" placementOptions={[{ value: "local" }, { value: "cloud" }]}
     onPlacementChange={onPlacementChange}
     disabledReason={!active ? "This view is not active." : undefined} />;

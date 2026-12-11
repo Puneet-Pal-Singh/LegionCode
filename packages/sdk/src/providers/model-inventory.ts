@@ -66,9 +66,10 @@ async function loadInventory<Page extends InventoryPage>(input: {
 /** Existing complete-picker behavior, including its 20-page bound. */
 export function loadCompletePickerInventory<Page extends InventoryPage>(input: {
   providerId: string;
+  limit?: number;
   loadPage(query: BYOKDiscoveredProviderModelsQuery): Promise<Page>;
 }): Promise<Page> {
-  return loadInventory({ ...input, surface: "picker", limit: COMPLETE_PICKER_PAGE_LIMIT,
+  return loadInventory({ ...input, surface: "picker", limit: input.limit ?? COMPLETE_PICKER_PAGE_LIMIT,
     maxPages: COMPLETE_PICKER_MAX_PAGES, duplicatePolicy: "last" });
 }
 

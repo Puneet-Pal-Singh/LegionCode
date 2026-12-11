@@ -210,6 +210,8 @@ function ThreadComposer({
     ? "Image attachments are unavailable in the current Desktop runtime."
     : "Select a model that supports images to send these attachments.";
   const localChoice = draft.value.harnessChoice;
+  const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
+    Boolean(requestedReasoning && selectedEffort === undefined);
   const localExecutionNotice = localChoice ? "Local harness execution is unavailable in this build." : undefined;
   const delegation = parseLocalSubagents(input);
   const capability = showNativeRoute && !localChoice ? configurationOptions?.subagents : undefined;
@@ -250,7 +252,8 @@ function ThreadComposer({
           ? "This permission level is unavailable in the current environment."
           : undefined) ??
     (submitting ? "Confirming message delivery…" : undefined) ??
-    (pendingSelection ? undefined : modelPicker.unavailableReason);
+    (pendingSelection ? undefined : modelPicker.unavailableReason) ??
+    (reasoningNeedsConfirmation ? "Confirm the reasoning effort for this model before sending." : undefined);
 
   return (
     <div>
@@ -281,7 +284,6 @@ function ThreadComposer({
           setError(null);
         }}
         mode={configuration.mode}
-        compactPlanMode
         permissionEnvironment="local"
         availableModes={configurationOptions?.modes ?? []}
         onModeChange={
@@ -366,8 +368,17 @@ function ThreadComposer({
           </div>
         ) : localExecutionNotice ? <p role="status" className="mt-2 text-sm text-zinc-400">{localExecutionNotice} <button type="button" className="underline" onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>Use LegionCode</button></p> : pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
-        ) : !pendingConfiguration && requestedReasoning && !selectedEffort && reasoningKey ? (
-          <p role="status" className="mt-2 text-xs text-zinc-400">Reasoning is Default for this model.</p>
+        ) : reasoningNeedsConfirmation ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+            <span role="status">Choose a reasoning setting for the selected model.</span>
+            <button type="button" className="rounded text-zinc-200 underline"
+              disabled={configurationLocked || modelPicker.saving}
+              onClick={() => updateDraft(current => current.reasoning === requestedReasoning
+                ? { ...current, configurationTouched: true, reasoning: undefined }
+                : current)}>
+              Use Default
+            </button>
+          </div>
         ) : undefined}
         isLoading={busy}
         canStop={busy && Boolean(onStop) && !stopping}

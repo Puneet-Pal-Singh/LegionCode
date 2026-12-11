@@ -52,6 +52,7 @@ interface Props {
   workspaceGrantAt: string;
   fileAvailability: { available: true } | { available: false; reason: string };
   projectName?: string;
+  localMachine: import("@legioncode/client-ui").ComposerWorkspaceBarProps["localMachine"];
   onProjectClick?: () => void;
   projectChangeUnavailableReason?: string;
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
@@ -97,6 +98,7 @@ function SelectedConversation({
   onLatestReviewTurn,
   onAdmissionConfirmed,
   projectName,
+  localMachine,
   onProjectClick,
   projectChangeUnavailableReason,
   draftHandoff,
@@ -235,6 +237,10 @@ function SelectedConversation({
     scrollRef, historyNavigation: conversation.historyNavigation });
   const showHeroComposer = !conversation.initialLoading &&
     !conversation.hasNewerPages && !conversation.firstPage && entries.length === 0;
+  const recovery = conversation.historyError || conversation.deliveryError ? {
+    label: conversation.deliveryError ? "Check message delivery" : "Retry loading chat",
+    retry: conversation.reload,
+  } : undefined;
   const unavailableArtifact = async (): Promise<never> => {
     throw new Error("This environment does not provide this saved artifact.");
   };
@@ -252,7 +258,7 @@ function SelectedConversation({
       placeholderError={
         conversation.historyError
           ? {
-              message: conversation.historyError,
+              message: "Saved chat could not be loaded.",
               remediation: "Reload saved history to continue.",
               actionLabel: "Reload saved history",
               onOpen: conversation.reload,
@@ -281,17 +287,9 @@ function SelectedConversation({
               <ClientShellLoading label="Reading saved conversation…" />
             </div>
           ) : null}
-          {showHeroComposer && conversation.historyError ? (
+          {!showHeroComposer && conversation.deliveryError ? (
             <ChatErrorNotice
-              message={conversation.historyError}
-              remediation="Your draft has been kept. Reload saved history before sending."
-              actionLabel="Reload saved history"
-              onOpen={conversation.reload}
-            />
-          ) : null}
-          {conversation.deliveryError ? (
-            <ChatErrorNotice
-              message={conversation.deliveryError}
+              message="Message delivery could not be confirmed."
               remediation="Your draft has been kept. Read saved history to confirm delivery before changing it."
               actionLabel="Reload saved history"
               onOpen={conversation.reload}
@@ -342,6 +340,7 @@ function SelectedConversation({
             <DesktopComposer
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar
+                  localMachine={localMachine}
                   active={active}
                   onPlacementChange={onPlacementChange}
                   scopeKey={`${thread.workspaceId}:${workspaceGrantAt}:${thread.id}`}
@@ -349,6 +348,7 @@ function SelectedConversation({
                   onChooseProject={onProjectClick ? chooseProject : undefined}
                   projectUnavailableReason={projectChangeReason}
                   disabledReason={workspaceControlsReason}
+                  recovery={recovery}
                 />
               ) : undefined}
               layout={layout}
@@ -447,7 +447,7 @@ function SelectedConversation({
               ? "readable"
               : "empty"
       }
-      hydrationError={conversation.historyError}
+      hydrationError={null}
       retryHydration={conversation.reload}
       messageMetadataById={{}}
       modeLabel={

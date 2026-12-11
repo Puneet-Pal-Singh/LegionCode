@@ -11,7 +11,6 @@ import {
   ProviderClientOperationError,
   loadCompletePickerInventory,
   loadManageProviderModelInventory,
-  shouldLoadCompletePickerInventory,
   includeManagedPickerModels,
   type AppServerClient,
 } from "@legioncode/sdk";
@@ -24,7 +23,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 export type DesktopModelPickerClient = Pick<
   AppServerClient,
   | "getWorkspaceGrant"
-  | "readProviderPreferences"
+  | "getLocalModelVisibility"
   | "getProviderCatalog"
   | "getProviderModels"
   | "refreshProviderModels"
@@ -61,7 +60,7 @@ const DESKTOP_PROVIDER_POLICY = createProviderProductPolicy("production");
 async function loadDesktopPickerInventory(
   client: DesktopModelPickerClient,
   providerId: string,
-  visibleIds: ReadonlySet<string>,
+  visibleIds: ReadonlySet<string> | undefined,
   selectedModelId: string | undefined,
   assertCurrent: () => void,
 ) {
@@ -72,17 +71,13 @@ async function loadDesktopPickerInventory(
     assertProviderModelDiscoveryAvailable(page);
     return page;
   };
-  const complete = shouldLoadCompletePickerInventory({
-    providerId, view: "all", surface: "picker", append: false,
-  });
-  const page = complete
-    ? await loadCompletePickerInventory({ providerId, loadPage })
-    : await loadPage({ view: "popular", surface: "picker", limit: 50 });
-  const missingMetadata = [...visibleIds, ...(selectedModelId ? [selectedModelId] : [])]
-    .some((id) => !page.models.some((model) => model.id === id));
-  const managed = missingMetadata
-    ? await loadManageProviderModelInventory({ providerId, loadPage }) : null;
-  return { ...page, models: includeManagedPickerModels(page.models, managed?.models ?? [], visibleIds, selectedModelId) };
+  const page = await loadCompletePickerInventory({ providerId, limit: 200, loadPage });
+  const discoveredIds = new Set(page.models.map((model) => model.id));
+  const managedIds = [...(visibleIds ?? []), ...(selectedModelId ? [selectedModelId] : [])];
+  if (managedIds.every((id) => discoveredIds.has(id))) return page;
+  const managed = await loadManageProviderModelInventory({ providerId, limit: 200, loadPage });
+  const available = managed.models.filter((model) => (model.availability ?? "available") === "available");
+  return { ...page, models: includeManagedPickerModels(page.models, available, visibleIds, selectedModelId) };
 }
 
 /** Local SDK routing plus protected credential-status metadata; no provider secrets or hosted state. */
@@ -132,12 +127,12 @@ export function useDesktopModelPicker(
           ) throw new Error("Workspace scope changed");
           if (!active || activeScope.current !== scope)
             throw new Error("Provider scope changed");
-          return currentClient.readProviderPreferences(undefined, {
+          return currentClient.getLocalModelVisibility({
             workspaceId: grant.workspaceId,
             grantedAt: grant.grantedAt,
           });
         })
-      : Promise.resolve(null);
+      : currentClient.getLocalModelVisibility();
     void Promise.all([
       currentClient.getProviderCatalog(),
       currentClient.getProviderSelection(),
@@ -162,9 +157,9 @@ export function useDesktopModelPicker(
         };
         const inventories = await Promise.allSettled(
           credentials.map(async ({ providerId }) => {
-            const visibleIds = new Set(preferences?.visibleModelIds[providerId] ?? []);
-            const selectedModelId = selection?.providerId === providerId ? selection.modelId : undefined;
-            const page = await loadDesktopPickerInventory(currentClient, providerId, visibleIds, selectedModelId, assertReadCurrent);
+            const visibleIds = preferences[providerId] ? new Set(preferences[providerId]) : undefined;
+            const selectedModel = selection?.providerId === providerId ? selection.modelId : undefined;
+            const page = await loadDesktopPickerInventory(currentClient, providerId, visibleIds, selectedModel, assertReadCurrent);
             return [providerId, page] as const;
           }),
         );
@@ -189,7 +184,7 @@ export function useDesktopModelPicker(
             providerErrors,
             selection,
             visibleModelIds: Object.fromEntries(
-              Object.entries(preferences?.visibleModelIds ?? {}).map(
+              Object.entries(preferences).map(
                 ([providerId, ids]) => [providerId, new Set(ids)],
               ),
             ),
@@ -279,7 +274,7 @@ export function useDesktopModelPicker(
         assertReadCurrent();
       } else if (!previous?.page.hasMore || !previous.page.nextCursor) return reading.models[providerId] ?? [];
       const page = refresh
-        ? await loadDesktopPickerInventory(currentClient, providerId, reading.visibleModelIds[providerId] ?? new Set(),
+        ? await loadDesktopPickerInventory(currentClient, providerId, reading.visibleModelIds[providerId],
             reading.selection?.providerId === providerId ? reading.selection.modelId : undefined, assertReadCurrent)
         : await currentClient.getProviderModels(providerId, undefined, {
             view: previous?.view ?? "popular", surface: "picker", limit: previous?.page.limit ?? 50,
@@ -412,6 +407,7 @@ export function DesktopModelPicker({
       harnessChoice={harnessChoice} onHarnessChoice={onHarnessChoice}
       catalog={current?.catalog ?? []}
       credentials={current?.credentials ?? []}
+      hasSavedProviders={Boolean(current?.savedProviderIds.size)}
       providerModels={current?.models ?? {}}
       visibleModelIds={current?.visibleModelIds ?? {}}
       selectedProviderId={selection?.providerId ?? null}

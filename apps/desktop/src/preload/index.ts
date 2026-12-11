@@ -62,6 +62,7 @@ const BuildInfoSchema = z
       "arm", "arm64", "ia32", "loong64", "mips", "mipsel", "ppc64", "riscv64", "s390x", "x64",
     ]),
     packaged: z.boolean(),
+    machineName: z.string().min(1).max(255),
   })
   .strict();
 

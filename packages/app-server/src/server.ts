@@ -5,7 +5,7 @@ export type { HarnessOperations } from "./harness/HarnessOperations.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
-import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult } from "./protocol.js";
+import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult, LocalWorkspaceWorktreesParams, LocalWorkspaceWorktreesResult } from "./protocol.js";
 import type { LocalWorkspaceFileMentionsParams, LocalWorkspaceFileMentionsResult } from "./protocol.js";
 import type { ChatImageReadParams, ChatImageReadResult } from "./protocol.js";
 import type { LocalTurnStartParams, LocalTurnInterruptParams, LocalThreadHistoryParams, LocalThreadHistoryResult, CheckoutListFilesResult, CheckoutReadFileResult } from "./protocol.js";
@@ -81,6 +81,7 @@ export type AppServerComposition = {
     status(params: LocalWorkspaceGitStatusParams): Promise<GitStatusResponse>;
     comparisonRefs?(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]): Promise<LocalWorkspaceGitComparisonRefsResult>;
     diff(params: LocalWorkspaceGitDiffParams): Promise<DiffContent>;
+    listWorktrees?(params: LocalWorkspaceWorktreesParams): Promise<LocalWorkspaceWorktreesResult>;
   };
   localChatMediaService?: {
     readImage(params: ChatImageReadParams): Promise<ChatImageReadResult>;
@@ -126,6 +127,8 @@ export type AppServerComposition = {
   localProviderPreferenceService?: {
     read(runId: string | undefined, scope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
     update(runId: string | undefined, request: BYOKPreferencesUpdateRequest, scope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
+    readModelVisibility(scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
+    setProviderVisibleModels(providerId: string, modelIds: string[], scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
   };
   hostedProviderPreferenceService?: {
     read(runId: string | undefined): Promise<BYOKPreference>;
@@ -686,6 +689,7 @@ async function dispatch(
           environmentId: composition.environmentId,
           localWorkspaceFilesAvailable: Boolean(composition.localWorkspaceFilesService),
           localWorkspaceGitReadsAvailable: Boolean(composition.localWorkspaceGitReadsService),
+          localWorkspaceWorktreesAvailable: Boolean(composition.localWorkspaceGitReadsService?.listWorktrees),
           localTurnExecutionAvailable: Boolean(composition.localTurnService),
           localFolderPlanAvailable: composition.localTurnService?.supportsFolderPlan?.(),
           localTurnConfiguration: composition.localTurnService?.getConfigurationOptions(),
@@ -756,6 +760,13 @@ async function dispatch(
       const navigation = await composition.workspaceService.listProjects(threads.map((thread) => thread.workspaceId));
       const visible = new Set(navigation.projects.map((project) => project.workspaceId));
       return { ...navigation, threads: threads.filter((thread) => visible.has(thread.workspaceId)) };
+    }
+    case "workspace/localWorktrees": {
+      const reads = composition.localWorkspaceGitReadsService;
+      if (composition.environment !== "local" || !reads?.listWorktrees) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local worktree inventory is unavailable");
+      }
+      return reads.listWorktrees(request.params);
     }
     case "workspace/forgetLocalProject": {
       if (composition.environment !== "local" || !composition.workspaceService) {
@@ -896,6 +907,15 @@ async function dispatch(
       }
       if (!composition.hostedProviderPreferenceService) throw new Error("unsupported");
       return composition.hostedProviderPreferenceService.update(request.params.runId, request.params.request);
+    }
+    case "provider/local-model-visibility/read": {
+      if (composition.environment !== "local" || !composition.localProviderPreferenceService) throw new Error("unsupported");
+      return composition.localProviderPreferenceService.readModelVisibility(request.params.localScope);
+    }
+    case "provider/local-model-visibility/set": {
+      if (composition.environment !== "local" || !composition.localProviderPreferenceService) throw new Error("unsupported");
+      const { providerId, modelIds, localScope } = request.params;
+      return composition.localProviderPreferenceService.setProviderVisibleModels(providerId, modelIds, localScope);
     }
     case "provider/resolve": {
       if (composition.environment === "local") throw new Error("unsupported");

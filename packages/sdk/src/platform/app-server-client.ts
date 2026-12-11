@@ -26,6 +26,8 @@ import {
   type LocalWorkspaceListFilesParams,
   type LocalWorkspaceListFilesResult,
   type LocalWorkspaceReadFileParams,
+  type LocalWorkspaceWorktreesParams,
+  type LocalWorkspaceWorktreesResult,
   LocalTurnStartParamsSchema,
   LocalTurnInterruptParamsSchema,
   LocalThreadHistoryParamsSchema,
@@ -286,6 +288,7 @@ export type AppServerClient = {
   readWorkspaceFile(params: LocalWorkspaceReadFileParams): Promise<CheckoutReadFileResult>;
   getWorkspaceGrant(): Promise<LocalWorkspaceGrant | null>;
   listLocalWorkspaceProjects(): Promise<LocalWorkspaceProjectsResponse>;
+  listLocalWorkspaceWorktrees(params: LocalWorkspaceWorktreesParams): Promise<LocalWorkspaceWorktreesResult>;
   forgetLocalWorkspaceProject(workspaceId: WorkspaceId): Promise<void>;
   grantWorkspace(source: WorkspaceGrantSource): Promise<LocalWorkspaceGrant>;
   listWorkspaceGrants(): Promise<LocalWorkspaceGrant[]>;
@@ -314,6 +317,8 @@ export type AppServerClient = {
   validateProviderCredential(runId: string | undefined, credentialId: string, request: BYOKCredentialValidateRequest): Promise<BYOKCredentialValidateResponse>;
   readProviderPreferences(runId?: string, localScope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
   updateProviderPreferences(runId: string | undefined, request: BYOKPreferencesUpdateRequest, localScope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
+  getLocalModelVisibility(scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
+  setLocalProviderVisibleModels(providerId: string, modelIds: string[], scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
   resolveProviderPreferences(runId: string | undefined, request: BYOKResolveRequest): Promise<BYOKResolution>;
   getProviderSelection(): Promise<ProviderSelection | null>;
   selectProvider(providerId: string, modelId: string): Promise<ProviderSelection>;
@@ -621,6 +626,9 @@ export function createAppServerClient(
     listLocalWorkspaceProjects: async () => request(options, {
       method: "workspace/localProjects", params: {},
     }, AppServerResultSchemas["workspace/localProjects"]),
+    listLocalWorkspaceWorktrees: async (params) => request(options, {
+      method: "workspace/localWorktrees", params,
+    }, AppServerResultSchemas["workspace/localWorktrees"]),
     forgetLocalWorkspaceProject: async (workspaceId) => {
       await request(options, { method: "workspace/forgetLocalProject", params: { workspaceId } }, AppServerResultSchemas["workspace/forgetLocalProject"]);
     },
@@ -727,6 +735,14 @@ export function createAppServerClient(
     validateProviderCredential: async (runId, credentialId, payload) => request(options, { method: "provider/credentials/validate", params: { ...(runId === undefined ? {} : { runId: RunIdSchema.parse(runId) }), credentialId, request: payload } }, AppServerResultSchemas["provider/credentials/validate"]),
     readProviderPreferences: async (runId, localScope) => request(options, { method: "provider/preferences/read", params: { ...(runId === undefined ? {} : { runId: RunIdSchema.parse(runId) }), ...(localScope === undefined ? {} : { localScope: LocalProviderPreferenceScopeSchema.parse(localScope) }) } }, AppServerResultSchemas["provider/preferences/read"]),
     updateProviderPreferences: async (runId, payload, localScope) => request(options, { method: "provider/preferences/update", params: { ...(runId === undefined ? {} : { runId: RunIdSchema.parse(runId) }), ...(localScope === undefined ? {} : { localScope: LocalProviderPreferenceScopeSchema.parse(localScope) }), request: payload } }, AppServerResultSchemas["provider/preferences/update"]),
+    getLocalModelVisibility: async (scope) => request(options, {
+      method: "provider/local-model-visibility/read",
+      params: scope === undefined ? {} : { localScope: LocalProviderPreferenceScopeSchema.parse(scope) },
+    }, AppServerResultSchemas["provider/local-model-visibility/read"]),
+    setLocalProviderVisibleModels: async (providerId, modelIds, scope) => request(options, {
+      method: "provider/local-model-visibility/set",
+      params: { providerId, modelIds, ...(scope === undefined ? {} : { localScope: LocalProviderPreferenceScopeSchema.parse(scope) }) },
+    }, AppServerResultSchemas["provider/local-model-visibility/set"]),
     resolveProviderPreferences: async (runId, payload) => request(options, { method: "provider/resolve", params: { ...(runId === undefined ? {} : { runId: RunIdSchema.parse(runId) }), request: payload } }, AppServerResultSchemas["provider/resolve"]),
     getProviderSelection: async () => {
       const result = await request(options, { method: "provider/current", params: {} }, AppServerResultSchemas["provider/current"]);

@@ -7,7 +7,7 @@ import {
 import { createPortal } from "react-dom";
 import type { RunMode } from "@repo/shared-types";
 import { motion } from "framer-motion";
-import { Check, FileCode2, ImagePlus, ListTodo, Plus } from "lucide-react";
+import { Check, FileCode2, ImagePlus, ListTodo, Paperclip } from "lucide-react";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 
 interface ChatComposerPlusMenuProps {
@@ -143,13 +143,13 @@ export function ChatComposerPlusMenu({
         onClick={() => setIsOpen((current) => !current)}
         whileHover={{ scale: disabled ? 1 : 1.1 }}
         whileTap={{ scale: disabled ? 1 : 0.9 }}
-        className="p-1 text-zinc-500 transition-colors hover:text-zinc-300 disabled:cursor-not-allowed disabled:opacity-60"
-        title="More composer options"
+        className="inline-flex size-8 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+        title="Attach images, add repository context or change mode"
         aria-label="Open composer options"
         aria-expanded={isMenuOpen}
         aria-haspopup="menu"
       >
-        <Plus size={16} />
+        <Paperclip size={16} aria-hidden="true" />
       </motion.button>
 
       {isMenuOpen && typeof document !== "undefined"
