@@ -38,7 +38,6 @@ import { nativeProviderAdmissionBindingMigration } from "./0042-native-provider-
 import { taskCheckoutIssuanceMigration } from "./0043-task-checkout-issuance.js";
 import { harnessBindingsMigration } from "./0045-harness-bindings.js";
 import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
-import { sessionActivityReviewMigration } from "./0047-session-activity-review.js";
 import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
 import type { SqlMigration } from "./types.js";
 import { projectlessSessionRepositoryMigration } from "./0034-projectless-session-repository.js";
@@ -127,5 +126,4 @@ export const persistenceMigrations = [
   taskCheckoutIssuanceMigration,
   harnessBindingsMigration,
   harnessControlPlaneMigration,
-  sessionActivityReviewMigration,
 ] as const;

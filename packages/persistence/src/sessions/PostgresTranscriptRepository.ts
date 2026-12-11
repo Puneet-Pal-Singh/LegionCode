@@ -3,7 +3,6 @@ import {
   prepareOwnedSessionUnarchive,
 } from "./sessionArchive.js";
 import type { ChatTitleSource, JsonValue } from "@repo/shared-types";
-import { TurnIdSchema } from "@repo/platform-protocol";
 
 import type { SqlClient, SqlRow, SqlValue } from "../sql.js";
 import type {
@@ -59,7 +58,6 @@ interface TranscriptRow extends SqlRow {
   latest_run_id?: string | null;
   mode?: string;
   session_status?: string;
-  waiting_for_input_turn_id?: string | null;
   pinned_at?: string | Date | null;
   archived_at?: string | Date | null;
   session_created_at?: string | Date;
@@ -1285,9 +1283,6 @@ function mapSessionRow(row: TranscriptRow): SessionRecord {
     status: mapSessionStatus(
       requireString(row.session_status, "session_status"),
     ),
-    ...(row.waiting_for_input_turn_id
-      ? { waitingForInputTurnId: TurnIdSchema.parse(row.waiting_for_input_turn_id) }
-      : {}),
     pinnedAt: row.pinned_at ? toIsoString(row.pinned_at) : null,
     archivedAt: row.archived_at ? toIsoString(row.archived_at) : null,
     createdAt: toIsoString(row.session_created_at),
@@ -1874,11 +1869,6 @@ const LIST_SESSIONS_SQL = `
       THEN 'waiting_for_approval'
       ELSE s.status
     END AS session_status,
-    CASE WHEN s.status = 'running'
-      AND current_turn_event.event_type = 'turn.blocking_changed'
-      AND current_turn_event.event_json #>> '{payload,blockingState,kind}' = 'waiting_for_user_input'
-      THEN current_turn.turn_id
-    END AS waiting_for_input_turn_id,
     s.pinned_at,
     s.archived_at,
     s.created_at AS session_created_at,

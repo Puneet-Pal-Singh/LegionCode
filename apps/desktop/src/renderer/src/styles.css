@@ -2,15 +2,7 @@
 @import "@legioncode/client-ui/styles.css";
 @source "../../../../../packages/client-ui/src";
 
-.desktop-workspace-frame {
-  flex: 1 1 auto;
-  --lc-color-surface: var(--lc-color-background);
-  --lc-workspace-panel-background: var(--lc-color-background);
-}
-
-.desktop-workspace-frame .lc-workspace-right-panel > aside {
-  background-color: var(--lc-workspace-panel-background);
-}
+.desktop-workspace-frame { flex: 1 1 auto; }
 @media (min-width: 1024px) {
   .desktop-workspace-frame > .lc-workspace-sidebar { z-index: 40; }
 }

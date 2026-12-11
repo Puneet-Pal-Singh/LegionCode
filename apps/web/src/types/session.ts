@@ -1,4 +1,3 @@
-import type { HostedSession } from "@legioncode/sdk";
 import type { RunMode } from "@repo/shared-types";
 import type { ChatTitleSource as SharedChatTitleSource } from "@repo/shared-types";
 
@@ -61,9 +60,6 @@ export interface AgentSession {
   /** Local acknowledgement state for optimistic conversation creation. */
   persistenceStatus?: "saving" | "saved" | "failed";
   lastTerminalTurnId?: string | null;
-  lastTerminalTurn?: HostedSession["lastTerminalTurn"];
-  waitingForInputTurnId?: HostedSession["waitingForInputTurnId"];
-  activityReview?: HostedSession["activityReview"];
   lastAcknowledgedTerminalTurnId?: string | null;
 
   /** Repository this session is tied to, if one has been selected */

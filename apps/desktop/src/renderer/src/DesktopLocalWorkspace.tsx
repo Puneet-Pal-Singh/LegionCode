@@ -216,10 +216,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   });
   const sidebarThreads = useMemo(() => {
     const metadata = new Map((projects.navigation?.threads ?? []).map((thread) => [thread.id, thread]));
-    for (const thread of threads) {
-      const navigationActivity = metadata.get(thread.id)?.activity;
-      metadata.set(thread.id, navigationActivity ? { ...thread, activity: navigationActivity } : thread);
-    }
+    for (const thread of threads) metadata.set(thread.id, thread);
     return [...metadata.values()];
   }, [projects.navigation, threads]);
 
@@ -618,25 +615,6 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     }
   }
 
-  async function setThreadActivityReview(threadId: string, terminalTurnId: string, settled: boolean): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId);
-    if (unavailableReason) throw new Error(unavailableReason);
-    const thread = threads.find((item) => item.id === threadId);
-    if (!thread || !appServerClient) throw new Error("Load this project's tasks before changing them.");
-    const scope = threadScope.current;
-    const updated = await appServerClient.setThreadActivityReview({
-      threadId: thread.id, terminalTurnId, settled,
-    });
-    if (scope !== threadScope.current) return;
-    setThreads((current) => current.map((item) => item.id === updated.id
-      ? { ...item, activityReview: updated.activityReview }
-      : item));
-    setSelectedThread((current) => current?.id === updated.id
-      ? { ...current, activityReview: updated.activityReview }
-      : current);
-    await refreshThreads();
-  }
-
   const chooseWorkspace = useDesktopWorkspacePicker({
     enabled: active && sdkReady,
     commandActive: workspaceCommand,
@@ -927,7 +905,6 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               onPin={(threadId) => setThreadPinned(threadId, true)}
               onUnpin={(threadId) => setThreadPinned(threadId, false)}
               onArchive={archiveThread}
-              onActivityReview={setThreadActivityReview}
               onUnarchive={(id) => unarchiveThread(id).catch(() => {})}
               onClose={() => setSidebarOpen(false)}
             />

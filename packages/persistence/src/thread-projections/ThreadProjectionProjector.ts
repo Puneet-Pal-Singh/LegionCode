@@ -19,7 +19,6 @@ interface ProjectionState {
   lastCursor: ThreadProjectionSnapshot["lastCursor"] | null;
   lastProjectionSequence: number;
   lastTerminalTurnId: Thread["lastTerminalTurnId"];
-  terminalActivity?: Thread["activity"];
 }
 
 export function projectThreadEvents(
@@ -43,11 +42,7 @@ export function projectThreadEvents(
   }
 
   return {
-    thread: {
-      ...state.thread,
-      lastTerminalTurnId: state.lastTerminalTurnId,
-      ...(state.terminalActivity ? { activity: state.terminalActivity } : {}),
-    },
+    thread: { ...state.thread, lastTerminalTurnId: state.lastTerminalTurnId },
     items: [...state.itemsById.values()].sort(sortItems),
     lastCursor: requireLastCursor(state),
     projectionVersion: THREAD_PROJECTION_VERSION,
@@ -79,13 +74,7 @@ function applyProjectionInput(
   }
 
   if (isTerminalTurnEvent(input.event)) {
-    const { turn } = input.event.payload;
-    state.lastTerminalTurnId = turn.id;
-    state.terminalActivity = {
-      turnId: turn.id,
-      finishedAt: turn.completedAt ?? input.event.createdAt,
-      outcome: turn.status === "cancelled" ? "stopped" : input.event.type === "turn.failed" ? "failed" : "completed",
-    };
+    state.lastTerminalTurnId = input.event.payload.turn.id;
   }
 }
 
@@ -170,15 +159,6 @@ function projectThreadState(
       "missing_thread_created",
       "Thread metadata updates require a prior thread.created event",
     );
-  }
-
-  if (event.type === "thread.activity_review.updated") {
-    const { terminalTurnId, settledAt } = event.payload;
-    return ThreadSchema.parse({
-      ...current,
-      activityReview: settledAt ? { turnId: terminalTurnId, settledAt } : null,
-      lastEventSequence: projectionSequence,
-    });
   }
 
   const metadata = event.payload.thread;

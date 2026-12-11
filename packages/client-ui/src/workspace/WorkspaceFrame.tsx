@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { WorkspaceSidebarToggle } from "./WorkspaceSidebarToggle.js";
+import { PanelLeftOpen } from "lucide-react";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 import { getVisibleFocusTargets } from "../hooks/modal-focus.js";
 import { WorkspaceSummaryOverlay, WorkspaceSummaryProvider } from "./WorkspaceSummaryLayout.js";
@@ -148,13 +148,17 @@ export function WorkspaceFrame({
       <div className="lc-workspace-main" inert={isModalOpen}>
         <div className="lc-workspace-topbar">
           {!isSidebarOpen ? (
-            <WorkspaceSidebarToggle
-              side="left"
-              expanded={false}
-              label="Open sidebar"
-              buttonRef={menuButtonRef}
+            <button
+              ref={menuButtonRef}
+              className="lc-workspace-menu-button rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200"
+              type="button"
+              aria-label="Open sidebar"
+              aria-expanded={false}
+              title="Open sidebar"
               onClick={() => setSidebarOpen(true)}
-            />
+            >
+              <PanelLeftOpen size={16} aria-hidden="true" />
+            </button>
           ) : null}
           {topBar}
         </div>

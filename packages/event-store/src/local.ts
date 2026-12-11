@@ -7,8 +7,7 @@ import { LocalWorkspaceProjectRecords } from "./local-workspace-projects.js";
 import { LocalWorkspaceGrantRecords } from "./local-workspace-grants.js";
 import { parseStoredGrant, type LocalFilesystemWorkspaceIdentity, type StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
 export type { LocalFilesystemWorkspaceIdentity, StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
-import { readLocalPlatformThreadActivity, type LocalThreadRuntimeScope, type LocalThreadRuntimeSummary } from "./local-thread-runtime-summary.js";
-import { readLocalOwnedThread } from "./local-thread-ownership.js";
+import type { LocalThreadRuntimeScope, LocalThreadRuntimeSummary } from "./local-thread-runtime-summary.js";
 import { LocalHarnessControlPlane, LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "./local/harness-control-plane.js";
 import { LocalHarnessObservationCommitPort } from "./local/harness-observation-port.js";
 import type { StoredHarnessSelection } from "./local/harness-bindings.js";
@@ -21,7 +20,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } 
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import {
-  EVENT_SCHEMA_VERSION,
   EventCursorSchema,
   EventScopeSchema,
   PlatformEventSchema,
@@ -30,7 +28,6 @@ import {
   type EventId,
   type PlatformEvent,
   type ProviderId,
-  type TurnId,
   type UserId,
   type WorkspaceId,
   type LocalWorkspaceProject,
@@ -131,7 +128,6 @@ export class LocalPersistence {
     findByRequest(threadId: string, clientRequestId: string): Promise<TurnAdmission | null>;
     getByTurn(turnId: string): Promise<TurnAdmission | null>;
     readThreadSummary(scope: LocalThreadRuntimeScope): Promise<LocalThreadRuntimeSummary | null>;
-    readThreadActivity(scope: LocalThreadRuntimeScope): Promise<ReturnType<LocalTurnAdmissions["readThreadActivity"]>>;
     listForRecovery(input: { afterCursor: EventCursor | null; limit: number }): Promise<{
       admissions: readonly TurnAdmission[]; nextCursor: EventCursor | null;
     }>;
@@ -156,30 +152,6 @@ export class LocalPersistence {
     write(value: { readonly providerId: ProviderId; readonly modelId: string }): Promise<void>;
     clear(): Promise<void>;
   };
-
-  /** Validate the review target in the same SQLite write transaction as the metadata append. */
-  appendThreadActivityReview(scope: LocalThreadRuntimeScope, terminalTurnId: TurnId, settled: boolean): boolean {
-    return this.guardStorage(() => this.database.transaction(() => {
-      const admissions = this.admissions;
-      if (!admissions) throw new LocalPersistenceError("unavailable", "Local activity reviews are unavailable");
-      const thread = readLocalOwnedThread(this.database, scope, false);
-      const activity = admissions.readThreadActivity(scope) ?? readLocalPlatformThreadActivity(this.database, scope);
-      if (thread.status === "archived" || !activity || !("outcome" in activity) || activity.turnId !== terminalTurnId) return false;
-      this.appendPlatformWithin({
-        threadId: thread.id,
-        workspaceId: thread.workspaceId,
-        runId: null,
-        scopeType: "thread",
-        scopeId: thread.id,
-        type: "thread.activity_review.updated",
-        payload: { terminalTurnId, settledAt: settled ? this.clock.now() : null },
-        idempotencyKey: `thread-activity-review:${thread.id}:${randomUUID()}`,
-        producer: { kind: "control_plane", id: "local-app-server" },
-        schemaVersion: EVENT_SCHEMA_VERSION,
-      });
-      return true;
-    }).immediate());
-  }
 
   createHarnessControlPlane(userId: UserId): LocalHarnessControlPlanePort {
     return new LocalHarnessControlPlane(this.database, { environmentId: this.environmentId, userId });
@@ -277,7 +249,6 @@ export class LocalPersistence {
         findByRequest: async (threadId, requestId) => this.guardStorage(() => admissions.findByRequest(threadId, requestId)),
         getByTurn: async (turnId) => this.guardStorage(() => admissions.getByTurn(turnId)),
         readThreadSummary: async (scope) => this.guardStorage(() => admissions.readThreadSummary(scope)),
-        readThreadActivity: async (scope) => this.guardStorage(() => admissions.readThreadActivity(scope)),
         listForRecovery: async (input) => this.guardStorage(() => admissions.listForRecovery(input)),
         listByThread: async (input) => this.guardStorage(() => admissions.listByThread(input)),
       };

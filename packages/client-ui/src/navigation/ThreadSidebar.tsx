@@ -1,12 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, FolderPlus, MoreHorizontal, Pin, Search, Settings, SquarePen, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Check, FolderPlus, MoreHorizontal, Pin, Search, Settings, SquarePen, PanelLeftClose, X } from "lucide-react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
-import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
-import { useThreadSidebarActivity, type SidebarActivitySection } from "./useThreadSidebarActivity.js";
-import { useThreadSidebarHistory } from "./useThreadSidebarHistory.js";
-import { useSidebarView } from "./sidebarViewPreference.js";
-import { WorkspaceSidebarToggle } from "../workspace/WorkspaceSidebarToggle.js";
+import { ThreadSidebarGroup, type ThreadSidebarEntry } from "./ThreadSidebarGroup.js";
 
 type WorkspaceSelectionId = string;
 type StatusFilter = ThreadSidebarDisplayStatus | "all";
@@ -22,18 +18,9 @@ const FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
 ];
 const INITIAL_VISIBLE_ROWS = 5;
 const LOAD_MORE_ROWS = 10;
-const ACTIVITY_SECTIONS = [
-  { value: "working", label: "Working", empty: "No chats working right now" },
-  { value: "done", label: "Done", empty: "No finished chats to review" },
-  { value: "settled", label: "Settled", empty: "No settled chats yet" },
-] as const;
-
-type ActivityExpansion = Partial<Record<SidebarActivitySection, boolean>>;
 
 export interface ThreadSidebarProps {
   model: ThreadSidebarReadModel;
-  /** Review the latest terminal turn for the selected chat. */
-  onActivityReview?: (selectionId: string, terminalTurnId: string, settled: boolean) => Promise<void>;
   /** Controlled frame visibility; hidden navigation must not own body portals. */
   visible?: boolean;
   /** Present this host-owned projectless group as a separate Recents section. */
@@ -70,7 +57,6 @@ export interface ThreadSidebarProps {
 
 export function ThreadSidebar({
   model,
-  onActivityReview,
   visible = true,
   recentWorkspaceSelectionId,
   collapsibleProjects = Boolean(recentWorkspaceSelectionId),
@@ -95,7 +81,7 @@ export function ThreadSidebar({
   onOpenSettings,
   mutationError,
   brand = (
-    <div className="truncate text-lg font-semibold tracking-tight">
+    <div className="truncate pl-2 text-lg font-semibold tracking-tight">
       <span className="text-zinc-100">Legion</span>
       <span className="text-zinc-500">Code</span>
     </div>
@@ -114,19 +100,10 @@ export function ThreadSidebar({
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<ReadonlySet<string>>(() => new Set());
   const [visibleCounts, setVisibleCounts] = useState<Readonly<Record<string, number>>>({});
   const [focusedIndex, setFocusedIndex] = useState(0);
-  const activity = useThreadSidebarActivity(model, onActivityReview);
-  const isActivity = useSidebarView() === "activity";
-  const history = useThreadSidebarHistory(model, onSelect);
-  const activityId = useId();
-  const activitySectionRefs = useRef(new Map<SidebarActivitySection, HTMLButtonElement>());
-  const [activityExpansion, setActivityExpansion] = useState<ActivityExpansion>({});
-  const [searchExpansion, setSearchExpansion] = useState<ActivityExpansion>({});
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const searchButtonRef = useRef<HTMLButtonElement>(null);
   const filterMenuRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const activityReady = model.status === "ready" || model.status === "empty";
   const visiblePreviewSelectionId = visible ? previewSelectionId : null;
 
   useEffect(() => {
@@ -195,26 +172,7 @@ export function ThreadSidebar({
     visibleThreads: visibleItems(group.threads, visibleCounts[group.workspaceSelectionId] ?? INITIAL_VISIBLE_ROWS),
   }));
   const visibleArchived = visibleItems(archived, visibleCounts["\0archived"] ?? INITIAL_VISIBLE_ROWS);
-  const expansion = normalizedQuery ? searchExpansion : activityExpansion;
-  let nextActivityIndex = 0;
-  const activitySections = ACTIVITY_SECTIONS.map((section) => {
-    const items = activity.groups[section.value].filter((item) =>
-      !normalizedQuery ||
-      item.title.toLocaleLowerCase().includes(normalizedQuery) ||
-      item.workspaceLabel?.toLocaleLowerCase().includes(normalizedQuery),
-    );
-    const expanded = expansion[section.value] ??
-      (items.length > 0 && (Boolean(normalizedQuery) || section.value !== "settled"));
-    const listKey = `\0activity:${section.value}`;
-    const visibleEntries = expanded
-      ? visibleItems(items, visibleCounts[listKey] ?? INITIAL_VISIBLE_ROWS)
-          .map((item) => ({ item, workspaceLabel: item.workspaceLabel ?? "No project" }))
-      : [];
-    const startIndex = nextActivityIndex;
-    nextActivityIndex += visibleEntries.length;
-    return { ...section, items, expanded, listKey, visibleEntries, startIndex };
-  }).filter((section) => section.value === "settled" || section.items.length > 0);
-  const entries: ThreadSidebarEntry[] = isActivity ? activitySections.flatMap((section) => section.visibleEntries) : [
+  const entries: ThreadSidebarEntry[] = [
     ...visiblePinned.map((item) => ({
       item,
       workspaceLabel: item.workspaceLabel ?? "Unknown workspace",
@@ -230,23 +188,6 @@ export function ThreadSidebar({
   const hasNoMatches = collapsibleProjects
     ? pinned.length === 0 && groups.every((group) => group.threads.length === 0) && archived.length === 0 && Boolean(normalizedQuery || statusFilter !== "all")
     : entries.length === 0 && archived.length === 0;
-
-  function resetListInteractions(): void {
-    setFocusedIndex(0);
-    setPendingArchiveId(null);
-    if (previewSelectionId !== null) {
-      setPreviewSelectionId(null);
-      onPreviewSelectionChange?.(null);
-    }
-  }
-
-  function closeSearch(): void {
-    setIsSearchOpen(false);
-    setQuery("");
-    setSearchExpansion({});
-    setFocusedIndex(0);
-    searchButtonRef.current?.focus();
-  }
 
   function closePreview(selectionId: string): void {
     setPreviewSelectionId((current) => current === selectionId ? null : current);
@@ -272,7 +213,7 @@ export function ThreadSidebar({
       focusAt(index + (event.key === "ArrowDown" ? 1 : -1));
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      history.select(item.selectionId);
+      onSelect(item.selectionId);
     }
   }
 
@@ -281,27 +222,6 @@ export function ThreadSidebar({
     await onArchive(selectionId);
     setPendingArchiveId(null);
   }
-
-  const groupInteractions = {
-    focusedIndex: activeIndex,
-    rowRefs: rowRefs.current,
-    pendingArchiveId,
-    onFocus: setFocusedIndex,
-    onKeyDown: handleKeyDown,
-    onSelect: history.select,
-    previewSelectionId: visiblePreviewSelectionId,
-    onPreviewOpen: openPreview,
-    onPreviewClose: closePreview,
-    pullRequestsBySessionId,
-    pullRequestUnavailableReason,
-    onRenameSession,
-    threadMutationUnavailableReason,
-    onVisibleSelectionChange,
-    onConfirmArchive: confirmArchive,
-    onCancelArchive: () => setPendingArchiveId(null),
-    setPendingArchiveId,
-  } satisfies Partial<ThreadSidebarGroupProps>;
-  const activeDescendant = entries[activeIndex] ? `thread-${entries[activeIndex].item.selectionId}` : undefined;
 
   const projectActions = (
     <>
@@ -330,33 +250,19 @@ export function ThreadSidebar({
 
   return (
     <aside className="lc-thread-sidebar ui-sidebar-surface !text-zinc-100 flex h-full flex-col overflow-hidden border-r" style={{ width }} aria-label="Workspace navigation">
-      <div className="flex h-14 shrink-0 items-center gap-2 px-4">
-        {onClose ? (
-          <WorkspaceSidebarToggle side="left" expanded label="Close sidebar" onClick={onClose} />
-        ) : null}
+      <div className="flex h-14 shrink-0 items-center px-4">
         <div className="min-w-0 flex-1">{brand}</div>
-        <div className="flex shrink-0 items-center" role="group" aria-label="Chat history">
+        {onClose ? (
           <button
             type="button"
-            onClick={history.back}
-            disabled={!history.back}
-            aria-label="Go back"
-            title="Go back"
-            className="grid size-8 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:bg-transparent"
+            onClick={onClose}
+            aria-label="Close sidebar"
+            title="Close sidebar"
+            className="grid size-8 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200"
           >
-            <ArrowLeft size={16} aria-hidden="true" />
+            <PanelLeftClose size={16} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            onClick={history.forward}
-            disabled={!history.forward}
-            aria-label="Go forward"
-            title="Go forward"
-            className="grid size-8 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:bg-transparent"
-          >
-            <ArrowRight size={16} aria-hidden="true" />
-          </button>
-        </div>
+        ) : null}
       </div>
 
       <div data-testid="sidebar-utility" className="shrink-0 px-4 pb-3 pt-3">
@@ -368,19 +274,9 @@ export function ThreadSidebar({
               className="grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-sm font-medium text-zinc-100 transition-colors hover:bg-zinc-800/65 hover:text-white"
             >
               <span className="flex size-8 items-center justify-center"><SquarePen size={16} aria-hidden="true" /></span>
-              <span>New chat</span>
+              <span>New task</span>
             </button>
           ) : null}
-          <button
-            ref={searchButtonRef}
-            type="button"
-            aria-expanded={isSearchOpen}
-            onClick={() => isSearchOpen ? closeSearch() : setIsSearchOpen(true)}
-            className="grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-sm font-medium text-zinc-100 transition hover:bg-zinc-800/55 hover:text-white"
-          >
-            <span className="flex size-8 items-center justify-center"><Search size={16} aria-hidden="true" /></span>
-            <span className="truncate">Search</span>
-          </button>
           {isSearchOpen ? (
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600" size={15} aria-hidden="true" />
@@ -388,13 +284,12 @@ export function ThreadSidebar({
                 ref={searchInputRef}
                 type="search"
                 value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setSearchExpansion({});
-                  setFocusedIndex(0);
-                }}
+                onChange={(event) => { setQuery(event.target.value); setFocusedIndex(0); }}
                 onKeyDown={(event) => {
-                  if (event.key === "Escape") closeSearch();
+                  if (event.key === "Escape") {
+                    setQuery("");
+                    setIsSearchOpen(false);
+                  }
                 }}
                 placeholder="Search tasks and projects"
                 className="ui-input h-9 w-full rounded-lg pl-9 pr-9 text-sm text-zinc-300"
@@ -402,100 +297,28 @@ export function ThreadSidebar({
               />
               <button
                 type="button"
-                onClick={closeSearch}
+                onClick={() => { setQuery(""); setIsSearchOpen(false); }}
                 aria-label="Close search"
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-zinc-600 transition hover:bg-zinc-800 hover:text-zinc-300"
               ><X size={14} aria-hidden="true" /></button>
             </div>
-          ) : null}
+          ) : (
+            <button
+              type="button"
+              onClick={() => setIsSearchOpen(true)}
+              className="grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-sm font-medium text-zinc-100 transition hover:bg-zinc-800/55 hover:text-white"
+            >
+              <span className="flex size-8 items-center justify-center"><Search size={16} aria-hidden="true" /></span>
+              <span>Search</span>
+            </button>
+          )}
         </div>
       </div>
 
       <nav className="sidebar-scroll-region flex-1 overflow-y-auto px-4 pb-3 pt-3" aria-label="Threads">
         {model.status === "loading" ? <p className="px-2 py-3 text-xs text-zinc-500" role="status">Loading threads…</p> : null}
         {model.status === "error" ? <p className="px-2 py-3 text-xs text-red-300" role="alert">{model.error || "Could not load threads."}</p> : null}
-        {isActivity ? (
-          <div aria-label="Chat activity" className="flex min-h-full flex-col gap-2">
-            {activitySections.map((section) => {
-              const headerId = `${activityId}-${section.value}`;
-              const contentId = `${headerId}-chats`;
-              const containsFocus = activeIndex >= section.startIndex &&
-                activeIndex < section.startIndex + section.visibleEntries.length;
-              return (
-                <section
-                  key={section.value}
-                  aria-labelledby={headerId}
-                  className={section.value === "settled" && !normalizedQuery ? "mt-auto pt-2" : undefined}
-                >
-                  <h2>
-                    <button
-                      ref={(element) => {
-                        if (element) activitySectionRefs.current.set(section.value, element);
-                        else activitySectionRefs.current.delete(section.value);
-                      }}
-                      id={headerId}
-                      type="button"
-                      aria-expanded={section.expanded}
-                      aria-controls={contentId}
-                      onClick={() => {
-                        const setExpansion = normalizedQuery ? setSearchExpansion : setActivityExpansion;
-                        setExpansion((current) => ({ ...current, [section.value]: !section.expanded }));
-                        resetListInteractions();
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "ArrowDown" && section.visibleEntries.length > 0) {
-                          event.preventDefault();
-                          focusAt(section.startIndex);
-                        }
-                      }}
-                      className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm font-medium text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-zinc-500"
-                    >
-                      <span className="flex-1 truncate">{section.label}</span>
-                      <span className="text-xs tabular-nums text-zinc-500">{section.items.length}</span>
-                      <ChevronDown size={14} aria-hidden="true" className={section.expanded ? "" : "-rotate-90"} />
-                    </button>
-                  </h2>
-                  <div id={contentId} hidden={!section.expanded}>
-                    {section.expanded && section.visibleEntries.length > 0 ? (
-                      <div role="listbox" aria-labelledby={headerId} aria-activedescendant={containsFocus ? activeDescendant : undefined}>
-                        <ThreadSidebarGroup
-                          {...groupInteractions}
-                          label={section.label}
-                          entries={section.visibleEntries}
-                          startIndex={section.startIndex}
-                          activitySection={section.value}
-                          activityReviewPendingId={activity.pendingId}
-                          showWorkspaceLabel
-                          onPin={onPin}
-                          onUnpin={onUnpin}
-                          onArchive={onArchive}
-                          onSettle={onActivityReview && section.value === "done" ? (item) => {
-                            activity.settle(item);
-                            activitySectionRefs.current.get(section.value)?.focus();
-                          } : undefined}
-                          onRestore={onActivityReview && section.value === "settled" ? (item) => {
-                            activity.restore(item);
-                            activitySectionRefs.current.get(section.value)?.focus();
-                          } : undefined}
-                          hasMore={section.visibleEntries.length < section.items.length}
-                          onShowMore={() => setVisibleCounts((current) => ({
-                            ...current,
-                            [section.listKey]: Math.min((current[section.listKey] ?? INITIAL_VISIBLE_ROWS) + LOAD_MORE_ROWS, section.items.length),
-                          }))}
-                        />
-                      </div>
-                    ) : section.expanded && activityReady && !normalizedQuery ? (
-                      <p className="px-2 py-2 text-xs text-zinc-500">{section.empty}</p>
-                    ) : null}
-                  </div>
-                </section>
-              );
-            })}
-            {activityReady && normalizedQuery && activitySections.every((section) => section.items.length === 0) ? (
-              <p role="status" className="px-2 py-2 text-xs text-zinc-500">No matching chats</p>
-            ) : null}
-          </div>
-        ) : model.status === "ready" || model.status === "empty" || (retainWorkspaceGroups && model.workspaceGroups.length > 0) ? (
+        {model.status === "ready" || model.status === "empty" || (retainWorkspaceGroups && model.workspaceGroups.length > 0) ? (
           <div className="space-y-2">
             {collapsibleProjects ? (
               <ThreadSidebarSectionHeader label="Projects" expanded={isProjectsOpen} onToggle={() => setIsProjectsOpen((open) => !open)}>
@@ -510,7 +333,7 @@ export function ThreadSidebar({
             <div
               role="listbox"
               aria-label="Thread list"
-              aria-activedescendant={activeDescendant}
+              aria-activedescendant={entries[activeIndex] ? `thread-${entries[activeIndex].item.selectionId}` : undefined}
             >
             {pinned.length > 0 ? (
               <section className="space-y-1">
@@ -519,16 +342,32 @@ export function ThreadSidebar({
                   <span className="text-sm font-semibold text-zinc-100">Pinned</span>
                 </div>
                 <ThreadSidebarGroup
-                  {...groupInteractions}
                   label="Pinned"
                   entries={visiblePinned.map((item) => ({
                     item,
                     workspaceLabel: item.workspaceLabel ?? "Unknown workspace",
                   }))}
                   startIndex={0}
+                  focusedIndex={activeIndex}
+                  rowRefs={rowRefs.current}
+                  pendingArchiveId={pendingArchiveId}
+                  onFocus={setFocusedIndex}
+                  onKeyDown={handleKeyDown}
+                  onSelect={onSelect}
+                  previewSelectionId={visiblePreviewSelectionId}
+                  onPreviewOpen={openPreview}
+                  onPreviewClose={closePreview}
+                  pullRequestsBySessionId={pullRequestsBySessionId}
+                  pullRequestUnavailableReason={pullRequestUnavailableReason}
+                  onRenameSession={onRenameSession}
+                  threadMutationUnavailableReason={threadMutationUnavailableReason}
+                  onVisibleSelectionChange={onVisibleSelectionChange}
                   onPin={onPin}
                   onUnpin={onUnpin}
                   onArchive={onArchive}
+                  onConfirmArchive={confirmArchive}
+                  onCancelArchive={() => setPendingArchiveId(null)}
+                  setPendingArchiveId={setPendingArchiveId}
                   hasMore={visiblePinned.length < pinned.length}
                   onShowMore={() => setVisibleCounts((current) => ({
                     ...current,
@@ -537,9 +376,8 @@ export function ThreadSidebar({
                 />
               </section>
             ) : null}
-            {collapsibleProjects && isProjectsOpen && (normalizedQuery || statusFilter !== "all") &&
-              !groups.some((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId) ? (
-              <p className="px-2 py-3 text-xs italic text-zinc-600">No matching projects</p>
+            {collapsibleProjects && isProjectsOpen && !groups.some((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId) ? (
+              <p className="px-2 py-3 text-xs italic text-zinc-600">{normalizedQuery || statusFilter !== "all" ? "No matching projects" : "Your projects will appear here"}</p>
             ) : null}
             {visibleGroups.map((group) => {
               const groupEntries = group.visibleThreads.map((item) => ({ item, workspaceLabel: group.label ?? "Unknown workspace" }));
@@ -555,18 +393,33 @@ export function ThreadSidebar({
               const isManageable = canManageWorkspace?.(group.workspaceSelectionId) ?? true;
               const label = group.label ?? "Unknown workspace";
               const content = <ThreadSidebarGroup
-                  {...groupInteractions}
                   key={group.workspaceSelectionId}
-                  showWorkspaceLabel={false}
                   label={label}
                   workspaceSelectionId={isRecent ? undefined : group.workspaceSelectionId}
                   expanded={isExpanded}
                   onToggle={isRecent ? undefined : toggleGroup}
                   entries={isExpanded ? groupEntries : []}
                   startIndex={Math.max(0, startIndex)}
+                  focusedIndex={activeIndex}
+                  rowRefs={rowRefs.current}
+                  pendingArchiveId={pendingArchiveId}
+                  onFocus={setFocusedIndex}
+                  onKeyDown={handleKeyDown}
+                  onSelect={onSelect}
+                  previewSelectionId={visiblePreviewSelectionId}
+                  onPreviewOpen={openPreview}
+                  onPreviewClose={closePreview}
+                  pullRequestsBySessionId={pullRequestsBySessionId}
+                  pullRequestUnavailableReason={pullRequestUnavailableReason}
+                  onRenameSession={onRenameSession}
+                  threadMutationUnavailableReason={threadMutationUnavailableReason}
+                  onVisibleSelectionChange={onVisibleSelectionChange}
                   onPin={onPin}
                   onUnpin={onUnpin}
                   onArchive={onArchive}
+                  onConfirmArchive={confirmArchive}
+                  onCancelArchive={() => setPendingArchiveId(null)}
+                  setPendingArchiveId={setPendingArchiveId}
                   onCreate={onCreate ? () => onCreate(group.workspaceSelectionId) : undefined}
                   placement={group.placement}
                   onRenameWorkspace={isManageable ? onRenameWorkspace : undefined}
@@ -594,11 +447,27 @@ export function ThreadSidebar({
                 </button>
                 {isArchivedOpen ? (
                   <ThreadSidebarGroup
-                    {...groupInteractions}
                     label="Archived threads"
                     archived
                     entries={visibleArchived.map((item) => ({ item, workspaceLabel: item.workspaceLabel ?? "Unknown workspace" }))}
                     startIndex={entries.findIndex((entry) => entry.item.isArchived)}
+                    focusedIndex={activeIndex}
+                    rowRefs={rowRefs.current}
+                    pendingArchiveId={pendingArchiveId}
+                    onFocus={setFocusedIndex}
+                    onKeyDown={handleKeyDown}
+                    onSelect={onSelect}
+                    previewSelectionId={visiblePreviewSelectionId}
+                    onPreviewOpen={openPreview}
+                    onPreviewClose={closePreview}
+                    pullRequestsBySessionId={pullRequestsBySessionId}
+                    pullRequestUnavailableReason={pullRequestUnavailableReason}
+                    onRenameSession={onRenameSession}
+                    threadMutationUnavailableReason={threadMutationUnavailableReason}
+                    onVisibleSelectionChange={onVisibleSelectionChange}
+                    onConfirmArchive={confirmArchive}
+                    onCancelArchive={() => setPendingArchiveId(null)}
+                    setPendingArchiveId={setPendingArchiveId}
                     onUnarchive={onUnarchive}
                     hasMore={visibleArchived.length < archived.length}
                     onShowMore={() => setVisibleCounts((current) => ({
@@ -609,24 +478,12 @@ export function ThreadSidebar({
                 ) : null}
               </section>
             ) : null}
-            {model.status === "empty" && !collapsibleProjects ? <p className="px-2 py-3 text-xs italic text-zinc-600">No tasks yet</p> : null}
+            {model.status === "empty" && (!collapsibleProjects || isProjectsOpen) ? <p className="px-2 py-3 text-xs italic text-zinc-600">No tasks yet</p> : null}
             {model.status === "ready" && hasNoMatches ? <p className="px-2 py-3 text-xs italic text-zinc-600">No matching tasks or projects</p> : null}
             </div>
           </div>
         ) : null}
       </nav>
-      {isActivity && activity.error ? (
-        <p role="alert" className="shrink-0 px-5 pb-3 text-xs text-red-300">{activity.error}</p>
-      ) : null}
-      {isActivity && activity.undo ? (
-        <div className="mx-4 mb-3 flex shrink-0 items-center gap-2 rounded-md border ui-muted-divider bg-zinc-900/70 px-2.5 py-1.5 text-xs">
-          <span className="min-w-0 flex-1 text-zinc-300" role="status">Chat settled</span>
-          <button type="button" onClick={activity.undo} className="rounded px-1.5 py-1 font-medium text-emerald-300 hover:bg-zinc-800">Undo</button>
-          <button type="button" aria-label="Dismiss notice" onClick={activity.dismissUndo} className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
-            <X size={13} aria-hidden="true" />
-          </button>
-        </div>
-      ) : null}
       {footer || onOpenSettings || mutationError ? (
         <div className="border-t ui-muted-divider px-4 py-2">
           {mutationError ? <p role="alert" className="px-2 py-3 text-xs text-red-300">{mutationError}</p> : null}

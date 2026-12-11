@@ -6,7 +6,7 @@ import {
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft,
 } from "@legioncode/client-ui";
-import { projectSidebarTerminalTurn, projectThreadSidebar, RunIdSchema } from "@legioncode/sdk";
+import { projectThreadSidebar, RunIdSchema } from "@legioncode/sdk";
 import { ThreadIdSchema, type HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
@@ -185,10 +185,6 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
       workspaceId: null, workspaceSelectionId: item.workspaceId ?? "hosted-projectless",
       title: item.title, updatedAt: item.updatedAt, pinnedAt: item.pinnedAt, archivedAt: item.archivedAt,
       displayStatus: item.status, isUnread: Boolean(item.lastTerminalTurnId && item.lastTerminalTurnId !== item.lastAcknowledgedTerminalTurnId),
-      activityRun: item.status === "running" && item.waitingForInputTurnId
-        ? { id: item.waitingForInputTurnId, needsInput: true }
-        : projectSidebarTerminalTurn(item.lastTerminalTurn),
-      activityReview: item.activityReview,
     })), selectedSelectionId: session?.id ?? null,
   }), [sessions.loading, sessions.workspaces, sessions.sessions, session?.id]);
 
@@ -273,7 +269,6 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           onUnpin={(id) => perform(() => sessions.unpinSession(id))}
           onArchive={(id) => perform(() => sessions.archiveSession(id))}
           onUnarchive={(id) => perform(() => sessions.unarchiveSession(id))}
-          onActivityReview={sessions.setActivityReview}
           threadMutationUnavailableReason={() => !binding ? "Connect your hosted account first."
             : sessions.mutating ? "Wait for the current task change to finish." : undefined}
           pullRequestUnavailableReason="Open the task to see its pull requests."

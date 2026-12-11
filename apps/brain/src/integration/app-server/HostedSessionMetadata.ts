@@ -23,9 +23,9 @@ export function composeHostedSessionMetadata(
     return { session: await withReadState(session) };
   };
   return {
-    list: (params) => unavailableOnFailure(async () => {
+    list: () => unavailableOnFailure(async () => {
       const listed = await withTranscriptRepository(env, (repository) => repository.listSessions(userId));
-      return { ...listed, sessions: await attachReadStates(env, userId, listed.sessions, params?.includeActivity) };
+      return { ...listed, sessions: await attachReadStates(env, userId, listed.sessions) };
     }),
     listArchived: () => unavailableOnFailure(async () => {
       const sessions = await withTranscriptRepository(env, (repository) => repository.listArchivedSessions(userId));
@@ -45,30 +45,6 @@ export function composeHostedSessionMetadata(
           lastAcknowledgedTerminalTurnId: receipt.lastAcknowledgedTerminalTurnId,
           acknowledgedAt: receipt.acknowledgedAt,
         };
-      } catch (error) {
-        if (error instanceof SessionReadReceiptError) {
-          throw new AppServerOperationError(
-            error.code === "session_not_found" ? 404 : 409,
-            error.code === "session_not_found" ? "not_found" : "conflict",
-            error.message,
-          );
-        }
-        throw error;
-      }
-    }),
-    setActivityReview: (params) => unavailableOnFailure(async () => {
-      try {
-        const activityReview = await withSessionReadReceiptRepository(env, (repository) => {
-          if (!repository.setActivityReview) {
-            throw new AppServerOperationError(503, "server_unavailable", "Activity review is unavailable");
-          }
-          return repository.setActivityReview({
-            ...params,
-            viewerId: userId,
-            settledAt: new Date().toISOString(),
-          });
-        });
-        return { sessionId: params.sessionId, activityReview };
       } catch (error) {
         if (error instanceof SessionReadReceiptError) {
           throw new AppServerOperationError(
@@ -183,22 +159,16 @@ async function attachReadStates(
   env: Env,
   userId: string,
   sessions: SessionRecord[],
-  includeActivity = false,
 ): Promise<SessionRecord[]> {
   const states = await withSessionReadReceiptRepository(env, (repository) =>
-    repository.listReadStates(userId, sessions.map(({ id }) => id), { includeActivity }),
+    repository.listReadStates(userId, sessions.map(({ id }) => id)),
   );
   const bySession = new Map(states.map((state) => [state.sessionId, state]));
-  return sessions.map(({ waitingForInputTurnId, ...session }) => {
+  return sessions.map((session) => {
     const state = bySession.get(session.id);
     return {
       ...session,
       lastTerminalTurnId: state?.lastTerminalTurnId ?? null,
-      ...(includeActivity ? {
-        waitingForInputTurnId: waitingForInputTurnId ?? null,
-        lastTerminalTurn: state?.lastTerminalTurn ?? null,
-        activityReview: state?.activityReview ?? null,
-      } : {}),
       lastAcknowledgedTerminalTurnId: state?.lastAcknowledgedTerminalTurnId ?? null,
     };
   });

@@ -105,8 +105,6 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
         ? workspaceService.getAuthorizedCurrent()
         : workspaceService.getAuthorized(workspaceId),
       readRuntimeSummary: persistence.turnAdmissions.readThreadSummary,
-      readActivity: persistence.turnAdmissions.readThreadActivity,
-      appendActivityReview: (scope, terminalTurnId, settled) => persistence.appendThreadActivityReview(scope, terminalTurnId, settled),
     });
     const harnessOperations = new LocalHarnessOperations({
       environmentId: persistence.environmentId, workspaceService, threadService,

@@ -66,8 +66,6 @@ export const sessions = pgTable(
     threadId: text("thread_id"),
     threadBindingSource: text("thread_binding_source"),
     currentTurnId: text("current_turn_id"),
-    activityReviewTurnId: text("activity_review_turn_id"),
-    activityReviewSettledAt: timestamp("activity_review_settled_at", { withTimezone: true }),
     admissionSequence: bigint("admission_sequence", { mode: "number" })
       .notNull()
       .default(0),
@@ -100,10 +98,6 @@ export const sessions = pgTable(
     check(
       "sessions_status_check",
       sql.raw(`status IN (${buildSessionStatusSqlList()})`),
-    ),
-    check(
-      "sessions_activity_review_pair_check",
-      sql`(${table.activityReviewTurnId} IS NULL) = (${table.activityReviewSettledAt} IS NULL)`,
     ),
     check(
       "sessions_title_source_check",

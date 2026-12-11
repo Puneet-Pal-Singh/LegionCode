@@ -1,7 +1,6 @@
 import type { LocalPersistence } from "@repo/event-store/local";
 import { buildThreadTitlePreview, projectThreadEvents } from "@repo/persistence";
 import { LocalThreadPinService } from "./local-thread-pins.js";
-import { LocalThreadActivityConflictError } from "./local-thread-activity-error.js";
 import { LocalThreadGeneratedTitleMetadata } from "./local-thread-generated-titles.js";
 import { ThreadCreateParamsSchema, ThreadRenameParamsSchema } from "./protocol.js";
 import {
@@ -16,7 +15,6 @@ import {
   type Thread,
   type ThreadId,
   type TurnAdmission,
-  type TurnId,
   type WorkspaceId,
 } from "@repo/platform-protocol";
 
@@ -24,8 +22,6 @@ export const LOCAL_USER_ID = UserIdSchema.parse("usr_localdesktop");
 export type LocalThreadServiceOptions = {
   events: LocalPersistence["events"];
   readRuntimeSummary?: LocalPersistence["turnAdmissions"]["readThreadSummary"];
-  readActivity?: LocalPersistence["turnAdmissions"]["readThreadActivity"];
-  appendActivityReview?: LocalPersistence["appendThreadActivityReview"];
   getWorkspace: (workspaceId?: WorkspaceId) => Promise<LocalWorkspaceGrant | null>;
 };
 
@@ -33,8 +29,6 @@ export class LocalThreadService {
   private readonly eventStore: LocalThreadServiceOptions["events"];
   private readonly getWorkspace: LocalThreadServiceOptions["getWorkspace"];
   private readonly readRuntimeSummary: LocalThreadServiceOptions["readRuntimeSummary"];
-  private readonly readActivity: LocalThreadServiceOptions["readActivity"];
-  private readonly appendActivityReview: LocalThreadServiceOptions["appendActivityReview"];
   private readonly metadataMutations = new Map<ThreadId, Promise<void>>();
   private readonly pins: LocalThreadPinService;
   readonly generatedTitles: LocalThreadGeneratedTitleMetadata;
@@ -43,8 +37,6 @@ export class LocalThreadService {
     this.eventStore = options.events;
     this.getWorkspace = options.getWorkspace;
     this.readRuntimeSummary = options.readRuntimeSummary;
-    this.readActivity = options.readActivity;
-    this.appendActivityReview = options.appendActivityReview;
     this.pins = new LocalThreadPinService({
       events: this.eventStore,
       serializeMetadataMutation: (threadId, mutation) => this.serializeMetadataMutation(
@@ -247,22 +239,6 @@ export class LocalThreadService {
     return await this.setArchived(threadId, false);
   }
 
-  setActivityReview(threadId: ThreadId, terminalTurnId: TurnId, settled: boolean): Promise<Thread> {
-    return this.serializeMetadataMutation(threadId, async (workspace) => {
-      const thread = await this.readAuthorizedThread(threadId, workspace);
-      const activity = thread.activity;
-      if (thread.status === "archived" || !activity || !("outcome" in activity) || activity.turnId !== terminalTurnId) {
-        throw new LocalThreadActivityConflictError();
-      }
-      if ((thread.activityReview?.turnId === terminalTurnId) === settled) return thread;
-      if (!this.appendActivityReview) throw new Error("Local chat activity reviews are unavailable.");
-      if (!this.appendActivityReview({ threadId, userId: thread.userId, workspaceId: thread.workspaceId }, terminalTurnId, settled)) {
-        throw new LocalThreadActivityConflictError();
-      }
-      return this.readAuthorizedThread(threadId, workspace);
-    });
-  }
-
   private setArchived(threadId: string, archived: boolean): Promise<Thread> {
     const id = ThreadIdSchema.parse(threadId);
     return this.serializeMetadataMutation(id, (workspace) => this.setArchivedCurrent(id, archived, workspace));
@@ -365,7 +341,6 @@ export class LocalThreadService {
     return ThreadSchema.parse({
       ...thread,
       lastTerminalTurnId: summary.lastTerminalTurnId ?? thread.lastTerminalTurnId,
-      activity: summary.activity,
       ...(summary.latestAdmissionRunId === thread.activeRunId
         ? { activeLeafItemId: summary.activeLeafItemId } : {}),
       updatedAt: Date.parse(summary.updatedAt) > Date.parse(thread.updatedAt)
@@ -393,17 +368,11 @@ export class LocalThreadService {
       const snapshot = projectThreadEvents(threadId, grouped.get(threadId) ?? []);
       if (!snapshot || snapshot.thread.userId !== LOCAL_USER_ID ||
           (workspaceId !== undefined && snapshot.thread.workspaceId !== workspaceId)) continue;
-      // Retained project navigation reads one activity transition. Full runtime
-      // history remains scoped to the physically authorized project's list/get.
-      if (workspaceId === undefined) {
-        const { thread } = snapshot;
-        const activity = await this.readActivity?.({
-          threadId, userId: thread.userId, workspaceId: thread.workspaceId,
-        });
-        threads.push(activity ? { ...thread, activity } : thread);
-      } else {
-        threads.push(await this.withRuntimeSummary(snapshot.thread));
-      }
+      // Navigation grants metadata access only. Runtime history remains scoped
+      // to the physically authorized workspace's existing list/get path.
+      threads.push(workspaceId === undefined
+        ? snapshot.thread
+        : await this.withRuntimeSummary(snapshot.thread));
     }
     return threads;
   }
@@ -427,7 +396,6 @@ export class LocalThreadService {
     return workspace;
   }
 }
-
 
 export class LocalThreadNotFoundError extends Error {
   constructor() {

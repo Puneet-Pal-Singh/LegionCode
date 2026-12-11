@@ -49,7 +49,7 @@ export function WorkspaceSurfaceHeader({
     <header
       ref={headerRef}
       className={cn(
-        "relative z-[80] flex h-12 shrink-0 items-center border-b border-zinc-800 bg-[var(--lc-workspace-panel-background,#111113)] shadow-sm shadow-black/20",
+        "relative z-[80] flex h-12 shrink-0 items-center border-b border-zinc-800 bg-[#111113] shadow-sm shadow-black/20",
         isSidebar &&
           position === "fixed" &&
           "fixed right-0 top-0 z-[60] border-l",

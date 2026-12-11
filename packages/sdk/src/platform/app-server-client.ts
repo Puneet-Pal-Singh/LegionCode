@@ -48,7 +48,6 @@ import {
   type HostedSession,
   type HostedSessionCreateRequest,
   type HostedSessionReadReceipt,
-  type HostedSessionActivityReviewResponse,
   type HostedSessionWorkspaceContext,
   type HostedSessionPullRequestsResponse,
   type ConversationHistoryRequest,
@@ -215,15 +214,10 @@ export type AppServerClient = {
   initialize(
     requestedCapabilities?: readonly string[],
   ): Promise<AppServerInitializeResponse>;
-  listSessions(params?: { includeActivity?: boolean }): Promise<HostedSession[]>;
+  listSessions(): Promise<HostedSession[]>;
   listArchivedSessions(): Promise<HostedSession[]>;
   getSessionWorkspaceContext(sessionId: string, runId?: string): Promise<HostedSessionWorkspaceContext>;
   getSessionPullRequests(sessionId: string): Promise<HostedSessionPullRequestsResponse>;
-  setSessionActivityReview(
-    sessionId: string,
-    terminalTurnId: string,
-    settled: boolean,
-  ): Promise<HostedSessionActivityReviewResponse>;
   acknowledgeSessionReadReceipt(sessionId: string, terminalTurnId: string): Promise<HostedSessionReadReceipt>;
   createSession(params: HostedSessionCreateRequest): Promise<HostedSession>;
   renameSession(sessionId: string, title: string): Promise<HostedSession>;
@@ -290,11 +284,6 @@ export type AppServerClient = {
   createThread(title?: string, expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">): Promise<Thread>;
   getThread(threadId: Thread["id"]): Promise<Thread>;
   renameThread(threadId: Thread["id"], title: string): Promise<Thread>;
-  setThreadActivityReview(params: {
-    threadId: Thread["id"];
-    terminalTurnId: string;
-    settled: boolean;
-  }): Promise<Thread>;
   pinThread(threadId: Thread["id"]): Promise<Thread>;
   unpinThread(threadId: Thread["id"]): Promise<Thread>;
   archiveThread(threadId: Thread["id"]): Promise<Thread>;
@@ -379,20 +368,7 @@ export function createAppServerClient(
       }, AppServerResultSchemas.initialize);
       return result;
     },
-    listSessions: async (params) => {
-      const list = (includeActivity: boolean) => request(options, {
-        method: "session/list", params: includeActivity ? { includeActivity } : {},
-      }, AppServerResultSchemas["session/list"]);
-      const includeActivity = params?.includeActivity === true;
-      try {
-        return (await list(includeActivity)).sessions;
-      } catch (error) {
-        if (!includeActivity || !(error instanceof AppServerClientError) ||
-          (error.serverCode !== "invalid_request" && error.code !== "invalid_response")) throw error;
-        // Older servers only accept an empty list request.
-        return (await list(false)).sessions;
-      }
-    },
+    listSessions: async () => (await request(options, { method: "session/list", params: {} }, AppServerResultSchemas["session/list"])).sessions,
     listArchivedSessions: async () => (await request(options, { method: "session/archived", params: {} }, AppServerResultSchemas["session/archived"])).sessions,
     getSessionWorkspaceContext: async (sessionId, runId) => request(options, {
       method: "session/workspaceContext", params: { sessionId, ...(runId ? { runId } : {}) },
@@ -400,9 +376,6 @@ export function createAppServerClient(
     getSessionPullRequests: async (sessionId) => request(options, {
       method: "session/pullRequests", params: { sessionId },
     }, AppServerResultSchemas["session/pullRequests"]),
-    setSessionActivityReview: async (sessionId, terminalTurnId, settled) => request(options, {
-      method: "session/activityReview", params: { sessionId, terminalTurnId, settled },
-    }, AppServerResultSchemas["session/activityReview"]),
     acknowledgeSessionReadReceipt: async (sessionId, terminalTurnId) => request(options, {
       method: "session/readReceipt", params: { sessionId, terminalTurnId },
     }, AppServerResultSchemas["session/readReceipt"]),
@@ -686,10 +659,6 @@ export function createAppServerClient(
       }, AppServerResultSchemas["thread/rename"]);
       return result.thread;
     },
-    setThreadActivityReview: async ({ threadId, terminalTurnId, settled }) => (await request(options, {
-      method: "thread/activityReview",
-      params: { threadId, terminalTurnId: TurnIdSchema.parse(terminalTurnId), settled },
-    }, AppServerResultSchemas["thread/activityReview"])).thread,
     pinThread: async (threadId) => (await request(options, {
       method: "thread/pin", params: { threadId: ThreadIdSchema.parse(threadId) },
     }, AppServerResultSchemas["thread/pin"])).thread,

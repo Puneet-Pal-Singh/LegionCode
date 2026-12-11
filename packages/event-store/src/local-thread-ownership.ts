@@ -22,7 +22,7 @@ export function readLocalOwnedThread(database: Database.Database, input: {
       || (index > 0 && event.type === "thread.created") || (thread && event.workspaceId !== thread.workspaceId)) {
       throw invalidThread("Admission Thread stream identity is inconsistent");
     }
-    if (event.type === "thread.title.updated" || event.type === "thread.activity_review.updated") continue;
+    if (event.type === "thread.title.updated") continue;
     if (event.type !== "thread.created" && event.type !== "thread.pinned" && event.type !== "thread.unpinned"
       && event.type !== "thread.archived" && event.type !== "thread.unarchived") {
       throw invalidThread("Admission Thread stream contains a non-Thread record");
