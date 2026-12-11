@@ -7,6 +7,7 @@ import {
   RunIdSchema,
   replayConversationLifecycleProjection,
   settledTurnCache,
+  watchPendingSubmission,
   TurnIdSchema,
   type ConversationScope,
   type LifecycleProjection,
@@ -50,10 +51,26 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
   const requestedRevision = useRef(0);
   const [state, setState] = useState<HistoryState | null>(null);
   useEffect(() => {
+    if (!identity.enabled) return;
+    let mounted = true;
+    const unsubscribe = watchPendingSubmission(identity.sessionId, () => {
+      if (!mounted || current.current !== identity) return;
+      requestedRevision.current += 1;
+      setRevision(requestedRevision.current);
+    });
+    return () => {
+      mounted = false;
+      unsubscribe?.();
+    };
+  }, [identity]);
+  useEffect(() => {
     const controller = new AbortController();
     const active = () => !controller.signal.aborted && current.current === identity && requestedRevision.current === revision;
     if (!identity.enabled) return () => controller.abort();
-    setState({ identity, revision, messages: [], context: null, scope: null, projections: {}, ready: false, error: null, replayError: null, scopeRecoveryError: null });
+    // Keep the current transcript painted during a same-identity refresh.
+    // Scope, context and mutation readiness still require a fresh response.
+    setState((previous) => ({ identity, revision, messages: previous?.identity === identity ? previous.messages : [],
+      context: null, scope: null, projections: {}, ready: false, error: null, replayError: null, scopeRecoveryError: null }));
     void (async () => {
       const [history, context, restored] = await Promise.all([
         readMessages(identity, controller.signal),
@@ -116,7 +133,7 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
   }, [identity, revision]);
   const visible = identity.enabled && state?.identity === identity && state.revision === requestedRevision.current ? state : null;
   return {
-    messages: visible?.messages ?? [],
+    messages: identity.enabled && state?.identity === identity ? state.messages : [],
     workspaceContext: visible?.context ?? null,
     scope: visible?.scope ?? null,
     projections: visible?.projections ?? {},

@@ -36,6 +36,7 @@ export {
   retainSubmissionReservation,
   retireSessionSubmissionAttempts,
   retireSubmissionIntent,
+  watchPendingSubmission,
 } from "./platform/submission-attempt-registry.js";
 export type {
   SubmissionAttempt,

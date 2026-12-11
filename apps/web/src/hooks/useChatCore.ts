@@ -3,6 +3,7 @@ import {
   TurnIdSchema,
   dispatchHostedConversationSubmission,
   submitConversationMessage,
+  watchPendingSubmission,
   interruptAndAwaitTerminal,
   sameConversationScope,
   type SubmissionAttempt,
@@ -339,8 +340,19 @@ export function useChatCore(
       return;
     }
     const controller = new AbortController();
-    void refreshConversationScope(false, controller.signal);
-    return () => controller.abort();
+    // Transcript hydration runs independently. A remount during admission
+    // must read the new scope once it exists, not resume the previous turn.
+    const resume = () => {
+      if (!controller.signal.aborted) void refreshConversationScope(false, controller.signal);
+    };
+    const unsubscribe = activeSubmissionAttemptRef.current
+      ? undefined
+      : watchPendingSubmission(sessionId, resume);
+    if (!unsubscribe) resume();
+    return () => {
+      controller.abort();
+      unsubscribe?.();
+    };
   }, [externalRunId, refreshConversationScope, runScopeKey, sessionId]);
 
   const retryScopeRead = useCallback(

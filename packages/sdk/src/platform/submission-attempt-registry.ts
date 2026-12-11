@@ -46,10 +46,23 @@ interface SubmissionRecord {
 const records = new Map<string, SubmissionRecord>();
 // A remounted composer has new refs. Admission ownership must survive a
 // round trip through another chat until the original request settles.
-const submitting = new Map<string, string>();
+const submitting = new Map<string, {
+  token: string;
+  observers?: Set<() => void>;
+}>();
 const retryByIntent = new Map<string, string>();
 const clientMessageOwners = new Map<string, string>();
 const MAX_SETTLED_RECORDS = 512;
+
+/** Observe only the send already in flight at mount. Re-read through the
+ * current authenticated client, never pass the old request or its response. */
+export function watchPendingSubmission(sessionId: string, onSettled: () => void): (() => void) | undefined {
+  const pending = submitting.get(sessionId);
+  if (!pending) return;
+  const observers = pending.observers ??= new Set<() => void>();
+  observers.add(onSettled);
+  return () => { observers.delete(onSettled); };
+}
 
 export function acquireSubmissionAttempt(input: {
   sessionId: string;
@@ -150,7 +163,7 @@ export function acquireSubmissionAttempt(input: {
   };
   record.attempt = attempt;
   record.outcome = null;
-  submitting.set(input.sessionId, attempt.token);
+  submitting.set(input.sessionId, { token: attempt.token });
   return { attempt, reused: Boolean(record.scope) };
 }
 
@@ -202,7 +215,14 @@ export function finishSubmissionAttempt(
 ): void {
   const record = findRecord(attempt);
   attempt.active = false;
-  if (submitting.get(attempt.sessionId) === attempt.token) submitting.delete(attempt.sessionId);
+  const pending = submitting.get(attempt.sessionId);
+  if (pending?.token === attempt.token) {
+    submitting.delete(attempt.sessionId);
+    if (pending.observers) {
+      for (const notify of pending.observers) queueMicrotask(notify);
+      pending.observers.clear();
+    }
+  }
   if (!record) return;
   record.outcome = outcome;
   if (record.retireWhenInactive || (outcome.status === "inactive" && !record.scope && !record.wireBody)) {
