@@ -22,7 +22,7 @@ import { harnessLabels } from "@legioncode/client-ui";
 import type { Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
-import { DesktopComposer } from "./DesktopComposer";
+import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
 import {
   useDesktopImagePreviews,
@@ -45,6 +45,7 @@ interface Props {
   environmentId: string | null;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
+  onOpenToolSettings?: DesktopComposerProps["onOpenToolSettings"];
   onManageModels: () => void;
   harnesses?: readonly ModelPickerHarness[];
   providerRevision: number;
@@ -82,6 +83,7 @@ function SelectedConversation({
   environmentId,
   onConnectProvider,
   onManageAgents,
+  onOpenToolSettings,
   onManageModels,
   harnesses,
   providerRevision,
@@ -377,6 +379,7 @@ function SelectedConversation({
               }
               onConnectProvider={onConnectProvider}
               onManageAgents={onManageAgents}
+              onOpenToolSettings={onOpenToolSettings}
               onManageModels={onManageModels}
               harnesses={harnesses}
               providerRevision={providerRevision}
