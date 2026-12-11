@@ -37,7 +37,8 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
   const commands = useMemo(() => createConversationInputCommands(), [client, thread.id, thread.workspaceId]);
   const admission = conversation.admissions.at(-1);
   const projection = conversation.activeProjection;
-  const atTail = conversation.historyReady && !conversation.hasNewerPages && !conversation.loading;
+  const tailIdle = !conversation.hasNewerPages && !conversation.loading;
+  const atTail = tailIdle && conversation.historyReady;
   const scope = enabled && admission ? {
     key: JSON.stringify([thread.workspaceId, thread.id]), workspaceId: thread.workspaceId, threadId: thread.id,
   } : null;
@@ -53,12 +54,15 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
   const admitted = conversation.admissions.some((item) => item.run.id === successor);
   const reload = useRef(conversation.reload);
   reload.current = conversation.reload;
+  // A failed reload clears historyReady. Allow the remaining read attempts
+  // while keeping all queue mutations gated on a successful history read.
+  const canReadSuccessor = tailIdle && (conversation.historyReady || conversation.historyError !== null);
   const recovery = useRef({ runId: successor, attempts: 0 });
   useEffect(() => {
     if (recovery.current.runId !== successor || admitted) {
       recovery.current = { runId: successor, attempts: 0 };
     }
-    if (!successor || admitted || !atTail || conversation.deliveryPending || conversation.interrupting) return;
+    if (!successor || admitted || !canReadSuccessor || conversation.deliveryPending || conversation.interrupting) return;
     // A receipt can beat the history reader. Retry the read only, never the command.
     const delay = [0, 350, 1200][recovery.current.attempts];
     if (delay === undefined) return;
@@ -67,7 +71,7 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
       reload.current();
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [successor, admitted, atTail, conversation.deliveryPending, conversation.interrupting]);
+  }, [successor, admitted, canReadSuccessor, conversation.deliveryPending, conversation.interrupting]);
 
   async function submit(
     delivery: ComposerDelivery, text: string, configuration: LocalTurnConfiguration,
