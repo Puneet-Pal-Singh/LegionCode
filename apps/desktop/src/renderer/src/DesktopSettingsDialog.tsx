@@ -12,7 +12,7 @@ import type { AppServerClient } from "@legioncode/sdk";
 import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Thread } from "@repo/platform-protocol";
-import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopCodexOnboarding } from "./DesktopCodexOnboarding";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
@@ -37,6 +37,7 @@ interface Props {
   hostedAccount?: DesktopHostedAccountControls;
   initialSection?: SettingsSection;
   providerDialogVariant?: "connect-only" | "manage-models-only" | null;
+  onChooseWorkspace?: () => void;
   onUnarchiveThread?: (threadId: Thread["id"]) => Promise<void>;
 }
 
@@ -49,6 +50,7 @@ export function DesktopSettingsDialog({
   initialSection = "general",
   providerDialogVariant,
   onUnarchiveThread,
+  onChooseWorkspace,
   hostedAccount,
   build,
 }: Props) {
@@ -92,9 +94,22 @@ export function DesktopSettingsDialog({
           }
           placement="local"
           loadInstalledHarnesses={loadInstalledHarnesses}
-          runtimeSetup={build.platform === "darwin" ? (
-            <DesktopCodexOnboarding arch={build.arch} />
-          ) : undefined}
+          localCodex={build.platform === "darwin" ? {
+            connectionId: LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
+            verify: async () => {
+              const result = await window.desktop.credential({ operation: "codex-sign-in-status" });
+              return "codexSignIn" in result ? result.codexSignIn : { state: "unavailable" };
+            },
+            save: currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
+              workspaceId: currentHarnessScope.workspaceId,
+              environmentId: currentHarnessScope.environmentId,
+              grantedAt: currentHarnessScope.grantedAt,
+            }) : undefined,
+            chooseWorkspace: onChooseWorkspace,
+          } : undefined}
+          runtimeSetup={build.platform === "darwin"
+            ? (instanceId) => <DesktopCodexOnboarding arch={build.arch} instanceId={instanceId} />
+            : undefined}
           active={harnessAttached && open && !providerDialogVariant}
         />,
         harnessContainer,

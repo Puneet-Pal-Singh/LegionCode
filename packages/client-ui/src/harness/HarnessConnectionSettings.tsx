@@ -22,6 +22,7 @@ import {
 } from "./HarnessConnectionDetails.js";
 import { AddProviderConnectionDialog } from "./AddProviderConnectionDialog.js";
 import { harnessCatalog, type CatalogEntry } from "./providerConnectionCatalog.js";
+import type { LocalCodexConnection } from "./LocalCodexConnection.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 
 /** The settings operations on the AppServerClient. */
@@ -43,7 +44,8 @@ export interface HarnessConnectionSettingsProps {
   active?: boolean;
   loadConnections?: HarnessConnectionLoader;
   loadInstalledHarnesses?: () => Promise<readonly CatalogEntry["kind"][]>;
-  runtimeSetup?: ReactNode;
+  runtimeSetup?: (instanceId?: string) => ReactNode;
+  localCodex?: LocalCodexConnection;
 }
 
 type Selection = { kind: "instance"; id: string } | { kind: "catalog"; entry: CatalogEntry };
@@ -81,6 +83,7 @@ function ScopedSettings({
   loadConnections,
   loadInstalledHarnesses,
   runtimeSetup,
+  localCodex,
 }: HarnessConnectionSettingsProps & { active: boolean }) {
   const [status, setStatus] = useState<StatusRead>({ state: "loading", instances: [] });
   const [installation, setInstallation] = useState<{
@@ -158,6 +161,16 @@ function ScopedSettings({
     setRefresh((value) => value + 1);
   }
 
+  function showSavedInstance(instance: HarnessInstanceStatus) {
+    setSetup({ state: "saved" });
+    setStatus((previous) => ({
+      ...previous,
+      instances: [...previous.instances.filter((item) => item.instanceId !== instance.instanceId), instance],
+    }));
+    setSelection({ kind: "instance", id: instance.instanceId });
+    reload();
+  }
+
   async function submit(
     intent: Pick<
       HarnessSetupRequest,
@@ -188,14 +201,8 @@ function ScopedSettings({
         throw new Error("Mismatched harness setup receipt");
       }
       command.current = null;
-      setSetup({ state: "saved" });
+      showSavedInstance(instance);
       setAdding(false);
-      setStatus((previous) => ({
-        ...previous,
-        instances: [...previous.instances.filter((item) => item.instanceId !== instance.instanceId), instance],
-      }));
-      setSelection({ kind: "instance", id: instance.instanceId });
-      reload();
     } catch {
       if (generation.current === submittedGeneration)
         setSetup({ state: "unconfirmed", request });
@@ -219,35 +226,16 @@ function ScopedSettings({
   const entry = selectedInstance
     ? harnessCatalog.find((item) => item.kind === selectedInstance.harness)
     : selection?.kind === "catalog" ? selection.entry : installed[0];
-  const showRuntimeSetup = !selectedInstance && entry?.kind === "codex" && Boolean(runtimeSetup);
+  const isLocalCodexSubscription = selectedInstance?.harness === "codex" &&
+    selectedInstance.connectionId === localCodex?.connectionId;
+  const showRuntimeSetup = entry?.kind === "codex" && Boolean(runtimeSetup) &&
+    (!selectedInstance || isLocalCodexSubscription);
   const scopeAvailable = Boolean(client && scope);
   const location = placement === "local" ? "This computer" : "Cloud workspace";
   const LocationIcon = placement === "local" ? Laptop : Cloud;
 
   return (
     <section className="grid gap-4 text-sm" aria-label="Coding harnesses">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-zinc-400">Account, runtime, and model details for each harness.</p>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-md border ui-muted-divider px-2.5 py-1 text-xs text-zinc-300">
-            <LocationIcon size={13} aria-hidden="true" />
-            {location}
-          </span>
-          {scopeAvailable || loadInstalledHarnesses ? (
-            <button
-              type="button"
-              className={`${harnessControlClass} inline-flex items-center gap-1.5`}
-              onClick={reload}
-              disabled={(scopeAvailable && status.state === "loading") ||
-                (Boolean(loadInstalledHarnesses) && installation.state === "checking") ||
-                setup.state === "submitting"}
-            >
-              <RefreshCw size={13} aria-hidden="true" />
-              Refresh status
-            </button>
-          ) : null}
-        </div>
-      </header>
       {loadInstalledHarnesses && installation.state === "checking" ? (
         <p role="status" className="text-zinc-400">Checking for installed CLIs…</p>
       ) : null}
@@ -261,7 +249,7 @@ function ScopedSettings({
         <p role="alert" className="text-zinc-400">Connection status could not be refreshed. Try again with Refresh status.</p>
       ) : null}
       {setup.state === "submitting" ? <p role="status">Saving connection…</p> : null}
-      {setup.state === "saved" ? <p role="status">Connection saved.</p> : null}
+      {setup.state === "saved" ? <p role="status" className="sr-only">Connection saved.</p> : null}
       {setup.state === "unconfirmed" ? (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert">Saving was unconfirmed. Retry the same request to recover its result.</p>
@@ -275,29 +263,43 @@ function ScopedSettings({
         </div>
       ) : null}
 
-      <div className="grid overflow-hidden rounded-xl border ui-muted-divider bg-[var(--lc-color-surface)] lg:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)]">
-        <nav aria-label="Choose a connection" className="min-w-0 border-b ui-muted-divider bg-[var(--lc-color-surface-elevated)] lg:border-r lg:border-b-0">
-          {savedInstances.length > 0 ? (
-            <>
-              <h3 className="px-4 pt-4 pb-2 text-xs font-medium text-zinc-400">Saved connections</h3>
-              {savedInstances.map((instance) => {
+      <div className="grid overflow-hidden rounded-xl border ui-muted-divider bg-[#0b0b0b] lg:grid-cols-[minmax(12rem,0.82fr)_minmax(0,2fr)]">
+        <nav aria-label="Choose a connection" className="min-w-0 border-b ui-muted-divider bg-[#131313] lg:border-r lg:border-b-0">
+          <div className="flex min-h-12 items-center justify-between gap-2 border-b ui-muted-divider px-3.5">
+            <span className="inline-flex min-w-0 items-center gap-2 text-xs text-zinc-400">
+              <LocationIcon size={14} aria-hidden="true" className="shrink-0" />
+              {location}
+            </span>
+            {scopeAvailable || loadInstalledHarnesses ? (
+              <button
+                type="button"
+                className="rounded-md p-1.5 text-zinc-400 hover:bg-white/5 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-[var(--lc-color-accent)] disabled:opacity-50"
+                onClick={reload}
+                aria-label="Refresh status"
+                title="Refresh status"
+                disabled={(scopeAvailable && status.state === "loading") ||
+                  (Boolean(loadInstalledHarnesses) && installation.state === "checking") ||
+                  setup.state === "submitting"}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+          {savedInstances.map((instance) => {
                 const catalog = harnessCatalog.find((item) => item.kind === instance.harness);
                 return (
                   <ConnectionRow
                     key={instance.instanceId}
                     label={harnessLabels[instance.harness]}
                     icon={catalog?.icon ?? "harness"}
-                    detail={instance.accountLabel ?? healthLabels[instance.state]}
+                    detail={instance.connectionId === localCodex?.connectionId
+                      ? "ChatGPT subscription"
+                      : instance.accountLabel ?? healthLabels[instance.state]}
                     current={instance.instanceId === selectedInstance?.instanceId}
                     onSelect={() => setSelection({ kind: "instance", id: instance.instanceId })}
                   />
                 );
               })}
-            </>
-          ) : null}
-          {installed.length > 0 ? (
-            <h3 className="px-4 pt-4 pb-2 text-xs font-medium text-zinc-400">Installed CLIs</h3>
-          ) : null}
           {installed.map((item) => (
             <ConnectionRow
               key={item.kind}
@@ -310,7 +312,7 @@ function ScopedSettings({
           ))}
           <button
             type="button"
-            className="flex w-full items-center gap-2 border-t ui-muted-divider px-4 py-3 text-left text-sm font-medium text-zinc-200 hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--lc-color-accent)]"
+            className="flex w-full items-center gap-2 px-4 py-3 text-left text-xs font-medium text-zinc-300 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-zinc-500"
             onClick={() => setAdding(true)}
             disabled={locked}
           >
@@ -322,28 +324,26 @@ function ScopedSettings({
         <section aria-label={entry ? `${entry.label} connection` : "Connection details"} className="min-w-0">
           {entry ? (
             <>
-              <header className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+              <header className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b ui-muted-divider px-4 py-3 sm:px-6">
                 <h3 className="flex items-center gap-2 text-base font-semibold">
                   <ProviderIcon providerId={entry.icon} />
                   {entry.label}
                 </h3>
                 {selectedInstance ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-md border ui-muted-divider px-2 py-1 text-xs text-zinc-300">
+                  <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
                     <span
                       aria-hidden="true"
-                      className={`size-1.5 rounded-full ${selectedInstance.state === "ready" ? "bg-emerald-400" : "bg-zinc-400"}`}
+                      className={`size-1.5 rounded-full ${selectedInstance.state === "ready" ? "bg-emerald-400" : "bg-zinc-500"}`}
                     />
-                    {healthLabels[selectedInstance.state]}
+                    {isLocalCodexSubscription ? "Saved" : healthLabels[selectedInstance.state]}
                   </span>
                 ) : null}
               </header>
 
-              {runtimeSetup ? (
-                <div hidden={!showRuntimeSetup} className="border-t ui-muted-divider px-5 py-4">
-                  {runtimeSetup}
-                </div>
-              ) : null}
-              {selectedInstance && client ? (
+              {showRuntimeSetup && runtimeSetup
+                ? runtimeSetup(isLocalCodexSubscription ? selectedInstance?.instanceId : undefined)
+                : null}
+              {selectedInstance && client && !isLocalCodexSubscription ? (
                 <HarnessConnectionDetails
                   key={selectedInstance.instanceId}
                   instance={selectedInstance}
@@ -382,7 +382,8 @@ function ScopedSettings({
         <AddProviderConnectionDialog
           location={location}
           placement={placement}
-          codexSetupAvailable={Boolean(runtimeSetup)}
+          localCodex={localCodex}
+          onLocalSaved={showSavedInstance}
           installed={installation.kinds}
           scope={scope}
           loadConnections={loadConnections}
@@ -419,7 +420,7 @@ function ConnectionRow({
     <button
       type="button"
       aria-current={current ? "true" : undefined}
-      className="flex w-full items-center gap-2 border-l-2 border-transparent px-3 py-2.5 text-left hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--lc-color-accent)] aria-[current=true]:border-l-[var(--lc-color-accent)] aria-[current=true]:bg-white/5"
+      className="flex w-full items-center gap-2 border-b ui-muted-divider px-3.5 py-3 text-left hover:bg-white/5 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-zinc-500 aria-[current=true]:bg-white/[0.08]"
       onClick={onSelect}
     >
       <ProviderIcon providerId={icon} />

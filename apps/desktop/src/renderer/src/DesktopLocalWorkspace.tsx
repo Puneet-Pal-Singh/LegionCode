@@ -1195,6 +1195,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         hostedAccount={hostedAccount}
         initialSection={settingsTarget === "agents" || settingsTarget === "connect" ? settingsTarget : "general"}
         providerDialogVariant={settingsTarget === "manage-models-only" ? settingsTarget : null}
+        onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
         onUnarchiveThread={unarchiveThread}
         onClose={() => {
           setSettingsTarget(null);

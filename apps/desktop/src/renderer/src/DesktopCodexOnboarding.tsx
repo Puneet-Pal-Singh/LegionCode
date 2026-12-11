@@ -2,75 +2,109 @@ import {
   codexPinnedRuntimePlatforms,
   codexPinnedRuntimeVersion,
 } from "@repo/harness-codex/settings";
-import { useId, useState } from "react";
+import { ChevronDown, CircleCheck, RefreshCw } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type {
   DesktopCodexRuntimePreparation,
   DesktopCodexSignInStatus,
 } from "../../shared/desktop-api";
 
-type SignInCheck = DesktopCodexSignInStatus | { state: "idle" | "checking" };
 type RuntimePreparation = DesktopCodexRuntimePreparation | "preparing" | null;
 
-const actionClass =
-  "shrink-0 rounded-md border ui-muted-divider px-3 py-1.5 font-medium transition hover:bg-zinc-800/70 disabled:opacity-50";
+const buttonClass =
+  "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-md border ui-muted-divider px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-[var(--lc-color-accent)] disabled:opacity-50";
 
-function signInMessage(status: SignInCheck): string {
-  switch (status.state) {
-    case "idle":
-      return "Check the account used by the standalone Codex CLI on this Mac.";
-    case "checking":
-      return "Checking Codex sign-in…";
+function accountStatus(status: DesktopCodexSignInStatus | null): string {
+  switch (status?.state) {
     case "chatgpt":
-      return "Signed in with ChatGPT.";
+      return "Signed in with ChatGPT";
     case "api_key":
-      return "Signed in with an API key. Use the CLI to sign in with ChatGPT for subscription access.";
+      return "Signed in with an API key";
     case "signed_out":
-      return "Signed out.";
+      return "Signed out";
     case "not_found":
-      return "Install the standalone Codex CLI from OpenAI to check sign-in.";
+      return "Standalone CLI not found";
     case "unavailable":
-      return "Couldn’t verify the standalone Codex CLI. Check the installation and try again.";
+      return "Sign-in could not be verified";
+    default:
+      return "Check the account used by the CLI";
   }
 }
 
-function runtimeMessage(preparation: RuntimePreparation): string {
-  if (preparation === "preparing") return "Downloading and verifying the Codex runtime…";
+function runtimeStatus(preparation: RuntimePreparation): string {
+  if (preparation === "preparing") return "Preparing…";
   switch (preparation?.state) {
     case "prepared":
-      return `Codex ${preparation.version} is prepared for LegionCode.`;
     case "already_present":
-      return `Codex ${preparation.version} is already present and verified.`;
+      return `Verified · v${preparation.version}`;
     case "unsupported":
-      return "This app build cannot prepare the Codex runtime on this Mac.";
+      return "Unavailable on this Mac";
     case "unavailable":
-      return "Couldn’t prepare the Codex runtime. Try again.";
+      return "Preparation failed";
     default:
-      return "Verifies the runtime in LegionCode’s storage and downloads it if needed.";
+      return `v${codexPinnedRuntimeVersion}`;
   }
 }
 
-export function DesktopCodexOnboarding({ arch }: { arch: string }) {
-  const statusTitle = useId();
+export function DesktopCodexOnboarding({
+  arch,
+  instanceId,
+}: {
+  arch: string;
+  instanceId?: string;
+}) {
   const accountTitle = useId();
   const runtimeTitle = useId();
-  const [status, setStatus] = useState<SignInCheck>({ state: "idle" });
-  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
+  const [status, setStatus] = useState<DesktopCodexSignInStatus | null>(null);
+  const [checking, setChecking] = useState(Boolean(instanceId));
   const [preparation, setPreparation] = useState<RuntimePreparation>(null);
-  const checking = status.state === "checking";
+  const pending = useRef<symbol | null>(null);
   const preparing = preparation === "preparing";
-  const hasRuntimePin = codexPinnedRuntimePlatforms.some((platform) => platform === `darwin-${arch}`);
+  const hasRuntimePin = codexPinnedRuntimePlatforms.some(
+    (platform) => platform === `darwin-${arch}`,
+  );
 
-  async function checkSignIn() {
-    setStatus({ state: "checking" });
+  const checkSignIn = useCallback(async () => {
+    if (pending.current) return;
+    const request = Symbol();
+    pending.current = request;
+    setChecking(true);
     try {
-      const result = await window.desktop.credential({ operation: "codex-sign-in-status" });
-      setStatus("codexSignIn" in result ? result.codexSignIn : { state: "unavailable" });
+      const result = await window.desktop.credential({
+        operation: "codex-sign-in-status",
+      });
+      if (pending.current === request) {
+        setStatus(
+          "codexSignIn" in result
+            ? result.codexSignIn
+            : { state: "unavailable" },
+        );
+      }
     } catch {
-      setStatus({ state: "unavailable" });
+      if (pending.current === request) setStatus({ state: "unavailable" });
     } finally {
-      setCheckedAt(new Date());
+      if (pending.current === request) {
+        pending.current = null;
+        setChecking(false);
+      }
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    setStatus(null);
+    setChecking(Boolean(instanceId));
+    if (instanceId) void checkSignIn();
+    return () => {
+      pending.current = null;
+    };
+  }, [instanceId, checkSignIn]);
 
   async function prepareRuntime() {
     setPreparation("preparing");
@@ -82,71 +116,128 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
   }
 
   return (
-    <div className="divide-y divide-[var(--lc-color-border-subtle)] text-sm">
-      <section aria-labelledby={statusTitle} className="grid gap-3 pb-4">
+    <div className="text-sm">
+      <section
+        aria-labelledby={accountTitle}
+        className="px-4 py-4 sm:px-6 sm:py-5"
+      >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="grid gap-1">
-            <h4 id={statusTitle} className="font-semibold">Status</h4>
-            <p role="status" className="text-zinc-400">{signInMessage(status)}</p>
-            {checkedAt && !checking ? (
-              <p className="text-xs text-zinc-400">
-                Checked <time dateTime={checkedAt.toISOString()}>{checkedAt.toLocaleString()}</time>
-              </p>
-            ) : null}
-          </div>
-          <button type="button" disabled={checking} className={actionClass} onClick={() => void checkSignIn()}>
-            Check sign-in
-          </button>
-        </div>
-      </section>
-
-      <section aria-labelledby={accountTitle} className="grid gap-3 py-4">
-        <h4 id={accountTitle} className="font-semibold">Account</h4>
-        <dl className="grid grid-cols-[1fr_auto] gap-2 text-zinc-400">
-          <dt>Sign-in method</dt>
-          <dd>{status.state === "chatgpt" ? "ChatGPT" : status.state === "api_key" ? "API key" : status.state === "signed_out" ? "Signed out" : "Not verified"}</dd>
-        </dl>
-        <details className="rounded-md border ui-muted-divider">
-          <summary className="cursor-pointer px-3 py-2 font-medium">Sign in with ChatGPT using the CLI</summary>
-          <p className="px-3 pb-3 text-zinc-400">
-            In Terminal, run <code className="font-mono text-zinc-200">~/.local/bin/codex login</code> and finish in
-            your browser. Then check sign-in here.
-          </p>
-        </details>
-      </section>
-
-      <section aria-labelledby={runtimeTitle} className="grid gap-3 pt-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="grid gap-1">
-            <h4 id={runtimeTitle} className="font-semibold">Runtime</h4>
-            <p role="status" className="text-zinc-400">
-              {hasRuntimePin ? runtimeMessage(preparation) : "This build has no verified Codex runtime for this Mac."}
+            <h4 id={accountTitle} className="text-sm font-medium">
+              Account
+            </h4>
+            <p
+              role="status"
+              className="flex items-center gap-1.5 text-xs text-zinc-400"
+            >
+              {!checking && status?.state === "chatgpt" ? (
+                <CircleCheck
+                  size={14}
+                  aria-hidden="true"
+                  className="text-emerald-300"
+                />
+              ) : null}
+              {checking ? "Checking sign-in…" : accountStatus(status)}
             </p>
           </div>
-          {hasRuntimePin ? (
-            <button type="button" disabled={preparing} className={actionClass} onClick={() => void prepareRuntime()}>
-              Prepare runtime
-            </button>
-          ) : null}
+          <button
+            type="button"
+            disabled={checking}
+            className={buttonClass}
+            onClick={() => void checkSignIn()}
+          >
+            <RefreshCw size={12} aria-hidden="true" />
+            {status || instanceId ? "Recheck" : "Check sign-in"}
+          </button>
         </div>
-        <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-2 text-zinc-400">
-          <dt>Standalone binary checked</dt>
-          <dd><code className="break-all">~/.local/bin/codex</code></dd>
-          {"version" in status ? (
-            <>
-              <dt>Standalone version</dt>
-              <dd><code>{status.version}</code></dd>
-            </>
-          ) : null}
+        {!checking && status?.state !== "chatgpt" ? (
+          <details className="group mt-3 text-xs text-zinc-400">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 hover:text-zinc-200">
+              <ChevronDown
+                size={13}
+                aria-hidden="true"
+                className="group-open:rotate-180"
+              />
+              Sign in using Codex CLI
+            </summary>
+            <p className="pt-2">
+              Run{" "}
+              <code className="text-zinc-200">~/.local/bin/codex login</code> in
+              Terminal, then recheck.
+            </p>
+          </details>
+        ) : null}
+      </section>
+
+      <section
+        aria-labelledby={runtimeTitle}
+        className="border-t ui-muted-divider px-4 py-4 sm:px-6 sm:py-5"
+      >
+        <h4 id={runtimeTitle} className="text-sm font-medium">
+          Runtime
+        </h4>
+        <dl className="mt-2 space-y-2">
+          <DetailRow label="Workspace execution">
+            Unavailable in this build
+          </DetailRow>
           {hasRuntimePin ? (
-            <>
-              <dt>Managed version</dt>
-              <dd><code>{codexPinnedRuntimeVersion}</code></dd>
-            </>
+            <DetailRow label="Managed runtime">
+              <span role="status">{runtimeStatus(preparation)}</span>
+              <button
+                type="button"
+                className={buttonClass}
+                disabled={preparing}
+                onClick={() => void prepareRuntime()}
+              >
+                Prepare
+              </button>
+            </DetailRow>
           ) : null}
         </dl>
-        <p className="text-xs text-zinc-400">Running Codex inside LegionCode is unavailable in this build.</p>
       </section>
+
+      <details className="group border-t ui-muted-divider">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-xs text-zinc-400 hover:text-zinc-200 sm:px-6">
+          Advanced
+          <ChevronDown
+            size={14}
+            aria-hidden="true"
+            className="group-open:rotate-180"
+          />
+        </summary>
+        <dl className="grid gap-2 px-4 pb-4 sm:px-6">
+          <DetailRow label="Standalone binary">
+            <code className="break-all">~/.local/bin/codex</code>
+          </DetailRow>
+          {status && "version" in status ? (
+            <DetailRow label="Standalone version">
+              <code>{status.version}</code>
+            </DetailRow>
+          ) : null}
+          {instanceId ? (
+            <DetailRow label="Instance ID">
+              <code className="break-all">{instanceId}</code>
+            </DetailRow>
+          ) : null}
+        </dl>
+      </details>
+    </div>
+  );
+}
+
+function DetailRow({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+      <dt className="text-zinc-300">{label}</dt>
+      <dd className="flex min-w-0 flex-wrap items-center gap-2 text-zinc-400">
+        {children}
+      </dd>
     </div>
   );
 }
