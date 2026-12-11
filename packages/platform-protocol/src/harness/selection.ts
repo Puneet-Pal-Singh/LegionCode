@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { ModelIdSchema } from "../ids.js";
-import { HarnessKindSchema } from "./kind.js";
+import { ConfiguredHarnessKindSchema } from "./kind.js";
 
 const Reference = z.string().trim().min(1).max(256);
 /** Pre-admission intent: no attempt IDs, external IDs, policy pins or secrets.
  * This is the shared definition re-exported by harness operations. */
 export const HarnessNextSelectionSchema = z
   .object({
-    harness: HarnessKindSchema,
+    harness: ConfiguredHarnessKindSchema,
     instanceId: Reference,
     connectionId: Reference,
     modelId: ModelIdSchema,

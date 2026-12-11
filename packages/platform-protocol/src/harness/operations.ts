@@ -2,7 +2,7 @@ import { HarnessAccountQuotaSchema, HarnessUsageObservationSchema } from "./usag
 import { z } from "zod";
 import { ModelIdSchema, ProviderIdSchema, ThreadIdSchema, WorkspaceIdSchema } from "../ids.js";
 import { WorkspaceScopeIdSchema } from "../turn-scope-bootstrap.js";
-import { HarnessCapabilitiesSchema, HarnessKindSchema } from "./index.js";
+import { ConfiguredHarnessKindSchema, HarnessCapabilitiesSchema } from "./index.js";
 import { HarnessNextSelectionSchema } from "./selection.js";
 export { HarnessNextSelectionSchema, type HarnessNextSelection } from "./selection.js";
 
@@ -21,12 +21,11 @@ export const HarnessScopeSchema = z.object({
 const InventoryReference = z.string().min(1).max(256)
   .refine((value) => value.trim() === value, "Stored identities must not be normalized")
   .pipe(Reference);
-const InventoryHarness = HarnessKindSchema.or(z.literal("antigravity"));
 const OpenCodeGoProvider = z.literal("opencode-go");
 export const HarnessConnectionsListRequestSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
-  harness: InventoryHarness.optional(),
+  harness: ConfiguredHarnessKindSchema.optional(),
   providerId: OpenCodeGoProvider.optional(),
 }).strict().refine(
   (input) => input.providerId
@@ -44,7 +43,7 @@ export const HarnessConnectionMetadataSchema = z.object({
 export const HarnessConnectionsListResponseSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
-  harness: InventoryHarness.nullable(),
+  harness: ConfiguredHarnessKindSchema.nullable(),
   providerId: OpenCodeGoProvider.optional(),
   connections: z.array(HarnessConnectionMetadataSchema).max(200),
   availability: z.enum(["available", "unavailable"]),
@@ -94,7 +93,7 @@ export const HarnessInstanceScopeSchema = HarnessScopeSchema.extend({ instanceId
  */
 export const HarnessSetupRequestSchema = HarnessScopeSchema.extend({
   instanceId: Reference.optional(),
-  harness: HarnessKindSchema,
+  harness: ConfiguredHarnessKindSchema,
   connectionId: Reference,
   clientCommandId: Reference,
 }).strict();
@@ -116,7 +115,7 @@ export const HarnessSelectRequestSchema = HarnessSelectionReadRequestSchema.exte
 }).strict();
 
 export const HarnessInstanceStatusSchema = HarnessInstanceScopeSchema.extend({
-  harness: HarnessKindSchema,
+  harness: ConfiguredHarnessKindSchema,
   connectionId: Reference.nullable(),
   accountLabel: z.string().min(1).max(256).nullable(),
   // A redacted account observation, never an inferred balance or run total.
