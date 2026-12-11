@@ -32,7 +32,7 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
       runtimeVersion: null, protocolVersion: null, observedAt,
     });
   const status = async (ports: HostedHarnessMetadataTransaction, stored: StoredHarnessInstance): Promise<HarnessInstanceStatus> => {
-    const connection = await ports.connection(stored.connectionId);
+    const connection = await ports.connection(stored.connectionId, stored.harness === "claude" ? "claude" : undefined);
     return configuredStatus(stored, connection === null || connection.ownerGeneration !== stored.authOwnerGeneration, new Date().toISOString());
   };
   return {
@@ -44,12 +44,14 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         ...(params.providerId === undefined ? {} : { providerId: params.providerId }),
         observedAt: new Date().toISOString(),
       };
-      const providerId = params.providerId ?? "openai";
-      const list = params.providerId === "opencode-go"
-        ? ports.listOpenCodeGoApiKeyConnections
-        : ports.listOpenAiApiKeyConnections;
+      const providerId = params.harness === "claude" ? "anthropic" : params.providerId ?? "openai";
+      const list = params.harness === "claude"
+        ? ports.listAnthropicApiKeyConnections
+        : params.providerId === "opencode-go"
+          ? ports.listOpenCodeGoApiKeyConnections
+          : ports.listOpenAiApiKeyConnections;
       if (
-        (params.harness !== "codex" && params.harness !== "opencode") ||
+        (params.harness !== "codex" && params.harness !== "opencode" && params.harness !== "claude") ||
         !list
       ) {
         return HarnessConnectionsListResponseSchema.parse({
@@ -102,7 +104,7 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         const stored = await ports.repository.readInstance(scope(context), params.selection.instanceId);
         if (!stored || stored.harness !== params.selection.harness || stored.connectionId !== params.selection.connectionId)
           throw new AppServerOperationError(409, "invalid_request", "Selected harness instance does not match");
-        const connection = await ports.connection(stored.connectionId);
+        const connection = await ports.connection(stored.connectionId, stored.harness === "claude" ? "claude" : undefined);
         if (!connection || connection.ownerGeneration !== stored.authOwnerGeneration)
           throw new AppServerOperationError(503, "server_unavailable", "Selected harness connection is unavailable");
       }

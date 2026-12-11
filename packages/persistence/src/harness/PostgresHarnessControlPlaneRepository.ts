@@ -157,9 +157,10 @@ export class PostgresHarnessControlPlaneRepository {
       readonly scope: Readonly<HarnessControlPlaneScope>;
       readonly expectedEnvironmentId: string;
       readonly connectionId: string;
+      readonly harness?: "claude";
     },
   ): Promise<SetupConnectionMetadata | null> {
-    const { scope, expectedEnvironmentId, connectionId } = structuredClone(input);
+    const { scope, expectedEnvironmentId, connectionId, harness } = structuredClone(input);
     await this.authorizeMetadataScopeWithin(tx, { scope, expectedEnvironmentId });
     if (!CredentialAcquisitionSchema.shape.connectionId.safeParse(connectionId).success)
       return null;
@@ -167,7 +168,7 @@ export class PostgresHarnessControlPlaneRepository {
       `SELECT id::text AS connection_id, provider_id, credential_kind,
               auth_owner_generation, token_material_version
        FROM provider_credentials
-       WHERE user_id = $1 AND id = $2 AND ${CONNECTED_CREDENTIAL_PREDICATE}`,
+       WHERE user_id = $1 AND id = $2 AND ${harness ? configuredConnectionPredicate(harness) : CONNECTED_CREDENTIAL_PREDICATE}`,
       [scope.userId, connectionId],
     );
     const credential = result.rows[0];
@@ -243,12 +244,14 @@ export class PostgresHarnessControlPlaneRepository {
         );
       if (!record && params.instanceId)
         fail("not_found", "Reconnect instance was not found");
-      await activeConnection(
+      await assertConnectedCredential(
         tx,
         scope,
         connection.connectionId,
         connection.ownerGeneration,
-        params.harness,
+        record
+          ? configuredConnectionPredicate(params.harness)
+          : directHarnessKeyPredicate(params.harness),
         connection,
       );
       if (!record) {
@@ -385,12 +388,12 @@ export class PostgresHarnessControlPlaneRepository {
             "instance_binding_conflict",
             "Selected configured instance does not match",
           );
-        await activeConnection(
+        await assertConnectedCredential(
           tx,
           scope,
           configured.connectionId,
           configured.authOwnerGeneration,
-          configured.harness,
+          configuredConnectionPredicate(configured.harness),
         );
       }
       const next = params.expectedRevision + 1;
@@ -470,7 +473,7 @@ export class PostgresHarnessControlPlaneRepository {
     const result = await tx.query<SqlRow>(
       `SELECT id::text AS connection_id,provider_id,credential_kind,auth_owner_generation,token_material_version
        FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2
-       AND auth_owner_generation=$3 AND ${activeConnectionPredicate(stored.harness)} FOR UPDATE`,
+       AND auth_owner_generation=$3 AND ${directHarnessKeyPredicate(stored.harness)} FOR UPDATE`,
       [selection.connectionId, scope.userId, stored.authOwnerGeneration],
     );
     const credential = result.rows[0];
@@ -616,22 +619,28 @@ async function ownedConversation(
 }
 const CONNECTED_CREDENTIAL_PREDICATE =
   "status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL";
-function activeConnectionPredicate(harness: HarnessKind): string {
-  return harness === "codex" || harness === "opencode"
-    ? `provider_id = 'openai' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`
-    : CONNECTED_CREDENTIAL_PREDICATE;
+// Persisted Claude configuration predates direct key discovery. A connected
+// same-provider record can remain configured without qualifying for admission.
+function configuredConnectionPredicate(harness: HarnessKind): string {
+  return harness === "claude"
+    ? `provider_id = 'anthropic' AND ${CONNECTED_CREDENTIAL_PREDICATE}`
+    : directHarnessKeyPredicate(harness);
 }
-async function activeConnection(
+function directHarnessKeyPredicate(harness: HarnessKind): string {
+  const providerId = harness === "claude" ? "anthropic" : "openai";
+  return `provider_id = '${providerId}' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`;
+}
+async function assertConnectedCredential(
   tx: SqlClient,
   scope: HarnessControlPlaneScope,
   id: string,
   generation: number,
-  harness: HarnessKind,
+  predicate: string,
   expected?: { providerId: ProviderId; credentialKind: CredentialSecret["type"]; tokenMaterialVersion: number },
 ): Promise<void> {
   const result = await tx.query(
     `SELECT 1 FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2 AND auth_owner_generation=$3
-       AND ${activeConnectionPredicate(harness)}${expected ? " AND provider_id=$4 AND credential_kind=$5 AND token_material_version=$6" : ""} FOR SHARE`,
+       AND ${predicate}${expected ? " AND provider_id=$4 AND credential_kind=$5 AND token_material_version=$6" : ""} FOR SHARE`,
     expected ? [id, scope.userId, generation, expected.providerId, expected.credentialKind, expected.tokenMaterialVersion]
       : [id, scope.userId, generation],
   );
