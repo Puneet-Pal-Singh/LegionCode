@@ -107,6 +107,7 @@ export interface ChatInterfaceViewProps {
   loadCompletedTurnFileDiff: (file: FileStatus) => Promise<DiffContent>;
   completedTurnReview: CompletedTurnReview;
   lifecycleProjection: LifecycleProjection | null;
+  renderSubagents?: (projection: LifecycleProjection) => ReactNode;
   onUserMessageEdit?: (turnId: string, content: string) => Promise<boolean>;
   onCompact?: () => void;
   pendingWorkflow: boolean;
@@ -293,6 +294,9 @@ function TurnWorkflowEntry({
     : null;
   const isCurrentTurn = props.lifecycleProjection?.turnId === turnId;
   const terminal = entry.projection.terminal;
+  const subagents = entry.projection.nativeSubagentSpawnWorkerId
+    ? props.renderSubagents?.(entry.projection)
+    : null;
   const terminalViewModel = buildLifecycleTerminalViewModel(entry.projection);
   const continuationStartedAt = entry.projection.continuationOfTurnId
     ? parseValidTimestamp(entry.projection.startedAt)
@@ -341,10 +345,13 @@ function TurnWorkflowEntry({
           <span aria-hidden="true" className="h-px flex-1 bg-zinc-800" />
         </div>
       ) : null}
-      <CanonicalWorkflowSurface
-        projection={entry.projection}
-        onArtifactOpen={props.onArtifactOpen}
-      />
+      {!subagents || terminal ? (
+        <CanonicalWorkflowSurface
+          projection={entry.projection}
+          onArtifactOpen={props.onArtifactOpen}
+        />
+      ) : null}
+      {subagents}
       {terminal?.state !== "completed" &&
       entry.projection.assistantText.trim() ? (
         <ChatMessage
