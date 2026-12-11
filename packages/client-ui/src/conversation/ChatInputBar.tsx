@@ -1,3 +1,4 @@
+import { useSkillPicker, type LoadSkills } from "./SkillPicker.js";
 import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
 import { ComposerDraftText } from "../harness/CloudAgentProvider.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
@@ -102,6 +103,7 @@ export interface ChatInputBarProps {
   isLoadingRepoTree?: boolean;
   repoTreeError?: string | null;
   repoTreeNotice?: string | null;
+  loadSkills?: LoadSkills;
   onFileMentionQueryChange?: (query: string | null) => void;
   onOpenToolSettings?: OpenToolSettings;
   retryRepoTree?: () => void;
@@ -168,6 +170,7 @@ function ChatInputBarView({
   isLoadingRepoTree = false,
   repoTreeError = null,
   repoTreeNotice = null,
+  loadSkills,
   onFileMentionQueryChange,
   retryRepoTree,
   layout = "docked",
@@ -313,11 +316,18 @@ function ChatInputBarView({
     }
   }, [input, cursorPosition]);
 
+  const skills = useSkillPicker(loadSkills, input, cursorPosition, isFocused && !isHidden && !shouldShowFilePicker,
+    (value, position) => {
+      onChange(value);
+      setCursorPosition(position);
+      requestAnimationFrame(() => textareaRef.current?.setSelectionRange(position, position));
+    });
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
       return;
     }
 
+    if (skills.handle(e)) return;
     if (shouldShowFilePicker) {
       if (e.key === "ArrowDown" && suggestedFiles.length > 0) {
         e.preventDefault();
@@ -584,6 +594,7 @@ function ChatInputBarView({
             : "relative w-full lc-chat-width mx-auto px-4 pb-3"
         }
       >
+        {skills.popup}
         {shouldShowFilePicker ? (
           <div className="ui-surface-popover absolute inset-x-5 bottom-full z-30 mb-2 overflow-hidden">
             <div
@@ -807,9 +818,9 @@ function ChatInputBarView({
             onSelect={syncCursorPosition}
             aria-describedby={visibleUnavailableReason ? unavailableDescriptionId : undefined}
             aria-autocomplete="list"
-            aria-controls={shouldShowFilePicker ? filePickerListId : undefined}
-            aria-expanded={shouldShowFilePicker}
-            aria-activedescendant={activeSuggestionId}
+            aria-controls={shouldShowFilePicker ? filePickerListId : skills.listId}
+            aria-expanded={shouldShowFilePicker || Boolean(skills.listId)}
+            aria-activedescendant={activeSuggestionId ?? skills.activeId}
             placeholder={effectivePlaceholder}
             rows={1}
             className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-x-hidden overflow-y-auto min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}
