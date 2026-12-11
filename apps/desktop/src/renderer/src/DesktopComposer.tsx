@@ -138,13 +138,26 @@ function ThreadComposer({
   const preferences = useComposerPreferences();
   const scopeReady = Boolean(client && providerReady && workspaceId && grantedAt && threadId);
   const updateDraft = draft.update;
+  const outstanding = useRef<{ sent: string; raw: string; annotationIds: string[] } | null>(null);
+  const recoveredId = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (recoveredPrompt) {
-      updateDraft((current) => current.input === recoveredPrompt.prompt
-        ? { ...current, input: "", mcpTools: undefined, configuration: { ...current.configuration, contextAction: undefined } }
-        : current);
-    }
-  }, [recoveredPrompt, updateDraft]);
+    if (!recoveredPrompt || recoveredId.current === recoveredPrompt.clientRequestId) return;
+    recoveredId.current = recoveredPrompt.clientRequestId;
+    // Goals, tool-only requests and annotations change the prompt on the wire.
+    // Clear only the original draft when history confirms a delayed send.
+    const sent = outstanding.current?.sent === recoveredPrompt.prompt ? outstanding.current : null;
+    outstanding.current = null;
+    updateDraft(current => {
+      if (!sent && current.input !== recoveredPrompt.prompt) return current;
+      return {
+        ...current,
+        input: current.input === (sent?.raw ?? recoveredPrompt.prompt) ? "" : current.input,
+        mcpTools: undefined,
+        configuration: { ...current.configuration, contextAction: undefined },
+      };
+    });
+    if (sent?.annotationIds.length) browserDraft?.remove(sent.annotationIds);
+  }, [recoveredPrompt, updateDraft, browserDraft]);
   const initialMode = initialConfiguration?.mode ?? (configurationOptions
     ? configurationOptions.modes.includes("build") ? "build" : "plan"
     : undefined);
@@ -325,8 +338,12 @@ function ThreadComposer({
       if (!pendingConfiguration) await validateAttachments(attached);
       const message = !prompt.trim() && attached?.length && !annotations.length && !images?.length
         ? "Use the attached MCP tools. Ask for any missing details before calling them." : prompt;
+      const sent = desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + message : message, annotations);
+      if (!delivery && !pendingConfiguration) {
+        outstanding.current = { sent, raw: prompt, annotationIds: annotations.map(entry => entry.id) };
+      }
       const accepted = await onSubmit(
-        desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + message : message, annotations),
+        sent,
         pendingConfiguration ?? {
           ...configuration,
           ...(attached ? { mcpTools: attached } : {}),
@@ -337,6 +354,7 @@ function ThreadComposer({
         delivery,
       );
       if (accepted) {
+        outstanding.current = null;
         updateDraft(current => ({
           ...current,
           input: editVersion.current === version && current.input === prompt ? "" : current.input,
