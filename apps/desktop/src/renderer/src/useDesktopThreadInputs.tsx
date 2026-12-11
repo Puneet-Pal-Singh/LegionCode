@@ -49,19 +49,25 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
     admission?.run.id, projection?.inputSequence, projection?.terminal?.eventId, atTail,
   ]), client, () => allowed);
   const previews = useQueuedPreviews(client, admission?.turn.id, queue.snapshot);
-  const observed = useRef<string | null>(null);
-  const started = queue.snapshot?.latestStarted?.receipt;
-  const activeRunId = queue.snapshot?.activeRunId;
-  const currentRunId = admission?.run.id;
+  const successor = queue.snapshot?.activeRunId ?? queue.snapshot?.latestStarted?.receipt.runId;
+  const admitted = conversation.admissions.some((item) => item.run.id === successor);
+  const reload = useRef(conversation.reload);
+  reload.current = conversation.reload;
+  const recovery = useRef({ runId: successor, attempts: 0 });
   useEffect(() => {
-    const runId = activeRunId ?? started?.runId;
-    if (!atTail || !runId || conversation.deliveryPending || conversation.interrupting ||
-        observed.current === runId) return;
-    observed.current = runId;
-    if (runId !== currentRunId && !conversation.admissions.some((item) => item.run.id === runId)) {
-      conversation.reload();
+    if (recovery.current.runId !== successor || admitted) {
+      recovery.current = { runId: successor, attempts: 0 };
     }
-  }, [atTail, started, activeRunId, currentRunId, conversation]);
+    if (!successor || admitted || !atTail || conversation.deliveryPending || conversation.interrupting) return;
+    // A receipt can beat the history reader. Retry the read only, never the command.
+    const delay = [0, 350, 1200][recovery.current.attempts];
+    if (delay === undefined) return;
+    const timer = window.setTimeout(() => {
+      recovery.current.attempts += 1;
+      reload.current();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [successor, admitted, atTail, conversation.deliveryPending, conversation.interrupting]);
 
   async function submit(
     delivery: ComposerDelivery, text: string, configuration: LocalTurnConfiguration,
