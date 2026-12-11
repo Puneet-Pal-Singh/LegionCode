@@ -125,6 +125,8 @@
 // apps/secure-agent-api/src/index.ts
 import { AgentRuntime } from "./core/AgentRuntime";
 import { Sandbox } from "@cloudflare/sandbox";
+import { AGENT_DRAFT_PATH } from "@repo/worker-protocol/private/agent-draft";
+import { handleAgentDraft } from "./api/AgentDraft";
 import { LaunchRateLimiter } from "./runtime/LaunchRateLimiter";
 import {
   handleCreateSession,
@@ -253,6 +255,10 @@ export default {
 
       if (url.pathname === "/api/debug/runtime" && request.method === "GET") {
         response = Response.json(buildSecureRuntimeDebugPayload(env));
+      } else if (url.pathname === AGENT_DRAFT_PATH && request.method === "POST") {
+        response = enforceInternalServiceBinding(request, env)
+          ?? await enforceLaunchSafetyForRoute(request, env, "session_create")
+          ?? await handleAgentDraft(request, env);
       } else if (
         url.pathname === "/api/v1/session" &&
         request.method === "POST"
