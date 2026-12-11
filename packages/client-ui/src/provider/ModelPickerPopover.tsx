@@ -41,7 +41,10 @@ export interface ModelPickerHarness {
   label: string;
   icon: string;
   unavailableReason: string;
+  models?: readonly { id: string; name: string; efforts: readonly string[] }[];
 }
+export interface PickerHarnessChoice { harnessId: string; modelId: string; effort?: string }
+
 
 export interface ModelPickerPopoverProps {
   policy: ProviderProductPolicy;
@@ -58,6 +61,8 @@ export interface ModelPickerPopoverProps {
   isRefreshingSelectedProviderModels?: boolean;
   onSelectModel: (providerId: string, modelId: string) => Promise<void | "close">;
   harnesses?: readonly ModelPickerHarness[];
+  harnessChoice?: PickerHarnessChoice;
+  onHarnessChoice?: (choice: PickerHarnessChoice | undefined) => void;
   reasoning?: ModelPickerReasoning;
   onSelectModelView?: (view: ProviderModelDiscoveryView) => Promise<void>;
   onLoadMoreSelectedProviderModels?: (
@@ -234,7 +239,9 @@ export function ModelPickerPopover({
   isLoadingMoreSelectedProviderModels = false,
   onSelectModel,
   harnesses = [],
-  reasoning,
+  harnessChoice,
+  onHarnessChoice,
+  reasoning: nativeReasoning,
   onLoadMoreSelectedProviderModels,
   onEnsureSelectedProviderModels,
   onConnectProvider,
@@ -257,6 +264,13 @@ export function ModelPickerPopover({
   const modelListRef = useRef<HTMLDivElement>(null);
   const reasoningRef = useRef<HTMLElement>(null);
   const browsedHarness = harnesses.find((item) => item.id === browsedHarnessId);
+  const chosenHarness = harnesses.find(item => item.id === harnessChoice?.harnessId);
+  const chosenModel = chosenHarness?.models?.find(model => model.id === harnessChoice?.modelId);
+  const reasoning = chosenModel && harnessChoice ? {
+    efforts: chosenModel.efforts, value: harnessChoice.effort ?? "default",
+    disabled: !onHarnessChoice,
+    onChange: (value: string) => onHarnessChoice?.({ ...harnessChoice, effort: value === "default" ? undefined : value }),
+  } : harnessChoice ? undefined : nativeReasoning;
   const popoverPosition = useViewportPopoverPosition(
     isOpen && !disabled,
     triggerButtonRef,
@@ -297,7 +311,7 @@ export function ModelPickerPopover({
   const activeProvider = activeProviderId
     ? catalog.find((entry) => entry.providerId === activeProviderId)
     : undefined;
-  const activeModelLabel = activeModel ? formatModelDisplayName(activeModel) : activeModelId;
+  const activeModelLabel = harnessChoice ? chosenModel?.name ?? harnessChoice.modelId : activeModel ? formatModelDisplayName(activeModel) : activeModelId;
   // Retain the catalog name in the model list and on the trigger tooltip.
   const compactModelLabel = activeModelLabel?.replace(/^GPT[- ](\d[a-z\d.-]*)$/i, (_, version: string) =>
     version.replace(/-/g, " "),
@@ -353,15 +367,15 @@ export function ModelPickerPopover({
 
   const popoverVisible = popoverPosition.visibility === "visible";
   useEffect(() => {
-    if (isOpen && popoverVisible && !browsedHarness && !isLoading) {
+    if (isOpen && popoverVisible && !isLoading) {
       searchInputRef.current?.focus({ preventScroll: true });
     }
-  }, [browsedHarness, isLoading, isOpen, popoverVisible]);
+  }, [browsedHarnessId, isLoading, isOpen, popoverVisible]);
 
   function togglePopover() {
     if (!isOpen) {
       setSearchQuery("");
-      setBrowsedHarnessId(null);
+      setBrowsedHarnessId(harnessChoice?.harnessId ?? null);
       setSelectionError(null);
     }
     setIsOpen(!isOpen);
@@ -384,6 +398,7 @@ export function ModelPickerPopover({
     setSelectionError(null);
     try {
       const result = await onSelectModel(providerId, modelId);
+      onHarnessChoice?.(undefined);
       if (result === "close") closePopover();
       else if (focusEffort) requestAnimationFrame(focusReasoning);
     } catch {
@@ -426,7 +441,7 @@ export function ModelPickerPopover({
         aria-controls={isOpen && !disabled ? pickerId : undefined}
         title={modelEffortLabel ? `${tooltipLabel} · ${modelEffortLabel}` : tooltipLabel}
       >
-        {activeProviderId && !isLoading ? <ProviderIcon providerId={activeProviderId} className="size-5!" /> : null}
+        {(chosenHarness || activeProviderId) && !isLoading ? <ProviderIcon providerId={chosenHarness?.icon ?? activeProviderId!} className="size-5!" /> : null}
         <span className="lc-composer-model-label min-w-0 truncate">{triggerLabel}</span>
         {modelEffortLabel ? (
           <span className="shrink-0 text-zinc-400">{modelEffortLabel}</span>
@@ -450,7 +465,7 @@ export function ModelPickerPopover({
                   <button
                     type="button"
                     aria-pressed={!browsedHarness}
-                    onClick={() => setBrowsedHarnessId(null)}
+                    onClick={() => {setBrowsedHarnessId(null); setSearchQuery("");}}
                     className="ui-popover-item w-auto! shrink-0 gap-2 aria-pressed:bg-white/10 aria-pressed:text-white @[31rem]:shrink"
                   >
                     <LegionCodeMark className="size-4 shrink-0" />
@@ -461,7 +476,7 @@ export function ModelPickerPopover({
                       key={harness.id}
                       type="button"
                       aria-pressed={browsedHarness?.id === harness.id}
-                      onClick={() => setBrowsedHarnessId(harness.id)}
+                      onClick={() => {setBrowsedHarnessId(harness.id); setSearchQuery("");}}
                       className="ui-popover-item w-auto! shrink-0 gap-2 aria-pressed:bg-white/10 aria-pressed:text-white @[31rem]:shrink"
                     >
                       <ProviderIcon providerId={harness.icon} className="size-4!" />
@@ -471,9 +486,29 @@ export function ModelPickerPopover({
                 </nav>
 
                 {browsedHarness ? (
-                  <section aria-label={browsedHarness.label} className="min-w-0 px-4 py-4">
-                    <p className="font-medium">{browsedHarness.label}</p>
-                    <p className="mt-1 text-zinc-400">{browsedHarness.unavailableReason}</p>
+                  <section aria-label={browsedHarness.label} className="flex min-h-0 min-w-0 flex-col">
+                    <label className="flex h-11 shrink-0 items-center gap-2 border-b ui-muted-divider px-3">
+                      <Search size={16} className="text-zinc-500" />
+                      <input ref={searchInputRef} type="search" aria-label="Search harness models" placeholder="Search models"
+                        className="min-w-0 flex-1 bg-transparent outline-none" value={searchQuery}
+                        onChange={event => setSearchQuery(event.target.value)} />
+                    </label>
+                    <div ref={modelListRef} className="min-h-24 overflow-y-auto overscroll-contain p-2">
+                      {browsedHarness.models?.filter(model => (model.name + " " + model.id).toLowerCase().includes(searchQuery.trim().toLowerCase())).map(model => (
+                        <button type="button" key={model.id} data-model-choice disabled={!onHarnessChoice}
+                          aria-pressed={harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id}
+                          title={model.id} className="ui-popover-item gap-2 aria-pressed:bg-white/10"
+                          onClick={() => onHarnessChoice?.({ harnessId: browsedHarness.id, modelId: model.id,
+                            effort: harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id ? harnessChoice.effort : undefined })}>
+                          <ProviderIcon providerId={browsedHarness.icon} className="size-4!" />
+                          <span className="truncate">{model.name}</span>
+                          {browsedHarness.id === "opencode" && <small className="truncate text-zinc-400">{model.id.split("/")[0]}</small>}
+                          {harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id && <Check size={14} className="ml-auto shrink-0" />}
+                        </button>
+                      ))}
+                      {!browsedHarness.models?.length && <p role="status" className="px-2 py-3 text-zinc-400">{browsedHarness.unavailableReason}</p>}
+                      {Boolean(browsedHarness.models?.length) && !browsedHarness.models?.some(model => (model.name + " " + model.id).toLowerCase().includes(searchQuery.trim().toLowerCase())) && <p className="p-2 text-zinc-400">No matching models.</p>}
+                    </div>
                   </section>
                 ) : (
                   <section aria-label="Models" className="flex min-h-0 min-w-0 flex-col">
@@ -614,7 +649,7 @@ export function ModelPickerPopover({
                         : "Choose a model to see its options."}
                     </p>
                   )}
-                  {activeModel && activeProvider ? (
+                  {!harnessChoice && activeModel && activeProvider ? (
                     <details className="border-t ui-muted-divider px-3 py-2.5 text-zinc-400">
                       <summary className="cursor-pointer hover:text-white">Model details</summary>
                       <ModelPickerDetailsPanel model={activeModel} providerName={activeProvider.displayName} />

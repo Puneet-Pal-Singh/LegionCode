@@ -387,6 +387,7 @@ export function DesktopModelPicker({
   selectionOverride,
   reasoning,
   harnesses,
+  harnessChoice, onHarnessChoice,
 }: {
   controls: ReturnType<typeof useDesktopModelPicker>;
   onConnectProvider: () => void;
@@ -397,6 +398,8 @@ export function DesktopModelPicker({
   selectionOverride?: NonNullable<Selection>;
   reasoning?: ModelPickerReasoning;
   harnesses?: readonly ModelPickerHarness[];
+  harnessChoice?: React.ComponentProps<typeof ModelPickerPopover>["harnessChoice"];
+  onHarnessChoice?: React.ComponentProps<typeof ModelPickerPopover>["onHarnessChoice"];
 }) {
   const { current } = controls;
   const selection = selectionOverride ?? controls.selection;
@@ -406,6 +409,7 @@ export function DesktopModelPicker({
       disabled={disabled}
       reasoning={reasoning}
       harnesses={harnesses}
+      harnessChoice={harnessChoice} onHarnessChoice={onHarnessChoice}
       catalog={current?.catalog ?? []}
       credentials={current?.credentials ?? []}
       providerModels={current?.models ?? {}}

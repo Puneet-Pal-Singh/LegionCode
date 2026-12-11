@@ -1,3 +1,5 @@
+import { preferredModels } from "../../shared/local-provider-profile";
+import { refreshProfile, useLocalProfiles } from "./localProviderProfiles";
 import { harnessCatalog, type ModelPickerHarness } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { HarnessStatusRequest } from "@repo/platform-protocol";
@@ -12,6 +14,7 @@ export function useDesktopPickerHarnesses(
   active: boolean,
   revision: number,
 ): readonly ModelPickerHarness[] {
+  const profiles = useLocalProfiles();
   const request = useMemo(() => active ? { scope, revision } : null, [active, revision, scope]);
   const [read, setRead] = useState<{
     request: NonNullable<typeof request>;
@@ -51,9 +54,22 @@ export function useDesktopPickerHarnesses(
         }];
       });
       setRead({ request, items });
+      for (const { id } of items) if (id === "codex" || id === "opencode") void refreshProfile(id);
     });
     return () => { current = false; };
   }, [request]);
 
-  return read?.request === request ? read.items : emptyHarnesses;
+  return useMemo(() => read?.request === request ? read.items.flatMap(item => {
+    if (item.id !== "codex" && item.id !== "opencode") return [item];
+    const entry = profiles[item.id];
+    const prefs = entry?.profile?.prefs;
+    if (prefs && !prefs.enabled) return [];
+    return [{
+      ...item, label: prefs?.label ?? item.label,
+      models: prefs ? preferredModels(entry?.catalog?.models ?? [], prefs)
+        .filter(model => !prefs.hidden.includes(model.id)) : [],
+      unavailableReason: entry?.error ?? entry?.catalog?.error ?? (entry?.loading || !entry
+        ? "Reading CLI models…" : "No enabled models. Open Provider connections to manage this catalog."),
+    }];
+  }) : emptyHarnesses, [read, request, profiles]);
 }

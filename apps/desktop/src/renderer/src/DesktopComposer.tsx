@@ -207,7 +207,10 @@ function ThreadComposer({
     : !configurationOptions?.attachments
     ? "Image attachments are unavailable in the current Desktop runtime."
     : "Select a model that supports images to send these attachments.";
+  const localChoice = draft.value.harnessChoice;
+  const localExecutionNotice = localChoice ? "Local harness execution is unavailable in this build." : undefined;
   const unavailable =
+    localExecutionNotice ??
     submissionUnavailableReason ??
     (!scopeReady
       ? "Choose or restore a workspace and create a task before sending."
@@ -311,6 +314,7 @@ function ThreadComposer({
                 onManageAgents={onManageAgents}
                 onManageModels={onManageModels}
                 harnesses={harnesses}
+                harnessChoice={localChoice} onHarnessChoice={choice => updateDraft(current => ({ ...current, configurationTouched: true, harnessChoice: choice }))}
                 reasoning={showReasoningPicker && reasoningKey ? {
                   efforts: reasoningEfforts,
                   value: visibleEffort ?? "default",
@@ -324,7 +328,7 @@ function ThreadComposer({
               />
             )
         }
-        providerNotice={pendingEffort && !showReasoningPicker ? (
+        providerNotice={localExecutionNotice ? <p role="status" className="mt-2 text-sm text-zinc-400">{localExecutionNotice} <button type="button" className="underline" onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>Use LegionCode</button></p> : pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
         ) : !pendingConfiguration && requestedReasoning && !selectedEffort && reasoningKey ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Reasoning is Default for this model.</p>
