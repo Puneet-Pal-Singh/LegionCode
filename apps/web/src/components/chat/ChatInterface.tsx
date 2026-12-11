@@ -134,6 +134,9 @@ interface ChatInterfaceProps {
   onPresentationReadyChange?: (ready: boolean) => void;
 }
 
+const EMPTY_REPO_TREE: NonNullable<ChatInterfaceProps["repoTree"]> = [];
+const EMPTY_DEBUG_EVENTS: ChatDebugEvent[] = [];
+
 export function ChatInterface({
   chatProps,
   sessionId,
@@ -147,7 +150,7 @@ export function ChatInterface({
   onReviewOpen,
   onContextOpen,
   onModelSelect,
-  repoTree = [],
+  repoTree = EMPTY_REPO_TREE,
   isLoadingRepoTree = false,
   repoTreeError,
   retryRepoTree,
@@ -178,7 +181,7 @@ export function ChatInterface({
     error,
     scopeRecoveryError,
     retryScopeRead,
-    debugEvents = [],
+    debugEvents = EMPTY_DEBUG_EVENTS,
     conversationScope,
     serverTurnId,
   } = chatProps;
