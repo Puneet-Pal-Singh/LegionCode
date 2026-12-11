@@ -3,6 +3,9 @@ import { z } from "zod";
 export const antigravityRelease = Object.freeze({
   version: "1.5.29",
   platform: "linux-x64",
+  archiveUrl:
+    "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/linux-x64/cli_linux_x64.tar.gz",
+  executableBytes: 338_625_512,
   archiveSha512:
     "c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26",
 });

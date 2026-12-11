@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { constants, createWriteStream } from "node:fs";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { Parser } from "tar";
 import { antigravityRelease } from "./protocol.js";
 
 const maxArchiveBytes = 256 * 1024 * 1024;
 const executableName = "antigravity";
+const { executableBytes } = antigravityRelease;
 
 export async function stageAntigravityRelease(
   archivePath: string,
@@ -16,17 +19,16 @@ export async function stageAntigravityRelease(
   signal.throwIfAborted();
   const archive = await readPinnedArchive(archivePath, signal);
 
-  const bytes = await unpackExecutable(archive);
   signal.throwIfAborted();
   const staging = await mkdtemp(join(directory, "antigravity-release-"));
   const cleanup = () => rm(staging, { recursive: true, force: true });
   try {
     const path = join(staging, executableName);
-    await writeFile(path, bytes, { flag: "wx", mode: 0o500, signal });
+    const sha256 = await unpackExecutable(archive, path, signal);
     return {
       path,
-      size: bytes.length,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
+      size: executableBytes,
+      sha256,
       cleanup,
     };
   } catch (error) {
@@ -78,10 +80,17 @@ async function readPinnedArchive(
   }
 }
 
-function unpackExecutable(archive: Buffer): Promise<Buffer> {
+function unpackExecutable(
+  archive: Buffer,
+  path: string,
+  signal: AbortSignal,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     let entries = 0;
-    const chunks: Buffer[] = [];
+    let invalid = false;
+    let extraction: Promise<void> | undefined;
+    let size = 0;
+    const hash = createHash("sha256");
     const parser = new Parser({
       strict: true,
       onReadEntry(entry) {
@@ -90,26 +99,41 @@ function unpackExecutable(archive: Buffer): Promise<Buffer> {
           entries !== 1 ||
           entry.type !== "File" ||
           entry.path !== executableName ||
-          entry.size < 1 ||
-          entry.size > maxArchiveBytes
+          entry.size !== executableBytes
         ) {
-          reject(
-            new Error(
-              "Antigravity archive does not contain the expected executable",
-            ),
-          );
+          invalid = true;
           entry.resume();
           return;
         }
-        entry.on("data", (bytes: Buffer) => chunks.push(bytes));
-        entry.on("error", reject);
+        const measure = new Transform({
+          transform(bytes: Buffer, _encoding, callback) {
+            size += bytes.length;
+            hash.update(bytes);
+            callback(null, bytes);
+          },
+        });
+        extraction = pipeline(
+          entry,
+          measure,
+          createWriteStream(path, { flags: "wx", mode: 0o500 }),
+          { signal },
+        );
+        void extraction.catch((error) => parser.abort(error));
       },
     });
-    parser.on("error", reject);
+    parser.on("error", (error) => {
+      void Promise.resolve(extraction).then(() => reject(error), reject);
+    });
     parser.on("end", () => {
-      if (entries !== 1 || chunks.length === 0)
-        reject(new Error("Antigravity executable is missing"));
-      else resolve(Buffer.concat(chunks));
+      void Promise.resolve(extraction)
+        .then(() => {
+          if (invalid || entries !== 1 || size !== executableBytes)
+            throw new Error(
+              "Antigravity archive does not contain the expected executable",
+            );
+          resolve(hash.digest("hex"));
+        })
+        .catch(reject);
     });
     parser.end(archive);
   });
