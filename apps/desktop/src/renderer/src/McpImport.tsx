@@ -15,6 +15,7 @@ function preview({ config }: Draft) {
   return {
     url: maskDefaults(config.url).replace(/([?#]).*$/, "$1••••").replace(/\/\/[^/]+@/, "//••••@"),
     headers: masked,
+    oauth: config.oauth,
   };
 }
 
@@ -95,7 +96,8 @@ export function McpImport({ existing, busy, cancel, save }: Props) {
                     onChange={() => select(checked ? selected.filter(name => name !== entry.name) : [...selected, entry.name])} />
                   <details className="min-w-0 flex-1">
                     <summary className="cursor-pointer break-all">
-                      {entry.name} · {entry.config.type === "stdio" ? "Local command" : "Streamable HTTP"}
+                      {entry.name} · {entry.config.type === "stdio" ? "Local command" :
+                        entry.config.oauth ? "Streamable HTTP · Sign in after import" : "Streamable HTTP"}
                     </summary>
                     <pre className="mt-2 whitespace-pre-wrap break-all text-xs text-zinc-400">
                       {JSON.stringify(preview(entry), null, 2)}

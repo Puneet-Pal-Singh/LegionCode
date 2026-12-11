@@ -11,11 +11,13 @@ export function DesktopMcpSettings() {
   const [remove, setRemove] = useState<string>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<McpCommand>();
+  const signingIn = useRef<string | undefined>(undefined);
   const current = useRef(0);
   const run = useCallback(async (request: McpCommand) => {
     const id = ++current.current;
     setError("");
     setBusy(request);
+    signingIn.current = request.action === "signIn" ? request.revision : undefined;
     try {
       const result = await window.desktop.manageMcp(request);
       if (id !== current.current) return;
@@ -29,11 +31,19 @@ export function DesktopMcpSettings() {
           "Desktop settings are unavailable. Reopen Settings and try again.",
         );
     } finally {
-      if (id === current.current) setBusy(undefined);
+      if (id === current.current) {
+        signingIn.current = undefined;
+        setBusy(undefined);
+      }
     }
   }, []);
   useEffect(() => {
     void run({ action: "list" });
+    return () => {
+      current.current++;
+      const revision = signingIn.current;
+      if (revision) void window.desktop.manageMcp({ action: "cancelSignIn", revision }).catch(() => undefined);
+    };
   }, [run]);
 
   return (
@@ -43,6 +53,14 @@ export function DesktopMcpSettings() {
         your approval. Checking a connection starts the command with your user
         permissions or contacts the endpoint. Only check servers you trust.
       </p>
+      {busy?.action === "signIn" && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2">
+          Confirm the destination and complete sign-in in your browser.
+          <button className={button} onClick={() => run({ action: "cancelSignIn", revision: busy.revision })}>
+            Cancel sign-in
+          </button>
+        </div>
+      )}
       {error && (
         <div
           role="alert"
@@ -109,6 +127,7 @@ export function DesktopMcpSettings() {
           )}
           {servers?.map((s) => {
             const { revision, checked } = s;
+            const oauth = s.config.type === "http" && s.config.oauth;
             const checking =
               busy?.action === "check" && busy.revision === revision;
             return (
@@ -136,8 +155,15 @@ export function DesktopMcpSettings() {
                     </>
                   ) : (
                     <>
+                      {oauth && (
+                        <button className={s.signedIn ? button : primary}
+                          onClick={() => run({ action: s.signedIn ? "disconnect" : "signIn", revision })}>
+                          {s.signedIn ? "Disconnect and forget" : "Sign in with browser"}
+                        </button>
+                      )}
                       <button
                         className={button}
+                        disabled={!!oauth && !s.signedIn}
                         onClick={() => run({ action: "check", revision })}
                       >
                         {checked ? "Refresh tools" : "Check connection"}

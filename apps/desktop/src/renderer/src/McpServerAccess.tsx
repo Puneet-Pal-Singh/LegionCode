@@ -26,6 +26,12 @@ export function McpServerAccess({ server, checking, run }: Props) {
             {server.config.type === "stdio" ? "Local · stdio" : "Streamable HTTP"} ·{" "}
             {checking ? "Checking…" : checked ? "Checked " + new Date(checked).toLocaleString() : "Not checked"}
           </p>
+          {server.config.type === "http" && server.config.oauth && (
+            <p className="mt-1 break-all text-xs text-zinc-400">
+              {new URL(server.config.url).origin} · {server.signedIn ? "Signed in" : "Sign in required"}
+              {server.signedIn && " · Disconnecting disables tools and forgets credentials on this device."}
+            </p>
+          )}
         </div>
         <button className={button} disabled={!enabled && !selected.length}
           role="switch" aria-checked={enabled} aria-label={"Enable " + name}

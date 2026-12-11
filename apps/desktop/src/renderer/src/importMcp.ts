@@ -1,9 +1,18 @@
 import { parse as jsonc, type ParseError } from "jsonc-parser";
 import { parse as toml } from "smol-toml";
 import { z } from "zod";
-import { draft, type Draft } from "../../shared/mcp";
+import { draft, oauthOptions, type Draft } from "../../shared/mcp";
 
 const strings = z.record(z.string());
+const importedOAuth = z.union([
+  z.boolean().transform(enabled => enabled ? {} : undefined),
+  oauthOptions,
+  z.object({
+    client_id: z.string().optional(), scopes: z.array(z.string()).optional(),
+  }).strict().transform(value => oauthOptions.parse({
+    clientId: value.client_id, scope: value.scopes?.join(" ") || undefined,
+  })),
+]);
 const source = z.object({
   type: z.enum(["local", "remote", "stdio", "http", "streamable-http", "streamableHttp"]).optional(),
   command: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
@@ -15,7 +24,7 @@ const source = z.object({
   env_vars: z.array(z.string()).optional(), env_http_headers: strings.optional(),
   enabled: z.boolean().optional(), disabled: z.boolean().optional(),
   timeout: z.number().optional(), startup_timeout_sec: z.number().optional(),
-  tool_timeout_sec: z.number().optional(), oauth: z.literal(false).optional(),
+  tool_timeout_sec: z.number().optional(), oauth: importedOAuth.optional(),
 }).strict();
 
 function reference(key: string) {
@@ -25,7 +34,7 @@ function reference(key: string) {
 
 function normalize(name: string, raw: unknown): Draft {
   const s = source.parse(raw);
-  if (s.command && !s.url && !s.headers && !s.http_headers && !s.env_http_headers &&
+  if (s.command && !s.oauth && !s.url && !s.headers && !s.http_headers && !s.env_http_headers &&
       !s.bearer_token_env_var && (!s.type || ["local", "stdio"].includes(s.type))) {
     if ((s.env && s.environment) || (Array.isArray(s.command) && s.args)) throw new Error();
     const [command, ...args] = typeof s.command === "string" ? [s.command, ...s.args ?? []] : s.command;
@@ -45,7 +54,7 @@ function normalize(name: string, raw: unknown): Draft {
   }
   if (s.bearer_token_env_var) add("Authorization", "Bearer " + reference(s.bearer_token_env_var));
   for (const [key, variable] of Object.entries(s.env_http_headers ?? {})) add(key, reference(variable));
-  return draft.parse({ name, config: { type: "http", url: s.url, headers } });
+  return draft.parse({ name, config: { type: "http", url: s.url, headers, oauth: s.oauth } });
 }
 
 /** Parse locally. No lookups, network or launches during review. */
@@ -76,7 +85,7 @@ export function importMcp(text: string, existing: readonly string[]) {
     } catch {
       const keys = raw && typeof raw === "object" ? Object.keys(raw) : [];
       const reason = keys.includes("oauth") && (raw as { oauth?: unknown }).oauth !== false
-        ? "OAuth sign-in is unavailable"
+        ? "Unsupported OAuth settings. Use public HTTPS, a public client ID and optional scopes without client secrets or Authorization headers."
         : keys.some(key => /tools|permission|approval/.test(key))
           ? "Custom tool or permission rules"
           : "Invalid name, transport or unsupported settings";

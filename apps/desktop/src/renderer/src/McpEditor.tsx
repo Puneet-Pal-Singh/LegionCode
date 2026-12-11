@@ -19,6 +19,8 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
   const [http, setHttp] = useState(editing?.config.type === "http");
   const [error, setError] = useState("");
   const config = editing?.config;
+  const initial = config?.type === "http" ? config.oauth : undefined;
+  const [oauth, setOAuth] = useState(!!initial);
   const target = config?.type === "http" ? config.url : config?.command;
   const values = config?.type === "http" ? config.headers : config?.env;
   const label = editing ? "Edit server" : "Add server";
@@ -37,7 +39,13 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
             draft.parse({
               name: get("name"),
               config: http
-                ? { type: "http", url: get("target"), headers: entries }
+                ? {
+                    type: "http", url: get("target"), headers: entries,
+                    oauth: oauth ? {
+                      clientId: get("clientId") || undefined,
+                      scope: get("scope") || undefined,
+                    } : undefined,
+                  }
                 : {
                     type: "stdio",
                     command: get("target"),
@@ -48,7 +56,9 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
           ]);
         } catch {
           setError(
-            "Use a short server name with letters, numbers, dots, dashes or underscores. Arguments must be a JSON string array and variables a JSON object of strings.",
+            http && oauth
+              ? "Check the server name, public HTTPS URL, optional public client ID, space-separated scopes and headers. Remove manual authentication and URL parameters."
+              : "Use a short server name with letters, numbers, dots, dashes or underscores. Arguments must be a JSON string array and variables a JSON object of strings.",
           );
         }
       }}
@@ -95,6 +105,32 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
               }
             />
           </label>
+          {http && (
+            <>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={oauth} onChange={e => setOAuth(e.target.checked)} />
+                Sign in with OAuth
+              </label>
+              {oauth && (
+                <div className="space-y-3">
+                  <p className={hint}>
+                    Save a public HTTPS endpoint without query parameters or manual authorization.
+                    Sign in from the server list. Editing this server forgets the previous sign-in.
+                  </p>
+                  <label className="block">
+                    Public client ID · optional
+                    <input name="clientId" className={field} defaultValue={initial?.clientId}
+                      placeholder="Leave blank for dynamic registration" spellCheck={false} />
+                  </label>
+                  <label className="block">
+                    Scopes · optional
+                    <input name="scope" className={field} defaultValue={initial?.scope}
+                      placeholder="Space-separated scopes" spellCheck={false} />
+                  </label>
+                </div>
+              )}
+            </>
+          )}
           {!http && (
             <label className="block">
               Arguments · JSON array
@@ -124,7 +160,7 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
                   : ""
               }
               placeholder={
-                http
+                http && oauth ? "{}" : http
                   ? '{"Authorization":"Bearer ${env:TOKEN}"}'
                   : '{"TOKEN":"{env:TOKEN}"}'
               }
