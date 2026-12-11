@@ -351,18 +351,18 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
   const contextThreadId = selectedSession?.threadId ?? null;
   useEffect(() => {
     if (!enabled || !connection || !contextSessionId) return;
-    let active = true;
+    const controller = new AbortController();
     setContext({ owner: connection, sessionId: contextSessionId, runId, value: null, loading: true, error: null });
-    void connection.client.getSessionWorkspaceContext(contextSessionId, runId ?? undefined).then((value) => {
-      if (!active || !current(connection)) return;
+    void connection.client.getSessionWorkspaceContext(contextSessionId, runId ?? undefined, controller.signal).then((value) => {
+      if (controller.signal.aborted || !current(connection)) return;
       if (value.sessionId !== contextSessionId || value.workspaceId !== contextWorkspaceId ||
           (contextThreadId !== null && value.threadId !== contextThreadId)) throw new Error("Hosted task context changed scope.");
       setContext({ owner: connection, sessionId: contextSessionId, runId, value, loading: false, error: null });
     }).catch(() => {
-      if (active && current(connection)) setContext({ owner: connection, sessionId: contextSessionId, runId,
+      if (!controller.signal.aborted && current(connection)) setContext({ owner: connection, sessionId: contextSessionId, runId,
         value: null, loading: false, error: "The saved cloud task's repository could not be loaded." });
     });
-    return () => { active = false; };
+    return () => controller.abort();
   }, [connection, contextReload, contextSessionId, contextThreadId, contextWorkspaceId, current, enabled, runId]);
   const visibleContext = context?.owner === connection && context.sessionId === contextSessionId && context.runId === runId ? context : null;
   return {

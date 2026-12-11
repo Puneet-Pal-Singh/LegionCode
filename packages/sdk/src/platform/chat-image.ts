@@ -35,7 +35,7 @@ export async function readChatImage(
     const chunk = await readChunk({
       ...requestScope,
       offset, limit: CHAT_IMAGE_CHUNK_MAX_BYTES,
-    });
+    }, signal);
     signal?.throwIfAborted();
     const expectedLength = Math.min(CHAT_IMAGE_CHUNK_MAX_BYTES, reference.byteSize - offset);
     if (chunk.offset !== offset || chunk.byteLength !== expectedLength ||

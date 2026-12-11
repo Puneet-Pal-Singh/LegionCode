@@ -223,7 +223,7 @@ export type AppServerClient = {
   listSessions(): Promise<HostedSession[]>;
   listArchivedSessions(): Promise<HostedSession[]>;
   getSessionWorkspaceContext(sessionId: string, runId?: string, signal?: AbortSignal): Promise<HostedSessionWorkspaceContext>;
-  getSessionPullRequests(sessionId: string): Promise<HostedSessionPullRequestsResponse>;
+  getSessionPullRequests(sessionId: string, signal?: AbortSignal): Promise<HostedSessionPullRequestsResponse>;
   acknowledgeSessionReadReceipt(sessionId: string, terminalTurnId: string): Promise<HostedSessionReadReceipt>;
   createSession(params: HostedSessionCreateRequest): Promise<HostedSession>;
   renameSession(sessionId: string, title: string): Promise<HostedSession>;
@@ -280,7 +280,7 @@ export type AppServerClient = {
   listWorkspaceFiles(params: LocalWorkspaceListFilesParams): Promise<LocalWorkspaceListFilesResult>;
   workspaceSkills(params: LocalSkillsParams): Promise<LocalSkillsResult>;
   listWorkspaceFileMentions(params: LocalWorkspaceFileMentionsParams): Promise<LocalWorkspaceFileMentionsResult>;
-  readChatImageChunk(params: ChatImageReadParams): Promise<ChatImageReadResult>;
+  readChatImageChunk(params: ChatImageReadParams, signal?: AbortSignal): Promise<ChatImageReadResult>;
   readWorkspaceFile(params: LocalWorkspaceReadFileParams): Promise<CheckoutReadFileResult>;
   getWorkspaceGrant(): Promise<LocalWorkspaceGrant | null>;
   listLocalWorkspaceProjects(): Promise<LocalWorkspaceProjectsResponse>;
@@ -361,9 +361,9 @@ export function createAppServerClient(
     listWorkspaceFileMentions: (params) => request(options, {
       method: "workspace/fileMentions", params: LocalWorkspaceFileMentionsParamsSchema.parse(params),
     }, AppServerResultSchemas["workspace/fileMentions"]),
-    readChatImageChunk: (params) => request(options, {
+    readChatImageChunk: (params, signal) => request(options, {
       method: "media/readImage", params: ChatImageReadParamsSchema.parse(params),
-    }, AppServerResultSchemas["media/readImage"]),
+    }, AppServerResultSchemas["media/readImage"], signal),
     listWorkspaceFiles: (params) => request(options, {
       method: "workspace/listFiles", params: LocalWorkspaceListFilesParamsSchema.parse(params),
     }, AppServerResultSchemas["workspace/listFiles"]),
@@ -404,9 +404,9 @@ export function createAppServerClient(
     getSessionWorkspaceContext: async (sessionId, runId, signal) => request(options, {
       method: "session/workspaceContext", params: { sessionId, ...(runId ? { runId } : {}) },
     }, AppServerResultSchemas["session/workspaceContext"], signal),
-    getSessionPullRequests: async (sessionId) => request(options, {
+    getSessionPullRequests: async (sessionId, signal) => request(options, {
       method: "session/pullRequests", params: { sessionId },
-    }, AppServerResultSchemas["session/pullRequests"]),
+    }, AppServerResultSchemas["session/pullRequests"], signal),
     acknowledgeSessionReadReceipt: async (sessionId, terminalTurnId) => request(options, {
       method: "session/readReceipt", params: { sessionId, terminalTurnId },
     }, AppServerResultSchemas["session/readReceipt"]),
