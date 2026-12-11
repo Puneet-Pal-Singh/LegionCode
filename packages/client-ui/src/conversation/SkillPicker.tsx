@@ -45,8 +45,9 @@ export function useSkillPicker(
   const token = focused ? findCompletion(input, caret) : undefined;
   const key = token ? JSON.stringify([session, token]) : "";
   const toolsEnabled = loadMcpTools && onAttachMcpTool;
+  const needsWorkspace = !loadSkills && composerCommands.some(command => command.name === "skills");
   const open = Boolean(key && key !== dismissed &&
-    (loadSkills || toolsEnabled || (token?.slash && composerCommands.length)));
+    (loadSkills || needsWorkspace || toolsEnabled || (token?.slash && composerCommands.length)));
 
   useEffect(() => {
     if (key !== dismissed && dismissed) dismiss("");
@@ -86,6 +87,7 @@ export function useSkillPicker(
     return true;
   }
 
+  const showWorkspaceHint = needsWorkspace && (!token?.slash || token.query.startsWith("skill:"));
   const unavailable = [skills.failed && "Skills", tools.failed && "MCP tools"].filter(Boolean).join(" and ");
   return {
     handle, activeId, listId: open ? id : undefined,
@@ -113,8 +115,9 @@ export function useSkillPicker(
             );
           })}
         </div>
-        {(unavailable || !rows.length) && <div role="status" className="px-2.5 py-2 text-xs text-zinc-400">
-          {unavailable ? unavailable + " unavailable" : loading ? "Loading suggestions…" : "No matching suggestions"}
+        {(unavailable || showWorkspaceHint || !rows.length) && <div role="status" className="px-2.5 py-2 text-xs text-zinc-400">
+          {unavailable ? unavailable + " unavailable" : loading ? "Loading suggestions…"
+            : showWorkspaceHint ? "Open a local workspace to choose skills." : "No matching suggestions"}
         </div>}
       </div>
     ),

@@ -525,7 +525,7 @@ function ChatInputBarView({
     }
   }
   if (composerCommands) commands.push(...composerCommands);
-  const defaultHint = loadSkills ? "Ask anything. @ files, $ skills, / commands"
+  const defaultHint = loadSkills || onOpenToolSettings ? "Ask anything. @ files, $ skills, / commands"
     : isPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER;
   const effectivePlaceholder = placeholder ?? defaultHint;
 

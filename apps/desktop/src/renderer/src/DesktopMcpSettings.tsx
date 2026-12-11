@@ -65,6 +65,8 @@ export function DesktopMcpSettings() {
         <summary className="cursor-pointer text-zinc-200">Using tools and finding your settings</summary>
         <p className="mt-2">Check a connection, review the tools and confirm access. In Build, open the
           composer’s attachment menu and choose Add MCP tools to narrow access or turn it off for a message.
+          Type <code>/mcp</code> to browse, <code>$server:tool</code> to attach a checked tool,
+          <code> /prompts</code> for reference material or <code>/webmcp</code> for open tabs.
           Describe the task in chat and review the exact arguments when the agent requests a call.</p>
         <p className="mt-2">Desktop encrypts servers and sign-ins in <code>provider-credentials/mcp.enc</code>
           {" "}inside this device’s app data folder. Imports leave your source files unchanged.
