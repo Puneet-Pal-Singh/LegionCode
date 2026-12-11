@@ -6,6 +6,7 @@ import {
   readConversationHistory,
   RunIdSchema,
   replayConversationLifecycleProjection,
+  settledTurnCache,
   TurnIdSchema,
   type ConversationScope,
   type LifecycleProjection,
@@ -70,28 +71,41 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
       assertHostedWorkspace(identity, context);
       const scope = restored.scope ? hostedConversationScope(identity, restored.scope, context) : null;
       const messages = convertConversationHistoryMessages(projectConversationHistoryMessages(history.messages));
-      setState({ identity, revision, messages, context, scope, projections: {}, ready: true, error: null, replayError: null, scopeRecoveryError: restored.error });
       const turnIds = [...new Set(buildConversationTurns(messages).flatMap((turn) => {
         const parsed = TurnIdSchema.safeParse(turn.turnId);
         return parsed.success && parsed.data !== scope?.turnId ? [parsed.data] : [];
       }))].reverse();
-      // Historical turns have one bounded replay each, never another live poller.
-      for (let offset = 0; offset < turnIds.length; offset += 4) {
+      const completed = settledTurnCache(identity.client, identity.key);
+      const projections: Record<string, LifecycleProjection> = {};
+      const pending = turnIds.filter((id) => {
+        const saved = completed.read(id);
+        if (!saved || (context.threadId && saved.runtimeAttempt?.threadId !== context.threadId)) return true;
+        projections[id] = saved;
+        return false;
+      });
+      setState({ identity, revision, messages, context, scope, projections, ready: true, error: null, replayError: null, scopeRecoveryError: restored.error });
+      // A single reader for the missing history, never a background live poller.
+      const lifecycleClient = hostedLifecycleClient(identity.client, undefined, identity);
+      for (let offset = 0; offset < pending.length; offset += 4) {
         if (!active()) return;
-        await Promise.all(turnIds.slice(offset, offset + 4).map(async (turnId) => {
+        const batch: Record<string, LifecycleProjection> = {};
+        await Promise.all(pending.slice(offset, offset + 4).map(async (turnId) => {
           try {
             const projection = await replayConversationLifecycleProjection({
-              turnId, lifecycleClient: hostedLifecycleClient(identity.client, undefined, identity), signal: controller.signal,
+              turnId, lifecycleClient, signal: controller.signal,
             });
             if (!active() || !projection) return;
-            setState((previous) => previous?.identity === identity
-              ? { ...previous, projections: { ...previous.projections, [turnId]: projection } } : previous);
+            completed.remember(projection);
+            batch[turnId] = projection;
           } catch (error) {
             if (!active()) return;
             setState((previous) => previous?.identity === identity
               ? { ...previous, replayError: error instanceof Error ? error.message : "Saved workflow could not be read." } : previous);
           }
         }));
+        if (!active()) return;
+        setState((previous) => previous?.identity === identity && previous.revision === revision
+          ? { ...previous, projections: { ...previous.projections, ...batch } } : previous);
       }
     })().catch((error: unknown) => {
       if (!active()) return;

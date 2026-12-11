@@ -404,6 +404,8 @@ export function ChatInterface({
   } = useConversationLifecycleProjections(
     conversationTurns,
     lifecycleProjection?.turnId,
+    undefined,
+    sessionId,
   );
   const lifecycleProjectionsByTurnId = useMemo(
     () =>

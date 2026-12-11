@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { TurnIdSchema } from "@legioncode/sdk";
 import type { ConversationTurn, PlatformClient, TurnId } from "@legioncode/sdk";
 import { useAuthenticatedConversationLifecycleClient } from "./useAuthenticatedConversationLifecycleClient";
+import { useAuth } from "../contexts/AuthContext";
 import {
   replayConversationLifecycleProjection,
+  settledTurnCache,
   type LifecycleProjection,
 } from "@legioncode/sdk";
 
@@ -38,7 +40,9 @@ export function useConversationLifecycleProjections(
   turns: readonly ConversationTurn[],
   activeTurnId: string | null | undefined,
   injectedClient?: Pick<PlatformClient, "replayLifecycleEvents">,
+  sessionId?: string,
 ): ConversationLifecycleProjections {
+  const { user } = useAuth();
   const { client, hasAuthenticatedOwner } = useAuthenticatedConversationLifecycleClient(injectedClient);
   const turnIdsKey = useMemo(() => [...new Set(turns.flatMap((turn) => {
     const parsed = TurnIdSchema.safeParse(turn.turnId);
@@ -58,12 +62,14 @@ export function useConversationLifecycleProjections(
       return;
     }
     const abortController = new AbortController();
+    const completed = user && sessionId && !injectedClient
+      ? settledTurnCache(user, JSON.stringify([user.id, sessionId])) : null;
     const ids = turnIdsKey.split("\u0000").map((id) => TurnIdSchema.parse(id)).reverse();
     // Reuse only immutable terminal snapshots still in this account's transcript.
     const retained = previous.current?.scope.client === client ? previous.current.projections : {};
     const projections: Record<string, LifecycleProjection> = {};
     const pending = ids.filter((id) => {
-      const saved = retained[id];
+      const saved = retained[id] ?? completed?.read(id);
       if (!saved?.terminal) return true;
       projections[id] = saved;
       return false;
@@ -80,13 +86,15 @@ export function useConversationLifecycleProjections(
         const replayed = await Promise.all(batch.map((id) => replaySettledTurn(client, id, abortController)));
         if (abortController.signal.aborted) return;
         for (const projection of replayed) {
-          if (projection) projections[projection.turnId] = projection;
+          if (!projection) continue;
+          completed?.remember(projection);
+          projections[projection.turnId] = projection;
         }
         publish(i + batch.length === pending.length);
       }
     })();
     return () => abortController.abort();
-  }, [client, hasAuthenticatedOwner, ownedReadScope, turnIdsKey]);
+  }, [client, hasAuthenticatedOwner, ownedReadScope, turnIdsKey, user, sessionId, injectedClient]);
 
   // Before cleanup runs, an old completion can only write its captured scope.
   // Identical turn IDs never make another account's historical state visible.
