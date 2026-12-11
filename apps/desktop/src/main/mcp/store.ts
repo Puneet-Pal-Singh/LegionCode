@@ -2,8 +2,12 @@ import { app, safeStorage } from "electron";
 import { readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { getDesktopProtectedProfilePath, prepareDesktopPrivateDirectory } from "../desktop-private-profile";
-import { command, servers, variable, type Configuration, type Draft, type McpReply, type Server } from "../../shared/mcp";
+import { command, server, variable, type Configuration, type Draft, type McpReply, type Server } from "../../shared/mcp";
+import { grant, refresh, signIn, type Grant } from "./oauth";
 import { discover, McpProblem, withServer } from "./connection";
+
+const stored = server.extend({ grant: grant.optional() }).array().max(24);
+type Entry = Server & { grant?: Grant };
 
 const hidden = "••••••••";
 
@@ -14,14 +18,14 @@ function mapConfig(config: Configuration, map: (value: string, key: string) => s
   return { ...config, args: config.args.map((arg,i) => map(arg, ":" + i)), env: entries(config.env) };
 }
 
-function visible(entry: Server): Server {
+function visible(entry: Entry): Server {
   const config = mapConfig(entry.config, (value, key) => {
     if (value.includes(":-")) return hidden;
     if (!value || !value.replace(variable, "").replace(/^Bearer $/i, "")) return value;
     if (key === ":url" && !/[?#@]/.test(value)) return value;
     return hidden;
   });
-  return { ...entry, config };
+  return server.parse({ ...entry, config, signedIn: !!entry.grant });
 }
 
 function disabled(entry: Draft, previous?: Server): Server {
@@ -52,7 +56,8 @@ function approvedTools(server: Server) {
 }
 
 export class ServerStore {
-  private entries?: Server[];
+  private entries?: Entry[];
+  private readonly signingIn = new Set<string>();
   private readonly active = new Map<string,AbortController>();
   private get file() {
     return join(getDesktopProtectedProfilePath(app.getPath("userData")), "mcp.enc");
@@ -60,19 +65,19 @@ export class ServerStore {
   private get list() {
     if (!this.entries) {
       this.entries = existsSync(this.file)
-        ? servers.parse(JSON.parse(safeStorage.decryptString(readFileSync(this.file)))) : [];
+        ? stored.parse(JSON.parse(safeStorage.decryptString(readFileSync(this.file)))) : [];
     }
     return this.entries;
   }
 
-  private save(next: Server[]) {
+  private save(next: Entry[]) {
     if (new Set(next.map(s => s.name)).size !== next.length)
       throw new McpProblem("A server with that name already exists. Choose a different name.");
     if (!safeStorage.isEncryptionAvailable() ||
         (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text"))
       throw new McpProblem("Unlock the system keychain to store MCP settings securely.");
     if (next.length > 24) throw new McpProblem("Remove a server before exceeding the 24-server limit.");
-    const checked = servers.parse(next);
+    const checked = stored.parse(next);
     const catalog = checked.filter(s => s.enabled).map(approvedTools);
     if (JSON.stringify(catalog).length > 96000)
       throw new McpProblem("The enabled catalog is too large. Select fewer tools or disable another server.");
@@ -86,6 +91,23 @@ export class ServerStore {
       if (!checked.some(s => s.revision === revision)) controller.abort();
   }
 
+  private authorize(revision: string) {
+    return async (signal: AbortSignal, force: boolean) => {
+      const entry = this.list.find(s => s.revision === revision);
+      const current = entry?.grant;
+      if (!current || !entry) throw new McpProblem("Sign in before checking this server.");
+      if (!force && (current.expires === undefined || current.expires > Date.now() + (current.refresh ? 30000 : 0)))
+        return current.access;
+      const updated = await refresh(current, signal).catch(() => {
+        throw new McpProblem("Could not refresh access. Disconnect and sign in again.");
+      });
+      signal.throwIfAborted();
+      if (!this.list.some(s => s.revision === revision)) throw new McpProblem("Server settings changed.");
+      this.save(this.list.map(s => s.revision === revision ? { ...s, grant: updated } : s));
+      return updated.access;
+    };
+  }
+
   async manage(input: unknown): Promise<McpReply> {
     try {
       const request = command.parse(input);
@@ -94,15 +116,41 @@ export class ServerStore {
       } else if (request.action !== "list") {
         const current = this.list.find(s => s.revision === request.revision);
         if (!current) throw new McpProblem("Settings changed. Reload the list and try again.");
-        const replace = (value: Server) => {
-          if (!this.list.includes(current)) throw new McpProblem("Settings changed during the check. Reload the list.");
-          this.save(this.list.map(s => s === current ? value : s));
+        const replace = (value: Entry) => {
+          if (!this.list.some(s => s.revision === current.revision)) throw new McpProblem("Settings changed during the check. Reload the list.");
+          this.save(this.list.map(s => s.revision === current.revision ? value : s));
         };
         const revision = crypto.randomUUID();
         switch (request.action) {
+          case "cancelSignIn":
+            if (this.signingIn.has(current.revision)) this.active.get(current.revision)?.abort();
+            break;
+          case "disconnect":
+          case "signIn": {
+            const config = current.config;
+            if (config.type !== "http" || !config.oauth) throw new McpProblem("Choose OAuth in Edit server.");
+            const options = config.oauth;
+            let credentials: Grant | undefined;
+            if (request.action === "signIn") {
+              credentials = await this.use(current, async signal => {
+                this.signingIn.add(current.revision);
+                try {
+                  return await signIn(config.url, options, signal);
+                } catch {
+                  throw new McpProblem("Sign-in cancelled or unavailable. Check the public HTTPS endpoint, OAuth discovery, client ID and scopes.");
+                } finally {
+                  this.signingIn.delete(current.revision);
+                }
+              });
+            }
+            replace({ ...current, revision, grant: credentials, enabled: false, tools: [], checked: null });
+            break;
+          }
           case "remove": this.save(this.list.filter(s => s !== current)); break;
           case "edit": replace(disabled(request.entry, current)); break;
           case "toggle": {
+            if (request.enabled && current.config.type === "http" && current.config.oauth && !current.grant)
+              throw new McpProblem("Sign in before enabling.");
             if (request.enabled && !current.tools.length) throw new McpProblem("Check this connection before enabling.");
             const selected = (request.enabled ? request.selected : undefined)
               ?? current.selected ?? current.tools.map(tool => tool.name);
@@ -113,7 +161,7 @@ export class ServerStore {
             break;
           }
           case "check": {
-            const tools = await this.use(current, signal => withServer(current.config, signal, discover))
+            const tools = await this.use(current, signal => withServer(current.config, signal, discover, this.authorize(current.revision)))
               .catch(error => {
                 if (error instanceof McpProblem) throw error;
                 throw new McpProblem(current.config.type === "stdio"
@@ -123,7 +171,9 @@ export class ServerStore {
             // A refresh never expands a previous selection to include newly discovered tools.
             const prior = current.selected ?? (current.checked ? current.tools.map(t => t.name) : undefined);
             const selected = tools.filter(t => !prior || prior.includes(t.name)).map(t => t.name);
-            replace({ ...current, revision, enabled: false, checked: new Date().toISOString(), tools, selected });
+            // A check may have rotated the refresh token without changing the server revision.
+            const latest = this.list.find(s => s.revision === current.revision);
+            replace({ ...current, grant: latest?.grant, revision, enabled: false, checked: new Date().toISOString(), tools, selected });
           }
         }
       }
@@ -136,7 +186,9 @@ export class ServerStore {
 
   // The private call channel and the catalog sent to the model share this filter.
   enabled() {
-    return this.list.filter(s => s.enabled).map(s => ({ ...s, tools: approvedTools(s) }));
+    return this.list.filter(s => s.enabled).map(s => ({
+      ...server.parse(s), tools: approvedTools(s), authorize: this.authorize(s.revision),
+    }));
   }
 
   async use<T>(server: Server, run: (signal: AbortSignal) => Promise<T>) {

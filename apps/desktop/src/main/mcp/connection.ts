@@ -5,9 +5,13 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { tool, variable, type Configuration, type Server } from "../../shared/mcp";
 
+import { oauthFetch } from "./oauthNetwork";
+
+export type Authorize = (signal: AbortSignal, force: boolean) => Promise<string>;
+
 export class McpProblem extends Error {}
 
-function connectOptions(config: Configuration, signal: AbortSignal) {
+function connectOptions(config: Configuration, signal: AbortSignal, authorize?: Authorize) {
   const secrets = new Set<string>();
   const sensitive = /token|password|secret|key|auth|credential|passwd|cookie|pin/i;
   function expand(template: string, envName?: string) {
@@ -61,9 +65,36 @@ function connectOptions(config: Configuration, signal: AbortSignal) {
     throw new McpProblem("Use HTTPS or loopback HTTP without embedded credentials or fragments.");
   }
   for (const value of url.searchParams.values()) secrets.add(value);
+  const secure = config.oauth && oauthFetch(url.origin, signal);
+  let initializing = true;
+  let bearer: Promise<string> | undefined;
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: { headers: values(config.headers) },
     fetch: async (input, init) => {
+      if (secure) {
+        if (!authorize || new URL(input).href !== url.href) throw new McpProblem("Sign in to this server first.");
+        const first = initializing;
+        initializing = false;
+        const send = async (force: boolean) => {
+          if (!bearer || force) bearer = authorize(signal, force);
+          const token = await bearer;
+          secrets.add(token);
+          const headers = new Headers(init?.headers);
+          headers.set("authorization", "Bearer " + token);
+          return secure(input, { ...init, headers });
+        };
+        let result = await send(false);
+        // Only initialization is safe to retry. Never replay tool invocations.
+        if (first && result.status === 401) {
+          await result.body?.cancel();
+          result = await send(true);
+        }
+        if (result.status === 401 || result.status === 403) {
+          await result.body?.cancel();
+          throw new McpProblem("Check access and sign in again.");
+        }
+        return result;
+      }
       const response = await fetch(input, {
         ...init, redirect: "error",
         signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
@@ -84,11 +115,12 @@ function connectOptions(config: Configuration, signal: AbortSignal) {
 }
 
 export async function withServer<T>(config: Configuration, parent: AbortSignal,
-  run: (client: Client, signal: AbortSignal, redact: (value: string) => string) => Promise<T>) {
+  run: (client: Client, signal: AbortSignal, redact: (value: string) => string) => Promise<T>,
+  authorize?: Authorize) {
   const stop = new AbortController();
   const signal = AbortSignal.any([parent, stop.signal, AbortSignal.timeout(30000)]);
   signal.throwIfAborted();
-  const { transport, redact } = connectOptions(config, signal);
+  const { transport, redact } = connectOptions(config, signal, authorize);
   const client = new Client({ name: "legioncode-desktop", version: "1" });
   try {
     await client.connect(transport, { timeout: 8000, signal });
@@ -123,7 +155,7 @@ export async function discover(client: Client, signal: AbortSignal, redact: (s: 
   throw new McpProblem("Too many pages of tools.");
 }
 
-export async function invoke(server: Server, name: string, args: Record<string, unknown>, parent: AbortSignal) {
+export async function invoke(server: Server & { authorize?: Authorize }, name: string, args: Record<string, unknown>, parent: AbortSignal) {
   return withServer(server.config, parent, async (client, signal, redact) => {
     const current = (await discover(client, signal, redact)).find(t => t.name === name);
     const approved = server.tools.find(t => t.name === name);
@@ -138,5 +170,5 @@ export async function invoke(server: Server, name: string, args: Record<string, 
     const text = JSON.stringify(content, (_, v) => typeof v === "string" ? redact(v) : v);
     const safe = redact(text);
     return safe.length <= 32000 ? safe : safe.slice(0, 31980) + "\n[truncated]";
-  });
+  }, server.authorize);
 }
