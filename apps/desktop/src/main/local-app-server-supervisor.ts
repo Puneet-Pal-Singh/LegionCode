@@ -1,3 +1,4 @@
+import { LocalHooksResultSchema, type LocalHooksCommand } from "../shared/local-hooks";
 import { EntireStatusSchema, type EntireCommand, type EntireStatus } from "../shared/entire-connector";
 import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
 import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
@@ -275,21 +276,38 @@ export class LocalAppServerSupervisor {
   }
 
   async entire(command: EntireCommand): Promise<EntireStatus> {
+    const status = EntireStatusSchema.safeParse(
+      await this.requestHookSettings({ ...command, type: "entire-connector" }),
+    );
+    return status.success ? status.data : "unavailable";
+  }
+
+  async localHooks(command: LocalHooksCommand) {
+    const result = LocalHooksResultSchema.safeParse(
+      await this.requestHookSettings({ type: "local-hooks", command }),
+    );
+    if (!result.success) throw new Error("Local hook settings are unavailable.");
+    return result.data;
+  }
+
+  private async requestHookSettings(
+    request: (EntireCommand & { type: "entire-connector" }) | { type: "local-hooks"; command: LocalHooksCommand },
+  ): Promise<unknown> {
     const child = this.child;
-    if (!child || !this.transport || this.stopping) return "unavailable";
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) return null;
     const { port1, port2 } = new MessageChannelMain();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await new Promise<EntireStatus>((resolve) => {
-        const unavailable = () => resolve("unavailable");
+      return await new Promise<unknown>((resolve) => {
+        const unavailable = () => resolve(null);
         timer = setTimeout(unavailable, 8000);
         port1.once("close", unavailable);
         port1.once("message", ({ data }) => {
-          const status = EntireStatusSchema.safeParse(data);
-          resolve(child === this.child && !this.stopping && status.success ? status.data : "unavailable");
+          resolve(child === this.child && generation === this.generation && !this.stopping ? data : null);
         });
         port1.start();
-        child.postMessage({ ...command, type: "entire-connector" }, [port2]);
+        child.postMessage(request, [port2]);
       });
     } finally {
       clearTimeout(timer);

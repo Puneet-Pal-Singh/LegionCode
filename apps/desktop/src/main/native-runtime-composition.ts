@@ -1,3 +1,4 @@
+import type { LocalObserverStore } from "./hooks/local-observers";
 import { connectEntireHooks } from "./hooks/entire-runtime";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
 import { createLocalNativeRuntime } from "@legioncode/app-server/local-native-runtime";
@@ -25,6 +26,7 @@ import { connectDesktopNativeHostBroker } from "./native-host-broker-composition
 export async function createDesktopNativeComposition(
   config: LocalAppServerStartMessage,
   credentials: RuntimeCredentialClient,
+  observers: LocalObserverStore,
 ): Promise<LocalAppServerCompositionOptions | undefined> {
   const protectedCredentialDirectory = getDesktopProtectedProfilePath(config.storageDirectory);
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
@@ -123,6 +125,7 @@ export async function createDesktopNativeComposition(
       }) : undefined;
       return createLocalNativeRuntime({
         connectBuildHooks: connectEntireHooks,
+        loadBuildObservers: workspace => observers.load(workspace),
         persistence,
         media,
         capability: captured?.(),

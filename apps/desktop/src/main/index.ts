@@ -1,5 +1,6 @@
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
 import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
+import { LocalHooksCommandSchema } from "../shared/local-hooks";
 import { ENTIRE_CHANNEL, EntireCommandSchema } from "../shared/entire-connector";
 import { DesktopBrowserHost } from "./desktop-browser-host";
 import { BROWSER_COMMAND_CHANNEL } from "../shared/desktop-browser";
@@ -25,6 +26,7 @@ import {
   APP_SERVER_REQUEST_CHANNEL,
   BUILD_INFO_CHANNEL,
   HOSTED_HOOKS_CHANNEL,
+  LOCAL_HOOKS_CHANNEL,
   ENVIRONMENT_SNAPSHOT_CHANNEL,
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
@@ -328,6 +330,12 @@ handleNativeInvoke(LOCAL_CODEX_CONNECTION_SAVE_CHANNEL, async (event, input) => 
   assertTrustedDesktopFrame(event);
   if (isQuitting || shutdownPromise || generation !== environmentGeneration)
     return { state: "workspace_changed" } as const;
+  return result;
+});
+
+handleNativeInvoke(LOCAL_HOOKS_CHANNEL, async (event, value) => {
+  const result = await localAppServer.localHooks(LocalHooksCommandSchema.parse(value));
+  assertTrustedDesktopFrame(event);
   return result;
 });
 

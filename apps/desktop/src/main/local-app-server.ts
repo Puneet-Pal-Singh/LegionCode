@@ -1,3 +1,5 @@
+import { LocalHooksRequestSchema } from "../shared/local-hooks";
+import { LocalObserverStore } from "./hooks/local-observers";
 import { EntireRequestSchema } from "../shared/entire-connector";
 import { manageEntire } from "./hooks/entire-settings";
 import { ResolveWorkspaceFileSchema, replyWithWorkspaceFileTarget } from "./local-workspace-file-target";
@@ -30,6 +32,7 @@ const parentPort = (
 ).parentPort;
 let started = false;
 let processControl: LocalAppServerProcessControl | undefined;
+let observers: LocalObserverStore | undefined;
 let shutdownRequested = false;
 let shutdownStarted = false;
 let retainedKeepAlive: ReturnType<typeof setInterval> | undefined;
@@ -58,6 +61,20 @@ parentPort.on("message", async ({ data, ports }) => {
     const bindWorkspace = processControl?.bindWorkspaceFiles;
     if (shutdownRequested || !bindWorkspace) port.close();
     else terminals.attach(terminal.data, port, bindWorkspace);
+    return;
+  }
+  const hooks = LocalHooksRequestSchema.safeParse(data);
+  if (hooks.success && ports?.length === 1) {
+    const port = ports[0]!;
+    try {
+      const bind = processControl?.bindWorkspaceFiles;
+      port.postMessage(!shutdownRequested && observers && bind
+        ? await observers.manage(hooks.data.command, bind) : null);
+    } catch {
+      port.postMessage(null);
+    } finally {
+      port.close();
+    }
     return;
   }
   const connector = EntireRequestSchema.safeParse(data);
@@ -96,7 +113,8 @@ parentPort.on("message", async ({ data, ports }) => {
       ...data,
       nativeHostBroker: NativeHostBrokerConfigurationSchema.parse(data.nativeHostBroker),
     });
-    const composition = await createDesktopNativeComposition(config, runtimeCredentials);
+    observers = new LocalObserverStore(config.storageDirectory);
+    const composition = await createDesktopNativeComposition(config, runtimeCredentials, observers);
     processControl = await runLocalAppServerProcess(parentPort, config, { ...composition, workspaceTerminals: terminals });
     if (!processControl) {
       retainUnknownClosure();

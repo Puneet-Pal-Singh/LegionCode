@@ -123,6 +123,7 @@ export type WorkspaceSelection = {
   displayName: string;
 };
 
+export const LOCAL_HOOKS_CHANNEL = "desktop:local-hooks";
 export const HOSTED_HOOKS_CHANNEL = "desktop:hosted-hooks";
 export type HostedHooksCommand = {
   scope: import("./hosted-request").HostedRequestScope;
@@ -134,6 +135,7 @@ export type HostedHooksCommand = {
 );
 
 export type DesktopApi = {
+  localHooks(command: import("./local-hooks").LocalHooksCommand): Promise<import("@legioncode/sdk").HookDefinition[]>;
   hostedHooks(command: HostedHooksCommand): Promise<unknown>;
   entire(command: import("./entire-connector").EntireCommand): Promise<import("./entire-connector").EntireStatus>;
   browser(command: BrowserCommand): Promise<void>;
