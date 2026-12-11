@@ -138,6 +138,8 @@ export async function withServer<T>(config: Configuration, parent: AbortSignal,
 
 export async function discover(client: Client, signal: AbortSignal, redact: (s: string) => string) {
   const result: Server["tools"] = [];
+  const caps = client.getServerCapabilities();
+  if (!caps?.tools && (caps?.prompts || caps?.resources)) return result;
   let cursor: string | undefined;
   for (let page = 0; page < 8; page++) {
     const list = await client.listTools({ cursor }, { signal, timeout: 8000 });

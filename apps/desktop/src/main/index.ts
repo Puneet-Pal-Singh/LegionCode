@@ -1,4 +1,5 @@
 import { ServerStore } from "./mcp/store";
+import { MCP_CONTENT } from "../shared/mcp-content";
 import { WEB_MCP_LIST } from "../shared/web-mcp";
 import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
@@ -279,6 +280,10 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
     Date.now() + 5 * 60 * 1_000,
   );
   return { selectionToken, displayName: basename(path) };
+});
+handleNativeInvoke(MCP_CONTENT, (_event, request) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return mcp.content(request);
 });
 handleNativeInvoke(WEB_MCP_LIST, (event, discover) => browser.listWebMcp(event.sender.id, discover === true));
 handleNativeInvoke(MCP_CHANNEL, (_event, command) => {

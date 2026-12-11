@@ -33,15 +33,15 @@ export function McpServerAccess({ server, checking, run }: Props) {
             </p>
           )}
         </div>
-        <button className={button} disabled={!enabled && !selected.length}
+        <button className={button} disabled={!enabled && (!checked || (tools.length > 0 && !selected.length))}
           role="switch" aria-checked={enabled} aria-label={"Enable " + name}
           onClick={() => run({ action: "toggle", revision, enabled: !enabled, selected })}>
           <span className={"size-2 rounded-full " + (enabled ? "bg-emerald-400" : "bg-zinc-500")} />
-          {enabled ? "Enabled" : tools.length ? "Confirm & enable" : "Disabled"}
+          {enabled ? "Enabled" : checked ? "Confirm & enable" : "Disabled"}
         </button>
       </div>
       {checked && !tools.length && (
-        <p className="text-amber-300">Connected, but no tools were returned. Check server permissions and refresh.</p>
+        <p className="text-amber-300">No tools returned. Enable to browse any prompts and resources in the composer.</p>
       )}
       {!!tools.length && (
         <details onToggle={event => setReviewing(event.currentTarget.open)}>

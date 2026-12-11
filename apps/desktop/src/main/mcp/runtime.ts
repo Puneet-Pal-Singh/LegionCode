@@ -24,7 +24,7 @@ export function createMcpHost(store: ServerStore, send: (message: Response) => v
   async function execute(message: Request, signal: AbortSignal) {
     if (message.type === "mcp-catalog") {
       const selection = message.tools;
-      const entries = store.enabled().map(({ name, revision, tools }) => ({ name, revision, tools }));
+      const entries = store.enabled().filter(s => s.tools.length).map(({ name, revision, tools }) => ({ name, revision, tools }));
       for (const revision of new Set(selection?.map(ref => ref.revision))) {
         const page = browser?.findWebMcp(revision)?.snapshot;
         if (page) entries.push({ name: page.name, revision, tools: page.tools });

@@ -3,6 +3,8 @@ import { readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { getDesktopProtectedProfilePath, prepareDesktopPrivateDirectory } from "../desktop-private-profile";
 import { command, server, variable, type Configuration, type Draft, type McpReply, type Server } from "../../shared/mcp";
+import { contentRequest, type ContentReply } from "../../shared/mcp-content";
+import { browseContent } from "./content";
 import { grant, refresh, signIn, type Grant } from "./oauth";
 import { discover, McpProblem, withServer } from "./connection";
 
@@ -151,11 +153,11 @@ export class ServerStore {
           case "toggle": {
             if (request.enabled && current.config.type === "http" && current.config.oauth && !current.grant)
               throw new McpProblem("Sign in before enabling.");
-            if (request.enabled && !current.tools.length) throw new McpProblem("Check this connection before enabling.");
+            if (request.enabled && !current.checked) throw new McpProblem("Check this connection before enabling.");
             const selected = (request.enabled ? request.selected : undefined)
               ?? current.selected ?? current.tools.map(tool => tool.name);
             const next = { ...current, selected, enabled: request.enabled, revision };
-            if (request.enabled && (!selected.length || approvedTools(next).length !== selected.length))
+            if (request.enabled && ((current.tools.length && !selected.length) || approvedTools(next).length !== selected.length))
               throw new McpProblem("Choose at least one tool from the current catalog.");
             replace(next);
             break;
@@ -189,6 +191,19 @@ export class ServerStore {
     return this.list.filter(s => s.enabled).map(s => ({
       ...server.parse(s), tools: approvedTools(s), authorize: this.authorize(s.revision),
     }));
+  }
+
+  async content(input: unknown): Promise<ContentReply> {
+    try {
+      const request = contentRequest.parse(input);
+      const entry = this.enabled().find(s => s.revision === request.revision);
+      if (!entry) throw new McpProblem("Enable this server before browsing its content.");
+      return await this.use(entry, parent => withServer(entry.config, parent,
+        (client, signal, redact) => browseContent(client, signal, redact, request.read), entry.authorize));
+    } catch (error) {
+      return { error: error instanceof McpProblem ? error.message :
+        "Could not load content. Check the server in Settings and try again." };
+    }
   }
 
   async use<T>(server: Server, run: (signal: AbortSignal) => Promise<T>) {
