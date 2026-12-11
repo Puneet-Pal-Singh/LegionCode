@@ -27,6 +27,11 @@ export function formatTurnDuration(
   const start = Date.parse(startedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end)) return "0s";
   const seconds = Math.max(0, Math.round((end - start) / 1_000));
+  return formatElapsedTime(seconds);
+}
+
+export function formatElapsedTime(seconds: number): string {
+  if (seconds >= 3600) return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
   return seconds < 60
     ? `${seconds}s`
     : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;

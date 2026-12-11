@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { AgentMarks, statusLabels, StopSubagent } from "./SubagentActivity.js";
 import { SubagentMark } from "./SubagentMark.js";
 import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
-import { useWorkflowClock } from "./workflowPresentation.js";
+import { formatElapsedTime, useWorkflowClock } from "./workflowPresentation.js";
 
 export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   const workspace = useSubagentWorkspace();
@@ -37,13 +37,11 @@ function age(agent: Subagent, now: number) {
   if (!Number.isFinite(seconds)) return null;
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
-  const elapsed = hours ? hours + "h " + minutes % 60 + "m" :
-    minutes ? minutes + "m " + seconds % 60 + "s" : seconds + "s";
   const relative = seconds < 60 ? "just now" : minutes < 60 ? minutes + "m ago" :
     hours < 24 ? hours + "h ago" : hours < 168 ? Math.floor(hours / 24) + "d ago" :
     Math.floor(hours / 168) + "w ago";
   return <time className="ml-auto shrink-0 text-xs tabular-nums text-zinc-500" dateTime={date}
-    title={new Date(date).toLocaleString()}>{live ? elapsed : relative}</time>;
+    title={new Date(date).toLocaleString()}>{live ? formatElapsedTime(seconds) : relative}</time>;
 }
 
 function Conversation({ agent, visible }: { agent: Subagent; visible: boolean }) {
