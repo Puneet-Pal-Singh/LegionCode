@@ -34,7 +34,9 @@ export class LocalSkills {
         if (params.action === "list" && params.refresh) this.cache = undefined;
         return await this.withCatalog(binding, binding.signal, async ({ skills, incomplete, load }) => {
           if (params.action === "preview") {
-            return { skills, incomplete, preview: (await load(params.name)).slice(0, 8192) };
+            const body = await load(params.name);
+            const preview = body.length <= 8192 ? body : body.slice(0, 8160) + "\n… [preview truncated]";
+            return { skills, incomplete, preview };
           }
           if (params.action === "set") {
             const skill = skills.find(item => item.name === params.name);
@@ -70,7 +72,9 @@ export class LocalSkills {
       const catalog = cached?.key === key && cached.expires > Date.now()
         ? cached.catalog : await discoverSkills(readers, signal);
       binding.assertCurrent();
-      if (catalog !== cached?.catalog) this.cache = { key, catalog, expires: Date.now() + 30_000 };
+      // Each directory and file read crosses the native helper boundary. Reuse
+      // metadata between turns, but read selected instructions again on use.
+      if (catalog !== cached?.catalog) this.cache = { key, catalog, expires: Date.now() + 300_000 };
       const disabled = this.preferences(workspace);
       const result = await use({
         incomplete: catalog.incomplete,
