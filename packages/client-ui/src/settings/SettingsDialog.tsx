@@ -7,10 +7,12 @@ import {
 } from "@repo/shared-types";
 import {
   Archive,
-  CheckCircle2,
+  Bot,
   Cable,
+  CheckCircle2,
   ChevronRight,
   Cpu,
+  KeyRound,
   Plus,
   Search,
   Settings2,
@@ -26,6 +28,7 @@ import { providerCredentialKey } from "../provider/ProviderSettingsPort.js";
 export type SettingsSection =
   | "general"
   | "connect"
+  | "agents"
   | "models"
   | "archived"
   | "hooks";
@@ -46,13 +49,20 @@ export interface SharedSettingsDialogProps {
   provider: ProviderSettingsPort;
   isProviderVisible?: (providerId: string) => boolean;
   generalContent?: ReactNode;
+  agentConnections?: ReactNode;
+  agentSetupAvailable?: boolean;
   composerSettings?: ReactNode;
   archivedContent?: ReactNode;
   hooksContent?: ReactNode;
   generalScopeDescription?: string;
 }
 
-type ConnectView = "overview" | "connect";
+type ConnectView = "overview" | "method" | "connect";
+
+const providerAgents = new Map([
+  ["openai", "Codex"],
+  ["anthropic", "Claude Code"],
+]);
 
 interface DisconnectToast {
   id: number;
@@ -72,6 +82,8 @@ export function SharedSettingsDialog({
   provider,
   isProviderVisible = () => true,
   generalContent,
+  agentConnections,
+  agentSetupAvailable = Boolean(agentConnections),
   composerSettings,
   archivedContent,
   hooksContent,
@@ -109,6 +121,8 @@ export function SharedSettingsDialog({
     [],
   );
   const modalRef = useRef<HTMLDivElement>(null);
+  const agentsNavRef = useRef<HTMLButtonElement>(null);
+  const canSetUpAgent = agentSetupAvailable && Boolean(agentConnections);
 
   useEffect(() => {
     if (!isOpen) {
@@ -156,8 +170,12 @@ export function SharedSettingsDialog({
     setConnectError(null);
     setConnectSuccess(null);
     setSelectedProviderIdForConnect(providerId ?? null);
-    setConnectView("connect");
-  }, []);
+    setConnectView(
+      canSetUpAgent && providerId && providerAgents.has(providerId)
+        ? "method"
+        : "connect",
+    );
+  }, [canSetUpAgent]);
 
   const handleSectionSelect = useCallback((section: SettingsSection): void => {
     setActiveSection(section);
@@ -167,10 +185,17 @@ export function SharedSettingsDialog({
     setConnectSuccess(null);
   }, []);
 
-  const handleBackToConnectOverview = useCallback((): void => {
+  const returnToProviders = useCallback(() => {
     setConnectView("overview");
     setSelectedProviderIdForConnect(null);
+    setConnectError(null);
   }, []);
+
+  const openAgentSettings = () => {
+    // Focus the persistent navigation control before its initiating button unmounts.
+    agentsNavRef.current?.focus();
+    handleSectionSelect("agents");
+  };
 
   const showDisconnectToast = useCallback((providerName: string): void => {
     const toastId = Date.now() + Math.floor(Math.random() * 1000);
@@ -296,12 +321,14 @@ export function SharedSettingsDialog({
               />
               <SettingsNavSection
                 label="Server"
+                agentsNavRef={agentsNavRef}
                 items={[
                   {
                     id: "connect",
                     label: "Providers",
                     icon: <Cpu size={16} />,
                   },
+                  ...(agentConnections ? [{ id: "agents" as const, label: "Coding agents", icon: <Bot size={16} /> }] : []),
                   {
                     id: "models",
                     label: "Models",
@@ -334,7 +361,9 @@ export function SharedSettingsDialog({
                     ? "Archived"
                     : activeSection === "connect"
                       ? "Providers"
-                      : activeSection === "models"
+                      : activeSection === "agents"
+                        ? "Coding agents"
+                        : activeSection === "models"
                         ? "Models"
                         : "Hooks"}
               </h2>
@@ -371,6 +400,8 @@ export function SharedSettingsDialog({
                 <SavedProviderAccess access={provider.savedProviderAccess} />
               )}
 
+              {activeSection === "agents" ? agentConnections : null}
+
               {activeSection === "connect" ? (
                 <SettingsConnectPanel
                   connectView={connectView}
@@ -383,7 +414,10 @@ export function SharedSettingsDialog({
                   isConnecting={isConnecting}
                   selectedProviderIdForConnect={selectedProviderIdForConnect}
                   onOpenConnectView={openConnectView}
-                  onBackToOverview={handleBackToConnectOverview}
+                  onBackToOverview={returnToProviders}
+                  onChooseMethod={openConnectView}
+                  onChooseApiKey={() => setConnectView("connect")}
+                  onOpenAgents={canSetUpAgent ? openAgentSettings : undefined}
                   credentialStorage={provider.credentialStorage}
                   onConnect={handleConnect}
                   onDisconnect={handleDisconnect}
@@ -452,11 +486,13 @@ function SettingsNavSection({
   items,
   activeSection,
   onSelect,
+  agentsNavRef,
 }: {
   label: string;
   items: Array<{ id: SettingsSection; label: string; icon: React.ReactNode }>;
   activeSection: SettingsSection;
   onSelect: (section: SettingsSection) => void;
+  agentsNavRef?: React.RefObject<HTMLButtonElement | null>;
 }): React.ReactElement {
   return (
     <div>
@@ -465,7 +501,9 @@ function SettingsNavSection({
         {items.map((item) => (
           <button
             key={item.id}
+            ref={item.id === "agents" ? agentsNavRef : undefined}
             type="button"
+            aria-current={activeSection === item.id ? "page" : undefined}
             onClick={() => onSelect(item.id)}
             className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left transition ${
               activeSection === item.id
@@ -552,6 +590,9 @@ function SettingsConnectPanel({
   selectedProviderIdForConnect,
   onOpenConnectView,
   onBackToOverview,
+  onChooseMethod,
+  onChooseApiKey,
+  onOpenAgents,
   credentialStorage,
   onConnect,
   onDisconnect,
@@ -568,6 +609,9 @@ function SettingsConnectPanel({
   selectedProviderIdForConnect: string | null;
   onOpenConnectView: (providerId?: string) => void;
   onBackToOverview: () => void;
+  onChooseMethod: (providerId: string) => void;
+  onChooseApiKey: () => void;
+  onOpenAgents?: () => void;
   credentialStorage?: ProviderSettingsPort["credentialStorage"];
   onConnect: React.ComponentProps<typeof ConnectProviderChooser>["onConnect"];
   onDisconnect: (
@@ -576,7 +620,55 @@ function SettingsConnectPanel({
   ) => Promise<void>;
   onClearConnectError: () => void;
 }): React.ReactElement {
-  if (connectView === "connect") {
+  const returnFocusTo = useRef<string | null>(null);
+  const apiKeyChoiceRef = useRef<HTMLButtonElement>(null);
+  const chosenProvider = selectedProviderIdForConnect
+    ? catalog.find((provider) => provider.providerId === selectedProviderIdForConnect)
+    : undefined;
+  const agent = chosenProvider && providerAgents.get(chosenProvider.providerId);
+
+  useEffect(() => {
+    if (connectView === "method") apiKeyChoiceRef.current?.focus();
+  }, [connectView, chosenProvider?.providerId]);
+
+  function backToOverview() {
+    returnFocusTo.current = selectedProviderIdForConnect;
+    onBackToOverview();
+  }
+
+  if (connectView === "method" && chosenProvider && agent && onOpenAgents) {
+    return (
+      <section className="ui-surface-section overflow-hidden">
+        <header className="flex items-center gap-3 border-b ui-muted-divider px-4 py-3">
+          <ProviderIcon providerId={chosenProvider.providerId} />
+          <div className="min-w-0 flex-1">
+            <h3 className="font-semibold text-zinc-100">Connect Provider</h3>
+            <p className="truncate text-sm text-zinc-400">{chosenProvider.displayName}</p>
+          </div>
+          <button type="button" onClick={backToOverview} className="ui-popover-item text-sm">
+            Back
+          </button>
+        </header>
+        <div className="grid gap-1 p-2">
+          <button ref={apiKeyChoiceRef} type="button" onClick={onChooseApiKey} className="ui-popover-item items-center gap-3 px-3 py-2.5 text-left">
+            <KeyRound size={16} aria-hidden="true" />
+            <span className="grid gap-0.5">
+              <span>API key</span>
+              <span className="text-xs text-zinc-400">Use this provider with LegionCode Native.</span>
+            </span>
+          </button>
+          <button type="button" onClick={onOpenAgents} className="ui-popover-item items-center gap-3 px-3 py-2.5 text-left">
+            <Bot size={16} aria-hidden="true" />
+            <span className="grid gap-0.5">
+              <span>{agent}</span>
+              <span className="text-xs text-zinc-400">View agent setup and connection status.</span>
+            </span>
+          </button>
+        </div>
+      </section>
+    );
+  }
+  if (connectView !== "overview") {
     return (
       <div className="ui-surface-section p-4">
         <div className="mb-4 flex items-center justify-between">
@@ -585,7 +677,10 @@ function SettingsConnectPanel({
           </h3>
           <button
             type="button"
-            onClick={onBackToOverview}
+            onClick={chosenProvider && agent && onOpenAgents
+              ? () => onChooseMethod(chosenProvider.providerId)
+              : backToOverview}
+            disabled={isConnecting}
             className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 transition hover:bg-zinc-800"
           >
             Back
@@ -662,7 +757,7 @@ function SettingsConnectPanel({
 
       <section>
         <h3 className="mb-4 text-base font-semibold text-zinc-100">
-          Popular providers
+          Available API providers
         </h3>
         <div className="ui-surface-section">
           {availableProviders.length === 0 ? (
@@ -691,6 +786,12 @@ function SettingsConnectPanel({
                 </div>
                 <button
                   type="button"
+                  ref={(button) => {
+                    if (button && returnFocusTo.current === provider.providerId) {
+                      button.focus();
+                      returnFocusTo.current = null;
+                    }
+                  }}
                   onClick={() => onOpenConnectView(provider.providerId)}
                   className="ml-auto inline-flex shrink-0 items-center gap-2 rounded-lg border border-zinc-700 px-3 py-1.5 text-sm text-zinc-100 transition hover:bg-zinc-800"
                 >
