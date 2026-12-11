@@ -1,4 +1,4 @@
-import { LocalHooksResultSchema, type LocalHooksCommand } from "../shared/local-hooks";
+import { LocalHooksResultSchema, type LocalHooksStoreCommand } from "../shared/local-hooks";
 import { EntireStatusSchema, type EntireCommand, type EntireStatus } from "../shared/entire-connector";
 import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
 import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
@@ -282,7 +282,7 @@ export class LocalAppServerSupervisor {
     return status.success ? status.data : "unavailable";
   }
 
-  async localHooks(command: LocalHooksCommand) {
+  async localHooks(command: LocalHooksStoreCommand) {
     const result = LocalHooksResultSchema.safeParse(
       await this.requestHookSettings({ type: "local-hooks", command }),
     );
@@ -291,7 +291,7 @@ export class LocalAppServerSupervisor {
   }
 
   private async requestHookSettings(
-    request: (EntireCommand & { type: "entire-connector" }) | { type: "local-hooks"; command: LocalHooksCommand },
+    request: (EntireCommand & { type: "entire-connector" }) | { type: "local-hooks"; command: LocalHooksStoreCommand },
   ): Promise<unknown> {
     const child = this.child;
     const generation = this.generation;
