@@ -44,6 +44,9 @@ interface SubmissionRecord {
 }
 
 const records = new Map<string, SubmissionRecord>();
+// A remounted composer has new refs. Admission ownership must survive a
+// round trip through another chat until the original request settles.
+const submitting = new Map<string, string>();
 const retryByIntent = new Map<string, string>();
 const clientMessageOwners = new Map<string, string>();
 const MAX_SETTLED_RECORDS = 512;
@@ -59,6 +62,7 @@ export function acquireSubmissionAttempt(input: {
   | { attempt: SubmissionAttempt; reused: boolean; previousOutcome?: never }
   | { attempt: null; reused: true; previousOutcome: SubmissionOutcome }
   | null {
+  if (submitting.has(input.sessionId)) return null;
   if (!input.intentKey.startsWith("explicit:")) {
     retireAbandonedRetryPayloads(
       input.sessionId,
@@ -146,6 +150,7 @@ export function acquireSubmissionAttempt(input: {
   };
   record.attempt = attempt;
   record.outcome = null;
+  submitting.set(input.sessionId, attempt.token);
   return { attempt, reused: Boolean(record.scope) };
 }
 
@@ -197,9 +202,10 @@ export function finishSubmissionAttempt(
 ): void {
   const record = findRecord(attempt);
   attempt.active = false;
+  if (submitting.get(attempt.sessionId) === attempt.token) submitting.delete(attempt.sessionId);
   if (!record) return;
   record.outcome = outcome;
-  if (record.retireWhenInactive) {
+  if (record.retireWhenInactive || (outcome.status === "inactive" && !record.scope && !record.wireBody)) {
     attempt.wireBody = null;
     deleteSubmissionRecord(record.key, record);
     return;
