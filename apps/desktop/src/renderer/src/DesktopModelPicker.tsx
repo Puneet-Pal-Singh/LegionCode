@@ -76,8 +76,9 @@ async function loadDesktopPickerInventory(
   const page = complete
     ? await loadCompletePickerInventory({ providerId, loadPage })
     : await loadPage({ view: "popular", surface: "picker", limit: 50 });
-  const missingMetadata = [...visibleIds, ...(selectedModelId ? [selectedModelId] : [])]
-    .some((id) => !page.models.some((model) => model.id === id));
+  const availableIds = new Set<string>(page.models.map((model) => model.id));
+  const missingMetadata = (selectedModelId !== undefined && !availableIds.has(selectedModelId)) ||
+    [...visibleIds].some((id) => !availableIds.has(id));
   const managed = missingMetadata
     ? await loadManageProviderModelInventory({ providerId, loadPage }) : null;
   return { ...page, models: includeManagedPickerModels(page.models, managed?.models ?? [], visibleIds, selectedModelId) };
@@ -155,45 +156,52 @@ export function useDesktopModelPicker(
               ),
           )
           .map(({ providerId }) => ({ providerId }));
-        const assertReadCurrent = () => {
-          if (!active || activeScope.current !== scope) throw new Error("Provider scope changed");
-        };
-        const inventories = await Promise.allSettled(
-          credentials.map(async ({ providerId }) => {
-            const visibleIds = new Set(preferences?.visibleModelIds[providerId] ?? []);
-            const selectedModelId = selection?.providerId === providerId ? selection.modelId : undefined;
-            const page = await loadDesktopPickerInventory(currentClient, providerId, visibleIds, selectedModelId, assertReadCurrent);
-            return [providerId, page] as const;
-          }),
+        const visibleModelIds: PickerRead["visibleModelIds"] = Object.fromEntries(
+          Object.entries(preferences?.visibleModelIds ?? {}).map(
+            ([providerId, ids]) => [providerId, new Set<string>(ids)],
+          ),
         );
-        if (active && activeScope.current === scope) {
-          const pages = inventories.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-          const providerErrors: Record<string, string> = {};
-          inventories.forEach((result, index) => {
-            const credential = credentials[index];
-            if (result.status === "rejected" && credential) {
-              providerErrors[credential.providerId] = result.reason instanceof ProviderClientOperationError
-                ? result.reason.message
-                : "Provider models could not be loaded. Retry discovery or open provider setup.";
-            }
-          });
-          setRead({
-            scope,
-            catalog,
-            credentials,
-            savedProviderIds: new Set(statuses.filter(({ status }) => status === "saved").map(({ providerId }) => providerId)),
-            models: Object.fromEntries(pages.map(([id, page]) => [id, page.models])),
-            pages: Object.fromEntries(pages),
-            providerErrors,
-            selection,
-            visibleModelIds: Object.fromEntries(
-              Object.entries(preferences?.visibleModelIds ?? {}).map(
-                ([providerId, ids]) => [providerId, new Set(ids)],
-              ),
-            ),
-            error: null,
-          });
+        setRead({
+          scope, catalog, credentials, visibleModelIds, selection,
+          savedProviderIds: new Set(statuses.filter(({ status }) => status === "saved").map(({ providerId }) => providerId)),
+          models: {}, pages: {}, providerErrors: {}, error: null,
+        });
+        // The selected route can become usable independently of slow or
+        // unavailable providers. An explicit refresh owns any newer result.
+        const providers = [...new Set(credentials.map(({ providerId }) => providerId))];
+        const preferred = selection?.providerId;
+        if (preferred && providers.includes(preferred)) {
+          providers.splice(providers.indexOf(preferred), 1);
+          providers.unshift(preferred);
         }
+        await Promise.all(providers.map(async (providerId) => {
+          const generation = scope.modelReadGenerations.get(providerId);
+          const isCurrent = () => active && activeScope.current === scope &&
+            scope.modelReadGenerations.get(providerId) === generation;
+          const assertCurrent = () => {
+            if (!isCurrent()) throw new Error("Provider scope changed");
+          };
+          try {
+            const page = await loadDesktopPickerInventory(
+              currentClient, providerId, visibleModelIds[providerId] ?? new Set(),
+              selection?.providerId === providerId ? selection.modelId : undefined, assertCurrent,
+            );
+            if (!isCurrent()) return;
+            setRead((value) => value?.scope === scope ? {
+              ...value,
+              pages: { ...value.pages, [providerId]: page },
+              models: { ...value.models, [providerId]: page.models },
+            } : value);
+          } catch (error) {
+            if (!isCurrent()) return;
+            const message = error instanceof ProviderClientOperationError
+              ? error.message
+              : "Provider models could not be loaded. Retry discovery or open provider setup.";
+            setRead((value) => value?.scope === scope ? {
+              ...value, providerErrors: { ...value.providerErrors, [providerId]: message },
+            } : value);
+          }
+        }));
       })
       .catch((error: unknown) => {
         if (active && activeScope.current === scope)
@@ -321,6 +329,8 @@ export function useDesktopModelPicker(
   const ensureModels = useCallback(async (providerId: string) => {
     const reading = latestRead.current;
     if (reading?.scope !== scope || !reading.credentials.some((item) => item.providerId === providerId)) return;
+    // A missing page without an error still has its initial read in flight.
+    if (!reading.pages[providerId] && !reading.providerErrors[providerId]) return;
     const metadata = reading.pages[providerId]?.metadata;
     const fetchedAt = Date.parse(metadata?.fetchedAt ?? "");
     if (!metadata || metadata.stale || !Number.isFinite(fetchedAt) || Date.now() - fetchedAt >= PROVIDER_MODEL_CACHE_MAX_AGE_MS)
@@ -337,7 +347,9 @@ export function useDesktopModelPicker(
   const selectedModel = current && selectedProvider
     ? current.models[selectedProvider]?.find((model) => model.id === current.selection?.modelId)
     : undefined;
-  const selectedModelError = current && selectedProvider && selectedCredentialPresent
+  const loadingSelection = Boolean(current && selectedProvider && selectedCredentialPresent &&
+    !current.pages[selectedProvider] && !current.providerErrors[selectedProvider]);
+  const selectedModelError = current && selectedProvider && selectedCredentialPresent && !loadingSelection
     ? current.providerErrors[selectedProvider] ??
       (!selectedModel || (selectedModel.availability !== undefined && selectedModel.availability !== "available")
         ? "The selected model is unavailable. Select another model or open provider setup."
@@ -345,7 +357,7 @@ export function useDesktopModelPicker(
     : null;
   const unavailableReason = !scope.client || !scope.enabled
     ? "Desktop's provider connection is not ready. Reconnect to select a model."
-    : !current
+    : !current || loadingSelection
     ? "Loading the selected provider and model…"
     : (current.error ??
       (saving
@@ -366,7 +378,7 @@ export function useDesktopModelPicker(
     unavailableReason,
     error: selectionError ?? current?.error ?? savedProviderNotice ?? selectedModelError ?? null,
     providerErrors: current?.providerErrors ?? {},
-    loading: Boolean(scope.client && scope.enabled && !current),
+    loading: Boolean(scope.client && scope.enabled && (!current || loadingSelection)),
     saving,
     readingModels,
     loadMore: readProviderModels,
