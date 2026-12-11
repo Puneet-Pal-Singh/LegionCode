@@ -3,6 +3,7 @@ import {
   groupToolActivity,
   type TurnWorkflowProjection,
 } from "@legioncode/sdk";
+import { useDevicePreferences } from "../../settings/devicePreferences.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
@@ -22,7 +23,9 @@ export function CanonicalWorkflowSurface({
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
-  const [expanded, setExpanded] = useState(false);
+  const { expandWorkflow } = useDevicePreferences();
+  const [override, setOverride] = useState<boolean>();
+  const expanded = override ?? expandWorkflow;
   const now = useWorkflowClock(Boolean(terminal));
   const segments = useMemo(
     () => groupToolActivity(projection.items, projection.turnDiff),
@@ -48,7 +51,7 @@ export function CanonicalWorkflowSurface({
         phase={projection.phase}
         title={title}
         collapsible={Boolean(terminal)}
-        onToggle={() => setExpanded((current) => !current)}
+        onToggle={() => setOverride(!expanded)}
       />
       {!terminal || expanded ? (
         <WorkflowDisclosure

@@ -1,3 +1,4 @@
+import { useDevicePreferences } from "../../settings/devicePreferences.js";
 import {
   ChatErrorNotice,
   type ChatErrorNoticeProps,
@@ -216,6 +217,7 @@ export const ChatInterfaceView = forwardRef<
 });
 
 function Transcript(props: ChatInterfaceViewProps) {
+  const { showTimeMarkers } = useDevicePreferences();
   const dateMarkers = conversationDateMarkers(props.chatEntries);
   return (
     <>
@@ -231,7 +233,7 @@ function Transcript(props: ChatInterfaceViewProps) {
         }
         return (
           <Fragment key={entry.message.id}>
-            {dateMarkers.has(entry.message.id) ? (
+            {showTimeMarkers && dateMarkers.has(entry.message.id) ? (
               <ConversationTimeMarker at={entry.message.createdAt} />
             ) : null}
             <ChatMessage
