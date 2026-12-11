@@ -26,7 +26,10 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
       workspaceId: stored.workspaceId, environmentId: stored.environmentId, instanceId: stored.instanceId,
       harness: stored.harness, connectionId: stored.connectionId, accountLabel: null, usage: null,
       state: reauthenticationRequired ? "reauthentication_required" : "unavailable",
-      reason: reauthenticationRequired ? "Selected connection is unavailable" : "Hosted account and execution boundary have not been verified",
+      reason: reauthenticationRequired ? "Selected connection is unavailable"
+        : stored.harness === "antigravity"
+          ? "Gemini Developer API key configured; Antigravity execution requires a qualified host"
+          : "Hosted account and execution boundary have not been verified",
       capabilities: { approvals: false, questions: false, steer: false, resume: false, fork: false,
         images: false, terminal: false, contextTelemetry: false, accountQuota: false, experimental: false },
       runtimeVersion: null, protocolVersion: null, observedAt,
@@ -109,6 +112,10 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
     readSelection: (context, params) => controlPlane.within(context, async (ports) =>
       HarnessSelectionResponseSchema.parse(await ports.repository.readSelection(scope(context), params))),
     select: (context, params) => controlPlane.within(context, async (ports) => {
+      // Resolve Antigravity replay and credential eligibility under the writer's
+      // conversation lock, so a revoked key cannot mask a committed receipt.
+      if (params.selection?.harness === "antigravity")
+        return HarnessSelectionResponseSchema.parse(await ports.repository.select(scope(context), params));
       const saved = await ports.repository.readSelectionReceipt(scope(context), params);
       if (saved) return HarnessSelectionResponseSchema.parse(saved);
       if (params.selection) {

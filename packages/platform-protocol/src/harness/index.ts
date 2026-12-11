@@ -1,5 +1,5 @@
 import { HarnessKindSchema } from "./kind.js";
-export { HarnessKindSchema, type HarnessKind } from "./kind.js";
+export { ConfiguredHarnessKindSchema, HarnessKindSchema, type ConfiguredHarnessKind, type HarnessKind } from "./kind.js";
 export {
   HarnessNextSelectionSchema,
   HarnessAdmissionSelectionSchema,

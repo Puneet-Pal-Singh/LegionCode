@@ -4,7 +4,7 @@ import {
   type SqlClient, type StoredHarnessInstance,
 } from "@repo/persistence";
 import type {
-  HarnessOpenCodeGoQuotaRequest, HarnessOpenCodeGoQuotaResponse, HarnessSetupRequest,
+  ConfiguredHarnessKind, HarnessOpenCodeGoQuotaRequest, HarnessOpenCodeGoQuotaResponse, HarnessSetupRequest,
 } from "@repo/platform-protocol";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../../types/ai";
@@ -12,10 +12,12 @@ import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceR
 import { getProviderEncryptionConfig } from "../providers/stores/ProviderEncryptionConfig";
 import { readOpenCodeGoUsage } from "./OpenCodeGoUsage";
 
+type NamedConnectionHarness = Exclude<ConfiguredHarnessKind, "codex">;
+
 export interface HostedHarnessMetadataTransaction {
   readonly repository: PostgresHarnessControlPlaneRepository;
   setup(params: HarnessSetupRequest): Promise<StoredHarnessInstance>;
-  connection(connectionId: string, harness?: "claude" | "opencode"): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
+  connection(connectionId: string, harness?: NamedConnectionHarness): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
   listGeminiDeveloperApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listAnthropicApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenAiApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
@@ -72,7 +74,7 @@ export function createPostgresHostedHarnessControlPlane(
   return {
     within(context, operation) {
       return withinAuthorizedTransaction(context, async (tx, repository, scope) => {
-        const connection = async (connectionTx: SqlClient, connectionId: string, harness?: "claude" | "opencode") => {
+        const connection = async (connectionTx: SqlClient, connectionId: string, harness?: NamedConnectionHarness) => {
           context.signal.throwIfAborted();
           const metadata = await repository.readConnectionMetadataWithin(
             connectionTx,
