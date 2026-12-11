@@ -3,6 +3,10 @@ import { BYOKConnectRequestSchema, ProviderIdSchema } from "@repo/shared-types";
 import type { AppServerRequest } from "@legioncode/app-server/protocol";
 import type { LocalAppServerMessage } from "@legioncode/app-server/local-process";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
+import type { HostedAccountCommand, HostedAccountSnapshot } from "./hosted-account";
+import type { HostedRequest, HostedRequestResult, HostedResponseMetadata } from "./hosted-request";
+import type { NativeHostBrokerConfiguration } from "./native-host-broker-config";
+import type { DesktopLocalPublicationCommand } from "./local-publication";
 
 export const APP_SERVER_REQUEST_CHANNEL = "desktop:app-server-request";
 export const BUILD_INFO_CHANNEL = "desktop:get-build-info";
@@ -12,7 +16,11 @@ export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
 export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
+export const WORKSPACE_OPEN_REQUESTED_CHANNEL = "desktop:open-workspace-requested";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
+export const DesktopGitHubPullRequestUrlSchema = z.string().max(512).regex(
+  /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*(?![\s\S])/,
+);
 
 export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
 export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]);
@@ -39,7 +47,7 @@ export type DesktopCodexRuntimePreparation = z.infer<typeof DesktopCodexRuntimeP
 
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
-  status: z.enum(["present", "missing", "unavailable"]),
+  status: z.enum(["present", "saved", "missing", "unavailable"]),
 }).strict();
 
 export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", [
@@ -75,17 +83,20 @@ export type WorkspaceSelection = {
 };
 
 export type DesktopApi = {
-  request(envelope: AppServerRequest): Promise<unknown>;
+  request(envelope: AppServerRequest | DesktopLocalPublicationCommand): Promise<unknown>;
   getBuildInfo(): Promise<DesktopBuildInfo>;
   getEnvironment(): Promise<AppServerEnvironmentSnapshot>;
   onEnvironmentStatus(
     listener: (snapshot: AppServerEnvironmentSnapshot) => void,
   ): () => void;
   restartEnvironment(): Promise<void>;
+  onOpenWorkspaceRequested(listener: () => void): () => void;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
+  hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;
+  hostedRequest(request: HostedRequest, onResponse?: (metadata: HostedResponseMetadata) => void): Promise<HostedRequestResult>;
 };
 
 export type DesktopEnvironmentConfig = AppServerEnvironmentSnapshot;
@@ -108,6 +119,7 @@ export type LocalAppServerHostConfig = {
   nativeWriterFenceDirectory?: string;
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
+  nativeHostBroker?: NativeHostBrokerConfiguration;
 };
 
 export type LocalAppServerStartMessage = {
@@ -119,4 +131,5 @@ export type LocalAppServerStartMessage = {
   nativeWriterFenceDirectory?: string;
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
+  nativeHostBroker?: NativeHostBrokerConfiguration;
 };

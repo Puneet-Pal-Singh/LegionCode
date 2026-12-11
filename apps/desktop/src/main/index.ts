@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -21,15 +21,28 @@ import {
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
   CODEX_RUNTIME_PREPARE_CHANNEL,
+  WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
+  DesktopGitHubPullRequestUrlSchema,
   DesktopCredentialCommandSchema,
+  type LocalAppServerHostConfig,
 } from "../shared/desktop-api";
 import { createWindowOptions } from "./window-options";
 import { HostedAgentsWindow } from "./hosted-agents-window";
+import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
 import { prepareLocalCodexRuntime } from "./local-codex-runtime";
 import { readLocalCodexSignIn } from "./local-codex-sign-in";
+import { LocalPublicationController } from "./local-publication-controller";
+import { LocalPublicationCredentials } from "./local-publication-credentials";
+import { DesktopLocalPublicationCommandSchema } from "../shared/local-publication";
+import { DesktopHostedAccount } from "./hosted-account";
+import { resolveDesktopNativeHostBrokerConfiguration } from "./native-host-broker-composition";
+import { DesktopNativeHostSetup } from "./native-host-setup";
+import { DesktopHostedAppServer } from "./hosted-app-server";
+import { HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, type HostedRequestScope } from "../shared/hosted-request";
+import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema } from "../shared/hosted-account";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
   resolveDesktopAppServerRequest,
@@ -43,6 +56,8 @@ const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
 let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
+let hostedAccount: DesktopHostedAccount | null = null;
+let hostedAppServer: DesktopHostedAppServer | null = null;
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
   async (providerId, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
@@ -56,13 +71,57 @@ const expectedRendererUrls = new Map<number, string>();
 const hostedAgentsWindow = new HostedAgentsWindow(
   !app.isPackaged && process.env.LEGIONCODE_DESKTOP_CLOUD_PREVIEW === "local",
 );
+const verifiedPullRequestLinks = new Map<number, Map<string, HostedRequestScope>>();
+const MAX_VERIFIED_PULL_REQUEST_LINKS = 200;
 let isQuitting = false;
 let shutdownPromise: Promise<void> | null = null;
+let desktopStartup: Promise<void> | null = null;
+let nativeHostSetup: DesktopNativeHostSetup | null = null;
+let localPublication: LocalPublicationController | null = null;
+let resolveLocalHostConfiguration: (() => Promise<LocalAppServerHostConfig>) | null = null;
+let localRuntimeRestart: Promise<void> | null = null;
 let environmentGeneration = 0;
 let codexPreparation: {
   controller: AbortController;
   result: ReturnType<typeof prepareLocalCodexRuntime>;
 } | null = null;
+
+async function restartLocalRuntime(): Promise<void> {
+  if (localRuntimeRestart) return await localRuntimeRestart;
+  const operation = Promise.resolve().then(refreshLocalRuntimeAfterStop);
+  localRuntimeRestart = operation;
+  try { await operation; }
+  finally { if (localRuntimeRestart === operation) localRuntimeRestart = null; }
+}
+
+async function refreshLocalRuntimeAfterStop(): Promise<void> {
+  if (shutdownPromise || isQuitting) throw new Error("Local runtime shutdown is pending");
+  await desktopStartup?.catch(() => undefined);
+  if (shutdownPromise || isQuitting || !resolveLocalHostConfiguration)
+    throw new Error("Local runtime configuration is unavailable");
+  environmentGeneration += 1;
+  pendingWorkspaceSelections.clear();
+  // Re-capture qualified configuration only after the OLD runtime closed.
+  // No admitted attempt is moved to another execution policy or generation.
+  await localAppServer.restart(app.getVersion(), async () => {
+    if (shutdownPromise || isQuitting || !resolveLocalHostConfiguration)
+      throw new Error("Local runtime shutdown is pending");
+    const configuration = await resolveLocalHostConfiguration();
+    if (shutdownPromise || isQuitting) throw new Error("Local runtime shutdown is pending");
+    return configuration;
+  });
+}
+
+app.on("second-instance", () => {
+  if (!isPrimaryInstance || isQuitting || shutdownPromise) return;
+  const window = BrowserWindow.getAllWindows().find(
+    (candidate) => !candidate.isDestroyed() && !candidate.webContents.isDestroyed(),
+  );
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+});
 
 async function providerRequestHeaders(
   request: AppServerRequest,
@@ -116,11 +175,46 @@ handleNativeInvoke(HOSTED_AGENTS_OPEN_CHANNEL, async (event) => {
   if (!owner || shutdownPromise || isQuitting) throw new Error("Desktop is closing");
   return hostedAgentsWindow.open(owner);
 });
+handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
+  if (!hostedAppServer || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
+  try {
+    const response = await hostedAppServer.request(value, (metadata) => {
+      assertTrustedDesktopFrame(event);
+      event.sender.send(HOSTED_RESPONSE_CHANNEL, metadata);
+    });
+    if (response.ok && response.payload.ok && response.payload.method === "session/pullRequests" &&
+        response.payload.result.status === "available") {
+      assertTrustedDesktopFrame(event);
+      const links = verifiedPullRequestLinks.get(event.sender.id) ?? new Map<string, HostedRequestScope>();
+      for (const pullRequest of response.payload.result.pullRequests) {
+        const url = DesktopGitHubPullRequestUrlSchema.safeParse(pullRequest.url);
+        if (!url.success) continue;
+        links.delete(url.data);
+        links.set(url.data, response.scope);
+        if (links.size > MAX_VERIFIED_PULL_REQUEST_LINKS) {
+          const oldest = links.keys().next().value;
+          if (oldest !== undefined) links.delete(oldest);
+        }
+      }
+      verifiedPullRequestLinks.set(event.sender.id, links);
+    }
+    return response;
+  } catch {
+    throw new Error("Desktop hosted request was rejected");
+  }
+});
+handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
+  const command = HostedAccountCommandSchema.parse(value);
+  if (!hostedAccount || isQuitting || shutdownPromise) throw new Error("Hosted account is unavailable");
+  if (command.operation === "status") return hostedAccount.status();
+  if (command.operation === "disconnect") return hostedAccount.disconnect();
+  const parent = BrowserWindow.fromWebContents(event.sender);
+  if (!parent) throw new Error("Desktop window is unavailable");
+  return hostedAccount.connect(parent, command.operation === "reauthorize");
+});
 handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
-  if (shutdownPromise || isQuitting) throw new Error("Local runtime shutdown is pending");
-  environmentGeneration += 1;
-  pendingWorkspaceSelections.clear();
-  await localAppServer.restart(app.getVersion());
+  if (nativeHostSetup?.running) throw new Error("Local execution setup is still running");
+  await restartLocalRuntime();
 });
 handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   const requestGeneration = environmentGeneration;
@@ -195,6 +289,18 @@ handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   throw new Error("Provider credential request was rejected");
 });
 handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
+  const publication = DesktopLocalPublicationCommandSchema.safeParse(value);
+  if (publication.success) {
+    const sender = event.sender;
+    const window = BrowserWindow.fromWebContents(sender);
+    const rendererUrl = expectedRendererUrls.get(sender.id);
+    if (!localPublication || !window || !rendererUrl || isQuitting || shutdownPromise) {
+      return { status: "unavailable" } as const;
+    }
+    return await localPublication.request(publication.data, window, () =>
+      !isQuitting && !shutdownPromise && !window.isDestroyed() &&
+      !sender.isDestroyed() && sender.getURL() === rendererUrl);
+  }
   let request: AppServerRequest;
   try {
     request = resolveDesktopAppServerRequest(
@@ -222,7 +328,7 @@ handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
 function createWindow(): void {
   const window = new BrowserWindow(createWindowOptions(preloadPath));
   const webContents = window.webContents;
-  const developmentUrl = process.env.ELECTRON_RENDERER_URL;
+  const developmentUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
   let rendererUrl: string;
 
   if (developmentUrl) {
@@ -241,12 +347,26 @@ function createWindow(): void {
   }
 
   expectedRendererUrls.set(webContents.id, rendererUrl);
-  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  webContents.setWindowOpenHandler(({ url, postBody }) => {
+    const scope = verifiedPullRequestLinks.get(webContents.id)?.get(url);
+    const account = hostedAccount;
+    if (scope && account && !postBody && !isQuitting && !shutdownPromise &&
+        webContents.getURL() === rendererUrl) {
+      // Only a previously verified PR from the same signed-in account can leave this window.
+      void Promise.resolve().then(() => account.run(scope, async () => {
+        if (webContents.isDestroyed() || webContents.getURL() !== rendererUrl || isQuitting || shutdownPromise ||
+            verifiedPullRequestLinks.get(webContents.id)?.get(url) !== scope) return;
+        await shell.openExternal(url);
+      })).catch(() => undefined);
+    }
+    return { action: "deny" };
+  });
   webContents.on("will-navigate", (event, targetUrl) => {
     if (targetUrl !== rendererUrl) event.preventDefault();
   });
   window.once("closed", () => {
     expectedRendererUrls.delete(webContents.id);
+    verifiedPullRequestLinks.delete(webContents.id);
     pendingWorkspaceSelections.clearForSender(webContents.id);
   });
   window.once("ready-to-show", () => window.show());
@@ -260,8 +380,14 @@ handleNativeInvoke(BUILD_INFO_CHANNEL, () => ({
   packaged: app.isPackaged,
 }));
 
-void app.whenReady().then(() => {
+desktopStartup = app.whenReady().then(async () => {
   if (!isPrimaryInstance) return;
+  hostedAccount = new DesktopHostedAccount();
+  hostedAppServer = new DesktopHostedAppServer(hostedAccount);
+  localPublication = new LocalPublicationController(
+    app.getPath("userData"), localAppServer, new LocalPublicationCredentials(hostedAccount),
+  );
+  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"));
   const appData = realpathSync(app.getPath("appData"));
   let nativeWriterFenceDirectory: string | undefined;
   if (process.platform === "darwin") {
@@ -291,13 +417,51 @@ void app.whenReady().then(() => {
   };
   const nativeFilesystemHelperPath = resolveHelper("legioncode-fs-helper");
   const nativeProcessHelperPath = resolveHelper("legioncode-process-helper");
-  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"));
-  void localAppServer.start(app.getVersion(), app.getPath("userData"), {
-    protectedHostRoots: [...new Set(protectedHostRoots)],
-    nativeWriterFenceDirectory,
-    nativeFilesystemHelperPath, nativeProcessHelperPath,
-  });
+  const bridgePath = resolveHelper("legioncode-host-broker");
+  const inspectorPath = resolveHelper("legioncode-native-installer");
+  resolveLocalHostConfiguration = async () => {
+    const nativeHostBroker = await resolveDesktopNativeHostBrokerConfiguration(bridgePath);
+    return {
+      protectedHostRoots: [...new Set(protectedHostRoots)], nativeWriterFenceDirectory,
+      nativeFilesystemHelperPath, nativeProcessHelperPath,
+      ...(nativeHostBroker === undefined ? {} : { nativeHostBroker }),
+    };
+  };
+  if (process.platform === "darwin" && app.isPackaged && bridgePath && inspectorPath && nativeWriterFenceDirectory) {
+    nativeHostSetup = new DesktopNativeHostSetup({
+      bundlePath: realpathSync(join(process.resourcesPath, "..", "..")),
+      bridgePath, inspectorPath, namespacePath: nativeWriterFenceDirectory,
+      getWindow: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
+      canContinue: () => !isQuitting && !shutdownPromise && !localRuntimeRestart,
+      stopLocalRuntime: async () => {
+        await desktopStartup;
+        if (isQuitting || shutdownPromise) throw new Error("Local runtime shutdown is pending");
+        await localAppServer.stop();
+      },
+      refreshLocalRuntime: restartLocalRuntime,
+    });
+  }
   createWindow();
+  installDesktopApplicationMenu(() => {
+    const window = BrowserWindow.getFocusedWindow();
+    if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
+    const expectedRendererUrl = expectedRendererUrls.get(window.webContents.id);
+    if (!expectedRendererUrl || window.webContents.getURL() !== expectedRendererUrl) return;
+    window.webContents.send(WORKSPACE_OPEN_REQUESTED_CHANNEL);
+  }, nativeHostSetup ? () => {
+    void nativeHostSetup?.run().catch((error: unknown) => {
+      if (!isQuitting && !shutdownPromise) dialog.showErrorBox("Local execution setup incomplete",
+        error instanceof Error ? error.message : "Local execution setup could not complete.");
+    });
+  } : undefined);
+  const hostConfiguration = await resolveLocalHostConfiguration();
+  if (isQuitting || shutdownPromise) return;
+  await localAppServer.start(app.getVersion(), app.getPath("userData"), hostConfiguration);
+});
+void desktopStartup.catch(() => {
+  if (!isQuitting && !shutdownPromise) dialog.showErrorBox(
+    "Local runtime unavailable", "LegionCode could not initialize its local runtime. Check local setup and try restarting it.",
+  );
 });
 
 localAppServer.subscribe((snapshot) => {
@@ -319,7 +483,9 @@ app.on("before-quit", (event) => {
   if (!shutdownPromise) {
     pendingWorkspaceSelections.clear();
     codexPreparation?.controller.abort();
-    shutdownPromise = Promise.all([localAppServer.stop(), codexPreparation?.result]).then(() => {
+    const stopLocal = (desktopStartup ?? Promise.resolve()).catch(() => undefined).then(() =>
+      Promise.all([nativeHostSetup?.close(), localAppServer.stop()]));
+    shutdownPromise = Promise.all([stopLocal, hostedAccount?.close(), localPublication?.close(), codexPreparation?.result]).then(() => {
       isQuitting = true;
       app.quit();
     }).catch(() => {
