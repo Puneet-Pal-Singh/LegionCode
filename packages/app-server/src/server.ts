@@ -58,6 +58,7 @@ import {
 import { LocalPersistenceError } from "@repo/event-store/errors";
 import { initializeAppServer } from "./handshake.js";
 import type { LocalThreadService } from "./local-threads.js";
+import { LocalThreadActivityConflictError } from "./local-thread-activity-error.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
 import type { LocalProviderService, ProviderConfiguration } from "./local-providers.js";
 import type { EditArtifactDiffResponse, PromptArtifactReviewSource } from "@repo/shared-types";
@@ -790,6 +791,20 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Local thread pinning is unavailable");
       }
       return { thread: await composition.threadService.unpin(request.params.threadId) };
+    }
+    case "thread/activityReview": {
+      if (composition.environment !== "local" || !composition.threadService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local activity review is unavailable");
+      }
+      const { threadId, terminalTurnId, settled } = request.params;
+      try {
+        return { thread: await composition.threadService.setActivityReview(threadId, terminalTurnId, settled) };
+      } catch (error) {
+        if (error instanceof LocalThreadActivityConflictError) {
+          throw new AppServerOperationError(409, "conflict", error.message);
+        }
+        throw error;
+      }
     }
     case "thread/archive": {
       if (!composition.threadService) throw new Error("unsupported");

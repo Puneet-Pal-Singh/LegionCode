@@ -196,7 +196,7 @@ export class LocalHarnessControlPlane implements LocalHarnessControlPlanePort {
           event.scopeType !== "thread" || event.scopeId !== input.threadId || event.sequence !== index + 1 ||
           (index === 0 && event.type !== "thread.created") || (index > 0 && event.type === "thread.created"))
         throw new LocalPersistenceError("corrupt", "Local Thread stream identity is inconsistent");
-      if (event.type === "thread.title.updated") continue;
+      if (event.type === "thread.title.updated" || event.type === "thread.activity_review.updated") continue;
       if (event.type !== "thread.created" && event.type !== "thread.pinned" && event.type !== "thread.unpinned" &&
           event.type !== "thread.archived" && event.type !== "thread.unarchived")
         throw new LocalPersistenceError("corrupt", "Local Thread stream contains an unexpected record");

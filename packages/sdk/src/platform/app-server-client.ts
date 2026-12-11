@@ -287,6 +287,11 @@ export type AppServerClient = {
   createThread(title?: string, expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">): Promise<Thread>;
   getThread(threadId: Thread["id"]): Promise<Thread>;
   renameThread(threadId: Thread["id"], title: string): Promise<Thread>;
+  setThreadActivityReview(params: {
+    threadId: Thread["id"];
+    terminalTurnId: string;
+    settled: boolean;
+  }): Promise<Thread>;
   pinThread(threadId: Thread["id"]): Promise<Thread>;
   unpinThread(threadId: Thread["id"]): Promise<Thread>;
   archiveThread(threadId: Thread["id"]): Promise<Thread>;
@@ -665,6 +670,10 @@ export function createAppServerClient(
       }, AppServerResultSchemas["thread/rename"]);
       return result.thread;
     },
+    setThreadActivityReview: async ({ threadId, terminalTurnId, settled }) => (await request(options, {
+      method: "thread/activityReview",
+      params: { threadId, terminalTurnId: TurnIdSchema.parse(terminalTurnId), settled },
+    }, AppServerResultSchemas["thread/activityReview"])).thread,
     pinThread: async (threadId) => (await request(options, {
       method: "thread/pin", params: { threadId: ThreadIdSchema.parse(threadId) },
     }, AppServerResultSchemas["thread/pin"])).thread,
