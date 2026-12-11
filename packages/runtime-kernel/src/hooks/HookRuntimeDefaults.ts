@@ -6,7 +6,7 @@ import type {
   HookClock,
   HookInvocationIdFactory,
   HookPayloadDigester,
-} from "./HookRuntimePorts";
+} from "./HookRuntimePorts.js";
 
 export class SystemHookClock implements HookClock {
   nowMs(): number {

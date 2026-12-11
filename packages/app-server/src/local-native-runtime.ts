@@ -1,5 +1,13 @@
 import { createSubagentSnapshot } from "./local-subagent-snapshot.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
+import {
+  createLocalBuildHooks, type LocalBuildHookConnection, type LocalBuildHookTarget,
+  type LocalBuildObservers, type LocalCommandHookConnection, type LocalCommandHookTarget,
+} from "./local-build-hooks.js";
+export type {
+  LocalBuildHookConnection, LocalBuildHookEvent, LocalBuildHookTarget,
+  LocalCommandHookConnection, LocalCommandHookEvent, LocalCommandHookTarget,
+} from "./local-build-hooks.js";
 import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import type { StoredThreadInput } from "@repo/event-store";
 import { localQueuedInputMediaRead, type LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
@@ -83,6 +91,9 @@ export interface LocalNativeQueuedPreparation {
 }
 
 export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialPorts {
+  readonly connectBuildHooks?: LocalBuildHookConnection;
+  readonly connectCommandHooks?: LocalCommandHookConnection;
+  readonly loadBuildObservers?: LocalBuildObservers;
   readonly persistence: Pick<
     LocalPersistence,
     "turnAdmissions" | "lifecycleEvents" | "turnArtifacts"
@@ -206,6 +217,8 @@ export function createLocalNativeRuntime(
         preparedAdmission.run.providerId === subagents.providerId && modelSnapshot.capabilities?.supportsTools !== false
         ? createSubagentSnapshot() : undefined;
       let supervisor: ReturnType<typeof createSubagentSupervisor> | undefined;
+      let hookTarget: LocalBuildHookTarget | null = null;
+      let commandHooks: LocalCommandHookTarget | undefined;
       let manifestGitClosureUnknown = false;
       let kernelPortsReturned = false;
       let attempt: LocalTurnAttemptIdentity | undefined;
@@ -371,9 +384,21 @@ export function createLocalNativeRuntime(
             signal,
             execution,
           });
+          let hooks: ReturnType<typeof createLocalBuildHooks> | undefined;
+          if (execution && admission.run.mode === "auto_edit" && !("folderAnchor" in bound)) {
+            hookTarget = await options.connectBuildHooks?.(bound) ?? null;
+            const observers = await options.loadBuildObservers?.(bound.workspace) ?? [];
+            if (observers.some(row => row.enabled && row.command))
+              commandHooks = options.connectCommandHooks?.(bound);
+            if (hookTarget || observers.some(row => row.enabled))
+              hooks = createLocalBuildHooks(admission, bound.filesystemRoot, hookTarget, observers, commandHooks);
+            bound.assertCurrent();
+            signal.throwIfAborted();
+          }
           const kernelPorts = {
             ...provider,
             delegate: supervisor?.delegate,
+            ...(hooks ? { hooks } : {}),
             ...("folderAnchor" in bound ? { folderReadScope: Object.freeze({
               kind: "folder_read_only" as const,
               userId: admission.run.userId,
@@ -401,6 +426,8 @@ export function createLocalNativeRuntime(
         // accepting writer release, closing this binding or publishing closure.
         if (supervisor && !(await supervisor.drain())) return false;
         await providerRequests.drain();
+        await hookTarget?.drain();
+        await commandHooks?.drain();
         return !manifestGitClosureUnknown;
       };
       let releasedWriter: LocalWorkspaceWriterReleaseReceipt | undefined;

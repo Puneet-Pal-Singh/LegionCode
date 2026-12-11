@@ -11,6 +11,8 @@ import {
   HookSourceSchema,
 } from "./definitions.js";
 import { HookEventNameSchema } from "./events.js";
+import { StopReasonSchema } from "./requests.js";
+import { observerToolPattern } from "./observers.js";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 
@@ -40,6 +42,10 @@ export const HookInvocationSchema = z
     runId: RunIdSchema,
     threadId: ThreadIdSchema,
     handlerId: HookHandlerIdSchema,
+    // Optional for historical invocations. Never persist hook inputs or output.
+    displayName: z.string().min(1).max(120).optional(),
+    toolName: z.string().regex(observerToolPattern).optional(),
+    observedStatus: StopReasonSchema.or(z.enum(["declined", "interrupted"])).optional(),
     source: HookSourceSchema,
     order: z.number().int().min(0).max(10_000),
     eventName: HookEventNameSchema,
@@ -103,6 +109,11 @@ const HookOutcomeSummaryBaseSchema = z.object({
 });
 
 export const HookOutcomeSummarySchema = z.discriminatedUnion("eventName", [
+  HookOutcomeSummaryBaseSchema.extend({
+    eventName: z.enum(["PreToolUse", "PostToolUse", "PreCompact", "PostCompact"]),
+    status: z.literal("continue"),
+    cleanupStatus: z.null(),
+  }).strict(),
   HookOutcomeSummaryBaseSchema.extend({
     eventName: z.literal("SessionStart"),
     status: z.enum(["continue", "stop"]),

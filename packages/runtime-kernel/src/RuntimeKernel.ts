@@ -504,21 +504,13 @@ export class RuntimeKernel {
     const hooks = this.dependencies.hooks;
     if (!hooks || !prepared.workspace || !prepared.hookTriggerEvents) return;
 
-    const base = {
+    await prepared.lifecycle.attachHooks(hooks, {
       run: prepared.run,
       turn: prepared.turn,
       runAttemptId: prepared.runAttemptId,
       workspace: prepared.workspace,
-      auditAppender: prepared.lifecycle,
-    };
-    await hooks.runSessionStart({
-      ...base,
-      triggerEventId: prepared.hookTriggerEvents.sessionStart.eventId,
-    });
-    await hooks.runUserPromptSubmit({
-      ...base,
-      triggerEventId: prepared.hookTriggerEvents.userPromptSubmit.eventId,
-    });
+      signal: prepared.executionSignal,
+    }, prepared.hookTriggerEvents);
   }
 
   async interruptTurn(turnId: Turn["id"], reason: string): Promise<void> {

@@ -49,7 +49,7 @@ export type LocalTurnAttemptInput = Omit<
 
 type KernelPorts = Omit<
   RuntimeKernelDependencies,
-  "worker" | "artifactCapture" | "hooks" | "lifecycleEvents" | "producerId"
+  "worker" | "artifactCapture" | "lifecycleEvents" | "producerId"
 > & { readonly toolTracker?: NativeProviderToolTracker; readonly delegate?: LocalDelegationOperation };
 
 /** One kernel handle per canonical admission; admission persistence stays with the host. */

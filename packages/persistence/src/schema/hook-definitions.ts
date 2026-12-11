@@ -64,7 +64,7 @@ export const hookDefinitions = pgTable(
     ),
     check(
       "hook_definitions_event_name_check",
-      sql`${table.eventName} IN ('SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'Stop')`,
+      sql`${table.eventName} IN ('SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'Stop', 'PreToolUse', 'PostToolUse', 'PreCompact', 'PostCompact')`,
     ),
     check(
       "hook_definitions_source_check",
