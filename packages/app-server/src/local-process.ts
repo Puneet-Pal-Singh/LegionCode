@@ -61,7 +61,7 @@ export type LocalAppServerCompositionOptions = {
   createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
   createWorkspaceFilesService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceFilesService"]>;
   createWorkspaceGitReadsService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceGitReadsService"]> & LocalShutdownOwner;
-  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "threadInputs">, media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>): LocalTurnRuntime;
+  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "threadInputs" | "childResults">, media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>): LocalTurnRuntime;
   createArtifactCommitService?(input: {
     persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "workspaceGrants">;
     workspaces: LocalWorkspaceService;

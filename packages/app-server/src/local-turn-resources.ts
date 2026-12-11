@@ -179,6 +179,14 @@ export class LocalTurnResources {
     return this.executors.get(turnId)?.executor;
   }
 
+  getChildExecutor(turnId: TurnId) {
+    for (const { executor } of this.executors.values()) {
+      const child = executor.child?.(turnId);
+      if (child) return child;
+    }
+    return undefined;
+  }
+
   shutdown(): Promise<void> {
     if (this.shutdownPromise) return this.shutdownPromise;
     this.stopping = true;
