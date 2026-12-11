@@ -3,7 +3,7 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { NativeFilesystemBridge } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import type { LocalPersistence } from "@repo/event-store/local";
-import type { LocalWorkspaceNativeTurnBinding, LocalWorkspaceService } from "../local-workspace.js";
+import type { LocalWorkspaceExecutionBinding, LocalWorkspaceFilesystemBinding, LocalWorkspaceService } from "../local-workspace.js";
 import type { LocalSkillsParams, LocalSkillsResult, SkillSummary } from "./contract.js";
 import { discoverSkills, readSkill, redactHome } from "./discovery.js";
 
@@ -49,7 +49,7 @@ export class LocalSkills {
   };
 
   async withCatalog<T>(
-    binding: LocalWorkspaceNativeTurnBinding,
+    binding: LocalWorkspaceExecutionBinding | LocalWorkspaceFilesystemBinding,
     signal: AbortSignal,
     use: (access: SkillAccess) => Promise<T>,
   ): Promise<T> {

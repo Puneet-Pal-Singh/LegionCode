@@ -1,3 +1,5 @@
+import type { LocalSkills } from "./skills/service.js";
+import { skillContext } from "./skills/activation.js";
 import { createLocalBuildHooks, type LocalBuildHookConnection, type LocalBuildHookTarget, type LocalBuildObservers } from "./local-build-hooks.js";
 export type { LocalBuildHookConnection, LocalBuildHookEvent, LocalBuildHookTarget } from "./local-build-hooks.js";
 import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
@@ -91,6 +93,7 @@ export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialP
   readonly workerId: WorkerId;
   readonly permissionProfileId: PermissionProfileId;
   readonly resolvePermissionPolicy: (productMode: ProductMode) => Promise<PermissionPolicy>;
+  readonly skills?: LocalSkills;
   readonly nativeFilesystemHelperPath: string;
   readonly media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>;
   readonly capability?: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding>;
@@ -319,6 +322,14 @@ export function createLocalNativeRuntime(
           );
           bound.assertCurrent();
           signal.throwIfAborted();
+          const user = admission.userMessage;
+          const text = user.type === "user_message" ? user.content.text : undefined;
+          const context = options.skills && typeof text === "string"
+            ? await options.skills.withCatalog(bound, signal, access =>
+                skillContext(access, text, modelSnapshot.contextWindow))
+            : undefined;
+          bound.assertCurrent();
+          signal.throwIfAborted();
           const protectedGateway = createProtectedProviderGateway({
             providerId: admission.run.providerId,
             modelId: admission.run.modelId,
@@ -330,7 +341,11 @@ export function createLocalNativeRuntime(
               providerRequests.track(() => {
                 signal.throwIfAborted();
                 request.signal?.throwIfAborted();
-                return protectedGateway.generateText(request);
+                // Provider-only user context stays outside replay, compaction and tool events.
+                bound.assertCurrent();
+                return protectedGateway.generateText(context ? {
+                  ...request, messages: [{ role: "user", content: context }, ...request.messages],
+                } : request);
               }),
           };
           const provider = createLocalNativeProviderPorts({
