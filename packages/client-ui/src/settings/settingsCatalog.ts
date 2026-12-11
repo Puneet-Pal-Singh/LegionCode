@@ -25,7 +25,7 @@ export const sections = {
   },
   connect: { title: "Providers", icon: Cpu, terms: "connect disconnect api keys credentials BYOK LegionCode OpenAI Claude Anthropic Google Gemini OpenRouter" },
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections" },
-  models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer" },
+  models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
   account: { title: "Cloud account", icon: Cloud, terms: "cloud sign in sign out github reconnect reauthorize environment connections" },
 };

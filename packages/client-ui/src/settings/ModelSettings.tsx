@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Cpu, Search, Star } from "lucide-react";
-import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
+import type { ProviderSettingsModel, ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
 import { useModelFavorites, toggleModelFavorite } from "../provider/modelFavorites.js";
 import { getProviderModelUnavailableReason, isProviderModelAvailable } from "../provider/providerModelAvailability.js";
 import { SettingsSwitch } from "./Switch.js";
 
+const capabilities: Record<string, (model: ProviderSettingsModel) => boolean> = {
+  "Tool calling": model => Boolean(model.capabilities?.supportsTools),
+  "Image input": model => Boolean(model.capabilities?.supportsVision ?? model.inputModalities?.image),
+  Reasoning: model => Boolean(model.capabilities?.supportsReasoning ?? model.capabilities?.reasoningEfforts?.length),
+  "Structured output": model => Boolean(model.capabilities?.supportsStructuredOutputs),
+};
 const filters = ["All", "Visible", "Hidden", "Favorites"] as const;
 
 export function ModelSettings({ provider, initialProvider, isVisible, onProviders, scope }: {
@@ -18,6 +24,7 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
 }) {
   const [query, setQuery] = useState("");
   const [source, setSource] = useState(initialProvider ?? "");
+  const [capability, setCapability] = useState("");
   const [filter, setFilter] = useState<typeof filters[number]>("All");
   const isFavorite = useModelFavorites();
   const connected = new Set(provider.credentials.map(c => c.providerId));
@@ -50,6 +57,7 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
     const all = provider.manageProviderModels[id];
     const models = (all ?? []).filter(isProviderModelAvailable);
     const matches = (all ?? []).filter(model => {
+      if (capability && !capabilities[capability]?.(model)) return false;
       if (filter === "Favorites" && !isFavorite(id, model.id)) return false;
       if (filter === "Visible" && (!visible(model.id) || !isProviderModelAvailable(model))) return false;
       if (filter === "Hidden" && visible(model.id)) return false;
@@ -58,7 +66,7 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
     }).sort((a, b) => a.name.localeCompare(b.name));
     const loading = provider.loadingManageModelsForProviderIds[id] || (!all && !failed.includes(id));
     return { id, displayName, visible, models, matches, loading };
-  }).filter(group => group.matches.length || group.loading || failed.includes(group.id) || (!query && filter === "All"));
+  }).filter(group => group.matches.length || group.loading || failed.includes(group.id) || (!query && !capability && filter === "All"));
   const busy = Boolean(provider.visibilityUnavailableReason);
 
   return <div className="lc-connections">
@@ -87,8 +95,16 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
           </select><ChevronDown size={14} />
         </div>
       </div>
-      <div className="lc-segmented" role="group" aria-label="Model visibility">
-        {filters.map(value => <button type="button" key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{value}</button>)}
+      <div className="lc-model-filters">
+        <div className="lc-segmented" role="group" aria-label="Model visibility">
+          {filters.map(value => <button type="button" key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{value}</button>)}
+        </div>
+        <div className="lc-preference-select">
+          <select aria-label="Filter by capability" value={capability} onChange={e => setCapability(e.target.value)}>
+            <option value="">All capabilities</option>
+            {Object.keys(capabilities).map(name => <option key={name}>{name}</option>)}
+          </select><ChevronDown size={14} />
+        </div>
       </div>
       {!results.length && <p className="lc-settings-note">No models match these filters.</p>}
       {results.map(({ id, displayName, visible, models, matches, loading }) => {
@@ -119,6 +135,9 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
               </button>
               <div className="lc-connection-label"><strong>{label}</strong>
                 <small>{available ? model.id : getProviderModelUnavailableReason(model)}</small></div>
+              {model.contextWindow && <span className="lc-settings-note" title="Context window">
+                {model.contextWindow.toLocaleString()} tokens
+              </span>}
               {provider.selectedProviderId === id && provider.selectedModelId === model.id && <span className="lc-source-tag">Selected</span>}
               <SettingsSwitch label={"Show " + label + " from " + displayName} checked={available && visible(model.id)}
                 disabled={!available || busy || loading} onCheckedChange={() => provider.toggleModelVisibility(id, model.id)} />

@@ -54,6 +54,7 @@
   width: 100%;
   min-width: 0;
 }
+.lc-model-filters { justify-content: space-between; flex-wrap: wrap; }
 .lc-connections .lc-segmented { align-self: flex-start; }
 .lc-connections .lc-preference-group { margin-top: 6px; }
 .lc-catalog-row {
