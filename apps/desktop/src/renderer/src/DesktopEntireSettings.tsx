@@ -10,7 +10,7 @@ const reconnect = 'PATH="$HOME/.local/bin:$PATH" entire agent add legioncode --f
 const button = "inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-zinc-700 px-3 text-xs font-medium text-zinc-200 hover:bg-white/5 disabled:opacity-50";
 const statusText = {
   missing: "Not installed", installed: "Ready to enable", connected: "Connected",
-  changed: "Needs attention", unavailable: "Unavailable",
+  inactive: "Capture paused", changed: "Needs attention", unavailable: "Unavailable",
 };
 
 type LocalScope = { workspaceId: string; grantedAt: string };
@@ -136,7 +136,11 @@ function EntireCheckpoints({ workspaceId, grantedAt }: LocalScope) {
           {status === "installed" && <p className="text-xs text-zinc-400">The setup command requests local storage and disables automatic checkpoint uploads. If Entire is already enabled, use <code>entire agent add legioncode</code> instead.</p>}
         </>}
         {connected && <p>Start a local Build turn. Run <code>entire status</code> to check capture.</p>}
-        {(connected || status === "changed") && <div className="flex flex-wrap gap-2">
+        {status === "inactive" && (
+          <p>This repository still has a local connection, but Entire or its external agents are disabled.
+            Enable both in Entire and refresh, or disconnect to revoke access.</p>
+        )}
+        {(connected || status === "changed" || status === "inactive") && <div className="flex flex-wrap gap-2">
           {confirm && <p className="w-full text-xs text-zinc-400">Stop future deliveries here? Saved transcripts, checkpoints and Git hooks will remain.</p>}
           <button type="button" className={button} disabled={busy} onClick={() => confirm ? void run("disconnect") : setConfirm(true)}>
             {confirm ? "Confirm disconnect" : "Disconnect"}
