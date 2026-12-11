@@ -28,6 +28,7 @@ export function commandHookConnection(store: LocalObserverStore): LocalCommandHo
       const current = rows.find(row => row.handlerId === definition.handlerId);
       if (!current?.enabled || current.source !== definition.source ||
           current.eventName !== definition.eventName || current.configurationKey !== definition.configurationKey ||
+          current.timeoutMs !== definition.timeoutMs || current.order !== definition.order ||
           !current.command || current.command.path !== pin.path || current.command.sha256 !== pin.sha256 ||
           !outside(root, home) || !outside(root, pin.path))
         throw new Error("Command hook enrollment changed.");
