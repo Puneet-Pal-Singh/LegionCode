@@ -33,14 +33,18 @@ export function useQueueSideChat({ client, thread, workspaceGrantAt, onThreadsCh
     return () => controller.abort();
   }, [client, thread.id, workspaceGrantAt, active]);
 
-  const open: OpenSideChat = async (item, turnId, remove) => {
+  const opening = useRef(false);
+  async function start(source?: Parameters<OpenSideChat>) {
     const signal = owner.current?.signal;
-    if (!signal || signal.aborted || side) return;
+    if (!signal || signal.aborted || side || opening.current) return;
+    opening.current = true;
     const images: ChatImageAttachment[] = [];
     let moved = false;
     try {
-      const { configuration } = parseLocalQueuedInputConfiguration(item.configuration);
-      for (const reference of item.mediaRefs) {
+      const item = source?.[0];
+      const configuration = item ? parseLocalQueuedInputConfiguration(item.configuration).configuration : undefined;
+      if (source) for (const reference of source[0].mediaRefs) {
+        const [item, turnId] = source;
         const { bytes, mediaType } = await readChatImage(client, { turnId, queuedItemId: item.itemId, reference }, { signal });
         images.push(await createChatImageAttachment(new File([bytes], reference.name, { type: mediaType }), "upload"));
       }
@@ -52,17 +56,19 @@ export function useQueueSideChat({ client, thread, workspaceGrantAt, onThreadsCh
       if (created.workspaceId !== workspaceId || created.id === thread.id || created.status !== "active") {
         throw new Error("The side chat is unavailable in this project.");
       }
-      setSide({ thread: created, images, releaseSource: remove, handoff: {
-        id: item.version, workspaceId, threadId: created.id,
-        value: { ...createDesktopComposerDraft(configuration), input: item.text },
+      setSide({ thread: created, images, releaseSource: source?.[2], handoff: {
+        id: item?.version ?? 0, workspaceId, threadId: created.id,
+        value: { ...createDesktopComposerDraft(configuration), input: item?.text ?? "" },
         consume() {},
       } });
       moved = true;
       onThreadsChanged?.();
     } finally {
+      opening.current = false;
       if (!moved) for (const image of images) URL.revokeObjectURL(image.previewUrl);
     }
-  };
+  }
+  const open: OpenSideChat = (...source) => start(source);
   const [moving, setMoving] = useState(false);
   const releaseSource = side?.releaseSource;
   const beforeSend = releaseSource ? async () => {
@@ -78,5 +84,5 @@ export function useQueueSideChat({ client, thread, workspaceGrantAt, onThreadsCh
       setMoving(false);
     }
   } : undefined;
-  return { side, open, imageDraft, beforeSend, moving, close: () => setSide(null) };
+  return { side, open, startEmpty: () => start(), imageDraft, beforeSend, moving, close: () => setSide(null) };
 }

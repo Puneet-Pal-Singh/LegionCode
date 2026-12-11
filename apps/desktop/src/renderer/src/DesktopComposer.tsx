@@ -249,13 +249,12 @@ function ThreadComposer({
   };
   const hasBrowserChips = browserDraft?.entries.some(entry => entry.kind === "browser");
   const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
+  if (onSideChat && !submitting && !pendingConfiguration) {
+    commands.push({ name: "side", description: "Open a side chat in this workspace", run: onSideChat },
+      { name: "btw", description: "Open a side chat", run: onSideChat });
+  }
   if (!configurationLocked && !submitting) {
     if (showNativeRoute) commands.push({ name: "model", description: "Choose the model for this chat", run: () => requestModel(n => n + 1) });
-    if (onSideChat && !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached && !goal &&
-        !contextAction && /^\s*\/[\w-]*\s*$/.test(input)) {
-      commands.push({ name: "side", description: "Start a separate chat in this workspace", run: onSideChat },
-        { name: "btw", description: "Start a side chat", run: onSideChat });
-    }
     if (!localChoice && threadId) commands.push(
       { name: "clear", description: "Start fresh on your next message and keep earlier messages visible", run: () => changeContext("clear") },
       { name: "compact", description: "Condense earlier context for your next message", run: () => changeContext("compact") },

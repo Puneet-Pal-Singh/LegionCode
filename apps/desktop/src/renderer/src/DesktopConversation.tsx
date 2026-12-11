@@ -87,13 +87,22 @@ export function DesktopConversation(props: Props) {
 }
 
 function ConversationPair(props: Props) {
-  const { open, side, close, imageDraft, beforeSend, moving } = useQueueSideChat(props);
+  const { open, startEmpty, side, close, imageDraft, beforeSend, moving } = useQueueSideChat(props);
   const [hidden, setHidden] = useState(false);
+  const [sideError, setSideError] = useState(false);
   const visible = Boolean(side && !hidden);
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1" inert={visible}>
+        {sideError && <div role="alert" className="absolute right-4 top-3 z-20 rounded-lg bg-zinc-800 p-3 text-sm">
+          Could not open a side chat. <button className="underline" onClick={() => setSideError(false)}>Dismiss</button>
+        </div>}
         <SelectedConversation {...props} openSideChat={side ? undefined : open}
+          onSideChat={() => {
+            setSideError(false);
+            setHidden(false);
+            if (!side) void startEmpty().catch(() => setSideError(true));
+          }}
           active={props.active !== false && !visible} />
       </div>
       {side && hidden ? (
