@@ -3,6 +3,7 @@ import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding 
 import {
   ChatErrorNotice,
   ChatInputBar,
+  LocalAgentButton,
   type ChatInputBarProps,
   type ChatSubmitAttachments,
   type ComposerDelivery,
@@ -423,14 +424,7 @@ function ThreadComposer({
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
             <span role="status">{localExecutionNotice}</span>
             {selectedAgent?.openTerminal && (
-              <button type="button" className="underline" disabled={configurationLocked}
-                onClick={() => {
-                  if (!selectedAgent.openTerminal?.(localChoice, input.trim() ? input : undefined))
-                    setError("Check the model, open a project and make sure a terminal is available.");
-                  else setError(null);
-                }}>
-                Open {selectedAgent.label} in terminal
-              </button>
+              <LocalAgentButton agent={selectedAgent} choice={localChoice} disabled={configurationLocked} />
             )}
             <button type="button" className="underline"
               onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>

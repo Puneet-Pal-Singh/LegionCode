@@ -50,12 +50,12 @@ export function useDesktopPickerHarnesses(
         const terminal = HarnessKindSchema.safeParse(kind);
         return [{
           id: kind,
-          openTerminal: terminal.success && installedKinds.has(kind) ? (choice, draft) => {
-            if (!choice) return launch(terminal.data);
+          openTerminal: terminal.success && installedKinds.has(kind) ? (choice, draft, append) => {
+            if (!choice) return launch(terminal.data, undefined, draft, append);
             if (choice.harnessId !== kind || (kind !== "codex" && kind !== "opencode")) return false;
             const model = TerminalModelSchema.safeParse({ modelId: choice.modelId, effort: choice.effort });
             if (!model.success || (kind === "opencode" && (!choice.modelId.includes("/") || choice.effort))) return false;
-            return launch(terminal.data, model.data, draft);
+            return launch(terminal.data, model.data, draft, append);
           } : undefined,
           label,
           icon,

@@ -26,6 +26,7 @@ export {
   type ModelPickerPopoverProps,
   type ModelPickerReasoning,
 } from "./provider/ModelPickerPopover.js";
+export { LocalAgentButton } from "./harness/LocalAgentHandoff.js";
 export { CloudAgentProvider } from "./harness/CloudAgentProvider.js";
 export { harnessCatalog } from "./harness/providerConnectionCatalog.js";
 export { ModelPickerDetailsPanel, type ModelPickerDetailsPanelProps } from "./provider/ModelPickerDetailsPanel.js";

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useLocalAgentHandoff } from "../harness/LocalAgentHandoff.js";
+import { useDevicePreference } from "../settings/devicePreferences.js";
 import { ComposerSnapshot } from "../harness/composerHandoff.js";
 import { HandoffHistory } from "../harness/handoffHistory.js";
 import { OpenCloudDraft } from "../harness/CloudAgentProvider.js";
@@ -50,7 +52,7 @@ export interface ModelPickerHarness {
   label: string;
   icon: string;
   unavailableReason: string;
-  openTerminal?: (choice?: PickerHarnessChoice, draft?: string) => boolean;
+  openTerminal?: (choice?: PickerHarnessChoice, draft?: string, append?: (proposal: string) => boolean) => boolean;
   favorites?: readonly string[];
   toggleFavorite?: (modelId: string) => Promise<void>;
   models?: readonly { id: string; name: string; efforts: readonly string[] }[];
@@ -285,7 +287,8 @@ export function ModelPickerPopover({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const modelListRef = useRef<HTMLDivElement>(null);
   const reasoningRef = useRef<HTMLElement>(null);
-  const [launchError, setLaunchError] = useState<string | null>(null);
+  const local = useLocalAgentHandoff();
+  const preferred = useDevicePreference("preferredHarness");
   const browsedHarness = harnesses.find((item) => item.id === browsedHarnessId);
   const isFavorite = useModelFavorites();
   const favorites = new Set(browsedHarness?.favorites);
@@ -428,7 +431,6 @@ export function ModelPickerPopover({
     setFavoritesOnly(false);
     setSearchQuery("");
     setSelectionError(null);
-    setLaunchError(null);
   }
 
   function focusReasoning() {
@@ -492,6 +494,7 @@ export function ModelPickerPopover({
 
   return (
     <div ref={popoverRef} className="relative min-w-0 max-w-full">
+      {local.dialog}
       <button
         ref={triggerButtonRef}
         type="button"
@@ -575,7 +578,7 @@ export function ModelPickerPopover({
                       Cloud agents
                     </button>
                   )}
-                  {harnesses.map((harness) => (
+                  {harnesses.slice().sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)).map((harness) => (
                     <button
                       key={harness.id}
                       type="button"
@@ -596,15 +599,11 @@ export function ModelPickerPopover({
                         <button type="button" className="ui-popover-item px-2 py-1 text-sm"
                           onClick={() => {
                             const choice = harnessChoice?.harnessId === browsedHarness.id ? harnessChoice : undefined;
-                            if (!browsedHarness.openTerminal?.(choice)) return setLaunchError(browsedHarness.id);
-                            setLaunchError(null);
-                            setIsOpen(false);
-                          }}>
-                          Open {browsedHarness.label} in terminal
+                            closePopover();
+                            local.open(browsedHarness, choice);
+                          }} aria-haspopup="dialog">
+                          Hand off to {browsedHarness.label} in terminal
                         </button>
-                        {launchError === browsedHarness.id && <p role="alert" className="text-xs text-zinc-400">
-                          Choose a project with terminal access or close an unused terminal.
-                        </p>}
                       </div>
                     )}
                     <div className="flex h-11 shrink-0 items-center gap-2 border-b ui-muted-divider px-3">

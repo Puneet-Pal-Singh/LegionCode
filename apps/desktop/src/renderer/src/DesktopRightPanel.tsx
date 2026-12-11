@@ -35,7 +35,7 @@ export interface DesktopRightPanelReview {
   content: (controls: DesktopRightPanelControls) => ReactNode;
 }
 
-export type OpenLocalAgent = (kind: HarnessKind, model?: LocalAgentTab["model"], draft?: string) => boolean;
+export type OpenLocalAgent = (kind: HarnessKind, model?: LocalAgentTab["model"], draft?: string, append?: LocalAgentTab["append"]) => boolean;
 
 export interface DesktopRightPanelProps {
   agentLauncher?: Ref<OpenLocalAgent>;
@@ -125,9 +125,9 @@ function ScopedRightPanel({
   const terminals = terminalTabs.reduce((count, tab) =>
     count + terminalPaneCount(terminalGroups[tab.id] ?? tab.id), 0);
   const canOpenTerminal = workspaceReady && terminals < LOCAL_TERMINAL_LIMIT;
-  const openAgent: OpenLocalAgent = (kind, model, draft) => {
+  const openAgent: OpenLocalAgent = (kind, model, draft, append) => {
     if (!canOpenTerminal) return false;
-    openTool({ id: crypto.randomUUID(), kind: "terminal", title: harnessLabels[kind], agent: { kind, model, draft } });
+    openTool({ id: crypto.randomUUID(), kind: "terminal", title: harnessLabels[kind], agent: { kind, model, draft, append } });
     onShow();
     return true;
   };

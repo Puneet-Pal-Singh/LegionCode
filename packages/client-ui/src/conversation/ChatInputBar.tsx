@@ -882,7 +882,7 @@ function ChatInputBarView({
               {visibleUnavailableReason}
             </p>
           ) : null}
-          {providerNotice}
+          <ComposerSnapshot.Provider value={composerSnapshot}>{providerNotice}</ComposerSnapshot.Provider>
           <ChatComposerToolbar
             addControl={
               <ChatComposerPlusMenu
