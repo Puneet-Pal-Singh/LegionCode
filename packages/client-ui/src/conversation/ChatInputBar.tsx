@@ -57,6 +57,8 @@ const PLAN_PLACEHOLDER =
 export interface ChatInputBarProps {
   /** New-chat welcome controls, rendered below the input surface. */
   workspaceBar?: ReactNode;
+  /** Host-provided draft context that should be submitted with the message. */
+  draftContext?: ReactNode;
   imageDraft?: ChatImageAttachmentDraftBinding;
   composerPreferences?: ComposerPreferences;
   isHidden?: boolean;
@@ -125,6 +127,7 @@ function OwnedImageDraftInputBar(props: ChatInputBarProps) {
 
 function ChatInputBarView({
   workspaceBar,
+  draftContext,
   imageDraft,
   composerPreferences = {
     plainTextComposer: true,
@@ -213,7 +216,7 @@ function ChatInputBarView({
       : undefined;
   const submissionAvailable = !submissionUnavailableReason &&
     (attachmentsAvailable || !hasImageAttachments);
-  const canSubmit = submissionAvailable && (hasInput || hasReviewComments || hasImageAttachments);
+  const canSubmit = submissionAvailable && (hasInput || hasReviewComments || hasImageAttachments || Boolean(draftContext));
   const shouldShowStop = canStop && onStop !== undefined;
   const isComposerActiveRun = isLoading || canStop || shouldShowStop;
   const canSendMessage = canSubmit && !isComposerActiveRun;
@@ -780,6 +783,7 @@ function ChatInputBarView({
             </div>
           ) : null}
 
+          {draftContext}
           <ChatImageAttachmentStrip
             attachments={imageDraft.attachments}
             onRemove={imageDraft.remove}
