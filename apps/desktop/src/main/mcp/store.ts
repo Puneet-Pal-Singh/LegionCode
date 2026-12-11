@@ -25,12 +25,21 @@ function visible(entry: Server): Server {
 
 function disabled(entry: Draft, previous?: Server): Server {
   const saved = new Map<string,string>();
-  if (previous && previous.config.type === entry.config.type)
-    mapConfig(previous.config, (value,key) => { saved.set(key,value); return value; });
+  const prior = previous?.config;
+  const next = entry.config;
+  // A masked field is a reference to a value at this specific destination.
+  // Never let an edit forward stored headers or environment to a new target.
+  if (prior && (
+    (prior.type === "http" && next.type === "http" && (next.url === hidden || next.url === prior.url)) ||
+    (prior.type === "stdio" && next.type === "stdio" && next.command === prior.command &&
+      next.args.length === prior.args.length && next.args.every((arg, i) => arg === hidden || arg === prior.args[i]))
+  )) {
+    mapConfig(prior, (value,key) => { saved.set(key,value); return value; });
+  }
   const config = mapConfig(entry.config, (value,key) => {
     if (value !== hidden) return value;
     const old = saved.get(key);
-    if (!old) throw new McpProblem("Replace masked fields before saving.");
+    if (!old) throw new McpProblem("Re-enter masked fields when changing a command, arguments or endpoint.");
     return old;
   });
   return { name: entry.name, config, revision: crypto.randomUUID(), enabled: false, tools: [], checked: null };
@@ -56,7 +65,11 @@ export class ServerStore {
     if (!safeStorage.isEncryptionAvailable() ||
         (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text"))
       throw new McpProblem("Unlock the system keychain to store MCP settings securely.");
+    if (next.length > 24) throw new McpProblem("Remove a server before exceeding the 24-server limit.");
     const checked = servers.parse(next);
+    const catalog = checked.filter(s => s.enabled).map(s => s.tools);
+    if (JSON.stringify(catalog).length > 96000)
+      throw new McpProblem("The combined tool catalog is too large. Disable another server first.");
     const encrypted = safeStorage.encryptString(JSON.stringify(checked));
     prepareDesktopPrivateDirectory(getDesktopProtectedProfilePath(app.getPath("userData")));
     const temporary = this.file + "." + crypto.randomUUID();
@@ -88,7 +101,13 @@ export class ServerStore {
             replace({ ...current, enabled: request.enabled, revision });
             break;
           case "check": {
-            const tools = await this.use(current, signal => withServer(current.config, signal, discover));
+            const tools = await this.use(current, signal => withServer(current.config, signal, discover))
+              .catch(error => {
+                if (error instanceof McpProblem) throw error;
+                throw new McpProblem(current.config.type === "stdio"
+                  ? "Could not start or initialize this server. Check the executable, arguments and absolute paths."
+                  : "Could not reach this Streamable HTTP server. Check the URL, headers and network access.");
+              });
             replace({ ...current, revision, enabled: false, checked: new Date().toISOString(), tools });
           }
         }

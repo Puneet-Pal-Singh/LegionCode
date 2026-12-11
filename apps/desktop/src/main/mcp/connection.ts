@@ -1,3 +1,4 @@
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { tmpdir } from "node:os";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -21,7 +22,10 @@ function connectOptions(config: Configuration, signal: AbortSignal) {
   function values(entries: Record<string, string>) {
     return Object.fromEntries(Object.entries(entries).map(([key, template]) => {
       const value = expand(template);
-      secrets.add(value);
+      // Avoid treating short non-sensitive process switches (e.g. DEBUG=1)
+      // as substrings of every tool schema.
+      if (config.type === "http" || value.length >= 6 || /token|password|secret|key|auth/i.test(key))
+        secrets.add(value);
       if (/^Bearer /i.test(value)) secrets.add(value.slice(7));
       return [key, value];
     }));
@@ -33,6 +37,12 @@ function connectOptions(config: Configuration, signal: AbortSignal) {
     return text;
   }
   if (config.type === "stdio") {
+    for (const [index, arg] of config.args.entries()) {
+      const flag = config.args[index - 1] ?? "";
+      if (/token|password|secret|api[-_]?key|authorization/i.test(flag)) secrets.add(arg);
+      const inline = /(?:token|password|secret|api[-_]?key|authorization)=(.+)/i.exec(arg);
+      if (inline?.[1]) secrets.add(inline[1]);
+    }
     // SDK adds its minimal OS allowlist. Never inherit Desktop's full environment.
     const transport = new StdioClientTransport({
       command: expand(config.command), args: config.args.map(expand), env: values(config.env),
@@ -116,10 +126,13 @@ export async function invoke(server: Server, name: string, args: Record<string, 
     if (!server.enabled || !current || !approved || JSON.stringify(current) !== JSON.stringify(approved))
       throw new McpProblem("Tool changed. Refresh and confirm it in Settings.");
     signal.throwIfAborted();
-    const result = await client.callTool({ name, arguments: args }, undefined, { signal, timeout: 20000 });
+    const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, undefined, { signal, timeout: 20000 }));
     if (result.isError) throw new McpProblem("The server reported a tool error.");
-    const content = result.structuredContent ?? result.content;
+    const content = result.structuredContent ?? result.content.map(item =>
+      item.type === "text" ? { type: "text", text: item.text } : { type: item.type, omitted: true },
+    );
     const text = JSON.stringify(content, (_, v) => typeof v === "string" ? redact(v) : v);
-    return redact(text).slice(0, 32000);
+    const safe = redact(text);
+    return safe.length <= 32000 ? safe : safe.slice(0, 31980) + "\n[truncated]";
   });
 }
