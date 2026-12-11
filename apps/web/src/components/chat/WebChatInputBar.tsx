@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useState } from "react";
+import { useCallback, useContext, useState } from "react";
 import { McpAccount } from "../mcp/account";
 import { McpDialog } from "../mcp/McpDialog";
 import type { ProviderId } from "@repo/shared-types";
@@ -40,9 +40,9 @@ export function WebChatInputBar({
       ...known.map(t => ({ server: s.name, revision: s.id, tool: t.name, description: t.description ?? "" })),
     ];
   }), [servers, checkedTools]);
-  useLayoutEffect(() => {
-    if (props.isHidden || mcp?.session !== props.sessionId) openMcp(null);
-  }, [props.isHidden, props.sessionId, mcp]);
+  if (mcp && (props.isHidden || props.viewActive === false || mcp.session !== props.sessionId)) {
+    openMcp(null);
+  }
   const preferences = useComposerPreferences();
   const { hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
     runId,

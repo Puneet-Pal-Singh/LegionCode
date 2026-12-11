@@ -229,6 +229,10 @@ function ThreadComposer({
   const [pickingTools, setPickingTools] = useState<"tools" | "content" | "web" | false>(false);
   const [modelRequest, requestModel] = useState(0);
   const [panel, setPanel] = useState<ComposerPanel>();
+  if (isHidden || !viewActive) {
+    if (panel) setPanel(undefined);
+    if (pickingTools) setPickingTools(false);
+  }
   const goal = draft.value.goal;
   const contextAction = configuration.contextAction;
   function changeContext(action?: LocalTurnConfiguration["contextAction"]) {
