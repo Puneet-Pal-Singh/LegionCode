@@ -1,0 +1,60 @@
+import { z } from "zod";
+import { resetComposerPreferences } from "../conversation/composerPreferences.js";
+import { resetSidebarView } from "../navigation/sidebarViewPreference.js";
+import { preferenceStore } from "./preferenceStore.js";
+
+// Decode fields independently so a removed option doesn't discard other choices.
+const schema = z.object({
+  projectOrder: z.enum(["name", "recent"]).catch("name"),
+  chatOrder: z.enum(["recent", "name", "oldest"]).catch("recent"),
+  groupSize: z.enum(["3", "5", "10", "20"]).catch("5"),
+  compactRows: z.boolean().catch(false),
+  confirmArchive: z.boolean().catch(true),
+  confirmUnpin: z.boolean().catch(false),
+  inAppAlerts: z.boolean().catch(false),
+  systemAlerts: z.boolean().catch(false),
+  alertAttention: z.boolean().catch(true),
+  alertCompleted: z.boolean().catch(true),
+  alertFailed: z.boolean().catch(true),
+  theme: z.enum(["dark", "graphite", "midnight"]).catch("dark"),
+  interfaceSize: z.enum(["12", "13", "14", "15", "16"]).catch("13"),
+  codeSize: z.enum(["default", "11", "12", "13", "14", "15", "16"]).catch("default"),
+  codeFont: z.enum(["default", "menlo", "consolas", "monaco"]).catch("default"),
+  reduceMotion: z.boolean().catch(false),
+  chatWidth: z.enum(["focused", "standard", "wide", "full"]).catch("standard"),
+  wrapCode: z.boolean().catch(false),
+  spellcheck: z.boolean().catch(true),
+  expandWorkflow: z.boolean().catch(false),
+  showChangedFiles: z.boolean().catch(true),
+  showTimeMarkers: z.boolean().catch(true),
+  diffLayout: z.enum(["stacked", "split"]).catch("stacked"),
+  diffWrap: z.boolean().catch(true),
+  diffColors: z.enum(["classic", "accessible"]).catch("classic"),
+  ignoreWhitespace: z.boolean().catch(false),
+  hideTests: z.boolean().catch(false),
+  terminalSize: z.enum(["default", "11", "12", "13", "14", "15", "16", "18"]).catch("default"),
+  cursorBlink: z.boolean().catch(true),
+  cursorStyle: z.enum(["block", "bar", "underline"]).catch("block"),
+  scrollback: z.enum(["default", "1000", "5000", "10000", "20000"]).catch("default"),
+});
+
+export type DevicePreferences = Readonly<z.infer<typeof schema>>;
+
+const device = preferenceStore<DevicePreferences>(
+  "legioncode:device-preferences",
+  schema.parse({}),
+  (raw) => schema.parse(JSON.parse(raw)),
+);
+
+export const useDevicePreferences = device.useValue;
+export const readDevicePreferences = device.read;
+
+export function updateDevicePreferences(patch: Partial<DevicePreferences>) {
+  device.write({ ...device.read(), ...patch });
+}
+
+export function restoreDevicePreferences() {
+  device.reset();
+  resetSidebarView();
+  resetComposerPreferences();
+}
