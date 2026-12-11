@@ -10,7 +10,7 @@ import type { HostedHarnessOperationContext } from "../../integration/app-server
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
 import { getProviderEncryptionConfig } from "../providers/stores/ProviderEncryptionConfig";
-import type { AgentDraftResult } from "@repo/shared-types/private/agent-draft";
+import type { AgentDraftResult } from "@repo/shared-types";
 import { acquireDraftKey, readDraftBinding, requestSecureDraft, type DraftRequest } from "./SecureAgentDraft";
 import { readOpenCodeGoUsage } from "./OpenCodeGoUsage";
 

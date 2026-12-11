@@ -7,7 +7,6 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./private/agent-draft": "./src/private/agent-draft.ts",
     "./git": "./src/git.ts",
     "./edit-artifacts": "./src/edit-artifacts.ts",
     "./edit-artifact-review": "./src/edit-artifact-review.ts",

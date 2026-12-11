@@ -125,7 +125,7 @@
 // apps/secure-agent-api/src/index.ts
 import { AgentRuntime } from "./core/AgentRuntime";
 import { Sandbox } from "@cloudflare/sandbox";
-import { AGENT_DRAFT_PATH } from "@repo/shared-types/private/agent-draft";
+import { AGENT_DRAFT_PATH } from "@repo/shared-types";
 import { handleAgentDraft } from "./api/AgentDraft";
 import { LaunchRateLimiter } from "./runtime/LaunchRateLimiter";
 import {
