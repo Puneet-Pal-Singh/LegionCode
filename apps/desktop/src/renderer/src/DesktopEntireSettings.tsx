@@ -73,8 +73,15 @@ export function DesktopEntireSettings({ scope }: { scope: { workspaceId: string;
           </li>)}
       </ol>
       <div className="space-y-3 rounded-xl border border-zinc-700/70 p-4">
+        {status !== "unavailable" && (
+          <p className="text-xs leading-5 text-zinc-300">
+            Entire installs Git hooks. Commit from the terminal while they’re enabled.
+            Desktop’s reviewed commit action can’t run them. Keep <code>~/.local/bin</code>,
+            Node.js and Entire on your terminal’s <code>PATH</code>.
+          </p>
+        )}
         {status === "missing" && <>
-          <p>Install the connector in <code>~/.local/bin</code> on this Mac. You’ll need Node.js and the Entire CLI.</p>
+          <p>Install the connector in <code>~/.local/bin</code> on this Mac.</p>
           <button type="button" className={button} disabled={busy} onClick={() => void run("install")}>Install connector</button>
         </>}
         {(status === "installed" || status === "changed") && <>
@@ -89,7 +96,7 @@ export function DesktopEntireSettings({ scope }: { scope: { workspaceId: string;
           </div>
           {status === "installed" && <p className="text-xs text-zinc-400">The setup command requests local storage and disables automatic checkpoint uploads. If Entire is already enabled, use <code>entire agent add legioncode</code> instead.</p>}
         </>}
-        {connected && <p>Start a Build turn, then commit from the terminal. Run <code>entire status</code> to check capture.</p>}
+        {connected && <p>Start a local Build turn. Run <code>entire status</code> to check capture.</p>}
         {(connected || status === "changed") && <div className="flex flex-wrap gap-2">
           {confirm && <p className="w-full text-xs text-zinc-400">Stop future deliveries here? Saved transcripts, checkpoints and Git hooks will remain.</p>}
           <button type="button" className={button} disabled={busy} onClick={() => confirm ? void run("disconnect") : setConfirm(true)}>
@@ -98,7 +105,7 @@ export function DesktopEntireSettings({ scope }: { scope: { workspaceId: string;
           {confirm && <button type="button" className={button} onClick={() => setConfirm(false)}>Cancel</button>}
         </div>}
         {status === "unavailable" && <p>Check that the workspace is still granted and ~/.local/bin is writable, then refresh.</p>}
-        {!status && <p className="text-zinc-400">Checking this repository’s connector…</p>}
+        {!status && !error && <p className="text-zinc-400">Checking this repository’s connector…</p>}
       </div>
       <p className="text-xs leading-5 text-zinc-400">Entire can store sensitive conversation text. Review its settings before sharing checkpoints. The connector excludes image bytes, tool output and model reasoning.</p>
       {error && <p role="alert" className="text-red-300">{error}</p>}
