@@ -6,7 +6,7 @@ import {
 import {
   createChatThreadInputConfiguration, createConversationInputCommands, readChatImage,
   type AppServerClient, type LocalTurnConfiguration, type LocalTurnStartParams,
-  type ThreadInputQueueSnapshot,
+  type ThreadInputQueueSnapshot, type ThreadInputReceipt,
 } from "@legioncode/sdk";
 import type { Thread, TurnId } from "@repo/platform-protocol";
 import type { useDesktopConversation } from "./useDesktopConversation";
@@ -17,11 +17,22 @@ interface Options {
   conversation: ReturnType<typeof useDesktopConversation>;
   enabled: boolean;
   editable: boolean;
+  openSideChat?: OpenSideChat;
+}
+
+export type OpenSideChat = (
+  item: ThreadInputQueueSnapshot["items"][number],
+  turnId: TurnId,
+  remove: () => Promise<boolean>,
+) => Promise<void>;
+
+function confirmedRemoval(receipt: ThreadInputReceipt | null, id: string) {
+  return receipt?.status === "cancelled" && receipt.itemId === id;
 }
 
 /** Bind the shared inbox to the current grant's admitted turn. A queue receipt
  * can invalidate saved history, but only history selects the next turn. */
-export function useDesktopThreadInputs({ client, thread, conversation, enabled, editable }: Options) {
+export function useDesktopThreadInputs({ client, thread, conversation, enabled, editable, openSideChat }: Options) {
   const preferences = useComposerPreferences();
   const commands = useMemo(() => createConversationInputCommands(), [client, thread.id, thread.workspaceId]);
   const admission = conversation.admissions.at(-1);
@@ -90,6 +101,9 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
         resolveImageSourceId={previews.sourceId}
         onUpdate={queue.update}
         onRemove={queue.remove}
+        onOpenSideChat={openSideChat && admission ? (item) =>
+          openSideChat(item, admission.turn.id, async () =>
+            confirmedRemoval(await queue.remove(item.itemId, item.version), item.itemId)) : undefined}
         onSteer={target ? queue.steer : undefined}
         onStart={projection?.terminal ? queue.start : undefined}
         queuingEnabled={preferences.followUpBehavior === "queue"}

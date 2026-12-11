@@ -15,6 +15,7 @@ import { QueueActionsMenu } from "./QueueActionsMenu.js";
 interface ThreadInputQueuePanelProps {
   snapshot: ThreadInputQueueSnapshot | null;
   error: string | null;
+  onOpenSideChat?: (item: ThreadInputQueueSnapshot["items"][number]) => Promise<void>;
   onRetry?: () => void | Promise<unknown>;
   mutationUnavailableReason?: string;
   isMutationAllowed?: () => boolean;
@@ -43,10 +44,11 @@ interface ThreadInputQueuePanelProps {
   resolveImageSourceId?: (attachmentId: string) => string | undefined;
 }
 
-type QueueActionKind = "save" | "remove" | "steer" | "start" | "retry";
+type QueueActionKind = "save" | "remove" | "steer" | "start" | "side" | "retry";
 type PendingAction = { scope: string | null; itemId: string | null; kind: QueueActionKind };
 type QueueEdit = { scope: string; itemId: string; version: number; draft: string };
 const ACTION_LABELS: Record<QueueActionKind, string> = {
+  side: "Opening side chat…",
   save: "Saving queued message…", remove: "Removing queued message…",
   steer: "Sending steering input…", start: "Starting queued message…", retry: "Refreshing queue…",
 };
@@ -93,13 +95,15 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
     try {
       const result = await action();
       if (current()) settle?.(result);
-    } catch {
-      if (current()) setLocalError({ scope, message: "Queue action could not be confirmed. Refresh the queue before retrying." });
+    } catch (error) {
+      if (current() && kind === "side") {
+        setLocalError({ scope, message: error instanceof Error ? error.message : "Could not open a side chat." });
+      } else if (current()) setLocalError({ scope, message: "Queue action could not be confirmed. Refresh the queue before retrying." });
     } finally {
       if (current()) { pendingRef.current = null; setPending(null); }
     }
   }
-  const mutate = (kind: Exclude<QueueActionKind, "retry">, itemId: string, action: () => Promise<ThreadInputReceipt | null>, settle?: (receipt: ThreadInputReceipt) => void) =>
+  const mutate = (kind: Exclude<QueueActionKind, "retry" | "side">, itemId: string, action: () => Promise<ThreadInputReceipt | null>, settle?: (receipt: ThreadInputReceipt) => void) =>
     runAction(kind, itemId, action, (receipt) => {
       if (!receipt || receipt.status === "unconfirmed")
         setLocalError({ scope, message: "Input delivery could not be confirmed. Refresh the queue before retrying." });
@@ -324,6 +328,8 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                         <QueueActionsMenu
                           disabled={mutationsDisabled}
                           queuingEnabled={props.queuingEnabled}
+                          onOpenSideChat={props.onOpenSideChat ? () =>
+                            void runAction("side", item.itemId, () => props.onOpenSideChat!(item)) : undefined}
                           onEdit={() => {
                             if (!scope || scopeRef.current !== scope || pendingRef.current) return;
                             const next = { scope, itemId: item.itemId, version: item.version, draft: item.text };

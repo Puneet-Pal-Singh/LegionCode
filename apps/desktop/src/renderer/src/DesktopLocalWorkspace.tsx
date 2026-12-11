@@ -1142,6 +1142,9 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
               onProjectClick={openComposerProjectPicker}
               execution={workspaceAvailability.execution}
               threadInputsAvailable={workspaceAvailability.threadInputs}
+              onThreadsChanged={() => {
+                if (renderedThreadScope === threadScope.current) void refreshThreads();
+              }}
               onConnectProvider={() => setSettingsTarget("connect")}
               onManageAgents={() => setSettingsTarget("agents")}
               onOpenToolSettings={setSettingsTarget}

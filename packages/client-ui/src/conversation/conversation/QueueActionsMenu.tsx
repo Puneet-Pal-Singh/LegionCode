@@ -1,14 +1,17 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { QueueIcon, queueButton } from "./QueueControls.js";
-import { MoreHorizontal, Pencil } from "lucide-react";
+import { MessageCirclePlus, MoreHorizontal, Pencil } from "lucide-react";
 import { shouldIgnoreGlobalKeyDown } from "../../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { getVisibleViewportBounds, useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
 
-export function QueueActionsMenu({ queuingEnabled, onEdit, onQueuingChange, disabled = false }: {
+const itemStyle = "flex min-h-[31px] w-full items-center gap-[9px] rounded-xl px-[10px] text-left text-[12px] text-zinc-100 hover:bg-white/[0.06] focus-visible:bg-white/[0.08] focus-visible:outline-none";
+
+export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQueuingChange, disabled = false }: {
   queuingEnabled: boolean;
   onEdit: () => void;
+  onOpenSideChat?: () => void;
   onQueuingChange: (enabled: boolean) => void;
   disabled?: boolean;
 }) {
@@ -94,10 +97,17 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onQueuingChange, disa
             if (!(next instanceof Node) || (!event.currentTarget.contains(next) && !triggerRef.current?.contains(next))) close();
           }}
         >
-          <button type="button" role="menuitem" className="flex min-h-[31px] w-full items-center gap-[9px] rounded-xl px-[10px] text-left text-[12px] text-zinc-100 hover:bg-white/[0.06] focus-visible:bg-white/[0.08] focus-visible:outline-none" onClick={() => { close(); onEdit(); }}>
+          <button type="button" role="menuitem" className={itemStyle} onClick={() => { close(); onEdit(); }}>
             <Pencil size={16} aria-hidden="true" className="text-zinc-400" />Edit message
           </button>
-          <button type="button" role="menuitem" className="flex min-h-[31px] w-full items-center gap-[9px] rounded-xl px-[10px] text-left text-[12px] text-zinc-100 hover:bg-white/[0.06] focus-visible:bg-white/[0.08] focus-visible:outline-none" onClick={() => { close(); triggerRef.current?.focus(); onQueuingChange(!queuingEnabled); }}>
+          {onOpenSideChat ? (
+            <button type="button" role="menuitem" className={itemStyle}
+              onClick={() => { close(); onOpenSideChat(); }}>
+              <MessageCirclePlus size={16} aria-hidden="true" className="text-zinc-400" />
+              Open in side chat
+            </button>
+          ) : null}
+          <button type="button" role="menuitem" className={itemStyle} onClick={() => { close(); triggerRef.current?.focus(); onQueuingChange(!queuingEnabled); }}>
               <QueueIcon />{queuingEnabled ? "Turn off queueing" : "Turn on queueing"}
           </button>
         </div>, document.body,
