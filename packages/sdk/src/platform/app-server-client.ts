@@ -212,17 +212,17 @@ export type AppServerClient = {
   readHarnessSelection(params: HarnessSelectionReadRequest): Promise<HarnessSelectionResponse>;
   selectHarness(params: HarnessSelectRequest): Promise<HarnessSelectionResponse>;
   startTurn(params: LocalTurnStartParams): Promise<TurnAdmission>;
-  getTurn(turnId: string): Promise<TurnAdmission>;
+  getTurn(turnId: string, signal?: AbortSignal): Promise<TurnAdmission>;
   /** latest:true reads a chronological tail with server-measured hasEarlier.
    * limit is a row maximum; use actual nextCursor, never row count, to continue. */
-  getThreadHistoryPage(params: LocalThreadHistoryParams): Promise<LocalThreadHistoryResult>;
+  getThreadHistoryPage(params: LocalThreadHistoryParams, signal?: AbortSignal): Promise<LocalThreadHistoryResult>;
   interruptLocalTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse>;
   initialize(
     requestedCapabilities?: readonly string[],
   ): Promise<AppServerInitializeResponse>;
   listSessions(): Promise<HostedSession[]>;
   listArchivedSessions(): Promise<HostedSession[]>;
-  getSessionWorkspaceContext(sessionId: string, runId?: string): Promise<HostedSessionWorkspaceContext>;
+  getSessionWorkspaceContext(sessionId: string, runId?: string, signal?: AbortSignal): Promise<HostedSessionWorkspaceContext>;
   getSessionPullRequests(sessionId: string): Promise<HostedSessionPullRequestsResponse>;
   acknowledgeSessionReadReceipt(sessionId: string, terminalTurnId: string): Promise<HostedSessionReadReceipt>;
   createSession(params: HostedSessionCreateRequest): Promise<HostedSession>;
@@ -232,14 +232,14 @@ export type AppServerClient = {
   archiveSession(sessionId: string): Promise<HostedSession>;
   unarchiveSession(sessionId: string): Promise<HostedSession>;
   deleteArchivedSession(sessionId: string): Promise<void>;
-  getConversationHistoryPage(params: ConversationHistoryRequest): Promise<ConversationHistoryResponse>;
+  getConversationHistoryPage(params: ConversationHistoryRequest, signal?: AbortSignal): Promise<ConversationHistoryResponse>;
   reserveTurnScope(params: Extract<AppServerRequest, { method: "turn/reserve" }>['params']): Promise<TurnScopeBootstrap>;
   submitHostedChat(
     params: ChatRequestBody,
     beforeSend: (serializedEnvelope: string) => string,
     onResponse?: (acknowledgement: HostedChatSubmissionAcknowledgement) => void,
   ): Promise<HostedChatSubmissionAcknowledgement>;
-  getTurnScope(params: TurnScopeReadQuery): Promise<TurnScopeBootstrap | null>;
+  getTurnScope(params: TurnScopeReadQuery, signal?: AbortSignal): Promise<TurnScopeBootstrap | null>;
   interruptTurn(params: InterruptTurnRequest): Promise<InterruptTurnResponse>;
   resumeTurn(params: Extract<ThreadInputCommand, { operation: "turn.resume" }>): Promise<ResumeTurnReceipt>;
   steerTurn(params: Extract<ThreadInputCommand, { operation: "turn.steer" }>): Promise<ThreadInputReceipt>;
@@ -292,7 +292,7 @@ export type AppServerClient = {
   revokeWorkspace(workspaceId?: LocalWorkspaceGrant["workspaceId"]): Promise<void>;
   listThreads(): Promise<Thread[]>;
   createThread(title?: string, expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">): Promise<Thread>;
-  getThread(threadId: Thread["id"]): Promise<Thread>;
+  getThread(threadId: Thread["id"], signal?: AbortSignal): Promise<Thread>;
   renameThread(threadId: Thread["id"], title: string): Promise<Thread>;
   setThreadActivityReview(params: {
     threadId: Thread["id"];
@@ -373,14 +373,14 @@ export function createAppServerClient(
     startTurn: async (params) => (await request(options, {
       method: "turn/start", params: LocalTurnStartParamsSchema.parse(params),
     }, AppServerResultSchemas["turn/start"])).admission,
-    getTurn: async (turnId) => (await request(options, {
+    getTurn: async (turnId, signal) => (await request(options, {
       method: "turn/get", params: { turnId: TurnIdSchema.parse(turnId) },
-    }, AppServerResultSchemas["turn/get"])).admission,
-    getThreadHistoryPage: async (params) => {
+    }, AppServerResultSchemas["turn/get"], signal)).admission,
+    getThreadHistoryPage: async (params, signal) => {
       const verified = LocalThreadHistoryParamsSchema.parse(params);
       const page = await request(options, {
         method: "thread/history", params: verified,
-      }, AppServerResultSchemas["thread/history"]);
+      }, AppServerResultSchemas["thread/history"], signal);
       if (verified.latest && typeof page.hasEarlier !== "boolean") {
         throw invalidResponse("thread/history", "Latest history did not include its earlier-history receipt");
       }
@@ -401,9 +401,9 @@ export function createAppServerClient(
     },
     listSessions: async () => (await request(options, { method: "session/list", params: {} }, AppServerResultSchemas["session/list"])).sessions,
     listArchivedSessions: async () => (await request(options, { method: "session/archived", params: {} }, AppServerResultSchemas["session/archived"])).sessions,
-    getSessionWorkspaceContext: async (sessionId, runId) => request(options, {
+    getSessionWorkspaceContext: async (sessionId, runId, signal) => request(options, {
       method: "session/workspaceContext", params: { sessionId, ...(runId ? { runId } : {}) },
-    }, AppServerResultSchemas["session/workspaceContext"]),
+    }, AppServerResultSchemas["session/workspaceContext"], signal),
     getSessionPullRequests: async (sessionId) => request(options, {
       method: "session/pullRequests", params: { sessionId },
     }, AppServerResultSchemas["session/pullRequests"]),
@@ -417,9 +417,9 @@ export function createAppServerClient(
     archiveSession: async (sessionId) => (await request(options, { method: "session/archive", params: { sessionId } }, AppServerResultSchemas["session/archive"])).session,
     unarchiveSession: async (sessionId) => (await request(options, { method: "session/unarchive", params: { sessionId } }, AppServerResultSchemas["session/unarchive"])).session,
     deleteArchivedSession: async (sessionId) => { await request(options, { method: "session/delete", params: { sessionId } }, AppServerResultSchemas["session/delete"]); },
-    getConversationHistoryPage: async (params) => request(options, {
+    getConversationHistoryPage: async (params, signal) => request(options, {
       method: "session/history", params,
-    }, AppServerResultSchemas["session/history"]),
+    }, AppServerResultSchemas["session/history"], signal),
     reserveTurnScope: async (params) => turnScopeRequest(options, {
       method: "turn/reserve", params,
     }, AppServerResultSchemas["turn/reserve"]),
@@ -479,9 +479,9 @@ export function createAppServerClient(
       const acknowledgement = { ...result, ...headersAck, httpStatus: metadata.status };
       return acknowledgement;
     },
-    getTurnScope: async (params) => {
+    getTurnScope: async (params, signal) => {
       try {
-        return await turnScopeRequest(options, { method: "turn/scope", params }, AppServerResultSchemas["turn/scope"]);
+        return await turnScopeRequest(options, { method: "turn/scope", params }, AppServerResultSchemas["turn/scope"], signal);
       } catch (error) {
         if (error instanceof ConversationScopeHttpError && error.status === 404) return null;
         throw error;
@@ -522,7 +522,7 @@ export function createAppServerClient(
       try {
         const result = await request(options, {
           method: "turn/lifecycleEvents", params: verified,
-        }, AppServerResultSchemas["turn/lifecycleEvents"]);
+        }, AppServerResultSchemas["turn/lifecycleEvents"], signal);
         signal?.throwIfAborted();
         return result;
       } catch (error) {
@@ -541,7 +541,7 @@ export function createAppServerClient(
         try {
           const event = await readLifecycleEventBytes(metadata.data.reference, (chunk) => request(options, {
             method: "turn/lifecycleEventChunk", params: chunk,
-          }, AppServerResultSchemas["turn/lifecycleEventChunk"]), { signal, backend: verified.backend });
+          }, AppServerResultSchemas["turn/lifecycleEventChunk"], signal), { signal, backend: verified.backend });
           signal?.throwIfAborted();
           return { events: [event], nextSequence: event.sequence };
         } catch (readError) {
@@ -682,11 +682,11 @@ export function createAppServerClient(
       }, AppServerResultSchemas["thread/create"]);
       return result.thread;
     },
-    getThread: async (threadId) => {
+    getThread: async (threadId, signal) => {
       const result = await request(options, {
         method: "thread/get",
         params: { threadId: ThreadIdSchema.parse(threadId) },
-      }, AppServerResultSchemas["thread/get"]);
+      }, AppServerResultSchemas["thread/get"], signal);
       return result.thread;
     },
     renameThread: async (threadId, title) => {
@@ -770,9 +770,10 @@ async function turnScopeRequest<Schema extends z.ZodTypeAny>(
   options: AppServerClientOptions,
   requestInput: Omit<AppServerRequest, "protocolVersion">,
   resultSchema: Schema,
+  signal?: AbortSignal,
 ): Promise<z.output<Schema>> {
   try {
-    return await request(options, requestInput, resultSchema);
+    return await request(options, requestInput, resultSchema, signal);
   } catch (error) {
     if (error instanceof AppServerClientError && error.code === "server_error" && error.serverError) {
       const serverError = error.serverError;
@@ -853,6 +854,7 @@ async function request<Schema extends z.ZodTypeAny>(
   resultSchema: Schema,
   signal?: AbortSignal,
 ): Promise<z.output<Schema>> {
+  signal?.throwIfAborted();
   const envelope = AppServerRequestSchema.parse({
     protocolVersion: APP_SERVER_PROTOCOL_VERSION,
     ...requestInput,
@@ -867,6 +869,8 @@ async function request<Schema extends z.ZodTypeAny>(
     throw new AppServerClientError("transport", "App Server request failed", envelope.method, undefined, undefined, error);
   }
 
+  // IPC can finish after a user switches threads. Avoid decoding stale pages.
+  signal?.throwIfAborted();
   const parsed = AppServerResponseSchema.safeParse(payload);
   if (!parsed.success || parsed.data.method !== envelope.method) {
     throw invalidResponse(envelope.method, "App Server returned an invalid response envelope");

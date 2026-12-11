@@ -33,7 +33,7 @@ export async function readDesktopHistoryWindow(
     JSON.stringify(continuation.turnIds) !== JSON.stringify(previous.window.turnIds))) {
     throw new Error("Saved message navigation no longer belongs to this history snapshot");
   }
-  const iterator = iterateLocalThreadHistory((params) => client.getThreadHistoryPage(params), request, { signal });
+  const iterator = iterateLocalThreadHistory((params) => client.getThreadHistoryPage(params, signal), request, { signal });
   try {
     const first = await iterator.next();
     if (!first.value) throw new Error("Saved history did not return a page");
@@ -68,10 +68,10 @@ export async function readDesktopHistoryWindow(
     // Only a message-only continuation borrows admissions from a prior read.
     // A latest page starts at the newest admission by construction.
     const [restored, lookahead] = await Promise.all([
-      continuation && latest ? client.getTurn(latest.turn.id) : null,
+      continuation && latest ? client.getTurn(latest.turn.id, signal) : null,
       !continuation && !request.latest && admissionPage.nextCursor ? client.getThreadHistoryPage({
         workspaceId: thread.workspaceId, threadId: thread.id, afterCursor: admissionPage.nextCursor, limit: 1, messageLimit: 1,
-      }) : null,
+      }, signal) : null,
     ]);
     assertCurrent();
     if (continuation && latest) {

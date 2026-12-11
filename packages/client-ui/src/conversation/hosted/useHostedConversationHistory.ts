@@ -38,7 +38,7 @@ function readMessages(identity: HostedConversationIdentity, signal: AbortSignal)
           session: identity.sessionId, limit: 100,
           ...(cursor !== null ? { cursor } : {}),
           ...(snapshot !== null ? { snapshot } : {}),
-        }), { signal });
+        }, signal), { signal });
 }
 
 /** Saved transcript/scope reads only. Reconnect never reserves or submits a turn. */
@@ -56,8 +56,8 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
     void (async () => {
       const [history, context, restored] = await Promise.all([
         readMessages(identity, controller.signal),
-        identity.client.getSessionWorkspaceContext(identity.sessionId, identity.runId),
-        identity.client.getTurnScope({ sessionId: identity.sessionId, runId: RunIdSchema.parse(identity.runId) })
+        identity.client.getSessionWorkspaceContext(identity.sessionId, identity.runId, controller.signal),
+        identity.client.getTurnScope({ sessionId: identity.sessionId, runId: RunIdSchema.parse(identity.runId) }, controller.signal)
           .then((scope) => ({ scope, error: null }))
           .catch((error: unknown) => {
             if (error instanceof ConversationScopeHttpError && error.status === 409 && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED") {
