@@ -133,7 +133,7 @@ const config: Configuration = {
   directories: {
     output: "release",
   },
-  files: ["out/**/*", "package.json"],
+  files: ["out/**/*", "!out/node_modules/**/*", "package.json"],
   mac: {
     identity: null,
     icon: "resources/icon.icns",
