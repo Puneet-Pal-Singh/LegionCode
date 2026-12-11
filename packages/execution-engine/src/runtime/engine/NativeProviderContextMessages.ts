@@ -1,10 +1,7 @@
 import type { CoreMessage } from "ai";
 import { CONTEXT_COMPACTION_SUMMARY_MAX_CHARS } from "@repo/platform-protocol";
 import { projectTaskContext } from "./TaskContextProjection.js";
-
-// A preflight allowance, not provider-measured usage. Encoding length is not
-// visual token cost; measured provider usage replaces this estimate later.
-const IMAGE_TOKEN_ALLOWANCE = 4_096;
+import { IMAGE_TOKEN_ALLOWANCE } from "../lib/ImageInputBudget.js";
 
 export function buildProviderContextMessages(input: {
   messages: readonly CoreMessage[];
@@ -53,8 +50,12 @@ export function estimateAttachmentTokens(
     (total, message) =>
       total +
       (Array.isArray(message.content)
-        ? message.content.filter((part) => part.type === "image").length *
-          IMAGE_TOKEN_ALLOWANCE
+        ? message.content.reduce((tokens, part) => {
+            if (part.type === "image") return tokens + IMAGE_TOKEN_ALLOWANCE;
+            if (part.type !== "tool-result") return tokens;
+            const images = part.experimental_content?.filter((value) => value.type === "image");
+            return tokens + (images?.length ?? 0) * IMAGE_TOKEN_ALLOWANCE;
+          }, 0)
         : 0),
     0,
   );
@@ -69,8 +70,10 @@ export function summarizeConversationForCompaction(
     messages,
     ...(activeTaskStartIndex !== undefined ? { activeTaskStartIndex } : {}),
   });
-  const header = `Active user request: ${boundText(prompt, 1_000)}\nPreserved conversation excerpts:\n`;
+  const imageIndex = describeHistoricalImages(projection.background);
+  const header = `Active user request: ${boundText(withoutImageData(prompt), 1_000)}\n${imageIndex}Preserved conversation excerpts:\n`;
   const transcript = projection.background
+    .filter((message) => message.role !== "system")
     .map((message) => `${message.role}: ${readMessageText(message)}`)
     .join("\n");
   const activeToolProgress = projection.activeTask
@@ -90,17 +93,51 @@ export function summarizeConversationForCompaction(
   );
 }
 
+// Keep the relationship between earlier requests and their pixels even when
+// the middle of the conversation falls outside the excerpt budget.
+function describeHistoricalImages(history: readonly CoreMessage[]): string {
+  let number = 0;
+  const entries: string[] = [];
+  for (const message of history) {
+    if (message.role !== "user" || !Array.isArray(message.content)) continue;
+    const count = message.content.filter((part) => part.type === "image").length;
+    if (!count) continue;
+    const start = number + 1;
+    number += count;
+    const caption = message.content
+      .flatMap((part) => part.type === "text" ? [part.text] : [])
+      .join(" ").trim();
+    const label = count === 1 ? `Image ${start}` : `Images ${start}–${number}`;
+    entries.push(`${label}: ${boundText(withoutImageData(caption), 160) || "(no caption)"}`);
+  }
+  if (!entries.length) return "";
+  return `Earlier images in order (user captions):\n${boundText(entries.join("\n"), 900)}\n`;
+}
+
+function withoutImageData(text: string): string {
+  return text.replace(/data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+/gi, "[image data omitted]");
+}
+
+function describeToolData(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (typeof item === "string") return withoutImageData(item);
+    if (item && typeof item === "object" && "type" in item && item.type === "image")
+      return "[Image attached]";
+    return item;
+  });
+}
+
 function readToolProgress(message: CoreMessage): string[] {
   if (!Array.isArray(message.content)) return [];
   return message.content.flatMap((part) => {
     if (part.type === "tool-call") {
       return [
-        `Call ${part.toolName} (${part.toolCallId}), input: ${JSON.stringify(part.args)}`,
+        `Call ${part.toolName} (${part.toolCallId}), input: ${describeToolData(part.args)}`,
       ];
     }
     if (part.type === "tool-result") {
       return [
-        `Result ${part.toolName} (${part.toolCallId}), ${part.isError ? "error" : "outcome"}: ${JSON.stringify(part.result)}`,
+        `Result ${part.toolName} (${part.toolCallId}), ${part.isError ? "error" : "outcome"}: ${describeToolData(part.result)}`,
       ];
     }
     return [];
@@ -127,20 +164,20 @@ function retainHistoricalImages(message: CoreMessage): CoreMessage {
 }
 
 function readMessageText(message: CoreMessage): string {
-  if (typeof message.content === "string") return message.content;
+  if (typeof message.content === "string") return withoutImageData(message.content);
   return message.content
     .map((part) => {
       switch (part.type) {
         case "text":
-          return part.text;
+          return withoutImageData(part.text);
         case "image":
           return `[Image attached${part.mimeType ? `: ${part.mimeType}` : ""}]`;
         case "file":
           return `[File attached: ${part.mimeType}]`;
         case "tool-call":
-          return `Tool call ${part.toolCallId} ${part.toolName}: ${JSON.stringify(part.args)}`;
+          return `Tool call ${part.toolCallId} ${part.toolName}: ${describeToolData(part.args)}`;
         case "tool-result":
-          return `Tool result ${part.toolCallId} ${part.toolName}: ${JSON.stringify(part.result)}`;
+          return `Tool result ${part.toolCallId} ${part.toolName}: ${describeToolData(part.result)}`;
         default:
           return "";
       }

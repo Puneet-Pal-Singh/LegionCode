@@ -1,4 +1,5 @@
 import type { CoreMessage } from "ai";
+import { IMAGE_TOKEN_ALLOWANCE } from "../lib/ImageInputBudget.js";
 import type { BudgetPolicy } from "../cost/BudgetManager.js";
 import type { CostEvent, LLMUsage } from "../cost/types.js";
 import type { ICostLedger } from "../cost/CostLedger.js";
@@ -27,10 +28,7 @@ import { normalizeProviderTextResponse } from "./ProviderTextResponse.js";
 import { describeLLMFailure } from "./LLMFailureDiagnostic.js";
 
 const TOKEN_CHAR_RATIO = 4;
-// Conservative cross-provider placeholder for image/file parts when exact
-// provider token accounting is unavailable during preflight.
-const DEFAULT_IMAGE_INPUT_TOKENS = 1_105;
-const DEFAULT_FILE_INPUT_TOKENS = DEFAULT_IMAGE_INPUT_TOKENS;
+const DEFAULT_FILE_INPUT_TOKENS = 1_105;
 const DEFAULT_UNKNOWN_PART_TOKENS = 1;
 const DEFAULT_COMPLETION_TOKENS = 500;
 const DEFAULT_TEXT_TIMEOUT_MS = 20_000;
@@ -844,7 +842,7 @@ function getMessagePartLength(part: unknown): number {
   }
   const record = part as Record<string, unknown>;
   if (record.type === "image") {
-    return DEFAULT_IMAGE_INPUT_TOKENS * TOKEN_CHAR_RATIO;
+    return IMAGE_TOKEN_ALLOWANCE * TOKEN_CHAR_RATIO;
   }
   if (record.type === "file") {
     return DEFAULT_FILE_INPUT_TOKENS * TOKEN_CHAR_RATIO;
