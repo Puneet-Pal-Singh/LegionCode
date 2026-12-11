@@ -8,6 +8,14 @@ export const LOCAL_SUBAGENT_ROLES = {
 
 export type LocalSubagentRole = keyof typeof LOCAL_SUBAGENT_ROLES;
 
+const SOURCE = /\.(?:[cm]?[jt]sx?|py|go|rs|java|c|cpp|h|swift|kt|rb|php|css|scss|vue|svelte|html|md|sql|toml|json)$/iu;
+const PRIVATE = /(?:^|\/)(?:\.|node_modules\/)|(?:secret|credential|private[-_]?key|password|token[s]?\.)/iu;
+
+export function isSubagentSource(path: string) {
+  return /^[\w./-]+$/u.test(path) && SOURCE.test(path) && !PRIVATE.test(path) &&
+    !path.startsWith("/") && !path.includes("//");
+}
+
 export function parseLocalSubagents(prompt: string) {
   const roles = new Set<LocalSubagentRole>();
   let task = prompt.trimStart();
@@ -21,7 +29,7 @@ export function parseLocalSubagents(prompt: string) {
   }
   const files = new Set<string>();
   if (roles.size) {
-    for (const match of task.matchAll(/(?:^|\s)@([\w./-]+\.[a-z0-9]+)(?=[\s,;:!?)\]]|\.?$)/giu)) {
+    for (const match of task.matchAll(/(?:^|\s)@([\w./-]+\.[a-z0-9]+)(?=[\s,;:!?)\]]|\.(?:\s|$)|$)/giu)) {
       files.add(match[1]!);
     }
   }
