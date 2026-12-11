@@ -289,10 +289,10 @@ export function SharedSettingsDialog({
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-dialog-title"
-      className="fixed inset-0 z-[140] flex flex-col overflow-hidden bg-[var(--lc-color-surface)] font-sans text-zinc-100 sm:flex-row"
+      className="fixed inset-0 z-[140] flex flex-col overflow-hidden bg-black font-sans text-zinc-100 sm:flex-row"
       onClick={(event) => event.stopPropagation()}
     >
-      <aside className="flex min-h-0 shrink-0 flex-col border-b border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface-elevated)] p-3 sm:w-[clamp(176px,23vw,304px)] sm:border-r sm:border-b-0 sm:px-4 sm:py-7">
+      <aside className="flex min-h-0 shrink-0 flex-col border-b border-[var(--lc-color-border-subtle)] bg-[#151515] p-3 sm:w-[clamp(176px,23vw,304px)] sm:border-r sm:border-b-0 sm:px-4 sm:py-7">
         <button
           type="button"
           onClick={onClose}
