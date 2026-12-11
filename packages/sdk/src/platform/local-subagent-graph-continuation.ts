@@ -223,6 +223,11 @@ export function followLocalSubagentGraph(options: {
           }
         }
         failures = 0;
+        // Historic turns mount their roster inline. A fully settled page can
+        // be replayed on demand without polling once per turn forever.
+        const terminal = (member: Pick<GraphPage["root"], "executionEvidence">) =>
+          ["completed", "failed", "interrupted"].includes(member.executionEvidence);
+        paused = graph?.status === "available" && terminal(graph.root) && graph.children.every(terminal);
         publishPage(false);
       } catch (error) {
         if (!live()) return;

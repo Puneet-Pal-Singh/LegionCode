@@ -67,6 +67,8 @@ export class LocalSubagentGraphReads {
         children: page.children.map((child) => ({
           ...member(child.binding.child, child),
           delegationId: child.binding.delegationId,
+          name: child.name,
+          modelId: child.modelId,
           resultState: child.result?.state ?? null,
         })),
         next: page.next && publicCursor(page.next),

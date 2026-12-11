@@ -1,5 +1,5 @@
 import {
-  ApprovalIdSchema, DelegationIdSchema, EventIdSchema, ItemIdSchema, RunAttemptIdSchema,
+  ApprovalIdSchema, DelegationIdSchema, ModelIdSchema, EventIdSchema, ItemIdSchema, RunAttemptIdSchema,
   RunIdSchema, ThreadIdSchema, TurnIdSchema, WorkspaceIdSchema,
   ReadLifecycleEventChunkRequestSchema, ReplayLifecycleEventsRequestSchema,
 } from "@repo/platform-protocol";
@@ -71,6 +71,8 @@ const graphResult = z.discriminatedUnion("status", [
     root: member.extend({ seal: z.enum(["stopped", "finalizing"]).nullable() }),
     children: z.array(member.extend({
       delegationId: DelegationIdSchema,
+      name: z.string().min(1).max(300),
+      modelId: ModelIdSchema,
       resultState: z.enum(["pending", "consuming", "consumed", "cancelled"]).nullable(),
     })).max(graphCapacity),
     next: cursor.nullable(),
