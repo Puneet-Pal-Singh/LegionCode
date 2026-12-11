@@ -207,7 +207,7 @@ export type AppServerClient = {
   checkOpenCodeGoQuota?(params: HarnessOpenCodeGoQuotaRequest, signal?: AbortSignal): Promise<HarnessOpenCodeGoQuotaResponse>;
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   getHarnessStatus(params: HarnessStatusRequest): Promise<HarnessStatusResponse>;
-  generateHarnessText?(params: HarnessGenerateRequest): Promise<HarnessGenerateResponse>;
+  generateHarnessText?(params: HarnessGenerateRequest, signal?: AbortSignal): Promise<HarnessGenerateResponse>;
   getHarnessModels(params: HarnessModelsRequest): Promise<HarnessModelsResponse>;
   readHarnessSelection(params: HarnessSelectionReadRequest): Promise<HarnessSelectionResponse>;
   selectHarness(params: HarnessSelectRequest): Promise<HarnessSelectionResponse>;
@@ -341,9 +341,11 @@ export function createAppServerClient(
     },
     setupHarness: (params) => request(options, { method: "harness/setup", params: HarnessSetupRequestSchema.parse(params) }, AppServerResultSchemas["harness/setup"]),
     getHarnessStatus: (params) => request(options, { method: "harness/status", params: HarnessStatusRequestSchema.parse(params) }, AppServerResultSchemas["harness/status"]),
-    generateHarnessText: async (input) => {
+    generateHarnessText: async (input, signal) => {
+      signal?.throwIfAborted();
       const params = HarnessGenerateRequestSchema.parse(input);
-      const result = await request(options, { method: "harness/generate", params }, AppServerResultSchemas["harness/generate"]);
+      const result = await request(options, { method: "harness/generate", params }, AppServerResultSchemas["harness/generate"], signal);
+      signal?.throwIfAborted();
       if (result.workspaceId !== params.workspaceId || result.environmentId !== params.environmentId ||
           result.instanceId !== params.instanceId || result.connectionId !== params.connectionId ||
           result.modelId !== params.modelId)

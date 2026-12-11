@@ -39,7 +39,7 @@ export function prepareAgentHandoff(
   const history = options.mode === "none" ? [] : options.mode === "recent" ? eligible.slice(-4) : eligible;
   const cap = Number.isFinite(options.bytes) ? Math.max(0, Math.min(64_000, Math.floor(options.bytes))) : 0;
   let remaining = Math.min(cap, limit - prompt.length) - cost(heading + footer);
-  const selected = new Map<number, string>();
+  const selected = new Map<number, { line: string; message: HandoffMessage }>();
   let shortened = 0;
   function quote(message: HandoffMessage, text: string) {
     const label = message.role === "assistant" && message.agent
@@ -51,7 +51,8 @@ export function prepareAgentHandoff(
     if (!message || selected.has(index) || allowance < 8) return;
     // Bound encoding work for very large replies. Search by Unicode scalar
     // so neither surrogate pairs nor escaped strings get cut in half.
-    let line = message.text.length <= allowance ? quote(message, message.text) : "";
+    let text = message.text;
+    let line = text.length <= allowance ? quote(message, text) : "";
     if (!line || cost(line) > allowance) {
       const chars = Array.from(message.text.slice(0, allowance + 1));
       let low = 0;
@@ -62,11 +63,12 @@ export function prepareAgentHandoff(
         else high = mid - 1;
       }
       if (low < 8) return;
-      line = quote(message, chars.slice(0, low).join("") + clipped);
+      text = chars.slice(0, low).join("") + clipped;
+      line = quote(message, text);
       shortened++;
     }
     remaining -= cost(line);
-    selected.set(index, line);
+    selected.set(index, { line, message: { ...message, text } });
   }
   const first = history.findIndex(item => item.role === "user");
   // Prefer a complete short chat. Only reserve a share for the original
@@ -80,12 +82,16 @@ export function prepareAgentHandoff(
     }
     if (space < 0) take(first, Math.floor(remaining / 4));
   }
-  for (let i = history.length - 1; i >= 0 && remaining >= 8; i--) take(i, remaining);
-  const ordered = [...selected.keys()].sort((a, b) => a - b);
-  const context = ordered.length ? heading + ordered.map(i => selected.get(i)).join("") + footer : "";
+  for (let i = history.length - 1; i >= 0 && remaining >= 8; i--) {
+    // Keep optional activity from displacing the most recent answer.
+    take(i, history[i]?.role === "activity" ? Math.floor(remaining / 5) : remaining);
+  }
+  const ordered = [...selected].sort(([a], [b]) => a - b).map(([, item]) => item);
+  const context = ordered.length ? heading + ordered.map(item => item.line).join("") + footer : "";
   return {
     text: context + prompt,
     context,
+    carried: ordered.map(item => item.message),
     included: ordered.length,
     omitted: eligible.length - ordered.length,
     shortened,
