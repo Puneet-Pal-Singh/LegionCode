@@ -1,6 +1,9 @@
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
+import type { ApprovalResolution } from "@repo/runtime-kernel";
+import type { WebSearchPort } from "../mcp/ExaWebSearch.js";
 import {
   ProtocolErrorSchema,
+  toPublicProtocolError,
   type ProtocolError,
 } from "@repo/platform-protocol";
 import {
@@ -9,7 +12,6 @@ import {
 } from "../tools/CodingToolRegistry.js";
 import type {
   RuntimeExecutionService,
-  TaskInput,
   TaskResult,
 } from "../types.js";
 import {
@@ -37,7 +39,8 @@ export type RuntimeToolExecutionResult =
 export interface RuntimeToolGatewayInput {
   readonly taskId: string;
   readonly toolName: string;
-  readonly toolInput: TaskInput;
+  readonly toolInput: Record<string, unknown>;
+  readonly approval?: ApprovalResolution | null;
   readonly onOutput?: (chunk: {
     message: string;
     source?: "stdout" | "stderr";
@@ -52,6 +55,7 @@ export class RuntimeToolGateway {
   constructor(
     private readonly input: {
       readonly executor: RuntimeExecutionService;
+      readonly webSearch?: WebSearchPort;
       readonly manifest: RunCapabilityManifest;
       readonly scope: RuntimeWorkspaceScope;
     },
@@ -116,12 +120,16 @@ export class RuntimeToolGateway {
 
     try {
       const result = await definition.execute(toolInput, {
-        execute: async (plugin, action, payload) =>
-          await this.input.executor.execute(plugin, action, payload, {
+        execute: async (plugin, action, payload) => {
+          if (plugin === "internal" && action === "web_search") {
+            return this.executeWebSearch(payload, input);
+          }
+          return this.input.executor.execute(plugin, action, payload, {
             scope: this.input.scope.executionScope,
             onOutput: input.onOutput,
             signal: input.signal,
-          }),
+          });
+        },
       });
       if (await input.isCancelled?.()) {
         return {
@@ -178,6 +186,23 @@ export class RuntimeToolGateway {
         false,
       );
     }
+  }
+
+  private async executeWebSearch(payload: Record<string, unknown>, input: RuntimeToolGatewayInput) {
+    const { webSearch, manifest } = this.input;
+    const { approval, signal } = input;
+    if (!webSearch || manifest.networkPolicy.mode === "deny" || manifest.approvalPolicy.mode !== "ask" ||
+        approval?.decision !== "approved" || approval.timedOut || approval.grantScope) {
+      return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "policy_denied" }) } };
+    }
+    const result = await webSearch(payload, signal);
+    if (result.kind === "completed") {
+      return { output: result.output.content, metadata: result.output.metadata };
+    }
+    const runtimeFailure = result.kind === "failed"
+      ? result.failure
+      : toPublicProtocolError({ code: "command_cancelled" });
+    return { metadata: { success: false, runtimeFailure } };
   }
 
   private isAvailable(definition: ToolDefinition): boolean {
