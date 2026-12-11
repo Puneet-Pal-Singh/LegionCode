@@ -1,5 +1,5 @@
 import {
-  HOOK_OBSERVERS,
+  observerTool,
   HookDefinitionSchema,
   HookHandlerIdSchema,
   type HookHandlerId,
@@ -73,7 +73,7 @@ export class HookDefinitionController {
         );
       }
 
-      if (definition.enabled && definition.configurationKey !== HOOK_OBSERVERS[definition.eventName].key) {
+      if (definition.enabled && observerTool(definition) === null) {
         return errorResponse(request, env, "Choose a registered handler for this event", 400, "UNKNOWN_HOOK_HANDLER");
       }
 

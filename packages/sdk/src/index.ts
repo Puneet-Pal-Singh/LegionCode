@@ -71,7 +71,7 @@ export {
   type PlatformHttpTransportOptions,
 } from "./platform/http-transport.js";
 export {
-  HOOK_OBSERVERS,
+  HOOK_OBSERVERS, matchesTool, observerKey, observerTool, observerToolPattern,
   HookHandlerIdSchema,
   HookDefinitionSchema,
   type HookDefinition,

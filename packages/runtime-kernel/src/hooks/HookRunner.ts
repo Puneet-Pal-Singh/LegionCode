@@ -1,5 +1,6 @@
 import {
   HookInvocationSchema,
+  observerTool,
   HookOutcomeSchemaByEventName,
   HookRequestSchemaByEventName,
   type HookAuditAppendInput,
@@ -66,6 +67,8 @@ export class HookRunner {
 
     for (const definition of enabled) {
       if (options.signal?.aborted) break;
+      const filter = observerTool(definition);
+      if (filter && (!("toolName" in validatedRequest) || validatedRequest.toolName !== filter)) continue;
       const result = await this.runHandler(
         eventName,
         definition,
