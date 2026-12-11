@@ -35,8 +35,8 @@ export function formatTurnDuration(
 export function resolveWorkflowTitle(
   projection: TurnWorkflowProjection,
   duration: string,
+  count = projection.delegations?.length ?? 0,
 ): string {
-  const count = projection.delegations?.length ?? 0;
   const subagents = count ? ` · ${count} ${count === 1 ? "subagent" : "subagents"}` : "";
   const terminal = projection.terminal;
   if (terminal) {

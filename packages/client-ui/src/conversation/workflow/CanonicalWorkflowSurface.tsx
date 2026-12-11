@@ -1,10 +1,11 @@
 import { useMemo, useState, type ReactNode } from "react";
 import {
   groupToolActivity,
+  type LifecycleProjection,
   type TurnWorkflowProjection,
 } from "@legioncode/sdk";
 import { providerAgents } from "./ProviderDelegationRoster.js";
-import { usePublishSubagents } from "./SubagentWorkspace.js";
+import { usePublishSubagents, useSubagentWorkspace } from "./SubagentWorkspace.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
@@ -15,9 +16,20 @@ import {
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
 interface CanonicalWorkflowSurfaceProps {
-  projection: TurnWorkflowProjection;
+  projection: TurnWorkflowProjection & Pick<LifecycleProjection, "runtimeAttempt">;
   subagents?: ReactNode;
   onArtifactOpen?: ArtifactOpenHandler;
+}
+
+// Only Native turns subscribe to their inspector's accepted graph. The graph
+// stays mounted when collapsed so the count follows the same attempt as the tab.
+function NativeWorkflowTitle({ projection, duration, attemptId }: {
+  projection: TurnWorkflowProjection;
+  duration: string;
+  attemptId: string;
+}) {
+  const count = useSubagentWorkspace()?.groupSize(attemptId);
+  return resolveWorkflowTitle(projection, duration, count);
 }
 
 export function CanonicalWorkflowSurface({
@@ -48,7 +60,9 @@ export function CanonicalWorkflowSurface({
     projection.settledAt,
     now,
   );
-  const title = resolveWorkflowTitle(projection, duration);
+  const title = subagents && projection.runtimeAttempt
+    ? <NativeWorkflowTitle projection={projection} duration={duration} attemptId={projection.runtimeAttempt.runAttemptId} />
+    : resolveWorkflowTitle(projection, duration);
 
   return (
     <section

@@ -15,6 +15,7 @@ export interface Subagent {
 
 interface Directory {
   agents: readonly Subagent[];
+  groupSize: (key: string) => number;
   selected: string | null;
   request: number;
   open: (id: string | null) => void;
@@ -66,6 +67,10 @@ export function SubagentWorkspace({ scope, show, children }: {
   }, [scope, groups]);
   const value = useMemo<Directory>(() => ({
     agents,
+    groupSize(key) {
+      const entry = groups.get(key);
+      return entry?.scope === scope ? entry.group.length : 0;
+    },
     selected: selection.id,
     request: selection.request,
     open(id) {
@@ -73,7 +78,7 @@ export function SubagentWorkspace({ scope, show, children }: {
       show();
     },
     back() { setSelection((last) => ({ ...last, id: null })); },
-  }), [agents, scope, selection, show]);
+  }), [agents, groups, scope, selection, show]);
   return (
     <Registrations.Provider value={publish}>
       <Workspace.Provider value={value}>{children}</Workspace.Provider>
