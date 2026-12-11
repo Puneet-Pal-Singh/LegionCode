@@ -15,7 +15,7 @@ import { readOpenCodeGoUsage } from "./OpenCodeGoUsage";
 export interface HostedHarnessMetadataTransaction {
   readonly repository: PostgresHarnessControlPlaneRepository;
   setup(params: HarnessSetupRequest): Promise<StoredHarnessInstance>;
-  connection(connectionId: string, harness?: "claude"): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
+  connection(connectionId: string, harness?: "claude" | "opencode"): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
   listAnthropicApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenAiApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenCodeGoApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
@@ -71,7 +71,7 @@ export function createPostgresHostedHarnessControlPlane(
   return {
     within(context, operation) {
       return withinAuthorizedTransaction(context, async (tx, repository, scope) => {
-        const connection = async (connectionTx: SqlClient, connectionId: string, harness?: "claude") => {
+        const connection = async (connectionTx: SqlClient, connectionId: string, harness?: "claude" | "opencode") => {
           context.signal.throwIfAborted();
           const metadata = await repository.readConnectionMetadataWithin(
             connectionTx,
@@ -84,7 +84,7 @@ export function createPostgresHostedHarnessControlPlane(
           repository,
           setup: (params) => repository.setupInstance(scope, params, scope.environmentId,
             (connectionTx, connectionId) => connection(
-              connectionTx, connectionId, params.harness === "claude" ? "claude" : undefined,
+              connectionTx, connectionId, params.harness === "codex" ? undefined : params.harness,
             ),
           ),
           connection: (connectionId, harness) => connection(tx, connectionId, harness),
