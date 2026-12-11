@@ -18,6 +18,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { readDesktopHistoryWindow, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
 const REPLAY_CONCURRENCY = 2;
+// IPC sends outlive their view. A rapid return to the same chat should
+// read history after its start settles, without delaying any other chat.
+const localStarts = new WeakMap<AppServerClient, Map<Thread["id"], Promise<void>>>();
 
 /** Scoped SDK reads and command delivery; lifecycle truth stays in SDK replay. */
 export function useDesktopConversation(
@@ -115,6 +118,11 @@ export function useDesktopConversation(
       return () => { controller.abort(); };
     }
     void (async () => {
+      const starting = localStarts.get(client)?.get(thread.id);
+      if (starting) {
+        await starting;
+        if (controller.signal.aborted || scope.current !== controller) return;
+      }
       const page = await readDesktopHistoryWindow(client, thread, {
         workspaceId: thread.workspaceId, threadId: thread.id,
         ...(messagesContinuation ? { messagesContinuation, messageLimit: 100 } : {
@@ -281,6 +289,7 @@ export function useDesktopConversation(
       loadedScope.current.workspaceId !== thread.workspaceId ||
       loadedScope.current.threadId !== thread.id ||
       commandPending.current ||
+      localStarts.get(client)?.has(thread.id) ||
       !historyReady ||
       loading ||
       nextCursor !== null ||
@@ -323,18 +332,30 @@ export function useDesktopConversation(
     // Validate before releasing the source. A changed or already started item
     // must never result in a duplicate send in the side conversation.
     if (beforeSideSend && !retryingUnconfirmedRequest && !await beforeSideSend()) return false;
+    if (commandPending.current || localStarts.get(client)?.has(thread.id)) return false;
     const request = pendingRequest.current ?? params.data;
     if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
     pendingRequest.current = request;
     commandPending.current = true;
     setDelivering(true);
     setError(null);
+    const notify = admissionConfirmed.current;
+    const starts = localStarts.get(client) ?? new Map<Thread["id"], Promise<void>>();
+    localStarts.set(client, starts);
     try {
-      const admission = await client.startTurn(request);
-      if (controller.signal.aborted || scope.current !== controller)
-        return false;
+      const starting = client.startTurn(request);
+      starts.set(thread.id, starting.then(() => undefined, () => undefined));
+      const admission = await starting;
       assertScope(admission, thread);
       assertReceiptMatchesPrompt(admission, request);
+      try {
+        notify?.(admission);
+      } catch {
+        console.warn("Confirmed Thread metadata refresh could not be started");
+      }
+      // Let the original composer settle its submitted attachments. Never
+      // project the receipt into a different thread or initiate another send.
+      if (controller.signal.aborted || scope.current !== controller) return true;
       admittedDelivery.current = {
         client, workspaceId: thread.workspaceId, threadId: thread.id,
         turnId: admission.turn.id,
@@ -347,13 +368,6 @@ export function useDesktopConversation(
       setNavigation((value) => ({ key: value.key + 1, intent: "latest" }));
       setReload((value) => value + 1);
       pendingRequest.current = null;
-      try {
-        admissionConfirmed.current?.(admission);
-      } catch {
-        // A metadata refresh is read-only follow-up to an already-confirmed
-        // admission. It must never retain/resend this successfully sent draft.
-        console.warn("Confirmed Thread metadata refresh could not be started");
-      }
       return true;
     } catch (error) {
       if (!controller.signal.aborted && scope.current === controller) {
@@ -438,6 +452,7 @@ export function useDesktopConversation(
       }
       return false;
     } finally {
+      starts.delete(thread.id);
       if (scope.current === controller) {
         commandPending.current = false;
         setDelivering(false);
