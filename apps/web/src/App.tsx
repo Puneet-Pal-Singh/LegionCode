@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
+  CloudAgentProvider,
   ClientShellLoading,
   ChatErrorNotice,
   WorkspaceFrame,
@@ -888,6 +889,10 @@ function AppContent() {
   }
 
   return (
+    <CloudAgentProvider
+      client={harnessScope && providerScopeWorkspaceId === harnessScope.workspaceId ? hostedContext?.client ?? null : null}
+      workspaceId={harnessScope?.workspaceId}
+    >
     <ClientShell
       environment={environment.status === "ready" ? undefined : environment}
     >
@@ -1299,6 +1304,7 @@ function AppContent() {
         </div>
       </WorkspaceFrame>
     </ClientShell>
+    </CloudAgentProvider>
   );
 }
 

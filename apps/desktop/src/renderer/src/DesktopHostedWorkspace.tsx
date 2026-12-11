@@ -1,6 +1,6 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
-  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, ComposerWorkspaceBar,
+  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, ComposerWorkspaceBar,
   ConversationHero, EnvironmentSummaryMenu, PickerModal, ThreadSidebar,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
@@ -261,6 +261,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
+    <CloudAgentProvider client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
       <WorkspaceFrame className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
@@ -368,6 +369,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
         </WorkspaceSummaryLayout>
       </WorkspaceFrame>
     </ClientShell>
+    </CloudAgentProvider>
     {active && pickerOpen && metadataClient && binding ? <PickerModal>
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}
         onManageGitHubAccess={() => { setPickerOpen(false); void account.perform("reauthorize"); }}

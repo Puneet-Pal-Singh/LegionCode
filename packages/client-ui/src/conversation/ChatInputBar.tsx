@@ -1,4 +1,5 @@
 import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
+import { ComposerDraftText } from "../harness/CloudAgentProvider.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
 import { motion } from "framer-motion";
 import {
@@ -856,8 +857,10 @@ function ChatInputBarView({
                 onOpenToolSettings={onOpenToolSettings}
               />
             }
-            modelPicker={renderModelPicker?.(() =>
-              showSwitchWarning(IDLE_SWITCH_WARNING),
+            modelPicker={renderModelPicker && (
+              <ComposerDraftText.Provider value={textareaRef}>
+                {renderModelPicker(() => showSwitchWarning(IDLE_SWITCH_WARNING))}
+              </ComposerDraftText.Provider>
             )}
             permissionControl={
               <ChatComposerPermissionControl
