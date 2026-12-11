@@ -1,4 +1,4 @@
-import { useContext, useId, useState } from "react";
+import { useContext, useId, useImperativeHandle, useState, type Ref } from "react";
 import type { HandoffMessage } from "@legioncode/sdk";
 import type { ModelPickerHarness, PickerHarnessChoice } from "../provider/ModelPickerPopover.js";
 import { PickerModal } from "../workspace/PickerModal.js";
@@ -29,15 +29,20 @@ export function useLocalAgentHandoff() {
   };
 }
 
-export function LocalAgentButton({ agent, choice, disabled }: {
+export function LocalAgentButton({ agent, choice, disabled, review }: {
+  review?: Ref<() => void>;
   agent: ModelPickerHarness;
   choice?: PickerHarnessChoice;
   disabled: boolean;
 }) {
   const handoff = useLocalAgentHandoff();
+  function open() {
+    if (!disabled) handoff.open(agent, choice);
+  }
+  useImperativeHandle(review, () => open);
   return <>
     <button type="button" className="underline" disabled={disabled} aria-haspopup="dialog"
-      onClick={() => handoff.open(agent, choice)}>Hand off to {agent.label}</button>
+      onClick={open}>Hand off to {agent.label}</button>
     {handoff.dialog}
   </>;
 }

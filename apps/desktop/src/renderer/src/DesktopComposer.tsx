@@ -217,6 +217,7 @@ function ThreadComposer({
   const visibleEffort = pendingConfiguration ? pendingEffort : selectedEffort;
   const showReasoningPicker = Boolean(reasoningKey && reasoningEfforts.length &&
     (!pendingEffort || reasoningEfforts.includes(pendingEffort)));
+  const reviewHandoff = useRef<() => void>(null);
   const localChoice = draft.value.harnessChoice;
   const vision = resolveImageInputSupport(selectedModel);
   // A welcome draft moves to the newly created task. Only delivery requires a route.
@@ -233,10 +234,12 @@ function ThreadComposer({
   const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
+  const canReviewHandoff = Boolean(localChoice && selectedAgent?.openTerminal && !configurationLocked &&
+    workspaceId && grantedAt && viewActive && !isHidden && !submitting);
   const localExecutionNotice = localChoice
     ? selectedAgent?.openTerminal
       ? input.trim()
-        ? "Open the selected model, then insert your draft in the CLI. Only text is included."
+        ? "Send opens a handoff preview. Insert the reviewed text in the CLI to continue."
         : "The selected model opens in the CLI. Approve changes in its terminal."
       : "Open Coding agents to check the installed CLI."
     : undefined;
@@ -389,12 +392,12 @@ function ThreadComposer({
         contextBudget={contextBudget}
         usage={usage}
         showContextWindowUsage={preferences.showContextWindowUsage}
-        submissionUnavailableReason={unavailable}
+        submissionUnavailableReason={canReviewHandoff ? undefined : unavailable}
         showSubmissionUnavailableNotice={false}
         attachmentsAvailable={attachmentsAvailable}
         attachmentsUnavailableReason={attachmentsUnavailableReason}
         renderModelPicker={
-          isHidden || !showNativeRoute
+          isHidden || (!showNativeRoute && !harnesses?.length)
             ? undefined
             : (onModelSwitchWarning) => (
               <DesktopModelPicker
@@ -424,7 +427,7 @@ function ThreadComposer({
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
             <span role="status">{localExecutionNotice}</span>
             {selectedAgent?.openTerminal && (
-              <LocalAgentButton agent={selectedAgent} choice={localChoice} disabled={configurationLocked} />
+              <LocalAgentButton review={reviewHandoff} agent={selectedAgent} choice={localChoice} disabled={configurationLocked} />
             )}
             <button type="button" className="underline"
               onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>
@@ -447,8 +450,13 @@ function ThreadComposer({
         ) : undefined}
         isLoading={busy}
         canStop={busy && Boolean(onStop) && !stopping}
-        onSubmit={(attachments) => submit(attachments)}
-        onFollowUpSubmit={canFollowUp ? submit : undefined}
+        onSubmit={(attachments) => {
+          if (!localChoice) return submit(attachments);
+          // Preview leaves native drafts and attachments in the composer.
+          if (canReviewHandoff) reviewHandoff.current?.();
+          return false;
+        }}
+        onFollowUpSubmit={!localChoice && canFollowUp ? submit : undefined}
         onStop={
           onStop
             ? () => {
