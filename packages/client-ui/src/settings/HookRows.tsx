@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Anchor, ChevronDown, Pencil, Trash2 } from "lucide-react";
+import { Activity, ChevronRight, Pencil, SquareTerminal, Trash2 } from "lucide-react";
 import {
   HOOK_OBSERVERS, observerTool, type HookDefinition, type HookSettingsAuditReadModel,
 } from "@legioncode/sdk";
@@ -22,20 +22,19 @@ export function HookRows({ rows, locked, audits, edit, toggle, remove }: {
     .filter(event => ordered.some(row => row.eventName === event));
   return <div className="lc-hook-groups">
     {events.map(event => <section key={event}>
-      <header><Anchor size={18} />
-        <div><strong>{event}</strong><small>{HOOK_OBSERVERS[event].description}</small></div>
-      </header>
+      <header><strong>{event}</strong><small>{HOOK_OBSERVERS[event].description}</small></header>
       {ordered.filter(row => row.eventName === event).map(row => {
         const id = row.handlerId;
         const tool = observerTool(row);
         const owned = row.source === "user";
         const audit = audits?.find(item => item.handlerId === id && item.source === row.source && item.eventName === event);
-        return <div key={id} className="lc-hook-row">
+        return <div key={id} className="lc-hook-row ui-surface-section">
           <details>
             <summary>
+              {row.command ? <SquareTerminal size={15} /> : <Activity size={15} />}
               <span>{row.displayName}</span>
               {tool && <code>{tool}</code>}
-              <ChevronDown size={17} />
+              <ChevronRight size={15} />
             </summary>
             <div className="lc-hook-properties">
               <dl>

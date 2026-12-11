@@ -6,7 +6,7 @@ import {
 } from "@legioncode/sdk";
 
 export const hookButton = "inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 text-xs font-medium transition hover:bg-white/5 disabled:opacity-50";
-const field = "mt-1 block min-h-9 w-full rounded-lg border border-zinc-700 bg-zinc-950/40 px-2.5 text-sm text-zinc-100";
+const field = "ui-input mt-1 block min-h-10 w-full px-3 text-sm";
 const events = Object.keys(HOOK_OBSERVERS) as HookDefinition["eventName"][];
 
 export function HookEditor({ current, initialEvent, busy, cancel, save, canChooseCommand }: {
@@ -29,7 +29,7 @@ export function HookEditor({ current, initialEvent, busy, cancel, save, canChoos
   const valid = validTool && timeoutMs >= 50 && timeoutMs <= 30000;
   const observer = HOOK_OBSERVERS[event];
   return (
-    <form className="space-y-4 rounded-xl border border-zinc-700 p-4 text-sm"
+    <form className="space-y-4 text-sm"
       onSubmit={e => {
         e.preventDefault();
         if (!valid || busy) return;
