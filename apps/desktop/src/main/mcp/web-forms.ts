@@ -10,7 +10,7 @@ export async function pageTools(
   type Consumer = {
     getTools?(): Promise<NativeTool[]>;
     listTools?(): NativeTool[];
-    executeTool(tool: NativeTool | string, args: string): Promise<unknown>;
+    executeTool(tool: NativeTool | string, args: string | Record<string, unknown>, options?: { signal: AbortSignal }): Promise<unknown>;
   };
   type Surface = { modelContext?: Consumer; modelContextTesting?: Consumer };
   const doc = document as Document & Surface;
@@ -27,12 +27,23 @@ export async function pageTools(
   };
 
   if (consumer) {
-    const native = consumer.getTools ? await consumer.getTools() : consumer.listTools?.() ?? [];
+    let native: NativeTool[] = [];
+    try {
+      native = consumer.getTools ? await consumer.getTools() : consumer.listTools?.() ?? [];
+    } catch { /* A disabled native surface may still expose declarative forms. */ }
     for (const tool of native.slice(0, 32)) {
       if (tool.origin && tool.origin !== origin) continue;
-      const schema = typeof tool.inputSchema === "string" ? JSON.parse(tool.inputSchema) : tool.inputSchema;
+      let schema: unknown = tool.inputSchema;
+      if (typeof schema === "string") {
+        try { schema = JSON.parse(schema); } catch { continue; }
+      }
+      // Modern getTools accepts an object and a Tool handle. Older consumers
+      // expose schemas as strings. Choose once, never replay an invocation.
       add(tool.name, tool.description, JSON.stringify(schema ?? { type: "object" }),
-        args => consumer.executeTool(consumer.getTools ? tool : tool.name, JSON.stringify(args)));
+        args => consumer.getTools
+          ? consumer.executeTool(tool, typeof tool.inputSchema === "string" ? JSON.stringify(args) : args,
+            { signal: AbortSignal.timeout(29000) })
+          : consumer.executeTool(tool.name, JSON.stringify(args)));
     }
   }
 
