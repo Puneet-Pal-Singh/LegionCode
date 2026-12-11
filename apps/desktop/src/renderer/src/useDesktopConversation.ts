@@ -6,6 +6,7 @@ import {
   type LocalTurnConfiguration,
   mergeLifecycleProjections,
   replayConversationLifecycleProjection,
+  settledTurnCache,
   type AppServerClient,
   type LifecycleProjection,
   type LocalTurnStartParams,
@@ -29,6 +30,9 @@ export function useDesktopConversation(
   const admissionConfirmed = useRef(onAdmissionConfirmed);
   admissionConfirmed.current = onAdmissionConfirmed;
   const lifecycleClient = useMemo(() => createAppServerLifecycleClient(client), [client]);
+  const completed = useMemo(() => settledTurnCache(client,
+    JSON.stringify([thread.userId, thread.workspaceId, thread.id])),
+    [client, thread.userId, thread.workspaceId, thread.id]);
   const [admissions, setAdmissions] = useState<TurnAdmission[]>([]);
   const [admittedTurnId, setAdmittedTurnId] = useState<TurnAdmission["turn"]["id"] | null>(null);
   const [body, setBody] = useState<Pick<DesktopHistoryWindow, "messages" | "window">>({ messages: [], window: null });
@@ -132,12 +136,22 @@ export function useDesktopConversation(
         setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt, imageIds: pendingImageIds.current });
         setError(null);
       }
-      const visibleTurnIds = new Set<string>(history.map((item) => item.turn.id));
-      // Retain valid snapshots for this page only. The shared live adapter adds
-      // its exact currently selected turn separately, without retaining pages.
-      setProjections((current) => Object.fromEntries(
-        Object.entries(current).filter(([turnId]) => visibleTurnIds.has(turnId)),
-      ));
+      // The fresh page has authorized these exact attempts. Never reuse an
+      // admission, a prompt, or a cursor from the previously selected chat.
+      const snapshots: Record<string, LifecycleProjection> = {};
+      for (const item of history) {
+        const saved = completed.read(item.turn.id, { threadId: thread.id, runAttemptId: item.runAttemptId });
+        if (saved) snapshots[item.turn.id] = saved;
+      }
+      setProjections((current) => {
+        const visible = { ...snapshots };
+        for (const item of history) {
+          const prior = current[item.turn.id];
+          if (!visible[item.turn.id] && prior?.runtimeAttempt?.threadId === thread.id &&
+              prior.runtimeAttempt.runAttemptId === item.runAttemptId) visible[item.turn.id] = prior;
+        }
+        return visible;
+      });
       setAdmissions(history);
       setAdmittedTurnId(null);
       setHistoryReady(true);
@@ -151,21 +165,26 @@ export function useDesktopConversation(
       setLoading(false);
     });
     return () => { controller.abort(); };
-  }, [client, lifecycleClient, thread.id, thread.workspaceId, reload, afterCursor, latestPage, messagesContinuation, navigation.key, enabled]);
+  }, [client, lifecycleClient, completed, thread.id, thread.workspaceId, reload, afterCursor, latestPage, messagesContinuation, navigation.key, enabled]);
 
   const latest = enabled && scopeMatches ? admissions.at(-1) ?? null : null;
   const followsLatest = Boolean(enabled && scopeMatches && latestPage && nextCursor === null && !body.window?.hasLater);
   // Follow the confirmed turn while the saved page reloads. Render its events
   // only when the page independently confirms the same latest turn.
-  const active = useConversationTurnLifecycle(admittedTurnId ?? latest?.turn.id, followsLatest, lifecycleClient);
-  const activeProjection = followsLatest && active.isReplayReady && active.projection?.turnId === latest?.turn.id
-    ? active.projection : null;
+  const savedLatest = followsLatest && !admittedTurnId && latest && thread.lastTerminalTurnId === latest.turn.id
+    ? replayedProjections[latest.turn.id] : null;
+  const settled = savedLatest?.terminal && !savedLatest.recovery && !savedLatest.pendingApproval &&
+    savedLatest.runtimeAttempt?.threadId === thread.id && savedLatest.runtimeAttempt.runAttemptId === latest?.runAttemptId
+    ? savedLatest : null;
+  const active = useConversationTurnLifecycle(admittedTurnId ?? latest?.turn.id, followsLatest && !settled, lifecycleClient);
+  const activeProjection = settled ?? (followsLatest && active.isReplayReady && active.projection?.turnId === latest?.turn.id
+    ? active.projection : null);
   const projections = useMemo(
     () => mergeLifecycleProjections(replayedProjections, {}, activeProjection),
     [replayedProjections, activeProjection],
   );
   const executionActive = Boolean(activeProjection && activeProjection.lastSequence > 0 && !activeProjection.terminal);
-  const awaitingActiveReplay = Boolean(followsLatest && latest && !active.isReplayReady);
+  const awaitingActiveReplay = Boolean(followsLatest && latest && !settled && !active.isReplayReady);
 
   // Historical projections are independent reads: an old failure cannot prevent
   // the selected attempt's SDK replay/live continuation from rendering.
@@ -182,32 +201,39 @@ export function useDesktopConversation(
     void (async () => {
       for (let offset = 0; offset < history.length; offset += REPLAY_CONCURRENCY) {
         if (controller.signal.aborted) return;
+        const batch: Record<string, LifecycleProjection> = {};
         await Promise.all(history.slice(offset, offset + REPLAY_CONCURRENCY).map(async (admission) => {
           try {
             const projection = await replayConversationLifecycleProjection({
               turnId: admission.turn.id, lifecycleClient, signal: controller.signal,
             });
             if (controller.signal.aborted || !projection) return;
-            setProjections((current) => mergeLifecycleProjections(current, {}, projection));
+            completed.remember(projection);
+            batch[admission.turn.id] = projection;
           } catch (error: unknown) {
             if (controller.signal.aborted) return;
             setReplayError(error instanceof Error ? error.message : "An earlier turn's lifecycle could not be loaded.");
           }
         }));
+        if (!controller.signal.aborted && Object.keys(batch).length) {
+          setProjections((current) => mergeLifecycleProjections(current, batch, null));
+        }
       }
     })();
     return () => controller.abort();
-  }, [admissions, enabled, scopeMatches, followsLatest, latest?.turn.id, lifecycleClient]);
+  }, [admissions, enabled, scopeMatches, followsLatest, latest?.turn.id, lifecycleClient, completed]);
 
   useEffect(() => {
     // The live hook already publishes each delta. Retain only snapshots
     // needed across a handoff to history or an ownership recovery.
     if (!activeProjection?.terminal && !activeProjection?.recovery) return;
-    setProjections((current) => mergeLifecycleProjections(current, {}, activeProjection));
+    completed.remember(activeProjection);
+    setProjections((current) => current[activeProjection.turnId] === activeProjection
+      ? current : mergeLifecycleProjections(current, {}, activeProjection));
     if (!activeProjection.terminal) return;
     stopCommand.current = null;
     setInterrupting(false);
-  }, [activeProjection]);
+  }, [activeProjection, completed]);
 
   useEffect(() => {
     if (!activeProjection?.inputSequence || !followsLatest || loading || delivering || interrupting || !historyReady) return;
