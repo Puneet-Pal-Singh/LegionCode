@@ -12,16 +12,23 @@ const definitions = HookDefinitionSchema.refine(row =>
   row.source === "user" && row.handlerId.startsWith("user.") && observerTool(row) !== null,
 ).array().max(64).refine(rows => new Set(rows.map(row => row.handlerId)).size === rows.length);
 
-/** Owned by the Desktop utility process. Regranting a workspace starts a new scope. */
+/** Profile hooks follow the user. Project hooks belong to a single workspace grant. */
 export class LocalObserverStore {
   private pending = Promise.resolve();
 
   constructor(private readonly storageDirectory: string) {}
 
   async load(workspace: Grant): Promise<HookDefinition[]> {
-    // A damaged profile must not prevent a Build. Settings surfaces the read error.
-    try { return await this.access(workspace); }
-    catch { return []; }
+    // A damaged scope must not suppress the other one. Settings surfaces read errors.
+    const [user, project] = await Promise.all([
+      this.access(workspace, "user").catch(() => []),
+      this.access(workspace, "project").catch(() => []),
+    ]);
+    // Both editors store user-owned rows. Replace only the fixed-length prefix
+    // at dispatch so even maximum-length IDs remain unique across scopes.
+    return [...user, ...project.map((row): HookDefinition => ({
+      ...row, source: "project", handlerId: "proj." + row.handlerId.slice("user.".length),
+    }))];
   }
 
   manage(
@@ -41,7 +48,7 @@ export class LocalObserverStore {
           binding.assertCurrent();
         };
         await assertCurrent();
-        const rows = await this.access(command, { command, assertCurrent });
+        const rows = await this.access(command, command.scope ?? "project", { command, assertCurrent });
         binding.assertCurrent();
         return rows;
       } finally {
@@ -54,10 +61,12 @@ export class LocalObserverStore {
 
   private async access(
     grant: Grant,
+    scope: "user" | "project",
     edit?: { command: LocalHooksCommand; assertCurrent(): Promise<void> },
   ): Promise<HookDefinition[]> {
     const dir = join(await realpath(this.storageDirectory), "hook-observers");
-    const key = createHash("sha256").update(JSON.stringify([grant.workspaceId, grant.grantedAt])).digest("hex");
+    const key = scope === "user" ? "user"
+      : createHash("sha256").update(JSON.stringify([grant.workspaceId, grant.grantedAt])).digest("hex");
     const path = join(dir, key + ".json");
     if (edit?.command.operation === "update") await mkdir(dir, { mode: 0o700, recursive: true });
     const directory = await openPrivate(dir, constants.O_DIRECTORY);

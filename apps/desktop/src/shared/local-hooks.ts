@@ -2,7 +2,11 @@ import { HookDefinitionSchema, HookHandlerIdSchema } from "@legioncode/sdk";
 import { ProtocolTimestampSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
-const scope = { workspaceId: WorkspaceIdSchema, grantedAt: ProtocolTimestampSchema };
+const scope = {
+  workspaceId: WorkspaceIdSchema,
+  grantedAt: ProtocolTimestampSchema,
+  scope: z.enum(["user", "project"]).optional(),
+};
 export const LocalHooksCommandSchema = z.discriminatedUnion("operation", [
   z.object({ ...scope, operation: z.literal("list") }).strict(),
   z.object({ ...scope, operation: z.literal("update"), definition: HookDefinitionSchema }).strict(),
