@@ -195,7 +195,9 @@ export function useDesktopConversation(
   }, [admissions, enabled, scopeMatches, followsLatest, latest?.turn.id, lifecycleClient]);
 
   useEffect(() => {
-    if (!activeProjection) return;
+    // The live hook already publishes each delta. Retain only snapshots
+    // needed across a handoff to history or an ownership recovery.
+    if (!activeProjection?.terminal && !activeProjection?.recovery) return;
     setProjections((current) => mergeLifecycleProjections(current, {}, activeProjection));
     if (!activeProjection.terminal) return;
     stopCommand.current = null;

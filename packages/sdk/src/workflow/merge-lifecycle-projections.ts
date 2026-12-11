@@ -8,12 +8,21 @@ export function mergeLifecycleProjections(
   observed: ProjectionMap,
   active: LifecycleProjection | null,
 ): ProjectionMap {
-  const merged: Record<string, LifecycleProjection> = {};
-  const turnIds = new Set([
-    ...Object.keys(observed),
-    ...Object.keys(replayed),
-    ...(active ? [active.turnId] : []),
-  ]);
+  const observedIds = Object.keys(observed);
+  // While streaming, the active turn is usually the only one with another
+  // candidate. Keep prior snapshots intact and reconcile just that turn.
+  const merged: Record<string, LifecycleProjection> = observedIds.length ? {} : { ...replayed };
+  if (!observedIds.length) {
+    for (const id in merged) {
+      const snapshot = merged[id];
+      if (id !== active?.turnId && snapshot?.recovery && snapshot.activeThinking) {
+        merged[id] = applyConversationLifecycleRecovery(snapshot, snapshot.recovery);
+      }
+    }
+  }
+  const turnIds = observedIds.length
+    ? new Set([...observedIds, ...Object.keys(replayed), ...(active ? [active.turnId] : [])])
+    : active ? [active.turnId] : [];
 
   for (const turnId of turnIds) {
     const activeProjection = active?.turnId === turnId ? active : undefined;
