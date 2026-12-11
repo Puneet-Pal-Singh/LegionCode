@@ -33,7 +33,8 @@ export type SessionStartRequest = z.infer<typeof SessionStartRequestSchema>;
 export const UserPromptSubmitRequestSchema = z
   .object({
     context: HookRuntimeContextSchema,
-    prompt: z.string().min(1).max(200_000),
+    // An admitted prompt can consist solely of an image. Hooks receive text only.
+    prompt: z.string().max(200_000),
     attachments: z.array(PromptAttachmentSchema).max(128),
     selectedFiles: z.array(z.string().min(1).max(2_048)).max(1_000),
     selectedMode: z.enum(["ask", "auto_edit", "review", "plan"]),

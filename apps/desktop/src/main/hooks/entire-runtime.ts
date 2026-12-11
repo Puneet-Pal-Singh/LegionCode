@@ -37,7 +37,10 @@ export const connectEntireHooks: LocalBuildHookConnection = async binding => {
     return current;
   };
 
-  async function deliver(event: LocalBuildHookEvent, signal: AbortSignal) {
+  async function deliver(input: LocalBuildHookEvent, signal: AbortSignal) {
+    const event = input.name === "UserPromptSubmit" && !input.prompt.trim()
+      ? { ...input, prompt: "[Image omitted]" }
+      : input;
     const current = await verify(signal);
     const timestamp = new Date().toISOString();
     const send = async () => {
