@@ -57,6 +57,8 @@ export type { DelegatedHarnessPort, HarnessObservationCommitPort, HarnessObserva
 export { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from "./harness/DelegatedTurnCoordinator.js";
 export { HarnessObservationIngestor } from "./harness/HarnessObservationIngestor.js";
 
+export type { HookDefinition } from "@repo/hook-protocol";
+export { createHookObserverExecutor } from "./hooks/TrustedDeclarativeHookExecutor.js";
 export { HookRegistry } from "./hooks/HookRegistry.js";
 export { RuntimeHookDispatcher } from "./hooks/RuntimeHookDispatcher.js";
 export type {

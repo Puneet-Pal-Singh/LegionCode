@@ -1,4 +1,4 @@
-import { createLocalBuildHooks, type LocalBuildHookConnection, type LocalBuildHookTarget } from "./local-build-hooks.js";
+import { createLocalBuildHooks, type LocalBuildHookConnection, type LocalBuildHookTarget, type LocalBuildObservers } from "./local-build-hooks.js";
 export type { LocalBuildHookConnection, LocalBuildHookEvent, LocalBuildHookTarget } from "./local-build-hooks.js";
 import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import type { StoredThreadInput } from "@repo/event-store";
@@ -83,6 +83,7 @@ export interface LocalNativeQueuedPreparation {
 
 export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialPorts {
   readonly connectBuildHooks?: LocalBuildHookConnection;
+  readonly loadBuildObservers?: LocalBuildObservers;
   readonly persistence: Pick<
     LocalPersistence,
     "turnAdmissions" | "lifecycleEvents" | "turnArtifacts"
@@ -347,14 +348,18 @@ export function createLocalNativeRuntime(
             signal,
             execution,
           });
-          if (execution && !("folderAnchor" in bound) && options.connectBuildHooks) {
-            hookTarget = await options.connectBuildHooks(bound);
+          let hooks: ReturnType<typeof createLocalBuildHooks> | undefined;
+          if (execution && !("folderAnchor" in bound)) {
+            hookTarget = await options.connectBuildHooks?.(bound) ?? null;
+            const observers = await options.loadBuildObservers?.(bound.workspace) ?? [];
+            if (hookTarget || observers.some(row => row.enabled))
+              hooks = createLocalBuildHooks(admission, bound.filesystemRoot, hookTarget, observers);
             bound.assertCurrent();
             signal.throwIfAborted();
           }
           const kernelPorts = {
             ...provider,
-            ...(hookTarget ? { hooks: createLocalBuildHooks(admission, bound.filesystemRoot, hookTarget) } : {}),
+            ...(hooks ? { hooks } : {}),
             ...("folderAnchor" in bound ? { folderReadScope: Object.freeze({
               kind: "folder_read_only" as const,
               userId: admission.run.userId,

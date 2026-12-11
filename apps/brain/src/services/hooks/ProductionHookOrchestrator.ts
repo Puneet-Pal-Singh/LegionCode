@@ -1,9 +1,8 @@
 import { workspaceIdFromExternalId } from "@repo/platform-protocol";
-import { HookRegistry, RuntimeHookDispatcher } from "@repo/runtime-kernel";
+import { createHookObserverExecutor, HookRegistry, RuntimeHookDispatcher } from "@repo/runtime-kernel";
 import { z } from "zod";
 import type { Env } from "../../types/ai";
 import { withHookDefinitionRepository } from "./HookDefinitionPersistenceFactory";
-import { createProductionTrustedHookExecutor } from "./TrustedDeclarativeHookExecutor";
 import { withWorkspaceRepository } from "../workspaces/WorkspacePersistenceFactory";
 
 const ScopeIdSchema = z.string().uuid();
@@ -29,7 +28,7 @@ export class ProductionHookOrchestrator extends RuntimeHookDispatcher {
     super({
       ...input,
       workspaceId: workspaceIdFromExternalId(workspaceId),
-      executor: createProductionTrustedHookExecutor(),
+      executor: createHookObserverExecutor(),
       async loadRegistry() {
         const authorized = await withWorkspaceRepository(env, async (repository) =>
           (await repository.listWorkspaces(userId)).some((entry) => entry.workspace.id === workspaceId),

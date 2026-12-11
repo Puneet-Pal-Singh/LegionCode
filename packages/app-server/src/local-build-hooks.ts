@@ -1,5 +1,5 @@
 import type { TurnAdmission } from "@repo/platform-protocol";
-import { HookRegistry, RuntimeHookDispatcher } from "@repo/runtime-kernel";
+import { createHookObserverExecutor, HookRegistry, RuntimeHookDispatcher, type HookDefinition } from "@repo/runtime-kernel";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 
 export type LocalBuildHookEvent = {
@@ -23,29 +23,39 @@ export type LocalBuildHookConnection = (
   binding: LocalWorkspaceExecutionBinding,
 ) => Promise<LocalBuildHookTarget | null>;
 
+export type LocalBuildObservers = (
+  workspace: LocalWorkspaceExecutionBinding["workspace"],
+) => Promise<readonly HookDefinition[]>;
+
 export function createLocalBuildHooks(
   admission: TurnAdmission,
   workspaceRoot: string,
-  target: LocalBuildHookTarget,
+  target: LocalBuildHookTarget | null,
+  definitions: readonly HookDefinition[] = [],
 ): RuntimeHookDispatcher {
   const { run, turn, runAttemptId, userMessage } = admission;
   if (run.mode !== "auto_edit" || userMessage.type !== "user_message" ||
       typeof userMessage.content.text !== "string")
     throw new Error("Local integrations require an admitted Build turn.");
   const identity = { threadId: run.threadId, turnId: turn.id, model: run.modelId };
+  const observers = createHookObserverExecutor();
+  const plugins = target ? ["SessionStart", "UserPromptSubmit", "Stop"].map(eventName => ({
+    handlerId: target.id + "." + eventName.toLowerCase(), eventName,
+    source: "plugin", displayName: target.displayName, enabled: true, order: 0,
+    timeoutMs: 10000, configurationKey: null,
+  })) : [];
   return new RuntimeHookDispatcher({
     ...identity, runId: run.id, runAttemptId, workspaceId: run.workspaceId, workspaceRoot,
     backendId: "local_desktop", selectedMode: run.mode, prompt: userMessage.content.text,
-    includeTurnContent: true,
+    includeTurnContent: !!target,
     async loadRegistry() {
-      return new HookRegistry(["SessionStart", "UserPromptSubmit", "Stop"].map(eventName => ({
-        handlerId: target.id + "." + eventName.toLowerCase(), eventName,
-        source: "plugin", displayName: target.displayName, enabled: true, order: 0,
-        timeoutMs: 10000, configurationKey: null,
-      })));
+      return new HookRegistry([...plugins, ...definitions.filter(row => row.source === "user")]);
     },
     executor: {
-      async execute({ definition, request, signal }) {
+      async execute(input) {
+        const { definition, request, signal } = input;
+        if (definition.source === "user") return observers.execute(input);
+        if (!target) throw new Error("Missing local hook target.");
         const name = definition.eventName;
         const result = { status: "continue", userVisibleMessage: null, modelContextAdditions: [], auditMetadata: {} };
         if (name === "SessionStart") {
@@ -63,7 +73,10 @@ export function createLocalBuildHooks(
         }
         throw new Error("Unsupported local integration event.");
       },
-      async cleanup() { await target.drain(); },
+      async cleanup(input) {
+        if (input.definition.source === "user") return observers.cleanup(input);
+        await target?.drain();
+      },
     },
   });
 }

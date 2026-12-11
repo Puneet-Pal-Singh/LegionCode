@@ -1,8 +1,8 @@
 import { observerTool } from "@repo/hook-protocol";
-import type { HookExecutorPort } from "@repo/runtime-kernel";
+import type { HookExecutorPort } from "./HookRuntimePorts.js";
 
-/** Hosted definitions only observe. They cannot approve actions or run commands. */
-export function createProductionTrustedHookExecutor(): HookExecutorPort {
+/** Declarative definitions only observe. They cannot approve actions or run commands. */
+export function createHookObserverExecutor(): HookExecutorPort {
   return {
     async execute({ definition, signal }) {
       signal.throwIfAborted();
