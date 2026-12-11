@@ -328,8 +328,8 @@ function ChatInputBarView({
       if (e.key === "ArrowDown" && suggestedFiles.length > 0) {
         e.preventDefault();
         setMentionNavigationKey(activeMentionKey);
-        setHighlightedFileIndex((current) =>
-          current >= suggestedFiles.length - 1 ? 0 : current + 1,
+        setHighlightedFileIndex(
+          highlightedSuggestionIndex >= suggestedFiles.length - 1 ? 0 : highlightedSuggestionIndex + 1,
         );
         return;
       }
@@ -337,8 +337,8 @@ function ChatInputBarView({
       if (e.key === "ArrowUp" && suggestedFiles.length > 0) {
         e.preventDefault();
         setMentionNavigationKey(activeMentionKey);
-        setHighlightedFileIndex((current) =>
-          current <= 0 ? suggestedFiles.length - 1 : current - 1,
+        setHighlightedFileIndex(
+          highlightedSuggestionIndex <= 0 ? suggestedFiles.length - 1 : highlightedSuggestionIndex - 1,
         );
         return;
       }
@@ -474,6 +474,17 @@ function ChatInputBarView({
     onModeChange?.(nextMode);
   };
 
+  const insertedMention = useRef<{ nextValue: string; nextCaret: number } | null>(null);
+  useLayoutEffect(() => {
+    const pending = insertedMention.current;
+    if (!pending) return;
+    insertedMention.current = null;
+    if (pending.nextValue !== input) return;
+    const field = textareaRef.current;
+    field?.focus();
+    field?.setSelectionRange(pending.nextCaret, pending.nextCaret);
+  }, [input]);
+
   const selectSuggestedFile = (filePath: string) => {
     if (!activeMention) {
       return;
@@ -489,18 +500,12 @@ function ChatInputBarView({
       filePath,
       insertedPath,
     );
+    insertedMention.current = { nextValue, nextCaret };
     onChange(nextValue);
     setDismissedMentionKey(null);
     setMentionNavigationKey(null);
+    setHighlightedFileIndex(0);
     setCursorPosition(nextCaret);
-    requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) {
-        return;
-      }
-      textarea.focus();
-      textarea.setSelectionRange(nextCaret, nextCaret);
-    });
   };
 
   const insertMentionTrigger = () => {
