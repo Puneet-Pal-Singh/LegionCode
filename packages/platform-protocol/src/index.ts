@@ -1,4 +1,10 @@
 export {
+  MAX_WEB_SEARCH_RESULTS,
+  WebSearchResultSchema,
+  WebSearchResultsSchema,
+  type WebSearchResult,
+} from "./web-search.js";
+export {
   LocalTurnConfigurationSchema,
   LocalTurnConfigurationOptionsSchema,
   LocalTurnMediaLimitsSchema,
