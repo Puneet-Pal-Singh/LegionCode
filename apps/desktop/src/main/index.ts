@@ -1,3 +1,4 @@
+import { ENTIRE_CHANNEL, EntireCommandSchema } from "../shared/entire-connector";
 import { DesktopBrowserHost } from "./desktop-browser-host";
 import { BROWSER_COMMAND_CHANNEL } from "../shared/desktop-browser";
 import { DesktopTerminalTransport } from "./desktop-terminal-transport";
@@ -264,6 +265,20 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   );
   return { selectionToken, displayName: basename(path) };
 });
+handleNativeInvoke(ENTIRE_CHANNEL, async (event, value) => {
+  const command = EntireCommandSchema.parse(value);
+  if (command.operation === "install") {
+    const { response } = await dialog.showMessageBox({
+      type: "question", buttons: ["Cancel", "Install connector"], defaultId: 0, cancelId: 0,
+      message: "Install the LegionCode connector for Entire?",
+      detail: "Adds entire-agent-legioncode to ~/.local/bin. You choose which repositories to enable with the Entire CLI.",
+    });
+    assertTrustedDesktopFrame(event);
+    if (response !== 1) return localAppServer.entire({ ...command, operation: "status" });
+  }
+  return localAppServer.entire(command);
+});
+
 handleNativeInvoke(CODEX_RUNTIME_PREPARE_CHANNEL, async (event) => {
   if (shutdownPromise || isQuitting) throw new Error("Desktop is closing");
   if (!codexPreparation) {

@@ -1,3 +1,5 @@
+import { EntireRequestSchema } from "../shared/entire-connector";
+import { manageEntire } from "./hooks/entire-settings";
 import { ResolveWorkspaceFileSchema, replyWithWorkspaceFileTarget } from "./local-workspace-file-target";
 import { TerminalOpenSchema } from "../shared/desktop-terminal";
 import { DesktopTerminalHost } from "./desktop-terminal-host";
@@ -56,6 +58,18 @@ parentPort.on("message", async ({ data, ports }) => {
     const bindWorkspace = processControl?.bindWorkspaceFiles;
     if (shutdownRequested || !bindWorkspace) port.close();
     else terminals.attach(terminal.data, port, bindWorkspace);
+    return;
+  }
+  const connector = EntireRequestSchema.safeParse(data);
+  if (connector.success && ports?.length === 1) {
+    const port = ports[0]!;
+    try {
+      port.postMessage(await manageEntire(connector.data, shutdownRequested ? undefined : processControl?.bindWorkspaceFiles));
+    } catch {
+      port.postMessage("unavailable");
+    } finally {
+      port.close();
+    }
     return;
   }
   const fileTarget = ResolveWorkspaceFileSchema.safeParse(data);

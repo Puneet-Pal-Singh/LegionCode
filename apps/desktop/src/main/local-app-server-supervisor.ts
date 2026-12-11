@@ -1,3 +1,4 @@
+import { EntireStatusSchema, type EntireCommand, type EntireStatus } from "../shared/entire-connector";
 import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
 import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
 import type { TerminalOpen } from "../shared/desktop-terminal";
@@ -271,6 +272,29 @@ export class LocalAppServerSupervisor {
   connectTerminal(request: TerminalOpen, port: MessagePortMain): void {
     if (!this.child || !this.transport || this.stopping) throw new Error("The local workspace is unavailable");
     this.child.postMessage(request, [port]);
+  }
+
+  async entire(command: EntireCommand): Promise<EntireStatus> {
+    const child = this.child;
+    if (!child || !this.transport || this.stopping) return "unavailable";
+    const { port1, port2 } = new MessageChannelMain();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<EntireStatus>((resolve) => {
+        const unavailable = () => resolve("unavailable");
+        timer = setTimeout(unavailable, 8000);
+        port1.once("close", unavailable);
+        port1.once("message", ({ data }) => {
+          const status = EntireStatusSchema.safeParse(data);
+          resolve(child === this.child && !this.stopping && status.success ? status.data : "unavailable");
+        });
+        port1.start();
+        child.postMessage({ ...command, type: "entire-connector" }, [port2]);
+      });
+    } finally {
+      clearTimeout(timer);
+      port1.close();
+    }
   }
 
   async resolveWorkspaceFile(file: LocalWorkspaceReadFileParams): Promise<string> {

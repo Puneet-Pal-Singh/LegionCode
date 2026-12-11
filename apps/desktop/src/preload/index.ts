@@ -1,3 +1,4 @@
+import { ENTIRE_CHANNEL, EntireCommandSchema, EntireStatusSchema } from "../shared/entire-connector";
 import { BrowserElementSchema } from "../shared/browser-annotation";
 import { BROWSER_COMMAND_CHANNEL, BROWSER_EVENT_CHANNEL, BrowserCommandSchema, BrowserEventSchema, BrowserScreenshotSchema } from "../shared/desktop-browser";
 import { TERMINAL_COMMAND_CHANNEL, TERMINAL_EVENT_CHANNEL, TerminalCommandSchema, TerminalEventSchema } from "../shared/desktop-terminal";
@@ -60,6 +61,9 @@ const BuildInfoSchema = z
   .strict();
 
 const desktopApi: DesktopApi = {
+  entire: async command => EntireStatusSchema.parse(
+    await ipcRenderer.invoke(ENTIRE_CHANNEL, EntireCommandSchema.parse(command)),
+  ),
   openWorkspaceFile: async (command) => {
     await ipcRenderer.invoke(WORKSPACE_OPEN_FILE_CHANNEL, DesktopOpenWorkspaceFileSchema.parse(command));
   },
