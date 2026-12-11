@@ -139,7 +139,7 @@ export class LocalThreadGeneratedTitleMetadata {
   }
 
   private async readTitleEvent(thread: Thread): Promise<TitleEvent | null> {
-    const events = await this.options.events.listAll();
+    const events = await this.options.events.listAll(thread.id);
     return events.filter((event): event is TitleEvent => event.type === "thread.title.updated" &&
       event.threadId === thread.id && event.workspaceId === thread.workspaceId &&
       event.scopeType === "thread" && event.scopeId === thread.id).at(-1) ?? null;
