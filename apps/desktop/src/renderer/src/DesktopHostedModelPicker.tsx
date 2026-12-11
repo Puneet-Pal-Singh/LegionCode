@@ -1,15 +1,16 @@
-import { ModelPickerPopover } from "@legioncode/client-ui";
+import { ModelPickerPopover, type ModelPickerReasoning } from "@legioncode/client-ui";
 import { createProviderProductPolicy } from "@repo/shared-types";
 import type { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSettings";
 
 const policy = createProviderProductPolicy("production");
 
-export function DesktopHostedModelPicker({ controls, disabled = false, onConnectProvider, onManageAgents, onManageModels }: {
+export function DesktopHostedModelPicker({ controls, disabled = false, onConnectProvider, onManageAgents, onManageModels, reasoning }: {
   controls: ReturnType<typeof useDesktopHostedProviderSettings>;
   disabled?: boolean;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
+  reasoning?: ModelPickerReasoning;
 }) {
   const { provider, picker } = controls;
   const selected = provider.selectedProviderId;
@@ -31,6 +32,7 @@ export function DesktopHostedModelPicker({ controls, disabled = false, onConnect
     onConnectProvider={onConnectProvider}
     onManageAgents={onManageAgents}
     onManageModels={onManageModels}
+    reasoning={reasoning}
     isLoading={provider.status === "loading"}
     disabled={disabled || provider.status !== "ready"}
   />;

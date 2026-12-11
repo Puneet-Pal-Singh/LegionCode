@@ -4,6 +4,8 @@ import {
   type AppServerRequest,
 } from "@legioncode/app-server/protocol";
 
+import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID } from "../shared/desktop-api";
+
 export type TrustedFrameFacts = {
   senderFrameRoutingId: number | undefined;
   mainFrameRoutingId: number | undefined;
@@ -67,6 +69,10 @@ export function resolveDesktopAppServerRequest(
 ): AppServerRequest {
   const request = AppServerRequestSchema.parse(value);
   assertLocalAppServerRequestBudget(request);
+  if (request.method === "harness/setup" &&
+      request.params.connectionId === LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID) {
+    throw new Error("The standalone Codex profile requires verified connection setup");
+  }
   if (request.method !== "workspace/grant") return request;
   if (!("selectionToken" in request.params)) {
     throw new Error("Desktop workspace grants require a picker selection");

@@ -6,6 +6,7 @@ import {
   ChatInterfaceView,
   useCompletedTurnReview,
   type ChatImageAttachmentDraftBinding,
+  type ModelPickerHarness,
   buildChatEntries,
   convertConversationHistoryMessages,
   useChatAutoScroll,
@@ -44,6 +45,7 @@ interface Props {
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
+  harnesses?: readonly ModelPickerHarness[];
   providerRevision: number;
   configurationOptions: LocalTurnConfigurationOptions | null;
   workspaceGrantAt: string;
@@ -85,6 +87,7 @@ function SelectedConversation({
   onConnectProvider,
   onManageAgents,
   onManageModels,
+  harnesses,
   providerRevision,
   configurationOptions,
   workspaceGrantAt,
@@ -379,6 +382,7 @@ function SelectedConversation({
               onConnectProvider={onConnectProvider}
               onManageAgents={onManageAgents}
               onManageModels={onManageModels}
+              harnesses={harnesses}
               providerRevision={providerRevision}
               configurationOptions={configurationOptions}
               initialConfiguration={initialConfiguration}

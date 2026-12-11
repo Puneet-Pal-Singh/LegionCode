@@ -40,6 +40,7 @@ import type { DesktopReviewSource } from "./DesktopReviewPresentation";
 import { DesktopSavedCommitDialog, type DesktopSavedPublication } from "./DesktopSavedCommitDialog";
 import { useDesktopSavedReviewSelection, type DesktopSavedReviewTurn } from "./useDesktopSavedReviewSelection";
 import { DesktopWorkspaceBootstrapHero, useDesktopWorkspaceBootstrap } from "./DesktopWorkspaceBootstrap";
+import { useDesktopPickerHarnesses } from "./useDesktopPickerHarnesses";
 
 type ThreadLoadState = "loading" | "ready" | "error";
 
@@ -193,6 +194,21 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     },
     onInitializeError: () => setThreadLoadState("error"),
   });
+
+  const harnessScope = useMemo(() =>
+    sdkReady && initialization?.client === appServerClient &&
+    environment?.status === "ready" && environment.kind === "local" &&
+    workspace?.readiness === "ready" && workspace.capabilities.includes("git")
+      ? {
+          client: initialization.client,
+          environmentId: initialization.environmentId,
+          workspaceId: workspace.workspaceId,
+          grantedAt: workspace.grantedAt,
+        }
+      : null,
+    [sdkReady, initialization, appServerClient, environment, workspace],
+  );
+  const pickerHarnesses = useDesktopPickerHarnesses(harnessScope, active && sdkReady, providerRevision);
 
   const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;
   const draftScope = boundDraft ? `${boundDraft.workspaceId}:${workspace.grantedAt}:${boundDraft.id}` : "welcome";
@@ -1098,6 +1114,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               onConnectProvider={() => setSettingsTarget("connect")}
               onManageAgents={() => setSettingsTarget("agents")}
               onManageModels={() => setSettingsTarget("manage-models-only")}
+              harnesses={pickerHarnesses}
               providerRevision={providerRevision}
               configurationOptions={turnConfigurationOptions}
               onAdmissionConfirmed={(admission) => {
@@ -1162,6 +1179,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                 onConnectProvider={() => setSettingsTarget("connect")}
                 onManageAgents={() => setSettingsTarget("agents")}
                 onManageModels={() => setSettingsTarget("manage-models-only")}
+                harnesses={pickerHarnesses}
                 providerRevision={providerRevision}
                 configurationOptions={turnConfigurationOptions}
                 initialConfiguration={null}
@@ -1195,6 +1213,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         hostedAccount={hostedAccount}
         initialSection={settingsTarget === "agents" || settingsTarget === "connect" ? settingsTarget : "general"}
         providerDialogVariant={settingsTarget === "manage-models-only" ? settingsTarget : null}
+        onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
         onUnarchiveThread={unarchiveThread}
         onClose={() => {
           setSettingsTarget(null);
@@ -1202,18 +1221,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         }}
         client={appServerClient}
         ready={sdkReady}
-        harnessScope={
-          sdkReady && initialization?.client === appServerClient &&
-          environment?.status === "ready" && environment.kind === "local" &&
-          workspace?.readiness === "ready" && workspace.capabilities.includes("git")
-            ? {
-                client: initialization.client,
-                environmentId: initialization.environmentId,
-                workspaceId: workspace.workspaceId,
-                grantedAt: workspace.grantedAt,
-              }
-            : null
-        }
+        harnessScope={harnessScope}
         build={build}
       />
     </>

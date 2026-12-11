@@ -1,3 +1,4 @@
+import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "../shared/local-provider-profile";
 import { BrowserElementSchema } from "../shared/browser-annotation";
 import { BROWSER_COMMAND_CHANNEL, BROWSER_EVENT_CHANNEL, BrowserCommandSchema, BrowserEventSchema, BrowserScreenshotSchema } from "../shared/desktop-browser";
 import { TERMINAL_COMMAND_CHANNEL, TERMINAL_EVENT_CHANNEL, TerminalCommandSchema, TerminalEventSchema } from "../shared/desktop-terminal";
@@ -27,6 +28,11 @@ import {
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
   HostedAgentsOpenResultSchema,
+  INSTALLED_HARNESSES_CHANNEL,
+  InstalledDesktopHarnessSchema,
+  LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
+  DesktopLocalCodexConnectionRequestSchema,
+  DesktopLocalCodexConnectionResultSchema,
   CODEX_RUNTIME_PREPARE_CHANNEL,
   DesktopCodexRuntimePreparationSchema,
   WORKSPACE_OPEN_FILE_CHANNEL,
@@ -167,6 +173,24 @@ const desktopApi: DesktopApi = {
   },
   openCloudAgents: async () => {
     return HostedAgentsOpenResultSchema.parse(await ipcRenderer.invoke(HOSTED_AGENTS_OPEN_CHANNEL));
+  },
+  localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
+  localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL, CatalogKind.parse(kind))),
+  listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
+    .max(InstalledDesktopHarnessSchema.options.length)
+    .parse(await ipcRenderer.invoke(INSTALLED_HARNESSES_CHANNEL)),
+  saveLocalCodexConnection: async (input) => {
+    const scope = DesktopLocalCodexConnectionRequestSchema.parse(input);
+    const result = DesktopLocalCodexConnectionResultSchema.parse(
+      await ipcRenderer.invoke(LOCAL_CODEX_CONNECTION_SAVE_CHANNEL, scope),
+    );
+    if (result.state === "saved" && (
+      result.instance.workspaceId !== scope.workspaceId ||
+      result.instance.environmentId !== scope.environmentId
+    )) {
+      throw new Error("Saved Codex connection belongs to a different workspace");
+    }
+    return result;
   },
   prepareCodexRuntime: async () => DesktopCodexRuntimePreparationSchema.parse(
     await ipcRenderer.invoke(CODEX_RUNTIME_PREPARE_CHANNEL),

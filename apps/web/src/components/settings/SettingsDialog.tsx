@@ -81,7 +81,6 @@ export function SettingsDialog({
         initialSection={initialSection}
         provider={providerSettingsAdapter(store)}
         isProviderVisible={isProviderVisible}
-        agentSetupAvailable={Boolean(harnessClient && harnessScope && harnessAccountId)}
         agentConnections={
           <>
             <div ref={mountHarnessSettings} />
