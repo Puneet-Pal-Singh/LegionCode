@@ -256,7 +256,6 @@ function ThreadComposer({
           setError(null);
         }}
         mode={configuration.mode}
-        compactPlanMode
         permissionEnvironment="local"
         availableModes={configurationOptions?.modes ?? []}
         onModeChange={

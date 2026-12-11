@@ -538,9 +538,9 @@ export function HeroComposer({
   showProjectChip?: boolean;
 }) {
   return (
-    <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full max-w-4xl items-center justify-center py-8">
+    <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full justify-center">
       <div className="min-w-0 w-full">
-        <h1 className="lc-composer-hero-heading mb-5 text-center text-3xl font-semibold tracking-tight text-zinc-100 sm:text-5xl">
+        <h1 className="lc-composer-hero-heading text-center">
           What should we build{projectName ? " in " : "?"}
           {projectName ? (
             <button
@@ -548,7 +548,7 @@ export function HeroComposer({
               onClick={onProjectClick}
               disabled={!onProjectClick || Boolean(projectUnavailableReason)}
               title={projectUnavailableReason}
-              className="inline-flex min-w-0 max-w-full items-center gap-2 text-zinc-400 underline decoration-zinc-700 decoration-dotted underline-offset-8 transition hover:text-zinc-100"
+              className="inline-flex min-w-0 max-w-full items-center gap-2 transition hover:text-zinc-100"
               aria-label={`Change project from ${projectName}`}
             >
               <span className="min-w-0 [overflow-wrap:anywhere]">{projectName}?</span>

@@ -145,7 +145,6 @@ export function DesktopHostedComposer({
       isHidden={hidden}
       viewActive={active}
       mode={draft.mode}
-      compactPlanMode
       availableModes={availableModes}
       onModeChange={locked || hidden ? undefined : (mode) => {
         if (availableModes.includes(mode)) onDraftChange({ mode });
