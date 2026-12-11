@@ -85,6 +85,29 @@ export function groupToolActivity(
   return segments;
 }
 
+type EditIndex = {
+  patch: string;
+  files: TurnDiffPayload["files"];
+  byPath: Map<string, TurnDiffPayload["files"][number]>;
+  sections?: Map<string, string>;
+};
+
+const editIndexes = new WeakMap<TurnDiffPayload, EditIndex>();
+
+function editIndex(diff: TurnDiffPayload): EditIndex {
+  const existing = editIndexes.get(diff);
+  if (existing && existing.patch === diff.patch && existing.files === diff.files) return existing;
+  const byPath: EditIndex["byPath"] = new Map();
+  for (const file of diff.files) {
+    // Preserve the first matching file, including matches on a previous name.
+    if (!byPath.has(file.path)) byPath.set(file.path, file);
+    if (file.previousPath && !byPath.has(file.previousPath)) byPath.set(file.previousPath, file);
+  }
+  const index = { patch: diff.patch, files: diff.files, byPath };
+  editIndexes.set(diff, index);
+  return index;
+}
+
 function enrichEditFromCanonicalTurnDiff(
   item: WorkflowItem,
   turnDiff: TurnDiffPayload | null,
@@ -97,34 +120,34 @@ function enrichEditFromCanonicalTurnDiff(
   ) {
     return item;
   }
-  const changedFile = turnDiff.files.find(
-    (candidate) =>
-      candidate.path === item.filePath ||
-      candidate.previousPath === item.filePath,
-  );
+  const index = editIndex(turnDiff);
+  const changedFile = index.byPath.get(item.filePath);
   if (!changedFile) return item;
 
   return {
     ...item,
-    diffPreview: extractFilePatch(turnDiff, changedFile.path),
+    diffPreview: extractFilePatch(index, changedFile.path),
     additions: item.additions ?? changedFile.additions,
     deletions: item.deletions ?? changedFile.deletions,
   };
 }
 
-function extractFilePatch(
-  turnDiff: TurnDiffPayload,
-  filePath: string,
-): string | null {
-  const sections = turnDiff.patch.split(/(?=^diff --git )/mu).filter(Boolean);
-  const section =
-    sections.find((candidate) => {
-      const header = candidate.split("\n", 1)[0] ?? "";
-      return (
-        header === `diff --git a/${filePath} b/${filePath}` ||
-        header.endsWith(` b/${filePath}`)
-      );
-    }) ?? (turnDiff.files.length === 1 ? turnDiff.patch : null);
+function extractFilePatch(index: EditIndex, filePath: string): string | null {
+  // Keep raw Git text for previews. The review pane's parsed hunks omit
+  // headers and cannot reproduce this representation.
+  if (!index.sections) {
+    index.sections = new Map();
+    for (const section of index.patch.split(/(?=^diff --git )/mu)) {
+      const header = section.split("\n", 1)[0] ?? "";
+      // A path containing spaces can itself contain " b/". Match the same
+      // header suffixes as the previous per-file search, in patch order.
+      for (let pos = header.indexOf(" b/"); pos >= 0; pos = header.indexOf(" b/", pos + 3)) {
+        const path = header.slice(pos + 3);
+        if (index.byPath.has(path) && !index.sections.has(path)) index.sections.set(path, section);
+      }
+    }
+  }
+  const section = index.sections.get(filePath) ?? (index.files.length === 1 ? index.patch : null);
   return section?.trim().slice(0, 16_000) || null;
 }
 
