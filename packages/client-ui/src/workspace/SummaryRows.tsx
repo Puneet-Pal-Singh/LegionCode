@@ -19,7 +19,7 @@ export function SummaryLoading({ label }: { label: string }) {
 }
 
 export const summaryRowClass =
-  "flex min-h-11 w-full min-w-0 items-center gap-3 py-1.5 text-left text-base text-neutral-200";
+  "-mx-2 flex min-h-11 w-[calc(100%+1rem)] min-w-0 items-center gap-3 px-2 py-1.5 text-left text-base text-neutral-200";
 export const summaryIconClass =
   "grid size-6 shrink-0 place-items-center text-neutral-400";
 export const summaryActionClass =
