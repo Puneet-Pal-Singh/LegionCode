@@ -697,7 +697,8 @@ async function readConversation(
       if (next.userMessage.type === "user_message" && !next.userMessage.content.harnessSelection) {
         const config = LocalTurnConfigurationSchema.safeParse(next.userMessage.content.configuration);
         if (config.success && config.data.contextAction) {
-          messages = applyContextAction(messages, config.data.contextAction, next.userMessage.content.text ?? "");
+          const prompt = next.userMessage.content.text;
+          messages = applyContextAction(messages, config.data.contextAction, typeof prompt === "string" ? prompt : "");
         }
       }
       if (next === current) return messages;
