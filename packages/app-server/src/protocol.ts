@@ -758,7 +758,14 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
 export type AppServerRequest = z.infer<typeof AppServerRequestSchema>;
 export type AppServerMethod = z.infer<typeof AppServerMethodSchema>;
 
-export const AppServerResultSchemas = {
+const subagentResults = {
+  "thread/subagentGraph": LocalSubagentGraphResultSchema,
+  "thread/subagentRequests": LocalSubagentRequestsResultSchema,
+  "turn/subagentLifecycleEvents": ReplayLifecycleEventsResponseSchema,
+  "turn/subagentLifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
+} as const;
+
+const serverResults = {
   "harness/connections/list": HarnessConnectionsListResponseSchema,
   "harness/opencode-go/quota": HarnessOpenCodeGoQuotaResponseSchema,
   "harness/setup": HarnessSetupResponseSchema,
@@ -801,11 +808,7 @@ export const AppServerResultSchemas = {
   "thread/input/remove": ThreadInputReceiptSchema,
   "thread/input/steer": ThreadInputReceiptSchema,
   "thread/input/start": ThreadInputReceiptSchema,
-  "thread/subagentGraph": LocalSubagentGraphResultSchema,
-  "thread/subagentRequests": LocalSubagentRequestsResultSchema,
   "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
-  "turn/subagentLifecycleEvents": ReplayLifecycleEventsResponseSchema,
-  "turn/subagentLifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/diff": GetTurnDiffResponseSchema,
   "turn/approval": LifecycleEventSchema,
@@ -865,6 +868,11 @@ export const AppServerResultSchemas = {
   "provider/select": z.object({ selection: ProviderSelectionSchema }).strict(),
   "provider/clear": z.object({ selection: z.null() }).strict(),
 } as const;
+
+export const AppServerResultSchemas: typeof serverResults & typeof subagentResults = {
+  ...serverResults,
+  ...subagentResults,
+};
 
 export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("harness/connections/list", AppServerResultSchemas["harness/connections/list"]),

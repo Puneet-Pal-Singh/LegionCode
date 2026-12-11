@@ -30,6 +30,7 @@ export function createLocalNativeProviderPorts(options: {
   >;
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
+  readonly attachedSourcesOnly?: boolean;
   readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
   readonly maxSteps?: number;
   readonly budget?: KernelAgenticProviderOptions["budget"];
@@ -73,6 +74,7 @@ export function createLocalNativeProviderPorts(options: {
   if (!options.execution) {
     const registry = getCodingCoreToolRegistry();
     for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
+      if (options.attachedSourcesOnly && id !== "read_file") continue;
       const tool = registry[id];
       if (!tool) throw new Error("Registered local read tool is unavailable");
       tools[id] = tool;

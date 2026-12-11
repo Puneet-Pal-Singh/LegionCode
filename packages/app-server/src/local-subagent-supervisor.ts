@@ -107,6 +107,7 @@ export function createSubagentSupervisor(options: Options) {
         awaitPreparationQuiescence: async () => true,
         createReadExecutionService: (_, bound) => createNativeReadExecutionService({
           attempt: scopeOf(child), binding: bound, readFile: options.readFile,
+          async listDirectory() { throw new Error("Subagents can only read the attached source files."); },
         }),
         async createKernelPorts(_, _bound, childSignal) {
           const workspaceManifests = new MemoryWorkspaceManifestRepository();
@@ -117,6 +118,8 @@ export function createSubagentSupervisor(options: Options) {
           return {
             ...createLocalNativeProviderPorts({
               admission: child, messages: [{ role: "user", content: prompt }], signal: childSignal, gateway, maxSteps: 6,
+              metadata: options.configuration.reasoningEffort ? { reasoningEffort: options.configuration.reasoningEffort } : undefined,
+              attachedSourcesOnly: true,
             }),
             workspaceManifests, approvals: options.approvals, toolAuthorization: options.toolAuthorization,
           };
