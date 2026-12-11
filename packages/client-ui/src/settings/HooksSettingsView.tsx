@@ -12,17 +12,19 @@ interface Props {
   client?: HookDefinitionsClient;
   audits?: readonly HookSettingsAuditReadModel[];
   unavailableReason?: string;
+  location?: "hosted" | "local";
 }
 
-export function HooksSettingsView({ client, workspaceId, audits, unavailableReason }: Props) {
+export function HooksSettingsView({ client, workspaceId, audits, unavailableReason, location = "hosted" }: Props) {
   if (!client || !workspaceId) return <p className="text-sm text-zinc-400">
-    {unavailableReason ?? "Select a cloud workspace to manage its hooks."}
+    {unavailableReason ?? (location === "local" ? "Open a local repository to manage hooks." : "Select a cloud workspace to manage its hooks.")}
   </p>;
-  return <WorkspaceHooks key={workspaceId} client={client} workspaceId={workspaceId} audits={audits} />;
+  return <WorkspaceHooks key={workspaceId} client={client} workspaceId={workspaceId} audits={audits} location={location} />;
 }
 
-function WorkspaceHooks({ client, workspaceId, audits }: {
+function WorkspaceHooks({ client, workspaceId, audits, location }: {
   client: HookDefinitionsClient; workspaceId: string; audits?: readonly HookSettingsAuditReadModel[];
+  location: "hosted" | "local";
 }) {
   const [rows, setRows] = useState<HookDefinition[]>([]);
   const [editing, setEditing] = useState<HookDefinition | HookDefinition["eventName"] | null>(null);
@@ -66,7 +68,12 @@ function WorkspaceHooks({ client, workspaceId, audits }: {
 
   const locked = !!busy || !!editing;
   return <section className="space-y-5 text-sm" aria-busy={!!busy}>
-    <p className="leading-6 text-zinc-400">Record activity during hosted Build turns in this workspace. Observers report timing and failures in the conversation. They can’t run scripts or grant approvals.</p>
+    <p className="leading-6 text-zinc-400">
+      {location === "local"
+        ? "Record activity during LegionCode’s local Build turns in this repository."
+        : "Record activity during hosted Build turns in this workspace."}{" "}
+      Observers report timing and failures in the conversation. They can’t run scripts or grant approvals.
+    </p>
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="mr-auto font-medium">{loaded ? rows.filter(row => row.enabled).length + " enabled" : "Workspace hooks"}</h3>
       <button type="button" aria-label="Refresh hooks" className={hookButton} disabled={locked}
@@ -125,7 +132,12 @@ function WorkspaceHooks({ client, workspaceId, audits }: {
         </li>;
       })}
     </ul>}
-    <p className="text-xs leading-5 text-zinc-500">Changes apply on the next turn. To capture checkpoints with Entire, open Hooks in a local Desktop repository.</p>
+    <p className="text-xs leading-5 text-zinc-500">
+      Changes apply on the next turn.{" "}
+      {location === "local"
+        ? "Observers work independently of Entire and stay on this device."
+        : "To capture checkpoints with Entire, open Hooks in a local Desktop repository."}
+    </p>
   </section>;
 }
 

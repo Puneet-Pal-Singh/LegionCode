@@ -1,5 +1,7 @@
-import { Check, CircleStop, Clipboard, GitBranch, MessageSquareText, RotateCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, Check, CircleStop, Clipboard, GitBranch, MessageSquareText, RotateCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HooksSettingsView } from "@legioncode/client-ui";
+import { HookDefinitionSchema, type HookDefinitionsClient } from "@legioncode/sdk";
 import { WorkspaceIdSchema } from "@repo/platform-protocol";
 import type { EntireCommand, EntireStatus } from "../../shared/entire-connector";
 
@@ -11,15 +13,53 @@ const statusText = {
   changed: "Needs attention", unavailable: "Unavailable",
 };
 
-export function DesktopEntireSettings({ scope }: { scope: { workspaceId: string; grantedAt: string } | null }) {
+type LocalScope = { workspaceId: string; grantedAt: string };
+
+export function DesktopEntireSettings({ scope }: { scope: LocalScope | null }) {
+  const [showObservers, setShowObservers] = useState(false);
+  if (!scope) return <p className="text-sm text-zinc-400">Open a local Git repository to manage hooks.</p>;
+  return (
+    <div className="space-y-5">
+      <div className="lc-segmented" role="group" aria-label="Local hooks">
+        <button type="button" aria-pressed={!showObservers} onClick={() => setShowObservers(false)}>
+          <GitBranch size={15} aria-hidden="true" />Entire
+        </button>
+        <button type="button" aria-pressed={showObservers} onClick={() => setShowObservers(true)}>
+          <Activity size={15} aria-hidden="true" />Workspace observers
+        </button>
+      </div>
+      <div hidden={showObservers}><EntireCheckpoints {...scope} /></div>
+      <div hidden={!showObservers}><LocalObservers {...scope} /></div>
+    </div>
+  );
+}
+
+function LocalObservers({ workspaceId, grantedAt }: LocalScope) {
+  const client = useMemo<HookDefinitionsClient>(() => {
+    const grant = () => ({ workspaceId: WorkspaceIdSchema.parse(workspaceId), grantedAt });
+    return {
+      async list() {
+        return HookDefinitionSchema.array().parse(await window.desktop.localHooks({ ...grant(), operation: "list" }));
+      },
+      async update(_, definition) {
+        const rows = await window.desktop.localHooks({ ...grant(), operation: "update", definition });
+        return HookDefinitionSchema.parse(rows.find(row => row.handlerId === definition.handlerId));
+      },
+      async delete(_, handlerId) {
+        await window.desktop.localHooks({ ...grant(), operation: "delete", handlerId });
+      },
+    };
+  }, [workspaceId, grantedAt]);
+  return <HooksSettingsView client={client} workspaceId={workspaceId} location="local" />;
+}
+
+function EntireCheckpoints({ workspaceId, grantedAt }: LocalScope) {
   const [status, setStatus] = useState<EntireStatus>();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const version = useRef(0);
-  const workspaceId = scope?.workspaceId;
-  const grantedAt = scope?.grantedAt;
   const run = useCallback(async (operation: EntireCommand["operation"]) => {
     if (!workspaceId || !grantedAt) return;
     const current = ++version.current;
@@ -44,7 +84,6 @@ export function DesktopEntireSettings({ scope }: { scope: { workspaceId: string;
     return () => { version.current++; };
   }, [run]);
 
-  if (!scope) return <p className="text-sm text-zinc-400">Open a local Git repository to connect Entire.</p>;
   const connected = status === "connected";
   const command = status === "changed" ? reconnect : setup;
   return (
