@@ -1,0 +1,97 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { SettingsSwitch } from "@legioncode/client-ui";
+import type { AppServerClient } from "@legioncode/sdk";
+import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
+
+type Params = Parameters<AppServerClient["workspaceSkills"]>[0];
+type Result = Awaited<ReturnType<AppServerClient["workspaceSkills"]>>;
+type Scope = Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">;
+
+export function DesktopSkillsSettings({ client, workspace }: {
+  client: AppServerClient | null;
+  workspace: Scope | null;
+}) {
+  if (!client || !workspace) return <p role="status">Open a local workspace to manage skills.</p>;
+  return <SkillList key={workspace.workspaceId + workspace.grantedAt} client={client}
+    workspaceId={workspace.workspaceId} grantedAt={workspace.grantedAt} />;
+}
+
+function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServerClient }) {
+  const [result, setResult] = useState<Result>();
+  const [query, setQuery] = useState("");
+  const [preview, setPreview] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const revision = useRef(0);
+  const request = useCallback(async (params: Params) => {
+    const id = ++revision.current;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await client.workspaceSkills(params);
+      if (revision.current !== id) return;
+      setResult(next);
+      setPreview(params.action === "preview" ? params.name : "");
+    } catch {
+      if (revision.current === id) setError(params.action === "set"
+        ? "Could not save this change. Reload to check the current setting."
+        : "Could not read skills. Check workspace access and try again.");
+    } finally {
+      if (revision.current === id) setBusy(false);
+    }
+  }, [client]);
+  const reload = useCallback(() => request({ action: "list", workspaceId, grantedAt }),
+    [request, workspaceId, grantedAt]);
+  useEffect(() => {
+    void reload();
+    return () => { revision.current++; };
+  }, [reload]);
+
+  const visible = result?.skills.filter(skill =>
+    [skill.name, skill.description, skill.scope, skill.source].some(value =>
+      value.toLowerCase().includes(query.trim().toLowerCase().replace(/^\$/, ""))));
+  return (
+    <section aria-label="Local skills" aria-busy={busy} className="space-y-4 text-sm text-zinc-300">
+      <p>Type <code>$</code> in chat to choose a skill. Enabled skills can also match your request automatically.
+        Changes apply to new turns in this workspace. Project skills take priority over personal skills.</p>
+      <div className="flex gap-3">
+        <input type="search" aria-label="Search skills" placeholder="Search skills or sources"
+          className="min-w-0 flex-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2"
+          value={query} onChange={event => setQuery(event.target.value)} />
+        <button type="button" disabled={busy} onClick={() => void request({ action: "list", workspaceId, grantedAt, refresh: true })}
+          className="rounded-lg border border-white/10 px-3 hover:bg-white/5 disabled:opacity-50">Reload</button>
+      </div>
+      {busy && <p role="status">Loading skills…</p>}
+      {error && <p role="alert" className="text-amber-300">{error}</p>}
+      {result?.incomplete && <p role="status">Some folders were invalid, unreadable or exceeded scan limits.</p>}
+      {result && !result.skills.length && <p>No skills found. Add a folder containing SKILL.md under
+        <code> .agents/skills</code> in your project or home directory, then reload.</p>}
+      {Boolean(result?.skills.length) && !visible?.length && <p>No matching skills.</p>}
+      <ul className="divide-y divide-white/10">
+        {visible?.map(skill => {
+          const expanded = preview === skill.name;
+          const target = { workspaceId, grantedAt, name: skill.name };
+          return (
+            <li key={skill.name} className="space-y-2 py-4">
+              <div className="flex items-center gap-3">
+                <h3 className="min-w-0 flex-1 break-all font-medium text-white">${skill.name}</h3>
+                <SettingsSwitch checked={skill.enabled} disabled={busy} label={"Enable " + skill.name}
+                  onCheckedChange={enabled => void request({ ...target, action: "set", enabled })} />
+              </div>
+              <p className="text-xs text-zinc-400">{skill.scope} · {skill.source}{!skill.implicit && " · Explicit only"}</p>
+              <p className="break-words">{skill.description}</p>
+              <button type="button" aria-expanded={expanded} disabled={busy}
+                className="text-blue-300 hover:underline"
+                onClick={() => expanded ? setPreview("") : void request({ ...target, action: "preview" })}>
+                {expanded ? "Close preview" : "Preview instructions"}
+              </button>
+              {expanded && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/20 p-3 text-xs">
+                {result?.preview}
+              </pre>}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}

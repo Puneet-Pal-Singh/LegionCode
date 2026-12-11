@@ -4,7 +4,7 @@ import { z } from "zod";
 export const SkillName = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
 const scope = LocalWorkspaceGrantSchema.pick({ workspaceId: true, grantedAt: true });
 export const LocalSkillsParamsSchema = z.discriminatedUnion("action", [
-  scope.extend({ action: z.literal("list") }).strict(),
+  scope.extend({ action: z.literal("list"), refresh: z.boolean().optional() }).strict(),
   scope.extend({ action: z.literal("preview"), name: SkillName }).strict(),
   scope.extend({ action: z.literal("set"), name: SkillName, enabled: z.boolean() }).strict(),
 ]);

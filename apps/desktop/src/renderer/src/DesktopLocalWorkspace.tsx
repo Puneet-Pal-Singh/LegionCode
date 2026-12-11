@@ -1273,6 +1273,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
           }}
           client={appServerClient}
           ready={sdkReady}
+          skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
           harnessScope={harnessScope}
           build={build}
         />
