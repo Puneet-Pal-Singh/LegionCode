@@ -186,7 +186,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
             <li
               key={item.itemId}
               aria-busy={pending?.itemId === item.itemId}
-              className="relative flex min-h-[44px] min-w-0 items-center gap-[8px] border-b border-white/[0.06] px-1 py-[6px] last:border-b-0"
+              className="relative flex min-h-[44px] min-w-0 items-center gap-[8px] px-1 py-1.5"
             >
               {editing?.itemId === item.itemId ? (
                 <div className="flex min-w-0 flex-1 flex-col gap-2 py-1">
@@ -218,7 +218,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                       ref={editInputRef}
                       aria-label="Edit queued follow-up"
                       disabled={mutationsDisabled}
-                      className="min-h-9 min-w-0 flex-1 resize-y rounded-lg border border-zinc-700 bg-zinc-900/80 p-2 text-xs text-zinc-100 outline-none focus-visible:border-zinc-500 focus-visible:ring-1 focus-visible:ring-zinc-500"
+                      className="ui-input min-h-9 min-w-0 flex-1 resize-y p-2 text-sm outline-none"
                       value={editing.draft}
                       maxLength={100000}
                       onKeyDown={(event) => {
@@ -255,7 +255,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                 </div>
               ) : (
                 <>
-                  <span className="text-zinc-500"><QueueIcon /></span>
+                  <span className="text-[var(--lc-color-text-tertiary)]"><QueueIcon /></span>
                   {image ? (
                     imageSource ? (
                       <img
@@ -277,7 +277,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                   ) : null}
                   <div className="min-w-0 flex-1 py-0.5">
                     <p
-                      className="truncate text-[13px] leading-5 text-zinc-100"
+                      className="truncate text-base leading-5"
                       title={item.text || image?.name || "Image follow-up"}
                     >
                       {item.text || image?.name || "Image follow-up"}
