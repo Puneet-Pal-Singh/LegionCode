@@ -34,11 +34,16 @@ function age(agent: Subagent, now: number) {
   const date = live ? agent.started : agent.ended ?? agent.started;
   if (!date) return null;
   const seconds = Math.max(0, Math.floor((now - Date.parse(date)) / 1000));
-  const elapsed = seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m" :
-    seconds < 86400 ? Math.floor(seconds / 3600) + "h" : seconds < 604800 ? Math.floor(seconds / 86400) + "d" :
-    Math.floor(seconds / 604800) + "w";
+  if (!Number.isFinite(seconds)) return null;
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const elapsed = hours ? hours + "h " + minutes % 60 + "m" :
+    minutes ? minutes + "m " + seconds % 60 + "s" : seconds + "s";
+  const relative = seconds < 60 ? "just now" : minutes < 60 ? minutes + "m ago" :
+    hours < 24 ? hours + "h ago" : hours < 168 ? Math.floor(hours / 24) + "d ago" :
+    Math.floor(hours / 168) + "w ago";
   return <time className="ml-auto shrink-0 text-xs tabular-nums text-zinc-500" dateTime={date}
-    title={new Date(date).toLocaleString()}>{live ? elapsed : seconds < 60 ? "just now" : elapsed + " ago"}</time>;
+    title={new Date(date).toLocaleString()}>{live ? elapsed : relative}</time>;
 }
 
 function Conversation({ agent, visible }: { agent: Subagent; visible: boolean }) {

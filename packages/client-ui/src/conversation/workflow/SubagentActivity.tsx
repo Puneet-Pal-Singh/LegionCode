@@ -60,7 +60,7 @@ export function SubagentActivity({ agents }: { agents: readonly Subagent[] }) {
         className="flex min-h-6 max-w-full items-center gap-1 rounded py-0.5 text-left hover:text-zinc-200 focus-visible:outline-2"
         title={summary} onClick={() => setExpanded(!expanded)}>
         <AgentMarks agents={agents} limit={3} />
-        <span className="ml-1 min-w-0 truncate" role="status">{summary}</span>
+        <span className="ml-1 line-clamp-2 min-w-0 [overflow-wrap:anywhere]" role="status">{summary}</span>
         {expanded ? <ChevronDown size={14} className="shrink-0" /> : <ChevronRight size={14} className="shrink-0" />}
       </button>
       <div id={id} hidden={!expanded} className="ml-2 mt-2 border-l border-[var(--lc-color-border)] pl-4">
