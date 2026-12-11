@@ -44,19 +44,31 @@ export class LiveHookSession {
       return;
     }
     const observation = describe(event);
-    if (observation) await this.port.observe(this.input(event.eventId), observation);
+    if (observation) {
+      await this.port.observe(this.input(event.eventId, observation.eventName), observation);
+    }
   }
 
   async stop(status: "completed" | "failed" | "interrupted", output: string): Promise<void> {
     if (!this.started) return;
-    // Cleanup must be allowed to finish even when the model was interrupted.
-    await this.port.observe?.({ ...this.input(this.lastEventId), signal: undefined }, {
+    await this.port.observe?.(this.input(this.lastEventId, "Stop"), {
       eventName: "Stop", status, output, changedFiles: this.changedFiles,
     });
   }
 
-  private input(triggerEventId: EventId): RuntimeHookTriggerInput {
-    return { ...this.scope, auditAppender: this.auditAppender, triggerEventId };
+  private input(
+    triggerEventId: EventId,
+    eventName?: RuntimeHookObservation["eventName"],
+  ): RuntimeHookTriggerInput {
+    // Interruption aborts model execution before the runtime settles open work.
+    // Outcome observers still run under their own handler timeouts.
+    const settling = eventName === "PostToolUse" || eventName === "PostCompact" || eventName === "Stop";
+    return {
+      ...this.scope,
+      signal: settling ? undefined : this.scope.signal,
+      auditAppender: this.auditAppender,
+      triggerEventId,
+    };
   }
 }
 
