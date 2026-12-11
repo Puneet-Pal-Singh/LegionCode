@@ -92,7 +92,7 @@ export function DesktopComposer(props: DesktopComposerProps) {
   if (!draft) throw new Error("Desktop composer requires its scoped draft binding.");
   return (
     <ThreadComposer
-      key={props.workspaceId && props.threadId ? `${props.workspaceId}:${props.threadId}` : "unbound-composer"}
+      key={JSON.stringify([props.workspaceId, props.grantedAt, props.threadId])}
       {...props}
       draft={draft}
     />

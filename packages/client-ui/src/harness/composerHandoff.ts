@@ -10,18 +10,24 @@ export const ComposerSnapshot = createContext<() => ComposerHandoff | undefined>
 export function useComposerSnapshot(sessionId: string, text: string, enabled: boolean, change: (value: string) => void) {
   // Each mount and session owns its own slot. A result may arrive after a
   // navigation, a send, or an edit. Never write into a replacement composer.
-  const slot = useMemo<{ current?: ComposerHandoff }>(() => ({}), [sessionId]);
+  const owner = useMemo(() => ({ sessionId, text, enabled }), [sessionId, text, enabled]);
+  const slot = useMemo<{ owner: typeof owner; write?: typeof change }>(() => ({ owner }), [owner]);
   useLayoutEffect(() => {
-    if (!enabled) return;
-    slot.current = {
-      text,
+    if (!slot.owner.enabled) return;
+    slot.write = change;
+    return () => { delete slot.write; };
+  }, [slot, change]);
+  return useMemo(() => (): ComposerHandoff | undefined => {
+    if (!slot.write) return undefined;
+    return {
+      text: slot.owner.text,
       append(proposal) {
-        if (slot.current?.text !== text || !proposal.trim()) return false;
-        change(text ? text + "\n\n" + proposal : proposal);
+        const write = slot.write;
+        if (!write || !proposal.trim()) return false;
+        const original = slot.owner.text;
+        write(original ? original + "\n\n" + proposal : proposal);
         return true;
       },
     };
-    return () => { delete slot.current; };
-  }, [slot, enabled, text, change]);
-  return useMemo(() => () => slot.current, [slot]);
+  }, [slot]);
 }
