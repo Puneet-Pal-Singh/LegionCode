@@ -20,7 +20,7 @@ import {
 import { ChatComposerPlusMenu, type OpenToolSettings } from "./ChatComposerPlusMenu.js";
 import {
   applyFileMention,
-  filterFileMentionCandidates,
+  createFileMentionSearch,
   findActiveFileMention,
   getPreferredMentionPath,
 } from "./fileMentions.js";
@@ -244,14 +244,6 @@ function ChatInputBarView({
   const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
   const effectivePlaceholder =
     placeholder ?? (isPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
-  const suggestionEntries = useMemo(
-    () =>
-      repoTree.map((entry) => ({
-        path: entry.path,
-        type: entry.type,
-      })),
-    [repoTree],
-  );
   const resolvedCursorPosition =
     cursorPosition > 0 ? cursorPosition : input.length;
   const activeMention = useMemo(
@@ -262,28 +254,25 @@ function ChatInputBarView({
     ? `${activeMention.start}:${activeMention.end}:${activeMention.query}`
     : null;
   const filePickerListId = `chat-input-file-picker-${sessionId}`;
-  const suggestedFiles = useMemo(
-    () =>
-      activeMention
-        ? filterFileMentionCandidates(
-            suggestionEntries.map((entry) => entry.path),
-            activeMention.query,
-          )
-        : [],
-    [activeMention, suggestionEntries],
-  );
-  const suggestedEntries = useMemo(
-    () =>
-      suggestedFiles
-        .map((path) => suggestionEntries.find((entry) => entry.path === path))
-        .filter(
-          (entry): entry is { path: string; type: string } =>
-            entry !== undefined,
-        ),
-    [suggestedFiles, suggestionEntries],
-  );
   const shouldShowFilePicker =
     activeMention !== null && dismissedMentionKey !== activeMentionKey;
+  const searching = shouldShowFilePicker && !isHidden;
+  const suggestions = useMemo(() => {
+    if (!searching) return null;
+    const entries = new Map<string, (typeof repoTree)[number]>();
+    const paths = repoTree.map(entry => {
+      if (!entries.has(entry.path)) entries.set(entry.path, entry);
+      return entry.path;
+    });
+    return { entries, paths, search: createFileMentionSearch(paths) };
+  }, [repoTree, searching]);
+  const suggestedFiles = useMemo(
+    () => suggestions?.search(activeMention?.query ?? "") ?? [],
+    [suggestions, activeMention?.query],
+  );
+  const suggestedEntries = suggestions
+    ? suggestedFiles.map(path => suggestions.entries.get(path)!)
+    : [];
   useEffect(() => { onFileMentionQueryChange?.(!isHidden && shouldShowFilePicker ? activeMention?.query ?? null : null); }, [isHidden, shouldShowFilePicker, activeMention?.query, onFileMentionQueryChange]);
   const canCompactContext =
     Boolean(onCompact) &&
@@ -507,7 +496,7 @@ function ChatInputBarView({
 
     const insertedPath = getPreferredMentionPath(
       filePath,
-      suggestionEntries.map((entry) => entry.path),
+      suggestions?.paths ?? [],
     );
     const { nextValue, nextCaret } = applyFileMention(
       input,
