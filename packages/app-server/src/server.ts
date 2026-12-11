@@ -1,3 +1,4 @@
+import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
@@ -64,6 +65,7 @@ import type { LocalProviderService, ProviderConfiguration } from "./local-provid
 import type { EditArtifactDiffResponse, PromptArtifactReviewSource } from "@repo/shared-types";
 
 export type AppServerComposition = {
+  localSkills?: (params: LocalSkillsParams) => Promise<LocalSkillsResult>;
   harnessOperations?: HarnessOperations;
   environment: "local" | "hosted";
   serverId: string;
@@ -696,6 +698,12 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Grant-scoped workspace reads are unavailable");
       }
       return composition.localWorkspaceFilesService.listFiles(request.params);
+    }
+    case "workspace/skills": {
+      if (composition.environment !== "local" || !composition.localSkills) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local skills are unavailable", undefined, false);
+      }
+      return composition.localSkills(request.params);
     }
     case "workspace/fileMentions": {
       if (composition.environment !== "local" || !composition.localWorkspaceFilesService?.fileMentions) {
