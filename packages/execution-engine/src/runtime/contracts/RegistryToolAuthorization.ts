@@ -26,6 +26,7 @@ import {
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
 import type { RiskyActionCategory } from "@repo/shared-types";
+import { WEB_SEARCH_ENDPOINT } from "../tools/WebSearchTool.js";
 
 const READ_ONLY_RUN_MODES = new Set<RunMode>(["ask", "review", "plan"]);
 
@@ -70,9 +71,9 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
-    const mcp = resolved.definition.id === "mcp_call";
-    if (mcp && decision.effect !== "ask") {
-      return reject("tool_policy_denied", "MCP requires explicit approval.");
+    const singleUse = resolved.definition.id === "mcp_call" || resolved.definition.id === "web_search";
+    if (singleUse && decision.effect !== "ask") {
+      return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
     }
     if (decision.effect === "allow") {
       return { status: "authorized", toolCall: resolved.toolCall };
@@ -85,7 +86,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     );
     if (
       decision.effect === "ask" &&
-      !mcp && this.grants &&
+      !singleUse && this.grants &&
       (isGitHubPrReadTool(resolved.definition.id)
         ? hasAuthenticatedGrantIdentity(
             input.run,
@@ -105,7 +106,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       resolved,
       input,
       matcherKey,
-      !mcp && this.grants !== undefined &&
+      !singleUse && this.grants !== undefined &&
         (!isGitHubPrReadTool(resolved.definition.id) ||
           hasAuthenticatedGrantIdentity(
             input.run,
@@ -161,6 +162,7 @@ function resolveWorkflowFamily(
   definition: ToolDefinition,
 ): LifecycleToolFamily {
   if (definition.id === "mcp_call") return "mcp";
+  if (definition.id === "web_search") return "web";
   if (definition.evidenceKinds.includes("file_edit")) return "edit";
   if (definition.evidenceKinds.includes("file_search")) return "search";
   if (definition.evidenceKinds.includes("file_read")) return "read";
@@ -185,6 +187,7 @@ function buildSafeInputSummary(
   }
   const family = resolveWorkflowFamily(definition);
   const record = input as Record<string, unknown>;
+  if (definition.id === "web_search") return { inputSummary: String(record.query) };
   if (definition.id === "mcp_call") {
     return { inputSummary: `${record.server} / ${record.tool}` };
   }
@@ -230,9 +233,7 @@ function mapAskDecision(
     request: {
       approvalId: createApprovalId(toolCall.toolCallId),
       itemId: createApprovalItemId(toolCall.toolCallId),
-      question: definition.id === "mcp_call"
-        ? `${decision.approval.prompt}\n${JSON.stringify(toolCall.input)}`
-        : decision.approval.prompt,
+      question: approvalQuestion(definition, toolCall.input, decision.approval.prompt),
       options: [
         {
           id: "approve",
@@ -269,6 +270,13 @@ function mapAskDecision(
       },
     },
   };
+}
+
+function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (definition.id === "web_search") {
+    return `Send this search query to Exa (${new URL(WEB_SEARCH_ENDPOINT).hostname})?\n${JSON.stringify(input.query)}`;
+  }
+  return definition.id === "mcp_call" ? `${prompt}\n${JSON.stringify(input)}` : prompt;
 }
 
 function resolveApprovalCategory(
@@ -404,7 +412,7 @@ function buildPermissionRequest(
     case "network":
       return {
         domain,
-        url: buildNetworkUrl(input, subject),
+        url: definition.id === "web_search" ? WEB_SEARCH_ENDPOINT : buildNetworkUrl(input, subject),
         operation: "fetch",
       };
     case "git":

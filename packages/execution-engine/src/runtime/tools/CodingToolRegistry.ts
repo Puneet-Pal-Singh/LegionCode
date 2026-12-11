@@ -1,4 +1,5 @@
 import { mcpCallDefinition, type McpCall } from "./McpCallTool.js";
+import { webSearchDefinition, type WebSearchInput } from "./WebSearchTool.js";
 import {
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   RUN_EXECUTABLE_TOOL_DEFINITION,
@@ -67,6 +68,7 @@ export const ToolBackendCapabilitySchema = z.enum([
   "filesystem_write",
   "single_executable_nofork",
   "mcp",
+  "web_search",
   "shell",
   "git",
   "network",
@@ -449,6 +451,7 @@ export const CODING_TOOL_IDS = [
   "bash",
   "run_executable",
   "mcp_call",
+  "web_search",
   "git_stage",
   "git_commit",
   "git_push",
@@ -486,6 +489,7 @@ export type CodingToolInputByName = {
   format_file: z.infer<typeof FORMAT_FILE_TOOL_INPUT_SCHEMA>;
   bash: z.infer<typeof BASH_TOOL_INPUT_SCHEMA>;
   mcp_call: McpCall;
+  web_search: WebSearchInput;
   run_executable: z.infer<typeof RUN_EXECUTABLE_TOOL_INPUT_SCHEMA>;
   git_stage: z.infer<typeof GIT_STAGE_TOOL_INPUT_SCHEMA>;
   git_commit: z.infer<typeof GIT_COMMIT_TOOL_INPUT_SCHEMA>;
@@ -979,6 +983,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     route: { plugin: "filesystem", action: "format_file" },
   }),
   createRoutedToolDefinition(mcpCallDefinition),
+  createRoutedToolDefinition(webSearchDefinition),
   createRoutedToolDefinition(RUN_EXECUTABLE_TOOL_DEFINITION),
   createRoutedToolDefinition({
     id: "bash",
@@ -1281,7 +1286,7 @@ export class CodingToolRegistry {
     const registry: Record<string, CoreTool> = {};
     for (const tool of this.definitionsById.values()) {
       if (
-        (tool.id === "mcp_call" || tool.requiredBackendCapabilities.includes("single_executable_nofork")) &&
+        (tool.route.plugin === "internal" || tool.requiredBackendCapabilities.includes("single_executable_nofork")) &&
         !tool.requiredBackendCapabilities.every((required) =>
           backendCapabilities.includes(required),
         )
@@ -1304,11 +1309,11 @@ export function getCodingToolDefinition(id: string): ToolDefinition | null {
   return codingToolRegistry.getDefinition(id);
 }
 
-// Ambient catalogs (including cloud manifests) must never advertise a private
-// Desktop integration. Captured turns opt in through their backend capabilities.
+// Internal tools need a concrete backend. A network grant alone cannot
+// advertise web search or expose the user's private Desktop MCP catalog.
 export function getCodingToolDefinitions(capabilities: readonly ToolBackendCapability[] = []): ToolDefinition[] {
   return codingToolRegistry.listDefinitions().filter(tool =>
-    tool.id !== "mcp_call" || tool.requiredBackendCapabilities.every(required => capabilities.includes(required)),
+    tool.route.plugin !== "internal" || tool.requiredBackendCapabilities.every(required => capabilities.includes(required)),
   );
 }
 
@@ -1328,9 +1333,8 @@ export function isCodingToolId(value: string): value is CodingToolId {
 }
 
 export function isMutatingCodingToolId(toolName: string): boolean {
-  return (
-    getCodingToolDefinition(toolName)?.permission.mode === "approval_required"
-  );
+  const tool = getCodingToolDefinition(toolName);
+  return tool?.permission.mode === "approval_required" && tool.parallelism !== "parallel_safe";
 }
 
 export function getCodingToolRoute(toolName: string): ToolGatewayRoute | null {

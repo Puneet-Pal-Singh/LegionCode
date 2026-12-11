@@ -133,6 +133,14 @@ const TOOL_PRESENTERS: Record<
   format_file: (input) =>
     presentFormatFile(validateToolPresentationInput("format_file", input)),
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
+  web_search: (input) => {
+    const { query } = validateToolPresentationInput("web_search", input);
+    return {
+      description: `Search the web for “${query}”`,
+      displayText: `Searching the web for “${query}”`,
+      summary: `Web search · ${query}`,
+    };
+  },
   mcp_call: (input) => {
     const { server, tool } = validateToolPresentationInput("mcp_call", input);
     const target = `${server} / ${tool}`;
