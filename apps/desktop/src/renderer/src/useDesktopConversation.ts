@@ -30,6 +30,7 @@ export function useDesktopConversation(
   admissionConfirmed.current = onAdmissionConfirmed;
   const lifecycleClient = useMemo(() => createAppServerLifecycleClient(client), [client]);
   const [admissions, setAdmissions] = useState<TurnAdmission[]>([]);
+  const [admittedTurnId, setAdmittedTurnId] = useState<TurnAdmission["turn"]["id"] | null>(null);
   const [body, setBody] = useState<Pick<DesktopHistoryWindow, "messages" | "window">>({ messages: [], window: null });
   const [messagesContinuation, setMessagesContinuation] = useState<LocalThreadHistoryMessagesContinuation | null>(null);
   const [navigation, setNavigation] = useState({ key: 0, intent: "latest" as "earlier" | "newer" | "latest" });
@@ -79,6 +80,7 @@ export function useDesktopConversation(
     setLoading(enabled);
     setHistoryError(null);
     setReplayError(null);
+    if (!scopeMatches || !enabled) setAdmittedTurnId(null);
     if (!scopeMatches) {
       setInitialReadSettled(false);
       setError(null);
@@ -133,11 +135,13 @@ export function useDesktopConversation(
         Object.entries(current).filter(([turnId]) => visibleTurnIds.has(turnId)),
       ));
       setAdmissions(history);
+      setAdmittedTurnId(null);
       setHistoryReady(true);
       setInitialReadSettled(true);
       setLoading(false);
     })().catch((error: unknown) => {
       if (controller.signal.aborted) return;
+      setAdmittedTurnId(null);
       setHistoryError(error instanceof Error ? error.message : "Saved local conversation could not be loaded.");
       setInitialReadSettled(true);
       setLoading(false);
@@ -147,8 +151,11 @@ export function useDesktopConversation(
 
   const latest = enabled && scopeMatches ? admissions.at(-1) ?? null : null;
   const followsLatest = Boolean(enabled && scopeMatches && latestPage && nextCursor === null && !body.window?.hasLater);
-  const active = useConversationTurnLifecycle(latest?.turn.id, followsLatest, lifecycleClient);
-  const activeProjection = followsLatest && active.isReplayReady ? active.projection : null;
+  // Follow the confirmed turn while the saved page reloads. Render its events
+  // only when the page independently confirms the same latest turn.
+  const active = useConversationTurnLifecycle(admittedTurnId ?? latest?.turn.id, followsLatest, lifecycleClient);
+  const activeProjection = followsLatest && active.isReplayReady && active.projection?.turnId === latest?.turn.id
+    ? active.projection : null;
   const projections = useMemo(
     () => mergeLifecycleProjections(replayedProjections, {}, activeProjection),
     [replayedProjections, activeProjection],
@@ -161,7 +168,12 @@ export function useDesktopConversation(
   useEffect(() => {
     if (!enabled || !scopeMatches) return;
     const controller = new AbortController();
-    const history = admissions.filter((item) => !followsLatest || item.turn.id !== latest?.turn.id);
+    const history = admissions.filter((item) => {
+      if (followsLatest && item.turn.id === latest?.turn.id) return false;
+      const saved = replayedProjections[item.turn.id];
+      return !saved?.terminal || saved.runtimeAttempt?.runAttemptId !== item.runAttemptId ||
+        saved.runtimeAttempt?.threadId !== item.turn.threadId;
+    }).reverse();
     setReplayError(null);
     void (async () => {
       for (let offset = 0; offset < history.length; offset += REPLAY_CONCURRENCY) {
@@ -277,6 +289,7 @@ export function useDesktopConversation(
         client, workspaceId: thread.workspaceId, threadId: thread.id,
         turnId: admission.turn.id,
       };
+      setAdmittedTurnId(admission.turn.id);
       setHistoryReady(false);
       setMessagesContinuation(null);
       setLatestPage(true);

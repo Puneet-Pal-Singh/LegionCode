@@ -70,7 +70,7 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
       const turnIds = [...new Set(buildConversationTurns(messages).flatMap((turn) => {
         const parsed = TurnIdSchema.safeParse(turn.turnId);
         return parsed.success && parsed.data !== scope?.turnId ? [parsed.data] : [];
-      }))];
+      }))].reverse();
       // Historical turns have one bounded replay each, never another live poller.
       for (let offset = 0; offset < turnIds.length; offset += 4) {
         if (!active()) return;
