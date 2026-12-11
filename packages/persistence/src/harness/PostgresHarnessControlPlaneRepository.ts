@@ -157,9 +157,10 @@ export class PostgresHarnessControlPlaneRepository {
       readonly scope: Readonly<HarnessControlPlaneScope>;
       readonly expectedEnvironmentId: string;
       readonly connectionId: string;
+      readonly harness?: "claude";
     },
   ): Promise<SetupConnectionMetadata | null> {
-    const { scope, expectedEnvironmentId, connectionId } = structuredClone(input);
+    const { scope, expectedEnvironmentId, connectionId, harness } = structuredClone(input);
     await this.authorizeMetadataScopeWithin(tx, { scope, expectedEnvironmentId });
     if (!CredentialAcquisitionSchema.shape.connectionId.safeParse(connectionId).success)
       return null;
@@ -167,7 +168,7 @@ export class PostgresHarnessControlPlaneRepository {
       `SELECT id::text AS connection_id, provider_id, credential_kind,
               auth_owner_generation, token_material_version
        FROM provider_credentials
-       WHERE user_id = $1 AND id = $2 AND ${CONNECTED_CREDENTIAL_PREDICATE}`,
+       WHERE user_id = $1 AND id = $2 AND ${harness ? activeConnectionPredicate(harness) : CONNECTED_CREDENTIAL_PREDICATE}`,
       [scope.userId, connectionId],
     );
     const credential = result.rows[0];
@@ -617,9 +618,8 @@ async function ownedConversation(
 const CONNECTED_CREDENTIAL_PREDICATE =
   "status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL";
 function activeConnectionPredicate(harness: HarnessKind): string {
-  return harness === "codex" || harness === "opencode"
-    ? `provider_id = 'openai' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`
-    : CONNECTED_CREDENTIAL_PREDICATE;
+  const providerId = harness === "claude" ? "anthropic" : "openai";
+  return `provider_id = '${providerId}' AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}`;
 }
 async function activeConnection(
   tx: SqlClient,
