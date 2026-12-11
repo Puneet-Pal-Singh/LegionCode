@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import {
   Check,
   ChevronDown,
-  Layers3,
   Plug,
   Plus,
   Search,
@@ -26,6 +25,7 @@ import { isProviderModelAvailable } from "./providerModelAvailability.js";
 import { formatModelDisplayName } from "./modelDisplayName.js";
 import { ModelPickerDetailsPanel } from "./ModelPickerDetailsPanel.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
+import { LegionCodeMark } from "../LegionCodeMark.js";
 import { ProviderIcon } from "./ProviderIcon.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 
@@ -442,7 +442,7 @@ export function ModelPickerPopover({
               role="dialog"
               aria-label="Model picker"
               data-testid="model-picker-popover"
-              className="ui-surface-popover flex min-h-0 flex-col overflow-hidden rounded-xl text-sm"
+              className="lc-model-picker ui-surface-popover flex min-h-0 flex-col overflow-hidden rounded-xl text-sm"
               style={{ maxHeight: `min(24rem, ${popoverPosition.maxHeight ?? 384}px)` }}
             >
               <div className="grid min-h-0 grid-cols-1 overflow-y-auto @[31rem]:grid-cols-[9.25rem_minmax(0,1fr)_10.5rem] @[31rem]:overflow-hidden">
@@ -453,7 +453,7 @@ export function ModelPickerPopover({
                     onClick={() => setBrowsedHarnessId(null)}
                     className="ui-popover-item w-auto! shrink-0 gap-2 aria-pressed:bg-white/10 aria-pressed:text-white @[31rem]:shrink"
                   >
-                    <Layers3 size={16} aria-hidden="true" className="shrink-0" />
+                    <LegionCodeMark className="size-4 shrink-0" />
                     LegionCode
                   </button>
                   {harnesses.map((harness) => (

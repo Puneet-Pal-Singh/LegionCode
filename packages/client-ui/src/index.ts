@@ -1,3 +1,4 @@
+export { LegionCodeMark } from "./LegionCodeMark.js";
 export {
   ClientErrorBoundary,
   type ClientErrorReport,
