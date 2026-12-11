@@ -10,7 +10,7 @@ import * as SessionMetadata from "../services/api/sessionMetadata";
  * @module hooks/useSessionManager
  */
 
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { DEFAULT_RUN_MODE, type RunMode } from "@repo/shared-types";
 import type { AgentSession } from "../types/session";
 import { SessionStateService } from "../services/SessionStateService";
@@ -425,15 +425,14 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
     }
   }, []);
 
-  const activeProjectionKey = sessions
-    .filter(
+  const hasActiveSessions = useMemo(
+    () => sessions.some(
       (session) =>
         session.status === "running" ||
         session.status === "waiting_for_approval",
-    )
-    .map((session) => session.id)
-    .sort()
-    .join("|");
+    ),
+    [sessions],
+  );
 
   useEffect(() => {
     if (!hydrateFromServer || sessionHydrationStatus !== "ready") return;
@@ -443,7 +442,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
     const schedulePoll = (): void => {
       if (
         cancelled ||
-        activeProjectionKey.length === 0 ||
+        !hasActiveSessions ||
         document.visibilityState !== "visible"
       ) {
         return;
@@ -465,7 +464,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
     const poll = async (): Promise<void> => {
       if (
         cancelled ||
-        activeProjectionKey.length === 0 ||
+        !hasActiveSessions ||
         document.visibilityState !== "visible"
       ) {
         return;
@@ -483,7 +482,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
 
     window.addEventListener("focus", refreshIfVisible);
     document.addEventListener("visibilitychange", refreshIfVisible);
-    if (activeProjectionKey.length > 0) {
+    if (hasActiveSessions) {
       schedulePoll();
     }
     return () => {
@@ -493,7 +492,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       document.removeEventListener("visibilitychange", refreshIfVisible);
     };
   }, [
-    activeProjectionKey,
+    hasActiveSessions,
     hydrateFromServer,
     refreshSessionProjections,
     sessionHydrationStatus,

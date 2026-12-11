@@ -47,15 +47,26 @@ export function useDesktopProjectNavigation(input: {
   useEffect(() => {
     if (!hasWorkingChats) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      timer = setTimeout(async () => {
-        await refresh(true);
-        if (active) schedule();
-      }, 2000);
+    let refreshing = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (!active || refreshing || document.hidden) return;
+      refreshing = true;
+      await refresh(true);
+      refreshing = false;
+      if (active && !document.hidden) timer = setTimeout(poll, 2000);
     };
-    schedule();
-    return () => { active = false; clearTimeout(timer); };
+    const onVisibilityChange = () => {
+      clearTimeout(timer);
+      if (!document.hidden) void poll();
+    };
+    if (!document.hidden) timer = setTimeout(poll, 2000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [hasWorkingChats, refresh]);
 
   const capture = useCallback((next: DesktopProjectIntent) => {
