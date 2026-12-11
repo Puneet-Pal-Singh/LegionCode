@@ -1,3 +1,5 @@
+import { ServerStore } from "./mcp/store";
+import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
 import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
 import { DesktopBrowserHost } from "./desktop-browser-host";
@@ -74,6 +76,7 @@ const codexSignInReads = new Map<string, ReturnType<typeof readLocalCodexSignIn>
 let workspaceGrantTail = Promise.resolve();
 let hostedAccount: DesktopHostedAccount | null = null;
 let hostedAppServer: DesktopHostedAppServer | null = null;
+const mcp = new ServerStore();
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
   async (providerId, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
@@ -81,6 +84,7 @@ const localAppServer = new LocalAppServerSupervisor(
     captureRuntimeCredentialReference: async (providerId, signal) => providerCredentialStore?.captureRuntimeCredentialReference(providerId, signal) ?? null,
     acquireRuntimeCredential: async (reference, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(reference, signal) ?? null,
   },
+  mcp,
 );
 const browser = new DesktopBrowserHost();
 const terminals = new DesktopTerminalTransport((request, port) => localAppServer.connectTerminal(request, port));
@@ -273,6 +277,10 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
     Date.now() + 5 * 60 * 1_000,
   );
   return { selectionToken, displayName: basename(path) };
+});
+handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return mcp.manage(command);
 });
 handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command)));
 handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind)));
@@ -584,6 +592,7 @@ localAppServer.subscribe((snapshot) => {
 });
 
 app.on("before-quit", (event) => {
+  mcp.close();
   if (isQuitting) return;
   event.preventDefault();
   if (!shutdownPromise) {

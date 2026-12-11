@@ -1,3 +1,5 @@
+import { createMcpHost } from "./mcp/runtime";
+import type { ServerStore } from "./mcp/store";
 import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
 import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
 import type { TerminalOpen } from "../shared/desktop-terminal";
@@ -79,9 +81,11 @@ export class LocalAppServerSupervisor {
       signal?: AbortSignal,
     ) => Promise<RuntimeCredentialLease | null>,
     private readonly runtimeCredentialReferences?: RuntimeCredentialReferencePort,
+    private readonly mcp?: ServerStore,
   ) {}
 
   // Timed-out deliveries still occupy a slot until their resolver settles.
+  private mcpHost?: ReturnType<typeof createMcpHost>;
   private readonly credentialLookups = new Set<CredentialLookup>();
   private readonly credentialRequests = new Map<string, CredentialRequestOwner>();
 
@@ -158,7 +162,11 @@ export class LocalAppServerSupervisor {
       () => this.checkChildLiveness(child),
       LIVENESS_CHECK_MS,
     );
+    const host = this.mcp ? createMcpHost(this.mcp, message => child.postMessage(message)) : undefined;
+    this.mcpHost = host;
+    child.once("exit", () => host?.close());
     child.on("message", (message) => {
+      if (this.child === child && generation === this.generation && host?.handle(message)) return;
       const cancel = RuntimeCredentialCancelSchema.safeParse(message);
       if (cancel.success) {
         this.cancelCredentialRequest(child, generation, cancel.data);
@@ -202,6 +210,7 @@ export class LocalAppServerSupervisor {
     this.generation += 1;
     const stoppedGeneration = this.generation;
     this.stopping = true;
+    this.mcpHost?.close();
     this.clearCredentialRequests();
     this.clearStartupTimer();
     this.clearLivenessTimer();

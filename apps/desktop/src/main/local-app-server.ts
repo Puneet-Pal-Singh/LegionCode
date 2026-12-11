@@ -1,3 +1,4 @@
+import { McpRuntimeClient, type Request as McpRequest } from "./mcp/runtime";
 import { ResolveWorkspaceFileSchema, replyWithWorkspaceFileTarget } from "./local-workspace-file-target";
 import { TerminalOpenSchema } from "../shared/desktop-terminal";
 import { DesktopTerminalHost } from "./desktop-terminal-host";
@@ -22,7 +23,7 @@ const parentPort = (
         event: "message",
         listener: (event: { data: unknown; ports?: MessagePortMain[] }) => void,
       ): void;
-      postMessage(message: LocalAppServerMessage | RuntimeCredentialRequest | RuntimeCredentialCancel): void;
+      postMessage(message: McpRequest | LocalAppServerMessage | RuntimeCredentialRequest | RuntimeCredentialCancel): void;
     };
   }
 ).parentPort;
@@ -38,6 +39,7 @@ if (!parentPort) {
   throw new Error("Local App Server requires an Electron utility process");
 }
 
+const mcp = new McpRuntimeClient(message => parentPort.postMessage(message));
 const runtimeCredentials = new RuntimeCredentialClient((message) => parentPort.postMessage(message));
 process.once("exit", () => runtimeCredentials.close());
 // Queue termination during async startup. The backend installs its own persistent
@@ -45,7 +47,7 @@ process.once("exit", () => runtimeCredentials.close());
 process.on("SIGTERM", requestShutdown);
 
 parentPort.on("message", async ({ data, ports }) => {
-  if (runtimeCredentials.handleMessage(data)) return;
+  if (mcp.handle(data) || runtimeCredentials.handleMessage(data)) return;
   if (isShutdownMessage(data)) {
     requestShutdown();
     return;
@@ -82,7 +84,7 @@ parentPort.on("message", async ({ data, ports }) => {
       ...data,
       nativeHostBroker: NativeHostBrokerConfigurationSchema.parse(data.nativeHostBroker),
     });
-    const composition = await createDesktopNativeComposition(config, runtimeCredentials);
+    const composition = await createDesktopNativeComposition(config, runtimeCredentials, mcp);
     processControl = await runLocalAppServerProcess(parentPort, config, { ...composition, workspaceTerminals: terminals });
     if (!processControl) {
       retainUnknownClosure();
