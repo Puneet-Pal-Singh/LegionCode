@@ -44,6 +44,7 @@ export type SettingsSection =
   | "agents"
   | "models"
   | "archived"
+  | "mcp"
   | "skills"
   | "hooks";
 type SettingsPage = Exclude<SettingsSection, "agents">;
@@ -60,6 +61,7 @@ export interface SharedSettingsDialogProps {
   agentConnections?: ReactNode;
   composerSettings?: ReactNode;
   archivedContent?: ReactNode;
+  mcpContent?: ReactNode;
   skillsContent?: ReactNode;
   hooksContent?: ReactNode;
   generalScopeDescription?: string;
@@ -86,6 +88,7 @@ export function SharedSettingsDialog({
   agentConnections,
   composerSettings,
   archivedContent,
+  mcpContent,
   skillsContent,
   hooksContent,
   generalScopeDescription,
@@ -346,6 +349,7 @@ export function SharedSettingsDialog({
           <SettingsNavSection
             label="Coding"
             items={[
+              ...(mcpContent ? [{ id: "mcp" as const, label: "MCP servers", icon: <Plug size={16} /> }] : []),
               ...(skillsContent ? [{ id: "skills" as const, label: "Skills", icon: <BookOpen size={16} /> }] : []),
               { id: "hooks", label: "Hooks", icon: <Cable size={16} /> },
             ]}
@@ -372,6 +376,7 @@ export function SharedSettingsDialog({
                   ? "Providers"
                   : activeSection === "models"
                     ? "Models"
+                    : activeSection === "mcp" ? "MCP servers"
                     : activeSection === "skills" ? "Skills"
                     : "Hooks"}
           </h2>
@@ -392,6 +397,7 @@ export function SharedSettingsDialog({
           ) : null}
 
           {activeSection === "archived" ? archivedContent : null}
+          {activeSection === "mcp" ? mcpContent : null}
           {activeSection === "skills" ? skillsContent : null}
 
           {isProviderSection && (

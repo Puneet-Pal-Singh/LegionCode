@@ -1,3 +1,4 @@
+import { DesktopMcpSettings } from "./DesktopMcpSettings";
 import { DesktopSkillsSettings } from "./DesktopSkillsSettings";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import {
@@ -160,6 +161,7 @@ export function DesktopSettingsDialog({
               />
             </>
           }
+          mcpContent={<DesktopMcpSettings />}
           skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
           archivedContent={
             <DesktopArchivedSettings
