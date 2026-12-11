@@ -7,7 +7,7 @@ import {
 } from "../shared/desktop-api";
 
 /** Discovery reports presence. The runtime and account owners still verify eligibility. */
-export async function listInstalledHarnesses(home: string): Promise<InstalledDesktopHarness[]> {
+export async function listInstalledHarnesses(home: string, overrides: Partial<Record<InstalledDesktopHarness, string | undefined>> = {}): Promise<InstalledDesktopHarness[]> {
   const windows = process.platform === "win32";
   const standardDirectories = windows
     ? [
@@ -36,6 +36,8 @@ export async function listInstalledHarnesses(home: string): Promise<InstalledDes
   const suffixes = windows ? [".exe", ".cmd", ".bat"] : [""];
   const harnesses = InstalledDesktopHarnessSchema.options;
   const installed = await Promise.all(harnesses.map(async (harness) => {
+    const binary = overrides[harness];
+    if (binary) return isAbsolute(binary) && isExecutable(binary);
     for (const directory of directories) {
       for (const suffix of suffixes) {
         if (await isExecutable(join(directory, (harness === "antigravity" ? "agy" : harness) + suffix))) return true;

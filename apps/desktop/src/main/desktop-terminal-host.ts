@@ -1,3 +1,4 @@
+import type { TerminalLaunch } from "./terminal-profile";
 import { resolveLocalAgent } from "./local-agent-executable";
 import type { LocalAppServerProcessControl } from "@legioncode/app-server/local-process";
 import type { MessagePortMain } from "electron";
@@ -44,18 +45,18 @@ export class DesktopTerminalHost {
   private stopping = false;
   private failedToReleaseWorkspace = false;
 
-  attach(request: TerminalOpen, port: MessagePortMain, bindWorkspace: BindWorkspace): void {
+  attach(launch: TerminalLaunch, port: MessagePortMain, bindWorkspace: BindWorkspace): void {
     if (this.stopping || this.sessions.size >= LOCAL_TERMINAL_LIMIT) {
-      port.postMessage({ type: "error", id: request.id } satisfies TerminalEvent);
+      port.postMessage({ type: "error", id: launch.request.id } satisfies TerminalEvent);
       port.close();
       return;
     }
     const stop = new AbortController();
     port.once("close", () => stop.abort());
     port.start();
-    const finished = this.run(request, port, bindWorkspace, stop).catch(() => {
+    const finished = this.run(launch, port, bindWorkspace, stop).catch(() => {
       this.failedToReleaseWorkspace = true;
-      if (!stop.signal.aborted) port.postMessage({ type: "error", id: request.id } satisfies TerminalEvent);
+      if (!stop.signal.aborted) port.postMessage({ type: "error", id: launch.request.id } satisfies TerminalEvent);
     }).finally(() => {
       this.sessions.delete(port);
       port.close();
@@ -71,7 +72,7 @@ export class DesktopTerminalHost {
     if (this.failedToReleaseWorkspace) throw new Error("Terminal workspace could not be released");
   }
 
-  private async run(request: TerminalOpen, port: MessagePortMain, bindWorkspace: BindWorkspace, stop: AbortController) {
+  private async run({ request, profile }: TerminalLaunch, port: MessagePortMain, bindWorkspace: BindWorkspace, stop: AbortController) {
     let binding: Awaited<ReturnType<BindWorkspace>> | undefined;
     let terminal: IPty | undefined;
     let exit: Promise<void> | undefined;
@@ -106,7 +107,7 @@ export class DesktopTerminalHost {
       const shell = user.shell && isAbsolute(user.shell) ? user.shell : "/bin/sh";
       const env = Object.fromEntries(Object.entries(process.env).filter(([key, value]) =>
         value !== undefined && /^(PATH|TMPDIR|LANG|LC_[A-Z_]+)$/.test(key)));
-      const agent = request.agent && await resolveLocalAgent(request.agent, user.homedir, env.PATH, filesystemRoot);
+      const agent = request.agent && await resolveLocalAgent(request.agent, user.homedir, env.PATH, filesystemRoot, profile);
       if (agent === null) {
         notify({ type: "agent_missing", id });
         return;
@@ -116,7 +117,7 @@ export class DesktopTerminalHost {
       signal.throwIfAborted();
       terminal = spawn(agent?.executable ?? shell, terminalArguments(request), {
         cwd: filesystemRoot, name: "xterm-256color", cols: request.cols, rows: request.rows,
-        env: { ...env, ...(agent && { PATH: agent.path }), HOME: user.homedir, USER: user.username, LOGNAME: user.username, SHELL: shell,
+        env: { ...env, ...(agent && { PATH: agent.path, ...(agent.codexHome && { CODEX_HOME: agent.codexHome }) }), HOME: user.homedir, USER: user.username, LOGNAME: user.username, SHELL: shell,
           TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "LegionCode" },
       });
       const running = terminal;

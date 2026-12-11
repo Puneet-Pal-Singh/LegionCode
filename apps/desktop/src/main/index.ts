@@ -1,7 +1,7 @@
 import { ServerStore } from "./mcp/store";
 import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
-import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
+import { interactiveProfile, codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
 import { LocalHooksCommandSchema } from "../shared/local-hooks";
 import { chooseHookCommand } from "./hooks/choose-hook-command";
 import { ENTIRE_CHANNEL, EntireCommandSchema } from "../shared/entire-connector";
@@ -93,7 +93,15 @@ const localAppServer = new LocalAppServerSupervisor(
   mcp,
 );
 const browser = new DesktopBrowserHost();
-const terminals = new DesktopTerminalTransport((request, port) => localAppServer.connectTerminal(request, port));
+const terminals = new DesktopTerminalTransport((request, port) => {
+  const kind = request.agent;
+  const profile = kind === "codex" || kind === "opencode" ? interactiveProfile(kind) : undefined;
+  if (profile && !profile.enabled) throw new Error("This local agent is disabled");
+  localAppServer.connectTerminal({
+    request,
+    profile: profile && { binary: profile.binary, codexHome: profile.codexHome },
+  }, port);
+});
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
 const hostedAgentsWindow = new HostedAgentsWindow(
@@ -302,7 +310,9 @@ handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
 handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command)));
 handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind)));
 handleNativeInvoke(INSTALLED_HARNESSES_CHANNEL, () =>
-  listInstalledHarnesses(app.getPath("home")),
+  listInstalledHarnesses(app.getPath("home"), {
+    codex: interactiveProfile("codex").binary, opencode: interactiveProfile("opencode").binary,
+  }),
 );
 
 function readVerifiedCodexSignIn() {

@@ -4,7 +4,7 @@ import { LocalHooksResultSchema, type LocalHooksStoreCommand } from "../shared/l
 import { EntireStatusSchema, type EntireCommand, type EntireStatus } from "../shared/entire-connector";
 import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
 import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
-import type { TerminalOpen } from "../shared/desktop-terminal";
+import type { TerminalLaunch } from "./terminal-profile";
 import type { MessagePortMain } from "electron";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -279,7 +279,7 @@ export class LocalAppServerSupervisor {
     return response;
   }
 
-  connectTerminal(request: TerminalOpen, port: MessagePortMain): void {
+  connectTerminal(request: TerminalLaunch, port: MessagePortMain): void {
     if (!this.child || !this.transport || this.stopping) throw new Error("The local workspace is unavailable");
     this.child.postMessage(request, [port]);
   }

@@ -74,6 +74,15 @@ function decrypt(value: string) {
   return safeStorage.decryptString(Buffer.from(value, "base64"));
 }
 
+export function interactiveProfile(kind: CatalogKind) {
+  const { prefs } = read(kind);
+  return {
+    enabled: prefs.enabled,
+    binary: expand(prefs.binary) || undefined,
+    codexHome: kind === "codex" ? expand(prefs.shadow || prefs.home) || undefined : undefined,
+  };
+}
+
 export function codexProfilePaths() {
   const { prefs } = read("codex");
   return {

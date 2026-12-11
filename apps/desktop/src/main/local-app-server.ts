@@ -4,7 +4,7 @@ import { LocalObserverStore } from "./hooks/local-observers";
 import { EntireRequestSchema } from "../shared/entire-connector";
 import { manageEntire } from "./hooks/entire-settings";
 import { ResolveWorkspaceFileSchema, replyWithWorkspaceFileTarget } from "./local-workspace-file-target";
-import { TerminalOpenSchema } from "../shared/desktop-terminal";
+import { TerminalLaunch } from "./terminal-profile";
 import { DesktopTerminalHost } from "./desktop-terminal-host";
 import { RuntimeCredentialClient, type RuntimeCredentialRequest, type RuntimeCredentialCancel } from "./runtime-credentials";
 import { createDesktopNativeComposition } from "./native-runtime-composition";
@@ -57,7 +57,7 @@ parentPort.on("message", async ({ data, ports }) => {
     requestShutdown();
     return;
   }
-  const terminal = TerminalOpenSchema.safeParse(data);
+  const terminal = TerminalLaunch.safeParse(data);
   if (terminal.success && ports?.length === 1) {
     const port = ports[0]!;
     const bindWorkspace = processControl?.bindWorkspaceFiles;
