@@ -1,3 +1,4 @@
+import type { LocalWorkspaceGitComparisonRefsResult } from "@legioncode/app-server/protocol";
 import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse, type HarnessModelsRequest, type HarnessModelsResponse, type HarnessSelectionReadRequest, type HarnessSelectionResponse, type HarnessSelectRequest } from "@repo/platform-protocol";
@@ -252,6 +253,8 @@ export type AppServerClient = {
   getEditArtifactDiff(params: { artifactId: string; path: string; identity: EditArtifactIdentity }): Promise<EditArtifactDiffResponse>;
   listCheckoutFiles(params: z.input<typeof CheckoutListFilesParamsSchema>): Promise<CheckoutListFilesResult>;
   readCheckoutFile(params: z.input<typeof CheckoutReadParamsSchema>): Promise<CheckoutReadFileResult>;
+  listGitComparisonRefs(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]):
+    Promise<LocalWorkspaceGitComparisonRefsResult>;
   getGitStatus(params: Extract<AppServerRequest, { method: "git/status" }>['params']): Promise<GitStatusResponse>;
   getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params']): Promise<DiffContent>;
   stageGitFiles(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
@@ -284,6 +287,11 @@ export type AppServerClient = {
   createThread(title?: string, expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">): Promise<Thread>;
   getThread(threadId: Thread["id"]): Promise<Thread>;
   renameThread(threadId: Thread["id"], title: string): Promise<Thread>;
+  setThreadActivityReview(params: {
+    threadId: Thread["id"];
+    terminalTurnId: string;
+    settled: boolean;
+  }): Promise<Thread>;
   pinThread(threadId: Thread["id"]): Promise<Thread>;
   unpinThread(threadId: Thread["id"]): Promise<Thread>;
   archiveThread(threadId: Thread["id"]): Promise<Thread>;
@@ -549,6 +557,9 @@ export function createAppServerClient(
     readCheckoutFile: (params) => request(options, {
       method: "checkout/readFile", params: CheckoutReadParamsSchema.parse(params),
     }, AppServerResultSchemas["checkout/readFile"]),
+    listGitComparisonRefs: (params) => request(options, {
+      method: "git/comparisonRefs", params,
+    }, AppServerResultSchemas["git/comparisonRefs"]),
     getGitStatus: (params) => request(options, {
       method: "git/status", params,
     }, AppServerResultSchemas["git/status"]),
@@ -659,6 +670,10 @@ export function createAppServerClient(
       }, AppServerResultSchemas["thread/rename"]);
       return result.thread;
     },
+    setThreadActivityReview: async ({ threadId, terminalTurnId, settled }) => (await request(options, {
+      method: "thread/activityReview",
+      params: { threadId, terminalTurnId: TurnIdSchema.parse(terminalTurnId), settled },
+    }, AppServerResultSchemas["thread/activityReview"])).thread,
     pinThread: async (threadId) => (await request(options, {
       method: "thread/pin", params: { threadId: ThreadIdSchema.parse(threadId) },
     }, AppServerResultSchemas["thread/pin"])).thread,

@@ -13,6 +13,7 @@ export interface GitReadFilesystemContext {
 export interface GitReadStatusInput {
   readonly runId?: string;
   readonly workspaceRoot: string;
+  readonly path?: string;
 }
 
 export interface GitFilesystemContext {
@@ -36,6 +37,7 @@ export interface GitDiffInput {
   readonly workspace: GitReadFilesystemContext;
   readonly paths: readonly string[];
   readonly staged: boolean;
+  readonly baseCommit?: string;
 }
 
 export interface GitDiffFile {

@@ -12,7 +12,7 @@ import { LifecycleEventSchema, type LifecycleEvent } from "@repo/platform-protoc
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
 import type { AppendEventInput } from "./types.js";
-import { readLocalThreadParents, readLocalThreadRuntimeSummary, type LocalThreadRuntimeScope } from "./local-thread-runtime-summary.js";
+import { readLocalThreadActivity, readLocalThreadParents, readLocalThreadRuntimeSummary, type LocalThreadRuntimeScope } from "./local-thread-runtime-summary.js";
 import { RuntimeCredentialReferenceSchema, type RuntimeCredentialReference } from "@repo/platform-protocol/private/runtime-credential-reference";
 import { LocalTurnArtifactScopeSchema } from "./local-turn-artifact-scope.js";
 
@@ -300,6 +300,13 @@ export class LocalTurnAdmissions {
       for (const row of rows) yield reconstruct(row);
     }
     return readLocalThreadRuntimeSummary(this.database, scope, admissions());
+  }
+
+  readThreadActivity(scope: LocalThreadRuntimeScope) {
+    const row = this.database.prepare(`SELECT a.* FROM turn_admissions a
+      JOIN events e ON e.event_id = a.run_event_id WHERE a.thread_id = ?
+      ORDER BY e.insertion_order DESC LIMIT 1`).get(scope.threadId) as AdmissionRow | undefined;
+    return row ? readLocalThreadActivity(this.database, scope, this.reconstruct(row)) : undefined;
   }
 
   /** Private startup enumeration: records stay in their canonical event streams.

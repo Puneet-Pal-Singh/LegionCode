@@ -109,7 +109,8 @@ const GitCommitIdentitySchema = z.object({
 const GitStatusResponseSchema = z.union([
   z.object({
     files: z.array(GitFileStatusSchema), ahead: z.number(), behind: z.number(),
-    branch: z.string(), repoIdentity: z.string().nullable().optional(),
+    branch: z.string(), comparisonBase: z.string().optional(), comparisonSnapshot: z.string().uuid().optional(), comparisonTruncated: z.boolean().optional(),
+    lineCountsPartial: z.literal(true).optional(), repoIdentity: z.string().nullable().optional(),
     commitIdentity: GitCommitIdentitySchema.nullable().optional(),
     hasStaged: z.boolean(), hasUnstaged: z.boolean(), gitAvailable: z.literal(true),
   }).strict(),
@@ -483,15 +484,30 @@ export type ChatImageReadParams = z.infer<typeof ChatImageReadParamsSchema>;
 export type ChatImageReadResult = z.infer<typeof ChatImageReadResultSchema>;
 
 
-export const LocalWorkspaceGitStatusParamsSchema = z.object({
+const LocalWorkspaceGitComparisonRefSchema = z.string().max(512).regex(/^refs\/(?:heads|remotes)\/[^\s\x00-\x1f]+$/u);
+const LocalWorkspaceGitScopeSchema = z.object({
   workspaceId: WorkspaceIdSchema,
+  comparison: z.literal("branch").optional(),
+  comparisonRef: LocalWorkspaceGitComparisonRefSchema.optional(),
 }).strict();
-export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitStatusParamsSchema.extend({
+export const LocalWorkspaceGitStatusParamsSchema = LocalWorkspaceGitScopeSchema.refine(
+  ({ comparison, comparisonRef }) => comparisonRef === undefined || comparison === "branch",
+);
+export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitScopeSchema.extend({
   path: LocalWorkspaceRelativePathSchema.refine((path) => path !== ".", "Git diff requires a file path"),
   staged: z.boolean().optional(),
+  comparisonSnapshot: z.string().uuid().optional(),
+}).strict().refine(({ comparison, comparisonRef, comparisonSnapshot }) =>
+  (comparisonRef === undefined && comparisonSnapshot === undefined) || comparison === "branch",
+);
+export const LocalWorkspaceGitComparisonRefsParamsSchema = z.object({ workspaceId: WorkspaceIdSchema }).strict();
+const LocalWorkspaceGitComparisonRefsResultSchema = z.object({
+  refs: z.array(LocalWorkspaceGitComparisonRefSchema).max(4096),
+  truncated: z.boolean(),
 }).strict();
 export type LocalWorkspaceGitStatusParams = z.infer<typeof LocalWorkspaceGitStatusParamsSchema>;
 export type LocalWorkspaceGitDiffParams = z.infer<typeof LocalWorkspaceGitDiffParamsSchema>;
+export type LocalWorkspaceGitComparisonRefsResult = z.infer<typeof LocalWorkspaceGitComparisonRefsResultSchema>;
 
 const GitStatusParamsSchema = z.union([GitRequestContextSchema, LocalWorkspaceGitStatusParamsSchema]);
 const HostedGitDiffParamsSchema = GitRequestContextSchema.extend({
@@ -567,6 +583,7 @@ export const AppServerMethodSchema = z.enum([
   "checkout/listFiles",
   "checkout/readFile",
   "git/status",
+  "git/comparisonRefs",
   "git/diff",
   "git/stage",
   "git/commit",
@@ -602,6 +619,7 @@ export const AppServerMethodSchema = z.enum([
   "thread/pin",
   "thread/unpin",
   "thread/archive",
+  "thread/activityReview",
   "thread/unarchive",
   "provider/catalog",
   "provider/models",
@@ -678,6 +696,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/diff"), params: ArtifactDiffParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/listFiles"), params: CheckoutListFilesParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/readFile"), params: CheckoutReadParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/comparisonRefs"), params: LocalWorkspaceGitComparisonRefsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/status"), params: GitStatusParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/diff"), params: GitDiffParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/stage"), params: GitStageParamsSchema }).strict(),
@@ -708,6 +727,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("thread/pin"), params: z.object({ threadId: ThreadIdSchema }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("thread/unpin"), params: z.object({ threadId: ThreadIdSchema }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("thread/archive"), params: z.object({ threadId: ThreadIdSchema }).strict() }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("thread/activityReview"), params: z.object({ threadId: ThreadIdSchema, terminalTurnId: TurnIdSchema, settled: z.boolean() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("thread/unarchive"), params: z.object({ threadId: ThreadIdSchema }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/catalog"), params: z.object({ runId: RunIdSchema.optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/models"), params: z.object({ providerId: ProviderIdSchema, runId: RunIdSchema.optional(), query: BYOKDiscoveredProviderModelsQuerySchema.strict().optional() }).strict() }).strict(),
@@ -781,6 +801,7 @@ export const AppServerResultSchemas = {
   "checkout/listFiles": CheckoutListFilesResultSchema,
   "checkout/readFile": CheckoutReadFileResultSchema,
   "git/status": GitStatusResponseSchema,
+  "git/comparisonRefs": LocalWorkspaceGitComparisonRefsResultSchema,
   "git/diff": GitDiffResponseSchema,
   "git/stage": GitMutationSuccessSchema,
   "git/commit": GitMutationSuccessSchema,
@@ -810,6 +831,7 @@ export const AppServerResultSchemas = {
   "thread/pin": z.object({ thread: ThreadSchema }).strict(),
   "thread/unpin": z.object({ thread: ThreadSchema }).strict(),
   "thread/archive": z.object({ thread: ThreadSchema }).strict(),
+  "thread/activityReview": z.object({ thread: ThreadSchema }).strict(),
   "thread/unarchive": z.object({ thread: ThreadSchema }).strict(),
   "provider/catalog": z.object({ providers: ProviderRegistryEntrySchema.array() }).strict(),
   "provider/models": BYOKDiscoveredProviderModelsResponseSchema,
@@ -883,6 +905,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("checkout/listFiles", AppServerResultSchemas["checkout/listFiles"]),
   success("checkout/readFile", AppServerResultSchemas["checkout/readFile"]),
   success("git/status", AppServerResultSchemas["git/status"]),
+  success("git/comparisonRefs", AppServerResultSchemas["git/comparisonRefs"]),
   success("git/diff", AppServerResultSchemas["git/diff"]),
   success("git/stage", AppServerResultSchemas["git/stage"]),
   success("git/commit", AppServerResultSchemas["git/commit"]),
@@ -912,6 +935,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("thread/pin", AppServerResultSchemas["thread/pin"]),
   success("thread/unpin", AppServerResultSchemas["thread/unpin"]),
   success("thread/archive", AppServerResultSchemas["thread/archive"]),
+  success("thread/activityReview", AppServerResultSchemas["thread/activityReview"]),
   success("thread/unarchive", AppServerResultSchemas["thread/unarchive"]),
   success("provider/catalog", AppServerResultSchemas["provider/catalog"]),
   success("provider/models", AppServerResultSchemas["provider/models"]),

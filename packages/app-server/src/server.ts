@@ -3,7 +3,7 @@ export type { HarnessOperations } from "./harness/HarnessOperations.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
-import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams } from "./protocol.js";
+import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult } from "./protocol.js";
 import type { LocalWorkspaceFileMentionsParams, LocalWorkspaceFileMentionsResult } from "./protocol.js";
 import type { ChatImageReadParams, ChatImageReadResult } from "./protocol.js";
 import type { LocalTurnStartParams, LocalTurnInterruptParams, LocalThreadHistoryParams, LocalThreadHistoryResult, CheckoutListFilesResult, CheckoutReadFileResult } from "./protocol.js";
@@ -58,6 +58,7 @@ import {
 import { LocalPersistenceError } from "@repo/event-store/errors";
 import { initializeAppServer } from "./handshake.js";
 import type { LocalThreadService } from "./local-threads.js";
+import { LocalThreadActivityConflictError } from "./local-thread-activity-error.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
 import type { LocalProviderService, ProviderConfiguration } from "./local-providers.js";
 import type { EditArtifactDiffResponse, PromptArtifactReviewSource } from "@repo/shared-types";
@@ -76,6 +77,7 @@ export type AppServerComposition = {
   };
   localWorkspaceGitReadsService?: {
     status(params: LocalWorkspaceGitStatusParams): Promise<GitStatusResponse>;
+    comparisonRefs?(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]): Promise<LocalWorkspaceGitComparisonRefsResult>;
     diff(params: LocalWorkspaceGitDiffParams): Promise<DiffContent>;
   };
   localChatMediaService?: {
@@ -545,6 +547,12 @@ async function dispatch(
       if (!composition.hostedCheckoutReadsService) throw new Error("unsupported");
       return composition.hostedCheckoutReadsService.readFile(request.params);
     }
+    case "git/comparisonRefs": {
+      if (composition.environment !== "local" || !composition.localWorkspaceGitReadsService?.comparisonRefs) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local comparison refs are unavailable", "local_workspace_git_unavailable", false);
+      }
+      return composition.localWorkspaceGitReadsService.comparisonRefs(request.params);
+    }
     case "git/status": {
       if ("workspaceId" in request.params) {
         if (composition.environment !== "local") {
@@ -783,6 +791,20 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Local thread pinning is unavailable");
       }
       return { thread: await composition.threadService.unpin(request.params.threadId) };
+    }
+    case "thread/activityReview": {
+      if (composition.environment !== "local" || !composition.threadService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local activity review is unavailable");
+      }
+      const { threadId, terminalTurnId, settled } = request.params;
+      try {
+        return { thread: await composition.threadService.setActivityReview(threadId, terminalTurnId, settled) };
+      } catch (error) {
+        if (error instanceof LocalThreadActivityConflictError) {
+          throw new AppServerOperationError(409, "conflict", error.message);
+        }
+        throw error;
+      }
     }
     case "thread/archive": {
       if (!composition.threadService) throw new Error("unsupported");

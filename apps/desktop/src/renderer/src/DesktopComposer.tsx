@@ -1,4 +1,4 @@
-import { browserDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
+import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
   ChatInputBar,
@@ -233,7 +233,9 @@ function ThreadComposer({
       <ChatInputBar
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
-        draftContext={browserDraft?.entries.length ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
+        draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
+        reviewComments={browserDraft?.reviewComments}
+        onRemoveReviewComment={(id) => browserDraft?.remove([id])}
         isHidden={isHidden}
         viewActive={viewActive}
         {...mentions}
@@ -356,7 +358,7 @@ function ThreadComposer({
             if (!expectedSelection)
               throw new Error("Select a provider and model before sending.");
             const accepted = await onSubmit(
-              browserDraftPrompt(prompt, annotations),
+              desktopDraftPrompt(prompt, annotations),
               pendingConfiguration ?? {
                 ...configuration,
                 ...(selectedEffort !== undefined ? { reasoningEffort: selectedEffort } : {}),

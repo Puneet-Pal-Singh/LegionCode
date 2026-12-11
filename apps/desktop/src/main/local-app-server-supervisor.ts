@@ -1,3 +1,5 @@
+import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
+import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
 import type { TerminalOpen } from "../shared/desktop-terminal";
 import type { MessagePortMain } from "electron";
 import { randomBytes } from "node:crypto";
@@ -269,6 +271,38 @@ export class LocalAppServerSupervisor {
   connectTerminal(request: TerminalOpen, port: MessagePortMain): void {
     if (!this.child || !this.transport || this.stopping) throw new Error("The local workspace is unavailable");
     this.child.postMessage(request, [port]);
+  }
+
+  async resolveWorkspaceFile(file: LocalWorkspaceReadFileParams): Promise<string> {
+    const request = ResolveWorkspaceFileSchema.parse({ ...file, type: "resolve-workspace-file" });
+    const child = this.child;
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) throw new Error("Workspace file is unavailable");
+    const { port1, port2 } = new MessageChannelMain();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const unavailable = () => reject(new Error("Workspace file is unavailable"));
+        timer = setTimeout(unavailable, 10_000);
+        port1.once("close", unavailable);
+        port1.once("message", ({ data }) => {
+          const result = WorkspaceFileTargetSchema.safeParse(data);
+          if (result.success && child === this.child && generation === this.generation && !this.stopping) {
+            resolve(result.data.path);
+          } else unavailable();
+        });
+        try {
+          port1.start();
+          child.postMessage(request, [port2]);
+        } catch {
+          port2.close();
+          unavailable();
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+      port1.close();
+    }
   }
 
   /** The pack is delivered to a private Main port, never the renderer or loopback API. */
