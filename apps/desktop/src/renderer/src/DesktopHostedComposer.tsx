@@ -9,7 +9,7 @@ import {
   type ChatSubmitAttachments,
   type HostedNativeDraft,
 } from "@legioncode/client-ui";
-import { PRODUCT_MODES, RunModeSchema, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
+import { PRODUCT_MODES, RunModeSchema, resolveImageInputSupport, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
 import { DesktopHostedModelPicker } from "./DesktopHostedModelPicker";
 import type { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSettings";
 
@@ -71,6 +71,10 @@ export function DesktopHostedComposer({
   }, [scopeKey, active, isHidden]);
   const hidden = !active || isHidden;
   const locked = configurationLocked || busy || preparing;
+  const selection = controls.selection;
+  const selectedModel = selection && controls.picker.pages[selection.providerId]?.models
+    .find((model) => model.id === selection.modelId);
+  const acceptsImages = resolveImageInputSupport(selectedModel ?? undefined) === true;
   const reasoning = controls.reasoning;
   const selectedEffort = reasoning && draft.reasoningEffort && draft.reasoningBinding === reasoning.key &&
     reasoning.efforts.includes(draft.reasoningEffort) ? draft.reasoningEffort : undefined;
@@ -86,7 +90,7 @@ export function DesktopHostedComposer({
 
   const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer"): Promise<boolean> => {
     const annotations = browserDraft?.entries ?? [];
-    if (blocked || submitting.current || (!draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
+    if (blocked || submitting.current || (attachments?.imageAttachments.length && !acceptsImages) || (!draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
       (delivery ? !busy || !onFollowUpSubmit : busy)) return false;
     // Freeze the human's draft before any provider request can yield to editing or navigation.
     const captured = Object.freeze({ ...draft });
@@ -134,6 +138,8 @@ export function DesktopHostedComposer({
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
     <ChatInputBar
       imageDraft={imageDraft}
+      attachmentsAvailable={!selection || acceptsImages}
+      attachmentsUnavailableReason="Choose a cloud model with confirmed image support or remove the attachments."
       draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
       reviewComments={browserDraft?.reviewComments}
       onRemoveReviewComment={(id) => browserDraft?.remove([id])}

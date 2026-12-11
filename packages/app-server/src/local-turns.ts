@@ -6,7 +6,7 @@ import type { LocalTurnAttemptIdentity, LocalTurnAttemptInput } from "@legioncod
 import { ThreadInputConflictError, type StoredThreadInput, type ThreadInputScope } from "@repo/event-store";
 import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.js";
 import type { InputCommand } from "./thread-inputs/ports.js";
-import type { BYOKDiscoveredProviderModel, RuntimeCredentialReference } from "@repo/shared-types";
+import { resolveImageInputSupport, type BYOKDiscoveredProviderModel, type RuntimeCredentialReference } from "@repo/shared-types";
 import {
   TurnAdmissionSchema,
   parseLocalQueuedInputConfiguration,
@@ -354,7 +354,7 @@ export class LocalTurnService {
       const imageCount = queued?.item.mediaRefs.length ?? images.length;
       // Only a model that cannot accept images needs a history preflight.
       // Execution still resolves and validates each attachment from its owner.
-      if (model.capabilities?.supportsVision !== true &&
+      if (resolveImageInputSupport(model) !== true &&
           (imageCount > 0 || await this.hasImageHistory(thread.id))) {
         throw new AppServerOperationError(409, "conflict", "The selected model does not support image input", "local_image_model_unsupported", false);
       }

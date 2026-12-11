@@ -1,3 +1,4 @@
+import { resolveImageInputSupport } from "@repo/shared-types";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
@@ -211,17 +212,19 @@ function ThreadComposer({
   const visibleEffort = pendingConfiguration ? pendingEffort : selectedEffort;
   const showReasoningPicker = Boolean(reasoningKey && reasoningEfforts.length &&
     (!pendingEffort || reasoningEfforts.includes(pendingEffort)));
-  const attachmentsAvailable = Boolean(
-    scopeReady &&
-    configurationOptions?.attachments &&
-    selectedModel?.capabilities?.supportsVision === true,
-  );
-  const attachmentsUnavailableReason = !scopeReady
-    ? "Choose or restore a workspace and create a task before adding images."
-    : !configurationOptions?.attachments
-    ? "Image attachments are unavailable in the current Desktop runtime."
-    : "Select a model that supports images to send these attachments.";
   const localChoice = draft.value.harnessChoice;
+  const vision = resolveImageInputSupport(selectedModel);
+  // A welcome draft moves to the newly created task. Only delivery requires a route.
+  const attachmentsAvailable = !localChoice && (!threadId || Boolean(
+    showNativeRoute && scopeReady && configurationOptions?.attachments && vision === true,
+  ));
+  const attachmentsUnavailableReason = localChoice || !showNativeRoute
+    ? "Switch to LegionCode to send images."
+    : !scopeReady || !configurationOptions?.attachments
+      ? "Image attachments are unavailable in this workspace."
+      : vision === false
+        ? "Choose a model that accepts images or remove the attachments."
+        : "Choose a model with confirmed image support.";
   const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);

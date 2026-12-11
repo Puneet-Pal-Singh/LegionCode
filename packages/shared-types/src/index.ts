@@ -3,6 +3,7 @@ export { JsonValueSchema, type JsonPrimitive, type JsonValue } from "./json.js";
 
 export {
   CHAT_MEDIA_IMAGE_TYPES,
+  resolveImageInputSupport,
   ChatMediaImageTypeSchema,
   ChatImageAttachmentRefSchema,
   type ChatMediaImageType,

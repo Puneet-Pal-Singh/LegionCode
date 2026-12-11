@@ -8,7 +8,7 @@ export type {
   LocalBuildHookConnection, LocalBuildHookEvent, LocalBuildHookTarget,
   LocalCommandHookConnection, LocalCommandHookEvent, LocalCommandHookTarget,
 } from "./local-build-hooks.js";
-import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
+import { resolveImageInputSupport, type BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import type { StoredThreadInput } from "@repo/event-store";
 import { localQueuedInputMediaRead, type LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
 import { lstat } from "node:fs/promises";
@@ -439,7 +439,7 @@ export function createLocalNativeRuntime(
         },
         interrupt: executor.interrupt.bind(executor),
         acceptThreadInputAttempt: executor.acceptThreadInputAttempt.bind(executor),
-        supportsImageInput: modelSnapshot.capabilities?.supportsVision === true,
+        supportsImageInput: resolveImageInputSupport(modelSnapshot) === true,
         resolveApproval: executor.resolveApproval,
         async awaitResourceRelease(turnId) {
           if (!(await proveRelease(turnId))) return false;
