@@ -71,13 +71,20 @@ export function sanitizePromptForTitle(
         ? (issue[1] === "pull" ? "PR #" : "issue #") + issue[2]
         : " ";
     })
-    .replace(/@[^\s,;:!?()]+/gu, (value) =>
-      options.preserveFileNames ? fileBasename(value.slice(1)) : " ",
-    )
+    .replace(/@[^\s,;:!?()]+/gu, (value) => {
+      if (!options.preserveFileNames) return " ";
+      // Scoped packages and file mentions share the same leading @.
+      if (/^@[\w-]+\/[\w-]+$/u.test(value)) return value;
+      return fileBasename(value.slice(1));
+    })
     .replace(
       /(^|[\s("'’])(?:~?\/|[A-Za-z]:\\)([^\s)"',;!?]*)/gu,
-      (_, prefix: string, path: string) =>
-        options.preserveFileNames ? prefix + fileBasename(path) : " ",
+      (value, prefix: string, path: string) => {
+        if (!options.preserveFileNames) return " ";
+        if (/^\/(?:api|v\d+)(?:\/[\w-]+)+$/u.test(value.slice(prefix.length)))
+          return value;
+        return prefix + fileBasename(path);
+      },
     )
     .replace(/\s+/gu, " ")
     .trim();

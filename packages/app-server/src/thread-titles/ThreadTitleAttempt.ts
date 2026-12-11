@@ -1,6 +1,5 @@
 import type { ThreadTitleMessage as CoreMessage, ThreadTitleGenerator } from "./ThreadTitleTypes.js";
-import { decodeThreadTitle } from "./ThreadTitleOutput.js";
-import { buildThreadTitleInput } from "./ThreadTitleInput.js";
+import { decodeThreadTitle, THREAD_TITLE_MAX_CHARACTERS } from "./ThreadTitleOutput.js";
 
 export type TitleAttemptResult =
   | { ok: true; title: string }
@@ -101,16 +100,11 @@ export async function attemptThreadTitle(
       ok: false,
       reason: decoded.reason,
       retryable: true,
+      // Never replay a rejected response: it may contain unrelated text or reasoning.
       correction: [
         {
-          role: "assistant",
-          content: Array.from(buildThreadTitleInput(result.text))
-            .slice(0, 512)
-            .join(""),
-        },
-        {
           role: "user",
-          content: `The previous title was rejected (${decoded.reason}). Return one natural title of at most 50 characters in the required output format. Do not explain or answer the conversation.`,
+          content: `The previous title was rejected (${decoded.reason}). Name the specific task in at most ${THREAD_TITLE_MAX_CHARACTERS} characters. Use the requested format and the language of the quoted message.`,
         },
       ],
     };
