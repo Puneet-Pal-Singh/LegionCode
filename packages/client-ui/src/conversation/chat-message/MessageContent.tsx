@@ -88,7 +88,7 @@ export function MessageContent({
 }): ReactNode {
   if (!content) return null;
   return isUser ? (
-    <div className="inline-block max-w-full rounded-2xl bg-[#262626] px-3.5 py-2 text-left text-sm leading-relaxed text-white">
+    <div className="inline-block max-w-full rounded-[26px] bg-[#1e1e1e] px-[19px] py-[12px] text-left leading-relaxed text-white [&_.lc-markdown]:text-[1rem] [&_.lc-markdown_p]:whitespace-pre-wrap">
       <MarkdownMessageContent content={content} isUser />
     </div>
   ) : (

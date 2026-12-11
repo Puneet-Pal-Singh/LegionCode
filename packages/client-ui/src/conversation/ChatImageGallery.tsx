@@ -62,7 +62,8 @@ export function ChatImageGallery({
             <figure
               key={image.id}
               data-chat-image-source={image.sourceId ?? image.id}
-              className="group relative h-20 w-20 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900 shadow-sm"
+              className={cn("group relative overflow-hidden border border-white/10 bg-zinc-900",
+                onRemove ? "size-[min(144px,32vw)] rounded-[16px]" : "size-[96px] rounded-xl")}
             >
               {hasPreview ? (
                 <button

@@ -68,7 +68,7 @@ export function ChatMessage({
       <div
         className={cn(
           isUser
-            ? "flex w-fit max-w-[92%] flex-col items-end sm:max-w-[68%]"
+            ? "flex min-w-0 w-fit max-w-[92%] flex-col items-end sm:max-w-[62%]"
             : "lc-chat-width min-w-0 flex-1",
         )}
       >
