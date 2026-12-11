@@ -3,6 +3,11 @@ import {
   writeSessionScopedSelection,
 } from "./ProviderSelectionPreferences.js";
 import {
+  PROVIDER_MODEL_CACHE_MAX_AGE_MS,
+  loadCompletePickerInventory,
+  loadManageProviderModelInventory,
+  includeManagedPickerModels,
+  shouldLoadCompletePickerInventory,
   deriveSelectionSnapshot,
   resolveModelForResolvedProvider,
   resolveSelectedModelIdForProvider,
@@ -43,13 +48,6 @@ import {
 } from "../api/providerClient.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
 import { preloadConnectedProviderModels } from "./ConnectedProviderModelPreloader.js";
-import {
-  PROVIDER_MODEL_CACHE_MAX_AGE_MS,
-  loadCompletePickerInventory,
-  loadManageProviderModelInventory,
-  includeManagedPickerModels,
-  shouldLoadCompletePickerInventory,
-} from "./ProviderModelInventoryLoader.js";
 
 const WEB_PROVIDER_POLICY = resolveWebProviderProductPolicy();
 
