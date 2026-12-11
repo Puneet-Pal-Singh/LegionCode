@@ -1,5 +1,5 @@
 import { ThreadSidebar, type ThreadSidebarProps } from "@legioncode/client-ui";
-import { projectThreadSidebar, type ThreadSidebarThreadInput } from "@legioncode/sdk";
+import { projectSidebarTerminalTurn, projectThreadSidebar, type ThreadSidebarThreadInput } from "@legioncode/sdk";
 import type { LocalWorkspaceGrant, LocalWorkspaceProject, Thread } from "@repo/platform-protocol";
 import { useMemo } from "react";
 
@@ -7,7 +7,7 @@ export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
   "visible" | "onSelect" | "onCreate" | "onAddWorkspace" | "onRenameSession" |
   "onPin" | "onUnpin" | "onArchive" | "onUnarchive" | "onClose" |
   "onOpenSettings" | "onRemoveWorkspace" | "canManageWorkspace" | "width" |
-  "threadMutationUnavailableReason"
+  "threadMutationUnavailableReason" | "onActivityReview"
 > {
   workspace: LocalWorkspaceGrant | null;
   projects: readonly LocalWorkspaceProject[];
@@ -52,9 +52,14 @@ export function DesktopSidebar({
       updatedAt: thread.updatedAt,
       pinnedAt: thread.pinnedAt,
       archivedAt: thread.archivedAt,
-      // Thread metadata alone does not establish live activity or unread state.
-      displayStatus: threadPresentation?.get(thread.id)?.displayStatus ?? "idle",
+      displayStatus: threadPresentation?.get(thread.id)?.displayStatus ?? activityStatus(thread.activity),
       isUnread: threadPresentation?.get(thread.id)?.isUnread ?? false,
+      activityReview: thread.activityReview,
+      activityRun: thread.activity && (
+        "outcome" in thread.activity
+          ? projectSidebarTerminalTurn(thread.activity)
+          : { id: thread.activity.turnId, needsInput: thread.activity.blocking === "waiting_for_user_input" }
+      ),
     })),
     selectedSelectionId: selectedThreadId,
   }), [loadState, workspace, projects, threads, selectedThreadId, threadPresentation]);
@@ -69,4 +74,10 @@ export function DesktopSidebar({
       pullRequestUnavailableReason="Pull request status is unavailable."
     />
   );
+}
+
+function activityStatus(activity: Thread["activity"]): ThreadSidebarThreadInput["displayStatus"] {
+  if (!activity) return "idle";
+  if ("outcome" in activity) return activity.outcome === "stopped" ? "paused" : activity.outcome;
+  return activity.blocking === "waiting_for_approval" ? "waiting_for_approval" : "running";
 }
