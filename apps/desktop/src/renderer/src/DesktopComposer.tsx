@@ -62,6 +62,7 @@ export interface DesktopComposerProps {
   ) => Promise<boolean>;
   onStop?: () => Promise<void>;
   onConnectProvider: () => void;
+  onManageAgents?: () => void;
   onManageModels: () => void;
   providerRevision: number;
   configurationOptions: LocalTurnConfigurationOptions | null;
@@ -109,6 +110,7 @@ function ThreadComposer({
   onSubmit,
   onStop,
   onConnectProvider,
+  onManageAgents,
   onManageModels,
   providerRevision,
   configurationOptions,
@@ -303,6 +305,7 @@ function ThreadComposer({
                     disabled={configurationLocked}
                     onModelSwitchWarning={onModelSwitchWarning}
                     onConnectProvider={onConnectProvider}
+                    onManageAgents={onManageAgents}
                     onManageModels={onManageModels}
                   />
                   {showReasoningPicker && reasoningKey ? (

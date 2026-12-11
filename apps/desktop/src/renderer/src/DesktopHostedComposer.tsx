@@ -38,6 +38,7 @@ export interface DesktopHostedComposerProps {
   readonly canStop: boolean;
   readonly onStop?: () => void | Promise<void>;
   readonly onConnectProvider: () => void;
+  onManageAgents?: () => void;
   readonly onManageModels: () => void;
   readonly unavailableReason?: string;
   readonly onSubmit: (draft: HostedNativeDraft, selection: BYOKResolution, annotationIds: readonly string[]) => Promise<boolean>;
@@ -49,7 +50,7 @@ const availablePermissionModes = Object.values(PRODUCT_MODES);
 /** Shared composer presentation; the host owns draft persistence, admission and retry identity. */
 export function DesktopHostedComposer({
   draft, imageDraft, browserDraft, onDraftChange, controls, scopeKey, active, layout, workspaceBar, isHidden = false,
-  configurationLocked = false, busy, canStop, onStop, onConnectProvider, onManageModels,
+  configurationLocked = false, busy, canStop, onStop, onConnectProvider, onManageAgents, onManageModels,
   unavailableReason, onSubmit, onFollowUpSubmit,
 }: DesktopHostedComposerProps) {
   const preferences = useComposerPreferences();
@@ -166,6 +167,7 @@ export function DesktopHostedComposer({
         } }}
         disabled={locked}
         onConnectProvider={onConnectProvider}
+        onManageAgents={onManageAgents}
         onManageModels={onManageModels}
       />
       {reasoning?.efforts.length ? <ControlledReasoningEffortPicker selectionKey={reasoning.key}
