@@ -173,6 +173,7 @@ export class KernelAgenticProvider implements ProviderPort {
       childResultInference?: {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
+        initialCalls?: readonly AgenticLoopToolCall[];
       };
       budget?: Pick<IBudgetManager, "isOverBudget">;
       legacyObserver?: Pick<
@@ -195,6 +196,17 @@ export class KernelAgenticProvider implements ProviderPort {
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
     this.requiresMutation = false;
+    // Explicit assignments share the regular tool queue, authorization, lifecycle,
+    // identity map and result transcript. No model can add to this batch.
+    const assignments = options.childResultInference?.initialCalls;
+    if (assignments?.length) {
+      this.messages.push(buildAssistantMessage("", [...assignments]));
+      this.pendingToolCalls.push(...assignments);
+      this.pendingToolCallBatchId = ToolCallBatchIdSchema.parse(toProtocolId("batch", options.runId));
+      for (const call of assignments) {
+        this.toolNamesByCallId.set(toProtocolId("toolcall", call.id), call.toolName);
+      }
+    }
   }
 
   async readContextMessages(
@@ -263,7 +275,7 @@ export class KernelAgenticProvider implements ProviderPort {
         output: "The run stopped because its configured budget was exceeded.",
       };
     }
-    let finalOnlyRecoveryAttempts = initialNativeFinalRecoveryAttempts(
+    let finalOnlyRecoveryAttempts = this.options.childResultInference?.initialCalls?.length ? 1 : initialNativeFinalRecoveryAttempts(
       this.stepsExecuted,
       this.options.maxSteps,
     );
@@ -588,6 +600,7 @@ export class KernelAgenticProvider implements ProviderPort {
         (toolCallId) => this.providerToolCallIdentities.readRegisteredProviderId(toolCallId),
         (toolCallId) => this.providerToolCallIdentities.readRegisteredProtocolId(toolCallId),
       );
+      if (!response && binding.initialCalls?.length) throw new Error("Missing delegated results for synthesis");
       if (response) {
         await this.acknowledgeStagedThreadInputs(input);
         return response;

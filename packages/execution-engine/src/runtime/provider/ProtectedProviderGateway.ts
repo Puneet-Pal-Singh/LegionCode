@@ -454,7 +454,7 @@ function validateChildResultCarrier(
   }
   return {
     ...artifact, order: input.order, status: input.status, parentToolCallId, parentToolStartedEventId,
-    waitCarrier, providerCallId, modelResult: { status: input.status, output },
+    waitCarrier, providerCallId, modelResult: { spawnCallId: parentToolCallId, status: input.status, output },
   };
 }
 

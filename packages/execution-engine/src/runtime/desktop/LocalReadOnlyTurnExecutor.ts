@@ -31,7 +31,7 @@ import {
   type ToolAuthorizationPort,
 } from "@repo/runtime-kernel";
 import { LocalReadOnlyExecutionService } from "./LocalReadOnlyExecutionService.js";
-import { LocalReadOnlyToolWorker } from "./LocalReadOnlyToolWorker.js";
+import { LocalReadOnlyToolWorker, type LocalDelegationOperation } from "./LocalReadOnlyToolWorker.js";
 
 export type LocalTurnAttemptIdentity = {
   readonly workspaceId: StartTurnInput["run"]["workspaceId"];
@@ -50,7 +50,7 @@ export type LocalTurnAttemptInput = Omit<
 type KernelPorts = Omit<
   RuntimeKernelDependencies,
   "worker" | "artifactCapture" | "hooks" | "lifecycleEvents" | "producerId"
-> & { readonly toolTracker?: NativeProviderToolTracker };
+> & { readonly toolTracker?: NativeProviderToolTracker; readonly delegate?: LocalDelegationOperation };
 
 /** One kernel handle per canonical admission; admission persistence stays with the host. */
 export class LocalTurnExecutor<
@@ -220,7 +220,7 @@ export class LocalTurnExecutor<
                 executionSignal,
               )
             : new LocalReadOnlyExecutionService({ binding });
-        const { toolTracker, ...ports } = await this.options.createKernelPorts(
+        const { toolTracker, delegate, ...ports } = await this.options.createKernelPorts(
           admission,
           binding,
           executionSignal,
@@ -244,6 +244,7 @@ export class LocalTurnExecutor<
               executionService!,
               admission.run.threadId,
               toolTracker,
+              delegate,
             );
         const kernelSignal = ports.signal
           ? AbortSignal.any([executionSignal, ports.signal])

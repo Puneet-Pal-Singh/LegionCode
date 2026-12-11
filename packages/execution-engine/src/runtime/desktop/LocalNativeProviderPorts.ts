@@ -30,6 +30,8 @@ export function createLocalNativeProviderPorts(options: {
   >;
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
+  readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
+  readonly maxSteps?: number;
   readonly budget?: KernelAgenticProviderOptions["budget"];
   readonly execution?: Pick<
     LocalCapturedExecutionPorts,
@@ -86,7 +88,8 @@ export function createLocalNativeProviderPorts(options: {
     llmGateway: options.gateway,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
-    maxSteps: getAgenticLoopMaxSteps(options.metadata),
+    childResultInference: options.childResultInference,
+    maxSteps: options.maxSteps ?? getAgenticLoopMaxSteps(options.metadata),
   });
   return {
     provider,

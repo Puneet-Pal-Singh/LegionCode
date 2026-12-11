@@ -13,6 +13,10 @@ import { RuntimeToolGateway } from "../engine/RuntimeToolGateway.js";
 import { RuntimeWorkspaceScope } from "../engine/RuntimeWorkspaceScope.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
+export type LocalDelegationOperation = (
+  input: Parameters<WorkerProtocolPort["executeTool"]>[0],
+) => Promise<WorkerToolResult>;
+
 /** Translates the existing registry/gateway result; RuntimeKernel alone appends lifecycle. */
 export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
   readonly executionCapability = "read_only" as const;
@@ -25,6 +29,7 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
     private readonly executor: RuntimeExecutionService,
     private readonly threadId: ThreadId,
     private readonly toolTracker?: NativeProviderToolTracker,
+    private readonly delegate?: LocalDelegationOperation,
   ) {}
 
   executeTool(
@@ -67,6 +72,9 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
   private async executeReadTool(
     input: Parameters<WorkerProtocolPort["executeTool"]>[0],
   ): Promise<WorkerToolResult> {
+    if (this.delegate && (input.toolCall.toolName === "subagent_spawn" || input.toolCall.toolName === "subagent_wait")) {
+      return this.delegate(input);
+    }
     // This allowlist is a backend capability, independent of approval or model input.
     if (
       !LOCAL_READ_ONLY_TOOL_IDS.some((id) => id === input.toolCall.toolName)
