@@ -87,6 +87,9 @@ static inline bool lc_host_build_policy(const lc_host_approval *approval, const 
         lc_host_beneath(protected, work) || lc_host_beneath(work, protected)) return false;
     lc_host_policy_path(out, "deny file-read* file-write*", "subpath", protected);
   }
+  /* The generic toolchain read root must not supply the separately pinned
+   * Codex executable to an ordinary command, including by copying it to work. */
+  lc_host_policy_path(out, "deny file-read* process-exec", "literal", LC_HOST_CODEX_PATH);
   lc_host_policy_add(out, "(deny file-link)\n(deny file-write-create (require-not (require-any (vnode-type REGULAR-FILE) (vnode-type DIRECTORY))))\n");
   lc_host_policy_add(out, "(deny file-write-setugid)\n(deny file-write-owner)\n(deny file-write-security)\n");
   /* Initial command policy is network-off. Native inference stays in the host.
