@@ -90,12 +90,7 @@ export function DesktopSettingsDialog({
           }
           placement="local"
           runtimeSetup={build.platform === "darwin" ? (
-            <details className="group rounded-lg border ui-muted-divider">
-              <summary className="cursor-pointer px-4 py-3 font-medium">Codex setup on this Mac</summary>
-              <div className="border-t ui-muted-divider p-3">
-                <DesktopCodexOnboarding arch={build.arch} />
-              </div>
-            </details>
+            <DesktopCodexOnboarding arch={build.arch} />
           ) : undefined}
           active={harnessAttached && open && ready && !providerDialogVariant}
         />,

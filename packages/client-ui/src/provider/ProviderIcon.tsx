@@ -18,6 +18,7 @@ const BRAND_ICONS: Record<string, IconType> = {
   "cloudflare-ai-gateway": SiCloudflare,
   google: SiGoogle,
   openai: AiOutlineOpenAI,
+  opencode: SiOpencode,
   "opencode-go": SiOpencode,
   "opencode-zen": SiOpencode,
   openrouter: SiOpenrouter,
@@ -26,6 +27,7 @@ const BRAND_ICONS: Record<string, IconType> = {
 
 const PROVIDER_MONOGRAMS: Record<string, string> = {
   cerebras: "C",
+  pi: "π",
   together: "T",
 };
 

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  HarnessKindSchema,
   HarnessSetupRequestSchema,
   type HarnessKind,
   type HarnessConnectionsListRequest,
@@ -121,27 +120,26 @@ function validConnections(connections: readonly HarnessConnectionOption[]) {
 }
 
 interface Props {
+  harness: HarnessKind;
   scope: HarnessStatusRequest;
   placement: HarnessConnectionPlacement;
   loadConnections: HarnessConnectionLoader;
   refresh: number;
   active: boolean;
-  created: number;
   locked: boolean;
   onConfigure: (choice: ConnectionChoice) => void;
 }
 
 export function HarnessConnectionSetup({
+  harness,
   scope,
   placement,
   loadConnections,
   refresh,
   active,
-  created,
   locked,
   onConfigure,
 }: Props) {
-  const [harness, setHarness] = useState<HarnessKind | "">("");
   const [selected, setSelected] = useState<ConnectionChoice | null>(null);
   const [loaded, setLoaded] = useState<{
     loader: HarnessConnectionLoader;
@@ -152,11 +150,7 @@ export function HarnessConnectionSetup({
   const { workspaceId, environmentId } = scope;
 
   useEffect(() => {
-    setSelected(null);
-  }, [created]);
-
-  useEffect(() => {
-    if (!active || !harness) return;
+    if (!active) return;
     let current = true;
     const query = { workspaceId, environmentId, placement, harness };
 
@@ -192,7 +186,6 @@ export function HarnessConnectionSetup({
   ]);
 
   const result =
-    harness &&
     loaded &&
     matchesQuery(loaded.query, { workspaceId, environmentId, placement, harness }) &&
     loaded.loader === loadConnections &&
@@ -212,28 +205,8 @@ export function HarnessConnectionSetup({
 
   return (
     <div className="grid gap-2 rounded-lg border border-[var(--lc-color-border-subtle)] p-3">
-      <h4 className="font-medium">Add an agent</h4>
-      <label className="grid gap-1">
-        Agent
-        <select
-          className={harnessControlClass}
-          disabled={locked}
-          value={harness}
-          onChange={(event) => {
-            setHarness(
-              HarnessKindSchema.safeParse(event.target.value).data ?? "",
-            );
-            setLoaded(null);
-            setSelected(null);
-          }}
-        >
-          <option value="">Choose an agent</option>
-          <option value="codex">{harnessLabels.codex}</option>
-          <option value="opencode">{harnessLabels.opencode}</option>
-          <option value="claude">{harnessLabels.claude}</option>
-        </select>
-      </label>
-      {harness && !result ? (
+      <h4 className="font-medium">Add connection</h4>
+      {!result ? (
         <p role="status">Loading saved connections…</p>
       ) : null}
       {inventory === null ? (
@@ -248,20 +221,20 @@ export function HarnessConnectionSetup({
       ) : null}
       {choices.length > 0 ? (
         <label className="grid gap-1">
-          Saved connection
+          Account
           <select
             className={harnessControlClass}
             disabled={locked}
             value={selection?.connectionId ?? ""}
             onChange={(event) => {
               setSelected(
-                harness && event.target.value
+                event.target.value
                   ? { harness, connectionId: event.target.value }
                   : null,
               );
             }}
           >
-            <option value="">Choose a saved connection</option>
+            <option value="">Choose an eligible account</option>
             {choices.map((option) => (
               <option key={option.connectionId} value={option.connectionId}>
                 {option.label} · {option.provider} ·{" "}
@@ -271,16 +244,18 @@ export function HarnessConnectionSetup({
           </select>
         </label>
       ) : null}
-      <button
-        type="button"
-        className={`${harnessControlClass} justify-self-start`}
-        disabled={locked || !selection}
-        onClick={() => {
-          if (selection) onConfigure(selection);
-        }}
-      >
-        Save configuration
-      </button>
+      {choices.length > 0 ? (
+        <button
+          type="button"
+          className={`${harnessControlClass} justify-self-start`}
+          disabled={locked || !selection}
+          onClick={() => {
+            if (selection) onConfigure(selection);
+          }}
+        >
+          Save connection
+        </button>
+      ) : null}
     </div>
   );
 }

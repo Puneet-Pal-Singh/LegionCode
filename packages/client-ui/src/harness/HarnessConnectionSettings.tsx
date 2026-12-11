@@ -1,7 +1,8 @@
-import { ChevronDown, RefreshCw } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronRight, Cloud, Laptop, RefreshCw } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
   HarnessInstanceStatus,
+  HarnessKind,
   HarnessModelsRequest,
   HarnessModelsResponse,
   HarnessSetupRequest,
@@ -16,6 +17,12 @@ import {
   type HarnessConnectionLoader,
   type HarnessConnectionPlacement,
 } from "./HarnessConnectionSetup.js";
+import {
+  HarnessConnectionDetails,
+  healthLabels,
+  matchesScope,
+} from "./HarnessConnectionDetails.js";
+import { ProviderIcon } from "../provider/ProviderIcon.js";
 
 /** The settings operations on the AppServerClient. */
 export interface HarnessConnectionSettingsClient {
@@ -38,85 +45,35 @@ export interface HarnessConnectionSettingsProps {
   runtimeSetup?: ReactNode;
 }
 
-const healthLabels: Record<HarnessInstanceStatus["state"], string> = {
-  ready: "Ready",
-  offline: "Offline",
-  connecting: "Connecting",
-  reauthentication_required: "Sign-in required",
-  unavailable: "Unavailable",
+const harnessCatalog = [
+  { kind: "codex", label: harnessLabels.codex, icon: "openai" },
+  { kind: "claude", label: harnessLabels.claude, icon: "anthropic" },
+  { kind: "opencode", label: harnessLabels.opencode, icon: "opencode" },
+  { kind: "gemini", label: "Gemini CLI", icon: "google" },
+  { kind: "pi", label: "Pi", icon: "pi" },
+] as const;
+
+type CatalogEntry = (typeof harnessCatalog)[number];
+type Selection = { kind: "instance"; id: string } | { kind: "catalog"; entry: CatalogEntry };
+
+export function HarnessConnectionSettings(props: HarnessConnectionSettingsProps) {
+  return (
+    <ScopedSettings
+      key={JSON.stringify([
+        props.scope?.workspaceId,
+        props.scope?.environmentId,
+        props.placement,
+      ])}
+      {...props}
+      active={props.active ?? true}
+    />
+  );
+}
+
+type StatusRead = {
+  state: "loading" | "error" | "ready";
+  instances: readonly HarnessInstanceStatus[];
 };
-
-function matchesScope(
-  scope: HarnessStatusRequest,
-  candidate: HarnessStatusRequest,
-) {
-  return (
-    scope.workspaceId === candidate.workspaceId &&
-    scope.environmentId === candidate.environmentId
-  );
-}
-
-export function HarnessConnectionSettings({
-  client,
-  scope,
-  placement,
-  active = true,
-  loadConnections,
-  runtimeSetup,
-}: HarnessConnectionSettingsProps) {
-  const title = useId();
-  return (
-    <section aria-labelledby={title} className="grid gap-4 text-sm">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id={title} className="text-base font-semibold">Agent connections</h3>
-        <span className="rounded-full border ui-muted-divider px-2.5 py-1 text-xs text-zinc-400">
-          {placement === "local" ? "This computer" : "Cloud workspace"}
-        </span>
-      </header>
-      {runtimeSetup}
-      {client && scope ? (
-        <ScopedSettings
-          key={JSON.stringify([
-            scope.workspaceId,
-            scope.environmentId,
-            placement,
-          ])}
-          client={client}
-          scope={scope}
-          placement={placement}
-          active={active}
-          loadConnections={loadConnections}
-        />
-      ) : (
-        <p role="status">
-          Open a workspace in an initialized environment to manage agent
-          connections.
-        </p>
-      )}
-      <details className="group rounded-lg border ui-muted-divider px-4 py-3">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium">
-          Gemini CLI and Pi
-          <ChevronDown size={16} aria-hidden="true" className="text-zinc-400 group-open:rotate-180" />
-        </summary>
-        <p className="mt-2 text-zinc-400">Agent connections for Gemini CLI and Pi are unavailable in this build. For Gemini models with an API key, use API providers.</p>
-      </details>
-    </section>
-  );
-}
-
-interface ScopedProps extends Omit<
-  HarnessConnectionSettingsProps,
-  "client" | "scope"
-> {
-  client: HarnessConnectionSettingsClient;
-  active: boolean;
-  scope: HarnessStatusRequest;
-}
-
-type StatusRead =
-  | { state: "loading" }
-  | { state: "error" }
-  | { state: "ready"; instances: readonly HarnessInstanceStatus[] };
 
 type SetupState =
   | { state: "idle" }
@@ -130,18 +87,21 @@ function ScopedSettings({
   placement,
   active,
   loadConnections,
-}: ScopedProps) {
-  const [status, setStatus] = useState<StatusRead>({ state: "loading" });
+  runtimeSetup,
+}: HarnessConnectionSettingsProps & { active: boolean }) {
+  const [status, setStatus] = useState<StatusRead>({ state: "loading", instances: [] });
+  const [selection, setSelection] = useState<Selection | null>(null);
   const [setup, setSetup] = useState<SetupState>({ state: "idle" });
-  const [created, setCreated] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
   const command = useRef<HarnessSetupRequest | null>(null);
   const inFlight = useRef(false);
-  const { workspaceId, environmentId } = scope;
+  const workspaceId = scope?.workspaceId;
+  const environmentId = scope?.environmentId;
 
   useLayoutEffect(() => {
-    setStatus({ state: "loading" });
+    setStatus({ state: "loading", instances: [] });
+    setSelection(null);
     setSetup(
       command.current
         ? { state: "unconfirmed", request: command.current }
@@ -154,14 +114,15 @@ function ScopedSettings({
   }, [client]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !client || !workspaceId || !environmentId) return;
     let current = true;
     const readGeneration = generation.current;
-    setStatus({ state: "loading" });
+    setStatus((previous) => ({ ...previous, state: "loading" }));
     const currentScope = { workspaceId, environmentId };
+    const readClient = client;
     async function readStatus() {
       try {
-        const { instances } = await client.getHarnessStatus(currentScope);
+        const { instances } = await readClient.getHarnessStatus(currentScope);
         const ids = new Set(instances.map((instance) => instance.instanceId));
         if (
           ids.size !== instances.length ||
@@ -173,7 +134,7 @@ function ScopedSettings({
           setStatus({ state: "ready", instances });
       } catch {
         if (current && generation.current === readGeneration)
-          setStatus({ state: "error" });
+          setStatus((previous) => ({ ...previous, state: "error" }));
       }
     }
 
@@ -184,7 +145,7 @@ function ScopedSettings({
   }, [client, workspaceId, environmentId, refresh, active]);
 
   function reload() {
-    setStatus({ state: "loading" });
+    setStatus((previous) => ({ ...previous, state: "loading" }));
     setRefresh((value) => value + 1);
   }
 
@@ -194,7 +155,7 @@ function ScopedSettings({
       "harness" | "connectionId" | "instanceId"
     >,
   ) {
-    if (!active || inFlight.current) return;
+    if (!active || !client || !scope || inFlight.current) return;
     const request = command.current ?? {
       ...scope,
       ...intent,
@@ -218,8 +179,12 @@ function ScopedSettings({
         throw new Error("Mismatched harness setup receipt");
       }
       command.current = null;
-      if (request.instanceId === undefined) setCreated((value) => value + 1);
       setSetup({ state: "saved" });
+      setStatus((previous) => ({
+        ...previous,
+        instances: [...previous.instances.filter((item) => item.instanceId !== instance.instanceId), instance],
+      }));
+      setSelection({ kind: "instance", id: instance.instanceId });
       reload();
     } catch {
       if (generation.current === submittedGeneration)
@@ -230,290 +195,185 @@ function ScopedSettings({
   }
 
   const locked = setup.state === "submitting" || setup.state === "unconfirmed";
+  const selectedInstance = selection?.kind === "instance"
+    ? status.instances.find((instance) => instance.instanceId === selection.id)
+    : selection === null ? status.instances[0] : undefined;
+  const entry = selectedInstance
+    ? harnessCatalog.find((item) => item.kind === selectedInstance.harness) ?? harnessCatalog[0]
+    : selection?.kind === "catalog" ? selection.entry : harnessCatalog[0];
+  const selectedHarness: HarnessKind | null =
+    entry.kind === "gemini" || entry.kind === "pi" ? null : entry.kind;
+  const scopeAvailable = Boolean(client && scope);
+  const location = placement === "local" ? "This computer" : "Cloud workspace";
+  const LocationIcon = placement === "local" ? Laptop : Cloud;
+
   return (
-    <>
-      <button
-        type="button"
-        className={`${harnessControlClass} justify-self-start`}
-        onClick={reload}
-        disabled={status.state === "loading" || setup.state === "submitting"}
-      >
-        <RefreshCw size={13} aria-hidden="true" className="mr-1 inline" />
-        Refresh status
-      </button>
-      {status.state === "loading" ? (
-        <p role="status">Loading agent connections…</p>
+    <section className="grid gap-4 text-sm" aria-label="Harness connections">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-zinc-400">Set up and manage coding harnesses.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-md border ui-muted-divider px-2.5 py-1 text-xs text-zinc-300">
+            <LocationIcon size={13} aria-hidden="true" />
+            {location}
+          </span>
+          {scopeAvailable ? (
+            <button
+              type="button"
+              className={`${harnessControlClass} inline-flex items-center gap-1.5`}
+              onClick={reload}
+              disabled={status.state === "loading" || setup.state === "submitting"}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              Refresh status
+            </button>
+          ) : null}
+        </div>
+      </header>
+      {scopeAvailable && status.state === "loading" ? (
+        <p role="status" className="text-zinc-400">Checking connections…</p>
       ) : null}
-      {status.state === "error" ? (
-        <p role="alert">
-          Agent status could not be loaded. Refresh to try again.
-        </p>
+      {scopeAvailable && status.state === "error" ? (
+        <p role="alert" className="text-zinc-400">Connection status could not be refreshed. Try again with Refresh status.</p>
       ) : null}
-      {status.state === "ready" && status.instances.length === 0 ? (
-        <p>No agent configurations for this workspace.</p>
-      ) : null}
-      {status.state === "ready"
-        ? status.instances.map((instance) => (
-            <details key={instance.instanceId} className="group overflow-hidden rounded-lg border ui-muted-divider">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
-                <span className="min-w-0">
-                  <span className="block font-medium">{harnessLabels[instance.harness]}</span>
-                  {instance.accountLabel ? <span className="block truncate text-xs text-zinc-400">{instance.accountLabel}</span> : null}
-                </span>
-                <span className="flex shrink-0 items-center gap-2 text-xs text-zinc-400">
-                  {healthLabels[instance.state]}
-                  <ChevronDown size={16} aria-hidden="true" className="group-open:rotate-180" />
-                </span>
-              </summary>
-              <div className="grid gap-3 border-t ui-muted-divider px-4 py-3">
-                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-                  <dt>Runtime version</dt>
-                  <dd>{instance.runtimeVersion ?? "Unknown"}</dd>
-                  {instance.protocolVersion ? (
-                    <>
-                      <dt>Protocol version</dt>
-                      <dd>{instance.protocolVersion}</dd>
-                    </>
-                  ) : null}
-                  <dt>Last status report</dt>
-                  <dd>
-                    <time dateTime={instance.observedAt}>
-                      {new Date(instance.observedAt).toLocaleString()}
-                    </time>
-                  </dd>
-                  <dt>Account quota</dt>
-                  <dd>
-                    <AccountQuota quota={instance.usage?.quota} />
-                  </dd>
-                </dl>
-                {instance.reason ? <p>{instance.reason}</p> : null}
-                {active &&
-                !locked &&
-                client.getHarnessModels &&
-                instance.connectionId !== null ? (
-                  <HarnessModelCheck
-                    key={instance.connectionId}
-                    client={client}
-                    scope={{
-                      workspaceId,
-                      environmentId,
-                      instanceId: instance.instanceId,
-                      connectionId: instance.connectionId,
-                    }}
-                    label={
-                      instance.accountLabel
-                        ? `${harnessLabels[instance.harness]} for ${instance.accountLabel}`
-                        : harnessLabels[instance.harness]
-                    }
-                  />
-                ) : null}
-                {instance.connectionId !== null && instance.state !== "ready" ? (
-                  <button
-                    type="button"
-                    className={`${harnessControlClass} justify-self-start`}
-                    aria-label={`Reconnect ${harnessLabels[instance.harness]} configuration${instance.accountLabel ? ` for ${instance.accountLabel}` : ""}`}
-                    disabled={locked || instance.state === "connecting"}
-                    onClick={() => {
-                      if (instance.connectionId !== null)
-                        void submit({
-                          instanceId: instance.instanceId,
-                          harness: instance.harness,
-                          connectionId: instance.connectionId,
-                        });
-                    }}
-                  >
-                    Reconnect configuration
-                  </button>
-                ) : null}
-              </div>
-            </details>
-          ))
-        : null}
-      {loadConnections ? (
-        <HarnessConnectionSetup
-          scope={scope}
-          placement={placement}
-          loadConnections={loadConnections}
-          refresh={refresh}
-          active={active}
-          created={created}
-          locked={locked}
-          onConfigure={(choice) => void submit(choice)}
-        />
-      ) : (
-        <p className="text-zinc-400">Adding a saved agent connection is unavailable in this environment.</p>
-      )}
-      {setup.state === "submitting" ? (
-        <p role="status">Saving configuration…</p>
-      ) : null}
-      {setup.state === "saved" ? (
-        <p role="status">Configuration saved.</p>
-      ) : null}
+      {setup.state === "submitting" ? <p role="status">Saving connection…</p> : null}
+      {setup.state === "saved" ? <p role="status">Connection saved.</p> : null}
       {setup.state === "unconfirmed" ? (
-        <div className="grid gap-2">
-          <p role="alert">
-            The configuration change was unconfirmed. Retry the same request to
-            recover its result.
-          </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert">Saving was unconfirmed. Retry the same request to recover its result.</p>
           <button
             type="button"
-            className={`${harnessControlClass} justify-self-start`}
+            className={harnessControlClass}
             onClick={() => void submit(setup.request)}
           >
-            Retry configuration request
+            Retry save
           </button>
         </div>
       ) : null}
-    </>
-  );
-}
 
-type ModelCheck =
-  | { state: "idle" | "loading" | "error" }
-  | {
-      state: "reported";
-      message: string;
-      observedAt: string;
-      models: HarnessModelsResponse["models"];
-    };
-
-function HarnessModelCheck({
-  client,
-  scope: { workspaceId, environmentId, instanceId, connectionId },
-  label,
-}: {
-  client: HarnessConnectionSettingsClient;
-  scope: HarnessModelsRequest;
-  label: string;
-}) {
-  const [check, setCheck] = useState<ModelCheck>({ state: "idle" });
-  const pending = useRef<symbol | null>(null);
-
-  useLayoutEffect(() => {
-    setCheck({ state: "idle" });
-    return () => {
-      pending.current = null;
-    };
-  }, [client, workspaceId, environmentId, instanceId, connectionId]);
-
-  async function checkModels() {
-    if (!client.getHarnessModels || pending.current !== null) return;
-    const request = { workspaceId, environmentId, instanceId, connectionId };
-    const token = Symbol();
-    pending.current = token;
-    setCheck({ state: "loading" });
-    try {
-      const result = await client.getHarnessModels(request);
-      if (
-        !matchesScope(request, result) ||
-        result.instanceId !== instanceId ||
-        result.connectionId !== connectionId
-      ) {
-        throw new Error("Mismatched harness model catalog");
-      }
-      if (pending.current !== token) return;
-      const count = result.models.length;
-      setCheck({
-        state: "reported",
-        message:
-          result.availability === "unavailable"
-            ? result.reason || "Model catalog unavailable."
-            : `${count} ${count === 1 ? "model" : "models"} reported.`,
-        observedAt: result.observedAt,
-        models: result.availability === "available" ? result.models : [],
-      });
-    } catch {
-      if (pending.current === token) setCheck({ state: "error" });
-    } finally {
-      if (pending.current === token) pending.current = null;
-    }
-  }
-
-  return (
-    <>
-      <button
-        type="button"
-        className={`${harnessControlClass} justify-self-start`}
-        aria-label={`Check models for ${label}`}
-        disabled={check.state === "loading"}
-        onClick={() => void checkModels()}
-      >
-        Check models
-      </button>
-      {check.state === "loading" ? <p role="status">Checking models…</p> : null}
-      {check.state === "error" ? (
-        <p role="alert">Model check failed. Use Check models to try again.</p>
-      ) : null}
-      {check.state === "reported" ? (
-        <div className="grid gap-2">
-          <p role="status" className="text-zinc-400">
-            {check.message} Last checked{" "}
-            <time dateTime={check.observedAt}>
-              {new Date(check.observedAt).toLocaleString()}
-            </time>.
-          </p>
-          {check.models.length > 0 ? (
-            <ul aria-label={`Models for ${label}`} className="max-h-48 divide-y divide-zinc-800 overflow-auto rounded-md border ui-muted-divider">
-              {check.models.map((model) => (
-                <li key={model.id} className="flex flex-wrap items-baseline justify-between gap-x-3 px-3 py-2">
-                  <span>{model.label}</span>
-                  <code className="break-all text-xs text-zinc-400">{model.id}</code>
-                </li>
-              ))}
-            </ul>
+      <div className="grid overflow-hidden rounded-xl border ui-muted-divider bg-[var(--lc-color-surface)] lg:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)]">
+        <nav aria-label="Choose a connection" className="min-w-0 border-b ui-muted-divider bg-[var(--lc-color-surface-elevated)] lg:border-r lg:border-b-0">
+          {status.instances.length > 0 ? (
+            <>
+              <h3 className="px-4 pt-4 pb-2 text-xs font-medium text-zinc-400">Saved connections</h3>
+              {status.instances.map((instance) => {
+                const catalog = harnessCatalog.find((item) => item.kind === instance.harness);
+                return (
+                  <ConnectionRow
+                    key={instance.instanceId}
+                    label={harnessLabels[instance.harness]}
+                    icon={catalog?.icon ?? "harness"}
+                    detail={instance.accountLabel ?? healthLabels[instance.state]}
+                    current={instance.instanceId === selectedInstance?.instanceId}
+                    onSelect={() => setSelection({ kind: "instance", id: instance.instanceId })}
+                  />
+                );
+              })}
+            </>
           ) : null}
-        </div>
-      ) : null}
-    </>
+          <h3 className="px-4 pt-4 pb-2 text-xs font-medium text-zinc-400">Harnesses</h3>
+          {harnessCatalog.map((item) => (
+            <ConnectionRow
+              key={item.kind}
+              label={item.label}
+              icon={item.icon}
+              current={!selectedInstance && item.kind === entry.kind}
+              onSelect={() => setSelection({ kind: "catalog", entry: item })}
+            />
+          ))}
+        </nav>
+
+        <section aria-label={`${entry.label} connection`} className="min-w-0">
+          <header className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+            <h3 className="flex items-center gap-2 text-base font-semibold">
+              <ProviderIcon providerId={entry.icon} />
+              {entry.label}
+            </h3>
+            {selectedInstance ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md border ui-muted-divider px-2 py-1 text-xs text-zinc-300">
+                <span
+                  aria-hidden="true"
+                  className={`size-1.5 rounded-full ${selectedInstance.state === "ready" ? "bg-emerald-400" : "bg-zinc-400"}`}
+                />
+                {healthLabels[selectedInstance.state]}
+              </span>
+            ) : null}
+          </header>
+
+          {selectedInstance && client ? (
+            <HarnessConnectionDetails
+              key={selectedInstance.instanceId}
+              instance={selectedInstance}
+              client={client}
+              locked={!active || locked || status.state !== "ready"}
+              onReconnect={() => {
+                if (selectedInstance.connectionId !== null)
+                  void submit({
+                    instanceId: selectedInstance.instanceId,
+                    harness: selectedInstance.harness,
+                    connectionId: selectedInstance.connectionId,
+                  });
+              }}
+            />
+          ) : (
+            <div className="grid gap-4 border-t ui-muted-divider px-5 py-4">
+              {entry.kind === "codex" ? runtimeSetup : null}
+              {!selectedHarness ? (
+                <p className="text-zinc-400">
+                  {entry.label} connections are unavailable in this build.
+                </p>
+              ) : scope && client && loadConnections ? (
+                <HarnessConnectionSetup
+                  key={selectedHarness}
+                  harness={selectedHarness}
+                  scope={scope}
+                  placement={placement}
+                  loadConnections={loadConnections}
+                  refresh={refresh}
+                  active={active}
+                  locked={locked}
+                  onConfigure={(choice) => void submit(choice)}
+                />
+              ) : (
+                <p className="text-zinc-400">
+                  {scopeAvailable
+                    ? "Adding a connection is unavailable in this environment."
+                    : "Open an initialized workspace to view saved connections."}
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+    </section>
   );
 }
 
-function AccountQuota({
-  quota,
+function ConnectionRow({
+  label,
+  icon,
+  detail,
+  current,
+  onSelect,
 }: {
-  quota: NonNullable<HarnessInstanceStatus["usage"]>["quota"] | undefined;
+  label: string;
+  icon: string;
+  detail?: string;
+  current: boolean;
+  onSelect: () => void;
 }) {
-  const checkedAt = quota?.checkedAt;
-
   return (
-    <>
-      {quota?.windows?.length ? (
-        <ul className="space-y-1">
-          {quota.windows.map((window, index) => (
-            <li key={index}>
-              {window.label ?? "Quota window"}
-              {": "}
-              {window.remaining !== null
-                ? `${window.remaining}${window.limit !== null ? ` of ${window.limit}` : ""} ${window.unit ?? ""} remaining`
-                : window.utilizationPercent !== null
-                  ? `${window.utilizationPercent}% used`
-                  : "Unknown"}
-              {quota.state === "stale" ? " (stale)" : ""}
-              {window.resetsAt ? (
-                <>
-                  {" "}
-                  · Resets{" "}
-                  <time dateTime={window.resetsAt}>
-                    {new Date(window.resetsAt).toLocaleString()}
-                  </time>
-                </>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p>{quota?.state === "stale" ? "Unknown (stale)" : "Unknown"}</p>
-      )}
-      <p className="mt-1 text-[var(--lc-color-text-secondary)]">
-        Last checked{" "}
-        {checkedAt ? (
-          <time dateTime={checkedAt}>
-            {new Date(checkedAt).toLocaleString()}
-          </time>
-        ) : (
-          "Not reported"
-        )}
-      </p>
-    </>
+    <button
+      type="button"
+      aria-current={current ? "true" : undefined}
+      className="flex w-full items-center gap-2 border-l-2 border-transparent px-3 py-2.5 text-left hover:bg-white/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--lc-color-accent)] aria-[current=true]:border-l-[var(--lc-color-accent)] aria-[current=true]:bg-white/5"
+      onClick={onSelect}
+    >
+      <ProviderIcon providerId={icon} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium">{label}</span>
+        {detail ? <span className="block truncate text-xs text-zinc-400">{detail}</span> : null}
+      </span>
+      {current ? <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-zinc-400" /> : null}
+    </button>
   );
 }
