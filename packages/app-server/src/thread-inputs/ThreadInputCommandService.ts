@@ -213,15 +213,21 @@ export class ThreadInputCommandService {
  * canonical admission; this function never delivers an input itself. */
 export async function advanceThreadInputQueue(scope: ThreadInputScope,
   ports: Pick<ThreadInputCommandPorts, "repository" | "startQueued">): Promise<void> {
-  const snapshot = await ports.repository.list(scope);
-  if (snapshot.paused || snapshot.activeRunId) return;
-  const next = snapshot.items.find((item) => item.delivery === "queue" && item.state === "pending");
-  if (!next) return;
-  // This is logical eligibility only. The actual start adapter verifies held
-  // physical successor authority and predecessor closure before admission.
-  await ports.startQueued({ scope, explicitStart: false,
-    command: StartQueuedThreadInputCommandSchema.parse({ operation: "thread.input.start", threadId: scope.threadId,
-      workspaceId: scope.workspaceId, itemId: next.itemId, expectedVersion: next.version, expectedThreadRevision: snapshot.revision }) });
+  // Re-read eligibility after known pre-admission races. A successful start,
+  // an ambiguous outcome or a pause must never dispatch a second attempt.
+  for (const delay of [0, 100, 400, 1000]) {
+    if (delay) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    const snapshot = await ports.repository.list(scope);
+    if (snapshot.paused || snapshot.activeRunId) return;
+    const next = snapshot.items.find((item) => item.delivery === "queue" && item.state === "pending");
+    if (!next) return;
+    // Physical predecessor closure is still checked by the admission owner.
+    const receipt = await ports.startQueued({ scope, explicitStart: false,
+      command: StartQueuedThreadInputCommandSchema.parse({ operation: "thread.input.start", threadId: scope.threadId,
+        workspaceId: scope.workspaceId, itemId: next.itemId, expectedVersion: next.version, expectedThreadRevision: snapshot.revision }) });
+    if (receipt.status !== "conflict" ||
+        !["queue_revision_conflict", "queue_item_changed", "thread_not_idle"].includes(receipt.code)) return;
+  }
 }
 
 function pendingReceipt(item: StoredThreadInput, revision: number): ThreadInputReceipt {
