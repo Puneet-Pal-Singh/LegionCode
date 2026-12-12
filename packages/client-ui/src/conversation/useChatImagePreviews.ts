@@ -10,7 +10,8 @@ export type ChatImageOriginalReader<Source extends ChatImagePreviewSource> = (
 ) => Promise<{ readonly bytes: Uint8Array<ArrayBuffer>; readonly mediaType: ChatMediaImageType }>;
 
 const PREVIEW_CONCURRENCY = 2;
-const PREVIEW_BYTES = 4 * 1024 * 1024;
+const PREVIEW_BYTES = 2 * 1024 * 1024;
+const PREVIEW_COUNT = 8;
 const IMAGE_SELECTOR = "[data-chat-image-source]";
 
 /** Transient presentation only. The injected reader authenticates immutable originals. */
@@ -47,14 +48,20 @@ export function useChatImagePreviews<Source extends ChatImagePreviewSource>({
     const queue: Source[] = [];
     let active = true;
     let loading = 0;
+    let suspended = false;
+    let idleTimer: number | undefined;
+    const withinBudget = () => suspended
+      ? urls.size === 0
+      : retained <= PREVIEW_BYTES && urls.size <= PREVIEW_COUNT;
     // Keep visible thumbnails and the open viewer usable even if their
     // originals exceed the budget. Evict older offscreen blobs first.
     const trim = (): boolean => {
-      if (!observer || retained <= PREVIEW_BYTES) return false;
-      const keep = new Set([...visible.values(), ...pinned.values()]);
+      if (!observer || withinBudget()) return false;
+      const keep = new Set(pinned.values());
+      if (!suspended) for (const token of visible.values()) keep.add(token);
       let changed = false;
       for (const [token, url] of urls) {
-        if (retained <= PREVIEW_BYTES) break;
+        if (withinBudget()) break;
         if (keep.has(token)) continue;
         URL.revokeObjectURL(url);
         retained -= sizes.get(token) ?? 0;
@@ -69,7 +76,7 @@ export function useChatImagePreviews<Source extends ChatImagePreviewSource>({
         setRead({ scope, urls: new Map(urls), failed: failures.size > 0 });
     };
     const pump = () => {
-      while (active && loading < PREVIEW_CONCURRENCY && queue.length) {
+      while (active && !suspended && loading < PREVIEW_CONCURRENCY && queue.length) {
         const source = queue.shift()!;
         if (observer && ![...visible.values(), ...pinned.values()].includes(source.token)) {
           queued.delete(source.token);
@@ -161,9 +168,32 @@ export function useChatImagePreviews<Source extends ChatImagePreviewSource>({
       attributes: true,
       attributeFilter: ["data-chat-image-source", "data-chat-image-pinned"],
     });
+    // Keep short app switches instant. Long-hidden windows can release blobs
+    // without waiting for another intersection event on return.
+    const visibilityChanged = () => {
+      window.clearTimeout(idleTimer);
+      if (document.hidden) {
+        idleTimer = window.setTimeout(() => {
+          if (!active || !document.hidden) return;
+          suspended = true;
+          if (trim()) publish();
+        }, 30_000);
+      } else if (suspended) {
+        suspended = false;
+        for (const token of pinned.values()) enqueue(token);
+        for (const token of visible.values()) enqueue(token);
+        pump();
+      }
+    };
+    if (observer) {
+      document.addEventListener("visibilitychange", visibilityChanged);
+      visibilityChanged();
+    }
     discover(document.body);
     return () => {
       active = false;
+      window.clearTimeout(idleTimer);
+      document.removeEventListener("visibilitychange", visibilityChanged);
       controller.abort();
       observer?.disconnect();
       mutations.disconnect();
