@@ -162,7 +162,7 @@ export type DesktopApi = {
   localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
   manageMcp(command: McpCommand): Promise<McpReply>;
-  openAgentInstallGuide(kind: z.infer<typeof GuideAgent>): Promise<void>;
+  openAgentInstallGuide(kind: z.infer<typeof GuideAgent>, page?: "keys" | "docs"): Promise<void>;
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
   saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;

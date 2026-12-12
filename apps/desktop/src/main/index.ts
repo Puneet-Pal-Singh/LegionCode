@@ -313,14 +313,21 @@ handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
 });
 handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command), providerCredentialStore));
 handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind)));
-handleNativeInvoke(AGENT_INSTALL_GUIDE_CHANNEL, (_event, input) => {
+handleNativeInvoke(AGENT_INSTALL_GUIDE_CHANNEL, (_event, input, page) => {
+  const kind = GuideAgent.parse(input);
+  if (page === "keys") return shell.openExternal({
+    codex: "https://platform.openai.com/api-keys",
+    claude: "https://platform.claude.com/settings/keys",
+    antigravity: "https://aistudio.google.com/apikey",
+    opencode: "https://opencode.ai/docs/cli/providers/",
+  }[kind]);
   const guides = {
     codex: "https://developers.openai.com/codex/cli/",
     claude: "https://code.claude.com/docs/en/setup",
     opencode: "https://opencode.ai/docs/",
     antigravity: "https://antigravity.google/docs/cli/getting-started",
   };
-  return shell.openExternal(guides[GuideAgent.parse(input)]);
+  return shell.openExternal(guides[kind]);
 });
 handleNativeInvoke(INSTALLED_HARNESSES_CHANNEL, () =>
   listInstalledHarnesses(app.getPath("home"), {

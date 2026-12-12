@@ -191,8 +191,8 @@ const desktopApi: DesktopApi = {
   localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
   localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL, CatalogKind.parse(kind))),
   manageMcp: async command => mcpReply.parse(await ipcRenderer.invoke(MCP_CHANNEL, mcpCommand.parse(command))),
-  openAgentInstallGuide: async kind => {
-    await ipcRenderer.invoke(AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent.parse(kind));
+  openAgentInstallGuide: async (kind, page) => {
+    await ipcRenderer.invoke(AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent.parse(kind), page);
   },
   listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
     .max(InstalledDesktopHarnessSchema.options.length)
