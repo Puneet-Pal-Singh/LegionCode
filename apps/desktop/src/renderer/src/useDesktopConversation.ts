@@ -140,6 +140,10 @@ export function useDesktopConversation(
       const receipt = pending && history.find((item) => item.clientRequestId === pending.clientRequestId);
       if (pending && receipt) {
         assertReceiptMatchesPrompt(receipt, pending);
+        if (pending.queuedSource) {
+          try { admissionConfirmed.current?.(receipt); }
+          catch { console.warn("Side chat queue refresh could not be started"); }
+        }
         pendingRequest.current = null;
         setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt, imageIds: pendingImageIds.current });
         setError(null);
@@ -274,7 +278,7 @@ export function useDesktopConversation(
     expectedSelection: NonNullable<Awaited<ReturnType<AppServerClient["getProviderSelection"]>>>,
     harnessSelection: NonNullable<LocalTurnStartParams["harnessSelection"]>,
     images?: LocalTurnStartParams["images"],
-    beforeSideSend?: () => Promise<boolean>,
+    queuedSource?: LocalTurnStartParams["queuedSource"],
     draftImageIds: readonly string[] = [],
   ): Promise<boolean> {
     const controller = scope.current;
@@ -308,6 +312,7 @@ export function useDesktopConversation(
         prompt,
         clientRequestId: pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
         ...configuration,
+        ...(queuedSource ? { queuedSource } : {}),
         expectedSelection,
         harnessSelection,
         ...(images?.length ? { images } : {}),
@@ -329,9 +334,6 @@ export function useDesktopConversation(
       );
       return false;
     }
-    // Validate before releasing the source. A changed or already started item
-    // must never result in a duplicate send in the side conversation.
-    if (beforeSideSend && !retryingUnconfirmedRequest && !await beforeSideSend()) return false;
     if (commandPending.current || localStarts.get(client)?.has(thread.id)) return false;
     const request = pendingRequest.current ?? params.data;
     if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
@@ -380,6 +382,13 @@ export function useDesktopConversation(
           "operationCode" in error.serverError
             ? error.serverError.operationCode
             : null;
+        if (request.queuedSource && (operationCode === "local_queue_source_changed" ||
+            operationCode === "local_queue_source_unavailable")) {
+          pendingRequest.current = null;
+          throw new Error(operationCode === "local_queue_source_changed"
+            ? "The original message changed or already started. Check the queue before sending again."
+            : "This workspace cannot move queued messages into a side chat.");
+        }
         if (
           operationCode === "local_folder_closure_unconfirmed" &&
           !retryingUnconfirmedRequest &&

@@ -14,6 +14,7 @@ import {
 import {
   LocalTurnConfigurationSchema,
   type LocalTurnConfigurationOptions,
+  type LocalTurnStartParams,
   type AppServerClient,
   buildConversationTurns,
   projectConversationHistoryMessages,
@@ -42,7 +43,7 @@ interface Props {
   active?: boolean;
   onThreadsChanged?: () => void;
   openSideChat?: OpenSideChat;
-  beforeSideSend?: () => Promise<boolean>;
+  sideMove?: { source: NonNullable<LocalTurnStartParams["queuedSource"]>; setMoving: (value: boolean) => void };
   onPlacementChange?: (placement: "local" | "cloud") => void;
   client: AppServerClient;
   thread: Thread;
@@ -81,7 +82,7 @@ export function DesktopConversation(props: Props) {
 }
 
 function ConversationPair(props: Props) {
-  const { open, side, close, imageDraft, beforeSend, moving } = useQueueSideChat(props);
+  const { open, side, close, imageDraft, moving, setMoving, onAdmitted } = useQueueSideChat(props);
   const [hidden, setHidden] = useState(false);
   const visible = Boolean(side && !hidden);
   return (
@@ -112,15 +113,15 @@ function ConversationPair(props: Props) {
               </button>
             </div>
           </div>
-          {beforeSend && (
+          {side.source && (
             <p role="status" className="px-5 pb-2 text-xs leading-5 text-[var(--lc-color-text-secondary)]">
-              This message stays in the original queue until you send it here. It may start there first.
+              The original stays queued until this chat accepts your message. It may start there first.
             </p>
           )}
-          <SelectedConversation {...props} beforeSideSend={beforeSend} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
+          <SelectedConversation {...props} sideMove={side.source ? { source: side.source, setMoving } : undefined} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
             draftHandoff={side.handoff} browserDraft={undefined}
             onPlacementChange={undefined} onProjectClick={undefined} onReviewTurn={undefined}
-            onLatestReviewTurn={undefined} onAdmissionConfirmed={props.onThreadsChanged} />
+            onLatestReviewTurn={undefined} onAdmissionConfirmed={onAdmitted} />
         </aside>
       ) : null}
     </div>
@@ -130,7 +131,7 @@ function ConversationPair(props: Props) {
 function SelectedConversation({
   active = true,
   openSideChat,
-  beforeSideSend,
+  sideMove,
   onPlacementChange,
   client,
   thread,
@@ -307,7 +308,7 @@ function SelectedConversation({
   return (
     <ChatInterfaceView
       ref={scrollRef}
-      summaryActive={active && !beforeSideSend}
+      summaryActive={active && !sideMove}
       workspaceId={thread.workspaceId}
       threadId={thread.id}
       runAttemptId={admission?.runAttemptId ?? null}
@@ -433,11 +434,12 @@ function SelectedConversation({
               onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
                 if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
+                sideMove?.setMoving(true);
                 return conversation.submit(prompt, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: agent.selection.selection,
-                }, images, beforeSideSend, draftImageIds);
+                }, images, sideMove?.source, draftImageIds).finally(() => sideMove?.setMoving(false));
               }}
               onStop={
                 !isApprovalVisible && conversation.canStop

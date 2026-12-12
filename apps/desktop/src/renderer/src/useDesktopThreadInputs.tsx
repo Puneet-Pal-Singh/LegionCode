@@ -6,7 +6,7 @@ import {
 import {
   createChatThreadInputConfiguration, createConversationInputCommands, readChatImage,
   type AppServerClient, type LocalTurnConfiguration, type LocalTurnStartParams,
-  type ThreadInputQueueSnapshot, type ThreadInputReceipt,
+  type ThreadInputQueueSnapshot,
 } from "@legioncode/sdk";
 import { ModelIdSchema, type Thread, type TurnId } from "@repo/platform-protocol";
 import type { useDesktopConversation } from "./useDesktopConversation";
@@ -23,12 +23,8 @@ interface Options {
 export type OpenSideChat = (
   item: ThreadInputQueueSnapshot["items"][number],
   turnId: TurnId,
-  remove: () => Promise<boolean>,
+  refresh: () => Promise<unknown>,
 ) => Promise<void>;
-
-function confirmedRemoval(receipt: ThreadInputReceipt | null, id: string) {
-  return receipt?.status === "cancelled" && receipt.itemId === id;
-}
 
 /** Bind the shared inbox to the current grant's admitted turn. A queue receipt
  * can invalidate saved history, but only history selects the next turn. */
@@ -113,8 +109,7 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
         onUpdate={queue.update}
         onRemove={queue.remove}
         onOpenSideChat={openSideChat && admission ? (item) =>
-          openSideChat(item, admission.turn.id, async () =>
-            confirmedRemoval(await queue.remove(item.itemId, item.version), item.itemId)) : undefined}
+          openSideChat(item, admission.turn.id, queue.refresh) : undefined}
         onSteer={target ? queue.steer : undefined}
         onStart={projection?.terminal ? queue.start : undefined}
         queuingEnabled={preferences.followUpBehavior === "queue"}
