@@ -1,3 +1,4 @@
+import { McpConnectionFields, readConnectionFields } from "./McpConnectionFields";
 import { useState } from "react";
 import { draft, type Draft, type Server } from "../../shared/mcp";
 
@@ -8,13 +9,14 @@ const field = "ui-input mt-1 block w-full px-3 py-2 font-mono text-sm";
 const hint = "text-sm leading-5 text-zinc-400";
 
 interface Props {
-  mode: Server | "add";
+  mode: Server | Draft | "add";
+  needsInput?: boolean;
   busy: boolean;
   save: (entries: Draft[]) => void;
   cancel: () => void;
 }
 
-export function McpEditor({ mode, busy, save, cancel }: Props) {
+export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
   const editing = typeof mode === "object" ? mode : null;
   const [http, setHttp] = useState(editing?.config.type === "http");
   const [error, setError] = useState("");
@@ -23,7 +25,7 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
   const [oauth, setOAuth] = useState(!!initial);
   const target = config?.type === "http" ? config.url : config?.command;
   const values = config?.type === "http" ? config.headers : config?.env;
-  const label = editing ? "Edit server" : "Add server";
+  const label = editing && "revision" in editing ? "Edit server" : "Add server";
   return (
     <form
       className="ui-surface-section p-5"
@@ -34,7 +36,13 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
         const get = (key: string) => String(data.get(key) ?? "").trim();
         setError("");
         try {
-          const entries = JSON.parse(get("values") || "{}");
+          const entries = readConnectionFields(data, http);
+          const rawArgs = String(data.get("args") ?? "");
+          const args = rawArgs ? rawArgs.split(/\r?\n/) : [];
+          if (!http && needsInput && args.some(arg => !arg.trim())) {
+            setError("Fill in the missing arguments or delete unused lines.");
+            return;
+          }
           save([
             draft.parse({
               name: get("name"),
@@ -49,7 +57,7 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
                 : {
                     type: "stdio",
                     command: get("target"),
-                    args: JSON.parse(get("args") || "[]"),
+                    args,
                     env: entries,
                   },
             }),
@@ -58,13 +66,14 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
           setError(
             http && oauth
               ? "Check the server name, public HTTPS URL, optional public client ID, space-separated scopes and headers. Remove manual authentication and URL parameters."
-              : "Use a short server name with letters, numbers, dots, dashes or underscores. Arguments must be a JSON string array and variables a JSON object of strings.",
+              : "Use a short server name with letters, numbers, dots, dashes or underscores. Check the command or URL and use unique variable and header names.",
           );
         }
       }}
     >
       <fieldset disabled={busy} className="min-w-0 space-y-4">
         <h3 className="text-base font-semibold">{label}</h3>
+        {needsInput && <p className="text-amber-300">Some values were omitted for privacy. Review the command, arguments and empty fields before saving.</p>}
         <label className="block">
           Name
           <input
@@ -72,12 +81,12 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
             name="name"
             maxLength={80}
             className={field}
-            defaultValue={editing?.name}
+            autoFocus defaultValue={editing?.name}
             placeholder="docs"
           />
         </label>
         <div className="flex gap-2">
-          {["Local · stdio", "Streamable HTTP"].map((title, index) => (
+          {["Command", "URL"].map((title, index) => (
             <button
               key={title}
               type="button"
@@ -133,45 +142,27 @@ export function McpEditor({ mode, busy, save, cancel }: Props) {
           )}
           {!http && (
             <label className="block">
-              Arguments · JSON array
-              <input
+              Arguments, one per line
+              <textarea rows={3}
                 name="args"
                 spellCheck={false}
                 className={field}
                 defaultValue={
                   config?.type === "stdio"
-                    ? JSON.stringify(config.args)
+                    ? config.args.join("\n")
                     : ""
                 }
-                placeholder='["/absolute/path/server.js"]'
+                placeholder="/absolute/path/server.js"
               />
             </label>
           )}
-          <label className="block">
-            {http ? "Headers" : "Environment"} · JSON object
-            <textarea
-              rows={3}
-              name="values"
-              spellCheck={false}
-              className={field}
-              defaultValue={
-                http === (config?.type === "http")
-                  ? JSON.stringify(values, null, 2)
-                  : ""
-              }
-              placeholder={
-                http && oauth ? "{}" : http
-                  ? '{"Authorization":"Bearer ${env:TOKEN}"}'
-                  : '{"TOKEN":"{env:TOKEN}"}'
-              }
-            />
-          </label>
+          <McpConnectionFields http={http} values={http === (config?.type === "http") ? values : undefined} />
         </div>
         <p className={hint}>
           {
             "Use ${NAME}, ${NAME:-default}, ${env:NAME} or {env:NAME} to read variables at connection time. Keep secrets out of commands, arguments and URLs."
           }{" "}
-          {editing &&
+          {editing && "revision" in editing &&
             "Leave masked values unchanged to keep them. Saving disables this server until you check it again."}
         </p>
         {error && (
