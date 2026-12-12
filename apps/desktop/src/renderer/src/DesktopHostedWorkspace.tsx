@@ -4,7 +4,7 @@ import {
   ConversationHero, EnvironmentSummaryMenu, PickerModal, ThreadSidebar,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
-  useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft,
+  useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
 import { projectThreadSidebar, RunIdSchema } from "@legioncode/sdk";
 import { ThreadIdSchema, type HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
@@ -155,7 +155,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const [rightOpen, setRightOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [settings, setSettings] = useState<"general" | "connect" | "agents" | "models" | null>(null);
+  const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [review, setReview] = useState<{ key: string; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
   const [actionError, setActionError] = useState<string | null>(null);
