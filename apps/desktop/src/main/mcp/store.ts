@@ -9,6 +9,7 @@ import { contentRequest, type ContentReply } from "../../shared/mcp-content";
 import { browseContent } from "./content";
 import { grant, refresh, signIn, type Grant } from "./oauth";
 import { discover, invoke, McpProblem } from "./connection";
+import { ActivityLog, type OperationName } from "./activity";
 import { McpPool } from "./pool";
 
 const stored = server.extend({ grant: grant.optional() }).array().max(24);
@@ -70,6 +71,7 @@ function approvedTools(server: Server) {
 }
 
 export class ServerStore {
+  private readonly history = new ActivityLog();
   private readonly pool = new McpPool();
   private entries?: Entry[];
   private gateway = false;
@@ -116,6 +118,7 @@ export class ServerStore {
     writeFileSync(temporary, encrypted, { mode: 0o600, flag: "wx" });
     renameSync(temporary, this.file);
     this.entries = checked;
+    this.history.retain(checked);
     const changed = this.gateway !== gatewayEnabled;
     if (changed) {
       this.gateway = gatewayEnabled;
@@ -173,7 +176,7 @@ export class ServerStore {
             const options = config.oauth;
             let credentials: Grant | undefined;
             if (request.action === "signIn") {
-              credentials = await this.use(current, async signal => {
+              credentials = await this.use(current, "signIn", async signal => {
                 this.signingIn.add(current.revision);
                 try {
                   return await signIn(config.url, options, signal);
@@ -202,7 +205,7 @@ export class ServerStore {
             break;
           }
           case "check": {
-            const tools = await this.use(current, signal => this.pool.run(current, "check", signal, this.authorize(current.revision), discover))
+            const tools = await this.use(current, "check", signal => this.pool.run(current, "check", signal, this.authorize(current.revision), discover))
               .catch(error => {
                 if (error instanceof McpProblem) throw error;
                 throw new McpProblem(current.config.type === "stdio"
@@ -218,7 +221,10 @@ export class ServerStore {
           }
         }
       }
-      return { servers: this.list.map(visible), gatewayEnabled: this.gateway, agents: ["native"] };
+      return { servers: this.list.map(entry => ({
+        ...visible(entry),
+        activity: this.history.read(entry.name, this.pool.connected(entry.revision), this.active.has(entry.revision)),
+      })), gatewayEnabled: this.gateway, agents: ["native"] };
     } catch (error) {
       return { error: error instanceof McpProblem ? error.message :
         "Could not complete the request. Check the command or endpoint, credentials and system keychain." };
@@ -241,7 +247,7 @@ export class ServerStore {
       const request = contentRequest.parse(input);
       const entry = this.enabled().find(s => s.revision === request.revision);
       if (!entry) throw new McpProblem("Enable this server before browsing its content.");
-      return await this.use(entry, parent => this.pool.run(entry, "preview", parent, entry.authorize,
+      return await this.use(entry, "preview", parent => this.pool.run(entry, "preview", parent, entry.authorize,
         (client, signal, redact) => browseContent(client, signal, redact, request.read)));
     } catch (error) {
       return { error: error instanceof McpProblem ? error.message :
@@ -255,15 +261,15 @@ export class ServerStore {
     const entry = this.forAgent(scope).find(s => s.name === input.server && s.revision === revision);
     if (!entry?.tools.some(t => t.name === input.tool)) return null;
     const owner = JSON.stringify([scope.agentId, scope.workspaceId, scope.providerId]);
-    return this.use(entry, revoked => this.pool.run(entry, owner, AbortSignal.any([signal, revoked]),
+    return this.use(entry, "call", revoked => this.pool.run(entry, owner, AbortSignal.any([signal, revoked]),
       entry.authorize, invoke(entry, input.tool, input.arguments)));
   }
 
-  private async use<T>(server: Server, run: (signal: AbortSignal) => Promise<T>) {
+  private async use<T>(server: Server, operation: OperationName, run: (signal: AbortSignal) => Promise<T>) {
     if (this.active.has(server.revision)) throw new McpProblem("Server busy. Retry after the current call.");
     const controller = new AbortController();
     this.active.set(server.revision, controller);
-    try { return await run(controller.signal); }
+    try { return await this.history.record(server.name, operation, controller.signal, run); }
     finally { this.active.delete(server.revision); }
   }
 

@@ -60,7 +60,18 @@ export const tool = z.object({
   schema: z.string().max(16000),
 });
 const selection = z.array(tool.shape.name).max(200);
+export const activity = z.object({
+  connected: z.boolean(), busy: z.boolean(), calls: z.number().int().nonnegative(),
+  lastUsed: z.string().datetime().optional(), lastError: z.string().optional(),
+  events: z.array(z.object({
+    at: z.string().datetime(),
+    operation: z.enum(["check", "signIn", "preview", "call"]),
+    status: z.enum(["success", "failed", "cancelled"]),
+  })).max(20),
+});
+export type McpActivity = z.infer<typeof activity>;
 export const server = draft.extend({
+  activity: activity.optional(),
   revision: z.string().uuid(),
   enabled: z.boolean(),
   tools: z.array(tool).max(200),
