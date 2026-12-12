@@ -95,8 +95,9 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
             <p className="mt-1 text-zinc-400">Share enabled tools across providers in Build on this device.
               Turning this off keeps your servers and stops agent access.</p>
           </div>
-          <SettingsSwitch label="MCP gateway" disabled={!servers || !!busy} checked={gateway}
-            onCheckedChange={enabled => void run({ action: "gateway", enabled })} />
+          <SettingsSwitch label="MCP gateway" checked={gateway}
+            disabled={!servers || (!!busy && busy.action !== "gateway")}
+            onCheckedChange={enabled => { if (!busy) void run({ action: "gateway", enabled }); }} />
         </div>
       </ConnectionGroup>}
       {showProject && <label className="flex flex-wrap items-center gap-2 text-zinc-400">
