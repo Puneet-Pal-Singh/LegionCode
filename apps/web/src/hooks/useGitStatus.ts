@@ -19,10 +19,16 @@ const statusCacheTimestampByRunId = new Map<string, number>();
 const inflightByRunId = new Map<string, Promise<GitStatusResponse>>();
 const requestVersionByRunId = new Map<string, number>();
 const retryAfterByRunId = new Map<string, number>();
-const listenersByRunId = new Map<
-  string,
-  Set<(status: GitStatusResponse | null) => void>
->();
+interface StatusSubscriber {
+  apply(status: GitStatusResponse | null, error?: string): void;
+  refresh(force: boolean): Promise<void>;
+}
+interface StatusGroup {
+  subscribers: Set<StatusSubscriber>;
+  disconnect?: () => void;
+  expiry?: number;
+}
+const listenersByRunId = new Map<string, StatusGroup>();
 
 const RETRY_DELAY_MS = 5000;
 const STATUS_CACHE_TTL_MS = 10_000;
@@ -51,10 +57,10 @@ export function useGitStatus(
     [],
   );
   const applyStatusSnapshot = useCallback(
-    (nextStatus: GitStatusResponse | null) => {
+    (nextStatus: GitStatusResponse | null, failure?: string) => {
       setStatus(nextStatus);
       setGitAvailable(nextStatus?.gitAvailable ?? true);
-      setError(null);
+      setError(failure ?? null);
     },
     [],
   );
@@ -108,6 +114,7 @@ export function useGitStatus(
 
       setLoading(true);
       setError(null);
+      const group = listenersByRunId.get(cacheKey);
       const requestVersion = force
         ? incrementGitStatusRequestVersion(cacheKey)
         : getGitStatusRequestVersion(cacheKey);
@@ -125,7 +132,7 @@ export function useGitStatus(
           sessionId,
         );
         if (
-          !isActiveCacheKey(requestCacheKey) ||
+          !group?.subscribers.size || listenersByRunId.get(cacheKey) !== group ||
           requestVersion !== getGitStatusRequestVersion(cacheKey)
         ) {
           logClientEvent("git/status", "discarded", {
@@ -141,7 +148,6 @@ export function useGitStatus(
 
         updateCachedStatus(cacheKey, data);
         retryAfterByRunId.delete(cacheKey);
-        applyStatusSnapshot(data);
         logClientEvent("git/status", "accepted", {
           runId,
           requestVersion,
@@ -153,7 +159,7 @@ export function useGitStatus(
         });
       } catch (err) {
         if (
-          !isActiveCacheKey(requestCacheKey) ||
+          !group?.subscribers.size || listenersByRunId.get(cacheKey) !== group ||
           requestVersion !== getGitStatusRequestVersion(cacheKey)
         ) {
           logClientEvent("git/status", "failure-discarded", {
@@ -168,8 +174,8 @@ export function useGitStatus(
           requestVersion,
           error: message,
         });
-        applyStatusSnapshot(statusCacheByRunId.get(cacheKey) ?? null);
-        setError(message);
+        const last = statusCacheByRunId.get(cacheKey) ?? null;
+        group.subscribers.forEach(({ apply }) => apply(last, message));
       } finally {
         if (isActiveCacheKey(requestCacheKey)) {
           setLoading(false);
@@ -180,93 +186,62 @@ export function useGitStatus(
   );
 
   useEffect(() => {
-    if (!cacheKey) {
-      return;
-    }
-
-    const listener = (nextStatus: GitStatusResponse | null): void => {
-      if (!isActiveCacheKey(cacheKey)) {
-        return;
-      }
-      applyStatusSnapshot(nextStatus);
-    };
-
-    const listeners = listenersByRunId.get(cacheKey) ?? new Set();
-    listeners.add(listener);
-    listenersByRunId.set(cacheKey, listeners);
-
+    if (!cacheKey || !runId) return;
+    const group: StatusGroup = listenersByRunId.get(cacheKey) ?? { subscribers: new Set() };
+    window.clearTimeout(group.expiry);
+    const subscriber = { apply: applyStatusSnapshot, refresh: fetchStatus };
+    group.subscribers.add(subscriber);
+    listenersByRunId.set(cacheKey, group);
+    group.disconnect ??= subscribeToRefresh(cacheKey, runId, group);
     return () => {
-      const currentListeners = listenersByRunId.get(cacheKey);
-      if (!currentListeners) {
-        return;
-      }
-      currentListeners.delete(listener);
-      if (currentListeners.size === 0) {
-        // A brief return to a small checkout can still use its fresh status.
-        // Large change lists should not accumulate as users switch chats.
-        const release = () => {
-          if (listenersByRunId.get(cacheKey) !== currentListeners || currentListeners.size) return;
-          listenersByRunId.delete(cacheKey);
-          clearGitStatusCache(cacheKey);
-          requestVersionByRunId.delete(cacheKey);
-        };
-        const remaining = (statusCacheTimestampByRunId.get(cacheKey) ?? 0) +
-          STATUS_CACHE_TTL_MS - Date.now();
-        const files = statusCacheByRunId.get(cacheKey)?.files.length ?? 0;
-        if (remaining > 0 && files <= MAX_INACTIVE_FILES) window.setTimeout(release, remaining);
-        else release();
-      }
+      group.subscribers.delete(subscriber);
+      if (group.subscribers.size) return;
+      group.disconnect?.();
+      delete group.disconnect;
+      const release = () => {
+        if (listenersByRunId.get(cacheKey) !== group || group.subscribers.size) return;
+        listenersByRunId.delete(cacheKey);
+        clearGitStatusCache(cacheKey);
+        requestVersionByRunId.delete(cacheKey);
+      };
+      const remaining = (statusCacheTimestampByRunId.get(cacheKey) ?? 0) +
+        STATUS_CACHE_TTL_MS - Date.now();
+      const files = statusCacheByRunId.get(cacheKey)?.files.length ?? 0;
+      if (remaining > 0 && files <= MAX_INACTIVE_FILES) group.expiry = window.setTimeout(release, remaining);
+      else release();
     };
-  }, [applyStatusSnapshot, cacheKey, isActiveCacheKey]);
+  }, [applyStatusSnapshot, cacheKey, fetchStatus, runId]);
 
   useEffect(() => {
     void fetchStatus();
   }, [fetchStatus]);
 
-  useEffect(() => {
-    if (!cacheKey) {
-      return;
-    }
-
-    return subscribeRuntimeBootChanges(() => {
-      clearGitStatusCache(cacheKey);
-      void fetchStatus(true);
-    });
-  }, [cacheKey, fetchStatus]);
-
-  useEffect(() => {
-    if (!cacheKey || !runId) {
-      return;
-    }
-
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const handleRefreshEvent = (event: Event) => {
-      const customEvent = event as CustomEvent<{ runId?: string }>;
-      if (customEvent.detail?.runId !== runId) {
-        return;
-      }
-
-      if (debounceTimer) {
-        clearTimeout(debounceTimer);
-      }
-
-      debounceTimer = setTimeout(() => {
-        debounceTimer = null;
-        void fetchStatus(true);
-      }, 800);
-    };
-
-    window.addEventListener(RUN_SUMMARY_REFRESH_EVENT, handleRefreshEvent);
-    return () => {
-      window.removeEventListener(RUN_SUMMARY_REFRESH_EVENT, handleRefreshEvent);
-      if (debounceTimer) {
-        clearTimeout(debounceTimer);
-      }
-    };
-  }, [cacheKey, fetchStatus, runId]);
-
   return { status, gitAvailable, loading, error, refetch: fetchStatus };
+}
+
+// The workspace and review panel can observe the same run. Share one
+// debounce timer and use a still-mounted subscriber when it fires.
+function subscribeToRefresh(cacheKey: string, runId: string, group: StatusGroup) {
+  let timer: number | undefined;
+  const refresh = () => { void group.subscribers.values().next().value?.refresh(true); };
+  const onSummary = (event: Event) => {
+    if ((event as CustomEvent<{ runId?: string }>).detail?.runId !== runId) return;
+    window.clearTimeout(timer);
+    timer = window.setTimeout(refresh, 800);
+  };
+  const unsubscribe = subscribeRuntimeBootChanges(() => {
+    window.clearTimeout(timer);
+    clearGitStatusCache(cacheKey);
+    inflightByRunId.delete(cacheKey);
+    group.subscribers.forEach(({ apply }) => apply(null));
+    refresh();
+  });
+  window.addEventListener(RUN_SUMMARY_REFRESH_EVENT, onSummary);
+  return () => {
+    unsubscribe();
+    window.clearTimeout(timer);
+    window.removeEventListener(RUN_SUMMARY_REFRESH_EVENT, onSummary);
+  };
 }
 
 function readCachedStatus(
@@ -295,21 +270,14 @@ async function getOrCreateGitStatusRequest(
   const inflight = inflightByRunId.get(cacheKey);
   if (inflight) {
     logClientEvent("git/status", "request-coalesced", { runId });
+    return inflight;
   }
-  const request = inflight ?? createGitStatusRequest(runId, sessionId);
+  const request = getGitStatus({ runId, sessionId });
   inflightByRunId.set(cacheKey, request);
-  return request;
-}
-
-async function createGitStatusRequest(
-  runId: string,
-  sessionId: string,
-): Promise<GitStatusResponse> {
-  const cacheKey = `${sessionId}:${runId}`;
   try {
-    return await getGitStatus({ runId, sessionId });
+    return await request;
   } finally {
-    inflightByRunId.delete(cacheKey);
+    if (inflightByRunId.get(cacheKey) === request) inflightByRunId.delete(cacheKey);
   }
 }
 
@@ -338,7 +306,7 @@ function incrementGitStatusRequestVersion(cacheKey: string): number {
 function updateCachedStatus(cacheKey: string, status: GitStatusResponse): void {
   statusCacheByRunId.set(cacheKey, status);
   statusCacheTimestampByRunId.set(cacheKey, Date.now());
-  listenersByRunId.get(cacheKey)?.forEach((listener) => listener(status));
+  listenersByRunId.get(cacheKey)?.subscribers.forEach(({ apply }) => apply(status));
 }
 
 export function _resetGitStatusStateForTests(): void {
@@ -347,5 +315,9 @@ export function _resetGitStatusStateForTests(): void {
   inflightByRunId.clear();
   requestVersionByRunId.clear();
   retryAfterByRunId.clear();
+  for (const group of listenersByRunId.values()) {
+    group.disconnect?.();
+    window.clearTimeout(group.expiry);
+  }
   listenersByRunId.clear();
 }
