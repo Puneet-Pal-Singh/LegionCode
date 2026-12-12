@@ -347,6 +347,11 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
   const label = reasoning
     ? (item.safeSummary ?? "Thinking")
     : resolveItemLabel(item);
+  const isWebSearch = item.toolFamily === "web" && item.toolName === "web_search";
+  const sourceCount = item.webSearchResults?.length;
+  const sourcesLabel = sourceCount === undefined
+    ? null
+    : `${sourceCount} ${sourceCount === 1 ? "source" : "sources"}`;
   const detailLines = [
     item.detail,
     item.inputSummary,
@@ -378,7 +383,11 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
           <button
             type="button"
             aria-expanded={expanded}
-            aria-label={`View details for ${label}`}
+            aria-label={
+              isWebSearch
+                ? [label, item.inputSummary, item.status, sourcesLabel].filter(Boolean).join(", ")
+                : `View details for ${label}`
+            }
             onClick={() => {
               if (
                 item.toolFamily === "read" &&
@@ -410,7 +419,10 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
               {label}
             </span>
             {preview ? (
-              <span className="ml-2 break-words text-zinc-400 transition-colors group-hover:text-white">
+              <span className={cn(
+                "ml-2 break-words text-zinc-400 transition-colors group-hover:text-white",
+                isWebSearch && "whitespace-pre-wrap",
+              )}>
                 {preview}
               </span>
             ) : null}
@@ -426,10 +438,9 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
             item.status === "interrupted" ? (
               <span className="ml-2 text-zinc-500">{item.status}</span>
             ) : null}
-            {item.webSearchResults && (
+            {sourcesLabel && (
               <span className="ml-2 whitespace-nowrap text-xs tabular-nums text-zinc-500">
-                {item.webSearchResults.length}{" "}
-                {item.webSearchResults.length === 1 ? "source" : "sources"}
+                {sourcesLabel}
               </span>
             )}
             <ChevronDown
