@@ -31,7 +31,7 @@ export function EnvironmentSettings({ environment, onSelect, onClose }: {
   return <>
     {!local && environment.project ? <CloudProjectSettings
       key={JSON.stringify([environment.project.workspaceId, environment.project.scopeKey])}
-      project={environment.project} onAdd={choose} />
+      project={environment.project} onAdd={choose} status={environment.status} />
       : <PreferenceGroupView title="Current environment">
       <div className="lc-catalog-row">
         <Icon size={20} aria-hidden />
@@ -49,7 +49,7 @@ export function EnvironmentSettings({ environment, onSelect, onClose }: {
         <LocalExecutionDetails commandExecution={environment.commandExecution} />
       </div>}
     </PreferenceGroupView>}
-    {!local && environment.project && environment.status && <EnvironmentStatus snapshot={environment.status} />}
+    {!local && environment.project && !environment.project.client.initialize && environment.status && <EnvironmentStatus snapshot={environment.status} />}
     <PreferenceGroupView title={local ? "Local settings" : "Cloud settings"}>
       <div className="lc-catalog-row">
         <div className="lc-connection-label"><strong>Providers and models</strong>

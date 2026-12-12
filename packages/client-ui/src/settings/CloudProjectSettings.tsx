@@ -1,12 +1,21 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import type { AppServerClient } from "@legioncode/sdk";
+import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
+import { CloudEnvironmentDetails } from "./CloudEnvironmentDetails.js";
 import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import { HostedWorkspaceConfigurationForm, type HostedWorkspaceConfigurationEditorProps } from "../workspace/HostedWorkspaceConfigurationEditor.js";
 import { useHostedWorkspaceConfiguration } from "../workspace/useHostedWorkspaceConfiguration.js";
 import { PreferenceGroupView } from "./PreferenceControls.js";
 
-export type Project = Omit<HostedWorkspaceConfigurationEditorProps, "onClose">;
+export type Project = Omit<HostedWorkspaceConfigurationEditorProps, "onClose"> & {
+  client: HostedWorkspaceConfigurationEditorProps["client"] & Partial<Pick<AppServerClient, "initialize">>;
+};
 
-export function CloudProjectSettings({ project, onAdd }: { project: Project; onAdd?: () => void }) {
+export function CloudProjectSettings({ project, onAdd, status }: {
+  project: Project;
+  onAdd?: () => void;
+  status?: AppServerEnvironmentSnapshot;
+}) {
   const editor = useHostedWorkspaceConfiguration(project);
   const { configuration, branchConfirmed, branchState } = editor;
   const dialog = useRef<HTMLDialogElement>(null);
@@ -38,6 +47,7 @@ export function CloudProjectSettings({ project, onAdd }: { project: Project; onA
       <button type="button" className="lc-key-action" disabled={branchState === "loading"}
         onClick={() => void editor.reload()}><RefreshCw size={13} aria-hidden /> Refresh</button>
     </div>}
+    {project.client.initialize && <CloudEnvironmentDetails check={project.client.initialize} initial={status} />}
     <dialog ref={dialog} aria-label="Cloud project settings"
       className="fixed inset-0 m-auto max-w-[min(42rem,94vw)] w-full bg-transparent text-zinc-100 backdrop:bg-black/70"
       onCancel={event => event.preventDefault()} onClose={() => setOpen(false)}>
