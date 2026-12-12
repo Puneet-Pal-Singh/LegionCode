@@ -20,6 +20,7 @@ import type { Thread } from "@repo/platform-protocol";
 import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from "../../shared/desktop-api";
 import { LocalAgentActions } from "./DesktopLocalAgents";
 import type { OpenLocalAgent } from "./DesktopRightPanel";
+import { CatalogKind } from "../../shared/local-provider-profile";
 import { DesktopProviderProfile } from "./DesktopProviderProfile";
 import { refreshProfile, useLocalProfiles } from "./localProviderProfiles";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
@@ -71,21 +72,9 @@ export function DesktopSettingsDialog({
 }: Props) {
   const profiles = useLocalProfiles();
   const loadInstalledHarnesses = useCallback(() => window.desktop.listInstalledHarnesses(),
-    [profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary]);
+    [profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary, profiles.claude?.profile?.prefs.binary, profiles.antigravity?.profile?.prefs.binary]);
   const currentHarnessScope =
     ready && harnessScope?.client === client ? harnessScope : null;
-  const localProfiles: HarnessConnectionSettingsProps["localProfiles"] = {
-    opencode: options => <DesktopProviderProfile kind="opencode" arch={build.arch} {...options} />,
-  };
-  if (build.platform === "darwin") {
-    localProfiles.codex = options => <DesktopProviderProfile kind="codex" arch={build.arch} {...options}
-      chooseWorkspace={onChooseWorkspace}
-      saveProject={currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
-        workspaceId: currentHarnessScope.workspaceId,
-        environmentId: currentHarnessScope.environmentId,
-        grantedAt: currentHarnessScope.grantedAt,
-      }) : undefined} />;
-  }
   const provider = useDesktopProviderSettings(ready ? client : null, open);
   const [closeRequested, setCloseRequested] = useState(false);
   const requestClose = useCallback(() => {
@@ -98,6 +87,22 @@ export function DesktopSettingsDialog({
     setCloseRequested(false);
     if (open && !provider.visibilitySaveError) onClose();
   }, [closeRequested, open, provider.visibilityBusy, provider.visibilitySaveError, onClose]);
+  const localProfiles: HarnessConnectionSettingsProps["localProfiles"] = {};
+  for (const kind of CatalogKind.options) {
+    if (kind === "codex" && build.platform !== "darwin") continue;
+    localProfiles[kind] = options => <DesktopProviderProfile kind={kind} provider={provider}
+      setup={<SignInAction verify={profiles[kind]?.catalog?.access === "verify"} kind={kind} chooseWorkspace={onChooseWorkspace} launch={localAgents ? () => {
+        if (!localAgents.open(kind, undefined, undefined, undefined, true)) return false;
+        requestClose();
+        return true;
+      } : undefined} />}
+      arch={build.arch} {...options} chooseWorkspace={onChooseWorkspace}
+      saveProject={kind === "codex" && currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
+        workspaceId: currentHarnessScope.workspaceId,
+        environmentId: currentHarnessScope.environmentId,
+        grantedAt: currentHarnessScope.grantedAt,
+      }) : undefined} />;
+  }
   const preferences = useComposerPreferences();
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
@@ -145,7 +150,7 @@ export function DesktopSettingsDialog({
           localCodexConnectionId={build.platform === "darwin" ? LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID : undefined}
           localProfiles={localProfiles}
           onRefreshProfiles={kind => {
-            if (kind === "opencode" || (kind === "codex" && build.platform === "darwin"))
+            if (kind === "opencode" || kind === "claude" || kind === "antigravity" || (kind === "codex" && build.platform === "darwin"))
               void refreshProfile(kind, true);
           }}
           active={harnessAttached && open}
@@ -184,4 +189,17 @@ export function DesktopSettingsDialog({
       />
     </>
   );
+}
+
+function SignInAction({kind, launch, chooseWorkspace, verify}: {verify: boolean; kind: CatalogKind; launch?: () => boolean; chooseWorkspace?: () => void}) {
+  const [failed, setFailed] = useState(false);
+  const label = {codex: "Run codex login", claude: "Sign in with Claude Code", antigravity: verify ? "Verify Google account" : "Sign in with Google", opencode: "Connect via CLI"}[kind];
+  if (!launch) return <div className="lc-agent-buttons">
+    <p className="lp-description">Open a local project to sign in through the CLI.</p>
+    {chooseWorkspace && <button className="lc-key-action" type="button" onClick={chooseWorkspace}>Open folder</button>}
+  </div>;
+  return <>
+    <button className="lc-key-action lc-agent-primary" type="button" onClick={() => setFailed(!launch())}>{label}</button>
+    {failed && <p role="alert">Could not open the CLI. Check project access and available terminals.</p>}
+  </>;
 }

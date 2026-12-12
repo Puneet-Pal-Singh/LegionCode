@@ -19,7 +19,7 @@ export function DesktopLocalAgents({ onOpen }: {
       if (active) setInstalled(items);
     }, () => { if (active) setInstalled(undefined); });
     return () => { active = false; };
-  }, [revision, profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary]);
+  }, [revision, profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary, profiles.claude?.profile?.prefs.binary, profiles.antigravity?.profile?.prefs.binary]);
 
   return (
     <section className="grid gap-2" aria-label="Local agents">
@@ -63,16 +63,14 @@ export function LocalAgentActions({ kind, project, installed, onOpen }: {
       title={enabled ? `Open ${harnessLabels[kind]}${project ? " in " + project : ""}` : "Enable Show in composer to open the CLI"}
       onClick={() => setBlocked(!onOpen())}>Open CLI</button>}
     {blocked && <p role="alert">Could not open a terminal. Check project access and close an unused terminal.</p>}
-    {(kind === "claude" || kind === "antigravity") && (
-      <LocalDefaults key={kind + ":" + prefs[`${kind}LocalModel`]} kind={kind} />
-    )}
   </>;
 }
 
-function LocalDefaults({ kind }: { kind: "claude" | "antigravity" }) {
+export function LocalDefaults({ kind }: { kind: "claude" | "antigravity" }) {
   const prefs = useDevicePreferences();
   const value = prefs[`${kind}LocalModel`];
   const [model, setModel] = useState(value);
+  useEffect(() => setModel(value), [value]);
   const valid = !model.trim() || TerminalModelSchema.safeParse({ modelId: model.trim() }).success;
   const label = harnessLabels[kind];
   return <>

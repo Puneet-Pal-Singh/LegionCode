@@ -16,7 +16,10 @@ import {
   codexPinnedRuntimePlatforms,
   codexPinnedRuntimeVersion,
 } from "@repo/harness-codex/settings";
-import { CodexAuthentication } from "./CodexAuthentication";
+import { AgentAuthentication, AgentLink } from "./AgentAuthentication";
+import { agentNames } from "../../shared/local-provider-profile";
+import type { useDesktopProviderSettings } from "./useDesktopProviderSettings";
+import { LocalDefaults } from "./DesktopLocalAgents";
 import { LocalProfileModels } from "./LocalProfileModels";
 import { changeProfile, useLocalProfile } from "./localProviderProfiles";
 
@@ -77,6 +80,8 @@ function Field({
 
 export function DesktopProviderProfile({
   kind,
+  provider,
+  setup,
   arch,
   instance,
   onSaved,
@@ -87,6 +92,8 @@ export function DesktopProviderProfile({
   installationPrompt,
 }: {
   kind: CatalogKind;
+  provider: ReturnType<typeof useDesktopProviderSettings>;
+  setup: ReactNode;
   arch: string;
   instance?: HarnessInstanceStatus;
   onSaved: (instance: HarnessInstanceStatus) => void;
@@ -112,9 +119,15 @@ export function DesktopProviderProfile({
   const prefs = profile?.prefs;
   const catalog = state?.catalog;
   const codex = kind === "codex";
+  const simple = kind === "claude" || kind === "antigravity";
+  const label = agentNames[kind];
 
   const checkSignIn =
-    codex && !installationPrompt && Boolean(prefs) && !state?.loading;
+    codex &&
+    !profile?.linked?.length &&
+    !installationPrompt &&
+    Boolean(prefs) &&
+    !state?.loading;
   useEffect(() => {
     if (!checkSignIn) return;
     let current = true;
@@ -142,13 +155,19 @@ export function DesktopProviderProfile({
       await changeProfile(kind, action);
       return true;
     } catch (cause) {
-      setError(
+      const message =
         cause instanceof Error
           ? cause.message.replace(
               /^Error invoking remote method '[^']+': Error: /,
               "",
             )
-          : "Could not save these settings.",
+          : "";
+      setError(
+        /^(Select |Choose |Check |Key access |The executable |The installation |The system credential |Save the key |Enter a |Enter an |Use the |Unlink |Clear )[^\r\n]{1,150}\.$/.test(
+          message,
+        )
+          ? message
+          : "Couldn’t complete this action. Check the installation and refresh.",
       );
       return false;
     } finally {
@@ -192,16 +211,15 @@ export function DesktopProviderProfile({
       </p>
     );
   const rows = catalog?.models ?? [];
-  const missing = Boolean(installationPrompt) && (codex || !prefs.serverUrl);
+  const missing =
+    Boolean(installationPrompt) && (kind !== "opencode" || !prefs.serverUrl);
   const paths = (
     <>
       <section className="lp-section">
-        <h4>{codex ? "Codex executable" : "OpenCode executable"}</h4>
+        <h4>{label} executable</h4>
         <p className="lp-description">
-          {prefs.binary ? "Custom installation" : "Default installation"} ·{" "}
-          {codex
-            ? "Used for local sign-in and model discovery."
-            : "Used for model discovery."}
+          {prefs.binary ? "Custom installation" : "Default installation"} · Used
+          for new local CLI sessions.
         </p>
         <div className="lp-path-row">
           <code>
@@ -210,7 +228,7 @@ export function DesktopProviderProfile({
           <button
             type="button"
             className="lp-button"
-            aria-label={`Choose ${codex ? "Codex" : "OpenCode"} executable`}
+            aria-label={`Choose ${label} executable`}
             onClick={() => void command({ action: "chooseBinary" })}
           >
             <FolderOpen size={14} aria-hidden />
@@ -227,10 +245,10 @@ export function DesktopProviderProfile({
           )}
         </div>
       </section>
-      {codex && profile.config && (
+      {profile.config && (
         <section className="lp-config">
           <div>
-            <h4>Codex configuration</h4>
+            <h4>{label} configuration</h4>
             <code>{profile.config.path}</code>
           </div>
 
@@ -238,7 +256,7 @@ export function DesktopProviderProfile({
             <button
               type="button"
               className="lp-button"
-              onClick={() => void command({ action: "revealCodexConfig" })}
+              onClick={() => void command({ action: "revealConfig" })}
             >
               <FolderOpen size={14} aria-hidden />
               Show in Finder
@@ -248,7 +266,7 @@ export function DesktopProviderProfile({
             <p role="status" className="lp-description">
               {profile.config.state === "missing"
                 ? "No configuration file yet. After creating it, refresh to show it in Finder."
-                : "Check file permissions and the home paths in Advanced, then refresh."}
+                : "Check the file permissions, then refresh."}
             </p>
           )}
         </section>
@@ -263,15 +281,6 @@ export function DesktopProviderProfile({
       error={catalog?.error}
     />
   );
-  const sources = !codex
-    ? [
-        ...new Set(
-          rows.flatMap((row) =>
-            row.id.includes("/") ? [row.id.split("/")[0]] : [],
-          ),
-        ),
-      ]
-    : [];
   return (
     <div className="local-provider-profile">
       <fieldset disabled={busy}>
@@ -279,53 +288,29 @@ export function DesktopProviderProfile({
           installationPrompt
         ) : (
           <>
-            {codex ? (
-              <CodexAuthentication
-                account={account}
-                details={catalog?.account}
-                loading={Boolean(state.loading)}
-                terminal={actions}
-                login={() => void command({ action: "login" })}
-                logout={() => void command({ action: "logout" })}
-              />
-            ) : (
-              <>
-                <div className="lc-agent-method">
-                  <div className="lc-agent-brand">
-                    <ProviderIcon providerId="opencode" />
-                    <div>
-                      <h3>OpenCode</h3>
-                      <p role="status">
-                        {state.loading
-                          ? "Checking models…"
-                          : catalog?.error || state.error
-                            ? "Model discovery unavailable"
-                            : (catalog?.account?.label ??
-                              "Local model catalog")}
-                      </p>
-                    </div>
-                  </div>
-                  {actions}
+            {kind !== "codex" && (
+              <div className="lc-agent-method lc-agent-heading">
+                <div className="lc-agent-brand">
+                  <ProviderIcon providerId={kind} />
+                  <h3>{label}</h3>
                 </div>
-                <div className="lc-agent-method">
-                  <div>
-                    <h3>Providers</h3>
-                    <p>
-                      {sources.length
-                        ? sources.join(", ")
-                        : state.loading
-                          ? "Checking providers…"
-                          : catalog?.error || state.error
-                            ? "Check the connection in Advanced, then refresh."
-                            : prefs.serverUrl
-                              ? "No providers reported by the server."
-                              : "Run opencode auth login in your terminal, then refresh."}
-                    </p>
-                  </div>
+                <div className="lc-agent-buttons">
+                  {kind === "opencode" && actions}
+                  <AgentLink kind={kind} />
                 </div>
-                {models}
-              </>
+              </div>
             )}
+            <AgentAuthentication
+              kind={kind}
+              provider={provider}
+              setup={setup}
+              account={account}
+              state={state}
+              profile={profile}
+              actions={actions}
+              command={command}
+            />
+            {kind === "opencode" && models}
             {instance && (
               <Row label="Project connection">
                 <span role="status">
@@ -337,6 +322,7 @@ export function DesktopProviderProfile({
               </Row>
             )}
             {codex &&
+              !profile.linked?.length &&
               account === "chatgpt" &&
               !instance &&
               (saveProject || chooseWorkspace) && (
@@ -358,13 +344,15 @@ export function DesktopProviderProfile({
                   </button>
                 </Row>
               )}
-            <Row label="Show in composer">
-              <SettingsSwitch
-                label="Show in composer"
-                checked={prefs.enabled}
-                onCheckedChange={(enabled) => void save({ enabled })}
-              />
-            </Row>
+            {!simple && (
+              <Row label="Show in composer">
+                <SettingsSwitch
+                  label="Show in composer"
+                  checked={prefs.enabled}
+                  onCheckedChange={(enabled) => void save({ enabled })}
+                />
+              </Row>
+            )}
             {codex && paths}
           </>
         )}
@@ -380,258 +368,291 @@ export function DesktopProviderProfile({
           <summary>
             {missing ? "Use an existing installation" : "Advanced"}
           </summary>
+          {!missing && (
+            <div className="lc-agent-method">
+              <span className="lc-agent-version">
+                {catalog?.version
+                  ? "Installed " + catalog.version
+                  : state.loading
+                    ? "Checking version…"
+                    : "Version unavailable"}
+              </span>
+              <div className="lc-agent-buttons">
+                {codex && <AgentLink kind={kind} />}
+                {profile.binaryPath && (
+                  <button
+                    className="lc-agent-docs"
+                    type="button"
+                    onClick={() => void command({ action: "revealBinary" })}
+                  >
+                    <FolderOpen size={15} aria-hidden /> Show executable in
+                    Finder
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {simple && !missing && <LocalDefaults key={kind} kind={kind} />}
           {(!codex || missing) && paths}
-          {codex && !missing && models}
-          <Row label="Display name">
-            <Field
-              label="Display name"
-              value={prefs.label}
-              save={(label) => save({ label })}
-            />
-          </Row>
-          <Row
-            label="Usage access"
-            hint={
-              codex
-                ? "Read local Codex session activity."
-                : "Read local usage activity and OpenCode Go limits."
-            }
-          >
-            <SettingsSwitch
-              label="Usage access"
-              checked={prefs.usageAccess}
-              onCheckedChange={(usageAccess) => void save({ usageAccess })}
-            />
-          </Row>
-          {prefs.usageAccess && (
-            <Row label="Last activity">
-              <span>
-                {profile.lastActivity
-                  ? new Date(profile.lastActivity).toLocaleString()
-                  : "No recorded activity"}
-              </span>
-            </Row>
-          )}
-          {prefs.usageAccess && profile.sessions !== undefined && (
-            <Row label="Recorded sessions">
-              <span>{profile.sessions.toLocaleString()}</span>
-            </Row>
-          )}
-          {!codex && prefs.usageAccess && (
-            <Row label="OpenCode Go limits">
-              <span>
-                {catalog?.usage?.length
-                  ? catalog.usage
-                      .map((m) => `${m.label} ${m.percent}%`)
-                      .join(" · ")
-                  : "No limits reported"}
-              </span>
-            </Row>
-          )}
-          <section className="lp-section">
-            <h4>Runtime</h4>
-            <Row label="Device">
-              <span>{profile.device}</span>
-            </Row>
-            {catalog?.version && (
-              <Row label="CLI version">
-                <span>{catalog.version}</span>
+          {!simple && (
+            <>
+              {codex && !missing && models}
+              <Row label="Display name">
+                <Field
+                  label="Display name"
+                  value={prefs.label}
+                  save={(label) => save({ label })}
+                />
               </Row>
-            )}
-            {codex && (
               <Row
-                label="Managed runtime"
-                hint={`Prepare v${codexPinnedRuntimeVersion} for managed runs. Your local CLI stays separate.`}
+                label="Usage access"
+                hint={
+                  codex
+                    ? "Read local Codex session activity."
+                    : "Read local usage activity and OpenCode Go limits."
+                }
               >
-                <span>{preparation}</span>
-                {codexPinnedRuntimePlatforms.includes(`darwin-${arch}`) && (
+                <SettingsSwitch
+                  label="Usage access"
+                  checked={prefs.usageAccess}
+                  onCheckedChange={(usageAccess) => void save({ usageAccess })}
+                />
+              </Row>
+              {prefs.usageAccess && (
+                <Row label="Last activity">
+                  <span>
+                    {profile.lastActivity
+                      ? new Date(profile.lastActivity).toLocaleString()
+                      : "No recorded activity"}
+                  </span>
+                </Row>
+              )}
+              {prefs.usageAccess && profile.sessions !== undefined && (
+                <Row label="Recorded sessions">
+                  <span>{profile.sessions.toLocaleString()}</span>
+                </Row>
+              )}
+              {!codex && prefs.usageAccess && (
+                <Row label="OpenCode Go limits">
+                  <span>
+                    {catalog?.usage?.length
+                      ? catalog.usage
+                          .map((m) => `${m.label} ${m.percent}%`)
+                          .join(" · ")
+                      : "No limits reported"}
+                  </span>
+                </Row>
+              )}
+              <section className="lp-section">
+                <h4>Runtime</h4>
+                <Row label="Device">
+                  <span>{profile.device}</span>
+                </Row>
+
+                {codex && (
+                  <Row
+                    label="Managed runtime"
+                    hint={`Prepare v${codexPinnedRuntimeVersion} for managed runs. Your local CLI stays separate.`}
+                  >
+                    <span>{preparation}</span>
+                    {codexPinnedRuntimePlatforms.includes(`darwin-${arch}`) && (
+                      <button
+                        type="button"
+                        className="lp-button"
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            const r =
+                              await window.desktop.prepareCodexRuntime();
+                            setPreparation(
+                              "version" in r ? "Verified" : "Unavailable",
+                            );
+                          } catch {
+                            setPreparation("Could not prepare runtime");
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Prepare
+                      </button>
+                    )}
+                  </Row>
+                )}
+                {codex ? (
+                  <>
+                    <Row
+                      label="CODEX_HOME path"
+                      hint="{label} configuration and account directory."
+                    >
+                      <Field
+                        label="CODEX_HOME path"
+                        value={prefs.home}
+                        placeholder="~/.codex"
+                        save={(home) => save({ home })}
+                      />
+                    </Row>
+                    <Row
+                      label="Shadow home path"
+                      hint="Keep account credentials private while sharing configuration and sessions."
+                    >
+                      <Field
+                        label="Shadow home path"
+                        value={prefs.shadow}
+                        placeholder="Use CODEX_HOME"
+                        save={(shadow) => save({ shadow })}
+                      />
+                    </Row>
+                    <Row
+                      label="Launch arguments"
+                      hint="Flags for model discovery, such as --strict-config."
+                    >
+                      <Field
+                        label="Launch arguments"
+                        value={prefs.args}
+                        placeholder="Use defaults"
+                        save={(args) => save({ args })}
+                      />
+                    </Row>
+                  </>
+                ) : (
+                  <>
+                    <Row
+                      label="Server URL"
+                      hint="Leave blank to start a private OpenCode server for discovery."
+                    >
+                      <Field
+                        label="Server URL"
+                        value={prefs.serverUrl}
+                        placeholder="http://127.0.0.1:4096"
+                        save={(serverUrl) => save({ serverUrl })}
+                      />
+                    </Row>
+                    <Row
+                      label="Server password"
+                      hint="Encrypted on this computer."
+                    >
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (
+                            await command({
+                              action: "setPassword",
+                              value: password,
+                            })
+                          )
+                            setPassword("");
+                        }}
+                      >
+                        <input
+                          aria-label="Server password"
+                          autoComplete="new-password"
+                          type="password"
+                          value={password}
+                          placeholder={
+                            profile.passwordSet ? "Password saved" : "Not set"
+                          }
+                          onChange={(e) => setPassword(e.target.value)}
+                        />
+                        {password && (
+                          <button className="lp-button">Save</button>
+                        )}
+                      </form>
+                      {profile.passwordSet && (
+                        <button
+                          aria-label="Clear server password"
+                          onClick={() =>
+                            void command({ action: "setPassword", value: "" })
+                          }
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </Row>
+                  </>
+                )}
+                {instanceId && (
+                  <Row label="Instance ID">
+                    <code>{instanceId}</code>
+                  </Row>
+                )}
+              </section>
+              <section className="lp-section">
+                <h4>Environment variables</h4>
+                <Row
+                  label="Variables"
+                  hint="Model discovery accepts uppercase provider names ending in _API_KEY, _API_TOKEN or _BASE_URL."
+                >
                   <button
                     type="button"
                     className="lp-button"
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        const r = await window.desktop.prepareCodexRuntime();
-                        setPreparation(
-                          "version" in r ? "Verified" : "Unavailable",
-                        );
-                      } catch {
-                        setPreparation("Could not prepare runtime");
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
+                    onClick={() => setShowVariable(!showVariable)}
                   >
-                    Prepare
+                    <Plus size={14} />
+                    Add variable
                   </button>
-                )}
-              </Row>
-            )}
-            {codex ? (
-              <>
-                <Row
-                  label="CODEX_HOME path"
-                  hint="Codex configuration and account directory."
-                >
-                  <Field
-                    label="CODEX_HOME path"
-                    value={prefs.home}
-                    placeholder="~/.codex"
-                    save={(home) => save({ home })}
-                  />
                 </Row>
-                <Row
-                  label="Shadow home path"
-                  hint="Keep account credentials private while sharing configuration and sessions."
-                >
-                  <Field
-                    label="Shadow home path"
-                    value={prefs.shadow}
-                    placeholder="Use CODEX_HOME"
-                    save={(shadow) => save({ shadow })}
-                  />
-                </Row>
-                <Row
-                  label="Launch arguments"
-                  hint="Flags for model discovery, such as --strict-config."
-                >
-                  <Field
-                    label="Launch arguments"
-                    value={prefs.args}
-                    placeholder="Use defaults"
-                    save={(args) => save({ args })}
-                  />
-                </Row>
-              </>
-            ) : (
-              <>
-                <Row
-                  label="Server URL"
-                  hint="Leave blank to start a private OpenCode server for discovery."
-                >
-                  <Field
-                    label="Server URL"
-                    value={prefs.serverUrl}
-                    placeholder="http://127.0.0.1:4096"
-                    save={(serverUrl) => save({ serverUrl })}
-                  />
-                </Row>
-                <Row label="Server password" hint="Encrypted on this computer.">
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (
-                        await command({
-                          action: "setPassword",
-                          value: password,
-                        })
-                      )
-                        setPassword("");
-                    }}
+                {profile.variables.map((key) => (
+                  <Row
+                    key={key}
+                    label={key}
+                    hint={
+                      discoveryVariablePattern.test(key)
+                        ? undefined
+                        : "Unused by model discovery"
+                    }
                   >
-                    <input
-                      aria-label="Server password"
-                      autoComplete="new-password"
-                      type="password"
-                      value={password}
-                      placeholder={
-                        profile.passwordSet ? "Password saved" : "Not set"
-                      }
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                    {password && <button className="lp-button">Save</button>}
-                  </form>
-                  {profile.passwordSet && (
+                    <span>••••••</span>
                     <button
-                      aria-label="Clear server password"
+                      type="button"
+                      aria-label={`Remove ${key}`}
                       onClick={() =>
-                        void command({ action: "setPassword", value: "" })
+                        void command({ action: "removeVariable", name: key })
                       }
                     >
                       <X size={14} />
                     </button>
-                  )}
-                </Row>
-              </>
-            )}
-            {instanceId && (
-              <Row label="Instance ID">
-                <code>{instanceId}</code>
-              </Row>
-            )}
-          </section>
-          <section className="lp-section">
-            <h4>Environment variables</h4>
-            <Row
-              label="Variables"
-              hint="Model discovery accepts uppercase provider names ending in _API_KEY, _API_TOKEN or _BASE_URL."
-            >
-              <button
-                type="button"
-                className="lp-button"
-                onClick={() => setShowVariable(!showVariable)}
-              >
-                <Plus size={14} />
-                Add variable
-              </button>
-            </Row>
-            {profile.variables.map((key) => (
-              <Row
-                key={key}
-                label={key}
-                hint={
-                  discoveryVariablePattern.test(key)
-                    ? undefined
-                    : "Unused by model discovery"
-                }
-              >
-                <span>••••••</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${key}`}
-                  onClick={() =>
-                    void command({ action: "removeVariable", name: key })
-                  }
-                >
-                  <X size={14} />
-                </button>
-              </Row>
-            ))}
-            {showVariable && (
-              <form
-                className="lp-toolbar"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (await command({ action: "setVariable", name, value })) {
-                    setValue("");
-                    setName("");
-                    setShowVariable(false);
-                  }
-                }}
-              >
-                <input
-                  aria-label="Variable name"
-                  required
-                  pattern={discoveryVariablePattern.source}
-                  title="Use a provider name followed by _API_KEY, _API_TOKEN or _BASE_URL"
-                  maxLength={128}
-                  placeholder="PROVIDER_API_KEY"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-                <input
-                  aria-label="Variable value"
-                  required
-                  type="password"
-                  autoComplete="off"
-                  placeholder="Value"
-                  value={value}
-                  onChange={(e) => setValue(e.target.value)}
-                />
-                <button className="lp-button">Save variable</button>
-              </form>
-            )}
-          </section>
+                  </Row>
+                ))}
+                {showVariable && (
+                  <form
+                    className="lp-toolbar"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (
+                        await command({ action: "setVariable", name, value })
+                      ) {
+                        setValue("");
+                        setName("");
+                        setShowVariable(false);
+                      }
+                    }}
+                  >
+                    <input
+                      aria-label="Variable name"
+                      required
+                      pattern={discoveryVariablePattern.source}
+                      title="Use a provider name followed by _API_KEY, _API_TOKEN or _BASE_URL"
+                      maxLength={128}
+                      placeholder="PROVIDER_API_KEY"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                    <input
+                      aria-label="Variable value"
+                      required
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Value"
+                      value={value}
+                      onChange={(e) => setValue(e.target.value)}
+                    />
+                    <button className="lp-button">Save variable</button>
+                  </form>
+                )}
+              </section>
+            </>
+          )}
         </details>
       </fieldset>
     </div>

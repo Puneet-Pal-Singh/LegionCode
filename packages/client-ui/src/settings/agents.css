@@ -165,3 +165,17 @@
   justify-content: center;
 }
 .lc-agent-panel .lc-agent-primary:not(:disabled):hover { background: #ddd; color: #111; }
+
+.lc-agent-docs { justify-self: start; display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); }
+.lc-agent-docs:hover { color: var(--lc-color-text-primary); }
+.lc-agent-keys { display: grid; gap: .85rem; min-width: 0; }
+.lc-agent-keys .lc-agent-method { flex-wrap: wrap; padding-block: 1rem; }
+.lc-agent-key-form { min-width: 0; }
+.lc-agent-key-form input#provider-search { padding-left: 2.3rem; }
+.lc-agent-key-form button[type=submit]:enabled { color: var(--lc-color-surface); background: var(--lc-color-text-primary); }
+.lc-agent-version { font: .9rem ui-monospace, monospace; border: 1px solid var(--stroke); border-radius: .4rem; padding: .2rem .55rem; }
+.lc-agent-heading { padding-top: .75rem; }
+@container (max-width: 30rem) {
+  .lc-agent-options:has(> :nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lc-agent-options:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

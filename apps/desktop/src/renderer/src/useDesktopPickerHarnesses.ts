@@ -72,6 +72,11 @@ export function useDesktopPickerHarnesses(
   }, [request, launch]);
 
   return useMemo(() => read?.request === request ? read.items.flatMap(item => {
+    if ((item.id === "codex" || item.id === "opencode" || item.id === "claude" || item.id === "antigravity") &&
+        profiles[item.id]?.profile?.invalidLinks) {
+      return [{ ...item, openTerminal: undefined, models: [],
+        unavailableReason: "Reconnect the saved key in Coding agents." }];
+    }
     if (item.id === "claude" || item.id === "antigravity") {
       if (!preferences[`${item.id}LocalEnabled`]) return [];
       const id = preferences[`${item.id}LocalModel`];

@@ -347,7 +347,7 @@ function ScopedSettings({
 
       <section key={entry.kind} id="agent-settings-panel" role="tabpanel" tabIndex={0}
         aria-labelledby={`agent-tab-${entry.kind}`} className="lc-agent-panel">
-        {profile ? profile({
+        {profile ? active && profile({
           instance: subscription,
           onSaved: showSavedInstance,
           locked: locked || checking || (scopeAvailable && status.state !== "ready"),
