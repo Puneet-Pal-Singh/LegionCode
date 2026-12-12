@@ -194,6 +194,49 @@ export function createTurnWorkflowProjection(
   };
 }
 
+// Text appended to the last item cannot change earlier answers, request
+// state or reasoning activity. Keep that prefix only as long as its items.
+interface WorkflowPrefix {
+  readonly assistantText: string;
+  readonly waitingForInput: boolean;
+  readonly thinking: boolean;
+}
+const prefixes = new WeakMap<readonly WorkflowItem[], WorkflowPrefix>();
+
+function workflowPrefix(
+  projection: TurnWorkflowProjection,
+  next: TurnWorkflowProjection,
+  event: LifecycleEvent,
+): WorkflowPrefix {
+  const cached = prefixes.get(next.items);
+  if (cached) return cached;
+  const last = next.items.at(-1);
+  if (last && (event.type === "assistant_message.delta" || event.type === "reasoning.summary_delta") &&
+      readItemId(event) === last.itemId) {
+    const previous = prefixes.get(projection.items);
+    if (previous) {
+      prefixes.set(next.items, previous);
+      return previous;
+    }
+  }
+  let assistantText = "";
+  let waitingForInput = false;
+  let thinking = false;
+  for (const item of next.items) {
+    if (item.status === "active") {
+      if (item.kind === "reasoning" || item.kind === "plan") thinking = true;
+      if (item.kind === "user_input_request" && item.request?.state === "pending") waitingForInput = true;
+    }
+    if (item !== last && item.kind === "assistant_message") {
+      const text = item.text.trim();
+      if (text) assistantText += (assistantText ? "\n\n" : "") + text;
+    }
+  }
+  const prefix = { assistantText, waitingForInput, thinking };
+  prefixes.set(next.items, prefix);
+  return prefix;
+}
+
 export function applyLifecycleEvent(
   projection: TurnWorkflowProjection,
   event: LifecycleEvent,
@@ -202,21 +245,12 @@ export function applyLifecycleEvent(
     return projection;
   }
   const next = applyKnownEvent(projection, event);
-  // Derive all item-dependent fields in one pass per event. Metadata-only
-  // events keep the same immutable items and their existing answer text.
-  const changed = next.items !== projection.items;
-  let assistantText = changed ? "" : projection.assistantText;
-  let waitingForInput = false;
-  let thinking = false;
-  for (const item of next.items) {
-    if (item.status === "active") {
-      if (item.kind === "reasoning" || item.kind === "plan") thinking = true;
-      if (item.kind === "user_input_request" && item.request?.state === "pending") waitingForInput = true;
-    }
-    if (changed && item.kind === "assistant_message") {
-      const text = item.text.trim();
-      if (text) assistantText += (assistantText ? "\n\n" : "") + text;
-    }
+  const { assistantText: prefix, waitingForInput, thinking } = workflowPrefix(projection, next, event);
+  let assistantText = projection.assistantText;
+  if (next.items !== projection.items) {
+    const last = next.items.at(-1);
+    const text = last?.kind === "assistant_message" ? last.text.trim() : "";
+    assistantText = prefix && text ? prefix + "\n\n" + text : prefix || text;
   }
   return {
     ...next,
