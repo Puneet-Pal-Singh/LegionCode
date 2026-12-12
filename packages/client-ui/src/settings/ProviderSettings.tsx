@@ -3,7 +3,7 @@ import { Bot, ChevronRight, Cloud, HardDrive, Search } from "lucide-react";
 import { getLaunchSupportedProviders } from "@repo/shared-types";
 import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
-import { providerCredentialKey, type ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
+import { isUsableCredential, providerCredentialKey, type ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { PreferenceGroupView } from "./PreferenceControls.js";
 
 const popular = ["openai", "anthropic", "google", "openrouter"];
@@ -33,13 +33,14 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
   const name = (id: string) => catalog.find(entry => entry.providerId === id)?.displayName ?? id;
   const matches = (id: string, label: string) => [id, label, families[id]].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   // The built-in registry is browse-only until the host supplies its own catalog.
-  const browseOnly = !catalog.length && status !== "ready";
-  const available = getLaunchSupportedProviders(browseOnly ? undefined : catalog).filter(entry =>
+  const browseOnly = status === "loading" || status === "idle" || !catalog.length;
+  const available = getLaunchSupportedProviders(catalog.length ? catalog : undefined).filter(entry =>
     entry.providerId !== "axis" && isVisible(entry.providerId) && entry.authModes.includes("api_key") &&
     !connected.has(entry.providerId));
   const find = (id: string) => matches(id, name(id));
-  const keys = credentials.filter(c => find(c.providerId) || (c.label && matches(c.providerId, c.label)));
-  const saved = locked.filter(find);
+  const keys = credentials.filter(c => isVisible(c.providerId) &&
+    (find(c.providerId) || (c.label && matches(c.providerId, c.label))));
+  const saved = locked.filter(id => isVisible(id) && find(id));
   const providers = available.filter(entry => matches(entry.providerId, entry.displayName));
   const top = providers.filter(entry => popular.includes(entry.providerId))
     .sort((a, b) => popular.indexOf(a.providerId) - popular.indexOf(b.providerId));
@@ -93,15 +94,17 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
     {browseOnly && <p className="lc-settings-note">{status === "loading" ? "Loading connections…" : "Open a workspace to connect a provider."}</p>}
-    {(keys.length > 0 || saved.length > 0) && <PreferenceGroupView title="Connected">
+    {(keys.length > 0 || saved.length > 0) && <PreferenceGroupView title="Saved keys">
       {keys.map(credential => {
         const id = credential.providerId;
         const key = providerCredentialKey(credential);
         const label = name(id);
+        const usable = isUsableCredential(credential);
         return <div className="lc-catalog-row" key={key}>
           <ProviderIcon providerId={id} />
           <div className="lc-connection-label"><strong>{label}</strong>
             <small>{[credential.label, credential.keyFingerprint, cloud ? "Cloud key" : "Device key",
+              !usable ? credential.status === "revoked" ? "Revoked" : "Connection failed" :
               provider.selectedProviderId === id && (!credential.credentialId || provider.selectedCredentialId === credential.credentialId)
                 ? "Selected" : null].filter(Boolean).join(" · ")}</small></div>
           {confirm === key ? <>
@@ -110,10 +113,10 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
             <button type="button" className="lc-key-action lc-remove" onClick={() => void change(
               () => provider.disconnectCredential(credential), label + " key removed.")}>Remove key</button>
           </> : <>
-            {cloud && !provider.credentialValidationUnavailableReason &&
+            {usable && cloud && !provider.credentialValidationUnavailableReason &&
               <button type="button" className="lc-key-action" disabled={pending} onClick={() => void change(
                 () => provider.validateCredential(credential, "format"), label + " key format checked.")}>Check format</button>}
-            <button type="button" className="lc-key-action" disabled={pending} onClick={() => onModels(id)}>Manage models</button>
+            {usable && <button type="button" className="lc-key-action" disabled={pending} onClick={() => onModels(id)}>Manage models</button>}
             <button type="button" className="lc-key-action" disabled={pending} onClick={() => setConfirm(key)}>Disconnect</button>
           </>}
         </div>;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Cpu, Search, Star } from "lucide-react";
-import type { ProviderSettingsModel, ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
+import { isUsableCredential, type ProviderSettingsModel, type ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
 import { useModelFavorites, toggleModelFavorite } from "../provider/modelFavorites.js";
@@ -27,7 +27,7 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
   const [capability, setCapability] = useState("");
   const [filter, setFilter] = useState<typeof filters[number]>("All");
   const isFavorite = useModelFavorites();
-  const connected = new Set(provider.credentials.map(c => c.providerId));
+  const connected = new Set(provider.credentials.filter(isUsableCredential).map(c => c.providerId));
   const entries = provider.catalog.filter(e => isVisible(e.providerId) && connected.has(e.providerId));
   const selected = entries.some(e => e.providerId === source) ? source : "";
   const groups = entries.filter(e => !selected || e.providerId === selected);

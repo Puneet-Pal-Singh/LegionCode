@@ -5,6 +5,7 @@ import {
   canShowProviderInPrimaryUi,
 } from "@repo/shared-types";
 import { dispatchOpenSettingsDialog } from "../../lib/settings-dialog-events.js";
+import { isConnectedCredential } from "../../services/provider/ProviderStore.js";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import { findCredentialByProviderId } from "../../lib/provider-helpers.js";
 import { ModelPickerPopover } from "../provider/index.js";
@@ -32,7 +33,7 @@ export function useWebComposerProviderControls({
 }) {
   const {
     catalog,
-    credentials,
+    credentials: savedKeys,
     status,
     error: providerStoreError,
     selectedProviderId,
@@ -56,6 +57,7 @@ export function useWebComposerProviderControls({
     setModelView,
     applySessionSelection,
   } = useProviderStore(runId, sessionId);
+  const credentials = useMemo(() => savedKeys.filter(isConnectedCredential), [savedKeys]);
   const isModelPickerLoading = useMemo(
     () =>
       isProviderModelBootstrapLoading({

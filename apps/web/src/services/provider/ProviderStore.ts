@@ -52,6 +52,15 @@ import { preloadConnectedProviderModels } from "./ConnectedProviderModelPreloade
 const WEB_PROVIDER_POLICY = resolveWebProviderProductPolicy();
 const HIDDEN_SELECTION = "Your selected model is hidden. Choose a visible model before sending.";
 
+// Keep failed keys available for removal in Settings, but never use one as a routing default.
+export function isConnectedCredential(credential: ProviderCredential): boolean {
+  return credential.status === "connected" && credential.deletedAt === null;
+}
+
+function deriveConnectedSelection(input: Parameters<typeof deriveSelectionSnapshot>[0]) {
+  return deriveSelectionSnapshot({ ...input, credentials: input.credentials.filter(isConnectedCredential) });
+}
+
 export type ProviderModelsMetadataState = ProviderModelsMetadata;
 
 export interface ProviderModelsPageState {
@@ -334,7 +343,7 @@ export class ProviderStore {
     this.runScopeEpoch += 1;
     this.clearInflightByScope("run");
     this.lastResolveSelectionKey = null;
-    const defaults = deriveSelectionSnapshot({
+    const defaults = deriveConnectedSelection({
       catalog: this.state.catalog,
       credentials: this.state.credentials,
       preferences: this.state.preferences,
@@ -386,7 +395,7 @@ export class ProviderStore {
       return this.getState();
     }
     const saved = readSessionScopedSelection(sessionId);
-    const defaults = deriveSelectionSnapshot({
+    const defaults = deriveConnectedSelection({
       catalog: this.state.catalog,
       credentials: this.state.credentials,
       preferences: this.state.preferences,
@@ -454,11 +463,12 @@ export class ProviderStore {
   private async executeBootstrap(epoch: number): Promise<void> {
     this.setState({ status: "loading", error: null });
     try {
-      const [rawCatalog, credentials, preferences] = await Promise.all([
+      const [rawCatalog, savedKeys, preferences] = await Promise.all([
         this.apiClient.getCatalog(),
         this.apiClient.getCredentials(),
         this.apiClient.getPreferences(),
       ]);
+      const credentials = savedKeys.filter((key) => key.deletedAt === null);
       const catalog = rawCatalog.filter((entry) =>
         canShowProviderInPrimaryUi(WEB_PROVIDER_POLICY, entry.providerId),
       );
@@ -466,7 +476,7 @@ export class ProviderStore {
         return;
       }
       const visibleModelIds = this.hydrateVisibleModelIds(preferences);
-      const selection = deriveSelectionSnapshot({
+      const selection = deriveConnectedSelection({
         catalog,
         credentials,
         preferences,
@@ -580,6 +590,8 @@ export class ProviderStore {
 
     try {
       const credential = await this.apiClient.connectCredential(req);
+      if (credential.providerId !== req.providerId || !isConnectedCredential(credential))
+        throw new Error("The provider did not confirm this connection.");
       const preferences = await this.apiClient.getPreferences();
       if (this.isWorkspaceEpochStale("connectCredential", epoch)) {
         return;
@@ -618,7 +630,7 @@ export class ProviderStore {
                 ? credential
                 : existing,
             );
-      const selection = deriveSelectionSnapshot({
+      const selection = deriveConnectedSelection({
         catalog: this.state.catalog,
         credentials: nextCredentials,
         preferences,
@@ -690,7 +702,7 @@ export class ProviderStore {
       const nextCredentials = this.state.credentials.filter(
         (credential) => credential.credentialId !== credentialId,
       );
-      const selection = deriveSelectionSnapshot({
+      const selection = deriveConnectedSelection({
         catalog: this.state.catalog,
         credentials: nextCredentials,
         preferences: this.state.preferences,
@@ -761,20 +773,21 @@ export class ProviderStore {
     const epoch = this.workspaceEpoch;
 
     try {
-      await this.apiClient.validateCredential(credentialId, { mode });
+      const result = await this.apiClient.validateCredential(credentialId, { mode });
       if (this.isWorkspaceEpochStale("validateCredential", epoch)) {
         return;
       }
 
-      // Update credential status if validation succeeded
-      const credential = this.state.credentials.find(
-        (c) => c.credentialId === credentialId,
-      );
-      if (credential) {
-        const updated = { ...credential, status: "connected" as const };
+      if (result.credentialId !== credentialId || !result.valid) {
+        throw new Error(mode === "format" ? "The saved key format is invalid." : "Provider validation failed.");
+      }
+      // A format check cannot establish that the provider accepts the key.
+      if (mode === "live") {
         this.setState({
-          credentials: this.state.credentials.map((c) =>
-            c.credentialId === credentialId ? updated : c,
+          credentials: this.state.credentials.map((credential) =>
+            credential.credentialId === credentialId && credential.status === "failed" && credential.deletedAt === null
+              ? { ...credential, status: "connected" as const }
+              : credential,
           ),
         });
       }
@@ -1180,7 +1193,7 @@ export class ProviderStore {
       if (this.isWorkspaceEpochStale("updatePreferences", epoch)) {
         return;
       }
-      const selection = deriveSelectionSnapshot({
+      const selection = deriveConnectedSelection({
         catalog: this.state.catalog,
         credentials: this.state.credentials,
         preferences: updated,
@@ -1267,7 +1280,7 @@ export class ProviderStore {
       this.setState({ error: unavailableReason });
       throw new Error(unavailableReason);
     }
-    const selection = deriveSelectionSnapshot({
+    const selection = deriveConnectedSelection({
       catalog: this.state.catalog,
       credentials: this.state.credentials,
       preferences: this.state.preferences,
@@ -1445,7 +1458,7 @@ export class ProviderStore {
         providerId, this.state.providerModels[providerId] ?? [], visibleModelIds,
       ),
     };
-    const selection = deriveSelectionSnapshot({
+    const selection = deriveConnectedSelection({
       catalog: this.state.catalog,
       credentials: this.state.credentials,
       preferences: this.state.preferences,
@@ -1572,7 +1585,7 @@ export class ProviderStore {
 
   private currentResolveSelectionKey(): string {
     return this.buildResolveSelectionKey(
-      deriveSelectionSnapshot({
+      deriveConnectedSelection({
         catalog: this.state.catalog,
         credentials: this.state.credentials,
         preferences: this.state.preferences,
@@ -1596,7 +1609,7 @@ export class ProviderStore {
     const credential = this.state.credentials.find(
       (item) => item.credentialId === selectedCredentialId,
     );
-    if (!credential || credential.providerId !== selectedProviderId) {
+    if (!credential || credential.providerId !== selectedProviderId || !isConnectedCredential(credential)) {
       return "Your selected credential is unavailable. Choose a connected credential.";
     }
     const visibleModels = this.state.visibleModelIds[selectedProviderId];
