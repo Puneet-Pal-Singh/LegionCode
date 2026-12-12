@@ -28,6 +28,7 @@ type Snapshot = {
   visibilitySaveError?: string;
   catalog: ProviderRegistryEntry[];
   credentials: BYOKCredential[];
+  savedKeys: BYOKCredential[];
   preferences: BYOKPreference | null;
   pages: Record<string, Page>;
   manageModels: Record<string, ProviderSettingsModel[]>;
@@ -50,7 +51,7 @@ const noSelection: ProviderSelectionSnapshot = {
   selectedProviderId: null, selectedCredentialId: null, selectedModelId: null,
 };
 function emptySnapshot(): Snapshot {
-  return { status: "loading", error: null, catalog: [], credentials: [], preferences: null,
+  return { status: "loading", error: null, catalog: [], credentials: [], savedKeys: [], preferences: null,
     pages: {}, manageModels: {}, loadingModels: {}, loadingManageModels: {}, selected: noSelection, resolution: null };
 }
 function visibleModels(preferences: BYOKPreference | null): Record<string, Set<string>> {
@@ -219,7 +220,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     if (revision !== expected.revision) throw new DOMException("Hosted provider inventory changed.", "AbortError");
     verifyOwner(expected, preferences);
     for (const credential of credentials) verifyOwner(expected, credential);
-    const connected = credentials.filter((item) => item.status === "connected" && item.deletedAt === null);
+    const savedKeys = credentials.filter(item => item.deletedAt === null);
+    const connected = savedKeys.filter(item => item.status === "connected");
     // Selection chooses a provider from the verified catalog and credentials.
     // Only that provider's picker page is needed to resolve its actual model.
     const selectionInput = { catalog, credentials: connected, preferences,
@@ -227,7 +229,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       hasExplicitSessionSelection: expected.explicitSelection };
     const preferred = deriveSelectionSnapshot({ ...selectionInput, providerModels: {} });
     const primary = preferred.selectedProviderId;
-    publish(expected, { catalog, credentials: connected, preferences, pages: {}, manageModels: {}, visibilitySaveError: undefined, selected: preferred });
+    publish(expected, { catalog, savedKeys, credentials: connected, preferences, pages: {}, manageModels: {}, visibilitySaveError: undefined, selected: preferred });
     const ids = new Set<string>(connected.map(({ providerId }) => providerId));
     const primaryRead = primary && ids.delete(primary) ? loadModels(primary, "picker") : null;
     // loadModels owns in-flight deduplication, errors and revision checks.
@@ -269,7 +271,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     expected.writes = pending.then(() => undefined, () => undefined);
     return pending.catch((error: unknown) => {
       if (active.current === expected && !(error instanceof DOMException && error.name === "AbortError"))
-        publish(expected, { error: "The hosted provider change could not be confirmed. Reload before retrying.", resolution: null });
+        publish(expected, { status: expected.snapshot.status === "loading" ? "error" : expected.snapshot.status,
+          error: "The hosted provider change could not be confirmed. Reload before retrying.", resolution: null });
       throw error;
     });
   }, [requireCurrent, publish]);
@@ -333,8 +336,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     persistVisibility(providerId, () => [...ids]), [persistVisibility]);
   const current = read?.scope === scope ? read.value : null;
   const snapshot = current ?? emptySnapshot();
-  const credentials = useMemo(() => snapshot.credentials.map(({ providerId, credentialId, label, keyFingerprint, status }) =>
-    ({ providerId, credentialId, label, keyFingerprint, status })), [snapshot.credentials]);
+  const credentials = useMemo(() => snapshot.savedKeys.map(({ providerId, credentialId, label, keyFingerprint, status }) =>
+    ({ providerId, credentialId, label, keyFingerprint, status })), [snapshot.savedKeys]);
   const providerModels = useMemo(() => Object.fromEntries(
     Object.entries(snapshot.pages).map(([id, page]) => [id, page.models]),
   ), [snapshot.pages]);
@@ -366,8 +369,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       await expected.client.disconnectProviderCredential(expected.binding.runId, requireCredential(expected, credential));
       requireCurrent(expected);
       if (credential.credentialId === expected.snapshot.selected.selectedCredentialId) {
-        expected.explicitSelection = false;
-        publish(expected, { selected: noSelection, resolution: null });
+        // Keep the explicit route unavailable until the user chooses its replacement.
+        publish(expected, { resolution: null });
       }
       await reload();
     }),
@@ -457,7 +460,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
 }
 
 function requireCredential(scope: Scope, credential: ProviderSettingsCredential): string {
-  if (!credential.credentialId || !scope.snapshot.credentials.some((item) =>
+  if (!credential.credentialId || !scope.snapshot.savedKeys.some((item) =>
     item.credentialId === credential.credentialId && item.providerId === credential.providerId))
     throw new Error("The hosted credential is unavailable in this workspace.");
   return credential.credentialId;
