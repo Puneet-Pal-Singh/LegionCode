@@ -1,3 +1,5 @@
+import { AgentProviderKey } from "./AgentProviderKey.js";
+import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { Check } from "lucide-react";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { useEffect, useMemo, useState } from "react";
@@ -88,6 +90,10 @@ export const harnessLabels: Record<HarnessKind, string> = {
   antigravity: "Antigravity",
 };
 
+const cloudKeys: Record<HarnessKind, string[]> = {
+  codex: ["openai"], claude: ["anthropic"], opencode: ["openai", "opencode-go"], antigravity: ["google"],
+};
+
 const providerHints: Record<HarnessKind, string> = {
   codex: "an OpenAI key",
   opencode: "an OpenCode Go or OpenAI key",
@@ -142,6 +148,8 @@ interface Props {
   refresh: number;
   active: boolean;
   locked: boolean;
+  provider?: ProviderSettingsPort;
+  onProviderSaved: () => void;
   onConfigure: (choice: ConnectionChoice) => void;
 }
 
@@ -153,8 +161,10 @@ export function HarnessConnectionSetup({
   refresh,
   active,
   locked,
-  onConfigure,
+  onConfigure, provider, onProviderSaved,
 }: Props) {
+  const [addingKey, setAddingKey] = useState(false);
+  useEffect(() => { if (!active) setAddingKey(false); }, [active]);
   const [selected, setSelected] = useState("");
   const [loaded, setLoaded] = useState<{
     loader: HarnessConnectionLoader;
@@ -212,6 +222,10 @@ export function HarnessConnectionSetup({
     inventory && inventory.availability !== "unavailable"
       ? inventory.connections
       : [];
+  const available = cloudKeys[harness].filter(id => provider?.catalog.some(p => p.providerId === id) &&
+    !provider.credentials.some(c => c.providerId === id) && !choices.some(c => c.provider === id));
+  const canAdd = active && provider?.credentialStorage === "cloud" && placement === "cloud" &&
+    inventory && inventory.availability !== "unavailable" && available.length > 0;
   const selection = choices.find((option) => option.connectionId === selected);
 
 
@@ -228,10 +242,18 @@ export function HarnessConnectionSetup({
       ) : null}
       {inventory?.availability === "unavailable" ? (
         <p role="status">{inventory.reason}</p>
-      ) : inventory && choices.length === 0 ? (
+      ) : inventory && !canAdd && choices.length === 0 ? (
         <p>Save {providerHints[harness]} in Providers, then return here.</p>
       ) : null}
-      {choices.length > 0 && <div role="group" aria-label="Account" className="lc-agent-options">
+      {canAdd && provider && (addingKey ? <>
+        <AgentProviderKey provider={provider} ids={available} save={provider.connectCredential}
+          done={() => { setAddingKey(false); setSelected(""); onProviderSaved(); }}
+          cancel={() => setAddingKey(false)} />
+        <button className="lc-key-action" type="button" onClick={() => setAddingKey(false)}>Cancel</button>
+      </> : <div className="lc-agent-buttons">
+        <button type="button" className="lc-key-action" disabled={locked} onClick={() => setAddingKey(true)}>Add API key</button>
+      </div>)}
+      {choices.length > 0 && !(canAdd && addingKey) && <div role="group" aria-label="Account" className="lc-agent-options">
         {choices.map(option => {
           const chosen = selection?.connectionId === option.connectionId;
           return <button type="button" key={option.connectionId} disabled={locked} aria-pressed={chosen}
@@ -243,7 +265,7 @@ export function HarnessConnectionSetup({
           </button>;
         })}
       </div>}
-      {choices.length > 0 ? (
+      {choices.length > 0 && !(canAdd && addingKey) ? (
         <button
           type="button"
           className="lc-key-action lc-agent-primary"

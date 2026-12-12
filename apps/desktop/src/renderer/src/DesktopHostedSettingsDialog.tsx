@@ -97,6 +97,7 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
       client={target.client}
       scope={scope}
       placement="cloud"
+      cloudProvider={provider}
       active={agentsActive}
       loadConnections={loadConnections}
     />

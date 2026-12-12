@@ -1,3 +1,4 @@
+import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { ArrowUpRight, RefreshCw, Terminal } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
@@ -47,6 +48,7 @@ export interface HarnessConnectionSettingsProps {
   /** Pause reads while hidden and retain any in-memory pending configuration. */
   active?: boolean;
   loadConnections?: HarnessConnectionLoader;
+  cloudProvider?: ProviderSettingsPort;
   loadInstalledHarnesses?: () => Promise<readonly CatalogEntry["kind"][]>;
   openInstallGuide?: (kind: HarnessInstanceStatus["harness"]) => Promise<void>;
   localProfiles?: Partial<Record<CatalogEntry["kind"], (options: {
@@ -95,7 +97,7 @@ function ScopedSettings({
   placement,
   active,
   loadConnections,
-  loadInstalledHarnesses, openInstallGuide,
+  loadInstalledHarnesses, openInstallGuide, cloudProvider,
   localProfiles, onRefreshProfiles,
   localCodexConnectionId, localActions, openCodeAllowance,
 }: HarnessConnectionSettingsProps & { active: boolean }) {
@@ -389,6 +391,8 @@ function ScopedSettings({
             scope={scope}
             placement={placement}
             loadConnections={loadConnections}
+            provider={cloudProvider}
+            onProviderSaved={reload}
             refresh={refresh}
             active={active}
             locked={locked || status.state !== "ready"}

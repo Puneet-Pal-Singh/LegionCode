@@ -38,6 +38,7 @@ export interface ConnectProviderChooserProps {
   onErrorClear?: () => void;
   presentation?: "card" | "plain";
   showTitle?: boolean;
+  inlineAgent?: boolean;
   initialSelectedProviderId?: string;
   credentialStorage?: "device" | "cloud";
 }
@@ -76,6 +77,7 @@ export function ConnectProviderChooser({
   onErrorClear,
   presentation = "card",
   showTitle = true,
+  inlineAgent = false,
   initialSelectedProviderId,
   credentialStorage,
 }: ConnectProviderChooserProps): React.ReactElement {
@@ -350,7 +352,7 @@ export function ConnectProviderChooser({
 
       {view === "credentials" && selectedProvider && (
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="flex items-center justify-between">
+          {(!inlineAgent || catalog.length > 1) && <div className="flex items-center justify-between">
             <button
               type="button"
               onClick={onBackToProviders ?? handleBackToProviders}
@@ -361,9 +363,9 @@ export function ConnectProviderChooser({
               <ArrowLeft size={14} />
               Back
             </button>
-          </div>
+          </div>}
 
-          <div>
+          {!inlineAgent && <div>
             <h4 ref={credentialsHeadingRef} tabIndex={-1} className="text-xl font-semibold text-neutral-100">
               Connect {selectedProvider.displayName}
             </h4>
@@ -371,7 +373,7 @@ export function ConnectProviderChooser({
               {selectedProvider.keyFormat?.description ??
                 `Enter your ${selectedProvider.displayName} API key to connect this provider.`}
             </p>
-          </div>
+          </div>}
 
           {isCloudflareSelected && (
             <div className="space-y-4 rounded-lg border border-neutral-800 bg-neutral-950/40 p-3">
@@ -470,6 +472,7 @@ export function ConnectProviderChooser({
             </label>
             <input
               id={keyInputId}
+              autoComplete="off"
               type="password"
               value={apiSecret}
               onChange={(e) => {
@@ -528,7 +531,7 @@ export function ConnectProviderChooser({
                 ${canSubmit ? "bg-blue-600 text-white hover:bg-blue-700" : "bg-neutral-700 text-neutral-400"}
               `}
             >
-              {isConnecting ? "Saving…" : submitLabel}
+              {isConnecting ? "Saving…" : inlineAgent ? "Save key" : submitLabel}
             </button>
           </div>
         </form>

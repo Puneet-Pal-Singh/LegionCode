@@ -216,6 +216,7 @@ export type {
   HarnessConnectionPlacement,
   HarnessConnectionQuery,
 } from "./harness/HarnessConnectionSetup.js";
+export { AgentProviderKey } from "./harness/AgentProviderKey.js";
 export { harnessLabels, useCloudHarnessConnectionLoader } from "./harness/HarnessConnectionSetup.js";
 
 export { ControlledReasoningEffortPicker } from "./provider/ControlledReasoningEffortPicker.js";
