@@ -1,5 +1,6 @@
 import { HarnessKindSchema, ProtocolTimestampSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
 import { z } from "zod";
+import { IntegrationId } from "./local-provider-profile";
 
 export const TERMINAL_COMMAND_CHANNEL = "desktop:terminal-command";
 export const TERMINAL_EVENT_CHANNEL = "desktop:terminal-event";
@@ -22,8 +23,8 @@ export type TerminalModel = z.infer<typeof TerminalModelSchema>;
 export const TerminalOpenSchema = z.object({
   operation: z.literal("open"), id, workspaceId: WorkspaceIdSchema,
   grantedAt: ProtocolTimestampSchema, agent: HarnessKindSchema.optional(),
-  setup: z.literal(true).optional(), model: TerminalModelSchema.optional(), ...size,
-}).strict().refine(({ setup, agent, model }) => !setup || (!!agent && !model))
+  setup: z.union([z.literal(true), IntegrationId]).optional(), model: TerminalModelSchema.optional(), ...size,
+}).strict().refine(({ setup, agent, model }) => !setup || (!!agent && !model && (setup === true || agent === "opencode")))
 .refine(({ agent, model }) => !model || agent === "codex" ||
   ((agent === "claude" || agent === "antigravity") && !model.effort) ||
   (agent === "opencode" && !model.effort && /^[^/]+\/.+/.test(model.modelId)));

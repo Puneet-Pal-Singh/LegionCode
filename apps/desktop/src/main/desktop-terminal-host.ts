@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 import { executableIdentity, keyName } from "./agent-key-access";
 import type { TerminalLaunch } from "./terminal-profile";
@@ -32,8 +34,12 @@ async function loadPty() {
   return import("node-pty");
 }
 
-function terminalArguments({ agent, model, setup }: TerminalOpen): string[] {
+function terminalArguments({ agent, model, setup }: TerminalOpen, modernOpenCode: boolean): string[] {
   if (setup) {
+    if (agent === "opencode" && typeof setup === "string") {
+      if (!modernOpenCode) throw new Error("Refresh the OpenCode provider list.");
+      return ["auth", "login", setup];
+    }
     if (agent === "claude" || agent === "opencode") return ["auth", "login"];
     if (agent === "codex") return ["login"];
     if (agent === "antigravity") return []; // agy starts the interactive Google sign-in flow.
@@ -44,7 +50,7 @@ function terminalArguments({ agent, model, setup }: TerminalOpen): string[] {
   // that startup question for this interactive invocation only.
   const defaults = agent === "codex" ? ["-c", "check_for_update_on_startup=false"] : [];
   if (!model) return defaults;
-  if (agent === "opencode") return ["mini", "--model", model.modelId];
+  if (agent === "opencode") return [...(modernOpenCode ? ["mini"] : []), "--model", model.modelId];
   if (agent === "claude" || agent === "antigravity") return ["--model", model.modelId];
   if (agent !== "codex") throw new Error("This agent selects its own model");
   const args = [...defaults, "--model", model.modelId];
@@ -128,7 +134,20 @@ export class DesktopTerminalHost {
       binding.assertCurrent();
       stop.signal.throwIfAborted();
       signal.throwIfAborted();
-      const args = terminalArguments(request);
+      let modernOpenCode = false;
+      if (agent && request.agent === "opencode" && (request.model || profile?.grant || typeof request.setup === "string")) {
+        const { stdout } = await promisify(execFile)(agent.executable, ["--version"], {
+          cwd: user.homedir, env: { HOME: user.homedir, PATH: agent.path, NO_COLOR: "1" },
+          signal: stop.signal, timeout: 6000, maxBuffer: 4096,
+        });
+        const major = stdout.trim().match(/(?:^|\s)v?(\d+)\.\d+\.\d+/)?.[1];
+        if (!major) throw new Error("Could not identify OpenCode version.");
+        modernOpenCode = Number(major) >= 2;
+        binding.assertCurrent();
+        signal.throwIfAborted();
+        stop.signal.throwIfAborted();
+      }
+      const args = terminalArguments(request, modernOpenCode);
       let home = user.homedir;
       if (profile?.grant && agent && request.agent) {
         try {
@@ -140,7 +159,7 @@ export class DesktopTerminalHost {
             if (!credential || credential.connectionConfig) throw new Error();
             env[name] = credential.apiKey;
           }
-          if (request.agent === "opencode") args.unshift("--standalone");
+          if (modernOpenCode) args.unshift("--standalone");
           if (request.agent === "antigravity") {
             if (!profile.geminiHome) throw new Error();
             home = profile.geminiHome;

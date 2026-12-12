@@ -19,6 +19,7 @@ import { z } from "zod";
 import {
   agentCommands, agentNames,
   CatalogModel,
+  IntegrationId,
   CatalogResult,
   LocalProfilePreferences,
   defaultPreferences,
@@ -166,6 +167,8 @@ export async function localProviderProfile(
     const previous = readGrant(data);
     const references = previous?.references.filter(r => r.providerId !== provider) ?? [];
     if (enabled) {
+      if (kind === "opencode" && data.prefs.serverUrl)
+        throw new Error("Clear the OpenCode server URL before linking a local key.");
       const binary = agentBinary(kind, home(), expand(data.prefs.binary));
       if (!binary || !store) throw new Error("Check the installation and protected storage.");
       const identity = executableIdentity(binary);
@@ -175,7 +178,7 @@ export async function localProviderProfile(
         throw new Error("The executable changed. Unlink existing providers before reconnecting.");
       const answer = await dialog.showMessageBox({
         message: "Use the saved " + provider + " key with " + agentNames[kind] + "?",
-        detail: "New local CLI sessions can use this key, including tools run by the CLI. Only allow trusted projects and executables.\n\n" + realpathSync(binary),
+        detail: (kind === "opencode" ? "OpenCode can use this key for model discovery. " : "") + "New local CLI sessions can use this key, including tools run by the CLI. Only allow trusted projects and executables.\n\n" + realpathSync(binary),
         buttons: ["Cancel", "Use saved key"], cancelId: 0, defaultId: 0,
       });
       if (answer.response !== 1) throw new Error("Key access cancelled.");
@@ -248,6 +251,8 @@ export async function localProviderProfile(
           throw new Error("Enter an absolute path or a path starting with ~/.");
       }
       if (command.changes.serverUrl) {
+        if (kind === "opencode" && data.grant)
+          throw new Error("Unlink local keys before setting a discovery server.");
         const url = new URL(command.changes.serverUrl);
         if (
           url.protocol !== "http:" ||
@@ -359,7 +364,7 @@ export async function localProviderProfile(
 }
 
 const inFlight = new Map<string, Promise<z.infer<typeof CatalogResult>>>();
-export function localProviderCatalog(kind: CatalogKind) {
+export function localProviderCatalog(kind: CatalogKind, store?: DesktopProviderCredentialStore | null) {
   const profile = read(kind);
   const key = JSON.stringify([
     kind,
@@ -375,7 +380,7 @@ export function localProviderCatalog(kind: CatalogKind) {
   ]);
   const existing = inFlight.get(key);
   if (existing) return existing;
-  const task = discover(kind, profile)
+  const task = discover(kind, profile, store)
     .catch(() => ({
       models: [],
       version: null,
@@ -385,7 +390,8 @@ export function localProviderCatalog(kind: CatalogKind) {
   inFlight.set(key, task);
   return task;
 }
-async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
+async function discover(kind: CatalogKind, profile: z.infer<typeof stored>, store?: DesktopProviderCredentialStore | null) {
+  let integrations: z.infer<typeof CatalogResult>["integrations"];
   let version: string | null = null;
   let models: CatalogModel[];
   let account: { label: string; plan: string | null } | null = null;
@@ -424,7 +430,8 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
       PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
       NO_COLOR: "1",
     };
-    Object.assign(env, providerEnvironment(profile.variables));
+    const grant = readGrant(profile);
+    if (!grant) Object.assign(env, providerEnvironment(profile.variables));
     if (profile.password && profile.prefs.serverUrl)
       env.OPENCODE_SERVER_PASSWORD = decrypt(profile.password);
     const opts = {
@@ -443,9 +450,41 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
       : Number(version?.split(".")[0]) >= 2
         ? ["--standalone"]
         : [];
-    const cli = (args: string[]) =>
-      run(exe, [...flags, ...args], opts).then((result) => result.stdout);
+    const cli = async (args: string[], modelsOnly = false) => {
+      const childEnv = { ...env };
+      if (grant && modelsOnly) {
+        if (!store || profile.prefs.serverUrl) throw new Error("Local access unavailable.");
+        const leases = await Promise.all(grant.references.map(ref => store.acquireRuntimeCredentialLease(ref)));
+        if (read(kind).grant !== profile.grant || executableIdentity(exe) !== grant.identity)
+          throw new Error("Provider access changed.");
+        for (const lease of leases) {
+          if (!lease.canDeliver() || !lease.reference || !lease.credential || lease.credential.connectionConfig)
+            throw new Error("Provider access changed.");
+          childEnv[keyName(kind, lease.reference.providerId)] = lease.credential.apiKey;
+        }
+      }
+      return (await run(exe, [...flags, ...args], { ...opts, env: childEnv })).stdout;
+    };
     if (Number(version?.split(".")[0]) >= 2) {
+      if (!profile.prefs.serverUrl) {
+        try {
+          // Strip account labels, credential IDs and method details at the native boundary.
+          const response = JSON.parse(await cli(["api", "GET", "/api/integration"]));
+          const rows = z.object({ data: z.array(z.unknown()).max(2000) }).parse(response).data;
+          const entry = z.object({
+            id: IntegrationId, name: z.string().trim().min(1).max(160),
+            connections: z.array(z.unknown()), methods: z.array(z.object({ type: z.string() })),
+          });
+          integrations = rows.flatMap(row => {
+            const parsed = entry.safeParse(row);
+            if (!parsed.success || !parsed.data.methods.some(m => m.type !== "env")) return [];
+            const { id, name, connections } = parsed.data;
+            return [{ id, name, connected: connections.length > 0 }];
+          });
+        } catch {
+          // Older CLIs can still use the interactive login chooser.
+        }
+      }
       const modelPage = z
         .object({
           data: z.array(
@@ -458,7 +497,7 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
             }),
           ),
         })
-        .parse(JSON.parse(await cli(["api", "GET", "/api/model"])));
+        .parse(JSON.parse(await cli(["api", "GET", "/api/model"], true)));
       models = modelPage.data
         .filter((m) => m.enabled !== false)
         .map((m) => ({
@@ -495,7 +534,7 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
         }
       }
     } else {
-      const lines = (await cli(["models"]))
+      const lines = (await cli(["models"], true))
         .split(/\r?\n/)
         .map((line) => line.trim());
       const ids = [
@@ -511,11 +550,9 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
     models.sort(
       (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
     );
-    const auth = await cli(["auth", "list"]).catch(() => "");
-    if (/\b(?:API key|OAuth)\b/i.test(auth))
-      account = { label: "Credentials configured", plan: null };
+
   }
-  return CatalogResult.parse({ version, models, account, usage, error: null });
+  return CatalogResult.parse({ version, models, account, usage, integrations, error: null });
 }
 
 function providerEnvironment(variables: Record<string, string>) {

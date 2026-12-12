@@ -14,7 +14,13 @@ export const CatalogModel = z.object({
   fast: z.boolean(),
 });
 export type CatalogModel = z.infer<typeof CatalogModel>;
+export const IntegrationId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/);
 export const CatalogResult = z.object({
+  integrations: z.array(z.object({
+    id: IntegrationId,
+    name: z.string().min(1).max(160),
+    connected: z.boolean(),
+  })).max(2000).optional(),
   access: z.enum(["connected", "signed_out", "verify", "unknown"]).optional(),
   account: z
     .object({ label: z.string(), plan: z.string().nullable() })

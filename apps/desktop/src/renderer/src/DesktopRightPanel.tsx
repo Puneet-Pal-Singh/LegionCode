@@ -35,7 +35,7 @@ export interface DesktopRightPanelReview {
   content: (controls: DesktopRightPanelControls) => ReactNode;
 }
 
-export type OpenLocalAgent = (kind: HarnessKind, model?: LocalAgentTab["model"], draft?: string, append?: LocalAgentTab["append"], setup?: true) => boolean;
+export type OpenLocalAgent = (kind: HarnessKind, model?: LocalAgentTab["model"], draft?: string, append?: LocalAgentTab["append"], setup?: LocalAgentTab["setup"]) => boolean;
 
 export interface DesktopRightPanelProps {
   agentLauncher?: Ref<OpenLocalAgent>;
