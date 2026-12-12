@@ -1,7 +1,7 @@
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { UriTemplate } from "@modelcontextprotocol/sdk/shared/uriTemplate.js";
 import { isDeepStrictEqual } from "node:util";
-import { contentReply, type ContentItem, type ContentRequest, type ContentReply } from "../../shared/mcp-content";
+import { contentItem, contentReply, type ContentItem, type ContentRequest, type ContentReply } from "../../shared/mcp-content";
 import { McpProblem } from "./connection";
 
 // Only advertise identifiers the server actually publishes and the user can
@@ -11,12 +11,14 @@ async function list(client: Client, signal: AbortSignal, redact: (value: string)
   const items: ContentItem[] = [];
   let limited = false;
   function offer(entry: ContentItem) {
+    const parsed = contentItem.safeParse(entry);
     const raw = JSON.stringify(entry);
-    if (redact(raw) !== raw || items.some(i => i.id === entry.id && i.kind === entry.kind)) {
+    if (!parsed.success || new Set(entry.fields.map(field => field.name)).size !== entry.fields.length ||
+        redact(raw) !== raw || items.some(i => i.id === entry.id && i.kind === entry.kind)) {
       limited = true;
       return;
     }
-    items.push(entry);
+    items.push(parsed.data);
   }
   for (const kind of ["prompt", "resource", "template"] as const) {
     if (kind === "prompt" ? !caps?.prompts : !caps?.resources) continue;
@@ -46,9 +48,11 @@ async function list(client: Client, signal: AbortSignal, redact: (value: string)
         if (!result) break;
         for (const t of result.resourceTemplates) {
           if (++count > 100) break;
-          const fields = [...new Set(new UriTemplate(t.uriTemplate).variableNames)]
-            .map(name => ({ name, required: false, description: "" }));
-          offer({ kind, id: t.uriTemplate, label: t.name, description: (t.description ?? "").slice(0, 512), fields });
+          try {
+            const fields = [...new Set(new UriTemplate(t.uriTemplate).variableNames)]
+              .map(name => ({ name, required: false, description: "" }));
+            offer({ kind, id: t.uriTemplate, label: t.name, description: (t.description ?? "").slice(0, 512), fields });
+          } catch { limited = true; }
         }
         cursor = result.nextCursor;
       }
@@ -62,6 +66,7 @@ async function list(client: Client, signal: AbortSignal, redact: (value: string)
 export async function browseContent(client: Client, signal: AbortSignal, redact: (value: string) => string,
   read: ContentRequest["read"]): Promise<ContentReply> {
   const catalog = await list(client, signal, redact);
+  signal.throwIfAborted();
   if (!read) return contentReply.parse(catalog);
   const item = catalog.items.find(candidate => isDeepStrictEqual(candidate, read.item));
   const args = read.values;
