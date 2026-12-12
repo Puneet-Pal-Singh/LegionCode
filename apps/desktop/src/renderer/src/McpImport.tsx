@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { variable, type Draft } from "../../shared/mcp";
-import { ImportProblem, importMcp } from "./importMcp";
+import { ImportProblem, importMcp } from "../../shared/importMcp";
 import { button, primary } from "./McpEditor";
 
 function preview({ config }: Draft) {

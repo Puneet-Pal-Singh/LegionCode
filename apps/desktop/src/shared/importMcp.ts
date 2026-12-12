@@ -1,7 +1,7 @@
 import { parse as jsonc, type ParseError } from "jsonc-parser";
 import { parse as toml } from "smol-toml";
 import { z } from "zod";
-import { draft, oauthOptions, type Draft } from "../../shared/mcp";
+import { draft, oauthOptions, type Draft } from "./mcp";
 
 const strings = z.record(z.string());
 const importedOAuth = z.union([
