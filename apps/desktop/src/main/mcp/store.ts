@@ -8,7 +8,8 @@ import type { LocalMcpScope } from "@legioncode/execution-engine/runtime/desktop
 import { contentRequest, type ContentReply } from "../../shared/mcp-content";
 import { browseContent } from "./content";
 import { grant, refresh, signIn, type Grant } from "./oauth";
-import { discover, McpProblem, withServer } from "./connection";
+import { discover, invoke, McpProblem } from "./connection";
+import { McpPool } from "./pool";
 
 const stored = server.extend({ grant: grant.optional() }).array().max(24);
 const settings = z.object({ servers: stored, gatewayEnabled: z.boolean() });
@@ -69,6 +70,7 @@ function approvedTools(server: Server) {
 }
 
 export class ServerStore {
+  private readonly pool = new McpPool();
   private entries?: Entry[];
   private gateway = false;
   private lifetime = new AbortController();
@@ -78,7 +80,8 @@ export class ServerStore {
   }
 
   get gatewayEnabled() {
-    return this.list !== undefined && this.gateway;
+    if (!this.entries) void this.list;
+    return this.gateway;
   }
   private readonly signingIn = new Set<string>();
   private readonly active = new Map<string,AbortController>();
@@ -113,13 +116,15 @@ export class ServerStore {
     writeFileSync(temporary, encrypted, { mode: 0o600, flag: "wx" });
     renameSync(temporary, this.file);
     this.entries = checked;
-    if (this.gateway !== gatewayEnabled) {
+    const changed = this.gateway !== gatewayEnabled;
+    if (changed) {
       this.gateway = gatewayEnabled;
       this.lifetime.abort();
       this.lifetime = new AbortController();
     }
     for (const [revision, controller] of this.active)
       if (!checked.some(s => s.revision === revision)) controller.abort();
+    this.pool.retain(new Set(changed ? [] : checked.map(s => s.revision)));
   }
 
   private authorize(revision: string) {
@@ -197,7 +202,7 @@ export class ServerStore {
             break;
           }
           case "check": {
-            const tools = await this.use(current, signal => withServer(current.config, signal, discover, this.authorize(current.revision)))
+            const tools = await this.use(current, signal => this.pool.run(current, "check", signal, this.authorize(current.revision), discover))
               .catch(error => {
                 if (error instanceof McpProblem) throw error;
                 throw new McpProblem(current.config.type === "stdio"
@@ -236,15 +241,25 @@ export class ServerStore {
       const request = contentRequest.parse(input);
       const entry = this.enabled().find(s => s.revision === request.revision);
       if (!entry) throw new McpProblem("Enable this server before browsing its content.");
-      return await this.use(entry, parent => withServer(entry.config, parent,
-        (client, signal, redact) => browseContent(client, signal, redact, request.read), entry.authorize));
+      return await this.use(entry, parent => this.pool.run(entry, "preview", parent, entry.authorize,
+        (client, signal, redact) => browseContent(client, signal, redact, request.read)));
     } catch (error) {
       return { error: error instanceof McpProblem ? error.message :
         "Could not load content. Check the server in Settings and try again." };
     }
   }
 
-  async use<T>(server: Server, run: (signal: AbortSignal) => Promise<T>) {
+  async call(scope: LocalMcpScope, revision: string, input: {
+    server: string; tool: string; arguments: Record<string, unknown>;
+  }, signal: AbortSignal) {
+    const entry = this.forAgent(scope).find(s => s.name === input.server && s.revision === revision);
+    if (!entry?.tools.some(t => t.name === input.tool)) return null;
+    const owner = JSON.stringify([scope.agentId, scope.workspaceId, scope.providerId]);
+    return this.use(entry, revoked => this.pool.run(entry, owner, AbortSignal.any([signal, revoked]),
+      entry.authorize, invoke(entry, input.tool, input.arguments)));
+  }
+
+  private async use<T>(server: Server, run: (signal: AbortSignal) => Promise<T>) {
     if (this.active.has(server.revision)) throw new McpProblem("Server busy. Retry after the current call.");
     const controller = new AbortController();
     this.active.set(server.revision, controller);
@@ -255,5 +270,6 @@ export class ServerStore {
   close() {
     this.lifetime.abort();
     for (const controller of this.active.values()) controller.abort();
+    this.pool.retain(new Set());
   }
 }

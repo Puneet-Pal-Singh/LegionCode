@@ -5,7 +5,6 @@ import { McpCallSchema } from "@legioncode/execution-engine/runtime/tools/McpCal
 import { MAX_MCP_TIMEOUT_MS, server } from "../../shared/mcp";
 import type { DesktopBrowserHost } from "../desktop-browser-host";
 import type { ServerStore } from "./store";
-import { invoke } from "./connection";
 
 // Private utility process protocol. Renderer IPC has no call operation.
 const catalog = z.array(server.pick({ name: true, revision: true, tools: true }).strict()).max(32);
@@ -39,9 +38,7 @@ export function createMcpHost(store: ServerStore, send: (message: Response) => v
     const { input, revision } = message;
     const document = browser?.findWebMcp(revision);
     if (document) return document.invoke(input, revision, signal);
-    const entry = store.forAgent(message.scope).find(s => s.name === input.server && s.revision === revision);
-    if (!entry?.tools.some(t => t.name === input.tool)) return null;
-    return store.use(entry, revoked => invoke(entry, input.tool, input.arguments, AbortSignal.any([signal, revoked])));
+    return store.call(message.scope, revision, input, signal);
   }
   return {
     handle(value: unknown) {
