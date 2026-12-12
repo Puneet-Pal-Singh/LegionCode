@@ -1,13 +1,23 @@
-import { Plus, Unplug, Upload } from "lucide-react";
+import { Plus, Unplug } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { McpCommand, Server } from "../../shared/mcp";
+import { McpAgentSources, McpRecommendations } from "./McpSources";
+import type { Draft, McpCommand, Server } from "../../shared/mcp";
 import { button, primary, McpEditor } from "./McpEditor";
 import { McpServerAccess } from "./McpServerAccess";
 import { McpImport } from "./McpImport";
 
 export function DesktopMcpSettings() {
   const [servers, setServers] = useState<Server[]>();
-  const [editor, setEditor] = useState<Server | "add" | "import">();
+  const [section, setSection] = useState("Installed");
+  const [editor, setEditor] = useState<Server | Draft | "add">();
+  const [needsInput, setNeedsInput] = useState(false);
+  function add(entry: Draft, missing = false) {
+    const names = new Set(servers?.map(server => server.name));
+    let name = entry.name;
+    for (let i = 2; names.has(name); i++) name = entry.name.slice(0, 76) + "-" + i;
+    setNeedsInput(missing);
+    setEditor({ ...entry, name });
+  }
   const [remove, setRemove] = useState<string>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<McpCommand>();
@@ -23,6 +33,8 @@ export function DesktopMcpSettings() {
       if (id !== current.current) return;
       if ("error" in result) return setError(result.error);
       setServers(result.servers);
+      if (request.action === "add" || request.action === "edit") setSection("Installed");
+      setNeedsInput(false);
       setEditor(undefined);
       setRemove(undefined);
     } catch {
@@ -48,6 +60,16 @@ export function DesktopMcpSettings() {
 
   return (
     <div className="space-y-5 text-sm text-zinc-100">
+      {!editor && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-white/10 pb-2">
+        {["Installed", "Discover", "Import"].map(tab => (
+          <button key={tab} type="button" disabled={!!busy} aria-pressed={section === tab}
+            className={"border-b-2 py-1 " + (section === tab ? "border-zinc-200 font-medium" : "border-transparent text-zinc-400 hover:text-white")}
+            onClick={() => { setSection(tab); setRemove(undefined); setError(""); }}>{tab}</button>
+        ))}
+        <button className={primary + " ml-auto"} disabled={!!busy} onClick={() => setEditor("add")}>
+          <Plus size={15} /> Add server
+        </button>
+      </div>}
       <p className="max-w-2xl leading-6 text-zinc-400">
         Share tools across local Build chats on this device. Each call needs
         your approval. Checking a connection starts the command with your user
@@ -88,24 +110,28 @@ export function DesktopMcpSettings() {
           )}
         </div>
       )}
-      {editor === "import" ? (
+      {!editor && section === "Discover" ? (
+        <McpRecommendations servers={servers ?? []} add={add} />
+      ) : !editor && section === "Import" ? (
         <McpImport
           existing={servers?.map(server => server.name) ?? []}
           busy={!!busy}
-          cancel={() => { setEditor(undefined); setError(""); }}
+          cancel={() => { setSection("Installed"); setError(""); }}
           save={entries => run({ action: "add", entries })}
         />
       ) : editor ? (
         <McpEditor
           mode={editor}
+          needsInput={needsInput}
           busy={!!busy}
           cancel={() => {
             setEditor(undefined);
+            setNeedsInput(false);
             setError("");
           }}
           save={(entries) =>
             run(
-              typeof editor === "object"
+              typeof editor === "object" && "revision" in editor
                 ? {
                     action: "edit",
                     revision: editor.revision,
@@ -117,14 +143,6 @@ export function DesktopMcpSettings() {
         />
       ) : (
         <fieldset className="min-w-0 space-y-4" disabled={!!busy}>
-          <div className="flex flex-wrap items-center gap-2">
-            <button className={primary} onClick={() => setEditor("add")}>
-              <Plus size={15} /> Add server
-            </button>
-            <button className={button} onClick={() => setEditor("import")}>
-              <Upload size={15} /> Import
-            </button>
-          </div>
           {!servers && busy && <p role="status">Loading servers…</p>}
           {servers?.length === 0 && (
             <div className="ui-surface-section space-y-2 px-5 py-10 text-center">
@@ -194,6 +212,7 @@ export function DesktopMcpSettings() {
               </section>
             );
           })}
+          {servers && <McpAgentSources servers={servers} add={add} />}
         </fieldset>
       )}
     </div>
