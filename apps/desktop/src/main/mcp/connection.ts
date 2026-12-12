@@ -5,7 +5,7 @@ import { loginVariables } from "./login-environment";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { tool, variable, type Configuration, type Server } from "../../shared/mcp";
+import { privateArgument, tool, variable, type Configuration, type Server } from "../../shared/mcp";
 
 import { oauthFetch } from "./oauthNetwork";
 
@@ -44,25 +44,27 @@ async function connectOptions(config: Configuration, signal: AbortSignal, author
       return [key, value];
     }));
   }
+  let longestFirst: string[] = [];
   function redact(text: string) {
-    for (const secret of [...secrets].sort((a,b) => b.length - a.length)) {
+    // Values are only added, including when an OAuth grant rotates.
+    if (longestFirst.length !== secrets.size) longestFirst = [...secrets].sort((a, b) => b.length - a.length);
+    for (const secret of longestFirst) {
       if (secret) text = text.replaceAll(secret, "[redacted]");
     }
     return text;
   }
   if (config.type === "stdio") {
-    for (const [index, arg] of config.args.entries()) {
-      const flag = config.args[index - 1] ?? "";
-      if (/token|password|secret|api[-_]?key|authorization/i.test(flag)) secrets.add(arg);
-      const inline = /(?:token|password|secret|api[-_]?key|authorization)=(.+)/i.exec(arg);
-      if (inline?.[1]) secrets.add(inline[1]);
+    const args = config.args.map(arg => expand(arg));
+    for (const index of args.keys()) {
+      const secret = privateArgument(args, index);
+      if (secret?.value) secrets.add(secret.value);
     }
     // SDK adds its minimal OS allowlist. Never inherit Desktop's full environment.
     const cwd = config.cwd ? expand(config.cwd) : tmpdir();
     if (!isAbsolute(cwd)) throw new McpProblem("Choose an absolute working directory.");
     const path = login.get("PATH");
     const transport = new StdioClientTransport({
-      command: expand(config.command), args: config.args.map(arg => expand(arg)),
+      command: expand(config.command), args,
       env: { ...(path ? { PATH: path } : {}), ...values(config.env) },
       cwd, stderr: "ignore", maxBufferSize: 1024 * 1024,
     });

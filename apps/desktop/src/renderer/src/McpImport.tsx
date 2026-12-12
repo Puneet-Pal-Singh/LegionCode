@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { variable, type Draft } from "../../shared/mcp";
+import { maskedMcpValue, privateArgument, variable, type Draft } from "../../shared/mcp";
 import { ImportProblem, importMcp } from "../../shared/importMcp";
 import { button, primary } from "./McpEditor";
 
@@ -8,10 +8,16 @@ function preview({ config, access }: Draft) {
   const values = config.type === "http" ? config.headers : config.env;
   const maskDefaults = (text: string) => text.replace(variable, ref => ref.replace(/:-.*}$/, ":-••••}"));
   const masked = Object.fromEntries(Object.entries(values).map(([key, value]) => [
-    key, value.match(variable)?.map(maskDefaults).join(" ") || "••••••••",
+    key, value.match(variable)?.map(maskDefaults).join(" ") || maskedMcpValue,
   ]));
   if (config.type === "stdio") {
-    return { ...options, cwd: config.cwd && maskDefaults(config.cwd), command: maskDefaults(config.command), args: config.args.map(maskDefaults), env: masked };
+    const args = config.args.map((arg, index) => {
+      const secret = privateArgument(config.args, index);
+      if (!secret) return maskDefaults(arg);
+      const reference = secret.value.match(variable)?.map(maskDefaults).join(" ");
+      return maskDefaults(secret.prefix) + (reference || maskedMcpValue);
+    });
+    return { ...options, cwd: config.cwd && maskDefaults(config.cwd), command: maskDefaults(config.command), args, env: masked };
   }
   return {
     ...options, url: maskDefaults(config.url).replace(/([?#]).*$/, "$1••••").replace(/\/\/[^/]+@/, "//••••@"),
@@ -67,7 +73,7 @@ export function McpImport({ existing, busy, cancel, save, initialSource }: Props
       {review ? (
         <>
           <p className="text-zinc-400">
-            Check commands, arguments and destinations. Environment and header values are masked.
+            Check commands, arguments and destinations. Environment values, headers and recognized credential arguments are masked.
             Servers stay disabled until you check and enable them.
           </p>
           {review.overrides && <p role="status" className="text-amber-300">

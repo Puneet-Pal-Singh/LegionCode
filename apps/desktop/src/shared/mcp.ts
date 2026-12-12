@@ -3,6 +3,19 @@ import { z } from "zod";
 export const maskedMcpValue = "••••••••";
 export const MCP_CHANNEL = "desktop:mcp";
 export const variable = /\$\{(?:env:)?([A-Za-z_]\w*)(?::-([^{}]*))?\}|\{env:([A-Za-z_]\w*)\}/g;
+// Use the same sensitive flag rules in import previews and output redaction.
+const sensitiveFlag = /token|password|passwd|secret|api[-_]?key|authorization|credential|cookie/i;
+export function privateArgument(args: readonly string[], index: number) {
+  const value = args[index]!;
+  const previous = args[index - 1];
+  if (previous && !previous.includes("=") && sensitiveFlag.test(previous))
+    return { prefix: "", value };
+  const separator = value.indexOf("=");
+  if (separator > 0 && sensitiveFlag.test(value.slice(0, separator)))
+    return { prefix: value.slice(0, separator + 1), value: value.slice(separator + 1) };
+  return undefined;
+}
+
 export function isMcpWorkingDirectory(path: string) {
   return path.startsWith("/") || path.matchAll(variable).next().value?.index === 0;
 }
