@@ -285,6 +285,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     ],
   );
   const reviewSourceKey = JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id]);
+  const [confirmedSummaryKey, setConfirmedSummaryKey] = useState<string | null>(null);
   const [latestReview, setLatestReview] = useState<{ key: string; turn: DesktopSavedReviewTurn | null } | null>(null);
   const rememberLatestReview = useCallback((turn: DesktopSavedReviewTurn | null) => {
     setLatestReview((current) => current?.key === reviewSourceKey && current.turn?.turnId === turn?.turnId
@@ -881,7 +882,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
 
   const environmentSummary = (onOpenChanges: () => void) => {
     if (!active || !sdkReady || !selectedThread ||
-        !(selectedThread.activeRunId || selectedThread.activeLeafItemId || selectedThread.lastTerminalTurnId)) return null;
+        !(confirmedSummaryKey === reviewSourceKey || selectedThread.activeRunId ||
+          selectedThread.activeLeafItemId || selectedThread.lastTerminalTurnId)) return null;
     if (selectedThread.workspaceId !== workspace?.workspaceId ||
         workspace.readiness !== "ready" || projects.intent || workspaceBusy || workspacePickerOpen || workspaceError) return null;
     return (
@@ -1118,6 +1120,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                 if (renderedThreadScope !== threadScope.current ||
                     admission.run.workspaceId !== workspace.workspaceId ||
                     admission.turn.threadId !== selectedThread.id) return;
+                // The first accepted turn can precede the updated thread listing.
+                setConfirmedSummaryKey(reviewSourceKey);
                 void refreshThreads();
               }}
               onLatestReviewTurn={rememberLatestReview}
