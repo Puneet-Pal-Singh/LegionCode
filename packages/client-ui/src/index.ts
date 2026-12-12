@@ -157,6 +157,7 @@ export { WorkspaceReviewControls } from "./workspace/WorkspaceReviewControls.js"
 export { readComposerPreferences, updateComposerPreferences, useComposerPreferences, type ComposerPreferences } from "./conversation/composerPreferences.js";
 
 export type { ProviderSettingsPort, ProviderSettingsCredential, ProviderSettingsModel } from "./provider/ProviderSettingsPort.js";
+export { ConnectionGroup, ConnectionTabs, ConnectionSearch, connectionAction } from "./settings/ConnectionSettings.js";
 export { SettingsSwitch } from "./settings/Switch.js";
 
 export { ManageModelsDialog, type ManageModelsDialogProps } from "./provider/ManageModelsDialog.js";
