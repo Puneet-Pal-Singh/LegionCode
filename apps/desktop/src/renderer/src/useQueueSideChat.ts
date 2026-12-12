@@ -46,8 +46,8 @@ export function useQueueSideChat({ client, thread, workspaceGrantAt, onThreadsCh
       }
       signal.throwIfAborted();
       const workspaceId = thread.workspaceId;
-      const created = await client.createThread("Side chat",
-        { workspaceId, grantedAt: workspaceGrantAt });
+      // An explicit name is a user rename and would suppress first-message titling.
+      const created = await client.createThread(undefined, { workspaceId, grantedAt: workspaceGrantAt });
       signal.throwIfAborted();
       if (created.workspaceId !== workspaceId || created.id === thread.id || created.status !== "active") {
         throw new Error("The side chat is unavailable in this project.");
