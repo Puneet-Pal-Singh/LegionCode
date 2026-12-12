@@ -1,4 +1,5 @@
-import { Check, KeyRound, RefreshCw, UserRound } from "lucide-react";
+import { Check, RefreshCw } from "lucide-react";
+import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { useEffect, useMemo, useState } from "react";
 import {
   HarnessSetupRequestSchema,
@@ -237,11 +238,10 @@ export function HarnessConnectionSetup({
       </button>}
       {choices.length > 0 && <div role="group" aria-label="Account" className="lc-agent-options">
         {choices.map(option => {
-          const Icon = option.authKind === "api_key" ? KeyRound : UserRound;
           const chosen = selection?.connectionId === option.connectionId;
           return <button type="button" key={option.connectionId} disabled={locked} aria-pressed={chosen}
             className="lc-agent-option" onClick={() => setSelected(option.connectionId)}>
-            <Icon size={20} aria-hidden />
+            <ProviderIcon providerId={option.provider} />
             <span><strong>{option.label}</strong>
               <small>{option.provider} · {authLabels[option.authKind]}</small></span>
             {chosen && <Check size={16} aria-hidden />}
