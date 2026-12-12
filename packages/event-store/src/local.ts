@@ -206,6 +206,10 @@ export class LocalPersistence {
   };
 
   private readonly database!: Database.Database;
+  private lifecycleReplayStatement?: Database.Statement;
+  private lifecycleKeyStatement?: Database.Statement;
+  private lifecycleTailStatement?: Database.Statement;
+  private insertEventStatement?: Database.Statement;
   private readonly storageDirectory: string;
   private readonly clock: EventStoreClock;
   private readonly idGenerator: EventStoreIdGenerator;
@@ -590,35 +594,45 @@ export class LocalPersistence {
   }
 
   private appendLifecycleBatch(events: readonly LifecycleEvent[]): readonly LifecycleEvent[] {
-    return this.guardStorage(() => this.database.transaction(() => events.map((event) => this.appendLifecycleWithin(event))).immediate());
+    return this.guardStorage(() => this.database.transaction(() => {
+      // A write transaction owns the stream until commit. Only an actual
+      // insert can move its tail; an idempotent retry may return an older row.
+      const tails = new Map<string, LifecycleEvent>();
+      return events.map((event) => this.appendLifecycleWithin(event, tails));
+    }).immediate());
   }
 
-  private appendLifecycleWithin(input: LifecycleEvent): LifecycleEvent {
+  private appendLifecycleWithin(input: LifecycleEvent, tails?: Map<string, LifecycleEvent>): LifecycleEvent {
     const event = parseLifecycleEvent(input);
     this.admissions?.assertLifecycleIdentity(event);
     const fingerprint = createStableEventFingerprint(event);
-    const existing = this.database.prepare(`
-      SELECT event_json, fingerprint, family, stream_id, sequence, idempotency_key
+    this.lifecycleKeyStatement ??= this.database.prepare(`
+      SELECT event_json, fingerprint
       FROM events WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND idempotency_key = ?
-    `).get(event.turnId, event.idempotencyKey) as EventRow | undefined;
+    `);
+    const existing = this.lifecycleKeyStatement.get(event.turnId, event.idempotencyKey) as Pick<EventRow, "event_json" | "fingerprint"> | undefined;
     if (existing) {
       if (existing.fingerprint !== fingerprint) {
         throw new EventStoreError("idempotency_conflict", "Lifecycle idempotency key was already used for a different event");
       }
       return parseStoredLifecycleEvent(existing.event_json);
     }
-    const stream = this.database.prepare(`
+    const inserted = tails?.get(event.turnId);
+    this.lifecycleTailStatement ??= this.database.prepare(`
       SELECT thread_id, sequence, event_json FROM events
       WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ?
       ORDER BY sequence DESC LIMIT 1
-    `).get(event.turnId) as { thread_id: string; sequence: number; event_json: string } | undefined;
-    if (stream && stream.thread_id !== event.threadId) {
+    `);
+    const stored = inserted ? undefined : this.lifecycleTailStatement.get(event.turnId) as
+      { thread_id: string; sequence: number; event_json: string } | undefined;
+    if ((inserted && inserted.threadId !== event.threadId) || (stored && stored.thread_id !== event.threadId)) {
       throw new EventStoreError("corrupt_event_stream", "Lifecycle turn identity changed thread");
     }
-    if (stream && isTerminal(parseStoredLifecycleEvent(stream.event_json))) {
+    const previous = inserted ?? (stored && parseStoredLifecycleEvent(stored.event_json));
+    if (previous && isTerminal(previous)) {
       throw new EventStoreError("terminal_stream", "Turn already has terminal lifecycle evidence");
     }
-    const expected = (stream?.sequence ?? 0) + 1;
+    const expected = (inserted?.sequence ?? stored?.sequence ?? 0) + 1;
     if (event.sequence !== expected) {
       throw new EventStoreError("sequence_gap", `Lifecycle sequence must be ${expected}, received ${event.sequence}`);
     }
@@ -629,6 +643,7 @@ export class LocalPersistence {
       fingerprint, event,
     });
     this.inputQueue?.projectLifecycleWithin(event);
+    tails?.set(event.turnId, event);
     return event;
   }
 
@@ -646,10 +661,11 @@ export class LocalPersistence {
     event: PlatformEvent | LifecycleEvent;
   }): void {
     try {
-      this.database.prepare(`
+      this.insertEventStatement ??= this.database.prepare(`
         INSERT INTO events(family, event_id, thread_id, turn_id, stream_type, stream_id, sequence, cursor, idempotency_key, fingerprint, event_json)
         VALUES (@family, @eventId, @threadId, @turnId, @streamType, @streamId, @sequence, @cursor, @idempotencyKey, @fingerprint, @eventJson)
-      `).run({ ...input, eventJson: JSON.stringify(input.event) });
+      `);
+      this.insertEventStatement.run({ ...input, eventJson: JSON.stringify(input.event) });
       // Migration may insert events before the read cache exists. A rollback
       // only costs a cache miss, as transactional reads always bypass it.
       this.threadReads?.invalidate(input.threadId);
@@ -705,10 +721,11 @@ export class LocalPersistence {
     }
     const after = input.afterSequence ?? 0;
     const page = new LifecycleReplayPage(input);
-    const rows = this.database.prepare(`
+    this.lifecycleReplayStatement ??= this.database.prepare(`
       SELECT event_json FROM events WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND sequence > ?
       ORDER BY sequence LIMIT ?
-    `).iterate(input.turnId, after, input.limit) as Iterable<{ event_json: string }>;
+    `);
+    const rows = this.lifecycleReplayStatement.iterate(input.turnId, after, input.limit) as Iterable<{ event_json: string }>;
     for (const { event_json } of rows) {
       if (!page.append(parseStoredLifecycleEvent(event_json))) break;
     }
