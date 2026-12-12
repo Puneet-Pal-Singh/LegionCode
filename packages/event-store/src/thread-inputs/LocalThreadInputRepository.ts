@@ -173,7 +173,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
   }
 
   async update(input: UpdateThreadInput): Promise<ThreadInputMutation> {
-    return this.change(input, (current) => current.state !== "pending" || current.version !== input.expectedVersion ? null : ({ ...current,
+    return this.change(input, (current) => current.delivery !== "queue" || current.state !== "pending" || current.version !== input.expectedVersion ? null : ({ ...current,
       text: input.text, mediaRefs: input.mediaRefs ?? current.mediaRefs, configuration: input.configuration ?? current.configuration,
       mediaFingerprint: input.mediaFingerprint === undefined ? current.mediaFingerprint ?? null : input.mediaFingerprint,
       mediaRevision: input.mediaRevision === undefined ? current.mediaRevision ?? null : input.mediaRevision,
