@@ -26,6 +26,7 @@ const steps = ["Agent", "Identity", "Configuration"] as const;
 type Step = (typeof steps)[number];
 
 interface Props {
+  initialAgent?: CatalogEntry;
   location: string;
   placement: HarnessConnectionPlacement;
   localCodex?: LocalCodexConnection;
@@ -50,6 +51,7 @@ const secondaryButtonClass =
   "min-h-9 rounded-lg border ui-muted-divider px-4 py-2 font-medium hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80 disabled:opacity-50";
 
 export function AddProviderConnectionDialog({
+  initialAgent,
   location,
   placement,
   localCodex,
@@ -68,8 +70,8 @@ export function AddProviderConnectionDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const stepTitleRef = useRef<HTMLHeadingElement>(null);
   const title = useId();
-  const [step, setStep] = useState<Step>("Agent");
-  const [entry, setEntry] = useState<CatalogEntry>(harnessCatalog[0]);
+  const [step, setStep] = useState<Step>(initialAgent ? "Identity" : "Agent");
+  const [entry, setEntry] = useState<CatalogEntry>(initialAgent ?? harnessCatalog[0]);
   const [signIn, setSignIn] = useState<LocalCodexSignIn | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [savingLocal, setSavingLocal] = useState(false);

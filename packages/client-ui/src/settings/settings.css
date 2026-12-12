@@ -1,4 +1,5 @@
 @import "./hooks.css";
+@import "./agents.css";
 
 .lc-settings-backdrop {
   position: fixed;

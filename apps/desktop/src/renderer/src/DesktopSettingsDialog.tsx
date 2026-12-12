@@ -18,7 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Thread } from "@repo/platform-protocol";
 import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from "../../shared/desktop-api";
-import { DesktopLocalAgents } from "./DesktopLocalAgents";
+import { LocalAgentActions } from "./DesktopLocalAgents";
 import type { OpenLocalAgent } from "./DesktopRightPanel";
 import { DesktopProviderProfile } from "./DesktopProviderProfile";
 import { refreshProfile, changeProfile, useLocalProfiles } from "./localProviderProfiles";
@@ -28,7 +28,6 @@ import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
-const loadInstalledHarnesses = () => window.desktop.listInstalledHarnesses();
 
 interface Props {
   localAgents?: { project: string; open: OpenLocalAgent };
@@ -70,6 +69,8 @@ export function DesktopSettingsDialog({
   build,
 }: Props) {
   const profiles = useLocalProfiles();
+  const loadInstalledHarnesses = useCallback(() => window.desktop.listInstalledHarnesses(),
+    [profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary]);
   const [profileError, setProfileError] = useState("");
   const profileProps = (kind: CatalogKind) => {
     const data = profiles[kind];
@@ -134,6 +135,12 @@ export function DesktopSettingsDialog({
               : null
           }
           placement="local"
+          localActions={(kind, installed) => <LocalAgentActions kind={kind} installed={installed}
+            project={localAgents?.project} onOpen={localAgents ? () => {
+              if (!localAgents.open(kind)) return false;
+              requestClose();
+              return true;
+            } : undefined} />}
           loadInstalledHarnesses={loadInstalledHarnesses}
           localCodex={build.platform === "darwin" ? {
             connectionId: LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
@@ -164,11 +171,6 @@ export function DesktopSettingsDialog({
         agentConnections={<div className="grid gap-4">
           {profileError && <p role="alert">{profileError}</p>}
           <div ref={mountHarnessSettings} />
-          {localAgents && <DesktopLocalAgents project={localAgents.project} onOpen={(kind) => {
-            if (!localAgents.open(kind)) return false;
-            requestClose();
-            return true;
-          }} />}
         </div>}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
         onBrowseWorktrees={onBrowseWorktrees}

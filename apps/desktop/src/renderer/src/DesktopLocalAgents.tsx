@@ -1,11 +1,10 @@
-import { harnessLabels, updateDevicePreferences, useDevicePreferences } from "@legioncode/client-ui";
+import { SettingsSwitch, harnessLabels, updateDevicePreferences, useDevicePreferences } from "@legioncode/client-ui";
 import { HarnessKindSchema, type HarnessKind } from "@repo/platform-protocol";
 import { useEffect, useState } from "react";
 import { TerminalModelSchema } from "../../shared/desktop-terminal";
 import { useLocalProfiles } from "./localProviderProfiles";
 
-export function DesktopLocalAgents({ project, onOpen }: {
-  project?: string;
+export function DesktopLocalAgents({ onOpen }: {
   onOpen: (kind: HarnessKind) => boolean;
 }) {
   const [blocked, setBlocked] = useState(false);
@@ -25,7 +24,7 @@ export function DesktopLocalAgents({ project, onOpen }: {
   return (
     <section className="grid gap-2" aria-label="Local agents">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="break-words text-sm font-medium">Local agents{project ? " · " + project : ""}</h3>
+        <h3 className="break-words text-sm font-medium">Local agents</h3>
         <button type="button" className="text-xs underline" onClick={() => setRevision(n => n + 1)}>Refresh</button>
       </div>
       <div className="desktop-sidebar-tools desktop-agent-tools">
@@ -40,13 +39,31 @@ export function DesktopLocalAgents({ project, onOpen }: {
         })}
       </div>
       <p className="text-xs text-zinc-400">Sign in and approve changes in the CLI. Installation alone does not confirm account access.</p>
-      {project && <div className="grid gap-2">
-        <LocalDefaults kind="claude" />
-        <LocalDefaults kind="antigravity" />
-      </div>}
       {blocked && <p role="alert">Could not open a terminal. Check project access and close an unused terminal.</p>}
     </section>
   );
+}
+
+export function LocalAgentActions({ kind, project, installed, onOpen }: {
+  kind: HarnessKind;
+  project?: string;
+  installed: boolean;
+  onOpen?: () => boolean;
+}) {
+  const [blocked, setBlocked] = useState(false);
+  const prefs = useDevicePreferences();
+  const profiles = useLocalProfiles();
+  const enabled = kind === "claude" || kind === "antigravity"
+    ? prefs[`${kind}LocalEnabled`] : profiles[kind]?.profile?.prefs.enabled ?? true;
+  return <>
+    {onOpen && installed && <div className="lc-agent-method">
+      <div><h3>Terminal</h3><p>Open {harnessLabels[kind]} in {project} to sign in and approve changes.</p></div>
+      <button type="button" className="lc-key-action" disabled={!enabled}
+        onClick={() => setBlocked(!onOpen())}>Open CLI</button>
+    </div>}
+    {blocked && <p role="alert">Could not open a terminal. Check project access and close an unused terminal.</p>}
+    {(kind === "claude" || kind === "antigravity") && <LocalDefaults key={kind} kind={kind} />}
+  </>;
 }
 
 function LocalDefaults({ kind }: { kind: "claude" | "antigravity" }) {
@@ -55,22 +72,26 @@ function LocalDefaults({ kind }: { kind: "claude" | "antigravity" }) {
   const [model, setModel] = useState(value);
   const valid = !model.trim() || TerminalModelSchema.safeParse({ modelId: model.trim() }).success;
   const label = harnessLabels[kind];
-  return <details className="rounded-lg border ui-muted-divider p-3 text-sm">
-    <summary className="cursor-pointer">{label} defaults</summary>
-    <label className="my-3 flex items-center gap-2">
-      <input type="checkbox" checked={prefs[`${kind}LocalEnabled`]}
-        onChange={e => updateDevicePreferences({ [`${kind}LocalEnabled`]: e.target.checked })} />
-      Show in local agent pickers
-    </label>
-    <div className="flex gap-2">
-      <input aria-label={label + " default model"} value={model} maxLength={256} placeholder="CLI default"
-        onChange={e => setModel(e.target.value)}
-        className="min-w-0 flex-1 rounded-md border ui-muted-divider bg-transparent px-3 py-2" />
-      <button type="button" className="px-2 underline disabled:opacity-50" disabled={!valid || value === model.trim()}
-        onClick={() => updateDevicePreferences({ [`${kind}LocalModel`]: model.trim() })}>Save</button>
+  return <>
+    <div className="lc-agent-method">
+      <h3>Show in local agent pickers</h3>
+      <SettingsSwitch label={`Enable ${label}`} checked={prefs[`${kind}LocalEnabled`]}
+        onCheckedChange={enabled => updateDevicePreferences({ [`${kind}LocalEnabled`]: enabled })} />
     </div>
-    <p className="mt-2 text-xs text-zinc-400">{valid
-      ? "Use a model ID supported by your CLI. Clear the field to use its default."
-      : "Enter a model ID without spaces or command flags."}</p>
-  </details>;
+    <div className="lc-agent-method">
+      <div><h3>Default model</h3>
+        <p>{valid ? "Use a model ID supported by the CLI. Clear to use its default."
+          : "Enter a model ID without spaces or command flags."}</p>
+      </div>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (valid) updateDevicePreferences({ [`${kind}LocalModel`]: model.trim() });
+      }}>
+        <input aria-label={label + " default model"} value={model} maxLength={256} placeholder="CLI default"
+          aria-invalid={!valid} onChange={e => setModel(e.target.value)}
+          className="rounded-md border ui-muted-divider bg-transparent px-3 py-2" />
+        <button className="lc-key-action" disabled={!valid || value === model.trim()}>Save</button>
+      </form>
+    </div>
+  </>;
 }
