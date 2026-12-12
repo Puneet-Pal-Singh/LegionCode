@@ -5,7 +5,7 @@ import { getDesktopProtectedProfilePath, prepareDesktopPrivateDirectory } from "
 import { z } from "zod";
 import { allowsMcp, command, maskedMcpValue as hidden, server, variable, type Configuration, type Draft, type McpReply, type Server } from "../../shared/mcp";
 import type { LocalMcpScope } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
-import { contentRequest, type ContentReply } from "../../shared/mcp-content";
+import { contentRequest, pickerRequest, type ContentReply, type PickerReply, type PickerRequest } from "../../shared/mcp-content";
 import { browseContent } from "./content";
 import { grant, refresh, signIn, type Grant } from "./oauth";
 import { discover, invoke, McpProblem } from "./connection";
@@ -239,11 +239,32 @@ export class ServerStore {
 
   // The private call channel and the catalog sent to the model share this filter.
   forAgent(scope: LocalMcpScope) {
-    return this.gatewayEnabled ? this.enabled().filter(s => allowsMcp(s.access, scope)) : [];
+    return this.gatewayEnabled ? this.enabled(scope) : [];
   }
 
-  private enabled() {
-    return this.list.filter(s => s.enabled).map(s => ({
+  private available(scope: PickerRequest["scope"]) {
+    return this.list.filter(s => s.enabled && allowsMcp(s.access, scope));
+  }
+
+  picker(input: unknown): PickerReply {
+    try {
+      const { scope, preview } = pickerRequest.parse(input);
+      const gatewayEnabled = this.gatewayEnabled;
+      const entries = preview || gatewayEnabled ? this.available(scope) : [];
+      return {
+        installed: this.list.length > 0, gatewayEnabled,
+        servers: entries.map(entry => ({
+          name: entry.name, revision: entry.revision,
+          tools: preview ? [] : approvedTools(entry).map(({ name, description }) => ({ name, description })),
+        })),
+      };
+    } catch {
+      return { error: "Unable to load installed servers. Check MCP settings and the system keychain." };
+    }
+  }
+
+  private enabled(scope: PickerRequest["scope"]) {
+    return this.available(scope).map(s => ({
       ...publicServer(s), tools: approvedTools(s), authorize: this.authorize(s.revision),
     }));
   }
@@ -251,7 +272,7 @@ export class ServerStore {
   async content(input: unknown): Promise<ContentReply> {
     try {
       const request = contentRequest.parse(input);
-      const entry = this.enabled().find(s => s.revision === request.revision && allowsMcp(s.access, request.scope));
+      const entry = this.enabled(request.scope).find(s => s.revision === request.revision);
       if (!entry) throw new McpProblem("Enable this server before browsing its content.");
       const owner = JSON.stringify(["preview", request.scope.workspaceId, request.scope.providerId]);
       return await this.use(entry, "preview", parent => this.pool.run(entry, owner, parent, entry.authorize,

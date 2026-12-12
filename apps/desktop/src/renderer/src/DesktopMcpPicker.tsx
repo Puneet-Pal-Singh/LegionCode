@@ -2,12 +2,11 @@ import { DesktopMcpContent } from "./DesktopMcpContent";
 import { Globe, Plug, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { LocalTurnConfiguration } from "@legioncode/sdk";
-import type { ContentRequest } from "../../shared/mcp-content";
-import { allowsMcp, type Server } from "../../shared/mcp";
+import type { ContentRequest, PickerServer } from "../../shared/mcp-content";
 
 type Selection = LocalTurnConfiguration["mcpTools"];
 type Reference = NonNullable<Selection>[number];
-type Source = Pick<Server, "name" | "revision" | "tools"> & { origin?: string };
+type Source = PickerServer & { origin?: string };
 const same = (a: Reference, b: Reference) =>
   a.revision === b.revision && a.server === b.server && a.tool === b.tool;
 const matches = (servers: Source[], ref: Reference) => servers.some(s =>
@@ -17,14 +16,12 @@ type Scope = ContentRequest["scope"];
 
 async function sources(scope: Scope, discover = false, preview = false) {
   const [reply, pages] = await Promise.all([
-    window.desktop.manageMcp({ action: "list" }), window.desktop.listWebMcp(discover),
+    window.desktop.mcpPicker({ scope, preview }),
+    preview ? [] : window.desktop.listWebMcp(discover),
   ]);
-  const servers: Source[] = "servers" in reply ? reply.servers.filter(server => (preview || reply.gatewayEnabled) && server.enabled && allowsMcp(server.access, scope))
-    .map(({ name, revision, selected, tools }) => ({
-      name, revision, tools: tools.filter(t => !selected || selected.includes(t.name)),
-    })) : [];
+  const servers: Source[] = "servers" in reply ? reply.servers : [];
   const hint = "error" in reply || preview ? ""
-    : !reply.servers.length ? "Add a server in Settings, check its connection and enable the MCP gateway."
+    : !reply.installed ? "Add a server in Settings, check its connection and enable the MCP gateway."
     : !reply.gatewayEnabled ? "Turn on the MCP gateway in Settings to use installed tools."
     : !servers.some(server => server.tools.length)
       ? "No installed tools are available here. Review tool permissions for this project and provider in Settings."

@@ -2,7 +2,7 @@ import { publicInstructions } from "./public-instructions";
 import { discoverAgentServers } from "./mcp/discovery";
 import { MCP_DISCOVERY } from "../shared/mcpDiscovery";
 import { ServerStore } from "./mcp/store";
-import { MCP_CONTENT } from "../shared/mcp-content";
+import { MCP_CONTENT, MCP_PICKER } from "../shared/mcp-content";
 import { WEB_MCP_LIST } from "../shared/web-mcp";
 import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
@@ -296,6 +296,10 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
     Date.now() + 5 * 60 * 1_000,
   );
   return { selectionToken, displayName: basename(path) };
+});
+handleNativeInvoke(MCP_PICKER, (_event, request) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return mcp.picker(request);
 });
 handleNativeInvoke(MCP_CONTENT, (_event, request) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");

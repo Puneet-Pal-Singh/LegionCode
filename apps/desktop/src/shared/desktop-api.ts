@@ -1,5 +1,5 @@
 import type { AgentDiscovery } from "./mcpDiscovery";
-import type { ContentReply, ContentRequest } from "./mcp-content";
+import type { ContentReply, ContentRequest, PickerRequest, PickerReply } from "./mcp-content";
 import type { WebMcpPage } from "./web-mcp";
 import type { McpCommand, McpReply } from "./mcp";
 import type { CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "./local-provider-profile";
@@ -162,6 +162,7 @@ export type DesktopApi = {
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
   localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
+  mcpPicker(request: PickerRequest): Promise<PickerReply>;
   mcpContent(request: ContentRequest): Promise<ContentReply>;
   listWebMcp(discover?: boolean): Promise<WebMcpPage[]>;
   publicInstructions(url: string): Promise<string>;
