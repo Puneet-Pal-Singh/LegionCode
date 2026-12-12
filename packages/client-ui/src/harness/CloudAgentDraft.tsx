@@ -6,6 +6,7 @@ import type {
 } from "@repo/platform-protocol";
 import { DraftRepositoryFile, type RepositoryReader } from "./DraftRepositoryFile.js";
 import { harnessControlClass } from "./HarnessConnectionSetup.js";
+import { useDevicePreference } from "../settings/devicePreferences.js";
 
 export interface DraftTarget {
   scope: HarnessModelsRequest;
@@ -33,7 +34,10 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
   const [draft, setDraft] = useState<DraftState>({ state: "idle" });
   const [history, setHistory] = useState(initialHistory);
   const [notice, setNotice] = useState("");
-  const preview = useHandoffPreview(history, prompt.trim());
+  const preview = useHandoffPreview(history, prompt.trim(), "cloud");
+  const requireReview = useDevicePreference("reviewCloudDraft");
+  const showFiles = useDevicePreference("cloudFilePicker");
+  const [reviewing, setReviewing] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const model = target.models.find(({ id }) => id === selection);
   const busy = draft.state === "pending";
@@ -61,6 +65,11 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
 
   async function send() {
     if (pending.current || !model || !valid || locked) return;
+    if (requireReview && !reviewing) {
+      setReviewing(true);
+      return;
+    }
+    setReviewing(false);
     const controller = new AbortController();
     pending.current = controller;
     onBusy?.(true);
@@ -96,7 +105,7 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
       </p>
       <label className="grid min-w-0 gap-1">
         Model
-        <select value={selection} autoFocus disabled={locked} className={harnessControlClass + " min-w-0"}
+        <select value={selection} autoFocus disabled={locked || reviewing} className={harnessControlClass + " min-w-0"}
           onChange={(event) => { setSelection(event.target.value); setDraft({ state: "idle" }); }}>
           <option value="">Choose a model</option>
           {target.models.map(({ id, label }) => (
@@ -106,20 +115,28 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
       </label>
       <label className="grid min-w-0 gap-1">
         Request
-        <textarea rows={5} maxLength={32_000} disabled={locked} value={prompt}
+        <textarea rows={5} maxLength={32_000} disabled={locked || reviewing} value={prompt}
           placeholder="Ask for a code example or paste a snippet for review"
           className={harnessControlClass + " min-w-0 resize-y"}
           onChange={(event) => setPrompt(event.target.value)} />
       </label>
       {prompt.length > 32_000 && <p role="alert">Shorten your draft to 32,000 characters before sending.</p>}
-      {!locked && listRepositories && getRepositoryContents && (
+      {!locked && !reviewing && showFiles && listRepositories && getRepositoryContents && (
         <DraftRepositoryFile reader={{ listRepositories, getRepositoryContents }} disabled={busy}
           remaining={32_000 - prompt.length} onInsert={(source) => setPrompt((value) =>
             value.length + source.length <= 32_000 ? value + source : value)} />
       )}
-      <HandoffPreview {...preview} disabled={locked} />
-      {!locked && <div className="flex flex-wrap gap-2">
-        <button type="button" className={harnessControlClass} disabled={!valid} onClick={() => void send()}>Generate draft</button>
+      <HandoffPreview {...preview} disabled={locked || reviewing} />
+      {reviewing && <div className="grid min-w-0 gap-2">
+        <strong role="status">Review request for {target.label} · {model?.label}</strong>
+        <pre tabIndex={0} className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border ui-muted-divider p-3 text-xs">{preview.prepared.text}</pre>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={harnessControlClass} onClick={() => setReviewing(false)}>Back to edit</button>
+          <button type="button" className={harnessControlClass} disabled={!valid} onClick={() => void send()}>Send to cloud agent</button>
+        </div>
+      </div>}
+      {!locked && !reviewing && <div className="flex flex-wrap gap-2">
+        <button type="button" className={harnessControlClass} disabled={!valid} onClick={() => void send()}>{requireReview ? "Review request" : "Generate draft"}</button>
         {onTransfer && <button type="button" className={harnessControlClass}
           onClick={() => onTransfer(preview.prepared.carried, prompt)}>Change agent</button>}
       </div>}
