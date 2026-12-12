@@ -72,6 +72,12 @@ async function readReply(response: Response) {
   }
 }
 
+// Protocol limits count UTF-16 units. A slice can split a supplementary
+// character, leaving a lone surrogate that cannot round-trip through storage.
+function sourceText(value: string, limit: number) {
+  return value.slice(0, limit).replace(/\p{Cs}/gu, "");
+}
+
 function extractResults(text: string): WebSearchResult[] {
   const results = new Map<string, WebSearchResult>();
   const blocks = text.replaceAll("\r\n", "\n").split(/\n\n---\n\n(?=Title:)/);
@@ -84,16 +90,16 @@ function extractResults(text: string): WebSearchResult[] {
     if (!address || !URL.canParse(address)) continue;
     const url = new URL(address);
     if (results.has(url.href)) continue;
-    const title = header?.[1]?.trim();
+    const title = sourceText(header?.[1]?.trim() ?? "", 240);
     const published = Date.parse(header?.[3] ?? "");
     const snippet = /^(?:Highlights|Text):\s*([\s\S]*)/m.exec(block)?.[1] ?? "";
     const parsed = WebSearchResultSchema.safeParse({
       url: url.href,
-      title: title && title !== "N/A" ? title.slice(0, 240) : url.hostname,
+      title: title && title !== "N/A" ? title : url.hostname,
       published: Number.isFinite(published)
         ? new Date(published).toISOString()
         : null,
-      snippet: snippet.trim().slice(0, 1600),
+      snippet: sourceText(snippet.trim(), 1600),
     });
     if (!parsed.success) continue;
     results.set(url.href, parsed.data);

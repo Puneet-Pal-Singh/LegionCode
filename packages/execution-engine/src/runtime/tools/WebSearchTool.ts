@@ -11,7 +11,7 @@ export const WebSearchSchema = z
       .max(256)
       // JSON Schema conversion drops the Unicode flag on regex patterns.
       // Keep Unicode control checks local so providers accept ordinary queries.
-      .refine((query) => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(query))
+      .refine((query) => !/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(query))
       .describe(
         "One line of public search text without sensitive or private data.",
       ),
