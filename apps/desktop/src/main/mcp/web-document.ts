@@ -10,14 +10,15 @@ const world = 1005;
 // revoke the capability, including same-origin reloads and in-page navigation.
 export class WebMcpDocument {
   private current?: WebMcpPage;
-  private generation = 0;
+  private lifetime = new AbortController();
   private busy = false;
   private documentStart = 0;
   constructor(private readonly contents: WebContents) {}
 
   clear() {
-    this.generation++;
     this.current = undefined;
+    this.lifetime.abort();
+    this.lifetime = new AbortController();
   }
 
   get snapshot() {
@@ -25,18 +26,41 @@ export class WebMcpDocument {
     return this.current;
   }
 
-  private async run(origin: string, call: Parameters<typeof pageTools>[1], signal: AbortSignal) {
+  private async run(origin: string, call: Parameters<typeof pageTools>[1], parent: AbortSignal) {
+    const signal = AbortSignal.any([parent, this.lifetime.signal]);
     signal.throwIfAborted();
-    const generation = this.generation;
+    // The guest has a separate JS realm. Give each invocation its own
+    // controller there so Stop and same-document navigation reach the tool.
+    const key = JSON.stringify("legioncode-webmcp-" + randomUUID());
     const encoded = JSON.stringify(JSON.stringify(call));
-    const code = "(" + pageTools.toString() + ")(" + JSON.stringify(origin) + ",JSON.parse(" + encoded + "))";
-    const result: unknown = await Promise.race([
-      this.contents.executeJavaScriptInIsolatedWorld(world, [{ code }]),
-      new Promise<null>(resolve => signal.addEventListener("abort", () => resolve(null), { once: true })),
-    ]);
-    signal.throwIfAborted();
-    if (generation !== this.generation || this.contents.isDestroyed()) return null;
-    return result;
+    const code = `(async () => {
+      const controller = new AbortController();
+      globalThis[${key}] = controller;
+      try {
+        return await (${pageTools.toString()})(${JSON.stringify(origin)}, JSON.parse(${encoded}), controller.signal);
+      } finally {
+        delete globalThis[${key}];
+      }
+    })()`;
+    let resolve!: (value: null) => void;
+    const cancelled = new Promise<null>(done => { resolve = done; });
+    const abort = () => {
+      resolve(null);
+      if (this.contents.isDestroyed()) return;
+      void this.contents.executeJavaScriptInIsolatedWorld(world, [
+        { code: `globalThis[${key}]?.abort(); delete globalThis[${key}];` },
+      ]).catch(() => undefined);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const result: unknown = await Promise.race([
+        this.contents.executeJavaScriptInIsolatedWorld(world, [{ code }]), cancelled,
+      ]);
+      signal.throwIfAborted();
+      return this.contents.isDestroyed() ? null : result;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
   }
 
   async discover() {

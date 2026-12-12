@@ -3,6 +3,7 @@
 export async function pageTools(
   origin: string,
   call: { start: number; name: string; schema: string; description: string; input: Record<string, unknown> } | null,
+  signal: AbortSignal,
 ) {
   if (!window.isSecureContext || location.origin !== origin || window.top !== window) return null;
   if (call && performance.timeOrigin !== call.start) return null;
@@ -31,6 +32,7 @@ export async function pageTools(
     try {
       native = consumer.getTools ? await consumer.getTools() : consumer.listTools?.() ?? [];
     } catch { /* A disabled native surface may still expose declarative forms. */ }
+    signal.throwIfAborted();
     for (const tool of native.slice(0, 32)) {
       if (tool.origin && tool.origin !== origin) continue;
       let schema: unknown = tool.inputSchema;
@@ -42,7 +44,7 @@ export async function pageTools(
       add(tool.name, tool.description, JSON.stringify(schema ?? { type: "object" }),
         args => consumer.getTools
           ? consumer.executeTool(tool, typeof tool.inputSchema === "string" ? JSON.stringify(args) : args,
-            { signal: AbortSignal.timeout(29000) })
+            { signal: AbortSignal.any([signal, AbortSignal.timeout(29000)]) })
           : consumer.executeTool(tool.name, JSON.stringify(args)));
     }
   }
@@ -91,6 +93,7 @@ export async function pageTools(
       return "Fields prepared. Ask the user to review and submit the form in the browser tab.";
     });
   }
+  signal.throwIfAborted();
   if (!call) return [performance.timeOrigin, JSON.stringify(tools).length <= 48000 ? tools : []];
   const current = tools.find(t => t.name === call.name);
   if (!current || current.schema !== call.schema || current.description !== call.description || location.origin !== origin) return null;
