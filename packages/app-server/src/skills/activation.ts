@@ -23,12 +23,17 @@ export async function skillContext(access: SkillAccess, prompt: string, contextW
     .replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, " ")
     .replace(/^[ \t]*(?:[$>] |(?:cd|ls|cat|echo|export|sudo|rm|cp|mv|git|npm|pnpm|yarn|bash|sh|curl)[ \t])[^\n]*/gm, " ");
   const explicit = new Set<string>();
-  const command = /^[ \t]*(\/[a-z0-9-]+)(?=[ \t]|$)[ \t]*(.*)$/m.exec(prose);
-  if (command && enabled.some(skill => skill.name === command[1] && skill.userInvocable !== false))
-    explicit.add(command[1]!);
+  const invocable = new Set(enabled.filter(skill => skill.userInvocable !== false).map(skill => skill.name));
+  let command: RegExpMatchArray | undefined;
+  for (const line of prose.matchAll(/^[ \t]*(\/[a-z0-9-]+)(?=[ \t]|$)[ \t]*(.*)$/gm)) {
+    if (!invocable.has(line[1]!)) continue;
+    command = line;
+    explicit.add(line[1]!);
+    break;
+  }
   for (const match of prose.matchAll(/(?:^|[\s([{])(?:\$|\/skill:)([a-z0-9]+(?:-[a-z0-9]+)*)(?=$|[\s,;!?)}\]]|[.:](?![\w.-]))/g)) {
     if (match[0].includes("$") && /^\d+[km]?$/.test(match[1]!)) continue;
-    if (enabled.some(skill => skill.userInvocable !== false && skill.name === match[1])) explicit.add(match[1]!);
+    if (invocable.has(match[1]!)) explicit.add(match[1]!);
   }
   const query = words(prose.replace(/(?:\$|\/(?:skill|mcp):)(?:\{[^}\n]*\}|[\w.:-]+)/g, " "));
   const ranked = enabled.filter(skill => skill.implicit && !explicit.has(skill.name))
