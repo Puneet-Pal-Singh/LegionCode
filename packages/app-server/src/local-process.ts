@@ -1,3 +1,4 @@
+import { LocalSkills } from "./skills/service.js";
 import { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
 import { createLocalThreadInputOperations, readQueuedInputMediaOwnership } from "./local-thread-inputs.js";
 import type { LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
@@ -66,7 +67,7 @@ export type LocalAppServerCompositionOptions = {
   createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
   createWorkspaceFilesService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceFilesService"]>;
   createWorkspaceGitReadsService?(workspaces: LocalWorkspaceService, grants: WorktreeGrantReads): NonNullable<AppServerComposition["localWorkspaceGitReadsService"]> & LocalShutdownOwner;
-  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "threadInputs">, media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>): LocalTurnRuntime;
+  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "threadInputs">, media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>, skills?: LocalSkills): LocalTurnRuntime;
   createArtifactCommitService?(input: {
     persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "workspaceGrants">;
     workspaces: LocalWorkspaceService;
@@ -125,13 +126,15 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
       providers: providerService,
     });
     const workspaceFilesService = options?.createWorkspaceFilesService?.(workspaceService);
+    const skills = workspaceFilesService && config.nativeFilesystemHelperPath
+      ? new LocalSkills(workspaceService, persistence.skillPreferences, config.nativeFilesystemHelperPath) : undefined;
     const workspaceGitReads = options?.createWorkspaceGitReadsService?.(workspaceService, persistence.workspaceGrants);
     const media = new LocalChatMediaStore({
       storageDirectory: config.storageDirectory,
       lookupAdmission: (scope) => persistence.turnAdmissions.getByTurn(scope.turnId),
       lookupThreadInput: (scope) => readQueuedInputMediaOwnership(persistence, scope),
     });
-    const runtime = options?.createTurnRuntime?.(persistence, media);
+    const runtime = options?.createTurnRuntime?.(persistence, media, skills);
     if (runtime) await reconcileLostLocalTurns(persistence, runtime);
     let threadInputs: ReturnType<typeof createLocalThreadInputOperations> | undefined;
     const turnService = runtime ? new LocalTurnService({
@@ -161,7 +164,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     }) : undefined;
     const requests = createLocalHttpRequestDrain();
     const server = createServer((request, response) => {
-      void requests.track(() => handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, workspaceGitReads, turnService, providerPreferences, artifactReads, imageReads, artifactCommits, threadInputs, harnessOperations, () => requests.stopping));
+      void requests.track(() => handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, workspaceGitReads, turnService, providerPreferences, artifactReads, imageReads, artifactCommits, threadInputs, harnessOperations, skills?.request, () => requests.stopping));
     });
     const owner = attachLocalServerShutdown(
       server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, options?.workspaceTerminals, requests),
@@ -280,6 +283,7 @@ async function handleRequest(
   artifactCommits?: AppServerComposition["localTurnArtifactCommitService"],
   threadInputs?: AppServerComposition["hostedThreadInputOperationsService"],
   harnessOperations?: LocalHarnessOperations,
+  localSkills?: AppServerComposition["localSkills"],
   isShuttingDown: () => boolean = () => false,
 ): Promise<void> {
   const baseInput = {
@@ -297,6 +301,7 @@ async function handleRequest(
     credential: config.credential,
     workspaceService,
     localWorkspaceFilesService: workspaceFilesService,
+    localSkills,
     localWorkspaceGitReadsService: workspaceGitReads,
     localTurnService: turnService,
     harnessOperations,

@@ -21,9 +21,9 @@ import {
 import type { HarnessKind, Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
+import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
 import { useQueueSideChat } from "./useQueueSideChat";
 import { useDesktopThreadInputs, type OpenSideChat } from "./useDesktopThreadInputs";
-import { DesktopComposer } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
 import {
   useDesktopImagePreviews,
@@ -50,6 +50,8 @@ interface Props {
   environmentId: string | null;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
+  onSideChat?: () => void;
+  onOpenToolSettings?: DesktopComposerProps["onOpenToolSettings"];
   onManageModels: () => void;
   harnesses?: readonly ModelPickerHarness[];
   providerRevision: number;
@@ -85,13 +87,22 @@ export function DesktopConversation(props: Props) {
 }
 
 function ConversationPair(props: Props) {
-  const { open, side, close, imageDraft, beforeSend, moving } = useQueueSideChat(props);
+  const { open, startEmpty, side, close, imageDraft, beforeSend, moving } = useQueueSideChat(props);
   const [hidden, setHidden] = useState(false);
+  const [sideError, setSideError] = useState(false);
   const visible = Boolean(side && !hidden);
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1" inert={visible}>
+        {sideError && <div role="alert" className="absolute right-4 top-3 z-20 rounded-lg bg-zinc-800 p-3 text-sm">
+          Could not open a side chat. <button className="underline" onClick={() => setSideError(false)}>Dismiss</button>
+        </div>}
         <SelectedConversation {...props} openSideChat={side ? undefined : open}
+          onSideChat={() => {
+            setSideError(false);
+            setHidden(false);
+            if (!side) void startEmpty().catch(() => setSideError(true));
+          }}
           active={props.active !== false && !visible} />
       </div>
       {side && hidden ? (
@@ -143,6 +154,8 @@ function SelectedConversation({
   environmentId,
   onConnectProvider,
   onManageAgents,
+  onOpenToolSettings,
+  onSideChat,
   onManageModels,
   harnesses,
   providerRevision,
@@ -252,7 +265,7 @@ function SelectedConversation({
             ? "Load the latest saved conversation before changing projects."
             : undefined);
   const projectChangeReason = workspaceControlsReason ??
-    (draft.value.input.length > 0 || imageDraft.attachments.length > 0
+    (draft.value.input.length > 0 || draft.value.mcpTools !== undefined || draft.value.configuration.contextAction || draft.value.goal || imageDraft.attachments.length > 0
       ? "Send or clear your draft before changing projects."
       : undefined);
   const projectChoice = useRef({ reason: projectChangeReason, onProjectClick });
@@ -447,6 +460,8 @@ function SelectedConversation({
               }
               onConnectProvider={onConnectProvider}
               onManageAgents={onManageAgents}
+              onSideChat={onSideChat}
+              onOpenToolSettings={onOpenToolSettings}
               onManageModels={onManageModels}
               harnesses={harnesses}
               providerRevision={providerRevision}

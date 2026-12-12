@@ -1,3 +1,5 @@
+import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
+export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
 import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
 import { HarnessOpenCodeGoQuotaRequestSchema, HarnessOpenCodeGoQuotaResponseSchema } from "@repo/platform-protocol";
 import { BYOKPreferenceSchema, BYOKPreferencesUpdateRequestSchema, BYOKResolutionSchema, BYOKResolveRequestSchema } from "@repo/shared-types";
@@ -232,11 +234,17 @@ export const LocalTurnStartParamsSchema = z.object({
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
   harnessSelection: HarnessAdmissionSelectionSchema.optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
+  contextAction: LocalTurnConfigurationSchema.shape.contextAction,
+  mcpTools: LocalTurnConfigurationSchema.shape.mcpTools,
   expectedSelection: z.object({
     providerId: ProviderIdSchema,
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
+  if (value.mcpTools !== undefined && value.mode !== "build") {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["mcpTools"],
+      message: "MCP tools are available only in local Build mode." });
+  }
   if (value.reasoningEffort !== undefined && value.expectedSelection === undefined) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["expectedSelection"],
       message: "Reasoning effort requires an explicit provider and model" });
@@ -621,6 +629,7 @@ export const AppServerMethodSchema = z.enum([
   "repository/tree",
   "repository/contents",
   "workspace/listFiles",
+  "workspace/skills",
   "workspace/fileMentions",
   "media/readImage",
   "workspace/readFile",
@@ -732,6 +741,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("session/history"), params: ConversationHistoryRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("initialize"), params: z.object({ client: ClientSchema, requestedCapabilities: z.array(z.string().min(1).max(120)).max(100) }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/listFiles"), params: LocalWorkspaceListFilesParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("workspace/skills"), params: LocalSkillsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/fileMentions"), params: LocalWorkspaceFileMentionsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("media/readImage"), params: ChatImageReadParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/readFile"), params: LocalWorkspaceReadFileParamsSchema }).strict(),
@@ -839,6 +849,7 @@ export const AppServerResultSchemas = {
   "session/history": ConversationHistoryResponseSchema,
   initialize: AppServerInitializeResponseSchema,
   "workspace/listFiles": LocalWorkspaceListFilesResultSchema,
+  "workspace/skills": LocalSkillsResultSchema,
   "workspace/fileMentions": LocalWorkspaceFileMentionsResultSchema,
   "media/readImage": ChatImageReadResultSchema,
   "workspace/readFile": LocalWorkspaceReadFileResultSchema,
@@ -946,6 +957,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("session/history", AppServerResultSchemas["session/history"]),
   success("initialize", AppServerResultSchemas.initialize),
   success("workspace/listFiles", AppServerResultSchemas["workspace/listFiles"]),
+  success("workspace/skills", AppServerResultSchemas["workspace/skills"]),
   success("workspace/fileMentions", AppServerResultSchemas["workspace/fileMentions"]),
   success("media/readImage", AppServerResultSchemas["media/readImage"]),
   success("workspace/readFile", AppServerResultSchemas["workspace/readFile"]),

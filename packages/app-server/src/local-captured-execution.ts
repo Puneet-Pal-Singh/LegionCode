@@ -1,8 +1,10 @@
+import { LocalMcpWorker, scopeMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
   TurnAdmissionSchema,
+  LocalTurnConfigurationSchema,
   TurnWorkspaceSnapshotSchema,
   type TurnAdmission,
 } from "@repo/platform-protocol";
@@ -57,6 +59,7 @@ export interface LocalCapturedReservedLease {
 }
 
 export interface LocalCapturedExecutionOptions {
+  readonly mcp?: LocalMcpPort;
   readonly persistence: Pick<
     LocalPersistence,
     "turnArtifacts" | "lifecycleEvents"
@@ -90,8 +93,8 @@ export function createLocalCapturedExecutionCapability(
   // Snapshot this trusted backend once. A supplied broker's failures never
   // select the restricted executable worker as a substitute for bash.
   const hostBroker = options.hostBroker;
-  const availableToolIds = hostBroker ? [...AVAILABLE_TOOL_IDS, "bash"] as const : AVAILABLE_TOOL_IDS;
-  const backendCapabilities = hostBroker ? [...BACKEND_CAPABILITIES, "shell"] as const : BACKEND_CAPABILITIES;
+  const builtins = hostBroker ? [...AVAILABLE_TOOL_IDS, "bash"] as const : AVAILABLE_TOOL_IDS;
+  const capabilities = hostBroker ? [...BACKEND_CAPABILITIES, "shell"] as const : BACKEND_CAPABILITIES;
   const reserved = options.reservedLease ? Object.freeze({ ...options.reservedLease,
     admission: TurnAdmissionSchema.parse(options.reservedLease.admission) }) : undefined;
   return {
@@ -286,7 +289,20 @@ export function createLocalCapturedExecutionCapability(
         const git = await options.createCaptureGitService(lease, binding, activeSignal);
         await assertActive();
         const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
-        const otherWorkers = [reader, files, executable, gitReads];
+        const selection = admission.userMessage.type === "user_message"
+          ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools
+          : [];
+        const catalog = options.mcp && selection?.length !== 0
+          ? scopeMcpCatalog(await options.mcp.catalog(activeSignal, selection).catch(() => []), selection)
+          : [];
+        await assertActive();
+        const mcp = options.mcp && catalog.length ? new LocalMcpWorker(
+          options.mcp, catalog, { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          () => assertMutationReady(attempt), activeSignal,
+        ) : undefined;
+        const availableToolIds = mcp ? [...builtins, "mcp_call"] as const : builtins;
+        const backendCapabilities = mcp ? [...capabilities, "mcp"] as const : capabilities;
+        const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : [])];
         const worker: LocalQuiescentWorker = {
           // The existing executor's tracked wrapper forwards provider results;
           // these adapters never add a second tracker or lifecycle producer.
@@ -303,6 +319,9 @@ export function createLocalCapturedExecutionCapability(
               case "write_file":
               case "edit_file":
                 return files.executeTool(tool);
+              case "mcp_call":
+                if (!mcp) return Promise.reject(new Error("MCP is unavailable"));
+                return mcp.executeTool(tool);
               case "run_executable":
                 return executable.executeTool(tool);
               case "bash":
@@ -340,6 +359,9 @@ export function createLocalCapturedExecutionCapability(
               throw new Error(
                 "Canonical captured tool definition is unavailable",
               );
+            if (id === "mcp_call" && mcp) {
+              return [id, { ...tool, description: ("description" in tool ? tool.description : "") + "\n" + mcp.describe() }];
+            }
             return [id, tool];
           }),
         );

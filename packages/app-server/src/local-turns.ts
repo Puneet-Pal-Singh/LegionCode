@@ -1,3 +1,4 @@
+import { contextAdmissions } from "./local-context-history.js";
 import type { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
 import { LocalHarnessControlPlaneError } from "@repo/event-store";
 import { isDeepStrictEqual } from "node:util";
@@ -318,6 +319,8 @@ export class LocalTurnService {
     const configuration = LocalTurnConfigurationSchema.parse({
       mode: params.mode,
       productMode: params.productMode,
+      ...(params.contextAction ? { contextAction: params.contextAction } : {}),
+      ...(params.mcpTools !== undefined ? { mcpTools: params.mcpTools } : {}),
       ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
     });
     const productModes = runtime.configurationOptions.productModesByMode?.[configuration.mode]
@@ -352,7 +355,7 @@ export class LocalTurnService {
       );
       assertLocalTurnReasoningEffort(model, configuration.reasoningEffort);
       const imageCount = queued?.item.mediaRefs.length ?? images.length;
-      const hasImages = imageCount > 0 || await this.hasImageHistory(thread.id);
+      const hasImages = imageCount > 0 || (configuration.contextAction !== "clear" && await this.hasImageHistory(thread));
       if (hasImages && model.capabilities?.supportsVision !== true) {
         throw new AppServerOperationError(409, "conflict", "The selected model does not support image input", "local_image_model_unsupported", false);
       }
@@ -507,21 +510,18 @@ export class LocalTurnService {
     }
   }
 
-  private async hasImageHistory(threadId: Thread["id"]): Promise<boolean> {
-    let afterCursor: LocalThreadHistoryParams["afterCursor"] = null;
-    do {
+  private async hasImageHistory(thread: Thread): Promise<boolean> {
+    const history = await contextAdmissions(this.options.persistence.turnAdmissions, thread,
+      () => this.resources.assertAcceptingAdmission());
+    for (const admission of history) {
       this.resources.assertAcceptingAdmission();
-      const page = await this.options.persistence.turnAdmissions.listByThread({ threadId, afterCursor, limit: 100 });
-      for (const admission of page.admissions) {
-        if (localTurnImageReferences(admission).length > 0) return true;
-        if (this.options.queuedInputs) {
-          const inputs = await this.options.queuedInputs.listAcceptedForTurn({ sessionId: threadId, threadId,
-            userId: admission.run.userId, workspaceId: admission.run.workspaceId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId });
-          if (inputs.some((item) => item.receipt?.status === "applied" && item.mediaRefs.length)) return true;
-        }
+      if (localTurnImageReferences(admission).length > 0) return true;
+      if (this.options.queuedInputs) {
+        const inputs = await this.options.queuedInputs.listAcceptedForTurn({ sessionId: thread.id, threadId: thread.id,
+          userId: admission.run.userId, workspaceId: admission.run.workspaceId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId });
+        if (inputs.some((item) => item.receipt?.status === "applied" && item.mediaRefs.length)) return true;
       }
-      afterCursor = page.nextCursor;
-    } while (afterCursor !== null);
+    }
     return false;
   }
 
@@ -625,6 +625,7 @@ function validateSavedAdmission(
 ): TurnAdmission {
   const configuration = LocalTurnConfigurationSchema.parse({
     mode: params.mode, productMode: params.productMode, reasoningEffort: params.reasoningEffort,
+    mcpTools: params.mcpTools, contextAction: params.contextAction,
   });
   const saved = admission.userMessage.type === "user_message"
     ? admission.userMessage.content.configuration
@@ -636,6 +637,8 @@ function validateSavedAdmission(
     admission.userMessage.type !== "user_message" ||
     admission.userMessage.content.text !== params.prompt ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
+    savedConfiguration?.contextAction !== configuration.contextAction ||
+    !isDeepStrictEqual(savedConfiguration?.mcpTools, configuration.mcpTools) ||
     (params.harnessSelection !== undefined &&
       !isDeepStrictEqual(admission.run.harnessSelection, params.harnessSelection)) ||
     (params.expectedSelection !== undefined && (

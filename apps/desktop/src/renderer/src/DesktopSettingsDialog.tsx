@@ -1,3 +1,6 @@
+import { DesktopMcpSettings } from "./DesktopMcpSettings";
+import { DesktopSkillsSettings } from "./DesktopSkillsSettings";
+import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import { DesktopEntireSettings } from "./DesktopEntireSettings";
 import {
   SharedSettingsDialog,
@@ -29,6 +32,7 @@ interface Props {
   onClose: () => void;
   client: AppServerClient | null;
   ready: boolean;
+  skillsWorkspace: LocalWorkspaceGrant | null;
   harnessScope:
     | (NonNullable<HarnessConnectionSettingsProps["scope"]> & {
         client: AppServerClient;
@@ -49,6 +53,7 @@ export function DesktopSettingsDialog({
   onClose,
   client,
   ready,
+  skillsWorkspace,
   harnessScope,
   initialSection = "general",
   providerDialogVariant,
@@ -157,6 +162,8 @@ export function DesktopSettingsDialog({
               />
             </>
           }
+          mcpContent={<DesktopMcpSettings />}
+          skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
           archivedContent={
             <DesktopArchivedSettings
               client={client}

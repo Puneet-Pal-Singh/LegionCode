@@ -23,13 +23,16 @@ export function createNativeContextAssembly(
     toolResults?: readonly ToolResult[],
   ) => Promise<readonly CoreMessage[]>,
   tools: Readonly<Record<string, CoreTool>>,
+  skillContextTokens = 0,
 ): ContextAssemblyPort {
   return {
     assemble: async ({ toolResults }) => {
       const messages = await readMessages(toolResults);
       const repositoryText = JSON.stringify(input.repositoryContext ?? {});
       const conversationTokens = estimateConversationTokens(messages);
-      const repositoryContextTokens = Math.ceil(repositoryText.length / 4);
+      // Preserve the cost of persistent reference material through compaction
+      // without placing its contents in the serializable context metadata.
+      const repositoryContextTokens = Math.ceil(repositoryText.length / 4) + skillContextTokens;
       const systemTokens = Math.ceil(
         buildAgenticLoopSystemPrompt({
           finalSynthesisOnly: false,

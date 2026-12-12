@@ -1,3 +1,6 @@
+import { contextAction, contextAdmissions } from "./local-context-history.js";
+import type { LocalSkills } from "./skills/service.js";
+import { skillContext } from "./skills/activation.js";
 import {
   createLocalBuildHooks, type LocalBuildHookConnection, type LocalBuildHookTarget,
   type LocalBuildObservers, type LocalCommandHookConnection, type LocalCommandHookTarget,
@@ -26,7 +29,6 @@ import {
   PRODUCT_MODES,
   UserIdSchema,
   WorkerIdSchema,
-  type EventCursor,
   type LifecycleEvent,
   type PermissionProfileId,
   type TurnAdmission,
@@ -50,7 +52,7 @@ import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtim
 import { LocalTurnExecutor } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnAttemptIdentity } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnExecutionCapability } from "@legioncode/execution-engine/runtime/desktop/LocalTurnExecutionCapability";
-import { createLocalNativeProviderPorts } from "@legioncode/execution-engine/runtime/desktop/LocalNativeProviderPorts";
+import { applyContextAction, createLocalNativeProviderPorts } from "@legioncode/execution-engine/runtime/desktop/LocalNativeProviderPorts";
 import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
 import { NativeFilesystemBridge } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import {
@@ -98,6 +100,7 @@ export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialP
   readonly workerId: WorkerId;
   readonly permissionProfileId: PermissionProfileId;
   readonly resolvePermissionPolicy: (productMode: ProductMode) => Promise<PermissionPolicy>;
+  readonly skills?: LocalSkills;
   readonly nativeFilesystemHelperPath: string;
   readonly media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>;
   readonly capability?: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding>;
@@ -279,6 +282,8 @@ export function createLocalNativeRuntime(
             admittedConfiguration.mode !== configuration.mode ||
             admittedConfiguration.productMode !== configuration.productMode ||
             admittedConfiguration.reasoningEffort !== configuration.reasoningEffort ||
+            admittedConfiguration.contextAction !== configuration.contextAction ||
+            !isDeepStrictEqual(admittedConfiguration.mcpTools, configuration.mcpTools) ||
             admission.run.mode !== (configuration.mode === "build" ? "auto_edit" : "plan")
           ) {
             throw new Error(
@@ -303,6 +308,12 @@ export function createLocalNativeRuntime(
         },
         async createKernelPorts(admission, bound, signal, execution) {
           signal.throwIfAborted();
+          // A server can be disabled or a tab can navigate after the composer
+          // checks its references. Never silently run a different task.
+          if (configuration.mcpTools?.length && !execution?.tools["mcp_call"]) {
+            throw new RuntimeKernelError("tool_policy_denied",
+              "An attached MCP tool is unavailable. Remove it or attach it again before retrying.");
+          }
           const credentialReference = await readLocalNativeCredentialReference(options.persistence.turnAdmissions, admission);
           signal.throwIfAborted();
           await resolvePolicy();
@@ -327,6 +338,14 @@ export function createLocalNativeRuntime(
           );
           bound.assertCurrent();
           signal.throwIfAborted();
+          const user = admission.userMessage;
+          const text = user.type === "user_message" ? user.content.text : undefined;
+          const context = options.skills && typeof text === "string"
+            ? await options.skills.withCatalog(bound, signal, access =>
+                skillContext(access, text, modelSnapshot.contextWindow))
+            : undefined;
+          bound.assertCurrent();
+          signal.throwIfAborted();
           const protectedGateway = createProtectedProviderGateway({
             providerId: admission.run.providerId,
             modelId: admission.run.modelId,
@@ -338,12 +357,14 @@ export function createLocalNativeRuntime(
               providerRequests.track(() => {
                 signal.throwIfAborted();
                 request.signal?.throwIfAborted();
+                bound.assertCurrent();
                 return protectedGateway.generateText(request);
               }),
           };
           const provider = createLocalNativeProviderPorts({
             admission,
             messages,
+            skillContext: context,
             gateway,
             ...(modelSnapshot.contextWindow !== undefined || configuration.reasoningEffort !== undefined ? {
               metadata: {
@@ -663,68 +684,58 @@ async function readConversation(
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
 ): Promise<NativeMessages> {
-  const messages: NativeMessages = [];
-  let afterCursor: EventCursor | null = null;
-  do {
+  let messages: NativeMessages = [];
+  const history = await contextAdmissions(persistence.turnAdmissions,
+    { id: current.run.threadId, workspaceId: current.run.workspaceId }, () => signal.throwIfAborted(), current);
+  for (const admission of history) {
     signal.throwIfAborted();
-    const page = await persistence.turnAdmissions.listByThread({
-      threadId: current.run.threadId,
-      afterCursor,
-      limit: 100,
-    });
-    for (const admission of page.admissions) {
-      if (admission.run.workspaceId !== current.run.workspaceId)
-        throw new Error("Native history crosses a workspace boundary");
-      if (admission.turn.id === current.turn.id) {
-        messages.push(await localUserProviderMessage(current, media, signal));
-        return messages;
+    messages.push(await localUserProviderMessage(admission, media, signal));
+    if (contextAction(admission) === "compact" && admission.userMessage.type === "user_message") {
+      const prompt = admission.userMessage.content.text;
+      messages = applyContextAction(messages, "compact", typeof prompt === "string" ? prompt : "");
+    }
+    if (admission === current) break;
+    const events = await readLifecycle(
+      persistence.lifecycleEvents,
+      admission.turn.id,
+      signal,
+    );
+    const assistantIds = new Set(
+      events.flatMap((event) =>
+        event.type === "item.started" &&
+        event.payload.kind === "assistant_message"
+          ? [event.itemId]
+          : [],
+      ),
+    );
+    if (events.some((event) => event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
+        event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId))
+      throw new Error("Native history lifecycle crosses canonical admission scope");
+    const nativeInputOwner = admission.run.harnessSelection?.selection == null &&
+      admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
+    const inputs = nativeInputOwner ? await persistence.threadInputs?.listAcceptedForTurn({ sessionId: admission.run.threadId,
+      threadId: admission.run.threadId, workspaceId: admission.run.workspaceId, userId: admission.run.userId,
+      turnId: admission.turn.id, runAttemptId: admission.runAttemptId }) : undefined;
+    for (const event of events) {
+      if (nativeInputOwner && event.type === "turn.input.applied") {
+        const input = inputs?.find((item) => item.itemId === event.payload.inputId && item.receipt?.status === "applied" &&
+          item.receipt.acceptedSequence === event.payload.acceptedSequence && item.receipt.appliedSequence === event.sequence);
+        if (!input) throw new Error("Applied Native input has no canonical durable inbox owner");
+        messages.push(await queuedUserProviderMessage(input, media, signal));
       }
-      messages.push(await localUserProviderMessage(admission, media, signal));
-      const events = await readLifecycle(
-        persistence.lifecycleEvents,
-        admission.turn.id,
-        signal,
-      );
-      const assistantIds = new Set(
-        events.flatMap((event) =>
-          event.type === "item.started" &&
-          event.payload.kind === "assistant_message"
-            ? [event.itemId]
-            : [],
-        ),
-      );
-      if (events.some((event) => event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
-          event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId))
-        throw new Error("Native history lifecycle crosses canonical admission scope");
-      const nativeInputOwner = admission.run.harnessSelection?.selection == null &&
-        admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
-      const inputs = nativeInputOwner ? await persistence.threadInputs?.listAcceptedForTurn({ sessionId: admission.run.threadId,
-        threadId: admission.run.threadId, workspaceId: admission.run.workspaceId, userId: admission.run.userId,
-        turnId: admission.turn.id, runAttemptId: admission.runAttemptId }) : undefined;
-      for (const event of events) {
-        if (nativeInputOwner && event.type === "turn.input.applied") {
-          const input = inputs?.find((item) => item.itemId === event.payload.inputId && item.receipt?.status === "applied" &&
-            item.receipt.acceptedSequence === event.payload.acceptedSequence && item.receipt.appliedSequence === event.sequence);
-          if (!input) throw new Error("Applied Native input has no canonical durable inbox owner");
-          messages.push(await queuedUserProviderMessage(input, media, signal));
-        }
-        if (
-          event.type === "item.completed" &&
-          assistantIds.has(event.itemId) &&
-          typeof event.payload.result.output === "string"
-        ) {
-          messages.push({
-            role: "assistant",
-            content: event.payload.result.output,
-          });
-        }
+      if (
+        event.type === "item.completed" &&
+        assistantIds.has(event.itemId) &&
+        typeof event.payload.result.output === "string"
+      ) {
+        messages.push({
+          role: "assistant",
+          content: event.payload.result.output,
+        });
       }
     }
-    afterCursor = page.nextCursor;
-  } while (afterCursor !== null);
-  throw new Error(
-    "Native admission is missing from canonical conversation history",
-  );
+  }
+  return messages;
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,

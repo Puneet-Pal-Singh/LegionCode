@@ -133,6 +133,11 @@ const TOOL_PRESENTERS: Record<
   format_file: (input) =>
     presentFormatFile(validateToolPresentationInput("format_file", input)),
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
+  mcp_call: (input) => {
+    const { server, tool } = validateToolPresentationInput("mcp_call", input);
+    const target = `${server} / ${tool}`;
+    return { description: `Call ${target}`, displayText: `Calling ${target}`, summary: `MCP · ${target}` };
+  },
   run_executable: (input) =>
     presentRunExecutable(
       validateToolPresentationInput("run_executable", input),

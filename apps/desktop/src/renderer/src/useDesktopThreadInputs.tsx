@@ -79,8 +79,16 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
     images: LocalTurnStartParams["images"],
   ) {
     if (!allowed || !target || !admission) return false;
+    // The strict inbox contract rejects turn-only keys even when their value
+    // is undefined after a successful send or a cancelled context action.
+    if (configuration.contextAction || configuration.mcpTools !== undefined)
+      throw new Error("Send tool selections and context changes after the active turn finishes.");
     const captured = createChatThreadInputConfiguration({
-      ...configuration, providerId: provider.providerId, modelId: ModelIdSchema.parse(provider.modelId),
+      mode: configuration.mode,
+      productMode: configuration.productMode,
+      ...(configuration.reasoningEffort ? { reasoningEffort: configuration.reasoningEffort } : {}),
+      providerId: provider.providerId,
+      modelId: ModelIdSchema.parse(provider.modelId),
     });
     const content = { text, images: images ?? [] };
     const receipt = await commands.submitFollowUp(client, {

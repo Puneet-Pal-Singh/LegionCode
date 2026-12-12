@@ -1,3 +1,4 @@
+import type { LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import type { LocalObserverStore } from "./hooks/local-observers";
 import { commandHookConnection } from "./hooks/command-runtime";
 import { connectEntireHooks } from "./hooks/entire-runtime";
@@ -28,6 +29,7 @@ export async function createDesktopNativeComposition(
   config: LocalAppServerStartMessage,
   credentials: RuntimeCredentialClient,
   observers: LocalObserverStore,
+  mcp?: LocalMcpPort,
 ): Promise<LocalAppServerCompositionOptions | undefined> {
   const protectedCredentialDirectory = getDesktopProtectedProfilePath(config.storageDirectory);
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
@@ -105,11 +107,12 @@ export async function createDesktopNativeComposition(
         inspectMetadataLayout: binding.inspectMetadataLayout,
       }),
     }) : undefined,
-    createTurnRuntime: (persistence, media) => {
+    createTurnRuntime: (persistence, media, skills) => {
       const captured = leases ? (reservedLease?: LocalCapturedReservedLease) => createLocalCapturedExecutionCapability({
         persistence,
         leases,
         reservedLease,
+        mcp,
         hostBroker,
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,
@@ -130,6 +133,7 @@ export async function createDesktopNativeComposition(
         loadBuildObservers: workspace => observers.load(workspace),
         persistence,
         media,
+        skills,
         capability: captured?.(),
         prepareQueuedExecution: leases && captured ? (input: LocalNativeQueuedPreparationInput) => prepareLocalNativeQueuedExecution({
           persistence, leases, createCapturedCapability: (reservedLease) => captured(reservedLease),

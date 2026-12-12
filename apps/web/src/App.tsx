@@ -1,3 +1,4 @@
+import { McpProvider } from "./components/mcp/McpProvider";
 import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
@@ -882,6 +883,7 @@ function AppContent() {
   }
 
   return (
+    <McpProvider account={verifiedUserId}>
     <ClientShell
       environment={environment.status === "ready" ? undefined : environment}
     >
@@ -1291,6 +1293,7 @@ function AppContent() {
         </div>
       </WorkspaceFrame>
     </ClientShell>
+    </McpProvider>
   );
 }
 

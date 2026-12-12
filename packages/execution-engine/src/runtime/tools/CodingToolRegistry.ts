@@ -1,3 +1,4 @@
+import { mcpCallDefinition, type McpCall } from "./McpCallTool.js";
 import {
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   RUN_EXECUTABLE_TOOL_DEFINITION,
@@ -65,6 +66,7 @@ export const ToolBackendCapabilitySchema = z.enum([
   "filesystem_read",
   "filesystem_write",
   "single_executable_nofork",
+  "mcp",
   "shell",
   "git",
   "network",
@@ -446,6 +448,7 @@ export const CODING_TOOL_IDS = [
   "format_file",
   "bash",
   "run_executable",
+  "mcp_call",
   "git_stage",
   "git_commit",
   "git_push",
@@ -482,6 +485,7 @@ export type CodingToolInputByName = {
   apply_patch: z.infer<typeof APPLY_PATCH_TOOL_INPUT_SCHEMA>;
   format_file: z.infer<typeof FORMAT_FILE_TOOL_INPUT_SCHEMA>;
   bash: z.infer<typeof BASH_TOOL_INPUT_SCHEMA>;
+  mcp_call: McpCall;
   run_executable: z.infer<typeof RUN_EXECUTABLE_TOOL_INPUT_SCHEMA>;
   git_stage: z.infer<typeof GIT_STAGE_TOOL_INPUT_SCHEMA>;
   git_commit: z.infer<typeof GIT_COMMIT_TOOL_INPUT_SCHEMA>;
@@ -974,6 +978,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     evidenceKinds: ["file_edit"],
     route: { plugin: "filesystem", action: "format_file" },
   }),
+  createRoutedToolDefinition(mcpCallDefinition),
   createRoutedToolDefinition(RUN_EXECUTABLE_TOOL_DEFINITION),
   createRoutedToolDefinition({
     id: "bash",
@@ -1276,7 +1281,7 @@ export class CodingToolRegistry {
     const registry: Record<string, CoreTool> = {};
     for (const tool of this.definitionsById.values()) {
       if (
-        tool.requiredBackendCapabilities.includes("single_executable_nofork") &&
+        (tool.id === "mcp_call" || tool.requiredBackendCapabilities.includes("single_executable_nofork")) &&
         !tool.requiredBackendCapabilities.every((required) =>
           backendCapabilities.includes(required),
         )
@@ -1299,12 +1304,17 @@ export function getCodingToolDefinition(id: string): ToolDefinition | null {
   return codingToolRegistry.getDefinition(id);
 }
 
-export function getCodingToolDefinitions(): ToolDefinition[] {
-  return codingToolRegistry.listDefinitions();
+// Ambient catalogs (including cloud manifests) must never advertise a private
+// Desktop integration. Captured turns opt in through their backend capabilities.
+export function getCodingToolDefinitions(capabilities: readonly ToolBackendCapability[] = []): ToolDefinition[] {
+  return codingToolRegistry.listDefinitions().filter(tool =>
+    tool.id !== "mcp_call" || tool.requiredBackendCapabilities.every(required => capabilities.includes(required)),
+  );
 }
 
-export function getCodingToolIds(): CodingToolId[] {
-  return [...CODING_TOOL_IDS];
+export function getCodingToolIds(capabilities: readonly ToolBackendCapability[] = []): CodingToolId[] {
+  const available = new Set(getCodingToolDefinitions(capabilities).map(tool => tool.id));
+  return CODING_TOOL_IDS.filter(id => available.has(id));
 }
 
 export function getCodingCoreToolRegistry(

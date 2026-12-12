@@ -9,6 +9,7 @@ import {
   WorkspaceFrame,
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
+  type SettingsSection,
   useChatImageAttachmentDraft,
 } from "@legioncode/client-ui";
 import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
@@ -90,7 +91,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [threadLoadState, setThreadLoadState] =
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
-  const [settingsTarget, setSettingsTarget] = useState<"general" | "connect" | "agents" | "manage-models-only" | null>(null);
+  const [settingsTarget, setSettingsTarget] = useState<SettingsSection | "manage-models-only" | null>(null);
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
   const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
@@ -1141,6 +1142,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               }}
               onConnectProvider={() => setSettingsTarget("connect")}
               onManageAgents={() => setSettingsTarget("agents")}
+              onOpenToolSettings={setSettingsTarget}
               onManageModels={() => setSettingsTarget("manage-models-only")}
               harnesses={pickerHarnesses}
               providerRevision={providerRevision}
@@ -1207,6 +1209,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                   : "Choose or restore a project to send your message."}
                 onConnectProvider={() => setSettingsTarget("connect")}
                 onManageAgents={() => setSettingsTarget("agents")}
+                onOpenToolSettings={setSettingsTarget}
                 onManageModels={() => setSettingsTarget("manage-models-only")}
                 harnesses={pickerHarnesses}
                 providerRevision={providerRevision}
@@ -1257,7 +1260,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       <DesktopSettingsDialog
         open={active && settingsTarget !== null}
         hostedAccount={hostedAccount}
-        initialSection={settingsTarget === "agents" || settingsTarget === "connect" ? settingsTarget : "general"}
+        initialSection={settingsTarget && settingsTarget !== "manage-models-only" ? settingsTarget : "general"}
         providerDialogVariant={settingsTarget === "manage-models-only" ? settingsTarget : null}
         onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
         onUnarchiveThread={unarchiveThread}
@@ -1267,6 +1270,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         }}
         client={appServerClient}
         ready={sdkReady}
+        skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
         harnessScope={harnessScope}
         build={build}
       />
