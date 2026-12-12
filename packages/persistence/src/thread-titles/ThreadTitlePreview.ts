@@ -1,50 +1,89 @@
 const FALLBACK_TITLE = "New task";
 const MAX_PREVIEW_CHARACTERS = 50;
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-/** Builds a deterministic, safe display title without sending the prompt away. */
+/** Render a useful first request even when no model is available. */
 export function buildThreadTitlePreview(prompt: string): string {
-  const safePrompt = sanitizePromptForTitle(prompt);
-  if (!safePrompt) {
-    return FALLBACK_TITLE;
+  const request = sanitizePromptForTitle(prompt, { preserveFileNames: true });
+  const subject = request
+    .replace(/^(?:hi|hey|hello)[,!.]?\s+(?=\S)/iu, "")
+    .replace(/^(?:(?:can|could|would) you (?:please )?|please )/iu, "")
+    .replace(/[.!?。！？]+$/u, "")
+    .trim();
+  if (!subject) return FALLBACK_TITLE;
+  // Preserve identifiers such as useSession and models.ts at the start of a request.
+  const title = subject.replace(/^\p{Ll}(?=\p{Ll}*(?:\s|$))/u, (c) =>
+    c.toUpperCase(),
+  );
+  if (title.length <= MAX_PREVIEW_CHARACTERS) return title;
+
+  const firstSentence = title.match(/^(.+?)[.!?。！？](?:\s|$)/u)?.[1];
+  if (firstSentence && firstSentence.length <= MAX_PREVIEW_CHARACTERS)
+    return firstSentence;
+
+  let excerpt = "";
+  for (const { segment } of graphemes.segment(title)) {
+    if (excerpt.length + segment.length >= MAX_PREVIEW_CHARACTERS) break;
+    excerpt += segment;
   }
-  const characters = Array.from(safePrompt);
-  const preview = characters
-    .slice(0, MAX_PREVIEW_CHARACTERS)
-    .join("")
-    .trimEnd();
-  const title = `${preview[0]?.toUpperCase() ?? ""}${preview.slice(1)}${
-    characters.length > MAX_PREVIEW_CHARACTERS ? "…" : ""
-  }`;
-  return title.slice(0, 80);
+  const boundary = excerpt.lastIndexOf(" ");
+  if (boundary > 0 && title[excerpt.length] !== " ")
+    excerpt = excerpt.slice(0, boundary);
+  const phrase = excerpt
+    .trimEnd()
+    .replace(/\s+(?:a|an|the|in|on|for|and|to|with|of)$/iu, "");
+  return phrase ? phrase + "…" : FALLBACK_TITLE;
 }
 
-/**
- * Keeps sensitive-looking values and local paths out of title previews. This
- * is deliberately conservative because titles are persisted and displayed in
- * navigation.
- */
+/** Remove client context before flattening Markdown or applying either title budget. */
+function requestText(prompt: string): string {
+  const text = prompt
+    .replace(
+      /<(environment_context|external_codex_apps_open_page|system-reminder|instructions)>[\s\S]*?<\/\1>/giu,
+      " ",
+    )
+    .replace(/^#{1,6}[ \t]+AGENTS\.md instructions[^\n]*$/gimu, " ")
+    .replace(/```[\s\S]*?(?:```|$)/gu, " ");
+  const heading = /^#{1,6}[ \t]+My request(?: for Codex)?:[ \t]*/imu.exec(text);
+  return heading ? text.slice(heading.index + heading[0].length) : text;
+}
+
+/** Both the sidebar and the title model see only the sanitized request. */
 export function sanitizePromptForTitle(
   prompt: string,
   options: { preserveFileNames?: boolean } = {},
 ): string {
-  return prompt
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/(?:api[_-]?key|token|authorization|password)\s*[:=]\s*\S+/gi, " ")
-    .replace(/\bBearer\s+\S+/gi, " ")
-    .replace(/\b(?:sk|gh[opsu])_[A-Za-z0-9_-]+\b/g, " ")
-    .replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, " ")
-    .replace(/@[^\s]+/g, (value) =>
+  return requestText(prompt)
+    .replace(/^[ \t]*(?:#{1,6}|[-*+>])[ \t]+/gmu, "")
+    .replace(/!?\[([^[\]\n]*)\]\([^\s)]*\)/gu, "$1")
+    .replace(/`|\*\*/gu, "")
+    .replace(/[\u0000-\u001f\u007f]/gu, " ")
+    .replace(
+      /(?:api[_-]?key|token|authorization|password)["']?\s*[:=]\s*(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|\S+)/giu,
+      " ",
+    )
+    .replace(/\bBearer\s+\S+/giu, " ")
+    .replace(/\b(?:sk[-_]|gh[opsu]_)[A-Za-z0-9_-]+\b/gu, " ")
+    .replace(/(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/gu, " ")
+    .replace(/https?:\/\/[^\s]+/giu, (url) => {
+      const issue = /\/(pull|issues)\/(\d+)\b/u.exec(url);
+      return issue
+        ? (issue[1] === "pull" ? "PR #" : "issue #") + issue[2]
+        : " ";
+    })
+    .replace(/@[^\s,;:!?()]+/gu, (value) =>
       options.preserveFileNames ? fileBasename(value.slice(1)) : " ",
     )
-    .replace(/(?:^|\s)(?:~\/|\/|[A-Za-z]:\\)[^\s]*/g, (value) =>
-      options.preserveFileNames ? ` ${fileBasename(value.trim())}` : " ",
+    .replace(
+      /(^|[\s("'’])(?:~?\/|[A-Za-z]:\\)([^\s)"',;!?]*)/gu,
+      (_, prefix: string, path: string) =>
+        options.preserveFileNames ? prefix + fileBasename(path) : " ",
     )
-    .replace(/\s+/g, " ")
+    .replace(/\s+/gu, " ")
     .trim();
 }
 
 function fileBasename(value: string): string {
-  const basename = value.split(/[\\/]/u).at(-1) ?? "";
+  const basename = value.split(/[\\/]/u).at(-1)?.replace(/\.$/u, "") ?? "";
   return /^[\w.-]+\.[A-Za-z0-9]{1,12}$/u.test(basename) ? basename : " ";
 }
