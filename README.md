@@ -41,7 +41,7 @@ On Desktop, open **Coding agents**. If a CLI is missing, follow its installation
 
 Desktop saves provider keys in an unencrypted local database protected by OS file permissions. Confirm the executable before linking a key. New sessions and tools run by the CLI can use it. OpenCode also uses linked keys to discover models. If a key or executable changes, unlink and reconnect it. Unlinking leaves the key in **Providers** and does not end running sessions. Cloud key storage requires separate consent.
 
-Use **Cloud account** for GitHub access and repository picker preferences. In a selected cloud project, **Environments → Edit project** changes the name and starting branch for future tasks. **Git & worktrees** includes draft defaults and, on Desktop, controls for switching between linked worktrees.
+Use **Cloud account** for GitHub access. In **Settings → Cloud**, check the connection, edit the project name and starting branch for future tasks, or copy a project command. Repository picker and cloud draft preferences apply on this device. **Git & worktrees** includes draft defaults and, on Desktop, controls for switching between linked worktrees.
 
 ### Run from source
 
