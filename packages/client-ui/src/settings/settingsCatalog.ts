@@ -108,7 +108,7 @@ export const groups: PreferenceGroup[] = [
     { id: "confirmWorktreeSwitch", desktop: true, label: "Confirm worktree switch", description: "Review the folder and branch before switching from the worktree picker." },
   ] },
   { section: "account", title: "Startup", rows: [
-    { id: "startupPlacement", label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",
+    { id: "startupPlacement", desktop: true, label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",
       options: { local: "Local", cloud: "Cloud", last: "Last used" } },
   ] },
   { section: "general", title: "Sidebar", rows: [
