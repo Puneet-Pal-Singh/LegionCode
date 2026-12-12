@@ -37,14 +37,17 @@ const reply = envelope
 // Exa supports a stateless MCP tools/call. Consume only its matching reply,
 // without waiting for a long-lived event stream to close.
 async function readReply(response: Response) {
-  if (
-    response.headers
-      .get("content-type")
-      ?.split(";")[0]
-      ?.trim()
-      .toLowerCase() === "application/json"
-  ) {
+  const mediaType = response.headers
+    .get("content-type")
+    ?.split(";")[0]
+    ?.trim()
+    .toLowerCase();
+  if (mediaType === "application/json") {
     return reply.parse(await response.json());
+  }
+  if (mediaType !== "text/event-stream") {
+    await response.body?.cancel();
+    throw new Error("Unsupported MCP response");
   }
   if (!response.body) throw new Error("Missing MCP response");
   let result: z.infer<typeof reply> | undefined;
@@ -132,7 +135,13 @@ export const searchWithExa: WebSearchPort = async (input, parent) => {
           method: "tools/call",
           params: {
             name: "web_search_exa",
-            arguments: { query, numResults: MAX_WEB_SEARCH_RESULTS },
+            arguments: {
+              query,
+              // Keep the required objective fixed. Only the query comes from the turn.
+              objective:
+                "Find authoritative sources that directly answer the query. Prefer original, current documentation and include relevant facts and dates.",
+              numResults: MAX_WEB_SEARCH_RESULTS,
+            },
           },
         }),
       },
