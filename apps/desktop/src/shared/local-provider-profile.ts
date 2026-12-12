@@ -61,6 +61,7 @@ export const defaultPreferences: LocalProfilePreferences = {
   order: [],
   custom: [],
 };
+export const discoveryVariablePattern = /^[A-Z][A-Z0-9_]+_(API_KEY|API_TOKEN|BASE_URL)$/;
 const variableName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
 export const ProfileCommand = z.discriminatedUnion("action", [
   z
@@ -73,7 +74,7 @@ export const ProfileCommand = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("setVariable"),
-    name: variableName,
+    name: variableName.regex(discoveryVariablePattern),
     value: z.string().min(1).max(16384),
   }),
   z.object({ action: z.literal("removeVariable"), name: variableName }),

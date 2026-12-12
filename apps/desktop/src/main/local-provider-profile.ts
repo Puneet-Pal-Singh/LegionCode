@@ -22,6 +22,7 @@ import {
   CatalogResult,
   LocalProfilePreferences,
   defaultPreferences,
+  discoveryVariablePattern,
   type CatalogKind,
   type ProfileCommand,
   type ProfileSnapshot,
@@ -454,9 +455,7 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
 function providerEnvironment(variables: Record<string, string>) {
   return Object.fromEntries(
     Object.entries(variables)
-      .filter(([name]) =>
-        /^[A-Z][A-Z0-9_]+_(API_KEY|API_TOKEN|BASE_URL)$/.test(name),
-      )
+      .filter(([name]) => discoveryVariablePattern.test(name))
       .map(([name, value]) => [name, decrypt(value)]),
   );
 }

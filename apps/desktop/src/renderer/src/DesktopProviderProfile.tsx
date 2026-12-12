@@ -1,5 +1,6 @@
 import { FolderOpen, Plus, RefreshCw, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { discoveryVariablePattern } from "../../shared/local-provider-profile";
 import type {
   CatalogKind,
   ProfileCommand,
@@ -467,7 +468,7 @@ export function DesktopProviderProfile({
             <h4>Environment</h4>
             <Row
               label="Variables"
-              hint="Provider credentials and endpoints for this profile."
+              hint="Model discovery accepts uppercase provider names ending in _API_KEY, _API_TOKEN or _BASE_URL."
             >
               <button
                 type="button"
@@ -479,7 +480,7 @@ export function DesktopProviderProfile({
               </button>
             </Row>
             {profile.variables.map((key) => (
-              <Row key={key} label={key}>
+              <Row key={key} label={key} hint={discoveryVariablePattern.test(key) ? undefined : "Unused by model discovery"}>
                 <span>••••••</span>
                 <button
                   type="button"
@@ -507,8 +508,10 @@ export function DesktopProviderProfile({
                 <input
                   aria-label="Variable name"
                   required
-                  pattern="[A-Za-z_][A-Za-z0-9_]*"
-                  placeholder="VARIABLE_NAME"
+                  pattern={discoveryVariablePattern.source}
+                  title="Use a provider name followed by _API_KEY, _API_TOKEN or _BASE_URL"
+                  maxLength={128}
+                  placeholder="PROVIDER_API_KEY"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
