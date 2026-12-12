@@ -1,4 +1,5 @@
-import { ChevronRight, Globe, RefreshCw, Search, Terminal } from "lucide-react";
+import { ConnectionGroup, ConnectionSearch, connectionAction } from "@legioncode/client-ui";
+import { ChevronRight, Globe, RefreshCw, Terminal } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Draft, Server } from "../../shared/mcp";
 import type { AgentDiscovery } from "../../shared/mcpDiscovery";
@@ -25,13 +26,11 @@ export function McpRecommendations({ servers, add }: Props) {
     [title, purpose, entry.config.type].join(" ").toLowerCase().includes(needle));
   return (
     <div className="space-y-4">
-      <label className="ui-input flex items-center gap-2 px-3 py-2 focus-within:ring-1 focus-within:ring-blue-400">
-        <Search size={16} className="text-zinc-400" />
-        <input type="search" className="min-w-0 flex-1 bg-transparent outline-none"
-          value={query} aria-label="Search recommended servers" placeholder="Search recommended servers"
-          onChange={event => setQuery(event.target.value)} />
-      </label>
-      <p className="text-xs text-zinc-400">Choose a server to review its settings. Sign in or check the connection after saving.</p>
+      <div className="lc-connection-heading flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-lg font-semibold">Recommended servers</h3>
+        <ConnectionSearch label="Search recommended servers" value={query} onChange={setQuery} />
+      </div>
+      <p className="lc-settings-note text-zinc-400">Select a server to review its settings. After saving, check the connection and sign in if needed.</p>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
         {items.map(({ title, purpose, entry }) => {
           const installed = matchingServer(servers, entry);
@@ -72,34 +71,34 @@ export function McpAgentSources({ servers, add }: Props) {
   return (
     <section className="space-y-3 pt-3">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="font-medium">Found in your agents</h3>
+        <h3 className="text-lg font-semibold">Found in your agents</h3>
         <button className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-white" disabled={!result}
           onClick={() => refresh(scan + 1)}><RefreshCw size={13} /> Rescan</button>
       </div>
-      <p className="text-xs leading-5 text-zinc-400">Review a copy from this device. Original files stay unchanged. Sign in separately here.</p>
+      <p className="lc-settings-note text-zinc-400">Review a copy from this device. Original files stay unchanged. Sign in separately here.</p>
       {!result ? <p role="status">Looking for servers…</p> : (
         <>
-          {result.candidates.length > 0 && <div className="ui-surface-section divide-y divide-white/10">
+          {result.candidates.length > 0 && <ConnectionGroup>
             {result.candidates.map(({ entry, sources, needsInput }, index) => {
               const config = entry.config;
               const match = matchingServer(servers, entry);
               const Icon = config.type === "http" ? Globe : Terminal;
               return (
-                <div key={index} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                <div key={index} className="lc-catalog-row flex flex-wrap items-center gap-3 px-4 py-3">
                   <Icon size={16} className="text-zinc-400" />
-                  <div className="min-w-0 flex-1">
+                  <div className="lc-connection-label min-w-0 flex-1">
                     <div className="break-all font-medium">{entry.name}</div>
                     <div className="truncate font-mono text-xs text-zinc-400">{config.type === "http" ? config.url : config.command}</div>
                     {match && <div className="break-words text-xs text-amber-300">Also used by {match.name}</div>}
                   </div>
                   <span className="text-xs text-zinc-400">{sources.join(" · ")}</span>
-                  <button className="rounded-md border border-white/10 px-3 py-1 hover:bg-white/5"
+                  <button className={connectionAction}
                     aria-label={"Review " + entry.name + " from " + sources.join(", ")}
                     onClick={() => add(entry, needsInput)}>{match || needsInput ? "Review" : "Add"}</button>
                 </div>
               );
             })}
-          </div>}
+          </ConnectionGroup>}
           {!result.candidates.length && !result.notices.length &&
             <p className="text-xs text-zinc-400">No other servers found on this device.</p>}
           {result.notices.map((notice, i) => <p key={i} className="text-xs text-amber-200">{notice}</p>)}
