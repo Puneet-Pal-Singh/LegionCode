@@ -22,6 +22,8 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
   const [servers, setServers] = useState<Server[]>();
   const [section, setSection] = useState<typeof tabs[number]>("Installed");
   const [editor, setEditor] = useState<Server | Draft | "add">();
+  const editingServer = typeof editor === "object" && "revision" in editor;
+  const showProject = editor ? !editingServer : section !== "Activity";
   const [needsInput, setNeedsInput] = useState(false);
   function add(entry: Draft, missing = false) {
     const names = new Set(servers?.map(server => server.name));
@@ -97,7 +99,7 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
             onCheckedChange={enabled => void run({ action: "gateway", enabled })} />
         </div>
       </ConnectionGroup>}
-      {section !== "Activity" && (!editor || typeof editor !== "object" || !("revision" in editor)) && <label className="flex flex-wrap items-center gap-2 text-zinc-400">
+      {showProject && <label className="flex flex-wrap items-center gap-2 text-zinc-400">
         Add servers to
         <select className="max-w-full truncate rounded-lg border border-white/10 bg-[var(--lc-color-surface-elevated)] px-3 py-2 text-zinc-100"
           disabled={!!busy} value={workspaceId ? "current" : "all"} onChange={event => setAll(event.target.value === "all")}>
@@ -155,7 +157,7 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
             setNeedsInput(false);
             setError("");
           }}
-          save={entries => typeof editor === "object" && "revision" in editor
+          save={entries => editingServer
             ? run({ action: "edit", revision: editor.revision, entry: entries[0]! })
             : saveNew(entries)}
         />
