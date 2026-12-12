@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
+import { EnvironmentSettings, type SettingsEnvironment } from "./EnvironmentSettings.js";
 import { SettingsFrame } from "./SettingsFrame.js";
 import { ProviderSettings } from "./ProviderSettings.js";
 import { ModelSettings } from "./ModelSettings.js";
@@ -19,6 +20,7 @@ export interface SharedSettingsDialogProps {
   isProviderVisible?: (providerId: string) => boolean;
   generalContent?: ReactNode;
   accountContent?: ReactNode;
+  environment?: SettingsEnvironment;
   browserContent?: ReactNode;
   onRestoreBrowser?: () => void;
   terminalAvailable?: boolean;
@@ -47,6 +49,7 @@ function OpenSettings({
   isProviderVisible = () => true,
   generalContent,
   accountContent,
+  environment,
   browserContent,
   onRestoreBrowser,
   terminalAvailable,
@@ -73,6 +76,7 @@ function OpenSettings({
 
   const available = (section: SettingsSection): boolean => {
     switch (section) {
+      case "environment": return Boolean(environment);
       case "account": return Boolean(accountContent);
       case "handoffs":
       case "agents": return Boolean(agentConnections);
@@ -93,6 +97,8 @@ function OpenSettings({
       onSelect={handleSectionSelect} onClose={onClose} onRestoreBrowser={onRestoreBrowser}>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
       {section === "account" && <>{accountContent}<Preferences section="account" desktop={Boolean(browserContent)} /></>}
+      {section === "environment" && environment && <EnvironmentSettings environment={environment}
+        onSelect={handleSectionSelect} onClose={onClose} />}
       {section === "browser" && browserContent}
       {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
       {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||
@@ -114,7 +120,11 @@ function OpenSettings({
       {section === "models" && <ModelSettings key={modelSource ?? "all"} provider={provider}
         initialProvider={modelSource} isVisible={isProviderVisible} scope={generalScopeDescription}
         onProviders={() => handleSectionSelect("connect")} />}
-      {section === "agents" && agentConnections}
+      {section === "agents" && <>{agentConnections}
+        <button type="button" className="lc-agent-link" onClick={() => handleSectionSelect("connect")}>
+          Using your own API key with LegionCode?<strong>Manage providers →</strong>
+        </button>
+      </>}
       {section === "archived" && archivedContent}
       {section === "mcp" && mcpContent}
       {section === "skills" && skillsContent}

@@ -397,6 +397,11 @@ function AppContent() {
     : workspaceSelectionIsResolved
       ? (ownedWorkspaceSelection?.workspaceId ?? null)
       : undefined;
+  const settingsWorkspace = WorkspaceScopeIdSchema.safeParse(providerScopeWorkspaceId);
+  const settingsProject = verifiedUserId && hostedContext && handshake?.environmentId && settingsWorkspace.success
+    ? { client: hostedContext.client, workspaceId: settingsWorkspace.data,
+        scopeKey: JSON.stringify([verifiedUserId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection }
+    : undefined;
   const setupSession = useSetupPreferenceScope(
     isAuthenticated ? authenticatedUserId : undefined,
     providerScopeWorkspaceId,
@@ -1296,8 +1301,12 @@ function AppContent() {
           {isSettingsDialogOpen !== undefined && <Suspense fallback={null}>
             <SettingsDialog
               isOpen={isSettingsDialogOpen}
-              harnessClient={harnessScope ? hostedContext?.client ?? null : null}
-              harnessScope={harnessScope}
+              environment={{ kind: "cloud", status: environment, project: settingsProject,
+                chooseProject: verifiedUserId ? () => handleOpenRepositoryPicker() : undefined }}
+              harnessClient={settingsProject?.client ?? null}
+              harnessScope={settingsProject && handshake?.environmentId ? {
+                workspaceId: settingsProject.workspaceId, environmentId: handshake.environmentId,
+              } : null}
               harnessAccountId={verifiedUserId ?? null}
               runId={
                 isAuthenticated

@@ -5,6 +5,7 @@ import {
   HarnessConnectionSettings,
   OpenCodeGoAllowance,
   SharedSettingsDialog,
+  type SharedSettingsDialogProps,
   useCloudHarnessConnectionLoader,
   type HarnessConnectionSettingsProps,
 } from "@legioncode/client-ui";
@@ -32,6 +33,7 @@ interface SettingsDialogProps {
   harnessScope?: HarnessConnectionSettingsProps["scope"];
   harnessAccountId?: string | null;
   hookAudits?: readonly HookSettingsAuditReadModel[];
+  environment?: SharedSettingsDialogProps["environment"];
   initialSection?: SettingsSection;
   onUnarchiveSession?: (sessionId: string) => Promise<void>;
   onClose: () => void;
@@ -45,6 +47,7 @@ export function SettingsDialog({
   harnessAccountId = null,
   hookAudits = [],
   initialSection = "general",
+  environment,
   onUnarchiveSession = async () => undefined,
   onClose,
 }: SettingsDialogProps) {
@@ -66,7 +69,7 @@ export function SettingsDialog({
 
   return (
     <>
-      {createPortal(
+      {harnessScope && createPortal(
         <HarnessConnectionSettings
           key={JSON.stringify([harnessAccountId, harnessScope?.workspaceId, harnessScope?.environmentId])}
           client={harnessClient}
@@ -82,13 +85,15 @@ export function SettingsDialog({
         isOpen={isOpen}
         onClose={onClose}
         initialSection={initialSection}
+        environment={environment}
         accountContent={<WebCloudAccount />}
         gitAvailable
         provider={providerSettingsAdapter(store)}
         isProviderVisible={isProviderVisible}
         agentConnections={
           <>
-            <div ref={mountHarnessSettings} />
+            {harnessScope ? <div ref={mountHarnessSettings} /> :
+              <p role="status" className="lc-settings-note">Open a connected cloud project to manage its coding agents.</p>}
             {harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota &&
               harnessAccountId && harnessScope ? (
                 <OpenCodeGoAllowance

@@ -42,12 +42,13 @@ export interface DesktopHostedSettingsDialogProps {
   readonly workspaceClient?: AppServerClient | null;
   readonly workspaceId?: string | null;
   readonly initialSection?: SettingsSection;
+  readonly onAddProject?: () => void;
   readonly onSessionsChanged?: () => void | Promise<void>;
 }
 
 /** Shared settings presentation over hosted commands; local keys are never consulted. */
 export function DesktopHostedSettingsDialog({ open, active, onClose, provider, hostedAccount,
-  client, workspaceClient = null, workspaceId = null, initialSection = "general", onSessionsChanged }: DesktopHostedSettingsDialogProps) {
+  client, workspaceClient = null, workspaceId = null, initialSection = "general", onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
   const preferences = useComposerPreferences();
   const isOpen = open && active;
   const [container] = useState(() => document.createElement("div"));
@@ -121,6 +122,9 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     provider={provider}
     agentConnections={<div ref={mountAgents} />}
     generalScopeDescription="Provider connections and model visibility belong to the selected hosted workspace. Keys saved on this computer are not uploaded to Cloud."
+    environment={{ kind: "cloud", chooseProject: onAddProject,
+      project: target ? { client: target.client, workspaceId: target.workspaceId,
+        scopeKey: target.accountKey, onSaved: onSessionsChanged } : undefined }}
     accountContent={<DesktopHostedAccount controls={hostedAccount} />}
     browserContent={<DesktopBrowserSettings />}
     onRestoreBrowser={restoreBrowserPreferences}

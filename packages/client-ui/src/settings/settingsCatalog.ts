@@ -1,6 +1,6 @@
 import {
   Anchor, Archive, ArrowRightLeft, Bell, BookOpenText, Bot, Cloud, Cpu,
-  Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
+  Server, Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
 import type { ComposerPreferences } from "../conversation/composerPreferences.js";
@@ -13,6 +13,7 @@ export const sections = {
   notifications: { title: "Notifications", icon: Bell, terms: "alerts toast" },
   shortcuts: { title: "Shortcuts", icon: Keyboard, terms: "keyboard keybindings hotkeys" },
   files: { title: "Files & diffs", icon: Files, terms: "review changes preview source code" },
+  environment: { title: "Environments", icon: Server, terms: "cloud local execution project name starting branch workspace repository configuration sandbox" },
   git: { title: "Git & worktrees", icon: GitBranch, terms: "repository source control branch commits checkout linked worktree pull request" },
   terminal: { title: "Terminal", icon: Terminal, terms: "shell console" },
   browser: { title: "Browser", icon: Globe, terms: "search provider engine viewport zoom" },
@@ -25,7 +26,7 @@ export const sections = {
   },
   connect: { title: "Providers", icon: Cpu, terms: "connect disconnect api keys credentials BYOK LegionCode OpenAI Claude Anthropic Google Gemini OpenRouter" },
   handoffs: { title: "Handoffs", icon: ArrowRightLeft, terms: "harness context handover continue history codex claude opencode antigravity transfer" },
-  agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections" },
+  agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections executable binary path config.toml sign in CODEX_HOME environment variables launch arguments" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
   account: { title: "Cloud account", icon: Cloud, terms: "cloud sign in sign out github reconnect reauthorize environment connections" },
@@ -34,7 +35,7 @@ export const sections = {
 export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Preferences", items: ["general", "appearance", "chat", "notifications", "shortcuts"] },
-  { title: "Workspace", items: ["files", "git", "terminal", "browser", "archived"] },
+  { title: "Workspace", items: ["environment", "files", "git", "terminal", "browser", "archived"] },
   { title: "Connections", items: ["connect", "models", "agents", "handoffs", "mcp", "skills", "hooks", "account"] },
 ];
 

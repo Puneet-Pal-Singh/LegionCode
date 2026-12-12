@@ -22,8 +22,14 @@ export function HostedWorkspaceConfigurationEditor(props: HostedWorkspaceConfigu
   const visible = editor.configuration !== null;
   const locked = editor.status !== "ready";
 
+  const close = () => {
+    if (editor.status === "saving") return;
+    const changed = editor.configuration && (editor.name !== editor.configuration.name ||
+      editor.branch !== editor.configuration.selectedBranch);
+    if (!changed || window.confirm("Discard unsaved project changes?")) props.onClose();
+  };
   return (
-    <WorkspaceDialogFrame labelledBy={titleId} onClose={props.onClose} closeLabel="Close project settings">
+    <WorkspaceDialogFrame labelledBy={titleId} onClose={close} closeDisabled={editor.status === "saving"} closeLabel="Close project settings">
       <section className="flex min-h-0 flex-col overflow-y-auto px-5 py-6 sm:px-7">
         <div className="shrink-0 pr-10">
           <h1 id={titleId} className="text-2xl font-medium tracking-tight sm:text-[28px] sm:leading-[34px]">Project settings</h1>
@@ -47,7 +53,7 @@ export function HostedWorkspaceConfigurationEditor(props: HostedWorkspaceConfigu
               defaultBranch={editor.configuration?.repository.defaultBranch ?? ""} disabled={locked}
               onChange={editor.changeBranch} onRetry={editor.retryBranches} />
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-800 pt-4">
-              <button type="button" onClick={props.onClose} className="rounded-md px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800">Cancel</button>
+              <button type="button" onClick={close} disabled={editor.status === "saving"} className="rounded-md px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800">{editor.notice ? "Done" : "Cancel"}</button>
               <button type="submit" disabled={!editor.canSave}
                 className="flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[#f2f4f7] px-5 text-sm font-semibold text-[#090a0c] hover:bg-white disabled:cursor-not-allowed disabled:opacity-40">
                 {editor.status === "saving" ? <LoaderCircle className="animate-spin" size={15} /> : null}

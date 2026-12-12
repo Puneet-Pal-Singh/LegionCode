@@ -284,6 +284,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
           {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
+            onOpenEnvironment={() => setSettings("environment")}
             branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}
@@ -387,6 +388,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
       onClose={() => setSettings(null)} provider={provider.provider} hostedAccount={account}
       client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
       initialSection={settings ?? "general"}
+      onAddProject={binding && !sessions.pendingCreation && !sessions.mutating ? openPicker : undefined}
       onSessionsChanged={sessions.reload} />
   </>;
 }

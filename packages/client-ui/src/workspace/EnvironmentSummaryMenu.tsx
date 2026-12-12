@@ -69,6 +69,7 @@ export interface EnvironmentSummaryMenuProps {
   onBranchChange?: (branch: string) => void;
   onOpenChanges?: () => void;
   onOpenCommit?: () => void;
+  onOpenEnvironment?: () => void;
   onOpenSources?: () => void;
   onOpen?: () => void;
   renderBranchPanel?: (context: EnvironmentBranchPanelContext) => ReactNode;
@@ -308,6 +309,7 @@ function EnvironmentPanel({
         onClose={onClose}
         onOpenChanges={closeAfter(props.onOpenChanges)}
         onOpenCommit={closeAfter(props.onOpenCommit)}
+        onOpenEnvironment={closeAfter(props.onOpenEnvironment)}
         onOpenSources={closeAfter(props.onOpenSources)}
       />
     </div>
@@ -377,29 +379,10 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
             <LocalExecutionDetails commandExecution={props.commandExecution} />
           </details>
         )}
-        <CloudEnvironmentSection />
+        {props.onOpenEnvironment && <SummaryButton icon={<Cloud size={16} />}
+          label="Environment settings" onClick={props.onOpenEnvironment} />}
       </section>
     </div>
-  );
-}
-
-function CloudEnvironmentSection() {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <>
-      <SummaryButton
-        icon={<Cloud size={16} />}
-        label="Cloud"
-        detail={expanded ? "Close" : "Edit"}
-        expanded={expanded}
-        onClick={() => setExpanded((open) => !open)}
-      />
-      {expanded ? (
-        <p className="pb-1.5 pl-10 pr-2.5 text-xs text-zinc-400">
-          No cloud environments configured.
-        </p>
-      ) : null}
-    </>
   );
 }
 

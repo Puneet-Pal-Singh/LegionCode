@@ -915,6 +915,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
       <EnvironmentSummaryMenu
         key={reviewSourceKey}
         enableKeyboardShortcut
+        onOpenEnvironment={() => setSettingsTarget("environment")}
         commandExecution={commandExecution}
         repo={{ default_branch: workspace.branch ?? "" }}
         branch={workspace.branch ?? ""}
@@ -1282,6 +1283,8 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
           }}
           client={appServerClient}
           ready={sdkReady}
+          environment={environment ?? undefined}
+          commandExecution={commandExecution}
           skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
           harnessScope={harnessScope}
           build={build}
