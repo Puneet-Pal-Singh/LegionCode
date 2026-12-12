@@ -107,6 +107,14 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
         resolveImageSource={previews.resolve}
         resolveImageSourceId={previews.sourceId}
         onUpdate={queue.update}
+        onUseSelectedModel={async (item) => {
+          const selection = await client.getProviderSelection();
+          if (!selection) throw new Error("Select a provider and model before updating this message.");
+          const { mode, productMode } = item.configuration;
+          return queue.update(item.itemId, item.version, item.text, {
+            mode, productMode, providerId: selection.providerId, modelId: ModelIdSchema.parse(selection.modelId),
+          });
+        }}
         onRemove={queue.remove}
         onOpenSideChat={openSideChat && admission ? (item) =>
           openSideChat(item, admission.turn.id, queue.refresh) : undefined}

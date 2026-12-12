@@ -8,10 +8,11 @@ import { getVisibleViewportBounds, useViewportPopoverPosition } from "../../hook
 
 const itemStyle = "lc-queue-action flex min-h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm";
 
-export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQueuingChange, disabled = false }: {
+export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onUseSelectedModel, onQueuingChange, disabled = false }: {
   queuingEnabled: boolean;
   onEdit: () => void;
   onOpenSideChat?: () => void;
+  onUseSelectedModel?: () => void;
   onQueuingChange: (enabled: boolean) => void;
   disabled?: boolean;
 }) {
@@ -100,6 +101,13 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQue
           <button type="button" role="menuitem" className={itemStyle} onClick={() => { close(); onEdit(); }}>
             <Pencil size={16} aria-hidden="true" className="text-zinc-400" />Edit message
           </button>
+          {onUseSelectedModel ? (
+            <button type="button" role="menuitem" className={itemStyle}
+              title="Use the selected model with its default reasoning effort"
+              onClick={() => { close(); onUseSelectedModel(); }}>
+              <QueueIcon />Use selected model
+            </button>
+          ) : null}
           {onOpenSideChat ? (
             <button type="button" role="menuitem" className={itemStyle}
               onClick={() => { close(); onOpenSideChat(); }}>
