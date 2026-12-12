@@ -208,7 +208,7 @@ export function DesktopProviderProfile({
               <button
                 type="button"
                 className="lp-button"
-                disabled={state.loading || account === "checking"}
+                disabled={state.loading}
                 onClick={() => void command({ action: "logout" })}
               >
                 Sign out
