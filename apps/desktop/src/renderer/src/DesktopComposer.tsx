@@ -257,7 +257,8 @@ function ThreadComposer({
     setPanel(undefined);
   }
   const build = !localChoice && configuration.mode === "build";
-  const attached = build ? (pendingConfiguration ? pendingConfiguration.mcpTools : draft.value.mcpTools) : undefined;
+  const selection = pendingConfiguration ? pendingConfiguration.mcpTools : draft.value.mcpTools;
+  const attached = build ? selection : undefined;
   const openPicker = !localChoice && !configurationLocked && !submitting ? () => setPickingTools("tools") : undefined;
   const selectTools = (mcpTools: LocalTurnConfiguration["mcpTools"]) => {
     updateDraft(current => ({ ...current, mcpTools }));
@@ -418,7 +419,12 @@ function ThreadComposer({
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
         hasDraftContent={Boolean(hasBrowserChips || attached?.length)}
-        draftContext={hasBrowserChips || attached || contextAction || goal ? <>
+        draftContext={hasBrowserChips || selection || contextAction || goal ? <>
+          {!build && selection && <button type="button" disabled={configurationLocked || submitting}
+            className="m-1 rounded-md bg-white/10 px-2 py-1 text-xs"
+            title="Remove the unused MCP selection from this draft" onClick={() => selectTools(undefined)}>
+            {selection.length ? "MCP tools paused" : "MCP off"} · Build only ×
+          </button>}
           {contextAction && <button className="m-1 rounded-md bg-white/10 px-2 py-1 text-xs" disabled={configurationLocked || submitting}
             onClick={() => changeContext()}>{contextAction === "clear" ? "Fresh context" : "Compact context"} on send ×</button>}
           {goal && <button className="m-1 max-w-[90%] truncate rounded-md bg-white/10 px-2 py-1 text-xs"
