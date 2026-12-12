@@ -133,7 +133,17 @@ const config: Configuration = {
   directories: {
     output: "release",
   },
-  files: ["out/**/*", "!out/node_modules/**/*", "package.json"],
+  files: [
+    "out/**/*",
+    "!out/node_modules/**/*",
+    "package.json",
+    // Vite ships the renderer and its lazy chunks in out/renderer. Builder
+    // also walks production dependencies, including unused icon sets.
+    "!**/node_modules/{react-icons,lucide-react,react,react-dom,react-syntax-highlighter,shiki}/**/*",
+    "!**/node_modules/{@pierre,@shikijs,@xterm}/*/**/*",
+    // Keep native binaries and loaders. Compilation sources are build inputs.
+    "!**/node_modules/{better-sqlite3,node-pty}/{deps,src}/**/*",
+  ],
   mac: {
     identity: null,
     icon: "resources/icon.icns",
