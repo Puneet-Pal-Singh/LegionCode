@@ -32,7 +32,13 @@ async function loadPty() {
   return import("node-pty");
 }
 
-function terminalArguments({ agent, model }: TerminalOpen): string[] {
+function terminalArguments({ agent, model, setup }: TerminalOpen): string[] {
+  if (setup) {
+    if (agent === "claude" || agent === "opencode") return ["auth", "login"];
+    if (agent === "codex") return ["login"];
+    if (agent === "antigravity") return []; // agy starts the interactive Google sign-in flow.
+    throw new Error("Unknown sign-in method");
+  }
   if (!agent) return ["-l"];
   // An update dialog can take focus after a handoff was inserted. Suppress
   // that startup question for this interactive invocation only.

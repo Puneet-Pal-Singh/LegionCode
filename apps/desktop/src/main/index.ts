@@ -99,8 +99,8 @@ const localAppServer = new LocalAppServerSupervisor(
 const browser = new DesktopBrowserHost();
 const terminals = new DesktopTerminalTransport((request, port) => {
   const kind = request.agent;
-  const profile = kind ? interactiveProfile(kind, true) : undefined;
-  if (profile && !profile.enabled) throw new Error("This local agent is disabled");
+  const profile = kind ? interactiveProfile(kind, !request.setup) : undefined;
+  if (profile && !profile.enabled && !request.setup) throw new Error("This local agent is disabled");
   localAppServer.connectTerminal({
     request,
     profile: profile && { binary: profile.binary, codexHome: profile.codexHome, grant: profile.grant, geminiHome: profile.geminiHome },

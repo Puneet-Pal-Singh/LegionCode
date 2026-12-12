@@ -122,7 +122,7 @@ export function DesktopTerminalPanel({ workspace, label, agent, launch }: { laun
       if (started) return;
       started = true;
       void window.desktop.terminal({
-        operation: "open", id, workspaceId, grantedAt, agent: agent?.kind, model: agent?.model, cols: terminal.cols, rows: terminal.rows,
+        operation: "open", id, workspaceId, grantedAt, agent: agent?.kind, setup: agent?.setup, model: agent?.model, cols: terminal.cols, rows: terminal.rows,
       }).catch(showUnavailable);
     };
     const sendSize = ({ cols, rows }: { cols: number; rows: number }) => {
