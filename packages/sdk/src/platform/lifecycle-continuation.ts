@@ -135,26 +135,8 @@ export async function* followLifecycleEvents(
   );
 
   const replayStarted = performance.now();
-  let terminal = false;
-  for await (const event of replayPaged(input, state)) {
-    yield event;
-    if (isTerminalLifecycleEventType(event.type)) {
-      terminal = true;
-    }
-  }
-
-  if (terminal) {
-    input.options?.onLifecycleContinuationStatus?.("following");
-    return;
-  }
-
-  yield* pollLiveEvents(input, state, replayStarted);
-}
-
-async function* replayPaged(
-  input: LifecycleContinuationInput,
-  state: ReturnType<typeof createLifecycleOrderingState>,
-): AsyncIterable<LifecycleEvent> {
+  // Yield directly from the validated page. A second async iterator
+  // would add a promise round trip for every saved event on thread open.
   input.options?.onLifecycleContinuationStatus?.("replaying");
   const limit = input.request.replayLimit;
   while (true) {
@@ -170,8 +152,13 @@ async function* replayPaged(
       yield event;
       if (isTerminalLifecycleEventType(event.type)) terminal = true;
     }
-    if (terminal || page.nextSequence === null) return;
+    if (terminal) {
+      input.options?.onLifecycleContinuationStatus?.("following");
+      return;
+    }
+    if (page.nextSequence === null) break;
   }
+  yield* pollLiveEvents(input, state, replayStarted);
 }
 
 async function* pollLiveEvents(
@@ -183,16 +170,19 @@ async function* pollLiveEvents(
   input.options?.onLifecycleContinuationStatus?.("following");
   let interval = FIRST_POLL_INTERVAL_MS;
   let started = replayStarted;
+  let firstRead = true;
   while (!input.options?.signal?.aborted) {
     // Count successful reads and rendering against the polling interval.
     // Keep reads sequential, and always give a slow server the full retry delay.
     if (interval > 0) {
       const pause = attempt > 0 || interval >= DEFAULT_POLL_INTERVAL_MS ? interval
-        : Math.max(MIN_POLL_PAUSE_MS, interval - (performance.now() - started));
-      await delay(pause, input.options?.signal);
+        : Math.max(firstRead ? 0 : MIN_POLL_PAUSE_MS, interval - (performance.now() - started));
+      // A slower history replay already consumed the first poll budget.
+      if (pause > 0) await delay(pause, input.options?.signal);
     }
     if (input.options?.signal?.aborted) return;
     try {
+      firstRead = false;
       started = performance.now();
       const response = await input.replay(
         {
