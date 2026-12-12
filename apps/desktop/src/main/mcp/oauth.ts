@@ -113,5 +113,7 @@ export async function refresh(current: Grant, signal: AbortSignal): Promise<Gran
     refreshToken: current.refresh, fetchFn: oauthFetch(issuer.origin, signal),
   });
   signal.throwIfAborted();
-  return grant.parse({ ...current, ...credentials(tokens) });
+  const next = credentials(tokens);
+  // A provider can renew access without rotating its refresh token.
+  return grant.parse({ ...current, ...next, refresh: next.refresh ?? current.refresh });
 }
