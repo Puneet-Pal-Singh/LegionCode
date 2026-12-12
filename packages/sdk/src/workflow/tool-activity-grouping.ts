@@ -469,6 +469,14 @@ function compactActivityTitle(value: string | null | undefined): string | null {
 
 function structuredToolActivityTitle(item: WorkflowItem): string | null {
   const active = item.status === "active";
+  if (item.toolFamily === "web" && item.toolName === "web_search") {
+    const action = active
+      ? "Searching the web"
+      : item.status === "completed"
+        ? "Searched the web"
+        : "Web search";
+    return item.inputSummary ? `${action} for “${item.inputSummary}”` : action;
+  }
   const inputTarget = stripToolActionPrefix(item.inputSummary);
   const displayTarget = stripToolActionPrefix(item.safeSummary ?? item.detail);
   const toolTarget = stripToolActionPrefix(humanizeToolName(item.toolName));
