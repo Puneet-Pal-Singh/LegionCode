@@ -30,7 +30,9 @@ Once approved, follow [Your first task](https://legioncode.dev/docs/quickstart/)
 
 ### Settings
 
-Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for separate agent connections. On Desktop, expand **Models** in the agent tab to manage its composer list. Open **Advanced** to choose a Codex or OpenCode executable or find the active Codex configuration file.
+Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. In a cloud workspace, select a saved account and choose **Connect to workspace**.
+
+On Desktop, open **Coding agents → Codex** and choose **ChatGPT** or **CLI**. Both use the same local profile. After signing in with ChatGPT, choose **Connect to project** to use that account in the current project. The Codex tab shows the executable and configuration file, with model controls under **Advanced**. The OpenCode tab shows **Models** directly and keeps the executable under **Advanced**.
 
 Use **Cloud account** for GitHub access and repository picker preferences. In a selected cloud project, **Environments → Edit project** changes the name and starting branch for future tasks. **Git & worktrees** includes draft defaults and, on Desktop, controls for switching between linked worktrees.
 
