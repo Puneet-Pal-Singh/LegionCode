@@ -25,6 +25,7 @@ export interface NativeTitleExecution {
   readonly signal: AbortSignal;
 }
 interface NativeHostedTitleScope extends HostedThreadTitleScope {
+  readonly previewTitle?: string;
   readonly nativeExecution?: NativeTitleExecution;
   readonly nativeProviderCredentials?: NativeProviderCredentialContext;
 }
