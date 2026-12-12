@@ -13,6 +13,8 @@ import { PlatformClientOperationError } from "./errors.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const ACTIVE_POLL_INTERVAL_MS = 150;
+const FIRST_POLL_INTERVAL_MS = 75;
+const MIN_POLL_PAUSE_MS = 40;
 const MAX_RETRY_DELAY_MS = 2_000;
 const NON_RETRYABLE_LIFECYCLE_ERROR_CODES = new Set([
   "ABORTED",
@@ -132,6 +134,7 @@ export async function* followLifecycleEvents(
     input.options?.expectedLifecycleAttempt,
   );
 
+  const replayStarted = performance.now();
   let terminal = false;
   for await (const event of replayPaged(input, state)) {
     yield event;
@@ -145,7 +148,7 @@ export async function* followLifecycleEvents(
     return;
   }
 
-  yield* pollLiveEvents(input, state);
+  yield* pollLiveEvents(input, state, replayStarted);
 }
 
 async function* replayPaged(
@@ -174,14 +177,23 @@ async function* replayPaged(
 async function* pollLiveEvents(
   input: LifecycleContinuationInput,
   state: ReturnType<typeof createLifecycleOrderingState>,
+  replayStarted: number,
 ): AsyncIterable<LifecycleEvent> {
   let attempt = 0;
   input.options?.onLifecycleContinuationStatus?.("following");
-  let interval = ACTIVE_POLL_INTERVAL_MS;
+  let interval = FIRST_POLL_INTERVAL_MS;
+  let started = replayStarted;
   while (!input.options?.signal?.aborted) {
-    if (interval > 0) await delay(interval, input.options?.signal);
+    // Count successful reads and rendering against the polling interval.
+    // Keep reads sequential, and always give a slow server the full retry delay.
+    if (interval > 0) {
+      const pause = attempt > 0 || interval >= DEFAULT_POLL_INTERVAL_MS ? interval
+        : Math.max(MIN_POLL_PAUSE_MS, interval - (performance.now() - started));
+      await delay(pause, input.options?.signal);
+    }
     if (input.options?.signal?.aborted) return;
     try {
+      started = performance.now();
       const response = await input.replay(
         {
           turnId: input.request.turnId,
