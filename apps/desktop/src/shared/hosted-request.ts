@@ -36,7 +36,7 @@ export function isCancelableHostedRequest(method: AppServerRequest["method"]): b
     method === "session/workspaceContext" || method === "session/pullRequests" ||
     method === "turn/scope" || method === "turn/lifecycleEvents" ||
     method === "turn/lifecycleEventChunk" || method === "media/readImage" ||
-    method === "thread/input/list";
+    method === "thread/input/list" || method === "git/status" || method === "git/diff";
 }
 
 const AcknowledgementIdSchema = z.string().max(256).nullable();

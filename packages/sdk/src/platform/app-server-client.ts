@@ -260,8 +260,8 @@ export type AppServerClient = {
   readCheckoutFile(params: z.input<typeof CheckoutReadParamsSchema>): Promise<CheckoutReadFileResult>;
   listGitComparisonRefs(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]):
     Promise<LocalWorkspaceGitComparisonRefsResult>;
-  getGitStatus(params: Extract<AppServerRequest, { method: "git/status" }>['params']): Promise<GitStatusResponse>;
-  getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params']): Promise<DiffContent>;
+  getGitStatus(params: Extract<AppServerRequest, { method: "git/status" }>['params'], signal?: AbortSignal): Promise<GitStatusResponse>;
+  getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params'], signal?: AbortSignal): Promise<DiffContent>;
   stageGitFiles(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
   commitTurnArtifact(params: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
   commitGitChanges(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
@@ -583,12 +583,12 @@ export function createAppServerClient(
     listGitComparisonRefs: (params) => request(options, {
       method: "git/comparisonRefs", params,
     }, AppServerResultSchemas["git/comparisonRefs"]),
-    getGitStatus: (params) => request(options, {
+    getGitStatus: (params, signal) => request(options, {
       method: "git/status", params,
-    }, AppServerResultSchemas["git/status"]),
-    getGitDiff: (params) => request(options, {
+    }, AppServerResultSchemas["git/status"], signal),
+    getGitDiff: (params, signal) => request(options, {
       method: "git/diff", params,
-    }, AppServerResultSchemas["git/diff"]),
+    }, AppServerResultSchemas["git/diff"], signal),
     stageGitFiles: (params) => requestGitMutation(options, {
       method: "git/stage", params,
     }, AppServerResultSchemas["git/stage"]),
