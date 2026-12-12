@@ -17,7 +17,7 @@ export function buildThreadTitlePreview(prompt: string): string {
   );
   if (title.length <= MAX_PREVIEW_CHARACTERS) return title;
 
-  const firstSentence = title.match(/^(.+?)[.!?。！？](?:\s|$)/u)?.[1];
+  const firstSentence = title.match(/^(.+?)(?:[.!?](?:\s|$)|[。！？])/u)?.[1];
   if (firstSentence && firstSentence.length <= MAX_PREVIEW_CHARACTERS)
     return firstSentence;
 
@@ -27,7 +27,8 @@ export function buildThreadTitlePreview(prompt: string): string {
     excerpt += segment;
   }
   const boundary = excerpt.lastIndexOf(" ");
-  if (boundary > 0 && title[excerpt.length] !== " ")
+  // Keep a recognizable part of a long identifier instead of just "Fix…".
+  if (boundary >= MAX_PREVIEW_CHARACTERS / 2 && title[excerpt.length] !== " ")
     excerpt = excerpt.slice(0, boundary);
   const phrase = excerpt
     .trimEnd()
@@ -58,22 +59,38 @@ function composerText(prompt: string): string {
   if (text.startsWith(reviewHeading + "# Request 1\n")) {
     text = text
       .slice(reviewHeading.length)
-      .replace(
-        /^# Request \d+\nFile: (.+)\nLine: \d+.*\n(?:Line preview: .*\n)?Comment: (.*)$/gmu,
-        (_, path: string, note: string) => {
-          const file = fileBasename(path).trim();
-          return file ? `${note.replace(/\.$/u, "")} (${file}).` : note;
-        },
-      )
-      .replace(/^Additional instructions:\n/mu, "");
+      .split(/\n\n(?=# Request \d+\n|Additional instructions:\n)/u)
+      .map(reviewText)
+      .join("\n");
   }
   if (!text.includes("Browser annotation\n")) return text;
-  return text
+  const changes = new Set<string>();
+  const notes = text
     .replace(
-      /^Browser annotation\n(?:.*\n){1,2}Viewport region \(% x, y, width, height\): .*$/gmu,
-      "",
+      /^Browser annotation\n(?:.*\n){1,2}Viewport region \(% x, y, width, height\): .*((?:\n(?:font-family|font-size|font-weight|line-height|color|background-color|opacity|border-radius|border-color|border-width|width|height|padding|margin|gap): .*)*)$/gmu,
+      (_, styles: string) => {
+        for (const match of styles.matchAll(/^([a-z-]+): /gmu))
+          changes.add(match[1]!.replaceAll("-", " "));
+        return "";
+      },
     )
-    .replace(/^Drawn paths \(% x,y, origin top-left\)(?:\n[\d, ]+)+/gmu, "");
+    .replace(/^Drawn paths \(% x,y, origin top-left\)(?:\n[\d, ]+)+/gmu, "")
+    .trim();
+  if (notes) return notes;
+  return changes.size
+    ? `Update ${[...changes].join(", ")}`
+    : "Review browser annotation";
+}
+
+function reviewText(section: string): string {
+  const match =
+    /^# Request \d+\nFile: (.+)\nLine: \d+.*\n(?:Line preview: .*\n)?Comment: ([\s\S]*)$/u.exec(
+      section,
+    );
+  if (!match) return section.replace(/^Additional instructions:\n/u, "");
+  const file = fileBasename(match[1]!).trim();
+  const note = match[2]!.trim();
+  return file ? `${note.replace(/\.$/u, "")} (${file}).` : note;
 }
 
 /** Both the sidebar and the title model see only the sanitized request. */
