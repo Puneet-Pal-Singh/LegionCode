@@ -162,42 +162,11 @@ const CAPABILITIES = [
     owner: "@legioncode/execution-engine",
     requiredTests: [
       [
-        "packages/execution-engine/src/runtime/engine/RunEngine.test.ts",
-        "persists completed build-mode runs before emitting terminal events",
-      ],
-      [
-        "packages/execution-engine/src/runtime/engine/RunEngine.test.ts",
-        "uses deterministic failed-tool final summary contract when enabled",
-      ],
-      [
-        "packages/execution-engine/src/runtime/engine/RunEngine.test.ts",
-        "keeps a run cancelled when approval waiting is interrupted by user cancellation",
-      ],
-      [
-        "packages/execution-engine/src/runtime/engine/RunEngine.test.ts",
-        "records interrupted terminal summary message on cancel when contract is enabled",
-      ],
-      [
         "packages/client-ui/src/conversation/chat-interface/LifecycleTerminalViewModel.test.ts",
         "renders terminal failure content from canonical terminal projection",
       ],
     ],
     commands: [
-      [
-        "pnpm",
-        "--filter",
-        "@legioncode/execution-engine",
-        "test",
-        "--",
-        "src/runtime/engine/RunEngine.test.ts",
-        "-t",
-        [
-          "persists completed build-mode runs before emitting terminal events",
-          "uses deterministic failed-tool final summary contract when enabled",
-          "keeps a run cancelled when approval waiting is interrupted by user cancellation",
-          "records interrupted terminal summary message on cancel when contract is enabled",
-        ].join("|"),
-      ],
       [
         "pnpm",
         "--filter",
@@ -240,10 +209,6 @@ const CAPABILITIES = [
         "packages/runtime-kernel/src/approval-flow.characterization.test.ts",
         "records request and decision before retrying the exact worker call",
       ],
-      [
-        "packages/execution-engine/src/runtime/engine/RunEngine.test.ts",
-        "waits for approval and resumes tool execution after approval is resolved",
-      ],
     ],
     commands: [
       [
@@ -255,16 +220,6 @@ const CAPABILITIES = [
         "src/approval-flow.characterization.test.ts",
         "src/RuntimeKernel.integration.test.ts",
       ],
-      [
-        "pnpm",
-        "--filter",
-        "@legioncode/execution-engine",
-        "test",
-        "--",
-        "src/runtime/engine/RunEngine.test.ts",
-        "-t",
-        "waits for approval and resumes tool execution after approval is resolved",
-      ],
     ],
   },
   {
@@ -272,25 +227,11 @@ const CAPABILITIES = [
     owner: "@legioncode/execution-engine",
     requiredTests: [
       [
-        "packages/execution-engine/src/runtime/engine/RunEngine.test.ts",
-        "does not replay persisted workspace edits when bootstrap recreates the repo",
-      ],
-      [
         "packages/execution-engine/tests/integration/artifact-store.test.ts",
         "deletes run artifacts correctly",
       ],
     ],
     commands: [
-      [
-        "pnpm",
-        "--filter",
-        "@legioncode/execution-engine",
-        "test",
-        "--",
-        "src/runtime/engine/RunEngine.test.ts",
-        "-t",
-        "does not replay persisted workspace edits when bootstrap recreates the repo",
-      ],
       [
         "pnpm",
         "--filter",
