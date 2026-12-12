@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { z } from "zod";
 import { File, FileSpreadsheet, Globe, Image, Link2, Plus } from "lucide-react";
 import { FaGithub } from "react-icons/fa";
 import type { LifecycleProjection } from "@legioncode/sdk";
@@ -13,6 +14,16 @@ import type { EnvironmentSavedSources } from "./EnvironmentSummaryMenu.js";
 import { useSummaryContent } from "./SummaryContent.js";
 import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, SummaryLoading } from "./SummaryRows.js";
 
+// Older workflow projections omit structured web results entirely.
+const sourceLink = z.object({
+  title: z.string().trim().max(240),
+  url: z.string().max(2048).url().refine((value) => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password;
+  }),
+});
+
 function collectActivity(entries: readonly ChatInterfaceEntry[]) {
   const links = new Map<string, string>();
   const outputs = new Map<string, LifecycleProjection>();
@@ -23,7 +34,11 @@ function collectActivity(entries: readonly ChatInterfaceEntry[]) {
     const { projection } = entry;
     if (projection.turnId !== entry.turnId) return;
     for (const item of projection.items) {
-      for (const result of item.webSearchResults ?? []) links.set(result.url, result.title);
+      if (!("webSearchResults" in item) || !Array.isArray(item.webSearchResults)) continue;
+      for (const result of item.webSearchResults) {
+        const link = sourceLink.safeParse(result);
+        if (link.success) links.set(link.data.url, link.data.title);
+      }
     }
     if (!projection.terminal || projection.workspaceSnapshotState !== "captured" ||
         projection.executionCapability === "conversation" || projection.turnDiff?.turnId !== projection.turnId) return;
