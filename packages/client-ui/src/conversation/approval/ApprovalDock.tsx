@@ -61,7 +61,7 @@ export function ApprovalDock({
             </p>
           ) : null}
           {command ? (
-            <pre className="mt-2 max-h-24 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono leading-relaxed text-zinc-300">
+            <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono leading-relaxed text-zinc-300">
               <code>{command}</code>
             </pre>
           ) : null}

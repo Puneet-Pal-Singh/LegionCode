@@ -1,3 +1,10 @@
+import { publicInstructions } from "./public-instructions";
+import { discoverAgentServers } from "./mcp/discovery";
+import { MCP_DISCOVERY } from "../shared/mcpDiscovery";
+import { ServerStore } from "./mcp/store";
+import { MCP_CONTENT, MCP_PICKER } from "../shared/mcp-content";
+import { WEB_MCP_LIST } from "../shared/web-mcp";
+import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
 import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
 import { LocalHooksCommandSchema } from "../shared/local-hooks";
@@ -80,6 +87,8 @@ const codexSignInReads = new Map<string, ReturnType<typeof readLocalCodexSignIn>
 let workspaceGrantTail = Promise.resolve();
 let hostedAccount: DesktopHostedAccount | null = null;
 let hostedAppServer: DesktopHostedAppServer | null = null;
+const browser = new DesktopBrowserHost();
+const mcp = new ServerStore();
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
   async (providerId, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
@@ -87,8 +96,9 @@ const localAppServer = new LocalAppServerSupervisor(
     captureRuntimeCredentialReference: async (providerId, signal) => providerCredentialStore?.captureRuntimeCredentialReference(providerId, signal) ?? null,
     acquireRuntimeCredential: async (reference, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(reference, signal) ?? null,
   },
+  mcp,
+  browser,
 );
-const browser = new DesktopBrowserHost();
 const terminals = new DesktopTerminalTransport((request, port) => localAppServer.connectTerminal(request, port));
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
@@ -286,6 +296,27 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
     Date.now() + 5 * 60 * 1_000,
   );
   return { selectionToken, displayName: basename(path) };
+});
+handleNativeInvoke(MCP_PICKER, (_event, request) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return mcp.picker(request);
+});
+handleNativeInvoke(MCP_CONTENT, (_event, request) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return mcp.content(request);
+});
+handleNativeInvoke(WEB_MCP_LIST, (event, discover) => browser.listWebMcp(event.sender.id, discover === true));
+handleNativeInvoke("desktop:public-instructions", (_event, url) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return publicInstructions(url);
+});
+handleNativeInvoke(MCP_DISCOVERY, () => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return discoverAgentServers();
+});
+handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return mcp.manage(command);
 });
 handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command)));
 handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind)));
@@ -629,6 +660,7 @@ localAppServer.subscribe((snapshot) => {
 });
 
 app.on("before-quit", (event) => {
+  mcp.close();
   if (isQuitting) return;
   event.preventDefault();
   if (!shutdownPromise) {

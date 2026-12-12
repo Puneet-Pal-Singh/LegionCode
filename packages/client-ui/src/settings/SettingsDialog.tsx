@@ -9,6 +9,7 @@ import {
 import {
   Anchor,
   Archive,
+  BookOpen,
   ArrowLeft,
   CheckCircle2,
   ChevronDown,
@@ -43,6 +44,8 @@ export type SettingsSection =
   | "agents"
   | "models"
   | "archived"
+  | "mcp"
+  | "skills"
   | "hooks";
 type SettingsPage = Exclude<SettingsSection, "agents">;
 
@@ -58,6 +61,8 @@ export interface SharedSettingsDialogProps {
   agentConnections?: ReactNode;
   composerSettings?: ReactNode;
   archivedContent?: ReactNode;
+  mcpContent?: ReactNode;
+  skillsContent?: ReactNode;
   hooksContent?: ReactNode;
   generalScopeDescription?: string;
 }
@@ -83,6 +88,8 @@ export function SharedSettingsDialog({
   agentConnections,
   composerSettings,
   archivedContent,
+  mcpContent,
+  skillsContent,
   hooksContent,
   generalScopeDescription,
 }: SharedSettingsDialogProps): React.ReactElement | null {
@@ -342,6 +349,8 @@ export function SharedSettingsDialog({
           <SettingsNavSection
             label="Coding"
             items={[
+              ...(mcpContent ? [{ id: "mcp" as const, label: "MCP servers", icon: <Plug size={16} /> }] : []),
+              ...(skillsContent ? [{ id: "skills" as const, label: "Skills", icon: <BookOpen size={16} /> }] : []),
               { id: "hooks", label: "Hooks", icon: <Anchor size={16} /> },
             ]}
             activeSection={activeSection}
@@ -367,6 +376,8 @@ export function SharedSettingsDialog({
                   ? "Providers"
                   : activeSection === "models"
                     ? "Models"
+                    : activeSection === "mcp" ? "MCP servers"
+                    : activeSection === "skills" ? "Skills"
                     : "Hooks"}
           </h2>
           {visibleError ? (
@@ -386,6 +397,8 @@ export function SharedSettingsDialog({
           ) : null}
 
           {activeSection === "archived" ? archivedContent : null}
+          {activeSection === "mcp" ? mcpContent : null}
+          {activeSection === "skills" ? skillsContent : null}
 
           {isProviderSection && (
             <SavedProviderAccess access={provider.savedProviderAccess} />

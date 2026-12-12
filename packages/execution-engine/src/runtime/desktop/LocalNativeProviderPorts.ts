@@ -1,5 +1,6 @@
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
 import type { LocalCapturedExecutionPorts } from "./LocalTurnExecutionCapability.js";
+import { buildProviderContextMessages, summarizeConversationForCompaction } from "../engine/NativeProviderContextMessages.js";
 import type { CoreMessage, CoreTool } from "ai";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
 import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
@@ -22,6 +23,7 @@ import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 export function createLocalNativeProviderPorts(options: {
   readonly admission: TurnAdmission;
   readonly messages: CoreMessage[];
+  readonly skillContext?: string;
   readonly gateway: Pick<ILLMGateway, "generateText">;
   readonly signal: AbortSignal;
   readonly routing?: Pick<
@@ -76,6 +78,15 @@ export function createLocalNativeProviderPorts(options: {
       tools[id] = tool;
     }
   }
+  // Only the original user input is eligible for history and compaction.
+  // Send the reference as user-level data, including on retries after compaction.
+  const skills = options.skillContext;
+  const gateway: Pick<ILLMGateway, "generateText"> = skills ? {
+    generateText: request => options.gateway.generateText({
+      ...request,
+      messages: [{ role: "user", content: skills }, ...request.messages],
+    }),
+  } : options.gateway;
   const provider = new KernelAgenticProvider({
     runId: admission.run.id,
     conversationId: admission.run.threadId,
@@ -83,7 +94,7 @@ export function createLocalNativeProviderPorts(options: {
     input,
     messages: options.messages,
     tools,
-    llmGateway: options.gateway,
+    llmGateway: gateway,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
     maxSteps: getAgenticLoopMaxSteps(options.metadata),
@@ -95,6 +106,7 @@ export function createLocalNativeProviderPorts(options: {
       input,
       provider.readContextMessages.bind(provider),
       tools,
+      skills ? Math.ceil((skills.length + 16) / 4) : 0,
     ),
     contextCompaction: createNativeContextCompaction(
       input,
@@ -102,4 +114,17 @@ export function createLocalNativeProviderPorts(options: {
       provider.readTaskContextProjection.bind(provider),
     ),
   };
+}
+
+// The last message is always the newly admitted user request.
+export function applyContextAction(messages: CoreMessage[], action: "clear" | "compact", prompt: string) {
+  if (messages.length < 2) return messages;
+  if (action === "clear") return messages.slice(-1);
+  const activeTaskStartIndex = messages.length - 1;
+  const compactedContext = summarizeConversationForCompaction(messages, prompt, activeTaskStartIndex);
+  // Prior turns may already contain a summary. Replace it on re-compaction
+  // and keep the excerpt at user authority.
+  return buildProviderContextMessages({ messages, compactedContext, activeTaskStartIndex }).map(
+    (message): CoreMessage => message.role === "system" ? { role: "user", content: message.content } : message,
+  );
 }

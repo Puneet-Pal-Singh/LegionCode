@@ -1,3 +1,4 @@
+import { mcpCallDefinition, type McpCall } from "./McpCallTool.js";
 import { webSearchDefinition, type WebSearchInput } from "./WebSearchTool.js";
 import {
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
@@ -67,6 +68,7 @@ export const ToolBackendCapabilitySchema = z.enum([
   "filesystem_write",
   "web_search",
   "single_executable_nofork",
+  "mcp",
   "shell",
   "git",
   "network",
@@ -449,6 +451,7 @@ export const CODING_TOOL_IDS = [
   "bash",
   "web_search",
   "run_executable",
+  "mcp_call",
   "git_stage",
   "git_commit",
   "git_push",
@@ -485,6 +488,7 @@ export type CodingToolInputByName = {
   apply_patch: z.infer<typeof APPLY_PATCH_TOOL_INPUT_SCHEMA>;
   format_file: z.infer<typeof FORMAT_FILE_TOOL_INPUT_SCHEMA>;
   bash: z.infer<typeof BASH_TOOL_INPUT_SCHEMA>;
+  mcp_call: McpCall;
   web_search: WebSearchInput;
   run_executable: z.infer<typeof RUN_EXECUTABLE_TOOL_INPUT_SCHEMA>;
   git_stage: z.infer<typeof GIT_STAGE_TOOL_INPUT_SCHEMA>;
@@ -978,6 +982,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     evidenceKinds: ["file_edit"],
     route: { plugin: "filesystem", action: "format_file" },
   }),
+  createRoutedToolDefinition(mcpCallDefinition),
   createRoutedToolDefinition(webSearchDefinition),
   createRoutedToolDefinition(RUN_EXECUTABLE_TOOL_DEFINITION),
   createRoutedToolDefinition({

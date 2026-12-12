@@ -1,3 +1,4 @@
+import { LocalMcpWorker, localMcpScope, scopeMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { LocalWebSearchWorker } from "@legioncode/execution-engine/runtime/desktop/LocalWebSearchWorker";
 import type { WebSearchPort } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
@@ -5,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
   TurnAdmissionSchema,
+  LocalTurnConfigurationSchema,
   TurnWorkspaceSnapshotSchema,
   type TurnAdmission,
 } from "@repo/platform-protocol";
@@ -59,6 +61,7 @@ export interface LocalCapturedReservedLease {
 }
 
 export interface LocalCapturedExecutionOptions {
+  readonly mcp?: LocalMcpPort;
   readonly webSearch?: WebSearchPort;
   readonly persistence: Pick<
     LocalPersistence,
@@ -289,13 +292,28 @@ export function createLocalCapturedExecutionCapability(
         const git = await options.createCaptureGitService(lease, binding, activeSignal);
         await assertActive();
         const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
+        const selection = admission.userMessage.type === "user_message"
+          ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools
+          : [];
+        const catalog = options.mcp && selection?.length !== 0
+          ? scopeMcpCatalog(await options.mcp.catalog(localMcpScope(admission.run), activeSignal, selection).catch(() => []), selection)
+          : [];
+        await assertActive();
+        const mcp = options.mcp && catalog.length ? new LocalMcpWorker(
+          options.mcp, catalog, { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          () => assertMutationReady(attempt), activeSignal,
+        ) : undefined;
         const search = options.webSearch ? new LocalWebSearchWorker(
           { admission, lifecycleEvents: options.persistence.lifecycleEvents },
           () => assertMutationReady(attempt), activeSignal, options.webSearch,
         ) : undefined;
-        const availableToolIds = search ? [...builtins, "web_search"] as const : builtins;
-        const backendCapabilities = search ? [...capabilities, "web_search", "network"] as const : capabilities;
-        const otherWorkers = [reader, files, executable, gitReads, ...(search ? [search] : [])];
+        const availableToolIds = [
+          ...builtins, ...(mcp ? ["mcp_call"] as const : []), ...(search ? ["web_search"] as const : []),
+        ] as const;
+        const backendCapabilities = [
+          ...capabilities, ...(mcp ? ["mcp"] as const : []), ...(search ? ["web_search", "network"] as const : []),
+        ] as const;
+        const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : []), ...(search ? [search] : [])];
         const worker: LocalQuiescentWorker = {
           // The existing executor's tracked wrapper forwards provider results;
           // these adapters never add a second tracker or lifecycle producer.
@@ -312,6 +330,9 @@ export function createLocalCapturedExecutionCapability(
               case "write_file":
               case "edit_file":
                 return files.executeTool(tool);
+              case "mcp_call":
+                if (!mcp) return Promise.reject(new Error("MCP is unavailable"));
+                return mcp.executeTool(tool);
               case "web_search":
                 if (!search) return Promise.reject(new Error("Web search unavailable"));
                 return search.executeTool(tool);
@@ -352,6 +373,9 @@ export function createLocalCapturedExecutionCapability(
               throw new Error(
                 "Canonical captured tool definition is unavailable",
               );
+            if (id === "mcp_call" && mcp) {
+              return [id, { ...tool, description: ("description" in tool ? tool.description : "") + "\n" + mcp.describe() }];
+            }
             return [id, tool];
           }),
         );

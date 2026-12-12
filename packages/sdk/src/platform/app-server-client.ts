@@ -10,6 +10,7 @@ import type { DiffContent, GitBranchMutationResult, GitMutationErrorCode, GitMut
 import type { BYOKCredential, BYOKCredentialConnectRequest, BYOKCredentialUpdateRequest, BYOKCredentialValidateRequest, BYOKCredentialValidateResponse } from "@repo/shared-types";
 import {
   LocalWorkspaceListFilesParamsSchema,
+  LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult,
   LocalWorkspaceFileMentionsParamsSchema,
   type LocalWorkspaceFileMentionsParams,
   type LocalWorkspaceFileMentionsResult,
@@ -275,6 +276,7 @@ export type AppServerClient = {
   getRepositoryTree(params: RepositoryTreeRequest): Promise<RepositoryTreeResponse>;
   getRepositoryContents(params: RepositoryContentsRequest): Promise<RepositoryContentsResult>;
   listWorkspaceFiles(params: LocalWorkspaceListFilesParams): Promise<LocalWorkspaceListFilesResult>;
+  workspaceSkills(params: LocalSkillsParams): Promise<LocalSkillsResult>;
   listWorkspaceFileMentions(params: LocalWorkspaceFileMentionsParams): Promise<LocalWorkspaceFileMentionsResult>;
   readChatImageChunk(params: ChatImageReadParams): Promise<ChatImageReadResult>;
   readWorkspaceFile(params: LocalWorkspaceReadFileParams): Promise<CheckoutReadFileResult>;
@@ -340,6 +342,9 @@ export function createAppServerClient(
     getHarnessModels: (params) => request(options, { method: "harness/models", params: HarnessModelsRequestSchema.parse(params) }, AppServerResultSchemas["harness/models"]),
     readHarnessSelection: (params) => request(options, { method: "harness/selection/read", params: HarnessSelectionReadRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/read"]),
     selectHarness: (params) => request(options, { method: "harness/selection/select", params: HarnessSelectRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/select"]),
+    workspaceSkills: (params) => request(options, {
+      method: "workspace/skills", params: LocalSkillsParamsSchema.parse(params),
+    }, AppServerResultSchemas["workspace/skills"]),
     listWorkspaceFileMentions: (params) => request(options, {
       method: "workspace/fileMentions", params: LocalWorkspaceFileMentionsParamsSchema.parse(params),
     }, AppServerResultSchemas["workspace/fileMentions"]),

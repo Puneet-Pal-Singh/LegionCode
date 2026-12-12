@@ -25,6 +25,7 @@ import {
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
+import { MCP_CALL_SIZE_HINT } from "../tools/McpCallTool.js";
 import type { RiskyActionCategory } from "@repo/shared-types";
 import { WEB_SEARCH_ENDPOINT } from "../tools/WebSearchTool.js";
 
@@ -149,7 +150,9 @@ function resolveRegisteredToolCall(
   if (!parsedInput.success) {
     return reject(
       "invalid_tool_input",
-      `Input for tool "${definition.id}" does not match its registered schema.`,
+      definition.id === "mcp_call" && parsedInput.error.issues.some(issue => issue.message === MCP_CALL_SIZE_HINT)
+        ? MCP_CALL_SIZE_HINT
+        : `Input for tool "${definition.id}" does not match its registered schema.`,
     );
   }
   return {
@@ -171,6 +174,7 @@ function resolveRegisteredToolCall(
 function resolveWorkflowFamily(
   definition: ToolDefinition,
 ): LifecycleToolFamily {
+  if (definition.id === "mcp_call") return "mcp";
   if (definition.id === "web_search") return "web";
   if (definition.evidenceKinds.includes("file_edit")) return "edit";
   if (definition.evidenceKinds.includes("file_search")) return "search";
@@ -196,6 +200,9 @@ function buildSafeInputSummary(
   }
   const family = resolveWorkflowFamily(definition);
   const record = input as Record<string, unknown>;
+  if (definition.id === "mcp_call") {
+    return { inputSummary: `${record.server} / ${record.tool}` };
+  }
   if (definition.id === "web_search") return { inputSummary: String(record.query) };
   if (definition.id === "run_executable") {
     return {
@@ -279,6 +286,7 @@ function mapAskDecision(
 }
 
 function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (definition.id === "mcp_call") return `${prompt}\n${JSON.stringify(input)}`;
   if (definition.id === "web_search") {
     return `Send this search query to Exa (${new URL(WEB_SEARCH_ENDPOINT).hostname})?\n${JSON.stringify(input.query)}`;
   }
@@ -288,7 +296,7 @@ function approvalQuestion(definition: ToolDefinition, input: Record<string, unkn
 function resolveApprovalCategory(
   definition: ToolDefinition,
 ): RiskyActionCategory | undefined {
-  if (definition.id === "run_executable") return "outside_workspace";
+  if (definition.id === "mcp_call" || definition.id === "run_executable") return "outside_workspace";
   switch (definition.permissionMetadata.domain) {
     case "command":
       return "shell_command";

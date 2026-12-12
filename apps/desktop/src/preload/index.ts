@@ -1,3 +1,7 @@
+import { agentDiscovery, MCP_DISCOVERY } from "../shared/mcpDiscovery";
+import { MCP_CONTENT, contentRequest, contentReply, MCP_PICKER, pickerRequest, pickerReply } from "../shared/mcp-content";
+import { WEB_MCP_LIST, webPages } from "../shared/web-mcp";
+import { MCP_CHANNEL, command as mcpCommand, reply as mcpReply } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "../shared/local-provider-profile";
 import { ENTIRE_CHANNEL, EntireCommandSchema, EntireStatusSchema } from "../shared/entire-connector";
 import { BrowserElementSchema } from "../shared/browser-annotation";
@@ -185,6 +189,12 @@ const desktopApi: DesktopApi = {
   },
   localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
   localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL, CatalogKind.parse(kind))),
+  mcpPicker: async request => pickerReply.parse(await ipcRenderer.invoke(MCP_PICKER, pickerRequest.parse(request))),
+  mcpContent: async request => contentReply.parse(await ipcRenderer.invoke(MCP_CONTENT, contentRequest.parse(request))),
+  listWebMcp: async discover => webPages.parse(await ipcRenderer.invoke(WEB_MCP_LIST, discover === true)),
+  publicInstructions: url => ipcRenderer.invoke("desktop:public-instructions", url),
+  discoverMcp: async () => agentDiscovery.parse(await ipcRenderer.invoke(MCP_DISCOVERY)),
+  manageMcp: async command => mcpReply.parse(await ipcRenderer.invoke(MCP_CHANNEL, mcpCommand.parse(command))),
   listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
     .max(InstalledDesktopHarnessSchema.options.length)
     .parse(await ipcRenderer.invoke(INSTALLED_HARNESSES_CHANNEL)),
