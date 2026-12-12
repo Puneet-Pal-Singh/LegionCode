@@ -1434,9 +1434,17 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
 .lp-row p, .lp-status p { margin-top: .2rem; }
 .lp-control, .lp-toolbar, .lp-control form { display: flex; align-items: center; gap: .5rem; min-width: 0; }
 .lp-control { max-width: 55%; justify-content: flex-end; }
-.lp-control code, .lp-path { overflow-wrap: anywhere; }
-.local-provider-profile input, .lp-path { background: #111113; border: 1px solid #353538; border-radius: .45rem; padding: .35rem .6rem; min-width: 0; max-width: 100%; }
-.lp-path { text-align: left; width: 13rem; }
+.lp-control code { overflow-wrap: anywhere; }
+.local-provider-profile input { background: #111113; border: 1px solid #353538; border-radius: .45rem; padding: .35rem .6rem; min-width: 0; max-width: 100%; }
+.lp-path-row { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; margin: .7rem 0; }
+.lp-path-row code { flex: 1 1 16rem; padding: .55rem .8rem; border: 1px solid var(--stroke); border-radius: 7px; overflow-wrap: anywhere; background: var(--panel); }
+.lp-advanced { margin-top: 1rem; border-block: 1px solid var(--stroke); }
+.lp-advanced > summary { cursor: pointer; font-size: 1rem; padding-block: 1rem; font-weight: 550; }
+.lc-agent-panel .local-provider-profile { font-size: 1rem; }
+.lc-agent-panel .lp-section, .lc-agent-panel .lp-status { padding-inline: 0; }
+.lc-agent-panel fieldset > .lp-row { margin-inline: 0; }
+.lc-agent-panel .lp-row { padding-block: 1.15rem; border-color: var(--stroke); }
+.lc-agent-panel .lp-button { padding: .4rem .8rem; }
 .lc-provider-connections :is(button,input,select,summary):focus-visible { outline: 1px solid white; outline-offset: 1px; }
 .local-provider-profile button:disabled { opacity: .45; }
 .lp-button, .lp-toolbar button { display: inline-flex; align-items: center; justify-content: center; gap: .3rem; }

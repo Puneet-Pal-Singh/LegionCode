@@ -25,7 +25,11 @@ export const CatalogResult = z.object({
   error: z.string().nullable(),
 });
 const ids = z.array(modelId).max(20000);
-const path = z.string().trim().max(4096);
+const path = z
+  .string()
+  .trim()
+  .max(4096)
+  .refine((value) => !value.includes("\0"), "Invalid path.");
 export const LocalProfilePreferences = z
   .object({
     label: z.string().trim().min(1).max(80),
@@ -59,7 +63,9 @@ export const defaultPreferences: LocalProfilePreferences = {
 };
 const variableName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
 export const ProfileCommand = z.discriminatedUnion("action", [
-  z.object({ action: z.enum(["read", "chooseBinary"]) }),
+  z
+    .object({ action: z.enum(["read", "chooseBinary", "revealCodexConfig"]) })
+    .strict(),
   z.object({ action: z.literal("setPassword"), value: z.string().max(4096) }),
   z.object({
     action: z.literal("update"),
@@ -75,6 +81,13 @@ export const ProfileCommand = z.discriminatedUnion("action", [
 ]);
 export type ProfileCommand = z.infer<typeof ProfileCommand>;
 export const ProfileSnapshot = z.object({
+  binaryPath: z.string().nullable(),
+  config: z
+    .object({
+      path: z.string(),
+      state: z.enum(["available", "missing", "unavailable"]),
+    })
+    .optional(),
   passwordSet: z.boolean(),
   prefs: LocalProfilePreferences,
   variables: z.array(variableName),

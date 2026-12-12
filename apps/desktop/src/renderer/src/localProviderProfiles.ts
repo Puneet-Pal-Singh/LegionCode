@@ -85,6 +85,13 @@ export async function changeProfile(
   command: ProfileCommand,
 ) {
   const profile = await window.desktop.localProviderProfile(kind, command);
+  if (command.action === "revealCodexConfig") {
+    // A Finder action only rechecks the file. Keep any catalog read in flight.
+    const current = entries[kind]?.profile;
+    if (current && current.config?.path === profile.config?.path)
+      update(kind, { profile: { ...current, config: profile.config } });
+    return;
+  }
   ++generations[kind];
   update(kind, { profile, loading: false });
   if (

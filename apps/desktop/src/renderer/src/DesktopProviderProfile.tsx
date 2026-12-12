@@ -1,4 +1,4 @@
-import { Plus, RefreshCw, X } from "lucide-react";
+import { FolderOpen, Plus, RefreshCw, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import type {
   CatalogKind,
@@ -44,7 +44,7 @@ function Field({
   label: string;
   value: string;
   placeholder?: string;
-  save(value: string): void;
+  save(value: string): Promise<boolean>;
 }) {
   return (
     <input
@@ -53,13 +53,16 @@ function Field({
       defaultValue={value}
       placeholder={placeholder}
       maxLength={4096}
-      onBlur={(e) => {
-        const next = e.currentTarget.value.trim();
-        if (next !== value) save(next);
+      onBlur={async (e) => {
+        const input = e.currentTarget;
+        const next = input.value.trim();
+        if (next === value || !(await save(next))) input.value = value;
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") e.currentTarget.blur();
         if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
           e.currentTarget.value = value;
           e.currentTarget.blur();
         }
@@ -140,9 +143,8 @@ export function DesktopProviderProfile({
       setBusy(false);
     }
   }
-  const save = (changes: Partial<LocalProfilePreferences>) => {
-    void command({ action: "update", changes });
-  };
+  const save = (changes: Partial<LocalProfilePreferences>) =>
+    command({ action: "update", changes });
   if (!profile || !prefs)
     return (
       <p className="p-5 text-sm text-zinc-400">
@@ -159,7 +161,7 @@ export function DesktopProviderProfile({
     <div className="local-provider-profile">
       <div className="lp-status">
         <div>
-          <h4>Status</h4>
+          <h4>Connection status</h4>
           <p role="status">
             {!prefs.enabled
               ? "Disabled"
@@ -200,6 +202,32 @@ export function DesktopProviderProfile({
         </p>
       )}
       <fieldset disabled={busy}>
+        {codex && (
+          <Row label="Account" hint={catalog?.account?.label ?? account}>
+            <button
+              type="button"
+              className="lp-button"
+              onClick={async () => {
+                await command({ action: "login" });
+                setRevision((n) => n + 1);
+              }}
+            >
+              {signedIn ? "Change account" : "Sign in"}
+            </button>
+            {signedIn && (
+              <button
+                type="button"
+                className="lp-button"
+                onClick={async () => {
+                  await command({ action: "logout" });
+                  setRevision((n) => n + 1);
+                }}
+              >
+                Sign out
+              </button>
+            )}
+          </Row>
+        )}
         <Row label="Display name">
           <Field
             label="Display name"
@@ -249,241 +277,255 @@ export function DesktopProviderProfile({
             </span>
           </Row>
         )}
-        {codex && (
-          <section className="lp-section">
-            <h4>Setup</h4>
-            <Row label="Environment" hint="Computer that runs this CLI.">
-              <span>{profile.device}</span>
-            </Row>
-            <Row
-              label="Managed runtime"
-              hint={`LegionCode runtime v${codexPinnedRuntimeVersion}`}
-            >
-              <span>{preparation}</span>
-              {codexPinnedRuntimePlatforms.includes(`darwin-${arch}`) && (
-                <button
-                  type="button"
-                  className="lp-button"
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      const r = await window.desktop.prepareCodexRuntime();
-                      setPreparation(
-                        "version" in r ? "Verified" : "Unavailable",
-                      );
-                    } catch {
-                      setPreparation("Could not prepare runtime");
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  Prepare
-                </button>
-              )}
-            </Row>
-            <Row label="Account" hint={catalog?.account?.label ?? account}>
-              <button
-                type="button"
-                className="lp-button"
-                onClick={async () => {
-                  await command({ action: "login" });
-                  setRevision((n) => n + 1);
-                }}
-              >
-                {signedIn ? "Change account" : "Sign in"}
-              </button>
-              {signedIn && (
-                <button
-                  type="button"
-                  className="lp-button"
-                  onClick={async () => {
-                    await command({ action: "logout" });
-                    setRevision((n) => n + 1);
-                  }}
-                >
-                  Sign out
-                </button>
-              )}
-            </Row>
-          </section>
-        )}
         <section className="lp-section">
-          <h4>Runtime</h4>
-          <Row
-            label="Binary path"
-            hint="Executable used for local CLI discovery."
-          >
+          <h4>{codex ? "Codex executable" : "OpenCode executable"}</h4>
+          <p className="lp-description">
+            {prefs.binary ? "Custom installation" : "Default installation"} ·{" "}
+            {codex
+              ? "Used for local sign-in and model discovery."
+              : "Used for model discovery."}
+          </p>
+          <div className="lp-path-row">
+            <code>
+              {profile.binaryPath ?? (prefs.binary || "No executable found")}
+            </code>
             <button
               type="button"
-              className="lp-path"
-              title={prefs.binary || kind}
+              className="lp-button"
+              aria-label={`Choose ${codex ? "Codex" : "OpenCode"} executable`}
               onClick={() => void command({ action: "chooseBinary" })}
             >
-              {prefs.binary || kind}
+              <FolderOpen size={14} aria-hidden />
+              Choose…
             </button>
             {prefs.binary && (
               <button
                 type="button"
-                aria-label="Restore default binary"
+                className="lp-button"
                 onClick={() => save({ binary: "" })}
               >
-                <X size={14} />
+                Use default
               </button>
             )}
-          </Row>
-          {codex ? (
-            <>
-              <Row
-                label="CODEX_HOME path"
-                hint="Codex configuration and account directory."
-              >
-                <Field
-                  label="CODEX_HOME path"
-                  value={prefs.home}
-                  placeholder="~/.codex"
-                  save={(home) => save({ home })}
-                />
-              </Row>
-              <Row
-                label="Shadow home path"
-                hint="Keep account credentials private while sharing configuration and sessions."
-              >
-                <Field
-                  label="Shadow home path"
-                  value={prefs.shadow}
-                  placeholder="Use CODEX_HOME"
-                  save={(shadow) => save({ shadow })}
-                />
-              </Row>
-              <Row
-                label="Launch arguments"
-                hint="App-server flags, such as --strict-config."
-              >
-                <Field
-                  label="Launch arguments"
-                  value={prefs.args}
-                  placeholder="Use defaults"
-                  save={(args) => save({ args })}
-                />
-              </Row>
-            </>
-          ) : (
-            <>
-              <Row
-                label="Server URL"
-                hint="Leave blank to start a private OpenCode server for discovery."
-              >
-                <Field
-                  label="Server URL"
-                  value={prefs.serverUrl}
-                  placeholder="http://127.0.0.1:4096"
-                  save={(serverUrl) => save({ serverUrl })}
-                />
-              </Row>
-              <Row label="Server password" hint="Encrypted on this computer.">
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (
-                      await command({ action: "setPassword", value: password })
-                    )
-                      setPassword("");
-                  }}
+          </div>
+        </section>
+        {codex && profile.config && (
+          <section className="lp-section">
+            <h4>Codex configuration</h4>
+            <div className="lp-path-row">
+              <code>{profile.config.path}</code>
+              {profile.config.state === "available" && (
+                <button
+                  type="button"
+                  className="lp-button"
+                  onClick={() => void command({ action: "revealCodexConfig" })}
                 >
-                  <input
-                    aria-label="Server password"
-                    autoComplete="new-password"
-                    type="password"
-                    value={password}
-                    placeholder={
-                      profile.passwordSet ? "Password saved" : "Not set"
-                    }
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                  {password && <button className="lp-button">Save</button>}
-                </form>
-                {profile.passwordSet && (
+                  <FolderOpen size={14} aria-hidden />
+                  Show in Finder
+                </button>
+              )}
+            </div>
+            {profile.config.state !== "available" && (
+              <p role="status" className="lp-description">
+                {profile.config.state === "missing"
+                  ? "No configuration file yet. After creating it, refresh to show it in Finder."
+                  : "Check file permissions and the home paths under Advanced, then refresh."}
+              </p>
+            )}
+          </section>
+        )}
+        <details className="lp-advanced">
+          <summary>Advanced</summary>
+          <section className="lp-section">
+            <h4>Runtime</h4>
+            <Row label="Environment" hint="Computer that runs this CLI.">
+              <span>{profile.device}</span>
+            </Row>
+            {codex && (
+              <Row
+                label="Managed runtime"
+                hint={`Prepare v${codexPinnedRuntimeVersion} for managed runs. Your local CLI stays separate.`}
+              >
+                <span>{preparation}</span>
+                {codexPinnedRuntimePlatforms.includes(`darwin-${arch}`) && (
                   <button
-                    aria-label="Clear server password"
-                    onClick={() =>
-                      void command({ action: "setPassword", value: "" })
-                    }
+                    type="button"
+                    className="lp-button"
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        const r = await window.desktop.prepareCodexRuntime();
+                        setPreparation(
+                          "version" in r ? "Verified" : "Unavailable",
+                        );
+                      } catch {
+                        setPreparation("Could not prepare runtime");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
                   >
-                    <X size={14} />
+                    Prepare
                   </button>
                 )}
               </Row>
-            </>
-          )}
-          {instanceId && (
-            <Row label="Instance ID">
-              <code>{instanceId}</code>
-            </Row>
-          )}
-        </section>
-        <section className="lp-section">
-          <h4>Environment</h4>
-          <Row
-            label="Variables"
-            hint="Provider credentials and endpoints for this profile."
-          >
-            <button
-              type="button"
-              className="lp-button"
-              onClick={() => setShowVariable(!showVariable)}
+            )}
+            {codex ? (
+              <>
+                <Row
+                  label="CODEX_HOME path"
+                  hint="Codex configuration and account directory."
+                >
+                  <Field
+                    label="CODEX_HOME path"
+                    value={prefs.home}
+                    placeholder="~/.codex"
+                    save={(home) => save({ home })}
+                  />
+                </Row>
+                <Row
+                  label="Shadow home path"
+                  hint="Keep account credentials private while sharing configuration and sessions."
+                >
+                  <Field
+                    label="Shadow home path"
+                    value={prefs.shadow}
+                    placeholder="Use CODEX_HOME"
+                    save={(shadow) => save({ shadow })}
+                  />
+                </Row>
+                <Row
+                  label="Launch arguments"
+                  hint="Flags for model discovery, such as --strict-config."
+                >
+                  <Field
+                    label="Launch arguments"
+                    value={prefs.args}
+                    placeholder="Use defaults"
+                    save={(args) => save({ args })}
+                  />
+                </Row>
+              </>
+            ) : (
+              <>
+                <Row
+                  label="Server URL"
+                  hint="Leave blank to start a private OpenCode server for discovery."
+                >
+                  <Field
+                    label="Server URL"
+                    value={prefs.serverUrl}
+                    placeholder="http://127.0.0.1:4096"
+                    save={(serverUrl) => save({ serverUrl })}
+                  />
+                </Row>
+                <Row label="Server password" hint="Encrypted on this computer.">
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (
+                        await command({
+                          action: "setPassword",
+                          value: password,
+                        })
+                      )
+                        setPassword("");
+                    }}
+                  >
+                    <input
+                      aria-label="Server password"
+                      autoComplete="new-password"
+                      type="password"
+                      value={password}
+                      placeholder={
+                        profile.passwordSet ? "Password saved" : "Not set"
+                      }
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                    {password && <button className="lp-button">Save</button>}
+                  </form>
+                  {profile.passwordSet && (
+                    <button
+                      aria-label="Clear server password"
+                      onClick={() =>
+                        void command({ action: "setPassword", value: "" })
+                      }
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </Row>
+              </>
+            )}
+            {instanceId && (
+              <Row label="Instance ID">
+                <code>{instanceId}</code>
+              </Row>
+            )}
+          </section>
+          <section className="lp-section">
+            <h4>Environment</h4>
+            <Row
+              label="Variables"
+              hint="Provider credentials and endpoints for this profile."
             >
-              <Plus size={14} />
-              Add variable
-            </button>
-          </Row>
-          {profile.variables.map((key) => (
-            <Row key={key} label={key}>
-              <span>••••••</span>
               <button
                 type="button"
-                aria-label={`Remove ${key}`}
-                onClick={() =>
-                  void command({ action: "removeVariable", name: key })
-                }
+                className="lp-button"
+                onClick={() => setShowVariable(!showVariable)}
               >
-                <X size={14} />
+                <Plus size={14} />
+                Add variable
               </button>
             </Row>
-          ))}
-          {showVariable && (
-            <form
-              className="lp-toolbar"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (await command({ action: "setVariable", name, value })) {
-                  setValue("");
-                  setName("");
-                  setShowVariable(false);
-                }
-              }}
-            >
-              <input
-                aria-label="Variable name"
-                required
-                pattern="[A-Za-z_][A-Za-z0-9_]*"
-                placeholder="VARIABLE_NAME"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-              <input
-                aria-label="Variable value"
-                required
-                type="password"
-                autoComplete="off"
-                placeholder="Value"
-                value={value}
-                onChange={(e) => setValue(e.target.value)}
-              />
-              <button className="lp-button">Save variable</button>
-            </form>
-          )}
-        </section>
+            {profile.variables.map((key) => (
+              <Row key={key} label={key}>
+                <span>••••••</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${key}`}
+                  onClick={() =>
+                    void command({ action: "removeVariable", name: key })
+                  }
+                >
+                  <X size={14} />
+                </button>
+              </Row>
+            ))}
+            {showVariable && (
+              <form
+                className="lp-toolbar"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (await command({ action: "setVariable", name, value })) {
+                    setValue("");
+                    setName("");
+                    setShowVariable(false);
+                  }
+                }}
+              >
+                <input
+                  aria-label="Variable name"
+                  required
+                  pattern="[A-Za-z_][A-Za-z0-9_]*"
+                  placeholder="VARIABLE_NAME"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+                <input
+                  aria-label="Variable value"
+                  required
+                  type="password"
+                  autoComplete="off"
+                  placeholder="Value"
+                  value={value}
+                  onChange={(e) => setValue(e.target.value)}
+                />
+                <button className="lp-button">Save variable</button>
+              </form>
+            )}
+          </section>
+        </details>
         <LocalProfileModels prefs={prefs} catalog={rows} save={save} />
       </fieldset>
     </div>

@@ -1,17 +1,20 @@
 import { discoveryArguments, prepareShadowHome } from "./codex-profile-options";
 import { DatabaseSync } from "node:sqlite";
 import { readCodexCatalog } from "./local-codex-catalog";
-import { app, dialog, safeStorage } from "electron";
+import { app, dialog, safeStorage, shell } from "electron";
 import { execFile } from "node:child_process";
 import {
+  accessSync,
+  constants,
   existsSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, sep } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
@@ -37,6 +40,8 @@ const file = (kind: CatalogKind) =>
   join(directory(), `provider-profile-${kind}.json`);
 const expand = (path: string) =>
   path.startsWith("~/") ? join(home(), path.slice(2)) : path;
+const displayPath = (path: string) =>
+  path.startsWith(home() + sep) ? "~" + path.slice(home().length) : path;
 
 function read(kind: CatalogKind): z.infer<typeof stored> {
   try {
@@ -79,23 +84,69 @@ export function interactiveProfile(kind: CatalogKind) {
   return {
     enabled: prefs.enabled,
     binary: expand(prefs.binary) || undefined,
-    codexHome: kind === "codex" ? expand(prefs.shadow || prefs.home) || undefined : undefined,
+    codexHome:
+      kind === "codex"
+        ? expand(prefs.shadow || prefs.home) || undefined
+        : undefined,
   };
 }
 
-export function codexProfilePaths() {
-  const { prefs } = read("codex");
+export function codexProfilePaths(prefs = read("codex").prefs) {
   return {
     binary: expand(prefs.binary) || join(home(), ".local/bin/codex"),
     profileHome: expand(prefs.shadow || prefs.home) || undefined,
   };
 }
 
+function openCodeBinary(prefs: LocalProfilePreferences) {
+  return (
+    expand(prefs.binary) ||
+    [
+      join(home(), ".opencode/bin/opencode"),
+      "/opt/homebrew/bin/opencode",
+      "/usr/local/bin/opencode",
+      join(home(), ".local/bin/opencode"),
+      "/usr/bin/opencode",
+    ].find((path) => existsSync(path))
+  );
+}
+
+// Accept the shared config link created by prepareShadowHome. Never read its
+// contents or pass an arbitrary renderer-supplied file to the system shell.
+function codexConfig(
+  prefs: LocalProfilePreferences,
+  reveal: boolean,
+): NonNullable<ProfileSnapshot["config"]> {
+  const shared = expand(prefs.home) || join(home(), ".codex");
+  const active = codexProfilePaths(prefs).profileHome ?? shared;
+  const file = join(active, "config.toml");
+  const path = displayPath(file);
+  try {
+    if (!isAbsolute(active) || !isAbsolute(shared))
+      return { path, state: "unavailable" };
+    const entry = statSync(file, { throwIfNoEntry: false });
+    if (!entry) return { path, state: "missing" };
+    if (!entry.isFile()) return { path, state: "unavailable" };
+    const target = realpathSync(file);
+    if (
+      target !== join(realpathSync(active), "config.toml") &&
+      target !== join(realpathSync(shared), "config.toml")
+    )
+      return { path, state: "unavailable" };
+    if (reveal) shell.showItemInFolder(target);
+    return { path, state: "available" };
+  } catch {
+    return { path, state: "unavailable" };
+  }
+}
+
 export async function localProviderProfile(
   kind: CatalogKind,
   command: ProfileCommand,
 ): Promise<ProfileSnapshot> {
-  if (command.action === "chooseBinary") {
+  if (command.action === "revealCodexConfig") {
+    if (kind !== "codex") throw new Error("Select a Codex profile first.");
+  } else if (command.action === "chooseBinary") {
     const picked = await dialog.showOpenDialog({
       title: `Select the installed ${kind} executable`,
       properties: ["openFile"],
@@ -104,6 +155,12 @@ export async function localProviderProfile(
       const path = picked.filePaths[0];
       if (basename(path) !== kind)
         throw new Error(`Select an executable named ${kind}.`);
+      try {
+        if (!isAbsolute(path) || !statSync(path).isFile()) throw new Error();
+        accessSync(path, constants.X_OK);
+      } catch {
+        throw new Error(`Select a runnable ${kind} file.`);
+      }
       const data = read(kind);
       data.prefs.binary = path;
       persist(kind, data);
@@ -185,13 +242,15 @@ export async function localProviderProfile(
     persist(kind, data);
   }
   const { prefs, variables, password } = read(kind);
+  const binary =
+    kind === "codex" ? codexProfilePaths(prefs).binary : openCodeBinary(prefs);
   let lastActivity: string | null = null;
   let sessions: number | undefined;
   if (prefs.usageAccess) {
     const source =
       kind === "codex"
         ? join(
-            codexProfilePaths().profileHome ?? join(home(), ".codex"),
+            codexProfilePaths(prefs).profileHome ?? join(home(), ".codex"),
             "session_index.jsonl",
           )
         : join(
@@ -221,6 +280,11 @@ export async function localProviderProfile(
     }
   }
   return {
+    binaryPath: binary ? displayPath(binary) : null,
+    config:
+      kind === "codex"
+        ? codexConfig(prefs, command.action === "revealCodexConfig")
+        : undefined,
     prefs,
     variables: Object.keys(variables),
     passwordSet: Boolean(password),
@@ -262,7 +326,7 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
   let account: { label: string; plan: string | null } | null = null;
   let usage: { label: string; percent: number }[] = [];
   if (kind === "codex") {
-    const { binary, profileHome } = codexProfilePaths();
+    const { binary, profileHome } = codexProfilePaths(profile.prefs);
     const result = await withVerifiedCodex(
       async (exe, opts) => {
         const env = { ...opts.env, ...providerEnvironment(profile.variables) };
@@ -286,15 +350,7 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
     models = result.models;
     account = result.account;
   } else {
-    const exe =
-      profile.prefs.binary ||
-      [
-        join(home(), ".opencode/bin/opencode"),
-        "/opt/homebrew/bin/opencode",
-        "/usr/local/bin/opencode",
-        join(home(), ".local/bin/opencode"),
-        "/usr/bin/opencode",
-      ].find((path) => existsSync(path));
+    const exe = openCodeBinary(profile.prefs);
     if (!exe) throw new Error("OpenCode not found");
     const env: Record<string, string> = {
       HOME: home(),
