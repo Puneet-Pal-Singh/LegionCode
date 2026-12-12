@@ -31,7 +31,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const now = useWorkflowClock(Boolean(terminal));
   const showActivity = !terminal || expanded;
   const segments = useMemo(
-    () => showActivity ? groupToolActivity(activityStart ? projection.items.slice(activityStart) : projection.items, projection.turnDiff) : [],
+    () => showActivity ? groupToolActivity(projection.items, projection.turnDiff, activityStart) : [],
     [showActivity, projection.items, projection.turnDiff, activityStart],
   );
   const duration = formatTurnDuration(

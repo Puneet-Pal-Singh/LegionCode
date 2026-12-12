@@ -4,6 +4,7 @@ import type {
 } from "./turn-workflow-projection.js";
 import type { TurnDiffPayload } from "@repo/platform-protocol";
 import { visibleReasoningTitle as summaryLine } from "./visible-reasoning-title.js";
+import { assistantActivityKey } from "./turn-workflow-projection.js";
 
 export interface ToolActivitySegment {
   readonly key: string;
@@ -29,10 +30,20 @@ const HARD_BOUNDARY_KINDS: ReadonlySet<WorkflowItemKind> = new Set([
   "warning",
 ]);
 
+const answerActivity = new WeakMap<object, {
+  start: number;
+  diff: TurnDiffPayload | null;
+  segments: readonly ToolActivitySegment[];
+}>();
+
 export function groupToolActivity(
   items: readonly WorkflowItem[],
   turnDiff: TurnDiffPayload | null = null,
+  start = 0,
 ): readonly ToolActivitySegment[] {
+  const key = assistantActivityKey(items);
+  const cached = key && answerActivity.get(key);
+  if (cached && cached.start === start && cached.diff === turnDiff) return cached.segments;
   const segments: ToolActivitySegment[] = [];
   // Only the open segment is mutable. Finalize its labels and active flag
   // once instead of rebuilding every prefix of a long sequence of tools.
@@ -55,7 +66,7 @@ export function groupToolActivity(
     filePositions.clear();
   };
 
-  for (const source of items) {
+  for (const source of start ? items.slice(start) : items) {
     const item = enrichEditFromCanonicalTurnDiff(source, turnDiff);
     if (isRequestItem(item)) {
       flush();
@@ -79,6 +90,7 @@ export function groupToolActivity(
     }
   }
   flush();
+  if (key) answerActivity.set(key, { start, diff: turnDiff, segments });
   return segments;
 }
 

@@ -203,6 +203,11 @@ interface WorkflowPrefix {
 }
 const prefixes = new WeakMap<readonly WorkflowItem[], WorkflowPrefix>();
 
+// An assistant answer ends a tool group but its text is rendered separately.
+export function assistantActivityKey(items: readonly WorkflowItem[]): object | undefined {
+  return items.at(-1)?.kind === "assistant_message" ? prefixes.get(items) : undefined;
+}
+
 function workflowPrefix(
   projection: TurnWorkflowProjection,
   next: TurnWorkflowProjection,
