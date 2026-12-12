@@ -244,7 +244,7 @@ export type AppServerClient = {
   resumeTurn(params: Extract<ThreadInputCommand, { operation: "turn.resume" }>): Promise<ResumeTurnReceipt>;
   steerTurn(params: Extract<ThreadInputCommand, { operation: "turn.steer" }>): Promise<ThreadInputReceipt>;
   enqueueThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.enqueue" }>): Promise<ThreadInputReceipt>;
-  listThreadInputs(params: Extract<ThreadInputCommand, { operation: "thread.input.list" }>): Promise<ThreadInputQueueSnapshot>;
+  listThreadInputs(params: Extract<ThreadInputCommand, { operation: "thread.input.list" }>, options?: { readonly signal?: AbortSignal }): Promise<ThreadInputQueueSnapshot>;
   updateThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.update" }>): Promise<ThreadInputReceipt>;
   removeThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.remove" }>): Promise<ThreadInputReceipt>;
   steerQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.steer" }>): Promise<ThreadInputReceipt>;
@@ -500,9 +500,9 @@ export function createAppServerClient(
     enqueueThreadInput: (params) => request(options, {
       method: "thread/input/enqueue", params,
     }, AppServerResultSchemas["thread/input/enqueue"]),
-    listThreadInputs: (params) => request(options, {
+    listThreadInputs: (params, operation) => request(options, {
       method: "thread/input/list", params,
-    }, AppServerResultSchemas["thread/input/list"]),
+    }, AppServerResultSchemas["thread/input/list"], operation?.signal),
     updateThreadInput: (params) => request(options, {
       method: "thread/input/update", params,
     }, AppServerResultSchemas["thread/input/update"]),
