@@ -8,7 +8,16 @@ export async function discover(endpoint: string, token: string, signal: AbortSig
   const client = new Client({ name: "legioncode-web", version: "1.0.0" });
   const transport = browserTransport(endpoint, token, signal);
   const options = { signal, timeout: 30000 };
-  const close = () => { void client.close().catch(() => undefined); };
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    signal.removeEventListener("abort", close);
+    // Client.close only disconnects the transport. Release any server-side
+    // session as well, including when a user dismisses the catalog.
+    if (transport.sessionId) void transport.terminateSession().catch(() => undefined);
+    void client.close().catch(() => undefined);
+  }
   signal.throwIfAborted();
   signal.addEventListener("abort", close, { once: true });
   try {

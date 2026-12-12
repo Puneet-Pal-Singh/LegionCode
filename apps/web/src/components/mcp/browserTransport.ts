@@ -18,10 +18,14 @@ export function browserTransport(endpoint: string, bearer: string, lifetime: Abo
       if (new URL(target).href !== url.href) throw new McpNotice("Endpoint changed.");
       const headers = new Headers(init?.headers);
       if (bearer) headers.set("Authorization", "Bearer " + bearer);
+      // Cleanup follows cancellation. Only the SDK's session DELETE gets a
+      // separate short deadline. Reads and calls stay tied to the dialog.
+      const signal = init?.method === "DELETE" ? AbortSignal.timeout(3000)
+        : init?.signal ? AbortSignal.any([lifetime, init.signal]) : lifetime;
       const response = await fetch(url, {
         ...init, headers, mode: "cors", credentials: "omit", redirect: "error",
         cache: "no-store", referrerPolicy: "no-referrer",
-        signal: init?.signal ? AbortSignal.any([lifetime, init.signal]) : lifetime,
+        signal,
       });
       if (!response.ok && !(init?.method === "GET" && response.status === 405)) {
         await response.body?.cancel();
