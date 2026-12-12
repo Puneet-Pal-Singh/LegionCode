@@ -98,79 +98,86 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
           />
         </label>
         <ConnectionTabs label="Connection type" options={["Command", "URL"] as const}
-          value={http ? "URL" : "Command"} onChange={tab => setHttp(tab === "URL")} />
-        <div key={String(http)} className="space-y-4">
-          <label className="block">
-            {http ? "Endpoint" : "Command"}
-            <input
-              name="target"
-              required
-              spellCheck={false}
-              className={field}
-              defaultValue={
-                http === (config?.type === "http") ? target : ""
-              }
-              placeholder={
-                http ? "https://example.com/mcp" : "/usr/local/bin/node"
-              }
-            />
-          </label>
-          {http && (
-            <>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={oauth} onChange={e => setOAuth(e.target.checked)} />
-                Sign in with OAuth
+          value={http ? "URL" : "Command"} onChange={tab => { setHttp(tab === "URL"); setError(""); }} />
+        {/* Native form submission and validation ignore the inactive transport. */}
+        {(["stdio", "http"] as const).map(transport => {
+          const isUrl = transport === "http";
+          return (
+            <fieldset key={transport} hidden={http !== isUrl} disabled={http !== isUrl}
+              className="min-w-0 space-y-4">
+              <label className="block">
+                {isUrl ? "Endpoint" : "Command"}
+                <input
+                  name="target"
+                  required
+                  spellCheck={false}
+                  className={field}
+                  defaultValue={
+                    isUrl === (config?.type === "http") ? target : ""
+                  }
+                  placeholder={
+                    isUrl ? "https://example.com/mcp" : "/usr/local/bin/node"
+                  }
+                />
               </label>
-              {oauth && (
-                <div className="space-y-3">
-                  <p className={hint}>
-                    Save a public HTTPS endpoint without query parameters or manual authorization.
-                    Sign in from the server list. Editing this server forgets the previous sign-in.
-                  </p>
-                  <label className="block">
-                    Public client ID · optional
-                    <input name="clientId" className={field} defaultValue={initial?.clientId}
-                      placeholder="Leave blank for dynamic registration" spellCheck={false} />
+              {isUrl && (
+                <>
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={oauth} onChange={e => setOAuth(e.target.checked)} />
+                    Sign in with OAuth
                   </label>
-                  <label className="block">
-                    Scopes · optional
-                    <input name="scope" className={field} defaultValue={initial?.scope}
-                      placeholder="Space-separated scopes" spellCheck={false} />
-                  </label>
-                </div>
+                  {oauth && (
+                    <div className="space-y-3">
+                      <p className={hint}>
+                        Save a public HTTPS endpoint without query parameters or manual authorization.
+                        Sign in from the server list. Editing this server forgets the previous sign-in.
+                      </p>
+                      <label className="block">
+                        Public client ID · optional
+                        <input name="clientId" className={field} defaultValue={initial?.clientId}
+                          placeholder="Leave blank for dynamic registration" spellCheck={false} />
+                      </label>
+                      <label className="block">
+                        Scopes · optional
+                        <input name="scope" className={field} defaultValue={initial?.scope}
+                          placeholder="Space-separated scopes" spellCheck={false} />
+                      </label>
+                    </div>
+                  )}
+                </>
               )}
-            </>
-          )}
-          {!http && (
-            <label className="block">
-              Arguments, one per line
-              <textarea rows={3}
-                name="args"
-                spellCheck={false}
-                className={field}
-                defaultValue={
-                  config?.type === "stdio"
-                    ? config.args.join("\n")
-                    : ""
-                }
-                placeholder="/absolute/path/server.js"
-              />
-            </label>
-          )}
-          {!http && <label className="block">Working directory · optional
-              <input name="cwd" className={field} placeholder="/absolute/path"
-                defaultValue={config?.type === "stdio" ? config.cwd : undefined} />
-          </label>}
-          <label className="flex items-center gap-2">
-            <input type="checkbox" name="loginEnv" defaultChecked={config?.loginEnv} />
-            Read referenced variables{http ? "" : " and PATH"} from my login shell
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" name="pool" defaultChecked={config?.pool !== false} />
-            Reuse this connection until idle for one minute
-          </label>
-          <McpConnectionFields http={http} values={http === (config?.type === "http") ? values : undefined} />
-        </div>
+              {!isUrl && (
+                <label className="block">
+                  Arguments, one per line
+                  <textarea rows={3}
+                    name="args"
+                    spellCheck={false}
+                    className={field}
+                    defaultValue={
+                      config?.type === "stdio"
+                        ? config.args.join("\n")
+                        : ""
+                    }
+                    placeholder="/absolute/path/server.js"
+                  />
+                </label>
+              )}
+              {!isUrl && <label className="block">Working directory · optional
+                  <input name="cwd" className={field} placeholder="/absolute/path"
+                    defaultValue={config?.type === "stdio" ? config.cwd : undefined} />
+              </label>}
+              <label className="flex items-center gap-2">
+                <input type="checkbox" name="loginEnv" defaultChecked={config?.loginEnv} />
+                Read referenced variables{isUrl ? "" : " and PATH"} from my login shell
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" name="pool" defaultChecked={config?.pool !== false} />
+                Reuse this connection until idle for one minute
+              </label>
+              <McpConnectionFields http={isUrl} values={isUrl === (config?.type === "http") ? values : undefined} />
+            </fieldset>
+          );
+        })}
         <details>
           <summary className="cursor-pointer text-zinc-300">Timeouts in milliseconds</summary>
           <div className="mt-3 grid gap-2 sm:grid-cols-3">
