@@ -99,11 +99,11 @@ const localAppServer = new LocalAppServerSupervisor(
 const browser = new DesktopBrowserHost();
 const terminals = new DesktopTerminalTransport((request, port) => {
   const kind = request.agent;
-  const profile = kind ? interactiveProfile(kind) : undefined;
+  const profile = kind ? interactiveProfile(kind, true) : undefined;
   if (profile && !profile.enabled) throw new Error("This local agent is disabled");
   localAppServer.connectTerminal({
     request,
-    profile: profile && { binary: profile.binary, codexHome: profile.codexHome },
+    profile: profile && { binary: profile.binary, codexHome: profile.codexHome, grant: profile.grant, geminiHome: profile.geminiHome },
   }, port);
 });
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
@@ -311,7 +311,7 @@ handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
   return mcp.manage(command);
 });
-handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command)));
+handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command), providerCredentialStore));
 handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind)));
 handleNativeInvoke(AGENT_INSTALL_GUIDE_CHANNEL, (_event, input) => {
   const guides = {

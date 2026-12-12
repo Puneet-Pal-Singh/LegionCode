@@ -38,6 +38,7 @@ export const TerminalEventSchema = z.discriminatedUnion("type", [
   z.object({ id, type: z.literal("output"), data: z.string().max(TERMINAL_CHUNK_SIZE) }).strict(),
   z.object({ id, type: z.literal("exit"), exitCode: z.number().int() }).strict(),
   z.object({ id, type: z.literal("closed") }).strict(),
+  z.object({ id, type: z.literal("agent_access_changed") }).strict(),
   z.object({ id, type: z.literal("agent_missing") }).strict(),
   z.object({ id, type: z.literal("error") }).strict(),
 ]);

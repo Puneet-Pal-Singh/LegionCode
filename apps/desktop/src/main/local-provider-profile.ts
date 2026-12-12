@@ -27,11 +27,17 @@ import {
   type ProfileCommand,
   type ProfileSnapshot,
 } from "../shared/local-provider-profile";
-import { agentBinary, inspectAgent, configuration, executableIdentity } from "./agent-installation";
+import { agentBinary, inspectAgent, configuration } from "./agent-installation";
+import { AgentGrant, executableIdentity, keyName } from "./agent-key-access";
+import { geminiProfile } from "./gemini-profile";
+import { AgentProvider } from "../shared/local-provider-profile";
+import type { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
+import { sameRuntimeCredentialReference } from "./runtime-credentials";
 import { withVerifiedCodex } from "./local-codex-sign-in";
 
 const run = promisify(execFile);
 const stored = z.object({
+  grant: z.string().optional(),
   prefs: LocalProfilePreferences,
   variables: z.record(z.string(), z.string()),
   password: z.string(),
@@ -81,10 +87,18 @@ function decrypt(value: string) {
   return safeStorage.decryptString(Buffer.from(value, "base64"));
 }
 
-export function interactiveProfile(kind: CatalogKind) {
-  const { prefs } = read(kind);
+function readGrant(data: z.infer<typeof stored>) {
+  return data.grant ? AgentGrant.parse(JSON.parse(decrypt(data.grant))) : undefined;
+}
+
+export function interactiveProfile(kind: CatalogKind, includeGrant = false) {
+  const data = read(kind);
+  const { prefs } = data;
+  const grant = includeGrant ? readGrant(data) : undefined;
   return {
     enabled: prefs.enabled,
+    grant,
+    geminiHome: grant && kind === "antigravity" ? geminiProfile(directory()) : undefined,
     binary: agentBinary(kind, home(), expand(prefs.binary)),
     codexHome:
       kind === "codex"
@@ -129,11 +143,53 @@ function codexConfig(
   }
 }
 
+function geminiConfig(reveal: boolean): ProfileSnapshot["config"] {
+  try {
+    const root = geminiProfile(directory());
+    const config = configuration("antigravity", root, reveal);
+    return { ...config, path: displayPath(join(root, config.path.slice(2))) };
+  } catch {
+    return { state: "unavailable", path: "Gemini API key profile" };
+  }
+}
+
 export async function localProviderProfile(
   kind: CatalogKind,
   command: ProfileCommand,
+  store?: DesktopProviderCredentialStore | null,
 ): Promise<ProfileSnapshot> {
-  if (command.action === "revealConfig" || command.action === "revealBinary") {
+  if (command.action === "useProvider") {
+    const { provider, enabled } = command;
+    keyName(kind, provider);
+    const data = read(kind);
+    const original = data.grant;
+    const previous = readGrant(data);
+    const references = previous?.references.filter(r => r.providerId !== provider) ?? [];
+    if (enabled) {
+      const binary = agentBinary(kind, home(), expand(data.prefs.binary));
+      if (!binary || !store) throw new Error("Check the installation and protected storage.");
+      const identity = executableIdentity(binary);
+      const reference = await store.captureRuntimeCredentialReference(provider);
+      if (!reference) throw new Error("Save the key in Providers first.");
+      if (references.length && previous?.identity !== identity)
+        throw new Error("The executable changed. Unlink existing providers before reconnecting.");
+      const answer = await dialog.showMessageBox({
+        message: "Use the saved " + provider + " key with " + agentNames[kind] + "?",
+        detail: "New local CLI sessions can use this key, including tools run by the CLI. Only allow trusted projects and executables.\n\n" + realpathSync(binary),
+        buttons: ["Cancel", "Use saved key"], cancelId: 0, defaultId: 0,
+      });
+      if (answer.response !== 1) throw new Error("Key access cancelled.");
+      if (kind === "antigravity") geminiProfile(directory());
+      const latest = read(kind);
+      if (latest.grant !== original || latest.prefs.binary !== data.prefs.binary || executableIdentity(binary) !== identity)
+        throw new Error("The installation changed. Refresh and try again.");
+      latest.grant = encrypt(JSON.stringify({ identity, references: [...references, reference] }));
+      persist(kind, latest);
+    } else {
+      data.grant = references.length ? encrypt(JSON.stringify({ ...previous, references })) : undefined;
+      persist(kind, data);
+    }
+  } else if (command.action === "revealConfig" || command.action === "revealBinary") {
     // Resolved below from the active profile.
   } else if (command.action === "revealCodexConfig") {
     if (kind !== "codex") throw new Error("Select a Codex profile first.");
@@ -233,7 +289,9 @@ export async function localProviderProfile(
     }
     persist(kind, data);
   }
-  const { prefs, variables, password } = read(kind);
+  const saved = read(kind);
+  const { prefs, variables, password } = saved;
+  const grant = readGrant(saved);
   const binary =
     agentBinary(kind, home(), expand(prefs.binary));
   if (command.action === "revealBinary" && binary) shell.showItemInFolder(binary);
@@ -273,11 +331,24 @@ export async function localProviderProfile(
     }
   }
   return {
+    linked: grant?.references.map(ref => AgentProvider.parse(ref.providerId)) ?? [],
+    invalidLinks: !!grant && await (async () => {
+      try {
+        if (!binary || !store || grant.identity !== executableIdentity(binary)) return true;
+        for (const ref of grant.references) {
+          const current = await store.captureRuntimeCredentialReference(ref.providerId);
+          if (!current || !sameRuntimeCredentialReference(ref, current)) return true;
+        }
+        return false;
+      } catch { return true; }
+    })(),
     binaryPath: binary ? displayPath(binary) : null,
     config:
       kind === "codex"
         ? codexConfig(prefs, command.action === "revealCodexConfig" || command.action === "revealConfig")
-        : configuration(kind, home(), command.action === "revealConfig"),
+        : grant && kind === "antigravity"
+          ? geminiConfig(command.action === "revealConfig")
+          : configuration(kind, home(), command.action === "revealConfig"),
     prefs,
     variables: Object.keys(variables),
     passwordSet: Boolean(password),
@@ -298,6 +369,7 @@ export function localProviderCatalog(kind: CatalogKind) {
     profile.prefs.serverUrl,
     profile.prefs.usageAccess,
     profile.prefs.args,
+    profile.grant,
     profile.password,
     profile.variables,
   ]);
@@ -345,7 +417,7 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
   } else {
     const exe = agentBinary(kind, home(), expand(profile.prefs.binary));
     if (kind === "claude" || kind === "antigravity")
-      return inspectAgent(kind, exe, home(), directory());
+      return inspectAgent(kind, exe, home(), directory(), !profile.grant);
     if (!exe) throw new Error("OpenCode not found");
     const env: Record<string, string> = {
       HOME: home(),

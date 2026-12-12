@@ -1,3 +1,5 @@
+import type { RuntimeCredentialClient } from "./runtime-credentials";
+import { executableIdentity, keyName } from "./agent-key-access";
 import type { TerminalLaunch } from "./terminal-profile";
 import { resolveLocalAgent } from "./local-agent-executable";
 import type { LocalAppServerProcessControl } from "@legioncode/app-server/local-process";
@@ -45,6 +47,7 @@ function terminalArguments({ agent, model }: TerminalOpen): string[] {
 }
 
 export class DesktopTerminalHost {
+  constructor(private readonly credentials: RuntimeCredentialClient) {}
   private readonly sessions = new Map<MessagePortMain, { stop: () => void; finished: Promise<void> }>();
   private stopping = false;
   private failedToReleaseWorkspace = false;
@@ -119,9 +122,39 @@ export class DesktopTerminalHost {
       binding.assertCurrent();
       stop.signal.throwIfAborted();
       signal.throwIfAborted();
-      terminal = spawn(agent?.executable ?? shell, terminalArguments(request), {
+      const args = terminalArguments(request);
+      let home = user.homedir;
+      if (profile?.grant && agent && request.agent) {
+        try {
+          const { identity, references } = profile.grant;
+          if (executableIdentity(agent.executable) !== identity) throw new Error();
+          for (const ref of references) {
+            const name = keyName(request.agent, ref.providerId);
+            const credential = await this.credentials.acquireRuntimeCredential(ref, stop.signal);
+            if (!credential || credential.connectionConfig) throw new Error();
+            env[name] = credential.apiKey;
+          }
+          if (request.agent === "opencode") args.unshift("--standalone");
+          if (request.agent === "antigravity") {
+            if (!profile.geminiHome) throw new Error();
+            home = profile.geminiHome;
+          }
+          if (request.agent === "codex") args.push(
+            "-c", 'model_provider="legion_openai"',
+            "-c", 'model_providers.legion_openai={name="OpenAI",base_url="https://api.openai.com/v1",env_key="LEGIONCODE_OPENAI_KEY",wire_api="responses"}',
+          );
+          if (executableIdentity(agent.executable) !== identity) throw new Error();
+        } catch {
+          notify({ type: "agent_access_changed", id });
+          return;
+        }
+        binding.assertCurrent();
+        stop.signal.throwIfAborted();
+        signal.throwIfAborted();
+      }
+      terminal = spawn(agent?.executable ?? shell, args, {
         cwd: filesystemRoot, name: "xterm-256color", cols: request.cols, rows: request.rows,
-        env: { ...env, ...(agent && { PATH: agent.path, ...(agent.codexHome && { CODEX_HOME: agent.codexHome }) }), HOME: user.homedir, USER: user.username, LOGNAME: user.username, SHELL: shell,
+        env: { ...env, ...(agent && { PATH: agent.path, ...(agent.codexHome && { CODEX_HOME: agent.codexHome }) }), HOME: home, USER: user.username, LOGNAME: user.username, SHELL: shell,
           TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "LegionCode" },
       });
       const running = terminal;

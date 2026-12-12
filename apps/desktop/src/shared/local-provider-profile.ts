@@ -66,10 +66,16 @@ export const defaultPreferences: LocalProfilePreferences = {
 };
 export const discoveryVariablePattern = /^[A-Z][A-Z0-9_]+_(API_KEY|API_TOKEN|BASE_URL)$/;
 const variableName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
+export const AgentProvider = z.enum(["openai", "google", "anthropic", "openrouter", "groq", "mistral", "cerebras", "together", "cohere"]);
+export type AgentProvider = z.infer<typeof AgentProvider>;
+export const agentProviders: Record<CatalogKind, readonly AgentProvider[]> = {
+  codex: ["openai"], claude: ["anthropic"], antigravity: ["google"], opencode: AgentProvider.options,
+};
 export const ProfileCommand = z.discriminatedUnion("action", [
   z
     .object({ action: z.enum(["read", "chooseBinary", "revealCodexConfig", "revealConfig", "revealBinary"]) })
     .strict(),
+  z.object({ action: z.literal("useProvider"), provider: AgentProvider, enabled: z.boolean() }).strict(),
   z.object({ action: z.literal("setPassword"), value: z.string().max(4096) }),
   z.object({
     action: z.literal("update"),
@@ -93,6 +99,8 @@ export const ProfileSnapshot = z.object({
     })
     .optional(),
   passwordSet: z.boolean(),
+  linked: z.array(AgentProvider).default([]),
+  invalidLinks: z.boolean().default(false),
   prefs: LocalProfilePreferences,
   variables: z.array(variableName),
   device: z.string(),

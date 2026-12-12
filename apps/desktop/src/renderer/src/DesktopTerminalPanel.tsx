@@ -143,6 +143,10 @@ export function DesktopTerminalPanel({ workspace, label, agent, launch }: { laun
               void window.desktop.terminal({ operation: "ack", id, size: event.data.length }).catch(showUnavailable);
           });
           break;
+        case "agent_access_changed":
+          ready = false;
+          setStatus("Could not use the saved key. Reconnect the provider in Coding agents, then open a new session.");
+          break;
         case "agent_missing":
           ready = false;
           setStatus(`Install ${agent ? harnessLabels[agent.kind] : "the agent CLI"} on this computer, then open a new tab.`);

@@ -38,7 +38,7 @@ let shutdownRequested = false;
 let shutdownStarted = false;
 let retainedKeepAlive: ReturnType<typeof setInterval> | undefined;
 let activeExport: AbortController | undefined;
-const terminals = new DesktopTerminalHost();
+
 
 if (!parentPort) {
   throw new Error("Local App Server requires an Electron utility process");
@@ -46,6 +46,7 @@ if (!parentPort) {
 
 const mcp = new McpRuntimeClient(message => parentPort.postMessage(message));
 const runtimeCredentials = new RuntimeCredentialClient((message) => parentPort.postMessage(message));
+const terminals = new DesktopTerminalHost(runtimeCredentials);
 process.once("exit", () => runtimeCredentials.close());
 // Queue termination during async startup. The backend installs its own persistent
 // SIGTERM handler before returning the actual resource-owning control.

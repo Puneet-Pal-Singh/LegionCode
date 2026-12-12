@@ -45,7 +45,7 @@ export class DesktopTerminalTransport {
         return;
       }
       const { type } = parsed.data;
-      ended = type === "agent_missing" || type === "exit" || type === "error" || type === "closed";
+      ended = type === "agent_access_changed" || type === "agent_missing" || type === "exit" || type === "error" || type === "closed";
       emit(parsed.data);
     });
     port1.once("close", () => {

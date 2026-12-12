@@ -1,3 +1,4 @@
+import { executableIdentity } from "./agent-key-access";
 import { execFile } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
@@ -48,18 +49,8 @@ export function configuration(kind: Exclude<CatalogKind, "codex">, home: string,
   return { path: "~/" + candidates[0], state: "missing" };
 }
 
-export function executableIdentity(path: string) {
-  const resolved = realpathSync(path);
-  const info = statSync(resolved);
-  if (!info.isFile() || (info.mode & 0o022) ||
-      (process.getuid && info.uid !== process.getuid() && info.uid !== 0))
-    throw new Error("Choose a trusted executable.");
-  accessSync(resolved, constants.X_OK);
-  return JSON.stringify([resolved, info.dev, info.ino, info.size, info.mtimeMs]);
-}
-
 // Only extract public status fields. CLI diagnostics can include sign-in URLs.
-export async function inspectAgent(kind: "claude" | "antigravity", binary: string | undefined, home: string, cwd: string): Promise<z.infer<typeof CatalogResult>> {
+export async function inspectAgent(kind: "claude" | "antigravity", binary: string | undefined, home: string, cwd: string, checkAccount: boolean): Promise<z.infer<typeof CatalogResult>> {
   const result: z.infer<typeof CatalogResult> = { models: [], version: null, access: "unknown", error: null };
   if (!binary) return result;
   executableIdentity(binary);
@@ -69,7 +60,7 @@ export async function inspectAgent(kind: "claude" | "antigravity", binary: strin
   };
   const release = await run(binary, ["--version"], opts);
   result.version = release.stdout.match(/\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/)?.[1] ?? null;
-  if (!result.version) return result;
+  if (!result.version || !checkAccount) return result;
   if (kind === "claude") {
     const raw = await run(binary, ["auth", "status", "--json"], opts).then(r => r.stdout, e => e.stdout);
     try {
