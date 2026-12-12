@@ -90,7 +90,7 @@ export {
   type CanonicalConversationBounds,
 } from "./conversation/chat-interface/chatEntries.js";
 export * from "./conversation/chat-interface/changedFiles.js";
-export { buildChatMessageMetadata, buildLifecycleMessageMetadata } from "./conversation/chat-interface/messageMetadata.js";
+export { buildChatMessageMetadata, buildTurnMessageMetadata, buildLifecycleMessageMetadata } from "./conversation/chat-interface/messageMetadata.js";
 export { buildLifecycleTerminalViewModel } from "./conversation/chat-interface/LifecycleTerminalViewModel.js";
 export type { LifecycleTerminalDisplayState, LifecycleTerminalViewModel } from "./conversation/chat-interface/LifecycleTerminalTypes.js";
 export { useChatPresentation } from "./conversation/chat-interface/useChatPresentation.js";

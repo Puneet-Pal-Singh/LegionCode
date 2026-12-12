@@ -27,7 +27,7 @@ import { getProviderRecoveryAdvice } from "../../lib/provider-recovery";
 import { useAuth } from "../../contexts/AuthContext";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import { dispatchOpenSettingsDialog } from "../../lib/settings-dialog-events.js";
-import { buildChatMessageMetadata } from "@legioncode/client-ui";
+import { buildTurnMessageMetadata } from "@legioncode/client-ui";
 import { useGitReview } from "../git/useGitReview";
 import { resolveModelLabel } from "./chat-interface/modelLabels";
 import { useChangedFilesController } from "./chat-interface/useChangedFilesController";
@@ -364,14 +364,18 @@ export function ChatInterface({
     ],
   );
 
+  const conversationTurns = useMemo(
+    () => buildConversationTurns(messages),
+    [messages],
+  );
   const messageMetadataById = useMemo(() => {
-    return buildChatMessageMetadata(
-      messages,
+    return buildTurnMessageMetadata(
+      conversationTurns,
       debugEvents,
       (modelId) => resolveModelLabel(modelId, providerModels),
       mode === "plan" ? "Plan" : "Build",
     );
-  }, [messages, debugEvents, mode, providerModels]);
+  }, [conversationTurns, debugEvents, mode, providerModels]);
   const {
     pendingApproval,
     matchingInChatOption,
@@ -388,10 +392,6 @@ export function ChatInterface({
   const completedTurnReview = useCompletedTurnReview(
     lifecycleProjection,
     latestAssistantMessageId,
-  );
-  const conversationTurns = useMemo(
-    () => buildConversationTurns(messages),
-    [messages],
   );
   const hasImmediateUserSubmission = useMemo(
     () =>
