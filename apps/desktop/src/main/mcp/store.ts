@@ -62,7 +62,13 @@ function disabled(entry: Draft, previous?: Server): Server {
     return old;
   });
   return { name: entry.name, config, access: previous?.access ?? entry.access,
+    selected: previous && priorSelection(previous),
     revision: crypto.randomUUID(), enabled: false, tools: [], checked: null };
+}
+
+// Keep an explicit empty list distinct from a server that has never been checked.
+function priorSelection(server: Server) {
+  return server.selected ?? (server.checked ? approvedTools(server).map(tool => tool.name) : undefined);
 }
 
 function permitted(server: Server, name: string) {
@@ -192,7 +198,7 @@ export class ServerStore {
                 }
               });
             }
-            replace({ ...current, revision, grant: credentials, enabled: false, tools: [], checked: null });
+            replace({ ...current, revision, grant: credentials, selected: priorSelection(current), enabled: false, tools: [], checked: null });
             break;
           }
           case "remove": this.save(this.list.filter(s => s !== current)); break;
@@ -219,7 +225,7 @@ export class ServerStore {
                   : "Could not reach this Streamable HTTP server. Check the URL, headers and network access.");
               });
             // A refresh never expands a previous selection to include newly discovered tools.
-            const prior = current.selected ?? (current.checked ? current.tools.map(t => t.name) : undefined);
+            const prior = priorSelection(current);
             const selected = tools.filter(t => permitted(current, t.name) && (!prior || prior.includes(t.name))).map(t => t.name);
             // A check may have rotated the refresh token without changing the server revision.
             const latest = this.list.find(s => s.revision === current.revision);
