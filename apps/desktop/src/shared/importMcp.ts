@@ -1,7 +1,7 @@
 import { parse as jsonc, type ParseError } from "jsonc-parser";
 import { parse as toml } from "smol-toml";
 import { z } from "zod";
-import { draft, oauthOptions, type Draft } from "./mcp";
+import { draft, isMcpWorkingDirectory, oauthOptions, type Draft } from "./mcp";
 
 const strings = z.record(z.string());
 const importedOAuth = z.union([
@@ -56,7 +56,7 @@ function normalize(name: string, raw: unknown): Draft {
       if (key in env) throw new Error();
       env[key] = reference(key);
     }
-    if (s.cwd && !s.cwd.startsWith("/") && !s.cwd.startsWith("${")) throw new ImportProblem("Choose an absolute working directory before importing.");
+    if (s.cwd && !isMcpWorkingDirectory(s.cwd)) throw new ImportProblem("Choose an absolute working directory before importing.");
     return draft.parse({ name, access, config: { type: "stdio", command, args, env, cwd: s.cwd, ...options } });
   }
   if (!s.url || s.cwd || s.command || s.args || s.env || s.environment || s.env_vars ||

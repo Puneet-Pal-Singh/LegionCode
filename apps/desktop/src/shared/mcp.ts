@@ -3,6 +3,10 @@ import { z } from "zod";
 export const maskedMcpValue = "••••••••";
 export const MCP_CHANNEL = "desktop:mcp";
 export const variable = /\$\{(?:env:)?([A-Za-z_]\w*)(?::-([^{}]*))?\}|\{env:([A-Za-z_]\w*)\}/g;
+export function isMcpWorkingDirectory(path: string) {
+  return path.startsWith("/") || path.matchAll(variable).next().value?.index === 0;
+}
+
 const name = z.string().regex(/^[\w.-]{1,80}$/);
 const value = z.string().max(4096).regex(/^[^\0\r\n]*$/);
 const key = z.string().regex(/^[A-Za-z_]\w*$/).refine(k => !["__proto__", "constructor", "prototype"].includes(k));

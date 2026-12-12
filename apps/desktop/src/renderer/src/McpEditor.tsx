@@ -1,6 +1,6 @@
 import { McpConnectionFields, readConnectionFields } from "./McpConnectionFields";
 import { useState } from "react";
-import { draft, maskedMcpValue, variable, type Draft, type Server } from "../../shared/mcp";
+import { draft, isMcpWorkingDirectory, maskedMcpValue, type Draft, type Server } from "../../shared/mcp";
 
 export const button =
   "inline-flex items-center justify-center gap-2 rounded-lg border border-zinc-700 px-3 py-1.5 font-medium hover:bg-zinc-800 disabled:opacity-50";
@@ -40,8 +40,7 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
           const rawArgs = String(data.get("args") ?? "");
           const args = rawArgs ? rawArgs.split(/\r?\n/) : [];
           const cwd = get("cwd");
-          if (!http && cwd && !cwd.startsWith("/") && cwd !== maskedMcpValue &&
-              cwd.matchAll(variable).next().value?.index !== 0) {
+          if (!http && cwd && cwd !== maskedMcpValue && !isMcpWorkingDirectory(cwd)) {
             setError("Use an absolute working directory or start it with an environment variable.");
             return;
           }
