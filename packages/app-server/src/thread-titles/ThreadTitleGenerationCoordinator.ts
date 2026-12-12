@@ -1,5 +1,5 @@
 import { buildThreadTitleInput } from "./ThreadTitleInput.js";
-import { buildThreadTitleMessages } from "./ThreadTitlePrompt.js";
+import { formatThreadTitleMessages } from "./ThreadTitlePrompt.js";
 import { attemptThreadTitle, classifyTitleProviderError, type TitleAttemptResult } from "./ThreadTitleAttempt.js";
 import {
   OPENROUTER_FREE_MODEL_ID,
@@ -38,6 +38,7 @@ export class ThreadTitleGenerationCoordinator<TScope extends ThreadTitleScope = 
     owner.waitUntil(
       this.generate({
         ...input,
+        prompt: buildThreadTitleInput(input.prompt),
         modelCapabilities: input.modelCapabilities
           ? {
               ...input.modelCapabilities,
@@ -56,8 +57,7 @@ export class ThreadTitleGenerationCoordinator<TScope extends ThreadTitleScope = 
 
   private async generate(input: GenerateThreadTitleInput<TScope>): Promise<void> {
     const deadline = Date.now() + TITLE_GENERATION_TIMEOUT_MS;
-    // Freeze caller-owned data before the first await, including capability arrays.
-    const prompt = buildThreadTitleInput(input.prompt);
+    const { prompt } = input;
     let outcome: TitleAttemptResult = {
       ok: false,
       reason: "route_missing",
@@ -67,12 +67,8 @@ export class ThreadTitleGenerationCoordinator<TScope extends ThreadTitleScope = 
       if (!input.signal?.aborted && input.providerId && input.modelId && prompt) {
         try {
           const generator = this.generator ?? this.generatorFactory(input);
-          const messages = buildThreadTitleMessages(
-            prompt,
-            generator.outputFormat,
-          );
           const request = {
-            messages,
+            messages: formatThreadTitleMessages(prompt, generator.outputFormat),
             providerId: input.providerId,
             model: input.modelId,
             runtimeModelId: input.runtimeModelId,
@@ -86,7 +82,7 @@ export class ThreadTitleGenerationCoordinator<TScope extends ThreadTitleScope = 
               generator,
               {
                 ...request,
-                messages: [...messages, ...(outcome.correction ?? [])],
+                messages: formatThreadTitleMessages(prompt, generator.outputFormat, outcome.correction),
               },
               deadline,
             );
@@ -105,7 +101,7 @@ export class ThreadTitleGenerationCoordinator<TScope extends ThreadTitleScope = 
         outcome = await attemptThreadTitle(
           this.fallbackGenerator,
           {
-            messages: buildThreadTitleMessages(
+            messages: formatThreadTitleMessages(
               prompt,
               this.fallbackGenerator.outputFormat,
             ),

@@ -12,7 +12,6 @@ import {
   type BackgroundTaskOwner,
   type NativeTitleExecution,
 } from "./ThreadTitleGenerationCoordinator";
-import { buildThreadTitleInput } from "./ThreadTitleInput";
 import { ThreadTitleService } from "./ThreadTitleService";
 import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
 import { withRunRepository } from "../runs/RunPersistenceFactory";
@@ -54,7 +53,7 @@ export async function scheduleInitialThreadTitle(
       workspaceId: input.identity.workspaceId,
       userId: input.userId,
       firstMessageId: first.id,
-      prompt: buildThreadTitleInput(input.prompt),
+      prompt: input.prompt,
     };
     if (!scope.runId) return;
     let nativeProviderCredentials: NativeProviderCredentialContext | undefined;
@@ -72,6 +71,7 @@ export async function scheduleInitialThreadTitle(
       parseNativeProviderBindingForAdmission(binding, { userId: admission.userId, workspaceId: admission.workspaceId,
         sessionId: admission.sessionId, threadId: admission.threadId, runId: admission.runId,
         turnId: admission.turnId, runAttemptId: admission.runAttemptId });
+      if (input.nativeExecution) parseNativeProviderBindingForAdmission(binding, input.nativeExecution.scope);
       if (binding.providerId !== run.providerId || binding.modelId !== run.modelId) {
         throw new Error("The first title selection differs from its Native admission");
       }
@@ -96,24 +96,25 @@ export async function scheduleInitialThreadTitle(
     const existing = input.existingPreview;
     if (existing && (existing.id !== input.sessionId || existing.userId !== input.userId ||
         existing.workspaceId !== input.identity.workspaceId || existing.threadId !== input.identity.threadId || existing.titleSource !== "preview" || existing.archivedAt !== null)) return;
-    const canGenerate = input.nativeExecution && input.backgroundTaskOwner && nativeProviderCredentials &&
-      input.persistedAdmission?.executionState === "running" && !input.nativeExecution.signal.aborted;
+    const { nativeExecution, backgroundTaskOwner } = input;
+    const canGenerate = nativeExecution && backgroundTaskOwner && nativeProviderCredentials &&
+      input.persistedAdmission?.executionState === "running" && !nativeExecution.signal.aborted;
     const titles = new ThreadTitleService(env);
     const preview = existing && (existing.titleVersion ?? 1) > 1
       ? await titles.persist({ ...scope, title: existing.title, source: "preview",
           titleStatus: canGenerate ? "pending" : "failed", expectedTitleVersion: existing.titleVersion })
       : await titles.persistPreview({ ...scope, titleStatus: canGenerate ? "pending" : "failed" });
-    if (!preview || !input.backgroundTaskOwner || !nativeProviderCredentials || !input.nativeExecution ||
-        input.persistedAdmission?.executionState !== "running" || input.nativeExecution.signal.aborted) return;
-    parseNativeProviderBindingForAdmission(nativeProviderCredentials.binding, input.nativeExecution.scope);
-    new ThreadTitleGenerationCoordinator(env, {}, input.nativeExecution).schedule(
-      input.backgroundTaskOwner,
+    // Cancellation during the write still needs a settlement for this exact preview version.
+    if (!preview || !canGenerate || !backgroundTaskOwner || !nativeProviderCredentials || !nativeExecution) return;
+    new ThreadTitleGenerationCoordinator(env, {}, nativeExecution).schedule(
+      backgroundTaskOwner,
       {
         ...scope,
+        previewTitle: preview.title,
         previewVersion: preview.titleVersion ?? 1,
         nativeProviderCredentials,
-        nativeExecution: input.nativeExecution,
-        signal: input.nativeExecution.signal,
+        nativeExecution,
+        signal: nativeExecution.signal,
         providerId: run?.providerId ?? undefined,
         modelId: run?.modelId ?? undefined,
         ...route,

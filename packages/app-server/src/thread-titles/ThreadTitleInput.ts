@@ -2,15 +2,16 @@ import { sanitizePromptForTitle } from "@repo/persistence";
 
 export const THREAD_TITLE_INPUT_MAX_CHARACTERS = 4_000;
 
-/** Metadata is not the request. Bound after extraction so wrappers cannot crowd it out. */
+/** Keep the opening subject and the final ask when a long paste separates them. */
 export function buildThreadTitleInput(prompt: string): string {
-  const request = prompt.replace(
-    /<(environment_context|external_codex_apps_open_page|system-reminder)>[\s\S]*?<\/\1>/giu,
-    " ",
-  );
-  return Array.from(
-    sanitizePromptForTitle(request, { preserveFileNames: true }),
-  )
-    .slice(0, THREAD_TITLE_INPUT_MAX_CHARACTERS)
-    .join("");
+  const request = sanitizePromptForTitle(prompt, { preserveFileNames: true });
+  if (request.length <= THREAD_TITLE_INPUT_MAX_CHARACTERS) return request;
+
+  const characters = Array.from(request);
+  if (characters.length <= THREAD_TITLE_INPUT_MAX_CHARACTERS) return request;
+  const separator = " … ";
+  const budget = THREAD_TITLE_INPUT_MAX_CHARACTERS - separator.length;
+  const head = characters.slice(0, Math.ceil(budget / 2)).join("");
+  const tail = characters.slice(-Math.floor(budget / 2)).join("");
+  return head.trimEnd() + separator + tail.trimStart();
 }
