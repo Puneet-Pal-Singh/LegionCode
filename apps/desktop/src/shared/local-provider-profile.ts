@@ -2,8 +2,10 @@ import { z } from "zod";
 
 export const PROFILE_CHANNEL = "desktop:provider-profile";
 export const CATALOG_CHANNEL = "desktop:harness-catalog";
-export type CatalogKind = "codex" | "opencode";
-export const CatalogKind = z.enum(["codex", "opencode"]);
+export const CatalogKind = z.enum(["codex", "opencode", "claude", "antigravity"]);
+export type CatalogKind = z.infer<typeof CatalogKind>;
+export const agentNames = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity", opencode: "OpenCode" };
+export const agentCommands = { codex: "codex", claude: "claude", antigravity: "agy", opencode: "opencode" };
 const modelId = z.string().trim().min(1).max(256);
 export const CatalogModel = z.object({
   id: modelId,
@@ -13,6 +15,7 @@ export const CatalogModel = z.object({
 });
 export type CatalogModel = z.infer<typeof CatalogModel>;
 export const CatalogResult = z.object({
+  access: z.enum(["connected", "signed_out", "verify", "unknown"]).optional(),
   account: z
     .object({ label: z.string(), plan: z.string().nullable() })
     .nullable()
@@ -65,7 +68,7 @@ export const discoveryVariablePattern = /^[A-Z][A-Z0-9_]+_(API_KEY|API_TOKEN|BAS
 const variableName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
 export const ProfileCommand = z.discriminatedUnion("action", [
   z
-    .object({ action: z.enum(["read", "chooseBinary", "revealCodexConfig"]) })
+    .object({ action: z.enum(["read", "chooseBinary", "revealCodexConfig", "revealConfig", "revealBinary"]) })
     .strict(),
   z.object({ action: z.literal("setPassword"), value: z.string().max(4096) }),
   z.object({

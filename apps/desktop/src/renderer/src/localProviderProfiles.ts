@@ -16,7 +16,7 @@ type Entry = {
 let entries: Partial<Record<CatalogKind, Entry>> = {};
 const listeners = new Set<() => void>();
 const pending = new Map<CatalogKind, Promise<void>>();
-const generations = { codex: 0, opencode: 0 };
+const generations = { codex: 0, opencode: 0, claude: 0, antigravity: 0 };
 function update(kind: CatalogKind, changes: Partial<Entry>) {
   entries = { ...entries, [kind]: { ...entries[kind], ...changes } };
   listeners.forEach((notify) => notify());
@@ -87,7 +87,7 @@ export async function changeProfile(
   command: ProfileCommand,
 ) {
   const profile = await window.desktop.localProviderProfile(kind, command);
-  if (command.action === "revealCodexConfig") {
+  if (command.action.startsWith("reveal")) {
     // A Finder action only rechecks the file. Keep any catalog read in flight.
     const current = entries[kind]?.profile;
     if (current && current.config?.path === profile.config?.path)

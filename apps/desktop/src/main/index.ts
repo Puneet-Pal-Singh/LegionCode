@@ -99,7 +99,7 @@ const localAppServer = new LocalAppServerSupervisor(
 const browser = new DesktopBrowserHost();
 const terminals = new DesktopTerminalTransport((request, port) => {
   const kind = request.agent;
-  const profile = kind === "codex" || kind === "opencode" ? interactiveProfile(kind) : undefined;
+  const profile = kind ? interactiveProfile(kind) : undefined;
   if (profile && !profile.enabled) throw new Error("This local agent is disabled");
   localAppServer.connectTerminal({
     request,
@@ -325,6 +325,7 @@ handleNativeInvoke(AGENT_INSTALL_GUIDE_CHANNEL, (_event, input) => {
 handleNativeInvoke(INSTALLED_HARNESSES_CHANNEL, () =>
   listInstalledHarnesses(app.getPath("home"), {
     codex: interactiveProfile("codex").binary, opencode: interactiveProfile("opencode").binary,
+    claude: interactiveProfile("claude").binary, antigravity: interactiveProfile("antigravity").binary,
   }),
 );
 

@@ -6,7 +6,6 @@ import { execFile } from "node:child_process";
 import {
   accessSync,
   constants,
-  existsSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -18,6 +17,7 @@ import { basename, isAbsolute, join, sep } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
+  agentCommands, agentNames,
   CatalogModel,
   CatalogResult,
   LocalProfilePreferences,
@@ -27,6 +27,7 @@ import {
   type ProfileCommand,
   type ProfileSnapshot,
 } from "../shared/local-provider-profile";
+import { agentBinary, inspectAgent, configuration, executableIdentity } from "./agent-installation";
 import { withVerifiedCodex } from "./local-codex-sign-in";
 
 const run = promisify(execFile);
@@ -53,7 +54,7 @@ function read(kind: CatalogKind): z.infer<typeof stored> {
     return {
       prefs: {
         ...defaultPreferences,
-        label: kind === "codex" ? "Codex" : "OpenCode",
+        label: agentNames[kind],
       },
       variables: {},
       password: "",
@@ -84,7 +85,7 @@ export function interactiveProfile(kind: CatalogKind) {
   const { prefs } = read(kind);
   return {
     enabled: prefs.enabled,
-    binary: expand(prefs.binary) || undefined,
+    binary: agentBinary(kind, home(), expand(prefs.binary)),
     codexHome:
       kind === "codex"
         ? expand(prefs.shadow || prefs.home) || undefined
@@ -94,22 +95,9 @@ export function interactiveProfile(kind: CatalogKind) {
 
 export function codexProfilePaths(prefs = read("codex").prefs) {
   return {
-    binary: expand(prefs.binary) || join(home(), ".local/bin/codex"),
+    binary: agentBinary("codex", home(), expand(prefs.binary)) ?? join(home(), ".local/bin/codex"),
     profileHome: expand(prefs.shadow || prefs.home) || undefined,
   };
-}
-
-function openCodeBinary(prefs: LocalProfilePreferences) {
-  return (
-    expand(prefs.binary) ||
-    [
-      join(home(), ".opencode/bin/opencode"),
-      "/opt/homebrew/bin/opencode",
-      "/usr/local/bin/opencode",
-      join(home(), ".local/bin/opencode"),
-      "/usr/bin/opencode",
-    ].find((path) => existsSync(path))
-  );
 }
 
 // Accept the shared config link created by prepareShadowHome. Never read its
@@ -145,7 +133,9 @@ export async function localProviderProfile(
   kind: CatalogKind,
   command: ProfileCommand,
 ): Promise<ProfileSnapshot> {
-  if (command.action === "revealCodexConfig") {
+  if (command.action === "revealConfig" || command.action === "revealBinary") {
+    // Resolved below from the active profile.
+  } else if (command.action === "revealCodexConfig") {
     if (kind !== "codex") throw new Error("Select a Codex profile first.");
   } else if (command.action === "chooseBinary") {
     const picked = await dialog.showOpenDialog({
@@ -154,11 +144,12 @@ export async function localProviderProfile(
     });
     if (!picked.canceled && picked.filePaths[0]) {
       const path = picked.filePaths[0];
-      if (basename(path) !== kind)
-        throw new Error(`Select an executable named ${kind}.`);
+      if (basename(path) !== agentCommands[kind])
+        throw new Error(`Select an executable named ${agentCommands[kind]}.`);
       try {
         if (!isAbsolute(path) || !statSync(path).isFile()) throw new Error();
         accessSync(path, constants.X_OK);
+        executableIdentity(path);
       } catch {
         throw new Error(`Select a runnable ${kind} file.`);
       }
@@ -244,10 +235,11 @@ export async function localProviderProfile(
   }
   const { prefs, variables, password } = read(kind);
   const binary =
-    kind === "codex" ? codexProfilePaths(prefs).binary : openCodeBinary(prefs);
+    agentBinary(kind, home(), expand(prefs.binary));
+  if (command.action === "revealBinary" && binary) shell.showItemInFolder(binary);
   let lastActivity: string | null = null;
   let sessions: number | undefined;
-  if (prefs.usageAccess) {
+  if (prefs.usageAccess && (kind === "codex" || kind === "opencode")) {
     const source =
       kind === "codex"
         ? join(
@@ -284,8 +276,8 @@ export async function localProviderProfile(
     binaryPath: binary ? displayPath(binary) : null,
     config:
       kind === "codex"
-        ? codexConfig(prefs, command.action === "revealCodexConfig")
-        : undefined,
+        ? codexConfig(prefs, command.action === "revealCodexConfig" || command.action === "revealConfig")
+        : configuration(kind, home(), command.action === "revealConfig"),
     prefs,
     variables: Object.keys(variables),
     passwordSet: Boolean(password),
@@ -315,7 +307,7 @@ export function localProviderCatalog(kind: CatalogKind) {
     .catch(() => ({
       models: [],
       version: null,
-      error: `Could not read the ${kind === "codex" ? "Codex" : "OpenCode"} CLI model catalog. Check the runtime settings and refresh.`,
+      error: `Could not read the ${agentNames[kind]} CLI model catalog. Check the runtime settings and refresh.`,
     }))
     .finally(() => inFlight.delete(key));
   inFlight.set(key, task);
@@ -351,7 +343,9 @@ async function discover(kind: CatalogKind, profile: z.infer<typeof stored>) {
     models = result.models;
     account = result.account;
   } else {
-    const exe = openCodeBinary(profile.prefs);
+    const exe = agentBinary(kind, home(), expand(profile.prefs.binary));
+    if (kind === "claude" || kind === "antigravity")
+      return inspectAgent(kind, exe, home(), directory());
     if (!exe) throw new Error("OpenCode not found");
     const env: Record<string, string> = {
       HOME: home(),

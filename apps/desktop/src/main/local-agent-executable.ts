@@ -4,9 +4,7 @@ import { access, realpath, stat } from "node:fs/promises";
 import { basename, delimiter, isAbsolute, join, relative, sep } from "node:path";
 import type { HarnessKind } from "@repo/platform-protocol";
 
-const commands: Record<HarnessKind, string> = {
-  codex: "codex", claude: "claude", opencode: "opencode", antigravity: "agy",
-};
+import { agentCommands as commands } from "../shared/local-provider-profile";
 
 /** An interactive agent uses the user's CLI profile. The renderer never supplies
  * a path, environment, prompt or shell fragment. Finder often omits Homebrew. */
