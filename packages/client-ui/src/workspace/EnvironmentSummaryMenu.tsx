@@ -89,7 +89,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const branchTriggerRef = useRef<HTMLButtonElement>(null);
   const branchPanelRef = useRef<HTMLDivElement>(null);
-  const inline = Boolean(layout?.inlineVisible && layout.inlineTarget);
+  const inline = Boolean(layout?.inlineVisible);
   const isOpen = layout ? !layout.inlineEligible && layout.popupOpen : localOpen;
   const visible = inline || isOpen;
   const shortcutEnabled = props.enableKeyboardShortcut === true;
@@ -109,6 +109,16 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     triggerRef.current = element;
     registerTrigger?.(element);
   }, [registerTrigger]);
+  // Changing a React portal's container would remount every disclosure and preview.
+  // Move one container between the rail and overlay before measuring the popup.
+  const [mount] = useState(() => typeof document === "undefined" ? null : document.createElement("div"));
+  const target = inline ? layout?.inlineTarget : layout?.overlayTarget;
+  useLayoutEffect(() => {
+    if (!visible || !target || !mount) return;
+    mount.className = "contents";
+    target.appendChild(mount);
+    return () => mount.remove();
+  }, [visible, target, mount]);
   const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 12, keepTriggerVisible: true });
   const branchPanelPosition = useViewportPopoverPosition(
     isBranchOpen, branchTriggerRef, branchPanelRef,
@@ -261,9 +271,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
           ) : null}
         </div>
       ) : null}
-      {inline && layout?.inlineTarget
-        ? createPortal(panel, layout.inlineTarget)
-        : layout?.overlayTarget ? createPortal(panel, layout.overlayTarget) : panel}
+      {layout && mount ? createPortal(panel, mount) : panel}
       {layout?.overlayTarget ? createPortal(branchPanel, layout.overlayTarget) : branchPanel}
     </div>
   );
