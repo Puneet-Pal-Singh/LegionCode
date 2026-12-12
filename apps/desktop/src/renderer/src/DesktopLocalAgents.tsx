@@ -62,7 +62,9 @@ export function LocalAgentActions({ kind, project, installed, onOpen }: {
         onClick={() => setBlocked(!onOpen())}>Open CLI</button>
     </div>}
     {blocked && <p role="alert">Could not open a terminal. Check project access and close an unused terminal.</p>}
-    {(kind === "claude" || kind === "antigravity") && <LocalDefaults key={kind} kind={kind} />}
+    {(kind === "claude" || kind === "antigravity") && (
+      <LocalDefaults key={kind + ":" + prefs[`${kind}LocalModel`]} kind={kind} />
+    )}
   </>;
 }
 

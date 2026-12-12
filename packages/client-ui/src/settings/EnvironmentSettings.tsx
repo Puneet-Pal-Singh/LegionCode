@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, Laptop } from "lucide-react";
 import type { AppServerEnvironmentSnapshot, LocalTurnConfigurationOptions } from "@repo/platform-protocol";
 import { EnvironmentStatus } from "../environment/EnvironmentStatus.js";
@@ -24,11 +24,12 @@ export type SettingsEnvironment = {
 function ProjectEditor({ project }: { project: Project }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    // Let the native dialog focus the editor's first control on open.
+    if (open && dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, [open]);
   return <>
-    <button type="button" className="lc-key-action" onClick={() => {
-      setOpen(true);
-      dialog.current?.showModal();
-    }}>Edit project</button>
+    <button type="button" className="lc-key-action" onClick={() => setOpen(true)}>Edit project</button>
     <dialog ref={dialog} aria-label="Cloud project settings"
       className="fixed inset-0 m-auto max-w-[min(42rem,94vw)] w-full bg-transparent text-zinc-100 backdrop:bg-black/70"
       onCancel={event => event.preventDefault()} onClose={() => setOpen(false)}>
