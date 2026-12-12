@@ -1,3 +1,4 @@
+import { localSkillPackages } from "./local-skill-packages.js";
 import { localSkillPreferences } from "./local-skill-preferences.js";
 import { readLocalThreadUserHistory, type LocalThreadUserHistoryInput, type LocalThreadUserHistoryPage } from "./local-thread-user-history.js";
 import { platformFingerprint } from "./local-platform-fingerprint.js";
@@ -195,6 +196,7 @@ export class LocalPersistence {
       commit:(input:Parameters<typeof port.commit>[0])=>this.guardHarnessStorage(()=>port.commit(input)),
     };
   }
+  readonly skillPackages: ReturnType<typeof localSkillPackages>;
   readonly skillPreferences: ReturnType<typeof localSkillPreferences>;
   readonly providerPreferences: {
     read(workspaceId: WorkspaceId): Promise<unknown | null>;
@@ -354,6 +356,7 @@ export class LocalPersistence {
       write: async (value) => this.writeProviderSelection(value),
       clear: async () => this.clearProviderSelection(),
     };
+    this.skillPackages = localSkillPackages(this.database, operation => this.guardStorage(operation));
     this.skillPreferences = localSkillPreferences(this.database, operation => this.guardStorage(operation));
     const providerPreferences = new LocalProviderPreferencesRecords(this.database);
     this.providerPreferences = {
