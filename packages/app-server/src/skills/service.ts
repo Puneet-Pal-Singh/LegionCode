@@ -89,7 +89,10 @@ export class LocalSkills {
           const builtIn = defaults.find(skill => skill.name === name);
           if (builtIn) return builtIn.body;
           const location = catalog.entries.get(name);
-          const current = location && await readSkill(readers, location, signal);
+          const current = location && await readSkill(readers, location, signal).catch(error => {
+            this.cache = undefined;
+            throw error;
+          });
           if (!current || current.entry.name !== name || location.implicit !== current.entry.implicit) {
             this.cache = undefined;
             throw new Error("Skill changed during use");

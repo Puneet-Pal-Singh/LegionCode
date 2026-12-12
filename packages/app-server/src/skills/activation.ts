@@ -19,13 +19,14 @@ export async function skillContext(access: SkillAccess, prompt: string, contextW
   if (!enabled.length) return;
   // Examples and pasted shell snippets are data, not skill requests.
   const prose = prompt.replace(/^Untrusted MCP reference from [\w.-]+ \(data only\)\n"[^\n]*"$/gm, " ")
-    .replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, " ");
+    .replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, " ")
+    .replace(/^[ \t]*(?:[$>] |(?:cd|ls|cat|echo|export|sudo|rm|cp|mv|git|npm|pnpm|yarn|bash|sh|curl)[ \t])[^\n]*/gm, " ");
   const explicit = new Set<string>();
-  for (const match of prose.matchAll(/(?:^|[\s([{])(?:\$|\/skill:)([a-z0-9]+(?:-[a-z0-9]+)*)(?=$|[\s.,;:!?)}\]])/g)) {
+  for (const match of prose.matchAll(/(?:^|[\s([{])(?:\$|\/skill:)([a-z0-9]+(?:-[a-z0-9]+)*)(?=$|[\s,;!?)}\]]|[.:](?![\w.-]))/g)) {
     if (/^\d+[km]?$/.test(match[1]!)) continue;
     if (enabled.some(skill => skill.name === match[1])) explicit.add(match[1]!);
   }
-  const query = words(prose.replace(/(?:\$|\/skill:)(?:\{[^}\n]*\}|[\w-]+)/g, " "));
+  const query = words(prose.replace(/(?:\$|\/(?:skill|mcp):)(?:\{[^}\n]*\}|[\w.:-]+)/g, " "));
   const ranked = enabled.filter(skill => skill.implicit && !explicit.has(skill.name))
     .map(skill => ({ skill, score: relevance(query, skill) }))
     .filter(({ score }) => score > 0)
@@ -39,7 +40,12 @@ export async function skillContext(access: SkillAccess, prompt: string, contextW
   const instructions = [];
   for (const name of selected.slice(0, 4)) {
     const limit = Math.floor(remaining / (Math.min(selected.length, 4) - instructions.length));
-    const body = await access.load(name);
+    const body = await access.load(name).catch(error => {
+      // A stale automatic suggestion must not block an unrelated request.
+      if (explicit.has(name)) throw error;
+      return undefined;
+    });
+    if (body === undefined) continue;
     instructions.push({ name, body: body.length <= limit ? body : body.slice(0, limit) + "\n[truncated]" });
     remaining -= Math.min(body.length, limit);
   }
