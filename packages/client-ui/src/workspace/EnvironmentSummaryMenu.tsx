@@ -38,7 +38,6 @@ import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 import { cn } from "../classnames.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
-import { getVisibleFocusTargets } from "../hooks/modal-focus.js";
 import { useWorkspaceSummaryLayout } from "./WorkspaceSummaryLayout.js";
 import type { ChatImagePreview } from "../conversation/ChatImageGallery.js";
 
@@ -78,7 +77,9 @@ export interface EnvironmentSummaryMenuProps {
 export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   const layout = useWorkspaceSummaryLayout();
   const [localOpen, setLocalOpen] = useState(false);
-  const [isBranchOpen, setIsBranchOpen] = useState(false);
+  const [branchOpen, setIsBranchOpen] = useState(false);
+  const canSwitchBranch = Boolean(props.repo && props.onBranchChange && props.renderBranchPanel);
+  const isBranchOpen = canSwitchBranch && branchOpen;
   const id = useId();
   const panelId = `environment-summary-${id}`;
   const tooltipId = `environment-summary-tooltip-${id}`;
@@ -110,7 +111,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   }, [registerTrigger]);
   const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 12, keepTriggerVisible: true });
   const branchPanelPosition = useViewportPopoverPosition(
-    isBranchOpen && Boolean(props.repo), branchTriggerRef, branchPanelRef,
+    isBranchOpen, branchTriggerRef, branchPanelRef,
   );
   const close = useCallback(() => {
     setLocalOpen(false);
@@ -124,22 +125,43 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     else setLocalOpen((open) => !open);
   }, [togglePopup]);
   const additionalRefs = useMemo(() => [panelRef, branchPanelRef], []);
-  useOutsideDismiss(rootRef, isOpen || isBranchOpen, close, { additionalRefs });
-  useEffect(() => { setIsBranchOpen(false); }, [layout?.inlineEligible]);
+  const branchRefs = useMemo(() => [branchTriggerRef], []);
+  const dismissBranch = useCallback(() => setIsBranchOpen(false), []);
+  const returnFromBranch = useCallback(() => {
+    dismissBranch();
+    branchTriggerRef.current?.focus();
+  }, [dismissBranch]);
+  useOutsideDismiss(rootRef, isOpen, close, { additionalRefs });
+  useOutsideDismiss(branchPanelRef, isBranchOpen, dismissBranch, { additionalRefs: branchRefs });
+  useEffect(dismissBranch, [layout?.inlineEligible, canSwitchBranch, dismissBranch]);
+  useEffect(() => {
+    if (!isOpen && !isBranchOpen) return;
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest('dialog[open], [aria-modal="true"]') ||
+          branchPanelRef.current?.contains(target)) return;
+      if (isBranchOpen && !branchTriggerRef.current?.contains(target)) dismissBranch();
+      if (isOpen && !panelRef.current?.contains(target) && !rootRef.current?.contains(target)) close();
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, [isOpen, isBranchOpen, dismissBranch, close]);
   const wasVisible = useRef(false);
   useEffect(() => {
     if (visible && !wasVisible.current) props.onOpen?.();
     wasVisible.current = visible;
   }, [visible, props.onOpen]);
   useLayoutEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen && !isBranchOpen) return;
     // Positioning first reveals the measured popup; focus after that layout flush.
     const frame = window.requestAnimationFrame(() => {
-      if (panelRef.current?.isConnected)
-        (getVisibleFocusTargets(panelRef.current)[0] ?? panelRef.current).focus();
+      const panel = isBranchOpen ? branchPanelRef.current : panelRef.current;
+      if (!panel?.isConnected || panel.contains(document.activeElement)) return;
+      const first = panel.querySelector<HTMLElement>("a[href], button:enabled, input:enabled, summary");
+      (first ?? panel).focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [isOpen, layout?.overlayTarget]);
+  }, [isOpen, isBranchOpen, layout?.overlayTarget]);
   useEffect(() => {
     if (!visible && !isBranchOpen && !tooltipOpen && !shortcutEnabled) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -167,8 +189,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
       if (!isOpen && !isBranchOpen && !(inline && focusInside)) return;
       event.preventDefault();
       if (isBranchOpen) {
-        setIsBranchOpen(false);
-        branchTriggerRef.current?.focus();
+        returnFromBranch();
       } else {
         close();
         triggerRef.current?.focus();
@@ -176,7 +197,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [close, inline, isBranchOpen, isOpen, shortcutEnabled, toggleSummary, tooltipOpen, usesCommand, visible]);
+  }, [close, inline, isBranchOpen, isOpen, returnFromBranch, shortcutEnabled, toggleSummary, tooltipOpen, usesCommand, visible]);
   const panel = visible ? (
     <EnvironmentPanel
       {...props}
@@ -191,7 +212,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     />
   ) : null;
   const branchPanel = isBranchOpen && props.repo
-    ? props.renderBranchPanel?.({ panelRef: branchPanelRef, style: branchPanelPosition, onClose: () => setIsBranchOpen(false) })
+    ? props.renderBranchPanel?.({ panelRef: branchPanelRef, style: branchPanelPosition, onClose: returnFromBranch })
     : null;
   return (
     <div ref={rootRef} className="relative">
@@ -301,8 +322,9 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
     onOpenChanges,
     onOpenCommit,
   } = props;
+  const branchEnabled = Boolean(props.onBranchChange && props.renderBranchPanel);
   const hasEnvironmentActions = Boolean(
-    onOpenChanges || (repo && (props.onBranchChange || props.readOnlyBranch)) ||
+    onOpenChanges || (repo && (branchEnabled || props.readOnlyBranch)) ||
     (changedFileCount && onOpenCommit),
   );
   const hasExecutionDetails = Boolean(
@@ -322,7 +344,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
             repo={repo}
             branch={branch}
             onToggle={onOpenBranch}
-            enabled={Boolean(props.onBranchChange)}
+            enabled={branchEnabled}
             expanded={props.isBranchOpen}
             readOnly={props.readOnlyBranch}
             triggerRef={props.branchTriggerRef}
