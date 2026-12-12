@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { LocalTurnConfigurationSchema, type LocalTurnConfiguration } from "@repo/platform-protocol";
-import { scopeMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import { LocalTurnConfigurationSchema, ProviderIdSchema, WorkspaceIdSchema, type LocalTurnConfiguration } from "@repo/platform-protocol";
+import { scopeMcpCatalog, type LocalMcpPort, type LocalMcpScope } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { McpCallSchema } from "@legioncode/execution-engine/runtime/tools/McpCallTool";
 import { server } from "../../shared/mcp";
 import type { DesktopBrowserHost } from "../desktop-browser-host";
@@ -10,9 +10,10 @@ import { invoke } from "./connection";
 // Private utility process protocol. Renderer IPC has no call operation.
 const catalog = z.array(server.pick({ name: true, revision: true, tools: true }).strict()).max(32);
 const id = z.string().uuid();
+const scope = z.object({ workspaceId: WorkspaceIdSchema, providerId: ProviderIdSchema, agentId: z.literal("native") }).strict();
 const request = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("mcp-catalog"), id, tools: LocalTurnConfigurationSchema.shape.mcpTools }),
-  z.object({ type: z.literal("mcp-call"), id, revision: id, input: McpCallSchema }),
+  z.object({ type: z.literal("mcp-catalog"), id, scope, tools: LocalTurnConfigurationSchema.shape.mcpTools }),
+  z.object({ type: z.literal("mcp-call"), id, scope, revision: id, input: McpCallSchema }),
   z.object({ type: z.literal("mcp-cancel"), id }),
 ]);
 const response = z.object({ type: z.literal("mcp-result"), id, result: z.union([catalog, z.string(), z.null()]) });
@@ -70,12 +71,12 @@ export class McpRuntimeClient implements LocalMcpPort {
     return true;
   }
 
-  async catalog(signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"]) {
-    return catalog.parse(await this.send({ type: "mcp-catalog", tools, id: crypto.randomUUID() }, signal));
+  async catalog(scope: LocalMcpScope, signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"]) {
+    return catalog.parse(await this.send({ type: "mcp-catalog", scope, tools, id: crypto.randomUUID() }, signal));
   }
 
-  async call(input: z.infer<typeof McpCallSchema>, revision: string, signal: AbortSignal) {
-    return z.string().parse(await this.send({ type: "mcp-call", id: crypto.randomUUID(), input, revision }, signal));
+  async call(scope: LocalMcpScope, input: z.infer<typeof McpCallSchema>, revision: string, signal: AbortSignal) {
+    return z.string().parse(await this.send({ type: "mcp-call", scope, id: crypto.randomUUID(), input, revision }, signal));
   }
 
   private send(message: Request, signal: AbortSignal) {

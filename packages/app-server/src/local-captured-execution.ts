@@ -1,4 +1,4 @@
-import { LocalMcpWorker, scopeMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import { LocalMcpWorker, localMcpScope, scopeMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
@@ -293,7 +293,7 @@ export function createLocalCapturedExecutionCapability(
           ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools
           : [];
         const catalog = options.mcp && selection?.length !== 0
-          ? scopeMcpCatalog(await options.mcp.catalog(activeSignal, selection).catch(() => []), selection)
+          ? scopeMcpCatalog(await options.mcp.catalog(localMcpScope(admission.run), activeSignal, selection).catch(() => []), selection)
           : [];
         await assertActive();
         const mcp = options.mcp && catalog.length ? new LocalMcpWorker(
