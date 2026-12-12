@@ -1,3 +1,4 @@
+import { contextAdmissions } from "./local-context-history.js";
 import type { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
 import { LocalHarnessControlPlaneError } from "@repo/event-store";
 import { isDeepStrictEqual } from "node:util";
@@ -354,7 +355,7 @@ export class LocalTurnService {
       );
       assertLocalTurnReasoningEffort(model, configuration.reasoningEffort);
       const imageCount = queued?.item.mediaRefs.length ?? images.length;
-      const hasImages = imageCount > 0 || await this.hasImageHistory(thread.id);
+      const hasImages = imageCount > 0 || (configuration.contextAction !== "clear" && await this.hasImageHistory(thread));
       if (hasImages && model.capabilities?.supportsVision !== true) {
         throw new AppServerOperationError(409, "conflict", "The selected model does not support image input", "local_image_model_unsupported", false);
       }
@@ -509,21 +510,18 @@ export class LocalTurnService {
     }
   }
 
-  private async hasImageHistory(threadId: Thread["id"]): Promise<boolean> {
-    let afterCursor: LocalThreadHistoryParams["afterCursor"] = null;
-    do {
+  private async hasImageHistory(thread: Thread): Promise<boolean> {
+    const history = await contextAdmissions(this.options.persistence.turnAdmissions, thread,
+      () => this.resources.assertAcceptingAdmission());
+    for (const admission of history) {
       this.resources.assertAcceptingAdmission();
-      const page = await this.options.persistence.turnAdmissions.listByThread({ threadId, afterCursor, limit: 100 });
-      for (const admission of page.admissions) {
-        if (localTurnImageReferences(admission).length > 0) return true;
-        if (this.options.queuedInputs) {
-          const inputs = await this.options.queuedInputs.listAcceptedForTurn({ sessionId: threadId, threadId,
-            userId: admission.run.userId, workspaceId: admission.run.workspaceId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId });
-          if (inputs.some((item) => item.receipt?.status === "applied" && item.mediaRefs.length)) return true;
-        }
+      if (localTurnImageReferences(admission).length > 0) return true;
+      if (this.options.queuedInputs) {
+        const inputs = await this.options.queuedInputs.listAcceptedForTurn({ sessionId: thread.id, threadId: thread.id,
+          userId: admission.run.userId, workspaceId: admission.run.workspaceId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId });
+        if (inputs.some((item) => item.receipt?.status === "applied" && item.mediaRefs.length)) return true;
       }
-      afterCursor = page.nextCursor;
-    } while (afterCursor !== null);
+    }
     return false;
   }
 

@@ -1,3 +1,4 @@
+import { contextAction, contextAdmissions } from "./local-context-history.js";
 import type { LocalSkills } from "./skills/service.js";
 import { skillContext } from "./skills/activation.js";
 import {
@@ -28,7 +29,6 @@ import {
   PRODUCT_MODES,
   UserIdSchema,
   WorkerIdSchema,
-  type EventCursor,
   type LifecycleEvent,
   type PermissionProfileId,
   type TurnAdmission,
@@ -679,74 +679,57 @@ async function readConversation(
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
 ): Promise<NativeMessages> {
   let messages: NativeMessages = [];
-  let afterCursor: EventCursor | null = null;
-  do {
+  const history = await contextAdmissions(persistence.turnAdmissions,
+    { id: current.run.threadId, workspaceId: current.run.workspaceId }, () => signal.throwIfAborted(), current);
+  for (const admission of history) {
     signal.throwIfAborted();
-    const page = await persistence.turnAdmissions.listByThread({
-      threadId: current.run.threadId,
-      afterCursor,
-      limit: 100,
-    });
-    for (const admission of page.admissions) {
-      if (admission.run.workspaceId !== current.run.workspaceId)
-        throw new Error("Native history crosses a workspace boundary");
-      const next = admission.turn.id === current.turn.id ? current : admission;
-      messages.push(await localUserProviderMessage(next, media, signal));
-      // Reapply the boundary from durable admission. The visible transcript
-      // and all earlier artifacts remain available in the conversation.
-      if (next.userMessage.type === "user_message" && !next.userMessage.content.harnessSelection) {
-        const config = LocalTurnConfigurationSchema.safeParse(next.userMessage.content.configuration);
-        if (config.success && config.data.contextAction) {
-          const prompt = next.userMessage.content.text;
-          messages = applyContextAction(messages, config.data.contextAction, typeof prompt === "string" ? prompt : "");
-        }
+    messages.push(await localUserProviderMessage(admission, media, signal));
+    if (contextAction(admission) === "compact" && admission.userMessage.type === "user_message") {
+      const prompt = admission.userMessage.content.text;
+      messages = applyContextAction(messages, "compact", typeof prompt === "string" ? prompt : "");
+    }
+    if (admission === current) break;
+    const events = await readLifecycle(
+      persistence.lifecycleEvents,
+      admission.turn.id,
+      signal,
+    );
+    const assistantIds = new Set(
+      events.flatMap((event) =>
+        event.type === "item.started" &&
+        event.payload.kind === "assistant_message"
+          ? [event.itemId]
+          : [],
+      ),
+    );
+    if (events.some((event) => event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
+        event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId))
+      throw new Error("Native history lifecycle crosses canonical admission scope");
+    const nativeInputOwner = admission.run.harnessSelection?.selection == null &&
+      admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
+    const inputs = nativeInputOwner ? await persistence.threadInputs?.listAcceptedForTurn({ sessionId: admission.run.threadId,
+      threadId: admission.run.threadId, workspaceId: admission.run.workspaceId, userId: admission.run.userId,
+      turnId: admission.turn.id, runAttemptId: admission.runAttemptId }) : undefined;
+    for (const event of events) {
+      if (nativeInputOwner && event.type === "turn.input.applied") {
+        const input = inputs?.find((item) => item.itemId === event.payload.inputId && item.receipt?.status === "applied" &&
+          item.receipt.acceptedSequence === event.payload.acceptedSequence && item.receipt.appliedSequence === event.sequence);
+        if (!input) throw new Error("Applied Native input has no canonical durable inbox owner");
+        messages.push(await queuedUserProviderMessage(input, media, signal));
       }
-      if (next === current) return messages;
-      const events = await readLifecycle(
-        persistence.lifecycleEvents,
-        admission.turn.id,
-        signal,
-      );
-      const assistantIds = new Set(
-        events.flatMap((event) =>
-          event.type === "item.started" &&
-          event.payload.kind === "assistant_message"
-            ? [event.itemId]
-            : [],
-        ),
-      );
-      if (events.some((event) => event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
-          event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId))
-        throw new Error("Native history lifecycle crosses canonical admission scope");
-      const nativeInputOwner = admission.run.harnessSelection?.selection == null &&
-        admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
-      const inputs = nativeInputOwner ? await persistence.threadInputs?.listAcceptedForTurn({ sessionId: admission.run.threadId,
-        threadId: admission.run.threadId, workspaceId: admission.run.workspaceId, userId: admission.run.userId,
-        turnId: admission.turn.id, runAttemptId: admission.runAttemptId }) : undefined;
-      for (const event of events) {
-        if (nativeInputOwner && event.type === "turn.input.applied") {
-          const input = inputs?.find((item) => item.itemId === event.payload.inputId && item.receipt?.status === "applied" &&
-            item.receipt.acceptedSequence === event.payload.acceptedSequence && item.receipt.appliedSequence === event.sequence);
-          if (!input) throw new Error("Applied Native input has no canonical durable inbox owner");
-          messages.push(await queuedUserProviderMessage(input, media, signal));
-        }
-        if (
-          event.type === "item.completed" &&
-          assistantIds.has(event.itemId) &&
-          typeof event.payload.result.output === "string"
-        ) {
-          messages.push({
-            role: "assistant",
-            content: event.payload.result.output,
-          });
-        }
+      if (
+        event.type === "item.completed" &&
+        assistantIds.has(event.itemId) &&
+        typeof event.payload.result.output === "string"
+      ) {
+        messages.push({
+          role: "assistant",
+          content: event.payload.result.output,
+        });
       }
     }
-    afterCursor = page.nextCursor;
-  } while (afterCursor !== null);
-  throw new Error(
-    "Native admission is missing from canonical conversation history",
-  );
+  }
+  return messages;
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,
