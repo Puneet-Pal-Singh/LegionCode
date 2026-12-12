@@ -163,7 +163,7 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
           )}
           {!http && <>
             <label className="block">Working directory · optional
-              <input name="cwd" className={field} placeholder="/absolute/path" pattern="(/|[$][{]).*"
+              <input name="cwd" className={field} placeholder="/absolute/path" pattern="(/.*|[$][{].*|••••••••)"
                 defaultValue={config?.type === "stdio" ? config.cwd : undefined} />
             </label>
             <label className="flex items-center gap-2">

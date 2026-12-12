@@ -1,3 +1,4 @@
+import { McpActivityPanel } from "./McpActivityPanel";
 import { McpScope, type McpProject } from "./McpScope";
 import { Plus, Unplug } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -70,10 +71,10 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
   return (
     <div className="space-y-5 text-sm text-zinc-100">
       {!editor && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-white/10 pb-2">
-        {["Installed", "Discover", "Import"].map(tab => (
+        {["Installed", "Discover", "Import", "Activity"].map(tab => (
           <button key={tab} type="button" disabled={!!busy} aria-pressed={section === tab}
             className={"border-b-2 py-1 " + (section === tab ? "border-zinc-200 font-medium" : "border-transparent text-zinc-400 hover:text-white")}
-            onClick={() => { setSection(tab); setRemove(undefined); setError(""); }}>{tab}</button>
+            onClick={() => { setSection(tab); setRemove(undefined); setError(""); if (tab === "Activity") void run({ action: "list" }); }}>{tab}</button>
         ))}
         <button className={primary + " ml-auto"} disabled={!!busy} onClick={() => setEditor("add")}>
           <Plus size={15} /> Add server
@@ -90,7 +91,7 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
           <span className="size-4 rounded-full bg-white" />
         </button>
       </div>}
-      {(!editor || typeof editor !== "object" || !("revision" in editor)) && <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+      {section !== "Activity" && (!editor || typeof editor !== "object" || !("revision" in editor)) && <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
         Add servers to
         <select className="max-w-full rounded-md bg-zinc-800 px-2 py-1.5 text-zinc-100"
           disabled={!!busy} value={workspaceId ? "current" : "all"} onChange={event => setAll(event.target.value === "all")}>
@@ -99,11 +100,11 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
         </select>
         on this device
       </label>}
-      <p className="max-w-2xl leading-6 text-zinc-400">
+      {(editor || section === "Installed") && <p className="max-w-2xl leading-6 text-zinc-400">
         Each Build call needs
         your approval. Checking a connection starts the command with your user
         permissions or contacts the endpoint. Only check servers you trust.
-      </p>
+      </p>}
       {busy?.action === "signIn" && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2">
           Confirm the destination and complete sign-in in your browser.
@@ -139,7 +140,9 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
           )}
         </div>
       )}
-      {!editor && section === "Discover" ? (
+      {!editor && section === "Activity" ? (
+        <McpActivityPanel servers={servers ?? []} busy={!!busy} refresh={() => void run({ action: "list" })} />
+      ) : !editor && section === "Discover" ? (
         <McpRecommendations servers={servers ?? []} add={add} />
       ) : !editor && section === "Import" ? (
         <McpImport
@@ -185,8 +188,8 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
                 key={revision}
                 className="ui-surface-section space-y-4 p-4"
               >
-                <McpScope server={s} project={project} run={run} />
                 <McpServerAccess server={s} checking={checking} run={run} />
+                <McpScope server={s} project={project} run={run} />
                 <div className="flex flex-wrap items-center gap-2">
                   {remove === revision ? (
                     <>

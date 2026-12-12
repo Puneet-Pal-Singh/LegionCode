@@ -47,11 +47,13 @@ export function McpScope({ server, project, run }: {
   return (
     <details className="text-xs">
       <summary className="cursor-pointer leading-5 text-zinc-300">
-        {spaces ? current && spaces.length === 1 ? project.name : spaces.length + " projects" : "All projects"}
+        {spaces ? current && spaces.length === 1 ? project?.name : spaces.length + " projects" : "All projects"}
         {" · "}{models ? models.length + " providers" : "All providers"}
         {server.access?.agentIds?.length === 0 && " · Agent access paused"}
       </summary>
       <div className="mt-3 space-y-4 border-t border-white/10 pt-3">
+        {server.access?.enabledTools && <p className="break-all">Imported allowlist · {server.access.enabledTools.join(", ") || "No tools"}</p>}
+        {server.access?.disabledTools?.length ? <p className="break-all">Excluded tools · {server.access.disabledTools.join(", ")}</p> : null}
         <AccessList label="projects" value={scope.workspaceIds} options={project ? [project] : []}
           change={workspaceIds => setScope({ ...scope, workspaceIds })} />
         <p className="text-zinc-400">Open a project to add it here. Provider and project restrictions both apply.</p>
