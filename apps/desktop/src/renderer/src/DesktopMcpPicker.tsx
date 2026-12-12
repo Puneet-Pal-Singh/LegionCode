@@ -23,7 +23,13 @@ async function sources(scope: Scope, discover = false, preview = false) {
     .map(({ name, revision, selected, tools }) => ({
       name, revision, tools: tools.filter(t => !selected || selected.includes(t.name)),
     })) : [];
-  return { servers: [...servers, ...pages], error: "error" in reply ? reply.error : !reply.gatewayEnabled && !preview ? "Turn on the MCP gateway in Settings to use installed tools." : "", count: pages.length };
+  const hint = "error" in reply || preview ? ""
+    : !reply.servers.length ? "Add a server in Settings, check its connection and enable the MCP gateway."
+    : !reply.gatewayEnabled ? "Turn on the MCP gateway in Settings to use installed tools."
+    : !servers.some(server => server.tools.length)
+      ? "No installed tools are available here. Review tool permissions for this project and provider in Settings."
+      : "";
+  return { servers: [...servers, ...pages], error: "error" in reply ? reply.error : "", hint, count: pages.length };
 }
 
 export async function loadMcpTools(scope: Scope) {
@@ -61,6 +67,7 @@ export function DesktopMcpPicker({ scope, selection, build, onChange, onManage, 
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const [hint, setHint] = useState("");
   const [scanned, setScanned] = useState(false);
   const [empty, setEmpty] = useState(false);
   const [request, setRequest] = useState(scanWeb ? 1 : 0);
@@ -78,7 +85,14 @@ export function DesktopMcpPicker({ scope, selection, build, onChange, onManage, 
       setScanned(request > 0);
       setEmpty(!result.count);
       setError(result.error);
-    }).catch(() => { if (active) setError("Unable to load tools. Reopen this picker to retry."); })
+      setHint(result.hint);
+    }).catch(() => {
+      if (!active) return;
+      setCatalog([]);
+      setScanned(false);
+      setHint("");
+      setError("Unable to load tools. Reopen this picker to retry.");
+    })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
   }, [request, scope, content]);
@@ -108,6 +122,7 @@ export function DesktopMcpPicker({ scope, selection, build, onChange, onManage, 
             onClick={() => setContent(true)}>Prompts & resources</button>
         </div>
         {content ? busy ? <p className="p-4">Loading servers…</p> :
+          error ? <p role="alert" className="p-4 text-xs text-red-300">{error}</p> :
           <DesktopMcpContent scope={scope} servers={catalog.filter(s => !s.origin)} onInsert={onInsert} /> : <>
         <p className="px-4 pt-1 text-xs leading-5 text-zinc-400">
           {build ? "Pick tools to limit this message to your selection. Each call needs your approval."
@@ -129,13 +144,14 @@ export function DesktopMcpPicker({ scope, selection, build, onChange, onManage, 
         <div className="min-h-20 flex-1 overflow-y-auto px-3 py-2">
           {error && <p role="alert" className="p-2 text-xs text-red-300">{error}</p>}
           {busy ? <p role="status" className="p-3 text-zinc-400">Loading tools…</p> : <>
+            {hint && !scanned && <p role="status" className="p-2 text-xs text-zinc-400">{hint}</p>}
             {scanned && empty && <p role="status" className="p-2 text-xs text-zinc-400">
               No WebMCP tools found. Open a compatible secure page in the app browser and try again.
             </p>}
             {stale.map(ref => <button key={ref.revision + ref.tool} onClick={() => toggle(ref)}
               className={action + " block break-all text-amber-300"}>Remove unavailable {ref.server} / {ref.tool} ×</button>)}
-            {!results.length && <div className="p-5 text-center text-xs text-zinc-400">
-              {search ? "No tools match this search." : "Add a server in Settings, check its connection and enable its tools."}
+            {search && !results.length && catalog.some(server => server.tools.length) && <div className="p-5 text-center text-xs text-zinc-400">
+              No tools match this search.
             </div>}
             {results.map(server => (
               <fieldset key={server.revision} disabled={!build} className="mb-2 min-w-0">
