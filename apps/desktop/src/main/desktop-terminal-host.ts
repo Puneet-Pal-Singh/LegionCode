@@ -148,6 +148,7 @@ export class DesktopTerminalHost {
         stop.signal.throwIfAborted();
       }
       const args = terminalArguments(request, modernOpenCode);
+      if (request.agent === "claude" && !request.setup && profile?.chrome) args.push("--chrome");
       let home = user.homedir;
       if (profile?.grant && agent && request.agent) {
         try {

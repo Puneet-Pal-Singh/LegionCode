@@ -44,6 +44,7 @@ export const LocalProfilePreferences = z
     label: z.string().trim().min(1).max(80),
     enabled: z.boolean(),
     usageAccess: z.boolean(),
+    chrome: z.boolean().optional(),
     serverUrl: z.string().max(2048),
     binary: path,
     home: path,

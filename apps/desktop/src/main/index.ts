@@ -103,7 +103,7 @@ const terminals = new DesktopTerminalTransport((request, port) => {
   if (profile && !profile.enabled && !request.setup) throw new Error("This local agent is disabled");
   localAppServer.connectTerminal({
     request,
-    profile: profile && { binary: profile.binary, codexHome: profile.codexHome, grant: profile.grant, geminiHome: profile.geminiHome },
+    profile: profile && { chrome: profile.chrome, binary: profile.binary, codexHome: profile.codexHome, grant: profile.grant, geminiHome: profile.geminiHome },
   }, port);
 });
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();

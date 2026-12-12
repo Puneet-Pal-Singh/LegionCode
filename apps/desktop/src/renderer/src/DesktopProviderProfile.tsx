@@ -310,6 +310,16 @@ export function DesktopProviderProfile({
               actions={actions}
               command={command}
             />
+            {kind === "claude" && (
+              <Row label="Use Claude Code with Chrome"
+                hint="Allow new Claude Code sessions to control Chrome. Requires the Claude in Chrome extension.">
+                <SettingsSwitch
+                  label="Use Claude Code with Chrome"
+                  checked={prefs.chrome === true}
+                  onCheckedChange={(chrome) => void save({ chrome })}
+                />
+              </Row>
+            )}
             {kind === "opencode" && models}
             {instance && (
               <Row label="Project connection">

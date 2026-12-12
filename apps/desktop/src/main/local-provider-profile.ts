@@ -98,6 +98,7 @@ export function interactiveProfile(kind: CatalogKind, includeGrant = false) {
   const grant = includeGrant ? readGrant(data) : undefined;
   return {
     enabled: prefs.enabled,
+    chrome: kind === "claude" && prefs.chrome === true,
     grant,
     geminiHome: grant && kind === "antigravity" ? geminiProfile(directory()) : undefined,
     binary: agentBinary(kind, home(), expand(prefs.binary)),
@@ -244,6 +245,8 @@ export async function localProviderProfile(
   } else if (command.action !== "read") {
     const data = read(kind);
     if (command.action === "update") {
+      if (command.changes.chrome !== undefined && kind !== "claude")
+        throw new Error("Select Claude Code to change browser access.");
       if (command.changes.binary)
         throw new Error("Use the file chooser to select a binary.");
       for (const path of [command.changes.home, command.changes.shadow]) {
