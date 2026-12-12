@@ -50,21 +50,37 @@ export function decodeThreadTitle(value: unknown): DecodedThreadTitle {
   return validateTitle(cleaned);
 }
 
+const titleLabel = /^(?:(?:thread|chat) )?title\s*:\s*/iu;
+const quotedTitle = /^(?:"(.*)"|'(.*)'|“(.*)”|‘(.*)’)$/u;
+
 function validateTitle(value: string): DecodedThreadTitle {
   const trimmed = value.trim();
-  if (/```|<\/?think\b|^\{|^\[\s*["{]/iu.test(trimmed)) {
-    return { ok: false, reason: "malformed_output" };
-  }
   if (/[\r\n\u2028\u2029]/u.test(trimmed))
     return { ok: false, reason: "multiline_output" };
-  const title = trimmed
-    .replace(/^(?:(?:thread|chat) )?title\s*:\s*/iu, "")
-    .replace(/^["'`“‘]+|["'`”’]+$/gu, "")
-    .replace(/[\p{Cc}\p{Cs}\p{Bidi_Control}]+/gu, " ")
+  if (/``/u.test(trimmed)) return { ok: false, reason: "malformed_output" };
+  let title = trimmed
+    .replace(/[\u200b\u2060\ufeff\p{Bidi_Control}]/gu, "")
+    .replace(/[\p{Cc}\p{Cs}]+/gu, " ")
     .replace(/\s+/gu, " ")
-    .replace(/[.!?。！？]+$/u, "")
+    .replace(/`([^`]+)`/gu, "$1")
     .trim();
+  // Labels, paired quotes and punctuation can nest in either order. Validate
+  // only the final text so storing and reading it again cannot change its meaning.
+  for (let pass = 0; ; pass++) {
+    const next = title
+      .replace(titleLabel, "")
+      .replace(/[.!?。！？]+$/u, "")
+      .trim()
+      .replace(quotedTitle, "$1$2$3$4")
+      .trim();
+    if (next === title) break;
+    if (pass === 3) return { ok: false, reason: "malformed_output" };
+    title = next;
+  }
   if (!title) return { ok: false, reason: "empty_output" };
+  if (/`|<\/?think\b|^\{|^\[\s*["“{\[]/iu.test(title)) {
+    return { ok: false, reason: "malformed_output" };
+  }
   if (title.length > THREAD_TITLE_MAX_CHARACTERS) {
     return { ok: false, reason: "title_too_long" };
   }
