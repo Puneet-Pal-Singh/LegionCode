@@ -46,7 +46,7 @@ export function ChatMessage({
   const spellcheck = useDevicePreference("spellcheck");
   const isUser = message.role === "user";
   const [isEditing, setIsEditing] = useState(false);
-  const [editedContent, setEditedContent] = useState(message.content);
+  const [editedContent, setEditedContent] = useState("");
   const displayContent = useMessageDisplayContent(
     message,
     isUser,
@@ -95,7 +95,7 @@ export function ChatMessage({
               <button
                 type="button"
                 onClick={() => {
-                  setEditedContent(message.content);
+                  setEditedContent("");
                   setIsEditing(false);
                 }}
                 className="rounded-md px-2.5 py-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
@@ -145,7 +145,13 @@ export function ChatMessage({
           metadata={metadata}
           isUser={isUser}
           hookAudits={hookAudits}
-          onEdit={onEdit ? () => setIsEditing(true) : undefined}
+          onEdit={onEdit ? () => {
+            // Optimistic messages contain typed parts and saved messages can
+            // include storage markers. Only the caption belongs in a revision.
+            setEditedContent(imagePreviews.length || typeof message.content !== "string"
+              ? visibleContent : message.content);
+            setIsEditing(true);
+          } : undefined}
         />
       </div>
     </div>
@@ -191,10 +197,13 @@ export function readMessageImagePreviews(
       })
     : [];
   const parts = Array.isArray(message.content) ? message.content : [];
-  const typedImageParts = parts.flatMap((value, index) => {
+  let imageIndex = 0;
+  const typedImageParts = parts.flatMap((value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return [];
     const record = value as Record<string, unknown>;
-    if (record.type !== "image" || typeof record.image !== "string") return [];
+    if (record.type !== "image") return [];
+    const index = imageIndex++;
+    if (typeof record.image !== "string") return [];
     const mediaType =
       typeof record.mimeType === "string"
         ? record.mimeType
