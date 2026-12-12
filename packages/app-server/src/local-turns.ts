@@ -82,7 +82,7 @@ export type LocalTurnServiceOptions = {
   providers: LocalProviderService;
   harnessSelection?: { environmentId: string; operations: LocalHarnessOperations };
   media?: LocalTurnMediaPort;
-  queuedInputs?: Pick<LocalPersistence["threadInputs"], "reserveQueuedStart" | "listAcceptedForTurn">;
+  queuedInputs?: Pick<LocalPersistence["threadInputs"], "reserveQueuedStart" | "listAcceptedForTurn" | "admitSideChat">;
   onResourcesReleased?(admission: TurnAdmission): Promise<void>;
   runtime?: {
     readonly configurationOptions: LocalTurnConfigurationOptions;
@@ -196,7 +196,16 @@ export class LocalTurnService {
 
   async startTurn(input: LocalTurnStartParams): Promise<TurnAdmission> {
     const params = LocalTurnStartParamsSchema.parse(input);
-    return this.resources.prepare((preparation) => this.startPreparedTurn(params, preparation));
+    try {
+      return await this.resources.prepare((preparation) => this.startPreparedTurn(params, preparation));
+    } catch (error) {
+      // Only classify a busy writer after unused preparation cleanup succeeded.
+      if (params.queuedSource && error instanceof LocalWorkspaceWriterLeaseError &&
+          error.code === "workspace_writer_busy" && error.awaitAcquisitionQuiescence) {
+        throw new AppServerOperationError(409, "conflict", "Another task is writing to this workspace.", "local_queue_source_busy", false);
+      }
+      throw error;
+    }
   }
 
   async startQueuedTurn(input: {
@@ -388,7 +397,9 @@ export class LocalTurnService {
       // Construct ports before admission; providers execute only through execute().
       let predecessorTurnId: TurnId | null = null;
       let executor: LocalTurnExecutor;
-      if (queued) {
+      // A moved build needs the writer before admission consumes its source.
+      // Read-only side chats can still run alongside the original turn.
+      if (queued || (params.queuedSource && configuration.mode === "build")) {
         if ("folderAnchor" in binding || !runtime.prepareQueuedExecution) throw new AppServerOperationError(
           503, "server_unavailable", "Native queued execution requires the physical successor owner",
           "local_queue_writer_unavailable", false,
@@ -413,11 +424,16 @@ export class LocalTurnService {
       assertProviderSelection(await this.options.providers.getSelection(), selection);
       binding.assertCurrent();
       this.resources.assertAcceptingAdmission();
+      if (params.queuedSource && (!this.options.queuedInputs || "folderAnchor" in binding)) {
+        throw new AppServerOperationError(409, "conflict", "This workspace cannot move queued inputs.", "local_queue_source_unavailable", false);
+      }
       const { admission, newlyAdmitted } =
         await (queued ? this.options.queuedInputs!.reserveQueuedStart({ ...queued.scope, itemId: queued.item.itemId,
           expectedVersion: queued.command.expectedVersion, expectedRevision: queued.command.expectedThreadRevision,
           explicitStart: queued.explicitStart, expectedPredecessorTurnId: predecessorTurnId, candidate,
-          credentialAcquisition: credentialReference }) : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
+          credentialAcquisition: credentialReference })
+          : params.queuedSource ? this.options.queuedInputs!.admitSideChat(candidate, params.queuedSource, credentialReference)
+          : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
       published();
       if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
       return await this.confirmAdmission(admission, newlyAdmitted ? model : undefined);
@@ -456,6 +472,9 @@ export class LocalTurnService {
         }
         published();
         return await this.confirmAdmission(validated);
+      }
+      if (params.queuedSource && error instanceof ThreadInputConflictError) {
+        throw new AppServerOperationError(409, "conflict", "The original queued message changed or already started.", "local_queue_source_changed", false);
       }
       if (error instanceof LocalHarnessControlPlaneError) {
         if (error.code === "revision_conflict") throw localHarnessSelectionChanged();
