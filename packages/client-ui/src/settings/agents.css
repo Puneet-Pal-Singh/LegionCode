@@ -71,3 +71,29 @@
 .lc-agent-option small { display: block; color: var(--lc-color-text-secondary); font-size: .95rem; margin-top: .25rem; }
 button.lc-agent-option:not(:disabled):hover { background: var(--lc-color-surface-elevated); }
 .lc-agent-option[aria-pressed=true] { border-color: var(--lc-color-accent); }
+
+.lc-agent-disclosure {
+  font-size: 1rem;
+  border-bottom: 1px solid var(--stroke);
+}
+.lc-agent-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: .8rem;
+  cursor: pointer;
+  padding-block: 1.25rem;
+  font-weight: 550;
+  list-style: none;
+}
+.lc-agent-disclosure > summary::-webkit-details-marker { display: none; }
+.lc-agent-disclosure > summary::before {
+  content: "";
+  width: .48rem;
+  height: .48rem;
+  border: solid var(--muted);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+.lc-agent-disclosure[open] > summary::before { transform: rotate(135deg); }
+.lc-agent-disclosure > summary span { margin-left: auto; font-weight: 400; color: var(--muted); }
+.lc-agent-disclosure[open] { padding-bottom: 1rem; }

@@ -21,7 +21,7 @@ export function LocalProfileModels({ catalog, prefs, save }: Props) {
   const [custom, setCustom] = useState("");
   const models = preferredModels(catalog, prefs);
   const ids = models.map((model) => model.id);
-  const enabled = models.some((model) => !prefs.hidden.includes(model.id));
+  const enabled = models.filter((model) => !prefs.hidden.includes(model.id)).length;
   const matches = models.filter((m) =>
     (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase()),
   );
@@ -34,8 +34,8 @@ export function LocalProfileModels({ catalog, prefs, save }: Props) {
     save({ order });
   }
   return (
-    <section className="lp-section">
-      <h4>Models</h4>
+    <details className="lc-agent-disclosure">
+      <summary>Models <span>{enabled} enabled</span></summary>
       <p className="lp-description">
         Choose which models appear in the composer on this computer.
       </p>
@@ -156,6 +156,6 @@ export function LocalProfileModels({ catalog, prefs, save }: Props) {
           </p>
         )}
       </div>
-    </section>
+    </details>
   );
 }

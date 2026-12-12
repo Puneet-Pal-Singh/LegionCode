@@ -216,13 +216,6 @@ export function DesktopProviderProfile({
             )}
           </Row>
         )}
-        <Row label="Display name">
-          <Field
-            label="Display name"
-            value={prefs.label}
-            save={(label) => save({ label })}
-          />
-        </Row>
         <Row
           label="Usage access"
           hint={
@@ -265,65 +258,73 @@ export function DesktopProviderProfile({
             </span>
           </Row>
         )}
-        <section className="lp-section">
-          <h4>{codex ? "Codex executable" : "OpenCode executable"}</h4>
-          <p className="lp-description">
-            {prefs.binary ? "Custom installation" : "Default installation"} ·{" "}
-            {codex
-              ? "Used for local sign-in and model discovery."
-              : "Used for model discovery."}
-          </p>
-          <div className="lp-path-row">
-            <code>
-              {profile.binaryPath ?? (prefs.binary || "No executable found")}
-            </code>
-            <button
-              type="button"
-              className="lp-button"
-              aria-label={`Choose ${codex ? "Codex" : "OpenCode"} executable`}
-              onClick={() => void command({ action: "chooseBinary" })}
-            >
-              <FolderOpen size={14} aria-hidden />
-              Choose…
-            </button>
-            {prefs.binary && (
+        <LocalProfileModels prefs={prefs} catalog={rows} save={save} />
+        <details className="lc-agent-disclosure">
+          <summary>Advanced</summary>
+          <Row label="Display name">
+            <Field
+              label="Display name"
+              value={prefs.label}
+              save={(label) => save({ label })}
+            />
+          </Row>
+          <section className="lp-section">
+            <h4>{codex ? "Codex executable" : "OpenCode executable"}</h4>
+            <p className="lp-description">
+              {prefs.binary ? "Custom installation" : "Default installation"} ·{" "}
+              {codex
+                ? "Used for local sign-in and model discovery."
+                : "Used for model discovery."}
+            </p>
+            <div className="lp-path-row">
+              <code>
+                {profile.binaryPath ?? (prefs.binary || "No executable found")}
+              </code>
               <button
                 type="button"
                 className="lp-button"
-                onClick={() => save({ binary: "" })}
+                aria-label={`Choose ${codex ? "Codex" : "OpenCode"} executable`}
+                onClick={() => void command({ action: "chooseBinary" })}
               >
-                Use default
+                <FolderOpen size={14} aria-hidden />
+                Choose…
               </button>
-            )}
-          </div>
-        </section>
-        {codex && profile.config && (
-          <section className="lp-section">
-            <h4>Codex configuration</h4>
-            <div className="lp-path-row">
-              <code>{profile.config.path}</code>
-              {profile.config.state === "available" && (
+              {prefs.binary && (
                 <button
                   type="button"
                   className="lp-button"
-                  onClick={() => void command({ action: "revealCodexConfig" })}
+                  onClick={() => save({ binary: "" })}
                 >
-                  <FolderOpen size={14} aria-hidden />
-                  Show in Finder
+                  Use default
                 </button>
               )}
             </div>
-            {profile.config.state !== "available" && (
-              <p role="status" className="lp-description">
-                {profile.config.state === "missing"
-                  ? "No configuration file yet. After creating it, refresh to show it in Finder."
-                  : "Check file permissions and the home paths under Advanced, then refresh."}
-              </p>
-            )}
           </section>
-        )}
-        <details className="lp-advanced">
-          <summary>Advanced</summary>
+          {codex && profile.config && (
+            <section className="lp-section">
+              <h4>Codex configuration</h4>
+              <div className="lp-path-row">
+                <code>{profile.config.path}</code>
+                {profile.config.state === "available" && (
+                  <button
+                    type="button"
+                    className="lp-button"
+                    onClick={() => void command({ action: "revealCodexConfig" })}
+                  >
+                    <FolderOpen size={14} aria-hidden />
+                    Show in Finder
+                  </button>
+                )}
+              </div>
+              {profile.config.state !== "available" && (
+                <p role="status" className="lp-description">
+                  {profile.config.state === "missing"
+                    ? "No configuration file yet. After creating it, refresh to show it in Finder."
+                    : "Check file permissions and the home paths below, then refresh."}
+                </p>
+              )}
+            </section>
+          )}
           <section className="lp-section">
             <h4>Runtime</h4>
             <Row label="Environment" hint="Computer that runs this CLI.">
@@ -516,7 +517,6 @@ export function DesktopProviderProfile({
             )}
           </section>
         </details>
-        <LocalProfileModels prefs={prefs} catalog={rows} save={save} />
       </fieldset>
     </div>
   );
