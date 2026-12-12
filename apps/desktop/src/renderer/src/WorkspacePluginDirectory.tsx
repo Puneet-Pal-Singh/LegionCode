@@ -1,3 +1,4 @@
+import { ConnectionSearch, connectionAction } from "@legioncode/client-ui";
 import { useState } from "react";
 import { recommendations } from "./mcpDirectory";
 
@@ -31,20 +32,21 @@ export function WorkspacePluginDirectory({ installed, choose }: {
   return (
     <details>
       <summary className="cursor-pointer text-sm font-medium">Discover plugins</summary>
-      <input type="search" className="ui-input my-3 w-full px-3 py-2" value={query} aria-label="Search plugins"
-        placeholder="Search plugins and commands" onChange={e => search(e.target.value)} />
+      <div className="my-3">
+        <ConnectionSearch label="Search plugins and commands" value={query} onChange={search} />
+      </div>
       {!visible.length && <p>No plugins match your search.</p>}
       <div className="divide-y divide-white/10">
         {visible.map(({ name, server, description, command, body }) => {
           const saved = installed.includes(name);
           const preset = recommendations.find(item => item.title === server)?.entry;
           return (
-            <div key={name} className="flex flex-wrap items-center gap-3 py-3">
-              <div className="min-w-0 flex-1">
+            <div key={name} className="lc-catalog-row flex flex-wrap items-center gap-3 py-3">
+              <div className="lc-connection-label min-w-0 flex-1">
                 <div className="font-medium">{description}</div>
                 <div className="mt-1 text-xs text-zinc-400">{server} · <code>${name}</code> · <code>/{command}</code></div>
               </div>
-              <button type="button" className="rounded-md border border-white/15 px-3 py-1.5 hover:bg-white/5 disabled:opacity-50"
+              <button type="button" className={connectionAction}
                 disabled={saved} onClick={() => choose(JSON.stringify({
                   name,
                   skills: [{ name, description, body }],

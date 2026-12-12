@@ -1,3 +1,4 @@
+import { connectionAction as button } from "@legioncode/client-ui";
 import { useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
@@ -13,7 +14,6 @@ type Props = Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt"> & {
   change: (operation: { action: "install"; bundle: Bundle } | { action: "remove"; id: string }) => Promise<boolean>;
 };
 
-const button = "rounded-lg border border-white/15 px-3 py-2 hover:bg-white/5 disabled:opacity-50";
 const field = "ui-input w-full px-3 py-2";
 
 function unpack(text: string) {
@@ -87,7 +87,7 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
     } finally { wait(false); }
   }
 
-  return <fieldset disabled={busy || reading} className="ui-surface-section min-w-0 space-y-3 p-4">
+  return <fieldset disabled={busy || reading} className="lc-preference-rows min-w-0 space-y-4 rounded-xl border border-white/10 bg-[var(--lc-color-surface)] p-5">
     <legend className="px-1 font-medium">Workspace plugins</legend>
     {!mode && <>
       <WorkspacePluginDirectory installed={installed.map(item => item.id)} choose={definition => {
@@ -95,7 +95,7 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
         write(definition);
         void inspect(definition);
       }} />
-      {installed.map(item => <div key={item.id} className="flex items-center justify-between gap-3">
+      {installed.map(item => <div key={item.id} className="lc-catalog-row flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 break-all">{item.id}
           <p className="text-xs text-zinc-400">{item.names.join(" · ")}</p>
         </div>
