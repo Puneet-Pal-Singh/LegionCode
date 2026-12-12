@@ -24,6 +24,8 @@ type Page = Awaited<ReturnType<AppServerClient["getProviderModels"]>>;
 type Snapshot = {
   status: ProviderSettingsPort["status"];
   error: string | null;
+  visibilityPending?: boolean;
+  visibilitySaveError?: string;
   catalog: ProviderRegistryEntry[];
   credentials: BYOKCredential[];
   preferences: BYOKPreference | null;
@@ -225,7 +227,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       hasExplicitSessionSelection: expected.explicitSelection };
     const preferred = deriveSelectionSnapshot({ ...selectionInput, providerModels: {} });
     const primary = preferred.selectedProviderId;
-    publish(expected, { catalog, credentials: connected, preferences, pages: {}, selected: preferred });
+    publish(expected, { catalog, credentials: connected, preferences, pages: {}, manageModels: {}, visibilitySaveError: undefined, selected: preferred });
     const ids = new Set<string>(connected.map(({ providerId }) => providerId));
     const primaryRead = primary && ids.delete(primary) ? loadModels(primary, "picker") : null;
     // loadModels owns in-flight deduplication, errors and revision checks.
@@ -292,6 +294,9 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     await applySessionSelection({ providerId, credentialId, modelId });
   }, [requireCurrent, applySessionSelection]);
   const persistVisibility = useCallback((providerId: string, next: (expected: Scope) => string[]) => {
+    const owner = requireCurrent();
+    if (owner.snapshot.visibilityPending || owner.snapshot.status !== "ready") return;
+    publish(owner, { visibilityPending: true, visibilitySaveError: undefined });
     void write(async (expected) => {
       const revision = expected.revision;
       const selected = Object.freeze({ ...expected.snapshot.selected });
@@ -317,7 +322,12 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       if (expected.pickerVersions.get(selected.selectedProviderId ?? "") !== pickerVersion ||
           selectionUnavailableReason(expected.snapshot, selected)) return;
       publish(expected, { resolution });
-    }).catch(() => undefined);
+    }).catch(() => {
+      if (active.current === owner)
+        publish(owner, { visibilitySaveError: "Couldn’t confirm model visibility. Reload the workspace before retrying." });
+    }).finally(() => {
+      if (active.current === owner) publish(owner, { visibilityPending: false });
+    });
   }, [write, requireCurrent, publish, loadModels, resolveSelection]);
   const updateVisibility = useCallback((providerId: string, ids: string[]) =>
     persistVisibility(providerId, () => [...ids]), [persistVisibility]);
@@ -339,6 +349,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     providerModels,
     manageProviderModels: snapshot.manageModels,
     visibleModelIds,
+    visibilitySaveError: snapshot.visibilitySaveError,
+    visibilityUnavailableReason: snapshot.visibilityPending ? "Saving model visibility…" : undefined,
     loadingModelsForProviderId: Object.keys(snapshot.loadingModels).find((id) => snapshot.loadingModels[id]) ?? null,
     loadingManageModelsForProviderIds: snapshot.loadingManageModels,
     preferences: snapshot.preferences, ...snapshot.selected,
@@ -346,6 +358,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       const credential = await expected.client.connectProviderCredential(expected.binding.runId, request);
       requireCurrent(expected);
       verifyOwner(expected, credential);
+      if (credential.providerId !== request.providerId || credential.deletedAt !== null || credential.status !== "connected")
+        throw new Error("The provider did not confirm this connection.");
       await reload();
     }),
     disconnectCredential: (credential) => write(async (expected) => {
