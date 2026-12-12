@@ -1,3 +1,4 @@
+import { Check, KeyRound, RefreshCw, UserRound } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   HarnessSetupRequestSchema,
@@ -153,6 +154,7 @@ export function HarnessConnectionSetup({
   locked,
   onConfigure,
 }: Props) {
+  const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState("");
   const [loaded, setLoaded] = useState<{
     loader: HarnessConnectionLoader;
@@ -195,6 +197,7 @@ export function HarnessConnectionSetup({
     harness,
     loadConnections,
     refresh,
+    retry,
     active,
   ]);
 
@@ -226,27 +229,25 @@ export function HarnessConnectionSetup({
       {inventory?.availability === "unavailable" ? (
         <p role="status">{inventory.reason}</p>
       ) : inventory && choices.length === 0 ? (
-        <p>Save {providerHints[harness]} in API keys, then refresh.</p>
+        <p>Save {providerHints[harness]} in Providers, then return here.</p>
       ) : null}
-      {choices.length > 0 ? (
-        <label className="grid gap-1">
-          Account
-          <select
-            className={harnessControlClass}
-            disabled={locked}
-            value={selection?.connectionId ?? ""}
-            onChange={(event) => setSelected(event.target.value)}
-          >
-            <option value="">Choose an eligible account</option>
-            {choices.map((option) => (
-              <option key={option.connectionId} value={option.connectionId}>
-                {option.label} · {option.provider} ·{" "}
-                {authLabels[option.authKind]}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : null}
+      {result && <button type="button" className="lc-key-action justify-self-start" disabled={locked}
+        onClick={() => { setSelected(""); setLoaded(null); setRetry(value => value + 1); }}>
+        <RefreshCw size={14} aria-hidden /> Refresh accounts
+      </button>}
+      {choices.length > 0 && <div role="group" aria-label="Account" className="lc-agent-options">
+        {choices.map(option => {
+          const Icon = option.authKind === "api_key" ? KeyRound : UserRound;
+          const chosen = selection?.connectionId === option.connectionId;
+          return <button type="button" key={option.connectionId} disabled={locked} aria-pressed={chosen}
+            className="lc-agent-option" onClick={() => setSelected(option.connectionId)}>
+            <Icon size={20} aria-hidden />
+            <span><strong>{option.label}</strong>
+              <small>{option.provider} · {authLabels[option.authKind]}</small></span>
+            {chosen && <Check size={16} aria-hidden />}
+          </button>;
+        })}
+      </div>}
       {choices.length > 0 ? (
         <button
           type="button"

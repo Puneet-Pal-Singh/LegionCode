@@ -45,3 +45,29 @@
   .lc-agent-toolbar { gap: .85rem; }
   .lc-agent-toolbar > span { flex-basis: 100%; }
 }
+
+.lc-agent-title { margin: 1rem 0 .85rem; font-size: 1.12rem; font-weight: 550; }
+.lc-agent-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: .85rem;
+  margin-bottom: .8rem;
+}
+.lc-agent-option {
+  display: flex;
+  align-items: center;
+  gap: 1.1rem;
+  min-height: 6.7rem;
+  padding: 1.25rem;
+  text-align: left;
+  border: 1px solid var(--lc-color-border-subtle);
+  border-radius: 11px;
+  background: var(--panel, var(--lc-color-surface));
+  overflow-wrap: anywhere;
+}
+.lc-agent-option > svg { flex: none; color: var(--lc-color-text-secondary); }
+.lc-agent-option > span { flex: 1; min-width: 0; }
+.lc-agent-option strong { font-size: 1.05rem; font-weight: 550; }
+.lc-agent-option small { display: block; color: var(--lc-color-text-secondary); font-size: .95rem; margin-top: .25rem; }
+button.lc-agent-option:not(:disabled):hover { background: var(--lc-color-surface-elevated); }
+.lc-agent-option[aria-pressed=true] { border-color: var(--lc-color-accent); }

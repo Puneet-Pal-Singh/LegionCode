@@ -1,4 +1,4 @@
-import { Cloud, Laptop, Plus, RefreshCw } from "lucide-react";
+import { Cloud, Laptop, Plus, RefreshCw, Terminal, UserRound } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
   HarnessGenerateRequest,
@@ -243,7 +243,8 @@ function ScopedSettings({
   const selectedInstance = chosen ?? instances[0];
   const isLocalCodexSubscription = selectedInstance?.harness === "codex" &&
     selectedInstance.connectionId === localCodex?.connectionId;
-  const profile = local ? localProfiles?.[entry.kind] : undefined;
+  const profile = local && (!selectedInstance || isLocalCodexSubscription || entry.kind === "opencode")
+    ? localProfiles?.[entry.kind] : undefined;
   const installed = installation.kinds.includes(entry.kind);
   const scopeAvailable = Boolean(client && scope);
   const location = local ? "This computer" : "Cloud workspace";
@@ -312,16 +313,33 @@ function ScopedSettings({
 
       <section key={entry.kind} id="agent-settings-panel" role="tabpanel" tabIndex={0}
         aria-labelledby={`agent-tab-${entry.kind}`} className="lc-agent-panel">
-        <div className="lc-agent-method">
-          <div>
-            <h3>{local ? "Local CLI" : "Workspace account"}</h3>
-            <p>{local ? installed ? `Uses the sign-in managed by ${entry.label} on this computer.`
-              : installation.state === "found" ? `${entry.label} was not detected. Install the CLI and refresh its status.`
-                : "Installation status unavailable."
-              : "Only connections saved for this cloud workspace are available here."}</p>
+        <h3 className="lc-agent-title">Connection</h3>
+        <div className="lc-agent-options">
+          <div className="lc-agent-option">
+            {local ? <Terminal size={20} aria-hidden /> : <Cloud size={20} aria-hidden />}
+            <span>
+              <strong>{local ? "Local CLI" : "Cloud workspace"}</strong>
+              <small>{local ? installed ? `${profile?.label ?? entry.label} installed${profile?.version ? " · v" + profile.version : ""}`
+                : installation.state === "found" ? "CLI not detected. Install it and refresh."
+                  : installation.state === "checking" ? "Checking installation…" : "Installation status unavailable"
+                : selectedInstance ? selectedInstance.accountLabel ?? healthLabels[selectedInstance.state]
+                  : checking ? "Checking accounts…" : status.state === "ready" ? "No saved connection" : "Account status unavailable"}</small>
+            </span>
+            {profile?.toggle && <SettingsSwitch label={`Enable ${entry.label}`}
+              checked={profile.enabled !== false} onCheckedChange={profile.toggle} />}
           </div>
-          {canConnect && <button type="button" className="lc-key-action" disabled={locked}
-            onClick={() => setAdding(entry)}>{selectedInstance ? "Add connection" : `Connect ${entry.label}`}</button>}
+          {canConnect && !isLocalCodexSubscription && <button type="button" className="lc-agent-option"
+            disabled={locked} onClick={() => setAdding(entry)}>
+            <UserRound size={20} aria-hidden />
+            <span><strong>{selectedInstance ? "Add connection" : `Connect ${entry.label}`}</strong>
+              <small>{local ? "Use your ChatGPT subscription in this project" : "Choose a saved workspace account"}</small>
+            </span>
+            <Plus size={16} aria-hidden />
+          </button>}
+          {isLocalCodexSubscription && <div className="lc-agent-option">
+            <UserRound size={20} aria-hidden /><span><strong>ChatGPT subscription</strong>
+              <small>{profile?.status ?? "Saved for this project"}</small></span>
+          </div>}
         </div>
         {instances.length > 1 && <label className="lc-agent-method">Connection
           <select className="lc-key-action" value={selectedInstance?.instanceId}
@@ -331,10 +349,6 @@ function ScopedSettings({
             </option>)}
           </select>
         </label>}
-        {profile?.toggle && <div className="lc-agent-method">
-          <div><h3>Enable {entry.label}</h3><p>{profile.version ? `Version ${profile.version} · ` : ""}Keep settings and sign-in when disabled.</p></div>
-          <SettingsSwitch label={`Enable ${entry.label}`} checked={profile.enabled !== false} onCheckedChange={profile.toggle} />
-        </div>}
         {local && entry.kind !== "gemini" && entry.kind !== "pi" && localActions?.(entry.kind, installed)}
         {profile?.details(isLocalCodexSubscription ? selectedInstance?.instanceId : undefined)}
         {selectedInstance && client && !isLocalCodexSubscription ? (
