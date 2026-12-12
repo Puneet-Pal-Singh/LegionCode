@@ -9,9 +9,11 @@ export const WebSearchSchema = z
       .trim()
       .min(1)
       .max(256)
-      .regex(/^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u)
+      // JSON Schema conversion drops the Unicode flag on regex patterns.
+      // Keep Unicode control checks local so providers accept ordinary queries.
+      .refine((query) => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(query))
       .describe(
-        "A single public search query without sensitive or private data.",
+        "One line of public search text without sensitive or private data.",
       ),
   })
   .strict();
