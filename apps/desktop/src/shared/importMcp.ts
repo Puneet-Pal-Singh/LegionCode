@@ -23,7 +23,7 @@ const source = z.object({
   bearer_token_env_var: z.string().optional(),
   env_vars: z.array(z.string()).optional(), env_http_headers: strings.optional(),
   enabled: z.boolean().optional(), disabled: z.boolean().optional(),
-  cwd: z.string().optional(),
+  cwd: z.string().optional(), pool: z.boolean().optional(),
   enabled_tools: z.array(z.string()).optional(), disabled_tools: z.array(z.string()).optional(),
   timeout: z.union([z.number(), z.object({
     startup: z.number().optional(), catalog: z.number().optional(), execution: z.number().optional(),
@@ -45,7 +45,7 @@ function normalize(name: string, raw: unknown): Draft {
   const options = {
     startupTimeoutMs: s.startup_timeout_sec === undefined ? limits?.startup : s.startup_timeout_sec * 1000,
     toolTimeoutMs: s.tool_timeout_sec === undefined ? limits?.execution : s.tool_timeout_sec * 1000,
-    catalogTimeoutMs: limits?.catalog,
+    catalogTimeoutMs: limits?.catalog, pool: s.pool,
   };
   if (s.command && !s.oauth && !s.url && !s.headers && !s.http_headers && !s.env_http_headers &&
       !s.bearer_token_env_var && (!s.type || ["local", "stdio"].includes(s.type))) {

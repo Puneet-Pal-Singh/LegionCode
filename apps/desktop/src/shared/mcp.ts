@@ -22,14 +22,17 @@ export function oauthEndpoint(raw: string) {
 
 export const MAX_MCP_TIMEOUT_MS = 120_000;
 const timeout = z.number().int().min(1000).max(MAX_MCP_TIMEOUT_MS).optional();
-const timeouts = { startupTimeoutMs: timeout, toolTimeoutMs: timeout, catalogTimeoutMs: timeout };
+const options = {
+  startupTimeoutMs: timeout, toolTimeoutMs: timeout, catalogTimeoutMs: timeout,
+  pool: z.boolean().optional(), loginEnv: z.boolean().optional(),
+};
 export const configuration = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("stdio"), command: value.min(1), args: z.array(value).max(128),
-    env: z.record(key, value), cwd: value.min(1).optional(), loginEnv: z.boolean().optional(), ...timeouts,
+    env: z.record(key, value), cwd: value.min(1).optional(), ...options,
   }).strict(),
   z.object({
-    type: z.literal("http"), url: value.min(1), headers, oauth: oauthOptions.optional(), ...timeouts,
+    type: z.literal("http"), url: value.min(1), headers, oauth: oauthOptions.optional(), ...options,
   }).strict(),
 ]).refine(config => config.type !== "http" || !config.oauth ||
   (oauthEndpoint(config.url) && !Object.keys(config.headers).some(key =>

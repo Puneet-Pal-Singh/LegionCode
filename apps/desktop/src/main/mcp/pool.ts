@@ -51,7 +51,7 @@ export class McpPool {
       active.throwIfAborted();
       const value = await run(connection.client, active, connection.redact);
       active.throwIfAborted();
-      if (owner === "check") await this.drop(revision);
+      if (owner === "check" || config.pool === false) await this.drop(revision);
       else session.idle = setTimeout(() => void this.drop(revision), 60_000);
       return value;
     } catch (error) {

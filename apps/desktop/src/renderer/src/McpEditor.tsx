@@ -44,6 +44,7 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
             return;
           }
           const limits = {
+            pool: data.has("pool"), loginEnv: data.has("loginEnv"),
             startupTimeoutMs: Number(get("startupTimeoutMs")) || undefined,
             catalogTimeoutMs: Number(get("catalogTimeoutMs")) || undefined,
             toolTimeoutMs: Number(get("toolTimeoutMs")) || undefined,
@@ -60,7 +61,7 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
                     } : undefined,
                   }
                 : {
-                    type: "stdio", ...limits, cwd: get("cwd") || undefined, loginEnv: data.has("loginEnv"),
+                    type: "stdio", ...limits, cwd: get("cwd") || undefined,
                     command: get("target"),
                     args,
                     env: entries,
@@ -161,16 +162,18 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
               />
             </label>
           )}
-          {!http && <>
-            <label className="block">Working directory · optional
+          {!http && <label className="block">Working directory · optional
               <input name="cwd" className={field} placeholder="/absolute/path" pattern="(/.*|[$][{].*|••••••••)"
                 defaultValue={config?.type === "stdio" ? config.cwd : undefined} />
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" name="loginEnv" defaultChecked={config?.type === "stdio" && config.loginEnv} />
-              Use my login shell for PATH and referenced variables
-            </label>
-          </>}
+          </label>}
+          <label className="flex items-center gap-2">
+            <input type="checkbox" name="loginEnv" defaultChecked={config?.loginEnv} />
+            Read referenced variables{http ? "" : " and PATH"} from my login shell
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" name="pool" defaultChecked={config?.pool !== false} />
+            Reuse this connection until idle for one minute
+          </label>
           <McpConnectionFields http={http} values={http === (config?.type === "http") ? values : undefined} />
         </div>
         <details>

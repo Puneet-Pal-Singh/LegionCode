@@ -4,7 +4,7 @@ import { ImportProblem, importMcp } from "../../shared/importMcp";
 import { button, primary } from "./McpEditor";
 
 function preview({ config, access }: Draft) {
-  const options = { access, startupTimeoutMs: config.startupTimeoutMs, toolTimeoutMs: config.toolTimeoutMs, catalogTimeoutMs: config.catalogTimeoutMs };
+  const options = { access, pool: config.pool, startupTimeoutMs: config.startupTimeoutMs, toolTimeoutMs: config.toolTimeoutMs, catalogTimeoutMs: config.catalogTimeoutMs };
   const values = config.type === "http" ? config.headers : config.env;
   const maskDefaults = (text: string) => text.replace(variable, ref => ref.replace(/:-.*}$/, ":-••••}"));
   const masked = Object.fromEntries(Object.entries(values).map(([key, value]) => [

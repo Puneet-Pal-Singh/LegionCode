@@ -8,12 +8,15 @@ import { variable, type Configuration } from "../../shared/mcp";
 // Never interpret command text, paths, values or fallbacks as shell syntax.
 export async function loginVariables(config: Configuration, signal: AbortSignal) {
   const values = new Map<string, string>();
-  if (config.type !== "stdio" || !config.loginEnv) return values;
+  if (!config.loginEnv) return values;
   const shell = userInfo().shell;
   if (!shell || !/^\/(?:usr\/local\/|opt\/homebrew\/|usr\/)?bin\/(?:bash|zsh|sh)$/.test(shell))
     throw new Error("Unsupported login shell");
   const names = new Set(["PATH"]);
-  for (const text of [config.command, config.cwd ?? "", ...config.args, ...Object.values(config.env)]) {
+  const templates = config.type === "stdio"
+    ? [config.command, config.cwd ?? "", ...config.args, ...Object.values(config.env)]
+    : [config.url, ...Object.values(config.headers)];
+  for (const text of templates) {
     for (const match of text.matchAll(variable)) {
       const name = match[1] ?? match[3];
       if (name && /^[A-Za-z_]\w*$/.test(name)) names.add(name);
