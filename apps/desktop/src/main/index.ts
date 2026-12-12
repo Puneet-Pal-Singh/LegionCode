@@ -9,7 +9,7 @@ import { DesktopBrowserHost } from "./desktop-browser-host";
 import { BROWSER_COMMAND_CHANNEL } from "../shared/desktop-browser";
 import { DesktopTerminalTransport } from "./desktop-terminal-transport";
 import { TERMINAL_COMMAND_CHANNEL } from "../shared/desktop-terminal";
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
 import { execFile } from "node:child_process";
 import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -75,6 +75,9 @@ import {
 const preloadPath = fileURLToPath(
   new URL("../preload/index.cjs", import.meta.url),
 );
+// The shell loads bundled files. Keep a small HTTP cache for remote assets.
+const diskCacheBytes = 32 * 1024 * 1024;
+app.commandLine.appendSwitch("disk-cache-size", String(diskCacheBytes));
 const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
@@ -630,6 +633,16 @@ desktopStartup = app.whenReady().then(async () => {
   const hostConfiguration = await resolveLocalHostConfiguration();
   if (isQuitting || shutdownPromise) return;
   await localAppServer.start(app.getVersion(), app.getPath("userData"), hostConfiguration);
+  // Older installs can exceed the new budget. Trim only disposable Chromium
+  // caches, off the launch path. Cookies and browser storage stay intact.
+  const rendererSession = session.defaultSession;
+  void rendererSession.getCacheSize().then(async (size) => {
+    if (size <= diskCacheBytes * 2 || isQuitting) return;
+    await Promise.all([
+      rendererSession.clearCache(),
+      rendererSession.clearCodeCaches({ urls: [] }),
+    ]);
+  }).catch(() => console.warn("Could not trim desktop renderer caches"));
 });
 void desktopStartup.catch(() => {
   if (!isQuitting && !shutdownPromise) dialog.showErrorBox(
