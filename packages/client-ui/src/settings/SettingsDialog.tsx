@@ -76,7 +76,7 @@ function OpenSettings({
 
   const available = (section: SettingsSection): boolean => {
     switch (section) {
-      case "environment": return Boolean(environment);
+      case "environment": return environment?.kind === "local";
       case "cloud": return Boolean(environment || accountContent);
       case "account": return Boolean(accountContent);
       case "handoffs":
@@ -91,7 +91,9 @@ function OpenSettings({
       default: return true;
     }
   };
-  const section = available(activeSection) ? activeSection : "general";
+  // Preserve links to the old environment page in hosted workspaces.
+  const requested = activeSection === "environment" && environment?.kind === "cloud" ? "cloud" : activeSection;
+  const section = available(requested) ? requested : "general";
 
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
