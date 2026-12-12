@@ -1,13 +1,11 @@
-import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, Laptop } from "lucide-react";
 import type { AppServerEnvironmentSnapshot, LocalTurnConfigurationOptions } from "@repo/platform-protocol";
 import { EnvironmentStatus } from "../environment/EnvironmentStatus.js";
 import { LocalExecutionDetails } from "../environment/LocalExecutionDetails.js";
-import { HostedWorkspaceConfigurationEditor, type HostedWorkspaceConfigurationEditorProps } from "../workspace/HostedWorkspaceConfigurationEditor.js";
+import { CloudProjectSettings, type Project } from "./CloudProjectSettings.js";
 import { PreferenceGroupView } from "./PreferenceControls.js";
 import type { SettingsSection } from "./settingsCatalog.js";
 
-type Project = Omit<HostedWorkspaceConfigurationEditorProps, "onClose">;
 export type SettingsEnvironment = {
   status?: AppServerEnvironmentSnapshot;
   chooseProject?: () => void;
@@ -21,23 +19,6 @@ export type SettingsEnvironment = {
   openCloud?: () => void;
 });
 
-function ProjectEditor({ project }: { project: Project }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [open, setOpen] = useState(false);
-  useLayoutEffect(() => {
-    // Let the native dialog focus the editor's first control on open.
-    if (open && dialog.current && !dialog.current.open) dialog.current.showModal();
-  }, [open]);
-  return <>
-    <button type="button" className="lc-key-action" onClick={() => setOpen(true)}>Edit project</button>
-    <dialog ref={dialog} aria-label="Cloud project settings"
-      className="fixed inset-0 m-auto max-w-[min(42rem,94vw)] w-full bg-transparent text-zinc-100 backdrop:bg-black/70"
-      onCancel={event => event.preventDefault()} onClose={() => setOpen(false)}>
-      {open && <HostedWorkspaceConfigurationEditor {...project} onClose={() => dialog.current?.close()} />}
-    </dialog>
-  </>;
-}
-
 export function EnvironmentSettings({ environment, onSelect, onClose }: {
   environment: SettingsEnvironment;
   onSelect: (section: SettingsSection) => void;
@@ -45,28 +26,30 @@ export function EnvironmentSettings({ environment, onSelect, onClose }: {
 }) {
   const local = environment.kind === "local";
   const Icon = local ? Laptop : Cloud;
-  const open = (action: () => void) => { onClose(); action(); };
+  const { chooseProject } = environment;
+  const choose = chooseProject && (() => { onClose(); chooseProject(); });
   return <>
-    <PreferenceGroupView title="Current environment">
+    {!local && environment.project ? <CloudProjectSettings
+      key={JSON.stringify([environment.project.workspaceId, environment.project.scopeKey])}
+      project={environment.project} onAdd={choose} />
+      : <PreferenceGroupView title="Current environment">
       <div className="lc-catalog-row">
         <Icon size={20} aria-hidden />
         <div className="lc-connection-label">
           <strong>{local ? environment.name ?? "This computer" : "Cloud workspace"}</strong>
           <small>{local ? "Files and local CLI profiles stay on this computer."
-            : environment.project ? "Edit the project name and starting branch for future tasks."
             : "Select a cloud project to edit its name and starting branch."}</small>
         </div>
-        {!local && environment.project && <ProjectEditor key={JSON.stringify([environment.project.workspaceId, environment.project.scopeKey])}
-          project={environment.project} />}
-        {environment.chooseProject && <button type="button" className="lc-key-action"
-          onClick={() => environment.chooseProject && open(environment.chooseProject)}>{local ? "Open folder" : "Add project"}</button>}
+        {choose && <button type="button" className="lc-key-action"
+          onClick={choose}>{local ? "Open folder" : "Add project"}</button>}
       </div>
       {environment.status && <div className="lc-catalog-row"><EnvironmentStatus snapshot={environment.status} /></div>}
       {local && environment.commandExecution && <div className="lc-catalog-row">
         <strong className="lc-connection-label">Command execution</strong>
         <LocalExecutionDetails commandExecution={environment.commandExecution} />
       </div>}
-    </PreferenceGroupView>
+    </PreferenceGroupView>}
+    {!local && environment.project && environment.status && <EnvironmentStatus snapshot={environment.status} />}
     <PreferenceGroupView title={local ? "Local settings" : "Cloud settings"}>
       <div className="lc-catalog-row">
         <div className="lc-connection-label"><strong>Providers and models</strong>

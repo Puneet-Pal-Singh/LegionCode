@@ -17,16 +17,24 @@ export interface HostedWorkspaceConfigurationEditorProps {
 /** Hosts mount this in their existing modal/portal, with their authenticated SDK binding. */
 export function HostedWorkspaceConfigurationEditor(props: HostedWorkspaceConfigurationEditorProps) {
   const editor = useHostedWorkspaceConfiguration(props);
+  return <HostedWorkspaceConfigurationForm editor={editor} onClose={props.onClose} />;
+}
+
+export function HostedWorkspaceConfigurationForm({ editor, onClose }: {
+  editor: ReturnType<typeof useHostedWorkspaceConfiguration>;
+  onClose: () => void;
+}) {
   const titleId = useId();
   const nameId = useId();
   const visible = editor.configuration !== null;
+  const defaultBranch = editor.configuration?.repository.defaultBranch;
   const locked = editor.status !== "ready";
 
   const close = () => {
     if (editor.status === "saving") return;
     const changed = editor.configuration && (editor.name !== editor.configuration.name ||
       editor.branch !== editor.configuration.selectedBranch);
-    if (!changed || window.confirm("Discard unsaved project changes?")) props.onClose();
+    if (!changed || window.confirm("Discard unsaved project changes?")) onClose();
   };
   return (
     <WorkspaceDialogFrame labelledBy={titleId} onClose={close} closeDisabled={editor.status === "saving"} closeLabel="Close project settings">
@@ -52,6 +60,13 @@ export function HostedWorkspaceConfigurationEditor(props: HostedWorkspaceConfigu
             <WorkspaceBranchField state={editor.branchState} value={editor.branch} branches={editor.branches}
               defaultBranch={editor.configuration?.repository.defaultBranch ?? ""} disabled={locked}
               onChange={editor.changeBranch} onRetry={editor.retryBranches} />
+            {defaultBranch && editor.branchState === "ready" &&
+              editor.branch !== defaultBranch &&
+              editor.branches.some(branch => branch.name === defaultBranch) &&
+              <button type="button" className="text-sm text-zinc-300 hover:underline" disabled={locked}
+                onClick={() => editor.changeBranch(defaultBranch)}>
+                Use repository default ({defaultBranch})
+              </button>}
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-800 pt-4">
               <button type="button" onClick={close} disabled={editor.status === "saving"} className="rounded-md px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800">{editor.notice ? "Done" : "Cancel"}</button>
               <button type="submit" disabled={!editor.canSave}
