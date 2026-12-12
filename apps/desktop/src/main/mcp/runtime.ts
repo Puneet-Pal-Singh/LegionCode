@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { LocalTurnConfigurationSchema, type LocalTurnConfiguration } from "@repo/platform-protocol";
-import { scopeMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import { LocalTurnConfigurationSchema, ProviderIdSchema, WorkspaceIdSchema, type LocalTurnConfiguration } from "@repo/platform-protocol";
+import { scopeMcpCatalog, type LocalMcpPort, type LocalMcpScope } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { McpCallSchema } from "@legioncode/execution-engine/runtime/tools/McpCallTool";
-import { server } from "../../shared/mcp";
+import { MAX_MCP_TIMEOUT_MS, server } from "../../shared/mcp";
 import type { DesktopBrowserHost } from "../desktop-browser-host";
 import type { ServerStore } from "./store";
 import { invoke } from "./connection";
@@ -10,9 +10,10 @@ import { invoke } from "./connection";
 // Private utility process protocol. Renderer IPC has no call operation.
 const catalog = z.array(server.pick({ name: true, revision: true, tools: true }).strict()).max(32);
 const id = z.string().uuid();
+const scope = z.object({ workspaceId: WorkspaceIdSchema, providerId: ProviderIdSchema, agentId: z.literal("native") }).strict();
 const request = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("mcp-catalog"), id, tools: LocalTurnConfigurationSchema.shape.mcpTools }),
-  z.object({ type: z.literal("mcp-call"), id, revision: id, input: McpCallSchema }),
+  z.object({ type: z.literal("mcp-catalog"), id, scope, tools: LocalTurnConfigurationSchema.shape.mcpTools }),
+  z.object({ type: z.literal("mcp-call"), id, scope, revision: id, input: McpCallSchema }),
   z.object({ type: z.literal("mcp-cancel"), id }),
 ]);
 const response = z.object({ type: z.literal("mcp-result"), id, result: z.union([catalog, z.string(), z.null()]) });
@@ -22,9 +23,12 @@ type Response = z.infer<typeof response>;
 export function createMcpHost(store: ServerStore, send: (message: Response) => void, browser?: DesktopBrowserHost) {
   const active = new Map<string, AbortController>();
   async function execute(message: Request, signal: AbortSignal) {
+    if (!store.gatewayEnabled) return message.type === "mcp-catalog" ? [] : null;
+    signal = AbortSignal.any([signal, store.gatewaySignal]);
+    signal.throwIfAborted();
     if (message.type === "mcp-catalog") {
       const selection = message.tools;
-      const entries = store.enabled().filter(s => s.tools.length).map(({ name, revision, tools }) => ({ name, revision, tools }));
+      const entries = store.forAgent(message.scope).filter(s => s.tools.length).map(({ name, revision, tools }) => ({ name, revision, tools }));
       for (const revision of new Set(selection?.map(ref => ref.revision))) {
         const page = browser?.findWebMcp(revision)?.snapshot;
         if (page) entries.push({ name: page.name, revision, tools: page.tools });
@@ -35,7 +39,7 @@ export function createMcpHost(store: ServerStore, send: (message: Response) => v
     const { input, revision } = message;
     const document = browser?.findWebMcp(revision);
     if (document) return document.invoke(input, revision, signal);
-    const entry = store.enabled().find(s => s.name === input.server && s.revision === revision);
+    const entry = store.forAgent(message.scope).find(s => s.name === input.server && s.revision === revision);
     if (!entry?.tools.some(t => t.name === input.tool)) return null;
     return store.use(entry, revoked => invoke(entry, input.tool, input.arguments, AbortSignal.any([signal, revoked])));
   }
@@ -70,12 +74,12 @@ export class McpRuntimeClient implements LocalMcpPort {
     return true;
   }
 
-  async catalog(signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"]) {
-    return catalog.parse(await this.send({ type: "mcp-catalog", tools, id: crypto.randomUUID() }, signal));
+  async catalog(scope: LocalMcpScope, signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"]) {
+    return catalog.parse(await this.send({ type: "mcp-catalog", scope, tools, id: crypto.randomUUID() }, signal));
   }
 
-  async call(input: z.infer<typeof McpCallSchema>, revision: string, signal: AbortSignal) {
-    return z.string().parse(await this.send({ type: "mcp-call", id: crypto.randomUUID(), input, revision }, signal));
+  async call(scope: LocalMcpScope, input: z.infer<typeof McpCallSchema>, revision: string, signal: AbortSignal) {
+    return z.string().parse(await this.send({ type: "mcp-call", scope, id: crypto.randomUUID(), input, revision }, signal));
   }
 
   private send(message: Request, signal: AbortSignal) {
@@ -92,7 +96,8 @@ export class McpRuntimeClient implements LocalMcpPort {
         resolve(result);
       };
       // Wait for transport cleanup after Stop, even though the result is discarded.
-      const timer = setTimeout(() => { cancel(); finish(null); }, message.type === "mcp-call" ? 36000 : 3000);
+      const timer = setTimeout(() => { cancel(); finish(null); },
+        message.type === "mcp-call" ? MAX_MCP_TIMEOUT_MS * 2 + 16000 : 3000);
       this.pending.set(id, finish);
       signal.addEventListener("abort", cancel, { once: true });
       try { this.post(message); } catch { finish(null); }

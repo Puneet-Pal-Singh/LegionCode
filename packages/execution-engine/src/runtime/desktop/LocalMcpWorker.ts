@@ -9,9 +9,18 @@ export type McpCatalog = Array<{
   tools: Array<{ name: string; description: string; schema: string }>;
 }>;
 
+// Only captured native Build turns can create this identity. Never take it
+// from a tool argument, draft or the currently focused Desktop workspace.
+export function localMcpScope(run: Approval["admission"]["run"]) {
+  if (run.mode !== "auto_edit" || run.harnessSelection?.selection != null || !run.providerId)
+    throw new Error("MCP requires an admitted native Build turn");
+  return { workspaceId: run.workspaceId, providerId: run.providerId, agentId: "native" as const };
+}
+
+export type LocalMcpScope = ReturnType<typeof localMcpScope>;
 export interface LocalMcpPort {
-  catalog(signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"]): Promise<McpCatalog>;
-  call(input: McpCall, revision: string, signal: AbortSignal): Promise<string>;
+  catalog(scope: LocalMcpScope, signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"]): Promise<McpCatalog>;
+  call(scope: LocalMcpScope, input: McpCall, revision: string, signal: AbortSignal): Promise<string>;
 }
 
 export function scopeMcpCatalog(catalog: McpCatalog, selection: LocalTurnConfiguration["mcpTools"]) {
@@ -72,7 +81,7 @@ export class LocalMcpWorker {
       await assertLocalToolApproved({ ...this.approval, input, schema: McpCallSchema });
       signal.throwIfAborted();
       this.dispatched.add(id);
-      const text = await this.port.call(call, server.revision, signal);
+      const text = await this.port.call(localMcpScope(this.approval.admission.run), call, server.revision, signal);
       signal.throwIfAborted();
       return { kind: "completed", output: { content: text } };
     } catch {

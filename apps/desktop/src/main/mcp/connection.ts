@@ -1,5 +1,7 @@
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { tmpdir } from "node:os";
+import { isAbsolute } from "node:path";
+import { loginVariables } from "./login-environment";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -11,13 +13,17 @@ export type Authorize = (signal: AbortSignal, force: boolean) => Promise<string>
 
 export class McpProblem extends Error {}
 
-function connectOptions(config: Configuration, signal: AbortSignal, authorize?: Authorize) {
+async function connectOptions(config: Configuration, signal: AbortSignal, authorize?: Authorize) {
+  const login = await loginVariables(config, signal).catch(() => {
+    throw new McpProblem("Cannot load login environment. Use bash, zsh or sh, or disable login environment.");
+  });
+  signal.throwIfAborted();
   const secrets = new Set<string>();
   const sensitive = /token|password|secret|key|auth|credential|passwd|cookie|pin/i;
   function expand(template: string, envName?: string) {
     return template.replace(variable, (reference, first, fallback, second) => {
       const key = first ?? second;
-      const resolved = (Object.hasOwn(process.env, key) && process.env[key]) || fallback;
+      const resolved = login.get(key) || (Object.hasOwn(process.env, key) && process.env[key]) || fallback;
       if (resolved === undefined)
         throw new McpProblem(`Set ${key} before launching Desktop or supply the value in this server’s settings.`);
       // A standalone process switch follows the same rule as a literal value.
@@ -52,9 +58,13 @@ function connectOptions(config: Configuration, signal: AbortSignal, authorize?: 
       if (inline?.[1]) secrets.add(inline[1]);
     }
     // SDK adds its minimal OS allowlist. Never inherit Desktop's full environment.
+    const cwd = config.cwd ? expand(config.cwd) : tmpdir();
+    if (!isAbsolute(cwd)) throw new McpProblem("Choose an absolute working directory.");
+    const path = login.get("PATH");
     const transport = new StdioClientTransport({
-      command: expand(config.command), args: config.args.map(arg => expand(arg)), env: values(config.env),
-      cwd: tmpdir(), stderr: "ignore", maxBufferSize: 1024 * 1024,
+      command: expand(config.command), args: config.args.map(arg => expand(arg)),
+      env: { ...(path ? { PATH: path } : {}), ...values(config.env) },
+      cwd, stderr: "ignore", maxBufferSize: 1024 * 1024,
     });
     return { transport, redact };
   }
@@ -124,12 +134,13 @@ export async function withServer<T>(config: Configuration, parent: AbortSignal,
   run: (client: Client, signal: AbortSignal, redact: (value: string) => string) => Promise<T>,
   authorize?: Authorize) {
   const stop = new AbortController();
-  const signal = AbortSignal.any([parent, stop.signal, AbortSignal.timeout(30000)]);
+  const startup = config.startupTimeoutMs ?? 8000;
+  const signal = AbortSignal.any([parent, stop.signal, AbortSignal.timeout(startup + (config.toolTimeoutMs ?? 20000) + 10000)]);
   signal.throwIfAborted();
-  const { transport, redact } = connectOptions(config, signal, authorize);
+  const { transport, redact } = await connectOptions(config, signal, authorize);
   const client = new Client({ name: "legioncode-desktop", version: "1" });
   try {
-    await client.connect(transport, { timeout: 8000, signal });
+    await client.connect(transport, { timeout: startup, signal });
     return await run(client, signal, redact);
   } finally {
     if (transport instanceof StreamableHTTPClientTransport && transport.sessionId && !signal.aborted) {
@@ -172,7 +183,8 @@ export async function invoke(server: Server & { authorize?: Authorize }, name: s
     if (!server.enabled || !current || !approved || JSON.stringify(current) !== JSON.stringify(approved))
       throw new McpProblem("Tool changed. Refresh and confirm it in Settings.");
     signal.throwIfAborted();
-    const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, undefined, { signal, timeout: 20000 }));
+    const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, undefined,
+      { signal, timeout: server.config.toolTimeoutMs ?? 20000 }));
     if (result.isError) throw new McpProblem("The server reported a tool error.");
     const content = result.structuredContent ?? result.content.map(item =>
       item.type === "text" ? { type: "text", text: item.text } : { type: item.type, omitted: true },
