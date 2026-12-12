@@ -21,7 +21,7 @@ const roots = [
   [".config/opencode/commands", "OpenCode config"],
 ] as const;
 
-const header = z.object({
+export const header = z.object({
   agent: z.enum(["plan", "build"]).optional(),
   "argument-hint": z.string().optional(),
   name: SkillName.optional(),
@@ -35,7 +35,7 @@ const policy = z.object({
   allow_implicit_invocation: z.boolean().optional(),
 });
 
-function yaml(text: string) {
+export function yaml(text: string) {
   if (text.length > 8192) throw new Error("Skill metadata too large");
   const doc = parseDocument(text, { logLevel: "silent", prettyErrors: false });
   if (doc.errors.length || doc.warnings.length) throw new Error("Invalid skill metadata");

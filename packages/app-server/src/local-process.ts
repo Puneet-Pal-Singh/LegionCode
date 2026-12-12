@@ -127,7 +127,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     });
     const workspaceFilesService = options?.createWorkspaceFilesService?.(workspaceService);
     const skills = workspaceFilesService && config.nativeFilesystemHelperPath
-      ? new LocalSkills(workspaceService, persistence.skillPreferences, config.nativeFilesystemHelperPath) : undefined;
+      ? new LocalSkills(workspaceService, persistence, config.nativeFilesystemHelperPath) : undefined;
     const workspaceGitReads = options?.createWorkspaceGitReadsService?.(workspaceService, persistence.workspaceGrants);
     const media = new LocalChatMediaStore({
       storageDirectory: config.storageDirectory,
