@@ -85,14 +85,18 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
           event.preventDefault();
           setQuery("");
           search.current?.focus();
-        } else if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey &&
-          !(event.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) {
+        } else if (!event.altKey && (
+          ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") ||
+          (event.key === "/" && !event.metaKey && !event.ctrlKey &&
+            !(event.target as HTMLElement).closest("input, textarea, select, [contenteditable]"))
+        )) {
           event.preventDefault();
           search.current?.focus();
+          search.current?.select();
         }
       }}>
       <aside className="lc-settings-sidebar">
-        <div className="lc-settings-search">
+        <div className="lc-settings-search" title="Search settings (/ or Ctrl/⌘ F)">
           <Search size={16} aria-hidden />
           <input ref={search} aria-label="Search settings" placeholder="Search settings" value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
