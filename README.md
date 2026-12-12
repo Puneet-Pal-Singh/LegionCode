@@ -32,7 +32,14 @@ Once approved, follow [Your first task](https://legioncode.dev/docs/quickstart/)
 
 Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. In a cloud workspace, select a saved account and choose **Connect to workspace**.
 
-On Desktop, open **Coding agents → Codex** and choose **ChatGPT** or **CLI**. Both use the same local profile. After signing in with ChatGPT, choose **Connect to project** to use that account in the current project. The Codex tab shows the executable and configuration file, with model controls under **Advanced**. The OpenCode tab shows **Models** directly and keeps the executable under **Advanced**.
+On Desktop, open **Coding agents**. If a CLI is missing, follow its installation guide or choose an existing executable, then refresh. Open a local project to use interactive CLI sign-in.
+
+- **Codex** supports ChatGPT, CLI sign-in and a saved OpenAI key. ChatGPT and CLI share a local profile. Choose **Connect to project** to use the ChatGPT account for the current project.
+- **Claude Code** supports CLI sign-in and a saved Anthropic key. Chrome integration is optional and requires the browser extension.
+- **OpenCode** lists providers and models separately. Choose **Add provider**, search and expand a row to connect. The list depends on the installed CLI or cloud workspace.
+- **Antigravity** supports Google sign-in through the CLI and a saved Gemini key. Key-based sessions use a separate local profile.
+
+Desktop saves provider keys in an unencrypted local database protected by OS file permissions. Confirm the executable before linking a key. New sessions and tools run by the CLI can use it. OpenCode also uses linked keys to discover models. If a key or executable changes, unlink and reconnect it. Unlinking leaves the key in **Providers** and does not end running sessions. Cloud key storage requires separate consent.
 
 Use **Cloud account** for GitHub access and repository picker preferences. In a selected cloud project, **Environments → Edit project** changes the name and starting branch for future tasks. **Git & worktrees** includes draft defaults and, on Desktop, controls for switching between linked worktrees.
 
