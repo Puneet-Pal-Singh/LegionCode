@@ -76,6 +76,9 @@ export function SettingsDialog({
           scope={harnessScope}
           placement="cloud"
           loadConnections={loadHarnessConnections}
+          openCodeAllowance={harnessAccountId && harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota
+            ? <OpenCodeGoAllowance client={harnessClient} scope={harnessScope} />
+            : undefined}
           active={isOpen && harnessAttached && Boolean(harnessClient && harnessScope)}
         />,
         harnessContainer,
@@ -90,20 +93,8 @@ export function SettingsDialog({
         gitAvailable
         provider={providerSettingsAdapter(store)}
         isProviderVisible={isProviderVisible}
-        agentConnections={
-          <>
-            {harnessScope ? <div ref={mountHarnessSettings} /> :
-              <p role="status" className="lc-settings-note">Open a connected cloud project to manage its coding agents.</p>}
-            {harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota &&
-              harnessAccountId && harnessScope ? (
-                <OpenCodeGoAllowance
-                  key={JSON.stringify([harnessAccountId, harnessScope.workspaceId, harnessScope.environmentId])}
-                  client={harnessClient}
-                  scope={harnessScope}
-                />
-              ) : null}
-          </>
-        }
+        agentConnections={harnessScope ? <div ref={mountHarnessSettings} /> :
+          <p role="status" className="lc-settings-note">Open a connected cloud project to manage its coding agents.</p>}
         composerSettings={<ComposerSettingsSection />}
         archivedContent={
           <ArchivedChatsSettings
