@@ -31,20 +31,23 @@ export type ChatInterfaceEntry =
       historyStatus?: "revised" | "edited";
     };
 
-export function buildChatEntries(
-  conversationTurns: ReturnType<typeof buildConversationTurns<Message>>,
-  projectionsByTurnId: Readonly<Record<string, LifecycleProjection>> = {},
-  activeTurnId?: string | null,
+type Transcript = ReturnType<typeof buildConversationTurns<Message>>;
+
+// Grouping depends on the transcript and its host-supplied window, not the
+// latest token. Neither the index nor its rows keep old snapshots alive.
+const indexes = new WeakMap<Transcript, ReturnType<typeof indexTranscript>>();
+
+function indexTranscript(
+  conversationTurns: Transcript,
   canonicalBoundsByTurnId?: CanonicalConversationBounds,
-): ChatInterfaceEntry[] {
-  const entries: ChatInterfaceEntry[] = [];
-  const emittedWorkflowTurnIds = new Set<string>();
+) {
   const bounded = canonicalBoundsByTurnId !== undefined;
   const boundsByTurnId = new Map(Object.entries(canonicalBoundsByTurnId ?? {}));
   type ConversationTurn = (typeof conversationTurns)[number];
   const workflowAnchorByTurnId = new Map<string, ConversationTurn>();
   const rootPromptByTurnId = new Map<string, string>();
   const assistantsByTurnId = new Map<string, Message[]>();
+  const repeated = new Set<string>();
   for (const turn of conversationTurns) {
     if (!turn.turnId) continue;
     const bounds = boundsByTurnId.get(turn.turnId);
@@ -62,22 +65,62 @@ export function buildChatEntries(
     } else if (!workflowAnchorByTurnId.has(turn.turnId)) {
       workflowAnchorByTurnId.set(turn.turnId, turn);
     }
-    const assistants = assistantsByTurnId.get(turn.turnId) ?? [];
-    assistants.push(...(turn.assistantMessages ?? []));
-    assistantsByTurnId.set(turn.turnId, assistants);
+    const assistants = assistantsByTurnId.get(turn.turnId);
+    if (assistants) {
+      repeated.add(turn.turnId);
+      assistants.push(...(turn.assistantMessages ?? []));
+    } else {
+      assistantsByTurnId.set(turn.turnId, [...(turn.assistantMessages ?? [])]);
+    }
+  }
+  return { canonicalBoundsByTurnId, bounded, boundsByTurnId, workflowAnchorByTurnId,
+    rootPromptByTurnId, assistantsByTurnId, repeated,
+    rows: new WeakMap<LifecycleProjection, ChatInterfaceEntry[]>() };
+}
+
+export function buildChatEntries(
+  conversationTurns: Transcript,
+  projectionsByTurnId: Readonly<Record<string, LifecycleProjection>> = {},
+  activeTurnId?: string | null,
+  canonicalBoundsByTurnId?: CanonicalConversationBounds,
+): ChatInterfaceEntry[] {
+  let index = indexes.get(conversationTurns);
+  if (!index || index.canonicalBoundsByTurnId !== canonicalBoundsByTurnId) {
+    index = indexTranscript(conversationTurns, canonicalBoundsByTurnId);
+    indexes.set(conversationTurns, index);
+  }
+  const { bounded, boundsByTurnId, workflowAnchorByTurnId, rootPromptByTurnId,
+    assistantsByTurnId, repeated, rows } = index;
+  const entries: ChatInterfaceEntry[] = [];
+  const emittedWorkflowTurnIds = new Set<string>();
+  let hasBranches = false;
+  for (const id in projectionsByTurnId) {
+    const candidate = projectionsByTurnId[id];
+    if (candidate?.continuationOfTurnId || candidate?.revisionOfTurnId) {
+      hasBranches = true;
+      break;
+    }
   }
   // Split only the displayed activity. The entire projection remains available
   // to the single live indicator, final answer, approval and review owners.
   const offsets = new Map<string, number>();
-  const entriesByTurn = new Map<
-    (typeof conversationTurns)[number],
-    ChatInterfaceEntry[]
-  >();
+  const entriesByTurn = hasBranches ? new Map<Transcript[number], ChatInterfaceEntry[]>() : null;
   for (const conversationTurn of conversationTurns) {
     const turnId = conversationTurn.turnId;
     const projection = turnId ? projectionsByTurnId[turnId] : undefined;
     const hasWorkflow = Boolean(turnId && projection && projection.lastSequence > 0 &&
       workflowAnchorByTurnId.has(turnId));
+    // A steer can split one workflow across multiple user rows. Those
+    // boundaries always take the full ordered pass below.
+    const reusable = projection && turnId && projection.turnId === turnId &&
+      !repeated.has(turnId) && !conversationTurn.steer ? projection : null;
+    const cached = reusable && rows.get(reusable);
+    if (cached) {
+      if (hasWorkflow && turnId) emittedWorkflowTurnIds.add(turnId);
+      if (entriesByTurn) entriesByTurn.set(conversationTurn, cached);
+      else entries.push(...cached);
+      continue;
+    }
     const turnEntries: ChatInterfaceEntry[] = [];
     if (conversationTurn.userMessage) {
       const boundary = conversationTurn.steer;
@@ -130,8 +173,19 @@ export function buildChatEntries(
         });
       }
     }
-    entriesByTurn.set(conversationTurn, turnEntries);
+    if (reusable) rows.set(reusable, turnEntries);
+    if (entriesByTurn) entriesByTurn.set(conversationTurn, turnEntries);
+    else entries.push(...turnEntries);
   }
+  const activeProjection = activeTurnId ? projectionsByTurnId[activeTurnId] : undefined;
+  const finish = () => {
+    if (!bounded && activeProjection && activeProjection.lastSequence > 0 &&
+        !emittedWorkflowTurnIds.has(activeProjection.turnId)) {
+      entries.push(createWorkflowEntry(activeProjection));
+    }
+    return entries;
+  };
+  if (!entriesByTurn) return finish();
   const continuationEntriesByPromptId = new Map<string, ChatInterfaceEntry[]>();
   const latestContinuationByPromptId = new Map<string, LifecycleProjection>();
   const revisedPromptIds = findRevisedPromptIds(
@@ -147,15 +201,11 @@ export function buildChatEntries(
     if (!projection?.continuationOfTurnId || !projection.originalPromptId) {
       continue;
     }
-    continuationEntriesByPromptId.set(projection.originalPromptId, [
-      ...(continuationEntriesByPromptId.get(projection.originalPromptId) ?? []),
-      ...(entriesByTurn.get(conversationTurn) ?? []),
-    ]);
+    const continuation = continuationEntriesByPromptId.get(projection.originalPromptId) ?? [];
+    continuation.push(...(entriesByTurn.get(conversationTurn) ?? []));
+    continuationEntriesByPromptId.set(projection.originalPromptId, continuation);
     latestContinuationByPromptId.set(projection.originalPromptId, projection);
   }
-  const activeProjection = activeTurnId
-    ? projectionsByTurnId[activeTurnId]
-    : undefined;
   const activeTurnHasTranscript = conversationTurns.some(
     (turn) => turn.turnId === activeTurnId,
   );
@@ -266,18 +316,7 @@ export function buildChatEntries(
       ),
     );
   }
-  const orphanedActiveProjection = activeTurnId
-    ? projectionsByTurnId[activeTurnId]
-    : undefined;
-  if (
-    orphanedActiveProjection &&
-    orphanedActiveProjection.lastSequence > 0 &&
-    !bounded &&
-    !emittedWorkflowTurnIds.has(orphanedActiveProjection.turnId)
-  ) {
-    entries.push(createWorkflowEntry(orphanedActiveProjection));
-  }
-  return entries;
+  return finish();
 }
 
 function markRevisedHistory<T extends ChatInterfaceEntry>(
@@ -412,13 +451,10 @@ function createWorkflowEntry(
 }
 
 function representativeAssistant(messages: Message[]): Message | undefined {
-  return (
-    [...messages]
-      .reverse()
-      .find(
-        (message) => readMessageMetadata(message)?.phase === "final_answer",
-      ) ?? messages[messages.length - 1]
-  );
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (readMessageMetadata(messages[i]!)?.phase === "final_answer") return messages[i];
+  }
+  return messages[messages.length - 1];
 }
 
 function shouldIncludeAssistantMessage(
