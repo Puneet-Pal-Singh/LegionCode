@@ -1,3 +1,5 @@
+import { LocalWebSearchWorker } from "@legioncode/execution-engine/runtime/desktop/LocalWebSearchWorker";
+import type { WebSearchPort } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
@@ -57,6 +59,7 @@ export interface LocalCapturedReservedLease {
 }
 
 export interface LocalCapturedExecutionOptions {
+  readonly webSearch?: WebSearchPort;
   readonly persistence: Pick<
     LocalPersistence,
     "turnArtifacts" | "lifecycleEvents"
@@ -90,8 +93,8 @@ export function createLocalCapturedExecutionCapability(
   // Snapshot this trusted backend once. A supplied broker's failures never
   // select the restricted executable worker as a substitute for bash.
   const hostBroker = options.hostBroker;
-  const availableToolIds = hostBroker ? [...AVAILABLE_TOOL_IDS, "bash"] as const : AVAILABLE_TOOL_IDS;
-  const backendCapabilities = hostBroker ? [...BACKEND_CAPABILITIES, "shell"] as const : BACKEND_CAPABILITIES;
+  const builtins = hostBroker ? [...AVAILABLE_TOOL_IDS, "bash"] as const : AVAILABLE_TOOL_IDS;
+  const capabilities = hostBroker ? [...BACKEND_CAPABILITIES, "shell"] as const : BACKEND_CAPABILITIES;
   const reserved = options.reservedLease ? Object.freeze({ ...options.reservedLease,
     admission: TurnAdmissionSchema.parse(options.reservedLease.admission) }) : undefined;
   return {
@@ -286,7 +289,13 @@ export function createLocalCapturedExecutionCapability(
         const git = await options.createCaptureGitService(lease, binding, activeSignal);
         await assertActive();
         const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
-        const otherWorkers = [reader, files, executable, gitReads];
+        const search = options.webSearch ? new LocalWebSearchWorker(
+          { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          () => assertMutationReady(attempt), activeSignal, options.webSearch,
+        ) : undefined;
+        const availableToolIds = search ? [...builtins, "web_search"] as const : builtins;
+        const backendCapabilities = search ? [...capabilities, "web_search", "network"] as const : capabilities;
+        const otherWorkers = [reader, files, executable, gitReads, ...(search ? [search] : [])];
         const worker: LocalQuiescentWorker = {
           // The existing executor's tracked wrapper forwards provider results;
           // these adapters never add a second tracker or lifecycle producer.
@@ -303,6 +312,9 @@ export function createLocalCapturedExecutionCapability(
               case "write_file":
               case "edit_file":
                 return files.executeTool(tool);
+              case "web_search":
+                if (!search) return Promise.reject(new Error("Web search unavailable"));
+                return search.executeTool(tool);
               case "run_executable":
                 return executable.executeTool(tool);
               case "bash":

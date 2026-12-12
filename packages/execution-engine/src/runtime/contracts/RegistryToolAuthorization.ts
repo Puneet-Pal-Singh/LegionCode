@@ -26,6 +26,7 @@ import {
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
 import type { RiskyActionCategory } from "@repo/shared-types";
+import { WEB_SEARCH_ENDPOINT } from "../tools/WebSearchTool.js";
 
 const READ_ONLY_RUN_MODES = new Set<RunMode>(["ask", "review", "plan"]);
 
@@ -46,6 +47,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly policies: PermissionPolicyResolver,
     private readonly grants?: ApprovalGrantReader,
     private readonly authenticatedOwnerUserId?: string,
+    private readonly availableToolIds: ReadonlySet<string> = new Set(),
   ) {}
 
   async authorize(
@@ -54,6 +56,16 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     const resolved = resolveRegisteredToolCall(input.toolCall);
     if (resolved.status === "rejected") {
       return resolved;
+    }
+    // Registration alone does not mean this turn has the integration.
+    // Check before creating any approval or consulting stored grants.
+    const singleUse = resolved.definition.route.plugin === "internal";
+    if (singleUse && (
+      input.run.mode !== "auto_edit" ||
+      input.run.executionCapability !== "repository" ||
+      !this.availableToolIds.has(resolved.definition.id)
+    )) {
+      return reject("tool_policy_denied", `${resolved.definition.title} is unavailable for this turn.`);
     }
     if (isReadOnlyMutation(input.run.mode, resolved.definition)) {
       return reject(
@@ -70,6 +82,9 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
+    if (singleUse && decision.effect !== "ask") {
+      return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
+    }
     if (decision.effect === "allow") {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
@@ -81,7 +96,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     );
     if (
       decision.effect === "ask" &&
-      this.grants &&
+      !singleUse && this.grants &&
       (isGitHubPrReadTool(resolved.definition.id)
         ? hasAuthenticatedGrantIdentity(
             input.run,
@@ -101,7 +116,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       resolved,
       input,
       matcherKey,
-      this.grants !== undefined &&
+      !singleUse && this.grants !== undefined &&
         (!isGitHubPrReadTool(resolved.definition.id) ||
           hasAuthenticatedGrantIdentity(
             input.run,
@@ -156,6 +171,7 @@ function resolveRegisteredToolCall(
 function resolveWorkflowFamily(
   definition: ToolDefinition,
 ): LifecycleToolFamily {
+  if (definition.id === "web_search") return "web";
   if (definition.evidenceKinds.includes("file_edit")) return "edit";
   if (definition.evidenceKinds.includes("file_search")) return "search";
   if (definition.evidenceKinds.includes("file_read")) return "read";
@@ -180,6 +196,7 @@ function buildSafeInputSummary(
   }
   const family = resolveWorkflowFamily(definition);
   const record = input as Record<string, unknown>;
+  if (definition.id === "web_search") return { inputSummary: String(record.query) };
   if (definition.id === "run_executable") {
     return {
       inputSummary: JSON.stringify({
@@ -222,7 +239,7 @@ function mapAskDecision(
     request: {
       approvalId: createApprovalId(toolCall.toolCallId),
       itemId: createApprovalItemId(toolCall.toolCallId),
-      question: decision.approval.prompt,
+      question: approvalQuestion(definition, toolCall.input, decision.approval.prompt),
       options: [
         {
           id: "approve",
@@ -259,6 +276,13 @@ function mapAskDecision(
       },
     },
   };
+}
+
+function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (definition.id === "web_search") {
+    return `Send this search query to Exa (${new URL(WEB_SEARCH_ENDPOINT).hostname})?\n${JSON.stringify(input.query)}`;
+  }
+  return prompt;
 }
 
 function resolveApprovalCategory(
@@ -394,7 +418,7 @@ function buildPermissionRequest(
     case "network":
       return {
         domain,
-        url: buildNetworkUrl(input, subject),
+        url: definition.id === "web_search" ? WEB_SEARCH_ENDPOINT : buildNetworkUrl(input, subject),
         operation: "fetch",
       };
     case "git":
