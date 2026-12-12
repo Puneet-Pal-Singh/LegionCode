@@ -2,7 +2,7 @@ import { FolderOpen, Plus, X } from "lucide-react";
 import { SettingsSwitch } from "@legioncode/client-ui";
 import type { HarnessInstanceStatus } from "@repo/platform-protocol";
 import { useEffect, useState, type ReactNode } from "react";
-import type { DesktopCodexSignInStatus } from "../../shared/desktop-api";
+import type { DesktopCodexSignInStatus, DesktopLocalCodexConnectionResult } from "../../shared/desktop-api";
 import { discoveryVariablePattern } from "../../shared/local-provider-profile";
 import type {
   CatalogKind,
@@ -78,14 +78,17 @@ export function DesktopProviderProfile({
   kind,
   arch,
   instance,
-  connect,
+  onSaved, locked, saveProject, chooseWorkspace,
   actions,
   installed,
 }: {
   kind: CatalogKind;
   arch: string;
   instance?: HarnessInstanceStatus;
-  connect: ReactNode;
+  onSaved: (instance: HarnessInstanceStatus) => void;
+  locked: boolean;
+  saveProject?: () => Promise<DesktopLocalCodexConnectionResult>;
+  chooseWorkspace?: () => void;
   actions: ReactNode;
   installed?: boolean;
 }) {
@@ -142,6 +145,28 @@ export function DesktopProviderProfile({
       setBusy(false);
     }
   }
+  async function connectProject() {
+    if (!saveProject || account !== "chatgpt" || busy || locked) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await saveProject();
+      if (result.state === "saved") onSaved(result.instance);
+      else if (result.state === "sign_in_required") {
+        setAccount(result.signIn.state);
+        setError("Your Codex account changed. Sign in with ChatGPT and try again.");
+      } else {
+        setError(result.state === "workspace_changed"
+          ? "The project changed. Reopen settings to connect it."
+          : "Could not connect this project. Try again.");
+      }
+    } catch {
+      setError("Could not confirm the connection. Refresh before trying again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const save = (changes: Partial<LocalProfilePreferences>) =>
     command({ action: "update", changes });
   if (!profile || !prefs)
@@ -183,12 +208,11 @@ export function DesktopProviderProfile({
           </div>
           {!missing && codex && (
             <div className="flex flex-wrap gap-2">
-              {connect}
-              {(signedIn || !connect) && (
+              {account !== "checking" && (
                 <button type="button" className="lp-button"
-                  disabled={state.loading || account === "checking"}
+                  disabled={state.loading}
                   onClick={() => void command({ action: "login" })}>
-                  {signedIn ? "Change account" : "Sign in"}
+                  {signedIn ? "Change account" : "Sign in with ChatGPT"}
                 </button>
               )}
               {signedIn && (
@@ -199,6 +223,14 @@ export function DesktopProviderProfile({
           )}
         </div>
         {(error || state.error) && <p role="alert" className="lp-feedback">{error || state.error}</p>}
+        {codex && !missing && account === "chatgpt" && !instance && (saveProject || chooseWorkspace) && (
+          <Row label="Project access" hint={saveProject ? "Use this ChatGPT account for the current project." : "Open a local Git project to connect this account."}>
+            <button type="button" className="lp-button" disabled={locked || state.loading}
+              onClick={saveProject ? connectProject : chooseWorkspace}>
+              {saveProject ? "Connect to project" : "Open folder"}
+            </button>
+          </Row>
+        )}
         <Row label="Show in composer">
           <SettingsSwitch label="Show in composer" checked={prefs.enabled}
             onCheckedChange={enabled => void save({ enabled })} />

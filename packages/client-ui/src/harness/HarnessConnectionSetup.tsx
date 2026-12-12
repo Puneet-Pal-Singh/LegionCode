@@ -1,4 +1,4 @@
-import { Check, RefreshCw } from "lucide-react";
+import { Check } from "lucide-react";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -104,7 +104,7 @@ const authLabels: Record<HarnessConnectionOption["authKind"], string> = {
 export const harnessControlClass =
   "rounded-md border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface)] px-2 py-1 text-[var(--lc-color-text-primary)] focus-visible:outline-2 focus-visible:outline-white/80 disabled:opacity-50";
 
-export type ConnectionChoice = { harness: HarnessKind; connectionId: string; label: string };
+type ConnectionChoice = { harness: HarnessKind; connectionId: string };
 
 function matchesQuery(a: HarnessConnectionQuery, b: HarnessConnectionQuery) {
   return (
@@ -155,7 +155,6 @@ export function HarnessConnectionSetup({
   locked,
   onConfigure,
 }: Props) {
-  const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState("");
   const [loaded, setLoaded] = useState<{
     loader: HarnessConnectionLoader;
@@ -198,7 +197,6 @@ export function HarnessConnectionSetup({
     harness,
     loadConnections,
     refresh,
-    retry,
     active,
   ]);
 
@@ -218,7 +216,8 @@ export function HarnessConnectionSetup({
 
 
   return (
-    <div className="grid gap-2 rounded-lg border border-[var(--lc-color-border-subtle)] p-3">
+    <div className="lc-agent-auth">
+      <h3>Authentication</h3>
       {!result ? (
         <p role="status">Loading saved connections…</p>
       ) : null}
@@ -232,10 +231,6 @@ export function HarnessConnectionSetup({
       ) : inventory && choices.length === 0 ? (
         <p>Save {providerHints[harness]} in Providers, then return here.</p>
       ) : null}
-      {result && <button type="button" className="lc-key-action justify-self-start" disabled={locked}
-        onClick={() => { setSelected(""); setLoaded(null); setRetry(value => value + 1); }}>
-        <RefreshCw size={14} aria-hidden /> Refresh accounts
-      </button>}
       {choices.length > 0 && <div role="group" aria-label="Account" className="lc-agent-options">
         {choices.map(option => {
           const chosen = selection?.connectionId === option.connectionId;
@@ -251,13 +246,13 @@ export function HarnessConnectionSetup({
       {choices.length > 0 ? (
         <button
           type="button"
-          className={`${harnessControlClass} justify-self-start`}
+          className="lc-key-action lc-agent-primary"
           disabled={locked || !selection}
           onClick={() => {
-            if (selection) onConfigure({ harness, connectionId: selection.connectionId, label: selection.label });
+            if (selection) onConfigure({ harness, connectionId: selection.connectionId });
           }}
         >
-          Continue
+          Connect to workspace
         </button>
       ) : null}
     </div>

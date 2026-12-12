@@ -21,7 +21,7 @@ import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from ".
 import { LocalAgentActions } from "./DesktopLocalAgents";
 import type { OpenLocalAgent } from "./DesktopRightPanel";
 import { DesktopProviderProfile } from "./DesktopProviderProfile";
-import { refreshProfile, changeProfile, useLocalProfiles } from "./localProviderProfiles";
+import { refreshProfile, useLocalProfiles } from "./localProviderProfiles";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
@@ -76,7 +76,13 @@ export function DesktopSettingsDialog({
     opencode: options => <DesktopProviderProfile kind="opencode" arch={build.arch} {...options} />,
   };
   if (build.platform === "darwin") {
-    localProfiles.codex = options => <DesktopProviderProfile kind="codex" arch={build.arch} {...options} />;
+    localProfiles.codex = options => <DesktopProviderProfile kind="codex" arch={build.arch} {...options}
+      chooseWorkspace={onChooseWorkspace}
+      saveProject={currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
+        workspaceId: currentHarnessScope.workspaceId,
+        environmentId: currentHarnessScope.environmentId,
+        grantedAt: currentHarnessScope.grantedAt,
+      }) : undefined} />;
   }
   const provider = useDesktopProviderSettings(ready ? client : null, open);
   const [closeRequested, setCloseRequested] = useState(false);
@@ -135,22 +141,7 @@ export function DesktopSettingsDialog({
               return true;
             } : undefined} />}
           loadInstalledHarnesses={loadInstalledHarnesses}
-          localCodex={build.platform === "darwin" ? {
-            connectionId: LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
-            binary: profiles.codex?.profile?.binaryPath ?? (profiles.codex?.profile?.prefs.binary || "codex"),
-            signIn: async () => { await changeProfile("codex", { action: "login" }); },
-            verify: async () => {
-              const result = await window.desktop.credential({ operation: "codex-sign-in-status" });
-              return "codexSignIn" in result ? result.codexSignIn : { state: "unavailable" };
-            },
-            save: currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
-              workspaceId: currentHarnessScope.workspaceId,
-              environmentId: currentHarnessScope.environmentId,
-              grantedAt: currentHarnessScope.grantedAt,
-            }) : undefined,
-            chooseWorkspace: onChooseWorkspace,
-          } : undefined}
-          localProfiles={localProfiles}
+          localCodexConnectionId={build.platform === "darwin" ? LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID : undefined}
           onRefreshProfiles={kind => {
             if (kind === "opencode" || (kind === "codex" && build.platform === "darwin"))
               void refreshProfile(kind, true);

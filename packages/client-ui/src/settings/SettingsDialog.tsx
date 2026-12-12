@@ -120,11 +120,7 @@ function OpenSettings({
       {section === "models" && <ModelSettings key={modelSource ?? "all"} provider={provider}
         initialProvider={modelSource} isVisible={isProviderVisible} scope={generalScopeDescription}
         onProviders={() => handleSectionSelect("connect")} />}
-      {section === "agents" && <>{agentConnections}
-        <button type="button" className="lc-agent-link" onClick={() => handleSectionSelect("connect")}>
-          Using your own API key with LegionCode?<strong>Manage providers →</strong>
-        </button>
-      </>}
+      {section === "agents" && agentConnections}
       {section === "archived" && archivedContent}
       {section === "mcp" && mcpContent}
       {section === "skills" && skillsContent}
