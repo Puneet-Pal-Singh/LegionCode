@@ -1,3 +1,4 @@
+import { agentDiscovery, MCP_DISCOVERY } from "../shared/mcpDiscovery";
 import { MCP_CONTENT, contentRequest, contentReply } from "../shared/mcp-content";
 import { WEB_MCP_LIST, webPages } from "../shared/web-mcp";
 import { MCP_CHANNEL, command as mcpCommand, reply as mcpReply } from "../shared/mcp";
@@ -190,6 +191,7 @@ const desktopApi: DesktopApi = {
   localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL, CatalogKind.parse(kind))),
   mcpContent: async request => contentReply.parse(await ipcRenderer.invoke(MCP_CONTENT, contentRequest.parse(request))),
   listWebMcp: async discover => webPages.parse(await ipcRenderer.invoke(WEB_MCP_LIST, discover === true)),
+  discoverMcp: async () => agentDiscovery.parse(await ipcRenderer.invoke(MCP_DISCOVERY)),
   manageMcp: async command => mcpReply.parse(await ipcRenderer.invoke(MCP_CHANNEL, mcpCommand.parse(command))),
   listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
     .max(InstalledDesktopHarnessSchema.options.length)

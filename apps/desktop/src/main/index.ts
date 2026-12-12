@@ -1,3 +1,5 @@
+import { discoverAgentServers } from "./mcp/discovery";
+import { MCP_DISCOVERY } from "../shared/mcpDiscovery";
 import { ServerStore } from "./mcp/store";
 import { MCP_CONTENT } from "../shared/mcp-content";
 import { WEB_MCP_LIST } from "../shared/web-mcp";
@@ -299,6 +301,10 @@ handleNativeInvoke(MCP_CONTENT, (_event, request) => {
   return mcp.content(request);
 });
 handleNativeInvoke(WEB_MCP_LIST, (event, discover) => browser.listWebMcp(event.sender.id, discover === true));
+handleNativeInvoke(MCP_DISCOVERY, () => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return discoverAgentServers();
+});
 handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
   return mcp.manage(command);

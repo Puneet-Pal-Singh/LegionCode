@@ -1,3 +1,4 @@
+import type { AgentDiscovery } from "./mcpDiscovery";
 import type { ContentReply, ContentRequest } from "./mcp-content";
 import type { WebMcpPage } from "./web-mcp";
 import type { McpCommand, McpReply } from "./mcp";
@@ -163,6 +164,7 @@ export type DesktopApi = {
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
   mcpContent(request: ContentRequest): Promise<ContentReply>;
   listWebMcp(discover?: boolean): Promise<WebMcpPage[]>;
+  discoverMcp(): Promise<AgentDiscovery>;
   manageMcp(command: McpCommand): Promise<McpReply>;
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
   saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
