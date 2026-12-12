@@ -22,7 +22,6 @@ import { LocalAgentActions } from "./DesktopLocalAgents";
 import type { OpenLocalAgent } from "./DesktopRightPanel";
 import { DesktopProviderProfile } from "./DesktopProviderProfile";
 import { refreshProfile, changeProfile, useLocalProfiles } from "./localProviderProfiles";
-import type { CatalogKind } from "../../shared/local-provider-profile";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
@@ -73,20 +72,12 @@ export function DesktopSettingsDialog({
   const profiles = useLocalProfiles();
   const loadInstalledHarnesses = useCallback(() => window.desktop.listInstalledHarnesses(),
     [profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary]);
-  const [profileError, setProfileError] = useState("");
-  const profileProps = (kind: CatalogKind) => {
-    const data = profiles[kind];
-    const prefs = data?.profile?.prefs;
-    return {
-      status: data?.catalog?.account?.plan ? `ChatGPT · ${data.catalog.account.plan}` : data?.catalog?.account?.label ? (kind === "codex" ? "Signed in with ChatGPT" : "Credentials configured") : undefined,
-      label: prefs?.label, enabled: prefs?.enabled, version: data?.catalog?.version,
-      toggle: prefs ? () => {
-        void changeProfile(kind, { action: "update", changes: { enabled: !prefs.enabled } })
-          .then(() => setProfileError("")).catch(() => setProfileError("Could not update the provider connection."));
-      } : undefined,
-      details: (instanceId?: string) => <DesktopProviderProfile key={kind} kind={kind} arch={build.arch} instanceId={instanceId} />,
-    };
+  const localProfiles: HarnessConnectionSettingsProps["localProfiles"] = {
+    opencode: options => <DesktopProviderProfile kind="opencode" arch={build.arch} {...options} />,
   };
+  if (build.platform === "darwin") {
+    localProfiles.codex = options => <DesktopProviderProfile kind="codex" arch={build.arch} {...options} />;
+  }
   const provider = useDesktopProviderSettings(ready ? client : null, open);
   const [closeRequested, setCloseRequested] = useState(false);
   const requestClose = useCallback(() => {
@@ -159,8 +150,11 @@ export function DesktopSettingsDialog({
             }) : undefined,
             chooseWorkspace: onChooseWorkspace,
           } : undefined}
-          localProfiles={{ ...(build.platform === "darwin" ? { codex: profileProps("codex") } : {}), opencode: profileProps("opencode") }}
-          onRefreshProfiles={() => { for (const kind of ["codex","opencode"] as const) if (profiles[kind]) void refreshProfile(kind, true); }}
+          localProfiles={localProfiles}
+          onRefreshProfiles={kind => {
+            if (kind === "opencode" || (kind === "codex" && build.platform === "darwin"))
+              void refreshProfile(kind, true);
+          }}
           active={harnessAttached && open}
         />,
         harnessContainer,
@@ -170,10 +164,7 @@ export function DesktopSettingsDialog({
         onClose={requestClose}
         initialSection={initialSection}
         provider={provider}
-        agentConnections={<div className="grid gap-4">
-          {profileError && <p role="alert">{profileError}</p>}
-          <div ref={mountHarnessSettings} />
-        </div>}
+        agentConnections={<div ref={mountHarnessSettings} />}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
         environment={{ kind: "local", name: skillsWorkspace?.displayName, status: environment,
           commandExecution, chooseProject: onChooseWorkspace, openCloud: onOpenCloud }}

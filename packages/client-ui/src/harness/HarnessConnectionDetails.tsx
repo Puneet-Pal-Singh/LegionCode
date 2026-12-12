@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
   HarnessInstanceStatus,
   HarnessModelsRequest,
@@ -35,10 +35,9 @@ export async function loadHarnessModels(client: HarnessConnectionSettingsClient,
   return result;
 }
 
-const groupClass = "grid gap-2 border-t ui-muted-divider px-5 py-4";
-
 export function HarnessConnectionDetails({
   instance,
+  addAccount,
   client,
   locked,
   location,
@@ -46,6 +45,7 @@ export function HarnessConnectionDetails({
   onReconnect,
 }: {
   instance: HarnessInstanceStatus;
+  addAccount: ReactNode;
   client: HarnessConnectionSettingsClient;
   locked: boolean;
   location: string;
@@ -56,30 +56,43 @@ export function HarnessConnectionDetails({
   const label = harnessLabels[instance.harness];
   return (
     <>
-      <section className={groupClass}>
-        <h4 className="font-medium">Status</h4>
-        <p className="text-zinc-400">{instance.reason ?? healthLabels[instance.state]}</p>
-        <p className="text-sm text-zinc-400">
-          Reported <time dateTime={instance.observedAt}>{new Date(instance.observedAt).toLocaleString()}</time>
-        </p>
-      </section>
-      <section className={groupClass}>
-        <h4 className="font-medium">Account</h4>
-        <p className="text-zinc-400">{instance.accountLabel ?? "No account reported"}</p>
-        {connectionId && !onDraft && instance.state !== "ready" ? (
-          <button
-            type="button"
-            className={`${harnessControlClass} justify-self-start`}
-            disabled={locked || instance.state === "connecting"}
-            onClick={onReconnect}
-          >
-            Reconnect
-          </button>
-        ) : null}
-        {instance.usage?.quota ? <AccountQuota quota={instance.usage.quota} /> : null}
-      </section>
-      <section className={groupClass}>
-        <h4 className="font-medium">Runtime</h4>
+      <div className="lc-agent-method">
+        <div>
+          <h3>{instance.accountLabel ?? label}</h3>
+          <p role="status">{healthLabels[instance.state]}{instance.reason && ` · ${instance.reason}`}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {addAccount}
+          {connectionId && !onDraft && instance.state !== "ready" ? (
+            <button
+              type="button"
+              className={`${harnessControlClass} justify-self-start`}
+              disabled={locked || instance.state === "connecting"}
+              onClick={onReconnect}
+            >
+              Reconnect
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {instance.usage?.quota && <details className="lc-agent-disclosure">
+        <summary>Usage</summary>
+        <AccountQuota quota={instance.usage.quota} />
+      </details>}
+      {client.getHarnessModels && connectionId ? (
+        <details className="lc-agent-disclosure">
+          <summary>Project models</summary>
+          <HarnessModelCheck
+            client={client}
+            onDraft={onDraft}
+            scope={{ workspaceId, environmentId, instanceId, connectionId }}
+            label={instance.accountLabel ? `${label} for ${instance.accountLabel}` : label}
+            disabled={locked}
+          />
+        </details>
+      ) : null}
+      <details className="lc-agent-disclosure">
+        <summary>Connection details</summary>
         <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 text-zinc-400">
           <dt>Version</dt>
           <dd className="break-all text-right">{instance.runtimeVersion ?? "Not reported"}</dd>
@@ -89,27 +102,12 @@ export function HarnessConnectionDetails({
               <dd className="break-all text-right">{instance.protocolVersion}</dd>
             </>
           ) : null}
-        </dl>
-      </section>
-      <section className={groupClass}>
-        <h4 className="font-medium">Environment</h4>
-        <dl className="flex flex-wrap justify-between gap-2 text-zinc-400">
           <dt>Runs in</dt>
-          <dd>{location}</dd>
+          <dd className="text-right">{location}</dd>
+          <dt>Last checked</dt>
+          <dd className="text-right"><time dateTime={instance.observedAt}>{new Date(instance.observedAt).toLocaleString()}</time></dd>
         </dl>
-      </section>
-      {client.getHarnessModels && connectionId ? (
-        <section className={groupClass}>
-          <h4 className="font-medium">Models</h4>
-          <HarnessModelCheck
-            client={client}
-            onDraft={onDraft}
-            scope={{ workspaceId, environmentId, instanceId, connectionId }}
-            label={instance.accountLabel ? `${label} for ${instance.accountLabel}` : label}
-            disabled={locked}
-          />
-        </section>
-      ) : null}
+      </details>
     </>
   );
 }

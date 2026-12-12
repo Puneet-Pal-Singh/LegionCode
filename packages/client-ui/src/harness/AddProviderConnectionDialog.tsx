@@ -12,26 +12,21 @@ import {
   type HarnessConnectionLoader,
   type HarnessConnectionPlacement,
 } from "./HarnessConnectionSetup.js";
-import {
-  harnessCatalog,
-  type CatalogEntry,
-} from "./providerConnectionCatalog.js";
-
+import type { CatalogEntry } from "./providerConnectionCatalog.js";
 import type {
   LocalCodexConnection,
   LocalCodexSignIn,
 } from "./LocalCodexConnection.js";
 
-const steps = ["Agent", "Identity", "Configuration"] as const;
+const steps = ["Account", "Review"] as const;
 type Step = (typeof steps)[number];
 
 interface Props {
-  initialAgent?: CatalogEntry;
+  entry: CatalogEntry;
   location: string;
   placement: HarnessConnectionPlacement;
   localCodex?: LocalCodexConnection;
   onLocalSaved: (instance: HarnessInstanceStatus) => void;
-  installed: readonly CatalogEntry["kind"][];
   scope: HarnessStatusRequest | null;
   loadConnections?: HarnessConnectionLoader;
   refresh: number;
@@ -39,7 +34,6 @@ interface Props {
   submitting: boolean;
   unconfirmed: boolean;
   onClose: () => void;
-  onOpenDetails: (entry: CatalogEntry) => void;
   onSave: (
     intent: Pick<HarnessSetupRequest, "harness" | "connectionId">,
   ) => void;
@@ -51,12 +45,11 @@ const secondaryButtonClass =
   "min-h-9 rounded-lg border ui-muted-divider px-4 py-2 font-medium hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/80 disabled:opacity-50";
 
 export function AddProviderConnectionDialog({
-  initialAgent,
+  entry,
   location,
   placement,
   localCodex,
   onLocalSaved,
-  installed,
   scope,
   loadConnections,
   refresh,
@@ -64,16 +57,15 @@ export function AddProviderConnectionDialog({
   submitting,
   unconfirmed,
   onClose,
-  onOpenDetails,
   onSave,
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const stepTitleRef = useRef<HTMLHeadingElement>(null);
   const title = useId();
-  const [step, setStep] = useState<Step>(initialAgent ? "Identity" : "Agent");
-  const [entry, setEntry] = useState<CatalogEntry>(initialAgent ?? harnessCatalog[0]);
+  const [step, setStep] = useState<Step>("Account");
   const [signIn, setSignIn] = useState<LocalCodexSignIn | null>(null);
-  const [verifying, setVerifying] = useState(false);
+  const initialCheck = useRef(entry.kind === "codex" ? localCodex?.verify : undefined);
+  const [verifying, setVerifying] = useState(Boolean(initialCheck.current));
   const [savingLocal, setSavingLocal] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [savedInstance, setSavedInstance] =
@@ -83,6 +75,18 @@ export function AddProviderConnectionDialog({
     loadConnections && scope && entry.kind !== "gemini" && entry.kind !== "pi";
   const codex = entry.kind === "codex" ? localCodex : undefined;
   const stepIndex = steps.indexOf(step);
+
+  // The selected agent is fixed for this dialog. Check once without starting login.
+  useEffect(() => {
+    const verify = initialCheck.current;
+    if (!verify) return;
+    let active = true;
+    void verify().then(
+      status => { if (active) setSignIn(status); },
+      () => { if (active) setSignIn({ state: "unavailable" }); },
+    ).finally(() => { if (active) setVerifying(false); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -130,7 +134,7 @@ export function AddProviderConnectionDialog({
         setLocalError(
           "Codex sign-in changed. Verify the ChatGPT session before saving.",
         );
-        setStep("Identity");
+        setStep("Account");
       } else {
         setLocalError(
           result.state === "workspace_changed"
@@ -160,7 +164,7 @@ export function AddProviderConnectionDialog({
       <header className="border-b ui-muted-divider px-5 py-5 sm:px-7 sm:py-6">
         <div className="flex items-center justify-between gap-3">
           <h2 id={title} className="text-xl font-semibold tracking-tight">
-            Connect agent
+            Connect {entry.label}
           </h2>
           <button
             type="button"
@@ -174,7 +178,7 @@ export function AddProviderConnectionDialog({
         </div>
         <ol
           aria-label="Setup progress"
-          className="mt-5 grid grid-cols-3 gap-1 rounded-xl border ui-muted-divider bg-white/[0.03] p-1.5 text-sm"
+          className="mt-5 grid grid-cols-2 gap-1 rounded-xl border ui-muted-divider bg-white/[0.03] p-1.5 text-sm"
         >
           {steps.map((name, index) => (
             <li
@@ -206,30 +210,7 @@ export function AddProviderConnectionDialog({
         <h3 ref={stepTitleRef} tabIndex={-1} className="sr-only">
           {step}
         </h3>
-        {step === "Agent" ? (
-          <div className="grid grid-cols-1 gap-3 min-[480px]:grid-cols-2">
-            {harnessCatalog.map((item) => (
-              <button
-                key={item.kind}
-                type="button"
-                aria-pressed={entry.kind === item.kind}
-                onClick={() => {
-                  setEntry(item);
-                  setAccount(null);
-                }}
-                className="flex min-h-14 items-center gap-3 rounded-lg border ui-muted-divider bg-white/[0.025] px-4 py-3 text-left hover:bg-white/5 aria-pressed:border-zinc-200 aria-pressed:bg-white/[0.07] focus-visible:outline-2 focus-visible:outline-white/80"
-              >
-                <ProviderIcon providerId={item.icon} />
-                <span className="min-w-0 flex-1">{item.label}</span>
-                {installed.includes(item.kind) ? (
-                  <span className="text-sm text-zinc-400">Installed</span>
-                ) : null}
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        {step === "Identity" && canChooseAccount ? (
+        {step === "Account" && canChooseAccount ? (
           <HarnessConnectionSetup
             key={entry.kind}
             harness={entry.kind}
@@ -241,12 +222,12 @@ export function AddProviderConnectionDialog({
             locked={locked}
             onConfigure={(choice) => {
               setAccount(choice);
-              setStep("Configuration");
+              setStep("Review");
             }}
           />
         ) : null}
 
-        {step === "Identity" && codex ? (
+        {step === "Account" && codex ? (
           <div className="divide-y divide-white/10 rounded-xl border ui-muted-divider bg-white/[0.025]">
             <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-5">
               <div className="flex min-w-0 items-center gap-3">
@@ -274,7 +255,7 @@ export function AddProviderConnectionDialog({
                 {signIn ? "Check again" : "Check sign-in"}
               </button>
             </div>
-            {signIn?.state !== "chatgpt" ? (
+            {!verifying && signIn?.state !== "chatgpt" ? (
               <div className="px-4 py-4 sm:px-5">
                 {codex.signIn ? <button type="button" className={secondaryButtonClass} disabled={verifying} onClick={() => void verifyCodex(true)}>Sign in with ChatGPT</button>
                   : <p>Run <code>{codex.binary ?? "codex"} login</code> in Terminal to sign in.</p>}
@@ -302,14 +283,14 @@ export function AddProviderConnectionDialog({
           </div>
         ) : null}
 
-        {step === "Identity" && !canChooseAccount && !codex ? (
+        {step === "Account" && !canChooseAccount && !codex ? (
           <p className="text-zinc-400">
             Subscription sign-in for {entry.label} is unavailable in this
             environment.
           </p>
         ) : null}
 
-        {step === "Configuration" ? (
+        {step === "Review" ? (
           <>
             {savedInstance ? (
               <p
@@ -320,9 +301,6 @@ export function AddProviderConnectionDialog({
               </p>
             ) : null}
             <dl className="divide-y divide-white/10 rounded-xl border ui-muted-divider bg-white/[0.025]">
-              <ConfigurationRow label="Agent">
-                {entry.label}
-              </ConfigurationRow>
               <ConfigurationRow
                 label="Environment"
                 description={
@@ -341,19 +319,6 @@ export function AddProviderConnectionDialog({
                   }
                 >
                   {account?.label ?? "Verified ChatGPT sign-in"}
-                </ConfigurationRow>
-              ) : null}
-              {codex ? (
-                <ConfigurationRow
-                  label="CLI"
-                  description="Standalone binary used for the sign-in check."
-                >
-                  <code>{codex.binary ?? "codex"}</code>
-                </ConfigurationRow>
-              ) : null}
-              {savedInstance ? (
-                <ConfigurationRow label="Instance ID">
-                  <code className="break-all">{savedInstance.instanceId}</code>
                 </ConfigurationRow>
               ) : null}
             </dl>
@@ -382,51 +347,30 @@ export function AddProviderConnectionDialog({
             Cancel
           </button>
         ) : null}
-        {step !== "Agent" && !savedInstance ? (
+        {step === "Review" && !savedInstance ? (
           <button
             type="button"
             className={secondaryButtonClass}
             disabled={locked || savingLocal}
             onClick={() => {
               setLocalError(null);
-              setStep(step === "Configuration" ? "Identity" : "Agent");
+              setStep("Account");
             }}
           >
             Back
           </button>
         ) : null}
-        {step === "Agent" ? (
-          <button
-            type="button"
-            className={primaryButtonClass}
-            onClick={() => setStep("Identity")}
-          >
-            Continue
-          </button>
-        ) : null}
-        {step === "Identity" && codex ? (
+        {step === "Account" && codex ? (
           <button
             type="button"
             className={primaryButtonClass}
             disabled={verifying || signIn?.state !== "chatgpt" || !codex.save}
-            onClick={() => setStep("Configuration")}
+            onClick={() => setStep("Review")}
           >
             Continue
           </button>
         ) : null}
-        {step === "Identity" && !codex && !canChooseAccount ? (
-          <button
-            type="button"
-            className={primaryButtonClass}
-            onClick={() => {
-              dialogRef.current?.close();
-              onOpenDetails(entry);
-            }}
-          >
-            View details
-          </button>
-        ) : null}
-        {step === "Configuration" ? (
+        {step === "Review" ? (
           <button
             type="button"
             className={primaryButtonClass}

@@ -43,10 +43,18 @@
   .lc-agent-method:has(.lc-key-action) { flex-direction: column; align-items: start; gap: .8rem; }
   .lc-agent-method form, .lc-agent-method select { max-width: 100%; }
   .lc-agent-toolbar { gap: .85rem; }
-  .lc-agent-toolbar > span { flex-basis: 100%; }
+  .lc-agent-method:has(.lc-agent-identity) { flex-wrap: wrap; }
 }
 
-.lc-agent-title { margin: 1rem 0 .85rem; font-size: 1.12rem; font-weight: 550; }
+.lc-agent-identity { display: flex; align-items: center; gap: .65rem; }
+.lc-agent-identity::before {
+  content: "";
+  flex: 0 0 .62rem;
+  height: .62rem;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.lc-agent-identity[data-connected=true]::before { background: var(--active); }
 .lc-agent-options {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));

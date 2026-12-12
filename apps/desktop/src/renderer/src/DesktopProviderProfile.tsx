@@ -1,4 +1,6 @@
-import { FolderOpen, Plus, RefreshCw, X } from "lucide-react";
+import { FolderOpen, Plus, X } from "lucide-react";
+import { SettingsSwitch } from "@legioncode/client-ui";
+import type { HarnessInstanceStatus } from "@repo/platform-protocol";
 import { useEffect, useState, type ReactNode } from "react";
 import type { DesktopCodexSignInStatus } from "../../shared/desktop-api";
 import { discoveryVariablePattern } from "../../shared/local-provider-profile";
@@ -14,7 +16,6 @@ import {
 import { LocalProfileModels } from "./LocalProfileModels";
 import {
   changeProfile,
-  refreshProfile,
   useLocalProfile,
 } from "./localProviderProfiles";
 
@@ -76,12 +77,19 @@ function Field({
 export function DesktopProviderProfile({
   kind,
   arch,
-  instanceId,
+  instance,
+  connect,
+  actions,
+  installed,
 }: {
   kind: CatalogKind;
   arch: string;
-  instanceId?: string;
+  instance?: HarnessInstanceStatus;
+  connect: ReactNode;
+  actions: ReactNode;
+  installed?: boolean;
 }) {
+  const instanceId = instance?.instanceId;
   const state = useLocalProfile(kind);
   const [account, setAccount] = useState<DesktopCodexSignInStatus["state"] | "checking">("checking");
   const [error, setError] = useState("");
@@ -152,70 +160,49 @@ export function DesktopProviderProfile({
     unavailable: "Sign-in unavailable",
   }[account];
   const signedIn = account === "chatgpt" || account === "api_key";
+  const missing = installed === false && !profile.binaryPath && !prefs.serverUrl;
+  const connected = !missing && (codex ? signedIn : Boolean(catalog && !catalog.error));
+  const accountLabel = connected && catalog?.account?.label;
+  const summary = missing ? "CLI not detected. Install it or choose an executable in Advanced."
+    : codex ? signInLabel : state.error || catalog?.error ? "Model discovery unavailable"
+    : catalog ? "Connected" : "Checking connection…";
   return (
     <div className="local-provider-profile">
-      <div className="lp-status">
-        <div>
-          <h4>Connection status</h4>
-          <p role="status">
-            {!prefs.enabled
-              ? "Disabled"
-              : codex
-                ? signedIn && catalog?.account?.plan
-                  ? `${signInLabel} · ${catalog.account.plan}`
-                  : signInLabel
-                : catalog?.error
-                  ? "Catalog unavailable"
-                  : catalog
-                    ? (catalog.account?.label ?? "CLI connected")
-                    : "Reading catalog…"}
-            {catalog?.version && ` · v${catalog.version}`}
-            {catalog && !catalog.error && ` · ${rows.length} models`}
-          </p>
-        </div>
-        <button
-          className="lp-button"
-          aria-label="Refresh account and models"
-          disabled={state.loading || busy}
-          onClick={() => void refreshProfile(kind, true)}
-        >
-          <RefreshCw size={14} />
-          Refresh
-        </button>
-      </div>
-      {(state.error || catalog?.error) && (
-        <p role="alert" className="lp-feedback">
-          {state.error ?? catalog?.error}
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="lp-feedback">
-          {error}
-        </p>
-      )}
       <fieldset disabled={busy}>
-        {codex && (
-          <Row label="CLI account" hint={signedIn ? catalog?.account?.label : undefined}>
-            <button
-              type="button"
-              className="lp-button"
-              disabled={state.loading || account === "checking"}
-              onClick={() => void command({ action: "login" })}
-            >
-              {signedIn ? "Change account" : "Sign in"}
-            </button>
-            {signedIn && (
-              <button
-                type="button"
-                className="lp-button"
-                disabled={state.loading}
-                onClick={() => void command({ action: "logout" })}
-              >
-                Sign out
-              </button>
-            )}
-          </Row>
-        )}
+        <div className="lc-agent-method">
+          <div>
+            <h3 className="lc-agent-identity" data-connected={connected}>
+              {accountLabel || (codex ? "Codex CLI" : "OpenCode")}
+            </h3>
+            <p role="status">
+              {summary}
+              {connected && catalog?.account?.plan && ` · ${catalog.account.plan}`}
+              {catalog?.version && ` · v${catalog.version}`}
+              {instance && (instance.state === "ready" ? " · Saved for this project" : ` · ${instance.reason ?? "Check project connection"}`)}
+            </p>
+          </div>
+          {!missing && codex && (
+            <div className="flex flex-wrap gap-2">
+              {connect}
+              {(signedIn || !connect) && (
+                <button type="button" className="lp-button"
+                  disabled={state.loading || account === "checking"}
+                  onClick={() => void command({ action: "login" })}>
+                  {signedIn ? "Change account" : "Sign in"}
+                </button>
+              )}
+              {signedIn && (
+                <button type="button" className="lp-button" disabled={state.loading}
+                  onClick={() => void command({ action: "logout" })}>Sign out</button>
+              )}
+            </div>
+          )}
+        </div>
+        {(error || state.error) && <p role="alert" className="lp-feedback">{error || state.error}</p>}
+        <Row label="Show in composer">
+          <SettingsSwitch label="Show in composer" checked={prefs.enabled}
+            onCheckedChange={enabled => void save({ enabled })} />
+        </Row>
         <Row
           label="Usage access"
           hint={
@@ -224,14 +211,8 @@ export function DesktopProviderProfile({
               : "Read local usage activity and OpenCode Go limits."
           }
         >
-          <button
-            type="button"
-            role="switch"
-            className="lp-switch"
-            aria-label="Usage access"
-            aria-checked={prefs.usageAccess}
-            onClick={() => save({ usageAccess: !prefs.usageAccess })}
-          />
+          <SettingsSwitch label="Usage access" checked={prefs.usageAccess}
+            onCheckedChange={usageAccess => void save({ usageAccess })} />
         </Row>
         {prefs.usageAccess && (
           <Row label="Last activity">
@@ -258,9 +239,10 @@ export function DesktopProviderProfile({
             </span>
           </Row>
         )}
-        <LocalProfileModels prefs={prefs} catalog={rows} save={save} />
+        <LocalProfileModels prefs={prefs} catalog={rows} save={save} error={catalog?.error} />
         <details className="lc-agent-disclosure">
           <summary>Advanced</summary>
+          {actions}
           <Row label="Display name">
             <Field
               label="Display name"
