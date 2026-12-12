@@ -190,12 +190,13 @@ export function createLocalNativeRuntime(
       const resolvePolicy = () => permissionPolicy ??= Promise.resolve()
         .then(() => options.resolvePermissionPolicy(configuration.productMode))
         .then((policy) => PermissionPolicySchema.parse(policy));
+      const availableToolIds = new Set<string>();
       const toolAuthorization = new RegistryToolAuthorization({
         async resolve(profileId) {
           if (profileId !== selectedProfileId) throw new Error("Unknown native permission profile");
           return resolvePolicy();
         },
-      });
+      }, undefined, undefined, availableToolIds);
       const filesystem = new NativeFilesystemBridge({
         helperPath,
         rootDirectory: binding.rootDirectory,
@@ -356,6 +357,8 @@ export function createLocalNativeRuntime(
             signal,
             execution,
           });
+          // The provider has verified these tools against the captured backend.
+          for (const id of Object.keys(execution?.tools ?? {})) availableToolIds.add(id);
           let hooks: ReturnType<typeof createLocalBuildHooks> | undefined;
           if (execution && admission.run.mode === "auto_edit" && !("folderAnchor" in bound)) {
             hookTarget = await options.connectBuildHooks?.(bound) ?? null;
