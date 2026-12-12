@@ -7,7 +7,7 @@ import { readMessageImagePreviews } from "../conversation/ChatMessage.js";
 import type { ChatImagePreview } from "../conversation/ChatImageGallery.js";
 import { ChatImageViewer } from "../conversation/ChatImageViewer.js";
 import { isChatImageMimeType } from "../conversation/chatImageAttachments.js";
-import { useCompletedTurnReview } from "../conversation/chat-interface/useCompletedTurnReview.js";
+import { buildCompletedTurnReview } from "../conversation/chat-interface/useCompletedTurnReview.js";
 import type { ChatInterfaceEntry } from "../conversation/chat-interface/chatEntries.js";
 import type { EnvironmentSavedSources } from "./EnvironmentSummaryMenu.js";
 import { useSummaryContent } from "./SummaryContent.js";
@@ -16,14 +16,17 @@ import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, 
 function collectActivity(entries: readonly ChatInterfaceEntry[]) {
   const links = new Map<string, string>();
   const outputs = new Map<string, LifecycleProjection>();
-  for (const entry of entries) {
-    if (entry.kind !== "workflow" || entry.historyStatus === "revised") continue;
+  function collectWorkflow(entry: Extract<ChatInterfaceEntry, { kind: "workflow" }>) {
+    if (entry.historyStatus === "revised") return;
+    // A continued reply folds previous attempts into the current workflow.
+    for (const previous of entry.workflowHistory ?? []) collectWorkflow(previous);
     const { projection } = entry;
+    if (projection.turnId !== entry.turnId) return;
     for (const item of projection.items) {
       for (const result of item.webSearchResults ?? []) links.set(result.url, result.title);
     }
     if (!projection.terminal || projection.workspaceSnapshotState !== "captured" ||
-        projection.executionCapability === "conversation" || projection.turnDiff?.turnId !== entry.turnId) continue;
+        projection.executionCapability === "conversation" || projection.turnDiff?.turnId !== projection.turnId) return;
     for (const file of projection.turnDiff.files) {
       if (file.status === "deleted") outputs.delete(file.path);
       if (file.status === "renamed" && file.previousPath && outputs.delete(file.previousPath)) {
@@ -34,7 +37,16 @@ function collectActivity(entries: readonly ChatInterfaceEntry[]) {
       }
     }
   }
-  return { links: [...links], outputs: [...outputs] };
+  for (const entry of entries) {
+    if (entry.kind === "workflow") collectWorkflow(entry);
+  }
+  const names = new Map<string, number>();
+  const files = Array.from(outputs, ([path, projection]) => {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    names.set(name, (names.get(name) ?? 0) + 1);
+    return { path, name, projection };
+  });
+  return { links: [...links], outputs: files, names };
 }
 
 const action = cn(summaryRowClass, summaryActionClass, "text-neutral-400");
@@ -49,24 +61,25 @@ function AddButton({ label, onClick }: { label: string; onClick: () => void }) {
   );
 }
 
-function OutputRow({ path, projection, onClose }: {
-  path: string; projection: LifecycleProjection; onClose: () => void;
+function OutputRow({ path, label, projection, onClose }: {
+  path: string; label: string; projection: LifecycleProjection; onClose: () => void;
 }) {
   const { conversation } = useSummaryContent();
-  const review = useCompletedTurnReview(projection, null);
   const sheet = /\.(xlsx?|csv|ods)$/i.test(path);
   const Icon = sheet ? FileSpreadsheet : /\.html?$/i.test(path) ? Globe : File;
   return (
     <button type="button" title={`Review saved changes · ${path}`}
       className={cn(summaryRowClass, summaryActionClass)}
       onClick={() => {
-        if (!conversation || !review.turnId) return;
+        if (!conversation) return;
+        const review = buildCompletedTurnReview(projection, null);
+        if (!review.turnId || review.error) return;
         conversation.selectCanonicalTurnReview({ ...review, turnId: review.turnId });
         conversation.onReviewOpen?.();
         onClose();
       }}>
       <Icon size={16} className={cn(summaryIconClass, sheet && "text-emerald-400")} />
-      <span className="min-w-0 flex-1 truncate">{path.split("/").pop()}</span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
       {sheet && <span className="text-neutral-400">Sheet</span>}
     </button>
   );
@@ -92,13 +105,13 @@ function SourceImage({ image, open, pinned, onError }: {
 }
 
 function SourceLink({ url, title }: { url: string; title: string }) {
-  const { hostname, pathname } = new URL(url);
+  const { host, hostname, pathname, search, hash } = new URL(url);
   const Icon = hostname === "github.com" ? FaGithub : Globe;
   return (
     <a href={url} data-conversation-link="" rel="noopener noreferrer" target="_blank"
       className={action} title={title || url}>
       <Icon className={summaryIconClass} />
-      <span className="truncate">{hostname}{pathname === "/" ? "" : pathname}</span>
+      <span className="truncate">{host}{pathname === "/" ? "" : pathname}{search}{hash}</span>
     </a>
   );
 }
@@ -124,7 +137,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
   const entries = conversation?.chatEntries;
   const resolve = conversation?.resolveHydratedImageSource;
-  const { links, outputs } = useMemo(() => collectActivity(entries ?? []), [entries]);
+  const { links, outputs, names } = useMemo(() => collectActivity(entries ?? []), [entries]);
   const images = useMemo(() => {
     if (savedSources) return savedSources.images;
     const collected = new Map<string, ChatImagePreview>();
@@ -154,8 +167,9 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
         <section aria-label="Outputs">
           <SectionHeading>Outputs{create && <AddButton label="Create an output" onClick={create} />}</SectionHeading>
           {!outputs.length && create && <button type="button" className={action} onClick={create}>Create an output</button>}
-          {outputs.slice(0, allOutputs ? undefined : limit).map(([path, projection]) => (
-            <OutputRow key={path} path={path} projection={projection} onClose={onClose} />
+          {outputs.slice(0, allOutputs ? undefined : limit).map(({ path, name, projection }) => (
+            <OutputRow key={path} path={path} label={names.get(name) === 1 ? name : path}
+              projection={projection} onClose={onClose} />
           ))}
           {outputs.length > limit && <ShowAll expanded={allOutputs} toggle={() => setAllOutputs(!allOutputs)} />}
         </section>
