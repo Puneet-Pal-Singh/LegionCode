@@ -20,14 +20,19 @@ function preview({ config }: Draft) {
 }
 
 interface Props {
+  initialSource?: string;
   existing: string[];
   busy: boolean;
   cancel: () => void;
   save: (entries: Draft[]) => void;
 }
 
-export function McpImport({ existing, busy, cancel, save }: Props) {
-  const [review, setReview] = useState<ReturnType<typeof importMcp>>();
+export function McpImport({ existing, busy, cancel, save, initialSource }: Props) {
+  const [review, setReview] = useState<ReturnType<typeof importMcp> | undefined>(() => {
+    if (!initialSource) return;
+    try { return importMcp(initialSource, existing); }
+    catch { return { choices: [], skipped: [{ name: "Plugin", reason: "Invalid MCP proposal" }], overrides: false }; }
+  });
   const [selected, select] = useState<string[]>([]);
   const [source, setSource] = useState("");
   const [reading, setReading] = useState(false);
@@ -134,7 +139,7 @@ export function McpImport({ existing, busy, cancel, save }: Props) {
       )}
       {error && <p role="alert" className="text-red-300">{error}</p>}
       <div className="flex flex-wrap justify-end gap-2">
-        {review && <button className={button + " mr-auto"} onClick={() => setReview(undefined)}>Back</button>}
+        {review && !initialSource && <button className={button + " mr-auto"} onClick={() => setReview(undefined)}>Back</button>}
         <button className={button} onClick={cancel}>Cancel</button>
         {review ? (
           <button className={primary} disabled={!selected.length}

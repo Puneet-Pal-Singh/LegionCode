@@ -342,7 +342,7 @@ export function createLocalNativeRuntime(
           const text = user.type === "user_message" ? user.content.text : undefined;
           const context = options.skills && typeof text === "string"
             ? await options.skills.withCatalog(bound, signal, access =>
-                skillContext(access, text, modelSnapshot.contextWindow))
+                skillContext(access, text, modelSnapshot.contextWindow, configuration.mode))
             : undefined;
           bound.assertCurrent();
           signal.throwIfAborted();

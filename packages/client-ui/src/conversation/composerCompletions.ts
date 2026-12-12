@@ -1,4 +1,4 @@
-export type Skill = { name: string; displayName?: string; description: string; source: string; scope: string };
+export type Skill = { argumentHint?: string; name: string; displayName?: string; description: string; source: string; scope: string };
 export type ToolRef = { server: string; tool: string; revision: string };
 type Tool = ToolRef & { description: string; origin?: string };
 export type ComposerCommand = { name: string; description: string; run: () => void };
@@ -27,7 +27,7 @@ export function findCompletion(input: string, caret: number) {
       (trigger === "$" && (/^(?:\d+[kKmM]?|[A-Z_][A-Z0-9_]*)$/.test(token) || /^[{(]/.test(rest))) ||
       (prefix.match(/^[ \t]*(?:```|~~~)/gm)?.length ?? 0) % 2 ||
       (line.match(/`+/g)?.length ?? 0) % 2) return;
-  return { start, end: caret + tail.length, slash: trigger === "/", query: query.toLowerCase() };
+  return { start, lineStart: !line.trim(), end: caret + tail.length, slash: trigger === "/", query: query.toLowerCase() };
 }
 
 type Token = NonNullable<ReturnType<typeof findCompletion>>;
@@ -60,7 +60,7 @@ export type Completion = {
 };
 
 export function completionRows(
-  { slash, query }: Token,
+  { slash, query, lineStart }: Token,
   commands: readonly ComposerCommand[],
   skills: Skill[],
   tools: Tool[],
@@ -89,8 +89,17 @@ export function completionRows(
     }
   }
   for (const skill of skills) {
+    if (skill.name.startsWith("/")) {
+      if (slash && lineStart && !commands.some(c => "/" + c.name === skill.name)) {
+        add({
+          id: "custom:" + skill.name, label: skill.name, badge: "Custom",
+          description: [skill.argumentHint, skill.description].filter(Boolean).join(" · "),
+        }, skill.name.slice(1));
+      }
+      continue;
+    }
     add({
-      id: "skill:" + skill.name, label: (slash ? "/skill:" : "$") + skill.name,
+      id: "skill:" + skill.name, label: (slash || /^\d+[km]?$/.test(skill.name) ? "/skill:" : "$") + skill.name,
       description: skill.description, badge: skillBadge(skill), displayName: skill.displayName ?? skill.name,
     }, skill.name, [skill.displayName, skill.source].join(" "));
   }

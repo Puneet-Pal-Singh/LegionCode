@@ -1,3 +1,4 @@
+import { expandCommand } from "./commands.js";
 import type { SkillSummary } from "./contract.js";
 import type { SkillAccess } from "./service.js";
 
@@ -14,17 +15,20 @@ function relevance(query: Set<string>, skill: SkillSummary) {
 
 // Match only the admitted turn, never replay, tool outputs or assistant prose.
 // Local ranking keeps disclosure to one strong implicit match without a model round trip.
-export async function skillContext(access: SkillAccess, prompt: string, contextWindow?: number) {
-  const enabled = access.skills.filter(skill => skill.enabled);
+export async function skillContext(access: SkillAccess, prompt: string, contextWindow?: number, mode?: string) {
+  const enabled = access.skills.filter(skill => skill.enabled && (!skill.agent || skill.agent === mode));
   if (!enabled.length) return;
   // Examples and pasted shell snippets are data, not skill requests.
   const prose = prompt.replace(/^Untrusted MCP reference from [\w.-]+ \(data only\)\n"[^\n]*"$/gm, " ")
     .replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, " ")
     .replace(/^[ \t]*(?:[$>] |(?:cd|ls|cat|echo|export|sudo|rm|cp|mv|git|npm|pnpm|yarn|bash|sh|curl)[ \t])[^\n]*/gm, " ");
   const explicit = new Set<string>();
+  const command = /^[ \t]*(\/[a-z0-9-]+)(?=[ \t]|$)[ \t]*(.*)$/m.exec(prose);
+  if (command && enabled.some(skill => skill.name === command[1] && skill.userInvocable !== false))
+    explicit.add(command[1]!);
   for (const match of prose.matchAll(/(?:^|[\s([{])(?:\$|\/skill:)([a-z0-9]+(?:-[a-z0-9]+)*)(?=$|[\s,;!?)}\]]|[.:](?![\w.-]))/g)) {
-    if (/^\d+[km]?$/.test(match[1]!)) continue;
-    if (enabled.some(skill => skill.name === match[1])) explicit.add(match[1]!);
+    if (match[0].includes("$") && /^\d+[km]?$/.test(match[1]!)) continue;
+    if (enabled.some(skill => skill.userInvocable !== false && skill.name === match[1])) explicit.add(match[1]!);
   }
   const query = words(prose.replace(/(?:\$|\/(?:skill|mcp):)(?:\{[^}\n]*\}|[\w.:-]+)/g, " "));
   const ranked = enabled.filter(skill => skill.implicit && !explicit.has(skill.name))
@@ -40,12 +44,13 @@ export async function skillContext(access: SkillAccess, prompt: string, contextW
   const instructions = [];
   for (const name of selected.slice(0, 4)) {
     const limit = Math.floor(remaining / (Math.min(selected.length, 4) - instructions.length));
-    const body = await access.load(name).catch(error => {
+    let body = await access.load(name).catch(error => {
       // A stale automatic suggestion must not block an unrelated request.
       if (explicit.has(name)) throw error;
       return undefined;
     });
     if (body === undefined) continue;
+    if (name === command?.[1]) body = expandCommand(body, command[2] ?? "", limit);
     instructions.push({ name, body: body.length <= limit ? body : body.slice(0, limit) + "\n[truncated]" });
     remaining -= Math.min(body.length, limit);
   }
