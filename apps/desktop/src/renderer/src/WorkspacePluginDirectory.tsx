@@ -25,8 +25,9 @@ export function WorkspacePluginDirectory({ installed, choose }: {
   choose: (json: string) => void;
 }) {
   const [query, search] = useState("");
+  const searchTerm = query.trim().toLowerCase().replace(/^(?:\/skill:|[$/])/, "");
   const visible = workflows.filter(item =>
-    [item.server, item.command, item.description].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+    [item.name, item.server, item.command, item.description].join(" ").toLowerCase().includes(searchTerm));
   return (
     <details>
       <summary className="cursor-pointer text-sm font-medium">Discover plugins</summary>
