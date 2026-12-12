@@ -168,7 +168,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
         <h3 id="lc-restore-title">Restore device defaults?</h3>
         <p>Reset preferences for the sidebar, appearance, chat, notifications and review on this device.
           {onRestoreBrowser && " This includes startup, browser and terminal defaults."}
-          {available("git") && " Git and worktree defaults will also reset."} Your chats, accounts, providers and models stay unchanged.</p>
+          {available("git") && " Git defaults will also reset."} Cloud picker and handoff defaults will reset. Your chats, accounts, providers and models stay unchanged.</p>
         <div>
           <button type="button" onClick={() => reset.current?.close()}>Cancel</button>
           <button type="button" onClick={() => {

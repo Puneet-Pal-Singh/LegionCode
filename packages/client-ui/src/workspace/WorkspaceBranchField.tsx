@@ -44,6 +44,7 @@ export function WorkspaceBranchField({
           <GitBranch className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#969daa]" size={14} />
           <select id={inputId} value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled}
             className="h-10 w-full appearance-none rounded-md border border-[#343943] bg-[#111318] pl-9 pr-8 font-mono text-xs text-white focus:border-[#65b8ff] focus:outline-none disabled:opacity-40 sm:max-w-sm">
+            {!value && <option disabled value="">Choose a branch</option>}
             {branches.map((branch) => (
               <option key={branch.name} value={branch.name}>
                 {branch.name}{branch.name === defaultBranch ? " · default" : ""}

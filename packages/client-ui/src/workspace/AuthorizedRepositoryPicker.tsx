@@ -9,6 +9,7 @@ import {
   Search,
 } from "lucide-react";
 import type { AppServerClient, RepositoryReadBranch as Branch, RepositoryReadRepository as Repository } from "@legioncode/sdk";
+import { readDevicePreferences } from "../settings/devicePreferences.js";
 import { WorkspaceBranchField } from "./WorkspaceBranchField.js";
 import { WorkspaceDialogFrame } from "./WorkspaceDialogFrame.js";
 
@@ -30,6 +31,7 @@ export function AuthorizedRepositoryPicker({
   onRepoSelect,
   onClose,
 }: AuthorizedRepositoryPickerProps) {
+  const [{ repositoryScope: type, repositorySort: sort, requireBranchChoice }] = useState(readDevicePreferences);
   const repositoryRequestRef = useRef(0);
   const branchRequestRef = useRef(0);
 
@@ -68,7 +70,7 @@ export function AuthorizedRepositoryPicker({
     setOpenError(null);
     setRepoState("loading");
     try {
-      const { repositories: nextRepos } = await readPort.listRepositories({ type: "all", sort: "updated" });
+      const { repositories: nextRepos } = await readPort.listRepositories({ type, sort });
       if (requestId !== repositoryRequestRef.current) return;
       setRepositoryScope({ accountId: currentAccountId, readPort });
       setRepos(nextRepos);
@@ -81,7 +83,7 @@ export function AuthorizedRepositoryPicker({
   useEffect(() => {
     const requestId = ++repositoryRequestRef.current;
     branchRequestRef.current += 1;
-    void readPort.listRepositories({ type: "all", sort: "updated" })
+    void readPort.listRepositories({ type, sort })
       .then(({ repositories: nextRepos }) => {
         if (requestId !== repositoryRequestRef.current) return;
         setRepositoryScope({ accountId: currentAccountId, readPort });
@@ -109,7 +111,7 @@ export function AuthorizedRepositoryPicker({
       }
       branchRequestRef.current += 1;
     };
-  }, [currentAccountId, readPort]);
+  }, [currentAccountId, readPort, type, sort]);
 
   const filteredRepos = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -140,7 +142,7 @@ export function AuthorizedRepositoryPicker({
       );
       setBranches(sortedBranches);
       setSelectedBranch(
-        sortedBranches.some((branch) => branch.name === repo.default_branch)
+        requireBranchChoice ? "" : sortedBranches.some((branch) => branch.name === repo.default_branch)
           ? repo.default_branch
           : (sortedBranches[0]?.name ?? ""),
       );
@@ -192,7 +194,8 @@ export function AuthorizedRepositoryPicker({
             Add a project
           </h1>
           <p className="mt-2 text-sm text-[#969daa]">
-            Choose a GitHub repository. It will be added after you confirm.
+            {type === "all" ? "Choose a GitHub repository." : type === "owner"
+              ? "Showing repositories you own." : "Showing repositories with member access."} It will be added after you confirm.
           </p>
         </div>
 

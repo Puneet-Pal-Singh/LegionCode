@@ -107,6 +107,13 @@ export const groups: PreferenceGroup[] = [
     { id: "showDetachedWorktrees", desktop: true, label: "Show detached worktrees", description: "Include worktrees checked out at a commit without a branch." },
     { id: "confirmWorktreeSwitch", desktop: true, label: "Confirm worktree switch", description: "Review the folder and branch before switching from the worktree picker." },
   ] },
+  { section: "account", title: "Cloud project picker", rows: [
+    { id: "repositoryScope", label: "Repository access", description: "Choose which GitHub repositories appear when adding a cloud project on this device.",
+      options: { all: "All accessible", owner: "Owned by me", member: "Member access" } },
+    { id: "repositorySort", label: "Repository order", description: "Choose how GitHub sorts repositories in the project picker.",
+      options: { updated: "Last updated", pushed: "Last push", created: "Newest first", full_name: "Name" } },
+    { id: "requireBranchChoice", label: "Choose a starting branch", description: "Require a branch selection each time you add a project. Otherwise the repository default is selected when available." },
+  ] },
   { section: "account", title: "Startup", rows: [
     { id: "startupPlacement", desktop: true, label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",
       options: { local: "Local", cloud: "Cloud", last: "Last used" } },
