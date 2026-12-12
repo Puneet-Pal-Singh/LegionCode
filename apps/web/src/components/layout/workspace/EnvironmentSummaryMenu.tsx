@@ -15,88 +15,64 @@ export type EnvironmentSummaryMenuProps = Omit<
 
 export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   const { user } = useAuth();
-  const {
-    branches,
-    loading,
-    error: branchError,
-    retry: retryBranches,
-  } = useBranches(props.repo, user?.id ?? null);
+  const { repo, onBranchChange, branch } = props;
+  const accountId = user?.id ?? null;
   return (
     <SharedEnvironmentSummaryMenu
       {...props}
-      renderBranchPanel={({ panelRef, style, onClose }) => (
-        <BranchSelectorPanel
-          branches={branches}
-          currentBranch={props.branch}
-          isLoading={loading}
-          loadError={branchError}
-          onRetry={retryBranches}
-          panelRef={panelRef}
-          style={style}
-          className="fixed left-0 top-0 z-[130] overflow-y-auto"
-          onBranchSelect={(branch) => {
-            props.onBranchChange?.(branch);
-            onClose();
-          }}
+      renderBranchPanel={repo && onBranchChange ? (panel) => (
+        <SummaryBranchPanel
+          key={JSON.stringify([accountId, repo.owner.login, repo.name])}
+          accountId={accountId}
+          owner={repo.owner.login}
+          name={repo.name}
+          currentBranch={branch}
+          onBranchChange={onBranchChange}
+          panel={panel}
         />
-      )}
+      ) : undefined}
     />
   );
 }
 
-function useBranches(
-  repo: Repository | null,
-  accountId: string | null,
-): {
-  branches: Branch[];
-  loading: boolean;
-  error: string | null;
-  retry: () => void;
-} {
-  const [branches, setBranches] = useState<Branch[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+function SummaryBranchPanel({
+  owner, name, accountId, currentBranch, onBranchChange, panel,
+}: {
+  owner: string;
+  name: string;
+  accountId: string | null;
+  currentBranch: string;
+  onBranchChange: (branch: string) => void;
+  panel: Parameters<NonNullable<SharedEnvironmentSummaryMenuProps["renderBranchPanel"]>>[0];
+}) {
+  const [result, setResult] = useState<Branch[] | "failed" | null>(null);
   const [retryCount, setRetryCount] = useState(0);
-  const [resultKey, setResultKey] = useState<string | null>(null);
-  const currentKey = JSON.stringify([accountId, repo?.full_name ?? null]);
   useEffect(() => {
     let active = true;
-    if (!repo) {
-      // Clear data from the previously selected repository.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setBranches([]);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-    setBranches([]);
-    setError(null);
-    setLoading(true);
-    void listBranches(repo.owner.login, repo.name, accountId)
-      .then((items) => {
-        if (active) {
-          setBranches(items);
-          setResultKey(currentKey);
-        }
-      })
-      .catch((cause: unknown) => {
-        if (active) {
-          console.error("Failed to fetch branches:", cause);
-          setError("Branches could not be loaded.");
-          setResultKey(currentKey);
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [accountId, currentKey, repo, retryCount]);
-  return {
-    branches: resultKey === currentKey ? branches : [],
-    loading: loading || Boolean(repo && resultKey !== currentKey),
-    error: resultKey === currentKey ? error : null,
-    retry: () => setRetryCount((count) => count + 1),
-  };
+    void listBranches(owner, name, accountId).then(
+      (items) => { if (active) setResult(items); },
+      () => { if (active) setResult("failed"); },
+    );
+    return () => { active = false; };
+  }, [accountId, owner, name, retryCount]);
+
+  return (
+    <BranchSelectorPanel
+      branches={Array.isArray(result) ? result : []}
+      currentBranch={currentBranch}
+      isLoading={result === null}
+      loadError={result === "failed" ? "Branches could not be loaded." : null}
+      onRetry={() => {
+        setResult(null);
+        setRetryCount((count) => count + 1);
+      }}
+      panelRef={panel.panelRef}
+      style={panel.style}
+      className="fixed left-0 top-0 z-[130] overflow-y-auto"
+      onBranchSelect={(selected) => {
+        onBranchChange(selected);
+        panel.onClose();
+      }}
+    />
+  );
 }
