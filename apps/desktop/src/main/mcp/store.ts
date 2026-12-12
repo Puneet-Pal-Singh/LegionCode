@@ -2,13 +2,16 @@ import { app, safeStorage } from "electron";
 import { readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { getDesktopProtectedProfilePath, prepareDesktopPrivateDirectory } from "../desktop-private-profile";
-import { command, server, variable, type Configuration, type Draft, type McpReply, type Server } from "../../shared/mcp";
+import { z } from "zod";
+import { allowsMcp, command, server, variable, type Configuration, type Draft, type McpReply, type Server } from "../../shared/mcp";
+import type { LocalMcpScope } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { contentRequest, type ContentReply } from "../../shared/mcp-content";
 import { browseContent } from "./content";
 import { grant, refresh, signIn, type Grant } from "./oauth";
 import { discover, McpProblem, withServer } from "./connection";
 
 const stored = server.extend({ grant: grant.optional() }).array().max(24);
+const settings = z.object({ servers: stored, gatewayEnabled: z.boolean() });
 type Entry = Server & { grant?: Grant };
 
 const hidden = "••••••••";
@@ -53,7 +56,8 @@ function disabled(entry: Draft, previous?: Server): Server {
     if (!old) throw new McpProblem("Re-enter masked fields when changing a command, arguments or endpoint.");
     return old;
   });
-  return { name: entry.name, config, revision: crypto.randomUUID(), enabled: false, tools: [], checked: null };
+  return { name: entry.name, config, access: previous?.access ?? entry.access,
+    revision: crypto.randomUUID(), enabled: false, tools: [], checked: null };
 }
 
 function approvedTools(server: Server) {
@@ -63,6 +67,16 @@ function approvedTools(server: Server) {
 
 export class ServerStore {
   private entries?: Entry[];
+  private gateway = false;
+  private lifetime = new AbortController();
+
+  get gatewaySignal() {
+    return this.lifetime.signal;
+  }
+
+  get gatewayEnabled() {
+    return this.list !== undefined && this.gateway;
+  }
   private readonly signingIn = new Set<string>();
   private readonly active = new Map<string,AbortController>();
   private get file() {
@@ -70,13 +84,16 @@ export class ServerStore {
   }
   private get list() {
     if (!this.entries) {
-      this.entries = existsSync(this.file)
-        ? stored.parse(JSON.parse(safeStorage.decryptString(readFileSync(this.file)))) : [];
+      const raw: unknown = existsSync(this.file)
+        ? JSON.parse(safeStorage.decryptString(readFileSync(this.file))) : [];
+      const state = settings.parse(Array.isArray(raw) ? { servers: raw, gatewayEnabled: false } : raw);
+      this.entries = state.servers;
+      this.gateway = state.gatewayEnabled;
     }
     return this.entries;
   }
 
-  private save(next: Entry[]) {
+  private save(next: Entry[], gatewayEnabled = this.gateway) {
     if (new Set(next.map(s => s.name)).size !== next.length)
       throw new McpProblem("A server with that name already exists. Choose a different name.");
     if (!safeStorage.isEncryptionAvailable() ||
@@ -87,12 +104,17 @@ export class ServerStore {
     const catalog = checked.filter(s => s.enabled).map(approvedTools);
     if (JSON.stringify(catalog).length > 96000)
       throw new McpProblem("The enabled catalog is too large. Select fewer tools or disable another server.");
-    const encrypted = safeStorage.encryptString(JSON.stringify(checked));
+    const encrypted = safeStorage.encryptString(JSON.stringify({ servers: checked, gatewayEnabled }));
     prepareDesktopPrivateDirectory(getDesktopProtectedProfilePath(app.getPath("userData")));
     const temporary = this.file + "." + crypto.randomUUID();
     writeFileSync(temporary, encrypted, { mode: 0o600, flag: "wx" });
     renameSync(temporary, this.file);
     this.entries = checked;
+    if (this.gateway !== gatewayEnabled) {
+      this.gateway = gatewayEnabled;
+      this.lifetime.abort();
+      this.lifetime = new AbortController();
+    }
     for (const [revision, controller] of this.active)
       if (!checked.some(s => s.revision === revision)) controller.abort();
   }
@@ -117,7 +139,9 @@ export class ServerStore {
   async manage(input: unknown): Promise<McpReply> {
     try {
       const request = command.parse(input);
-      if (request.action === "add") {
+      if (request.action === "gateway") {
+        this.save(this.list, request.enabled);
+      } else if (request.action === "add") {
         this.save([...this.list, ...request.entries.map(entry => disabled(entry))]);
       } else if (request.action !== "list") {
         const current = this.list.find(s => s.revision === request.revision);
@@ -128,6 +152,9 @@ export class ServerStore {
         };
         const revision = crypto.randomUUID();
         switch (request.action) {
+          case "access":
+            replace({ ...current, revision, access: request.access });
+            break;
           case "cancelSignIn":
             if (this.signingIn.has(current.revision)) this.active.get(current.revision)?.abort();
             break;
@@ -183,7 +210,7 @@ export class ServerStore {
           }
         }
       }
-      return { servers: this.list.map(visible) };
+      return { servers: this.list.map(visible), gatewayEnabled: this.gateway, agents: ["native"] };
     } catch (error) {
       return { error: error instanceof McpProblem ? error.message :
         "Could not complete the request. Check the command or endpoint, credentials and system keychain." };
@@ -191,7 +218,11 @@ export class ServerStore {
   }
 
   // The private call channel and the catalog sent to the model share this filter.
-  enabled() {
+  forAgent(scope: LocalMcpScope) {
+    return this.gatewayEnabled ? this.enabled().filter(s => allowsMcp(s.access, scope)) : [];
+  }
+
+  private enabled() {
     return this.list.filter(s => s.enabled).map(s => ({
       ...publicServer(s), tools: approvedTools(s), authorize: this.authorize(s.revision),
     }));
@@ -218,5 +249,8 @@ export class ServerStore {
     finally { this.active.delete(server.revision); }
   }
 
-  close() { for (const controller of this.active.values()) controller.abort(); }
+  close() {
+    this.lifetime.abort();
+    for (const controller of this.active.values()) controller.abort();
+  }
 }

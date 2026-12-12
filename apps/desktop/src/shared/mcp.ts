@@ -33,7 +33,23 @@ export const configuration = z.discriminatedUnion("type", [
     /^(authorization|proxy-authorization|cookie|host|connection|transfer-encoding|content-length)$/i.test(key))),
   "Use a public HTTPS endpoint without a query, variables or manual authentication for OAuth.");
 export type Configuration = z.infer<typeof configuration>;
-export const draft = z.object({ name, config: configuration }).strict();
+const ids = z.array(z.string().min(1).max(256)).max(512);
+export const access = z.object({
+  workspaceIds: ids.optional(),
+  providerIds: ids.optional(),
+  agentIds: z.array(z.literal("native")).max(1).optional(),
+}).strict();
+export type McpAccess = z.infer<typeof access>;
+
+export function allowsMcp(policy: McpAccess | undefined, scope: {
+  workspaceId: string; providerId: string; agentId: "native";
+}) {
+  return (policy?.workspaceIds === undefined || policy.workspaceIds.includes(scope.workspaceId)) &&
+    (policy?.providerIds === undefined || policy.providerIds.includes(scope.providerId)) &&
+    (policy?.agentIds === undefined || policy.agentIds.includes(scope.agentId));
+}
+
+export const draft = z.object({ name, config: configuration, access: access.optional() }).strict();
 export type Draft = z.infer<typeof draft>;
 export const tool = z.object({
   name: z.string().regex(/^[\w.-]{1,128}$/),
@@ -52,6 +68,8 @@ export const server = draft.extend({
 export type Server = z.infer<typeof server>;
 export const servers = z.array(server).max(24);
 export const command = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("gateway"), enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal("access"), revision: z.string().uuid(), access }).strict(),
   z.object({ action: z.literal("list") }),
   z.object({ action: z.literal("add"), entries: z.array(draft).min(1).max(24) }),
   z.object({ action: z.literal("edit"), revision: z.string().uuid(), entry: draft }),
@@ -63,5 +81,7 @@ export const command = z.discriminatedUnion("action", [
   z.object({ action: z.literal("check"), revision: z.string().uuid() }),
 ]);
 export type McpCommand = z.infer<typeof command>;
-export const reply = z.union([z.object({ servers }), z.object({ error: z.string() })]);
+export const reply = z.union([z.object({
+  servers, gatewayEnabled: z.boolean(), agents: z.tuple([z.literal("native")]),
+}), z.object({ error: z.string() })]);
 export type McpReply = z.infer<typeof reply>;

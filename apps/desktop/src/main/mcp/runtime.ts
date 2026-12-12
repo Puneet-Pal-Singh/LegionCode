@@ -23,9 +23,12 @@ type Response = z.infer<typeof response>;
 export function createMcpHost(store: ServerStore, send: (message: Response) => void, browser?: DesktopBrowserHost) {
   const active = new Map<string, AbortController>();
   async function execute(message: Request, signal: AbortSignal) {
+    if (!store.gatewayEnabled) return message.type === "mcp-catalog" ? [] : null;
+    signal = AbortSignal.any([signal, store.gatewaySignal]);
+    signal.throwIfAborted();
     if (message.type === "mcp-catalog") {
       const selection = message.tools;
-      const entries = store.enabled().filter(s => s.tools.length).map(({ name, revision, tools }) => ({ name, revision, tools }));
+      const entries = store.forAgent(message.scope).filter(s => s.tools.length).map(({ name, revision, tools }) => ({ name, revision, tools }));
       for (const revision of new Set(selection?.map(ref => ref.revision))) {
         const page = browser?.findWebMcp(revision)?.snapshot;
         if (page) entries.push({ name: page.name, revision, tools: page.tools });
@@ -36,7 +39,7 @@ export function createMcpHost(store: ServerStore, send: (message: Response) => v
     const { input, revision } = message;
     const document = browser?.findWebMcp(revision);
     if (document) return document.invoke(input, revision, signal);
-    const entry = store.enabled().find(s => s.name === input.server && s.revision === revision);
+    const entry = store.forAgent(message.scope).find(s => s.name === input.server && s.revision === revision);
     if (!entry?.tools.some(t => t.name === input.tool)) return null;
     return store.use(entry, revoked => invoke(entry, input.tool, input.arguments, AbortSignal.any([signal, revoked])));
   }
