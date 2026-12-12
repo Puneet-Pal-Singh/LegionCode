@@ -196,7 +196,16 @@ export class LocalTurnService {
 
   async startTurn(input: LocalTurnStartParams): Promise<TurnAdmission> {
     const params = LocalTurnStartParamsSchema.parse(input);
-    return this.resources.prepare((preparation) => this.startPreparedTurn(params, preparation));
+    try {
+      return await this.resources.prepare((preparation) => this.startPreparedTurn(params, preparation));
+    } catch (error) {
+      // Only classify a busy writer after unused preparation cleanup succeeded.
+      if (params.queuedSource && error instanceof LocalWorkspaceWriterLeaseError &&
+          error.code === "workspace_writer_busy" && error.awaitAcquisitionQuiescence) {
+        throw new AppServerOperationError(409, "conflict", "Another task is writing to this workspace.", "local_queue_source_busy", false);
+      }
+      throw error;
+    }
   }
 
   async startQueuedTurn(input: {
@@ -388,7 +397,9 @@ export class LocalTurnService {
       // Construct ports before admission; providers execute only through execute().
       let predecessorTurnId: TurnId | null = null;
       let executor: LocalTurnExecutor;
-      if (queued) {
+      // A moved build needs the writer before admission consumes its source.
+      // Read-only side chats can still run alongside the original turn.
+      if (queued || (params.queuedSource && configuration.mode === "build")) {
         if ("folderAnchor" in binding || !runtime.prepareQueuedExecution) throw new AppServerOperationError(
           503, "server_unavailable", "Native queued execution requires the physical successor owner",
           "local_queue_writer_unavailable", false,

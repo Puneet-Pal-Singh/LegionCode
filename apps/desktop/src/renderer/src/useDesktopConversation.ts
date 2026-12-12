@@ -320,9 +320,14 @@ export function useDesktopConversation(
           "operationCode" in error.serverError
             ? error.serverError.operationCode
             : null;
-        if (request.queuedSource && (operationCode === "local_queue_source_changed" ||
-            operationCode === "local_queue_source_unavailable")) {
+        if (request.queuedSource && !retryingUnconfirmedRequest &&
+            pendingRequest.current?.clientRequestId === request.clientRequestId &&
+            (operationCode === "local_queue_source_changed" || operationCode === "local_queue_source_busy" ||
+             operationCode === "local_queue_source_unavailable")) {
           pendingRequest.current = null;
+          if (operationCode === "local_queue_source_busy") {
+            throw new Error("Another task is writing to this workspace. Your draft is still here. Check the original queue before retrying.");
+          }
           throw new Error(operationCode === "local_queue_source_changed"
             ? "The original message changed or already started. Check the queue before sending again."
             : "This workspace cannot move queued messages into a side chat.");
