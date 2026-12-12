@@ -431,6 +431,7 @@ export class RuntimeKernelNativeRunner {
         this.options.userId
           ? toProtocolId("usr", this.options.userId)
           : undefined,
+        new Set(Object.keys(runtimeTools)),
       ),
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,

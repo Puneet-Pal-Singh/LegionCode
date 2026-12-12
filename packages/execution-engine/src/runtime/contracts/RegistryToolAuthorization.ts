@@ -47,6 +47,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly policies: PermissionPolicyResolver,
     private readonly grants?: ApprovalGrantReader,
     private readonly authenticatedOwnerUserId?: string,
+    private readonly availableToolIds: ReadonlySet<string> = new Set(),
   ) {}
 
   async authorize(
@@ -55,6 +56,16 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     const resolved = resolveRegisteredToolCall(input.toolCall);
     if (resolved.status === "rejected") {
       return resolved;
+    }
+    // Registration alone does not mean this turn has the integration.
+    // Check before creating any approval or consulting stored grants.
+    const singleUse = resolved.definition.route.plugin === "internal";
+    if (singleUse && (
+      input.run.mode !== "auto_edit" ||
+      input.run.executionCapability !== "repository" ||
+      !this.availableToolIds.has(resolved.definition.id)
+    )) {
+      return reject("tool_policy_denied", `${resolved.definition.title} is unavailable for this turn.`);
     }
     if (isReadOnlyMutation(input.run.mode, resolved.definition)) {
       return reject(
@@ -71,7 +82,6 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
-    const singleUse = resolved.definition.id === "mcp_call" || resolved.definition.id === "web_search";
     if (singleUse && decision.effect !== "ask") {
       return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
     }
