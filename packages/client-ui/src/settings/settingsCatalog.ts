@@ -1,5 +1,5 @@
 import {
-  Anchor, Archive, ArrowRightLeft, Bell, BookOpenText, Bot, Cloud, Cpu,
+  Anchor, Archive, ArrowRightLeft, Bell, BookOpenText, Bot, CircleUserRound, Cloud, Cpu,
   Server, Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
@@ -29,13 +29,14 @@ export const sections = {
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections executable binary path config.toml sign in CODEX_HOME environment variables launch arguments" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
-  account: { title: "Cloud account", icon: Cloud, terms: "cloud sign in sign out github reconnect reauthorize environment connections" },
+  cloud: { title: "Cloud", icon: Cloud, terms: "cloud workspace project sandbox repository starting branch startup agents" },
+  account: { title: "Cloud account", icon: CircleUserRound, terms: "cloud sign in sign out github reconnect reauthorize environment connections" },
 };
 
 export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Preferences", items: ["general", "appearance", "chat", "notifications", "shortcuts"] },
-  { title: "Workspace", items: ["environment", "files", "git", "terminal", "browser", "archived"] },
+  { title: "Workspace", items: ["environment", "cloud", "files", "git", "terminal", "browser", "archived"] },
   { title: "Connections", items: ["connect", "models", "agents", "handoffs", "mcp", "skills", "hooks", "account"] },
 ];
 
@@ -108,14 +109,14 @@ export const groups: PreferenceGroup[] = [
     { id: "showDetachedWorktrees", desktop: true, label: "Show detached worktrees", description: "Include worktrees checked out at a commit without a branch." },
     { id: "confirmWorktreeSwitch", desktop: true, label: "Confirm worktree switch", description: "Review the folder and branch before switching from the worktree picker." },
   ] },
-  { section: "account", title: "Cloud project picker", rows: [
+  { section: "cloud", title: "Repository defaults on this device", rows: [
     { id: "repositoryScope", label: "Repository access", description: "Choose which GitHub repositories appear when adding a cloud project on this device.",
       options: { all: "All accessible", owner: "Owned by me", member: "Member access" } },
     { id: "repositorySort", label: "Repository order", description: "Choose how GitHub sorts repositories in the project picker.",
       options: { updated: "Last updated", pushed: "Last push", created: "Newest first", full_name: "Name" } },
     { id: "requireBranchChoice", label: "Choose a starting branch", description: "Require a branch selection each time you add a project. Otherwise the repository default is selected when available." },
   ] },
-  { section: "account", title: "Startup", rows: [
+  { section: "cloud", title: "Startup", rows: [
     { id: "startupPlacement", desktop: true, label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",
       options: { local: "Local", cloud: "Cloud", last: "Last used" } },
   ] },

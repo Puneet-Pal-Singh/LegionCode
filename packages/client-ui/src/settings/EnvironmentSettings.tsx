@@ -86,10 +86,9 @@ export function EnvironmentSettings({ environment, onSelect, onClose }: {
         <button type="button" className="lc-key-action" onClick={() => onSelect("git")}>Git &amp; worktrees</button>
       </div>}
       <div className="lc-catalog-row">
-        <div className="lc-connection-label"><strong>Cloud account</strong><small>GitHub access and repository picker defaults.</small></div>
+        <div className="lc-connection-label"><strong>Cloud account</strong><small>Manage GitHub access for cloud projects.</small></div>
         <button type="button" className="lc-key-action" onClick={() => onSelect("account")}>Manage account</button>
-        {local && environment.openCloud && <button type="button" className="lc-key-action"
-          onClick={() => environment.openCloud && open(environment.openCloud)}>Open Cloud</button>}
+        {local && <button type="button" className="lc-key-action" onClick={() => onSelect("cloud")}>Cloud settings</button>}
       </div>
     </PreferenceGroupView>
   </>;

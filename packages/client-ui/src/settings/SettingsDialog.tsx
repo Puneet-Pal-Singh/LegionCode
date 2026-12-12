@@ -77,6 +77,7 @@ function OpenSettings({
   const available = (section: SettingsSection): boolean => {
     switch (section) {
       case "environment": return Boolean(environment);
+      case "cloud": return Boolean(environment || accountContent);
       case "account": return Boolean(accountContent);
       case "handoffs":
       case "agents": return Boolean(agentConnections);
@@ -96,7 +97,21 @@ function OpenSettings({
     <SettingsFrame active={section} available={available} view={selected ?? section}
       onSelect={handleSectionSelect} onClose={onClose} onRestoreBrowser={onRestoreBrowser}>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
-      {section === "account" && <>{accountContent}<Preferences section="account" desktop={Boolean(browserContent)} /></>}
+      {section === "account" && <>{accountContent}
+        <button type="button" className="lc-key-action" onClick={() => handleSectionSelect("cloud")}>Cloud settings</button>
+      </>}
+      {section === "cloud" && <>
+        {environment?.kind === "cloud" ? <EnvironmentSettings environment={environment}
+          onSelect={handleSectionSelect} onClose={onClose} /> : <div className="lc-catalog-row">
+          <div className="lc-connection-label"><strong>Cloud workspace</strong>
+            <small>Open Cloud to manage a hosted project, its starting branch and its coding agents. Local credentials stay on this computer.</small>
+          </div>
+          {accountContent && <button type="button" className="lc-key-action" onClick={() => handleSectionSelect("account")}>Cloud account</button>}
+          {environment?.openCloud && <button type="button" className="lc-key-action"
+            onClick={() => { onClose(); environment.openCloud?.(); }}>Open Cloud</button>}
+        </div>}
+        <Preferences section="cloud" desktop={Boolean(browserContent)} />
+      </>}
       {section === "environment" && environment && <EnvironmentSettings environment={environment}
         onSelect={handleSectionSelect} onClose={onClose} />}
       {section === "browser" && browserContent}
