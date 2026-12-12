@@ -162,7 +162,9 @@ export function DesktopSettingsDialog({
               />
             </>
           }
-          mcpContent={<DesktopMcpSettings />}
+          mcpContent={<DesktopMcpSettings key={harnessKey} project={currentHarnessScope ? {
+            id: currentHarnessScope.workspaceId, name: currentHarnessScope.projectName || "Current project",
+          } : undefined} />}
           skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
           archivedContent={
             <DesktopArchivedSettings

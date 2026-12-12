@@ -1,3 +1,4 @@
+import { McpScope, type McpProject } from "./McpScope";
 import { Plus, Unplug } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { McpAgentSources, McpRecommendations } from "./McpSources";
@@ -6,7 +7,14 @@ import { button, primary, McpEditor } from "./McpEditor";
 import { McpServerAccess } from "./McpServerAccess";
 import { McpImport } from "./McpImport";
 
-export function DesktopMcpSettings() {
+export function DesktopMcpSettings({ project }: { project?: McpProject }) {
+  const [gateway, setGateway] = useState(false);
+  const [all, setAll] = useState(!project);
+  const workspaceId = all ? undefined : project?.id;
+  function saveNew(entries: Draft[]) {
+    return run({ action: "add", entries: entries.map(entry => workspaceId
+      ? { ...entry, access: { ...entry.access, workspaceIds: [workspaceId] } } : entry) });
+  }
   const [servers, setServers] = useState<Server[]>();
   const [section, setSection] = useState("Installed");
   const [editor, setEditor] = useState<Server | Draft | "add">();
@@ -33,6 +41,7 @@ export function DesktopMcpSettings() {
       if (id !== current.current) return;
       if ("error" in result) return setError(result.error);
       setServers(result.servers);
+      setGateway(result.gatewayEnabled);
       if (request.action === "add" || request.action === "edit") setSection("Installed");
       setNeedsInput(false);
       setEditor(undefined);
@@ -70,8 +79,28 @@ export function DesktopMcpSettings() {
           <Plus size={15} /> Add server
         </button>
       </div>}
+      {!editor && section === "Installed" && <div className="ui-surface-section flex items-center gap-5 p-4">
+        <div className="flex-1">
+          <h3 className="font-medium">MCP gateway <span className="ml-1 text-xs text-zinc-400">Experimental</span></h3>
+          <p className="mt-1 text-xs leading-5 text-zinc-400">Use enabled servers across model providers in LegionCode Build on this device. Turning it off stops agent access and keeps your settings.</p>
+        </div>
+        <button role="switch" aria-label="MCP gateway" aria-checked={gateway} disabled={!servers || !!busy}
+          onClick={() => run({ action: "gateway", enabled: !gateway })}
+          className={"flex h-6 w-10 items-center rounded-full p-1 " + (gateway ? "justify-end bg-blue-500" : "bg-zinc-600")}>
+          <span className="size-4 rounded-full bg-white" />
+        </button>
+      </div>}
+      {(!editor || typeof editor !== "object" || !("revision" in editor)) && <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+        Add servers to
+        <select className="max-w-full rounded-md bg-zinc-800 px-2 py-1.5 text-zinc-100"
+          disabled={!!busy} value={workspaceId ? "current" : "all"} onChange={event => setAll(event.target.value === "all")}>
+          {project && <option value="current">{project.name}</option>}
+          <option value="all">All projects</option>
+        </select>
+        on this device
+      </label>}
       <p className="max-w-2xl leading-6 text-zinc-400">
-        Share tools across local Build chats on this device. Each call needs
+        Each Build call needs
         your approval. Checking a connection starts the command with your user
         permissions or contacts the endpoint. Only check servers you trust.
       </p>
@@ -117,7 +146,7 @@ export function DesktopMcpSettings() {
           existing={servers?.map(server => server.name) ?? []}
           busy={!!busy}
           cancel={() => { setSection("Installed"); setError(""); }}
-          save={entries => run({ action: "add", entries })}
+          save={saveNew}
         />
       ) : editor ? (
         <McpEditor
@@ -129,17 +158,9 @@ export function DesktopMcpSettings() {
             setNeedsInput(false);
             setError("");
           }}
-          save={(entries) =>
-            run(
-              typeof editor === "object" && "revision" in editor
-                ? {
-                    action: "edit",
-                    revision: editor.revision,
-                    entry: entries[0]!,
-                  }
-                : { action: "add", entries },
-            )
-          }
+          save={entries => typeof editor === "object" && "revision" in editor
+            ? run({ action: "edit", revision: editor.revision, entry: entries[0]! })
+            : saveNew(entries)}
         />
       ) : (
         <fieldset className="min-w-0 space-y-4" disabled={!!busy}>
@@ -164,6 +185,7 @@ export function DesktopMcpSettings() {
                 key={revision}
                 className="ui-surface-section space-y-4 p-4"
               >
+                <McpScope server={s} project={project} run={run} />
                 <McpServerAccess server={s} checking={checking} run={run} />
                 <div className="flex flex-wrap items-center gap-2">
                   {remove === revision ? (
