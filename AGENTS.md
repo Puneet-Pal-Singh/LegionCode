@@ -11,6 +11,11 @@ clients. Add extension points only for concrete needs.
 - Confirm the repository root with `git rev-parse --show-toplevel`. Check
   `git status --short --branch` and inspect the relevant diff before editing.
   Preserve unrelated changes, including staged files and untracked work.
+- Check the package manifests and active imports here. Other LegionCode
+  checkouts may use different SDK names, UI locations, and build commands.
+- Carry authorized work through verification and delivery. Resolve routine
+  questions from the checkout. Ask only when a decision, missing information,
+  or new permission blocks progress. Reuse approvals already given.
 - For a designated plan, read the plan and its low-level design (LLD). Identify
   the user action, expected result, and how to verify it in the product.
 - For changes to shared behavior, trace the request from the client through
@@ -41,9 +46,12 @@ commits. Use seven or eight when the work naturally divides that way. Keep
 each commit independently understandable. Avoid arbitrary splits and empty
 commits.
 
-**Delegation.** Explicitly pass all three rules above and the Git safeguards
-below to every subagent and Cloud agent, including those without access to
-these instructions. Do not change configuration to enforce these rules.
+**Delegation.** Explicitly pass all applicable global and project rules to
+every subagent and Cloud agent, including those without access to these
+instructions. Give each agent a clear outcome, owned files, and verification
+criteria. Coordinate changes to shared contracts, review the combined diff,
+and verify the integrated behavior. Do not change configuration to enforce
+these instructions.
 
 ## Where to make a change
 
@@ -123,9 +131,10 @@ in the SDK. Keep browser and Electron integrations in their respective apps.
 
 - Keep credentials, tokens, cookies, and personal data out of logs. Never
   commit secrets, key files, `.env`, or `.dev.vars`.
-- Validate filesystem paths against the authorized workspace root. Keep native
-  handles and credentials in the host. Use typed permission policy and the
-  tool registry for execution.
+- Redact sensitive diagnostics before sharing them. Validate resolved paths
+  against the authorized workspace root before reading, writing, or deleting.
+- Keep native handles and credentials in the host. Use typed permission
+  policy and the tool registry for execution.
 - Route product Git and GitHub mutations through the approved services and
   execution boundary. Keep the renderer and SDK independent of host internals.
 
@@ -165,6 +174,11 @@ when affected. Check both Web and Desktop for shared changes. Distinguish
 local checks, packaged Desktop verification, and deployed smoke checks.
 The authenticated browser route skips without `LEGIONCODE_PLAYWRIGHT_STORAGE_STATE`.
 Report skips, failures, and unverified behavior even if a command exits zero.
+Explain the cause and impact of each gap. Distinguish local runs from CI.
+
+During longer tasks, share concise progress updates and flag blockers that
+change the expected outcome. Close with what changed, the evidence, material
+assumptions, remaining risks, and any decision the user still needs to make.
 
 ## Git and review
 
@@ -174,8 +188,9 @@ Report skips, failures, and unverified behavior even if a command exits zero.
   merging on shared or reviewed branches. Rebase only private, unpushed work.
 - Keep worktrees outside the repo. Exclude nested worktrees, dependencies,
   caches, and generated output from scans.
-- Stage exact paths only. Never use `git add .` or `git add -A`. Before every
-  commit inspect both `git diff --cached --name-status` and `git diff --cached`.
+- Stage exact paths or selected hunks when a file contains unrelated edits.
+  Never use `git add .` or `git add -A`. Before every commit inspect both
+  `git diff --cached --name-status` and `git diff --cached`.
   Exclude unrelated changes and all planning and architecture documents.
   Use conventional messages such as `fix(sdk): preserve retry identity`.
 - Use `.github/pull_request_template.md`. Describe the objective, changes,
