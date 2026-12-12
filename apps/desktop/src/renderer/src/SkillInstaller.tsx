@@ -32,6 +32,7 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
   const [body, write] = useState("");
   const [agent, restrict] = useState("");
   const [error, fail] = useState("");
+  const [url, setUrl] = useState("");
   const [reading, wait] = useState(false);
   const [review, show] = useState<{ bundle: Bundle; servers?: string }>();
 
@@ -39,6 +40,7 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
     show(undefined);
     edit(undefined);
     confirm("");
+    setUrl("");
     setName("");
     describe("");
     write("");
@@ -54,6 +56,16 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
       write(await file.text());
     } catch { fail("Choose a readable Markdown or JSON file up to 96 KiB."); }
     finally { wait(false); }
+  }
+
+  async function loadPublic() {
+    wait(true);
+    fail("");
+    try {
+      write(await window.desktop.publicInstructions(url.trim()));
+    } catch {
+      fail("Use a public GitHub link to a Markdown or JSON file up to 96 KiB. You can also choose a local file.");
+    } finally { wait(false); }
   }
 
   async function inspect() {
@@ -102,6 +114,15 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
             if (file) void read(file);
           }} />
         </label>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-0 flex-1">Public GitHub file
+            <input className={field} type="url" autoComplete="off" spellCheck={false} value={url}
+              placeholder="https://github.com/owner/repo/blob/main/SKILL.md"
+              onChange={event => setUrl(event.target.value)} />
+          </label>
+          <button type="button" className={button} disabled={!url.trim() || !!body} onClick={() => void loadPublic()}>Load file</button>
+        </div>
+        <p className="text-xs text-zinc-400">Fetches a single public file. Review its contents below before installing. Clear the contents to load another link.</p>
         <details className="text-xs text-zinc-400"><summary>Plugin format and limits</summary>
           <p>JSON needs a name and skills or commands arrays. Each entry needs name, description and body.
             Optional agent is plan or build. Skills default to explicit use unless implicit is true.

@@ -1,3 +1,4 @@
+import { publicInstructions } from "./public-instructions";
 import { discoverAgentServers } from "./mcp/discovery";
 import { MCP_DISCOVERY } from "../shared/mcpDiscovery";
 import { ServerStore } from "./mcp/store";
@@ -301,6 +302,10 @@ handleNativeInvoke(MCP_CONTENT, (_event, request) => {
   return mcp.content(request);
 });
 handleNativeInvoke(WEB_MCP_LIST, (event, discover) => browser.listWebMcp(event.sender.id, discover === true));
+handleNativeInvoke("desktop:public-instructions", (_event, url) => {
+  if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+  return publicInstructions(url);
+});
 handleNativeInvoke(MCP_DISCOVERY, () => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
   return discoverAgentServers();

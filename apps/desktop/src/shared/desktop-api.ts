@@ -164,6 +164,7 @@ export type DesktopApi = {
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
   mcpContent(request: ContentRequest): Promise<ContentReply>;
   listWebMcp(discover?: boolean): Promise<WebMcpPage[]>;
+  publicInstructions(url: string): Promise<string>;
   discoverMcp(): Promise<AgentDiscovery>;
   manageMcp(command: McpCommand): Promise<McpReply>;
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
