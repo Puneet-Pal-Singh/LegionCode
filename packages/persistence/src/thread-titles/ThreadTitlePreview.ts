@@ -44,7 +44,10 @@ function requestText(prompt: string): string {
     )
     .replace(/^#{1,6}[ \t]+AGENTS\.md instructions[^\n]*$/gimu, " ")
     .replace(/```[\s\S]*?(?:```|$)/gu, " ");
-  const heading = /^#{1,6}[ \t]+My request(?: for Codex)?:[ \t]*/imu.exec(text);
+  const heading =
+    /^#{1,6}[ \t]+My request(?: for Codex)?(?:[ \t]*:|[ \t]*$)[ \t]*/imu.exec(
+      text,
+    );
   return heading ? text.slice(heading.index + heading[0].length) : text;
 }
 
@@ -78,13 +81,13 @@ export function sanitizePromptForTitle(
   prompt: string,
   options: { preserveFileNames?: boolean } = {},
 ): string {
-  return requestText(prompt)
-    .replace(/^[ \t]*(?:#{1,6}|[-*+>])[ \t]+/gmu, "")
+  const text = requestText(prompt)
+    .replace(/[\u200b\u2060\ufeff\p{Bidi_Control}]/gu, "")
     .replace(/!?\[([^[\]\n]*)\]\([^\s)]*\)/gu, "$1")
-    .replace(/`|\*\*/gu, "")
-    .replace(/[\u0000-\u001f\u007f]/gu, " ")
+    .replace(/\*\*/gu, "")
+    .replace(/^[ \t]*(?:(?:#{1,6}|[-*+>])[ \t]+)+/gmu, "")
     .replace(
-      /(?:api[_-]?key|token|authorization|password)["']?\s*[:=]\s*(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|\S+)/giu,
+      /["']?(?:api[ _-]?key|token|authorization|password)["']?\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?(?:"[^"\n]*"|'[^'\n]*'|\S+)/giu,
       " ",
     )
     .replace(/\bBearer\s+\S+/giu, " ")
@@ -95,27 +98,47 @@ export function sanitizePromptForTitle(
       return issue
         ? (issue[1] === "pull" ? "PR #" : "issue #") + issue[2]
         : " ";
-    })
-    .replace(/@[^\s,;:!?()]+/gu, (value) => {
-      if (!options.preserveFileNames) return " ";
-      // Scoped packages and file mentions share the same leading @.
-      if (/^@[\w-]+\/[\w-]+$/u.test(value)) return value;
-      return fileBasename(value.slice(1));
-    })
-    .replace(
-      /(^|[\s("'’])(?:~?\/|[A-Za-z]:\\)([^\s)"',;!?]*)/gu,
-      (value, prefix: string, path: string) => {
-        if (!options.preserveFileNames) return " ";
-        if (/^\/(?:api|v\d+)(?:\/[\w-]+)+$/u.test(value.slice(prefix.length)))
-          return value;
-        return prefix + fileBasename(path);
-      },
-    )
-    .replace(/\s+/gu, " ")
+    });
+  return sanitizeReferences(text, options.preserveFileNames ?? false)
+    .replace(/`/gu, "")
+    .replace(/[\p{Cc}\p{Cs}\s]+/gu, " ")
     .trim();
 }
 
+function sanitizeReferences(text: string, preserveFileNames: boolean): string {
+  const file = (path: string) => (preserveFileNames ? fileBasename(path) : " ");
+  const reference = (path: string) =>
+    preserveFileNames && /^\/(?:api|v\d+)(?:\/[\w-]+)+\.?$/u.test(path)
+      ? path
+      : file(path);
+  return (
+    text
+      // The composer quotes mentions with spaces and escapes embedded quotes.
+      .replace(/@"((?:\\.|[^"\\\n])*)"/gu, (_, path: string) => file(path))
+      .replace(/@[^\s,;:!?()`"']+(?::\d+){0,2}/gu, (mention) => {
+        if (preserveFileNames && /^@[\w-]+\/[\w-]+\.?$/u.test(mention))
+          return mention;
+        return file(mention.slice(1));
+      })
+      // Resolve quoted paths before dropping inline Markdown or splitting on spaces.
+      .replace(
+        /(["'`“‘])((?:file:\/\/|~?\/|\.{1,2}\/|[A-Za-z]:[\\/]|\\\\)[^\n“‘]*?)(?:\1|[”’])/gu,
+        (_, _quote: string, path: string) => reference(path),
+      )
+      .replace(
+        /(^|[\s("'’“‘`=])((?:file:\/\/|~?\/|\.{1,2}\/|[A-Za-z]:[\\/]|\\\\)(?:\\ |[^\s)"'`,;!?])*)/gu,
+        (_, prefix: string, path: string) => prefix + reference(path),
+      )
+  );
+}
+
 function fileBasename(value: string): string {
-  const basename = value.split(/[\\/]/u).at(-1)?.replace(/\.$/u, "") ?? "";
-  return /^[\w.-]+\.[A-Za-z0-9]{1,12}$/u.test(basename) ? basename : " ";
+  const basename =
+    value
+      .split(/[\\/]/u)
+      .at(-1)
+      ?.replace(/(?::\d+){1,2}\.?$|\.$/u, "") ?? "";
+  return /^[\p{L}\p{M}\p{N}_. -]+\.[A-Za-z0-9]{1,12}$/u.test(basename)
+    ? basename
+    : " ";
 }
