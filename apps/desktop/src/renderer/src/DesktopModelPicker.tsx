@@ -54,6 +54,15 @@ type PickerRead = {
   error: string | null;
 };
 
+function modelUnavailableReason(current: PickerRead, providerId: string, modelId: string) {
+  if (current.visibleModelIds[providerId]?.has(modelId) === false)
+    return "The selected model is hidden. Choose another model or show it in Models.";
+  const model = current.models[providerId]?.find((item) => item.id === modelId);
+  return !model || (model.availability ?? "available") !== "available"
+    ? "The selected model is unavailable. Select another model or open provider setup."
+    : null;
+}
+
 // The local provider service exposes supported API-key routes, without Axis fallback.
 const DESKTOP_PROVIDER_POLICY = createProviderProductPolicy("production");
 
@@ -237,6 +246,8 @@ export function useDesktopModelPicker(
     }
     const providerError = current.providerErrors[providerId];
     if (providerError) throw new Error(providerError);
+    const modelError = modelUnavailableReason(current, providerId, modelId);
+    if (modelError) throw new Error(modelError);
     setSelectionError(null);
     setSaving(true);
     try {
@@ -340,16 +351,10 @@ export function useDesktopModelPicker(
   const savedProviderNotice = current && selectedProvider && current.savedProviderIds.has(selectedProvider)
     ? "Unlock the saved provider before sending."
     : null;
-  const selectedModel = current && selectedProvider
-    ? current.models[selectedProvider]?.find((model) => model.id === current.selection?.modelId)
-    : undefined;
   const loadingSelection = Boolean(current && selectedProvider && selectedCredentialPresent &&
     !current.pages[selectedProvider] && !current.providerErrors[selectedProvider]);
-  const selectedModelError = current && selectedProvider && selectedCredentialPresent && !loadingSelection
-    ? current.providerErrors[selectedProvider] ??
-      (!selectedModel || (selectedModel.availability !== undefined && selectedModel.availability !== "available")
-        ? "The selected model is unavailable. Select another model or open provider setup."
-        : null)
+  const selectedModelError = current?.selection && selectedProvider && selectedCredentialPresent && !loadingSelection
+    ? current.providerErrors[selectedProvider] ?? modelUnavailableReason(current, selectedProvider, current.selection.modelId)
     : null;
   const unavailableReason = !scope.client || !scope.enabled
     ? "Desktop's provider connection is not ready. Reconnect to select a model."

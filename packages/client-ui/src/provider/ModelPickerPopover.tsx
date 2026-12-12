@@ -340,7 +340,9 @@ export function ModelPickerPopover({
   const activeProviderId = effectiveSelection.providerId &&
     (effectiveSelection.providerId === AXIS_PROVIDER_ID || connectedProviderIds.has(effectiveSelection.providerId)) &&
     canShowProviderInPrimaryUi(policy, effectiveSelection.providerId) ? effectiveSelection.providerId : null;
-  const activeModelId = activeProviderId ? effectiveSelection.modelId : null;
+  const activeModelId = activeProviderId && effectiveSelection.modelId &&
+    visibleModelIds[activeProviderId]?.has(effectiveSelection.modelId) !== false
+    ? effectiveSelection.modelId : null;
   const activeModel = activeProviderId
     ? providerModels[activeProviderId]?.find((model) => model.id === activeModelId)
     : undefined;
@@ -350,7 +352,6 @@ export function ModelPickerPopover({
   const activeModelLabel = harnessChoice ? chosenModel?.name ?? harnessChoice.modelId : activeModel ? formatModelDisplayName(activeModel) : activeModelId;
   const sourceLabel = chosenHarness?.label ?? harnessChoice?.harnessId ?? activeProvider?.displayName;
   const showPendingModel = (!providerFilter || activeProviderId === providerFilter) && !harnessChoice && activeModelId && activeProvider && !activeModel &&
-    (visibleModelIds[activeProvider.providerId]?.has(activeModelId) ?? true) &&
     (!favoritesOnly || isFavorite(activeProvider.providerId, activeModelId)) &&
     canShowProviderInPrimaryUi(policy, activeProvider.providerId) &&
     (!searchQuery.trim() || [activeModelId, activeProvider.displayName].some((value) =>
