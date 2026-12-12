@@ -1,5 +1,8 @@
 import { buildThreadTitleInput } from "./ThreadTitleInput.js";
-import { THREAD_TITLE_MAX_CHARACTERS } from "./ThreadTitleOutput.js";
+import {
+  THREAD_TITLE_MAX_CHARACTERS,
+  type TitleOutputFailure,
+} from "./ThreadTitleOutput.js";
 import type { ThreadTitleMessage } from "./ThreadTitleTypes.js";
 
 const TITLE_INSTRUCTIONS = `Write a sidebar title that will make this coding thread recognizable weeks later.
@@ -24,15 +27,28 @@ export function buildThreadTitleMessages(
   prompt: string,
   outputFormat: "text" | "json" = "text",
 ): ThreadTitleMessage[] {
+  return formatThreadTitleMessages(buildThreadTitleInput(prompt), outputFormat);
+}
+
+/** Internal formatter for a request already sanitized by the coordinator. */
+export function formatThreadTitleMessages(
+  input: string,
+  outputFormat: "text" | "json" = "text",
+  correction?: TitleOutputFailure,
+): ThreadTitleMessage[] {
   const format =
     outputFormat === "json"
       ? 'Return only a JSON object with one string property: {"title":"..."}.'
       : "Return only one plain-text title on a single line, without quotes.";
+  // Keep one user turn even on strict providers. Never replay rejected model text.
+  const retry = correction
+    ? `The previous title was rejected (${correction}). Name the specific task in at most ${THREAD_TITLE_MAX_CHARACTERS} characters.\n`
+    : "";
   return [
     { role: "system", content: `${TITLE_INSTRUCTIONS}\n\n${format}` },
     {
       role: "user",
-      content: `First message: ${JSON.stringify(buildThreadTitleInput(prompt))}\n${format}`,
+      content: `First message: ${JSON.stringify(input)}\n${retry}${format}`,
     },
   ];
 }
