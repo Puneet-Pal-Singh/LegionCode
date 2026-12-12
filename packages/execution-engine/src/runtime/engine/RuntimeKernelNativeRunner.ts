@@ -33,6 +33,7 @@ import type {
   RuntimeLifecycleEventStore,
   RuntimeHookOrchestrationPort,
   WorkerProtocolPort,
+  WorkerToolApproval,
   WorkerToolResult,
 } from "@repo/runtime-kernel";
 import { RuntimeKernel, RuntimeKernelError } from "@repo/runtime-kernel";
@@ -1010,7 +1011,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     turnId: Turn["id"];
     workspace: KernelWorkspaceManifest;
     toolCall: ToolCallItemContent;
-    approval: ApprovalResolution | null;
+    approval: WorkerToolApproval | null;
     signal?: AbortSignal;
   }): Promise<WorkerToolResult> {
     const toolName = input.toolCall.toolName;
