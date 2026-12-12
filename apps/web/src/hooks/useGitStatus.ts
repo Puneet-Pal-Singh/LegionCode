@@ -19,7 +19,6 @@ const statusCacheTimestampByRunId = new Map<string, number>();
 const inflightByRunId = new Map<string, Promise<GitStatusResponse>>();
 const requestVersionByRunId = new Map<string, number>();
 const retryAfterByRunId = new Map<string, number>();
-const lastLoggedErrorByRunId = new Map<string, string>();
 const listenersByRunId = new Map<
   string,
   Set<(status: GitStatusResponse | null) => void>
@@ -27,6 +26,7 @@ const listenersByRunId = new Map<
 
 const RETRY_DELAY_MS = 5000;
 const STATUS_CACHE_TTL_MS = 10_000;
+const MAX_INACTIVE_FILES = 256;
 
 export function useGitStatus(
   explicitRunId?: string,
@@ -65,6 +65,7 @@ export function useGitStatus(
     setGitAvailable(true);
     setLoading(false);
     setError(null);
+    return () => { activeCacheKeyRef.current = null; };
   }, [cacheKey]);
 
   useEffect(() => {
@@ -201,7 +202,19 @@ export function useGitStatus(
       }
       currentListeners.delete(listener);
       if (currentListeners.size === 0) {
-        listenersByRunId.delete(cacheKey);
+        // A brief return to a small checkout can still use its fresh status.
+        // Large change lists should not accumulate as users switch chats.
+        const release = () => {
+          if (listenersByRunId.get(cacheKey) !== currentListeners || currentListeners.size) return;
+          listenersByRunId.delete(cacheKey);
+          clearGitStatusCache(cacheKey);
+          requestVersionByRunId.delete(cacheKey);
+        };
+        const remaining = (statusCacheTimestampByRunId.get(cacheKey) ?? 0) +
+          STATUS_CACHE_TTL_MS - Date.now();
+        const files = statusCacheByRunId.get(cacheKey)?.files.length ?? 0;
+        if (remaining > 0 && files <= MAX_INACTIVE_FILES) window.setTimeout(release, remaining);
+        else release();
       }
     };
   }, [applyStatusSnapshot, cacheKey, isActiveCacheKey]);
@@ -303,9 +316,6 @@ async function createGitStatusRequest(
 function recordGitStatusFailure(cacheKey: string, err: unknown): string {
   const message = err instanceof Error ? err.message : "Unknown error";
   retryAfterByRunId.set(cacheKey, Date.now() + RETRY_DELAY_MS);
-  if (lastLoggedErrorByRunId.get(cacheKey) !== message) {
-    lastLoggedErrorByRunId.set(cacheKey, message);
-  }
   return message;
 }
 
@@ -337,6 +347,5 @@ export function _resetGitStatusStateForTests(): void {
   inflightByRunId.clear();
   requestVersionByRunId.clear();
   retryAfterByRunId.clear();
-  lastLoggedErrorByRunId.clear();
   listenersByRunId.clear();
 }
