@@ -1,3 +1,4 @@
+import { ConnectionGroup, ConnectionTabs, SettingsSwitch } from "@legioncode/client-ui";
 import { McpActivityPanel } from "./McpActivityPanel";
 import { McpScope, type McpProject } from "./McpScope";
 import { Plus, Unplug } from "lucide-react";
@@ -8,6 +9,8 @@ import { button, primary, McpEditor } from "./McpEditor";
 import { McpServerAccess } from "./McpServerAccess";
 import { McpImport } from "./McpImport";
 
+const tabs = ["Installed", "Discover", "Import", "Activity"] as const;
+
 export function DesktopMcpSettings({ project }: { project?: McpProject }) {
   const [gateway, setGateway] = useState(false);
   const [all, setAll] = useState(!project);
@@ -17,7 +20,7 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
       ? { ...entry, access: { ...entry.access, workspaceIds: [workspaceId] } } : entry) });
   }
   const [servers, setServers] = useState<Server[]>();
-  const [section, setSection] = useState("Installed");
+  const [section, setSection] = useState<typeof tabs[number]>("Installed");
   const [editor, setEditor] = useState<Server | Draft | "add">();
   const [needsInput, setNeedsInput] = useState(false);
   function add(entry: Draft, missing = false) {
@@ -69,41 +72,43 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
   }, [run]);
 
   return (
-    <div className="space-y-5 text-sm text-zinc-100">
-      {!editor && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-white/10 pb-2">
-        {["Installed", "Discover", "Import", "Activity"].map(tab => (
-          <button key={tab} type="button" disabled={!!busy} aria-pressed={section === tab}
-            className={"border-b-2 py-1 " + (section === tab ? "border-zinc-200 font-medium" : "border-transparent text-zinc-400 hover:text-white")}
-            onClick={() => { setSection(tab); setRemove(undefined); setError(""); if (tab === "Activity") void run({ action: "list" }); }}>{tab}</button>
-        ))}
-        <button className={primary + " ml-auto"} disabled={!!busy} onClick={() => setEditor("add")}>
+    <div className="lc-connections flex min-w-0 flex-col gap-5 text-zinc-100">
+      {!editor && <div className="flex flex-wrap items-center justify-between gap-3">
+        <ConnectionTabs label="MCP views" options={tabs} value={section} disabled={!!busy}
+          onChange={tab => {
+            setSection(tab);
+            setRemove(undefined);
+            setError("");
+            if (tab === "Activity") void run({ action: "list" });
+          }} />
+        <button type="button" className={primary} disabled={!!busy} onClick={() => setEditor("add")}>
           <Plus size={15} /> Add server
         </button>
       </div>}
-      {!editor && section === "Installed" && <div className="ui-surface-section flex items-center gap-5 p-4">
-        <div className="flex-1">
-          <h3 className="font-medium">MCP gateway <span className="ml-1 text-xs text-zinc-400">Experimental</span></h3>
-          <p className="mt-1 text-xs leading-5 text-zinc-400">Use enabled servers across model providers in LegionCode Build on this device. Turning it off stops agent access and keeps your settings.</p>
+      {!editor && section === "Installed" && <ConnectionGroup>
+        <div className="lc-preference-row flex items-center justify-between gap-5 p-5" data-setting="mcpGateway">
+          <div className="lc-preference-copy min-w-0">
+            <span className="font-medium">MCP gateway</span>
+            <small className="ml-2 rounded-md bg-white/5 px-2 py-0.5 text-zinc-400">Experimental</small>
+            <p className="mt-1 text-zinc-400">Share enabled tools across providers in Build on this device.
+              Turning this off keeps your servers and stops agent access.</p>
+          </div>
+          <SettingsSwitch label="MCP gateway" disabled={!servers || !!busy} checked={gateway}
+            onCheckedChange={enabled => void run({ action: "gateway", enabled })} />
         </div>
-        <button role="switch" aria-label="MCP gateway" aria-checked={gateway} disabled={!servers || !!busy}
-          onClick={() => run({ action: "gateway", enabled: !gateway })}
-          className={"flex h-6 w-10 items-center rounded-full p-1 " + (gateway ? "justify-end bg-blue-500" : "bg-zinc-600")}>
-          <span className="size-4 rounded-full bg-white" />
-        </button>
-      </div>}
-      {section !== "Activity" && (!editor || typeof editor !== "object" || !("revision" in editor)) && <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+      </ConnectionGroup>}
+      {section !== "Activity" && (!editor || typeof editor !== "object" || !("revision" in editor)) && <label className="flex flex-wrap items-center gap-2 text-zinc-400">
         Add servers to
-        <select className="max-w-full rounded-md bg-zinc-800 px-2 py-1.5 text-zinc-100"
+        <select className="max-w-full truncate rounded-lg border border-white/10 bg-[var(--lc-color-surface-elevated)] px-3 py-2 text-zinc-100"
           disabled={!!busy} value={workspaceId ? "current" : "all"} onChange={event => setAll(event.target.value === "all")}>
           {project && <option value="current">{project.name}</option>}
           <option value="all">All projects</option>
         </select>
         on this device
       </label>}
-      {(editor || section === "Installed") && <p className="max-w-2xl leading-6 text-zinc-400">
-        Each Build call needs
-        your approval. Checking a connection starts the command with your user
-        permissions or contacts the endpoint. Only check servers you trust.
+      {(editor || section === "Installed") && <p className="lc-settings-note leading-6 text-zinc-400">
+        Check only servers you trust. A check runs the command with your permissions or contacts the endpoint.
+        Each Build call needs your approval.
       </p>}
       {busy?.action === "signIn" && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2">
@@ -113,17 +118,6 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
           </button>
         </div>
       )}
-      <details className="max-w-2xl text-xs leading-5 text-zinc-400">
-        <summary className="cursor-pointer text-zinc-200">Using tools and finding your settings</summary>
-        <p className="mt-2">Check a connection, review the tools and confirm access. In Build, open the
-          composer’s attachment menu and choose Add MCP tools to narrow access or turn it off for a message.
-          Type <code>/mcp</code> to browse, <code>$server:tool</code> to attach a checked tool,
-          <code> /prompts</code> for reference material or <code>/webmcp</code> for open tabs.
-          Describe the task in chat and review the exact arguments when the agent requests a call.</p>
-        <p className="mt-2">Desktop encrypts servers and sign-ins in <code>provider-credentials/mcp.enc</code>
-          {" "}inside this device’s app data folder. Imports leave your source files unchanged.
-          WebMCP tools belong to an open browser tab and expire on navigation.</p>
-      </details>
       {error && (
         <div
           role="alert"
@@ -169,16 +163,19 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
         <fieldset className="min-w-0 space-y-4" disabled={!!busy}>
           {!servers && busy && <p role="status">Loading servers…</p>}
           {servers?.length === 0 && (
-            <div className="ui-surface-section space-y-2 px-5 py-10 text-center">
+            <div className="lc-catalog-empty rounded-xl border border-white/10 bg-[var(--lc-color-surface)] px-5 py-8 text-center">
               <Unplug size={24} className="mx-auto mb-4 text-zinc-500" />
-              <p className="font-medium">No MCP servers yet</p>
+              <h3 className="text-lg font-semibold">No MCP servers yet</h3>
               <p className="text-zinc-400">
-                Add a local command or an HTTP endpoint, or import your existing
-                server list.
+                Add a command or URL, browse recommendations, or import your configuration.
               </p>
+              <button type="button" className={button + " mt-3"} onClick={() => setSection("Discover")}>
+                Browse recommended servers
+              </button>
             </div>
           )}
-          {servers?.map((s) => {
+          {servers && servers.length > 0 && <ConnectionGroup title="Installed servers">
+          {servers.map((s) => {
             const { revision, checked } = s;
             const oauth = s.config.type === "http" && s.config.oauth;
             const checking =
@@ -186,7 +183,7 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
             return (
               <section
                 key={revision}
-                className="ui-surface-section space-y-4 p-4"
+                className="min-w-0 space-y-3 p-5"
               >
                 <McpServerAccess server={s} checking={checking} run={run} />
                 <McpScope server={s} project={project} run={run} />
@@ -237,7 +234,19 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
               </section>
             );
           })}
+          </ConnectionGroup>}
           {servers && <McpAgentSources servers={servers} add={add} />}
+          <details className="leading-6 text-zinc-400">
+            <summary className="cursor-pointer text-zinc-200">Using tools and finding your settings</summary>
+            <p className="mt-2">Check a connection, review the tools and confirm access. In Build, open the
+              composer’s attachment menu and choose Add MCP tools to narrow access or turn it off for a message.
+              Type <code>/mcp</code> to browse, <code>$server:tool</code> to attach a checked tool,
+              <code> /prompts</code> for reference material or <code>/webmcp</code> for open tabs.
+              Describe the task in chat and review the exact arguments when the agent requests a call.</p>
+            <p className="mt-2">Desktop encrypts servers and sign-ins in <code>provider-credentials/mcp.enc</code>
+              {" "}inside this device’s app data folder. Imports leave your source files unchanged.
+              WebMCP tools belong to an open browser tab and expire on navigation.</p>
+          </details>
         </fieldset>
       )}
     </div>

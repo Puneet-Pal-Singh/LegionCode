@@ -1,10 +1,10 @@
+import { connectionAction, ConnectionTabs } from "@legioncode/client-ui";
 import { McpConnectionFields, readConnectionFields } from "./McpConnectionFields";
 import { useState } from "react";
 import { draft, isMcpWorkingDirectory, maskedMcpValue, type Draft, type Server } from "../../shared/mcp";
 
-export const button =
-  "inline-flex items-center justify-center gap-2 rounded-lg border border-zinc-700 px-3 py-1.5 font-medium hover:bg-zinc-800 disabled:opacity-50";
-export const primary = button + " bg-zinc-100 text-zinc-950 hover:!bg-white";
+export const button = connectionAction;
+export const primary = "inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-100 px-3 py-2 font-medium text-zinc-950 hover:bg-white disabled:opacity-50";
 const field = "ui-input mt-1 block w-full px-3 py-2 font-mono text-sm";
 const hint = "text-sm leading-5 text-zinc-400";
 
@@ -97,19 +97,8 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
             placeholder="docs"
           />
         </label>
-        <div className="flex gap-2">
-          {["Command", "URL"].map((title, index) => (
-            <button
-              key={title}
-              type="button"
-              aria-pressed={http === Boolean(index)}
-              className={http === Boolean(index) ? primary : button}
-              onClick={() => setHttp(Boolean(index))}
-            >
-              {title}
-            </button>
-          ))}
-        </div>
+        <ConnectionTabs label="Connection type" options={["Command", "URL"] as const}
+          value={http ? "URL" : "Command"} onChange={tab => setHttp(tab === "URL")} />
         <div key={String(http)} className="space-y-4">
           <label className="block">
             {http ? "Endpoint" : "Command"}
