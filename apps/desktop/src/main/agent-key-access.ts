@@ -12,7 +12,7 @@ export type AgentGrant = z.infer<typeof AgentGrant>;
 const keyNames: Record<AgentProvider, string> = {
   openai: "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY", google: "GEMINI_API_KEY",
   openrouter: "OPENROUTER_API_KEY", groq: "GROQ_API_KEY", mistral: "MISTRAL_API_KEY",
-  together: "TOGETHER_AI_API_KEY", cohere: "COHERE_API_KEY", cerebras: "CEREBRAS_API_KEY",
+  together: "TOGETHER_API_KEY", cohere: "COHERE_API_KEY", cerebras: "CEREBRAS_API_KEY",
 };
 
 export function keyName(kind: CatalogKind, provider: string) {
