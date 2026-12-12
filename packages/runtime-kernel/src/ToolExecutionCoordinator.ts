@@ -1,5 +1,6 @@
 import { LifecycleTransitionError, toPublicProtocolError } from "@repo/platform-protocol";
 import type {
+  ApprovalRequestedPayload,
   ItemId,
   ProtocolError,
   Run,
@@ -13,7 +14,7 @@ import { RuntimeKernelError, toProtocolError } from "./errors.js";
 import type { RuntimeFolderReadScope, ToolAuthorizationPort, WorkerProtocolPort } from "./ports.js";
 import { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
 import type {
-  ApprovalResolution,
+  WorkerToolApproval,
   ToolAuthorizationResult,
   ToolResult,
   WorkerToolResult,
@@ -116,11 +117,12 @@ export class ToolExecutionCoordinator {
     }
     const approval =
       authorization.status === "approval_required"
-        ? await this.approvals.requestAndWait(
+        ? await this.requestToolApproval(
             run,
             runAttemptId,
             turn,
             itemId,
+            toolCall.toolCallId,
             authorization.request,
             signal,
           )
@@ -176,6 +178,24 @@ export class ToolExecutionCoordinator {
     return { toolCallId: toolCall.toolCallId, output: result.output };
   }
 
+  private async requestToolApproval(
+    run: Run,
+    runAttemptId: RunAttemptId,
+    turn: Turn,
+    itemId: ItemId,
+    toolCallId: ToolCallItemContent["toolCallId"],
+    request: ApprovalRequestedPayload,
+    signal?: AbortSignal,
+  ): Promise<WorkerToolApproval> {
+    const requestMetadata = Object.freeze({ ...request.metadata });
+    const resolution = await this.approvals.requestAndWait(
+      run, runAttemptId, turn, itemId, request, signal,
+    );
+    return Object.freeze({
+      ...resolution, runId: run.id, turnId: turn.id, runAttemptId, toolCallId, requestMetadata,
+    });
+  }
+
   private async executeToCompletion(
     run: Run,
     runAttemptId: RunAttemptId,
@@ -183,7 +203,7 @@ export class ToolExecutionCoordinator {
     workspace: WorkspaceManifest | RuntimeFolderReadScope,
     itemId: ItemId,
     toolCall: ToolCallItemContent,
-    approval: ApprovalResolution | null,
+    approval: WorkerToolApproval | null,
     liveOutput: LiveToolOutput,
     signal?: AbortSignal,
   ): Promise<Extract<WorkerToolResult, { kind: "completed" | "failed" }>> {
@@ -212,11 +232,12 @@ export class ToolExecutionCoordinator {
         `Worker requested approval again for ${toolCall.toolCallId}`,
       );
     }
-    const workerApproval = await this.approvals.requestAndWait(
+    const workerApproval = await this.requestToolApproval(
       run,
       runAttemptId,
       turn,
       itemId,
+      toolCall.toolCallId,
       initial.request,
       signal,
     );
@@ -238,7 +259,7 @@ export class ToolExecutionCoordinator {
     turn: Turn,
     workspace: WorkspaceManifest | RuntimeFolderReadScope,
     toolCall: ToolCallItemContent,
-    approval: ApprovalResolution,
+    approval: WorkerToolApproval,
     liveOutput: LiveToolOutput,
     signal?: AbortSignal,
   ): Promise<Extract<WorkerToolResult, { kind: "completed" | "failed" }>> {
@@ -273,7 +294,7 @@ export class ToolExecutionCoordinator {
     turn: Turn,
     workspace: WorkspaceManifest | RuntimeFolderReadScope,
     toolCall: ToolCallItemContent,
-    approval: ApprovalResolution | null,
+    approval: WorkerToolApproval | null,
     liveOutput: LiveToolOutput,
     signal?: AbortSignal,
   ): Promise<WorkerToolResult> {
