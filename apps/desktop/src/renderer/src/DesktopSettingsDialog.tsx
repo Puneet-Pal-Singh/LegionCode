@@ -141,6 +141,7 @@ export function DesktopSettingsDialog({
               return true;
             } : undefined} />}
           loadInstalledHarnesses={loadInstalledHarnesses}
+          openInstallGuide={kind => window.desktop.openAgentInstallGuide(kind)}
           localCodexConnectionId={build.platform === "darwin" ? LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID : undefined}
           onRefreshProfiles={kind => {
             if (kind === "opencode" || (kind === "codex" && build.platform === "darwin"))

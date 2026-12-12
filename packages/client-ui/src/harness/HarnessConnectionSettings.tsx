@@ -1,4 +1,4 @@
-import { Cloud, Laptop, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Cloud, Laptop, RefreshCw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
   HarnessGenerateRequest,
@@ -48,12 +48,13 @@ export interface HarnessConnectionSettingsProps {
   active?: boolean;
   loadConnections?: HarnessConnectionLoader;
   loadInstalledHarnesses?: () => Promise<readonly CatalogEntry["kind"][]>;
+  openInstallGuide?: (kind: HarnessInstanceStatus["harness"]) => Promise<void>;
   localProfiles?: Partial<Record<CatalogEntry["kind"], (options: {
     instance?: HarnessInstanceStatus;
     onSaved: (instance: HarnessInstanceStatus) => void;
     locked: boolean;
     actions: ReactNode;
-    installed?: boolean;
+    installationPrompt: ReactNode;
   }) => ReactNode>>;
   onRefreshProfiles?: (kind: CatalogEntry["kind"]) => void;
   localCodexConnectionId?: string;
@@ -94,7 +95,7 @@ function ScopedSettings({
   placement,
   active,
   loadConnections,
-  loadInstalledHarnesses,
+  loadInstalledHarnesses, openInstallGuide,
   localProfiles, onRefreshProfiles,
   localCodexConnectionId, localActions, openCodeAllowance,
 }: HarnessConnectionSettingsProps & { active: boolean }) {
@@ -262,6 +263,11 @@ function ScopedSettings({
   ) : null;
   const actions = local && entry.kind !== "gemini" && entry.kind !== "pi" ? localActions?.(entry.kind, installed) : null;
 
+  const installationPrompt = local && installation.state === "found" && !installed &&
+    entry.kind !== "gemini" && entry.kind !== "pi" ? (
+      <AgentInstallation entry={entry} openGuide={openInstallGuide} />
+    ) : null;
+
   const projectDetails = selectedInstance && client && !isLocalCodexSubscription ? (
     <HarnessConnectionDetails
       key={selectedInstance.instanceId}
@@ -343,8 +349,8 @@ function ScopedSettings({
           onSaved: showSavedInstance,
           locked: locked || checking || (scopeAvailable && status.state !== "ready"),
           actions,
-          installed: installation.state === "found" ? installed : undefined,
-        }) : !selectedInstance && !canConnect ? (
+          installationPrompt,
+        }) : installationPrompt ?? (!selectedInstance && !canConnect ? (
           <div className="lc-agent-method">
             <div>
               <h3>{local ? `${entry.label} CLI` : entry.label}</h3>
@@ -355,7 +361,7 @@ function ScopedSettings({
                   : "Open a connected cloud workspace to manage this agent."}</p>
             </div>
           </div>
-        ) : null}
+        ) : null)}
         {instances.length > 1 && <label className="lc-agent-method">Connection
           <select className="lc-key-action" value={selectedInstance?.instanceId}
             onChange={event => setSelection({kind: "instance", id: event.target.value})}>
@@ -364,7 +370,7 @@ function ScopedSettings({
             </option>)}
           </select>
         </label>}
-        {!profile && actions}
+        {!profile && installed && actions}
         {profile && projectDetails ? (
           <details className="lc-agent-disclosure">
             <summary>Project connection</summary>
@@ -392,4 +398,23 @@ function ScopedSettings({
       </section>
     </section>
   );
+}
+
+function AgentInstallation({ entry, openGuide }: {
+  entry: Extract<CatalogEntry, { kind: HarnessInstanceStatus["harness"] }>;
+  openGuide: HarnessConnectionSettingsProps["openInstallGuide"];
+}) {
+  const [failed, setFailed] = useState(false);
+  return <div className="lc-agent-empty">
+    <ProviderIcon providerId={entry.icon} />
+    <h3>{entry.label}</h3>
+    <p>Install the CLI on this computer, then select Refresh.</p>
+    {openGuide && <button type="button" className="lc-key-action lc-agent-primary" onClick={async () => {
+      setFailed(false);
+      try { await openGuide(entry.kind); } catch { setFailed(true); }
+    }}>
+      Installation guide <ArrowUpRight aria-hidden size={15} />
+    </button>}
+    {failed && <p role="alert">Could not open the guide. Check your default browser and try again.</p>}
+  </div>;
 }

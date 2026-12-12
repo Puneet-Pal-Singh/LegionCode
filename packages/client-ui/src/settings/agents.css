@@ -106,3 +106,23 @@ button.lc-agent-option:not(:disabled):hover { background: var(--lc-color-surface
 .lc-agent-disclosure[open] > summary::before { transform: rotate(135deg); }
 .lc-agent-disclosure > summary span { margin-left: auto; font-weight: 400; color: var(--muted); }
 .lc-agent-disclosure[open] { padding-bottom: 1rem; }
+
+.lc-agent-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 1rem;
+  min-height: clamp(20rem, 50dvh, 36rem);
+}
+.lc-agent-empty > span[aria-hidden], .lc-agent-empty > span svg { width: 4rem; height: 4rem; }
+.lc-agent-empty h3 { font-size: 1.3rem; font-weight: 550; }
+.lc-agent-empty p { font-size: 1rem; color: var(--muted); }
+.lc-agent-panel .lc-agent-primary {
+  background: var(--lc-color-text-primary);
+  color: var(--lc-color-surface);
+  padding: .5rem 1rem;
+  justify-content: center;
+}
+.lc-agent-panel .lc-agent-primary:not(:disabled):hover { background: #ddd; color: #111; }

@@ -80,7 +80,7 @@ export function DesktopProviderProfile({
   instance,
   onSaved, locked, saveProject, chooseWorkspace,
   actions,
-  installed,
+  installationPrompt,
 }: {
   kind: CatalogKind;
   arch: string;
@@ -90,7 +90,7 @@ export function DesktopProviderProfile({
   saveProject?: () => Promise<DesktopLocalCodexConnectionResult>;
   chooseWorkspace?: () => void;
   actions: ReactNode;
-  installed?: boolean;
+  installationPrompt: ReactNode;
 }) {
   const instanceId = instance?.instanceId;
   const state = useLocalProfile(kind);
@@ -185,7 +185,7 @@ export function DesktopProviderProfile({
     unavailable: "Sign-in unavailable",
   }[account];
   const signedIn = account === "chatgpt" || account === "api_key";
-  const missing = installed === false && !profile.binaryPath && !prefs.serverUrl;
+  const missing = Boolean(installationPrompt) && (codex || !prefs.serverUrl);
   const connected = !missing && (codex ? signedIn : Boolean(catalog && !catalog.error));
   const accountLabel = connected && catalog?.account?.label;
   const summary = missing ? "CLI not detected. Install it or choose an executable in Advanced."
@@ -194,6 +194,7 @@ export function DesktopProviderProfile({
   return (
     <div className="local-provider-profile">
       <fieldset disabled={busy}>
+        {missing ? installationPrompt : <>
         <div className="lc-agent-method">
           <div>
             <h3 className="lc-agent-identity" data-connected={connected}>
@@ -222,7 +223,6 @@ export function DesktopProviderProfile({
             </div>
           )}
         </div>
-        {(error || state.error) && <p role="alert" className="lp-feedback">{error || state.error}</p>}
         {codex && !missing && account === "chatgpt" && !instance && (saveProject || chooseWorkspace) && (
           <Row label="Project access" hint={saveProject ? "Use this ChatGPT account for the current project." : "Open a local Git project to connect this account."}>
             <button type="button" className="lp-button" disabled={locked || state.loading}
@@ -272,8 +272,10 @@ export function DesktopProviderProfile({
           </Row>
         )}
         <LocalProfileModels prefs={prefs} catalog={rows} save={save} error={catalog?.error} />
+        </>}
+        {(error || state.error) && <p role="alert" className="lp-feedback">{error || state.error}</p>}
         <details className="lc-agent-disclosure">
-          <summary>Advanced</summary>
+          <summary>{missing ? "Use an existing installation" : "Advanced"}</summary>
           {actions}
           <Row label="Display name">
             <Field

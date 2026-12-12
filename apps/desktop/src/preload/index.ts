@@ -32,6 +32,7 @@ import {
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
   HostedAgentsOpenResultSchema,
+  AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent,
   INSTALLED_HARNESSES_CHANNEL,
   InstalledDesktopHarnessSchema,
   LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
@@ -190,6 +191,9 @@ const desktopApi: DesktopApi = {
   localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
   localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL, CatalogKind.parse(kind))),
   manageMcp: async command => mcpReply.parse(await ipcRenderer.invoke(MCP_CHANNEL, mcpCommand.parse(command))),
+  openAgentInstallGuide: async kind => {
+    await ipcRenderer.invoke(AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent.parse(kind));
+  },
   listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
     .max(InstalledDesktopHarnessSchema.options.length)
     .parse(await ipcRenderer.invoke(INSTALLED_HARNESSES_CHANNEL)),

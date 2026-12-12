@@ -35,6 +35,7 @@ import {
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
+  AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent,
   INSTALLED_HARNESSES_CHANNEL,
   LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
   DesktopLocalCodexConnectionRequestSchema,
@@ -312,6 +313,15 @@ handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
 });
 handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command)));
 handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind)));
+handleNativeInvoke(AGENT_INSTALL_GUIDE_CHANNEL, (_event, input) => {
+  const guides = {
+    codex: "https://developers.openai.com/codex/cli/",
+    claude: "https://code.claude.com/docs/en/setup",
+    opencode: "https://opencode.ai/docs/",
+    antigravity: "https://antigravity.google/docs/cli/getting-started",
+  };
+  return shell.openExternal(guides[GuideAgent.parse(input)]);
+});
 handleNativeInvoke(INSTALLED_HARNESSES_CHANNEL, () =>
   listInstalledHarnesses(app.getPath("home"), {
     codex: interactiveProfile("codex").binary, opencode: interactiveProfile("opencode").binary,

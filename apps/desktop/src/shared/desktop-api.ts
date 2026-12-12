@@ -31,6 +31,8 @@ export const DesktopOpenWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema
 export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSchema>;
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
+export const AGENT_INSTALL_GUIDE_CHANNEL = "desktop:agent-install-guide";
+export const GuideAgent = z.enum(["codex", "claude", "opencode", "antigravity"]);
 export const INSTALLED_HARNESSES_CHANNEL = "desktop:list-installed-harnesses";
 export const LOCAL_CODEX_CONNECTION_SAVE_CHANNEL = "desktop:save-local-codex-connection";
 export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
@@ -160,6 +162,7 @@ export type DesktopApi = {
   localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
   manageMcp(command: McpCommand): Promise<McpReply>;
+  openAgentInstallGuide(kind: z.infer<typeof GuideAgent>): Promise<void>;
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
   saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
