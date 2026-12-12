@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, RotateCcw, Search, X } from "lucide-react";
 import { useModalFocus } from "../hooks/modal-focus.js";
-import { groups, navigation, sections, type SettingsSection } from "./settingsCatalog.js";
+import { availablePreference, groups, navigation, sections, type SettingsSection } from "./settingsCatalog.js";
 import { restoreDevicePreferences } from "./devicePreferences.js";
 
 interface FrameProps {
@@ -26,7 +26,7 @@ function findSettings(query: string, available: FrameProps["available"]) {
       if (matches(title + " " + terms)) results.push({ section, label: title });
       for (const group of groups.filter((item) => item.section === section)) {
         for (const row of group.rows) {
-          if (row.desktop && !available("browser")) continue;
+          if (!availablePreference(row, available("browser"))) continue;
           const text = [title, group.title, row.label, row.description, ...Object.values(row.options ?? {})].join(" ");
           if (matches(text)) results.push({ section, id: row.id, label: row.label });
         }
@@ -43,6 +43,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
   const reset = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
+  const titleOf = (section: SettingsSection) => section === "git" && !available("terminal") ? "Git" : sections[section].title;
   const searching = Boolean(query.trim());
   const results = searching ? findSettings(query, available) : [];
   useModalFocus({ isOpen: true, modalRef: modal, onClose });
@@ -129,7 +130,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
             {results.map(({ section, id, label }) => {
               const Icon = sections[section].icon;
               return <button type="button" key={id ?? section} onClick={() => navigate(section, id)}>
-                <Icon size={16} aria-hidden /><span>{label}{id && <small>{sections[section].title}</small>}</span>
+                <Icon size={16} aria-hidden /><span>{label}{id && <small>{titleOf(section)}</small>}</span>
               </button>;
             })}
           </div> : navigation.map(({ title, items }) => <div key={title}>
@@ -138,7 +139,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
               const Icon = sections[section].icon;
               return <button key={section} type="button" aria-current={active === section ? "page" : undefined}
                 onClick={() => navigate(section)}>
-                <Icon size={16} aria-hidden />{sections[section].title}
+                <Icon size={16} aria-hidden />{titleOf(section)}
               </button>;
             })}
           </div>)}
@@ -146,11 +147,11 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
       </aside>
       <div className="lc-settings-main">
         <header className="lc-settings-header">
-          <h2 id="settings-dialog-title"><span>Settings</span><span aria-hidden>/</span>{sections[active].title}</h2>
+          <h2 id="settings-dialog-title"><span>Settings</span><span aria-hidden>/</span>{titleOf(active)}</h2>
           <div className="lc-settings-mobile">
             <select aria-label="Settings section" value={active} onChange={(event) => navigate(event.currentTarget.value as SettingsSection)}>
               {navigation.map(({ title, items }) => <optgroup key={title} label={title}>
-                {items.filter(available).map((key) => <option key={key} value={key}>{sections[key].title}</option>)}
+                {items.filter(available).map((key) => <option key={key} value={key}>{titleOf(key)}</option>)}
               </optgroup>)}
             </select><ChevronDown size={14} />
           </div>
@@ -158,7 +159,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
             onClick={() => reset.current?.showModal()}><RotateCcw size={14} /><span>Restore device defaults</span></button>
           <button type="button" aria-label="Close settings" title="Close settings (Esc)" onClick={onClose}><X size={18} /></button>
         </header>
-        <section className="lc-settings-scroll" ref={body} tabIndex={-1} aria-label={sections[active].title}>
+        <section className="lc-settings-scroll" ref={body} tabIndex={-1} aria-label={titleOf(active)}>
           <div className="lc-settings-content">{children}</div>
         </section>
         {message && <div className="lc-settings-status" role="status">{message}</div>}

@@ -4,7 +4,7 @@ import { followUpShortcuts } from "../conversation/conversation/composer-keyboar
 import { useComposerPreferences } from "../conversation/composerPreferences.js";
 import { updateDevicePreferences, useDevicePreferences } from "./devicePreferences.js";
 import { PreferenceControl, PreferenceGroupView } from "./PreferenceControls.js";
-import { groups, composerGroup, type SettingsSection } from "./settingsCatalog.js";
+import { availablePreference, groups, composerGroup, type SettingsSection } from "./settingsCatalog.js";
 
 export function Preferences({ section, desktop = false, composer }: {
   section: SettingsSection;
@@ -47,9 +47,10 @@ export function Preferences({ section, desktop = false, composer }: {
   return <>
     {groups.filter((group) => group.section === section).map((group) => {
       if (group === composerGroup) return <div key={group.title}>{composer}</div>;
+      const rows = group.rows.filter((field) => availablePreference(field, desktop));
+      if (!rows.length) return null;
       return <PreferenceGroupView key={group.title} title={group.title}>
-        {group.rows.map((field) => {
-          if (field.desktop && !desktop) return null;
+        {rows.map((field) => {
           const { id } = field;
           if (id === "sidebarView") return <PreferenceControl key={id} field={field} value={sidebarView}
             onChange={(value) => setSidebarView(value === "activity" ? "activity" : "projects")} />;

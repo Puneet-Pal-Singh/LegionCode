@@ -98,7 +98,7 @@ function OpenSettings({
       {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&
         <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}
-      {section === "git" && <div className="lc-connection-heading">
+      {section === "git" && terminalAvailable && <div className="lc-connection-heading">
         <p className="lc-settings-note">{onBrowseWorktrees ? "Open another worktree with saved access." : "Open a local Git project to browse linked worktrees."}</p>
         <button type="button" className="lc-key-action" disabled={!onBrowseWorktrees}
           onClick={() => { onClose(); onBrowseWorktrees?.(); }}>Browse worktrees</button>

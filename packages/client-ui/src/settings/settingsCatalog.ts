@@ -45,11 +45,16 @@ type Field<K extends PreferenceId> = {
   label: string;
   description: string;
   desktop?: boolean;
+  web?: boolean;
 } & (PreferenceValues[K] extends boolean
   ? { options?: never }
   : { options: Record<Extract<PreferenceValues[K], string>, string> });
 
 export type PreferenceField = { [K in PreferenceId]: Field<K> }[PreferenceId];
+export function availablePreference(field: PreferenceField, desktop: boolean) {
+  return desktop ? !field.web : !field.desktop;
+}
+
 export type PreferenceGroup = {
   title: string;
   section: SettingsSection;
@@ -80,19 +85,27 @@ export const groups: PreferenceGroup[] = [
     { id: "handoffActivity", label: "Include work summaries", description: "Include completed turn status and changed file names. Command output and attachments stay out." },
   ] },
   { section: "git", title: "Commits", rows: [
-    { id: "commitAllChanges", label: "Include all saved changes", description: "Select all files from the chosen turn in new commits. Turn off to pick files individually." },
+    { id: "commitAllChanges", desktop: true, label: "Include all saved changes", description: "Select all files from the chosen turn in new commits. Turn off to pick files individually." },
+    { id: "confirmUnstaged", web: true, label: "Confirm before staging all changes", description: "Ask again before committing with Include unstaged turned on." },
+    { id: "branchPrefix", web: true, label: "New branch prefix", description: "Add a prefix to suggested branch names when pushing from the default branch.",
+      options: { feat: "feat/", fix: "fix/", chore: "chore/", none: "No prefix" } },
   ] },
-  { section: "git", title: "Draft pull requests", rows: [
-    { id: "pullRequestBase", label: "Default base branch", description: "Pre-fill the target branch for new draft pull requests. You can edit it before publishing.",
+  { section: "git", title: "Pull requests", rows: [
+    { id: "pullRequestBase", desktop: true, label: "Default base branch", description: "Pre-fill the target branch for new draft pull requests. You can edit it before publishing.",
       options: { main: "main", master: "master", dev: "dev", develop: "develop" } },
-    { id: "useCommitTitle", label: "Use commit summary as title", description: "Start the draft with the first line of the commit message." },
+    { id: "useCommitTitle", label: "Use commit summary as title", description: "Start the title with the first line of the commit message." },
+    { id: "pullRequestTemplate", label: "Description template", description: "Choose a starting point for the description. You can edit it before publishing.",
+      options: { default: "App default", summary: "Summary", blank: "Blank" } },
   ] },
   { section: "git", title: "Worktrees", rows: [
-    { id: "projectPicker", label: "Project picker", description: "Choose what opens from the composer when the repository supports linked worktrees.",
+    { id: "projectPicker", desktop: true, label: "Project picker", description: "Choose what opens from the composer when the repository supports linked worktrees.",
       options: { worktrees: "Linked worktrees", folder: "Folder picker" } },
-    { id: "worktreeOrder", label: "Worktree order", description: "Sort worktrees with saved access by branch or folder name.",
+    { id: "worktreeOrder", desktop: true, label: "Worktree order", description: "Sort worktrees with saved access by branch or folder name.",
       options: { default: "Repository order", branch: "Branch name", folder: "Folder name" } },
-    { id: "showDetachedWorktrees", label: "Show detached worktrees", description: "Include worktrees checked out at a commit without a branch." },
+    { id: "worktreeLabel", desktop: true, label: "Primary label", description: "Show the folder or branch first in the worktree picker. Search matches both.",
+      options: { folder: "Folder name", branch: "Branch name" } },
+    { id: "showDetachedWorktrees", desktop: true, label: "Show detached worktrees", description: "Include worktrees checked out at a commit without a branch." },
+    { id: "confirmWorktreeSwitch", desktop: true, label: "Confirm worktree switch", description: "Review the folder and branch before switching from the worktree picker." },
   ] },
   { section: "account", title: "Startup", rows: [
     { id: "startupPlacement", label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",

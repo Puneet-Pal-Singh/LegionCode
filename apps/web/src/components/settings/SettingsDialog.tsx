@@ -80,6 +80,7 @@ export function SettingsDialog({
         isOpen={isOpen}
         onClose={onClose}
         initialSection={initialSection}
+        gitAvailable
         provider={providerSettingsAdapter(store)}
         isProviderVisible={isProviderVisible}
         agentConnections={
