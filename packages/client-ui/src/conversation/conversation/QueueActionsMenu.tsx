@@ -6,12 +6,14 @@ import { shouldIgnoreGlobalKeyDown } from "../../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { getVisibleViewportBounds, useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
 
-const itemStyle = "lc-queue-action flex min-h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm";
+const itemStyle = "lc-queue-action flex min-h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50";
 
-export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQueuingChange, disabled = false }: {
+export function QueueActionsMenu({ queuingEnabled, editDisabled, onEdit, onOpenSideChat, onUseSelectedModel, onQueuingChange, disabled = false }: {
   queuingEnabled: boolean;
+  editDisabled?: boolean;
   onEdit: () => void;
   onOpenSideChat?: () => void;
+  onUseSelectedModel?: () => void;
   onQueuingChange: (enabled: boolean) => void;
   disabled?: boolean;
 }) {
@@ -28,7 +30,7 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQue
   useEffect(() => {
     if (!isOpen || position.visibility !== "visible" || !pendingFocus.current) return;
     pendingFocus.current = false;
-    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')?.focus();
   }, [isOpen, position.visibility]);
   useEffect(() => {
     if (!isOpen) return;
@@ -97,9 +99,18 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQue
             if (!(next instanceof Node) || (!event.currentTarget.contains(next) && !triggerRef.current?.contains(next))) close();
           }}
         >
-          <button type="button" role="menuitem" className={itemStyle} onClick={() => { close(); onEdit(); }}>
+          <button type="button" role="menuitem" className={itemStyle} disabled={editDisabled}
+            title={editDisabled ? "Finish editing the other message first" : undefined}
+            onClick={() => { close(); onEdit(); }}>
             <Pencil size={16} aria-hidden="true" className="text-zinc-400" />Edit message
           </button>
+          {onUseSelectedModel ? (
+            <button type="button" role="menuitem" className={itemStyle}
+              title="Use the selected model with its default reasoning effort"
+              onClick={() => { close(); onUseSelectedModel(); }}>
+              <QueueIcon />Use selected model
+            </button>
+          ) : null}
           {onOpenSideChat ? (
             <button type="button" role="menuitem" className={itemStyle}
               onClick={() => { close(); onOpenSideChat(); }}>

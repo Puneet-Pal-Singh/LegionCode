@@ -61,7 +61,7 @@ export class ThreadInputCommandService {
 
   async onTurnTerminal(input: ThreadInputScope & { type: "turn.completed" | "turn.failed" | "turn.interrupted" }): Promise<void> {
     if (input.type !== "turn.completed") return;
-    await this.tryAdvance(input);
+    await this.recheckQueue(input);
   }
 
   private async enqueue(scope: ThreadInputScope, command: InputCommand<"thread.input.enqueue">): Promise<ThreadInputCommandOutcome> {
@@ -78,14 +78,7 @@ export class ThreadInputCommandService {
         mediaFingerprint: media.fingerprint, mediaRevision: media.mediaRevision,
       });
       const receipt = stored.item.receipt ?? pendingReceipt(stored.item, stored.revision);
-      if (stored.item.state === "pending") {
-        try { await this.tryAdvance(scope); }
-        catch {
-          // Enqueue already durably saved the user's intent. Preserve its receipt;
-          // terminal observers separately retain their original failure handling.
-          console.error("Queued input remains pending after automatic start failure");
-        }
-      }
+      if (stored.item.state === "pending") await this.advanceAfterMutation(scope);
       return { statusCode: stored.duplicate ? 200 : 201, result: receipt };
     } finally { await discard(media); }
   }
@@ -156,6 +149,9 @@ export class ThreadInputCommandService {
         await this.pauseUnknown(scope);
         throw unknownDelivery();
       }
+      // Completion can race the delivery attempt. The terminal observer may
+      // have seen an outstanding steer instead of the restored queue head.
+      await this.advanceAfterMutation(scope);
       return { statusCode: 409, result: delivered };
     }
     const current = await this.requiredItem(scope, item.itemId);
@@ -192,7 +188,16 @@ export class ThreadInputCommandService {
     return { statusCode: result.status === "conflict" ? 409 : 202, result };
   }
 
-  private async tryAdvance(scope: ThreadInputScope): Promise<void> {
+  private async advanceAfterMutation(scope: ThreadInputScope): Promise<void> {
+    try { await this.recheckQueue(scope); }
+    catch {
+      // The mutation is already durable. A separate admission failure must
+      // not turn its receipt into an ambiguous delivery for the caller.
+      console.error("Queued input remains pending after automatic start failure");
+    }
+  }
+
+  async recheckQueue(scope: ThreadInputScope): Promise<void> {
     await advanceThreadInputQueue(scope, {
       repository: this.ports.repository,
       startQueued: async (input) => (await this.start(input.scope, input.command, input.explicitStart)).result as ThreadInputReceipt,
@@ -219,8 +224,12 @@ export async function advanceThreadInputQueue(scope: ThreadInputScope,
     if (delay) await new Promise<void>((resolve) => setTimeout(resolve, delay));
     const snapshot = await ports.repository.list(scope);
     if (snapshot.paused || snapshot.activeRunId) return;
-    const next = snapshot.items.find((item) => item.delivery === "queue" && item.state === "pending");
-    if (!next) return;
+    // A claimed queue head retains its position until delivery settles.
+    // Direct steers have no queue position and must not block a later turn.
+    const next = snapshot.items.find((item) => item.delivery === "queue"
+      ? item.state === "pending"
+      : item.state === "consuming" && !item.receipt);
+    if (!next || next.delivery !== "queue") return;
     // Physical predecessor closure is still checked by the admission owner.
     const receipt = await ports.startQueued({ scope, explicitStart: false,
       command: StartQueuedThreadInputCommandSchema.parse({ operation: "thread.input.start", threadId: scope.threadId,

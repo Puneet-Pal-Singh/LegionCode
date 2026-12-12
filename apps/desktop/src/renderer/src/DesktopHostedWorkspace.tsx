@@ -126,7 +126,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     key: string;
     result: HostedSessionPullRequestsResponse;
   } | null>(null);
-  const pullRequestKey = active && workspaceClient && session?.workspaceId
+  const pullRequestKey = active && workspaceClient && runId && session?.workspaceId
     ? JSON.stringify([accountKey, session.workspaceId, session.id, runId,
       actualSession?.lastTerminalTurnId, actualSession?.updatedAt, pullRequestRevision])
     : null;
@@ -281,7 +281,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           onOpenSettings={() => { closeCompactSidebar(); setSettings("general"); }}
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
-          {active && session ? <EnvironmentSummaryMenu repo={branch ? { default_branch: branch } : null}
+          {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}

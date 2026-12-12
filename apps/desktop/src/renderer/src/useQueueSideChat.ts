@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createChatImageAttachment, useChatImageAttachmentDraft, type ChatImageAttachment } from "@legioncode/client-ui";
-import { readChatImage, type AppServerClient } from "@legioncode/sdk";
+import { readChatImage, type AppServerClient, type LocalTurnStartParams } from "@legioncode/sdk";
 import { parseLocalQueuedInputConfiguration, type Thread } from "@repo/platform-protocol";
 import { createDesktopComposerDraft, type DesktopComposerDraftHandoff } from "./useDesktopComposerDraft";
 import type { OpenSideChat } from "./useDesktopThreadInputs";
@@ -9,7 +9,8 @@ interface SideChat {
   thread: Thread;
   handoff: DesktopComposerDraftHandoff;
   images: ChatImageAttachment[];
-  releaseSource?: () => Promise<boolean>;
+  source?: LocalTurnStartParams["queuedSource"];
+  refresh?: () => Promise<unknown>;
 }
 
 /** Opening is a preview. Keep the original in the durable queue until a
@@ -50,13 +51,15 @@ export function useQueueSideChat({ client, thread, workspaceGrantAt, onThreadsCh
       }
       signal.throwIfAborted();
       const workspaceId = thread.workspaceId;
-      const created = await client.createThread("Side chat",
-        { workspaceId, grantedAt: workspaceGrantAt });
+      // An explicit name is a user rename and would suppress first-message titling.
+      const created = await client.createThread(undefined, { workspaceId, grantedAt: workspaceGrantAt });
       signal.throwIfAborted();
       if (created.workspaceId !== workspaceId || created.id === thread.id || created.status !== "active") {
         throw new Error("The side chat is unavailable in this project.");
       }
-      setSide({ thread: created, images, releaseSource: source?.[2], handoff: {
+      setSide({ thread: created, images, refresh: source?.[2],
+        source: item ? { threadId: thread.id, itemId: item.itemId, expectedVersion: item.version } : undefined,
+        handoff: {
         id: item?.version ?? 0, workspaceId, threadId: created.id,
         value: { ...createDesktopComposerDraft(configuration), input: item?.text ?? "" },
         consume() {},
@@ -70,19 +73,12 @@ export function useQueueSideChat({ client, thread, workspaceGrantAt, onThreadsCh
   }
   const open: OpenSideChat = (...source) => start(source);
   const [moving, setMoving] = useState(false);
-  const releaseSource = side?.releaseSource;
-  const beforeSend = releaseSource ? async () => {
-    if (owner.current?.signal.aborted) return false;
-    setMoving(true);
-    try {
-      if (!await releaseSource()) {
-        throw new Error("The original message changed or already started. Check the queue before sending again.");
-      }
-      setSide(current => current === side ? { ...current, releaseSource: undefined } : current);
-      return true;
-    } finally {
-      setMoving(false);
+  const onAdmitted = () => {
+    if (side?.source) {
+      setSide(current => current === side ? { ...current, source: undefined } : current);
+      void side.refresh?.();
     }
-  } : undefined;
-  return { side, open, startEmpty: () => start(), imageDraft, beforeSend, moving, close: () => setSide(null) };
+    onThreadsChanged?.();
+  };
+  return { side, open, startEmpty: () => start(), imageDraft, moving, setMoving, onAdmitted, close: () => setSide(null) };
 }

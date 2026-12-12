@@ -71,6 +71,7 @@ export class LocalThreadTitleGeneration implements BackgroundTaskOwner {
     });
     coordinator.schedule(this, {
       ...claim.scope, prompt: claim.prompt, previewVersion: claim.previewVersion,
+      signal: this.controller.signal,
       providerId: claim.providerId, modelId: claim.modelId,
       runtimeModelId: model.runtimeRoute?.modelId,
       providerTransport: model.runtimeRoute?.transport,

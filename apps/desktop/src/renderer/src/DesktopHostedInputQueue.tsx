@@ -135,7 +135,6 @@ export function useDesktopHostedInputQueue(options: DesktopHostedInputQueueOptio
   const imagePreviews = useDesktopHostedImagePreviews(client, session.id, { references: imageReferences });
   const queueRef = useRef(queue);
   queueRef.current = queue;
-  const refreshed = useRef<{ owner: object; key: string } | null>(null);
   const refreshSession = () => {
     if (!isCurrent()) return;
     // Metadata recovery is read-only; it never resubmits the queued prompt.
@@ -144,16 +143,37 @@ export function useDesktopHostedInputQueue(options: DesktopHostedInputQueueOptio
       return undefined;
     }).catch(() => undefined);
   };
+  const activeRunId = queue.snapshot?.activeRunId;
+  const startedRunId = queue.snapshot?.latestStarted?.receipt.runId;
+  const observed = useRef<{ owner: typeof owner; startedRunId?: string; successor?: string } | null>(null);
+  const nextRunId = activeRunId ?? startedRunId;
+  const confirmed = nextRunId === (session.activeRunId ?? session.latestRunId) || nextRunId === matchingScope?.runId;
   useEffect(() => {
-    const snapshot = queue.snapshot;
-    if (!snapshot || snapshot.workspaceId !== workspaceId || snapshot.threadId !== threadId) return;
-    const nextRunId = snapshot.activeRunId ?? snapshot.latestStarted?.receipt.runId;
-    if (!nextRunId || nextRunId === session.activeRunId || nextRunId === controller?.scope?.runId) return;
-    const key = JSON.stringify([nextRunId, snapshot.latestStarted?.receipt.turnId, snapshot.latestStarted?.receipt.runAttemptId]);
-    if (refreshed.current?.owner === owner && refreshed.current.key === key) return;
-    refreshed.current = { owner, key };
-    refreshSession();
-  }, [owner, queue.snapshot, workspaceId, threadId, session.activeRunId, controller?.scope?.runId]);
+    if (activeRunId === undefined) return;
+    const previous = observed.current;
+    // The last queued run may be older than the selected conversation. Only
+    // follow an already-finished run if we observed it start here.
+    const changed = previous?.owner === owner && previous.startedRunId !== startedRunId;
+    const successor = activeRunId ?? (changed ? startedRunId : previous?.owner === owner ? previous.successor : undefined);
+    observed.current = { owner, startedRunId, successor };
+    if (!active || !nextRunId || nextRunId !== successor || confirmed) return;
+    // A session read can fail or return the predecessor after admission. A
+    // resolved request alone does not prove that the new run is visible.
+    let cancelled = false;
+    let timer: number;
+    const retry = (attempt: number) => {
+      const delay = [0, 500, 1800][attempt];
+      if (delay === undefined || cancelled) return;
+      timer = window.setTimeout(async () => {
+        if (cancelled || !isCurrent()) return;
+        try { await current.current.options.onSessionRefresh(); }
+        catch { /* Session recovery owns the visible error. */ }
+        retry(attempt + 1);
+      }, delay);
+    };
+    retry(0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [owner, active, activeRunId, startedRunId, nextRunId, confirmed]);
 
   const deliver = (capture: CapturedInput): Promise<boolean> => {
     if (!canAct()) return Promise.resolve(false);

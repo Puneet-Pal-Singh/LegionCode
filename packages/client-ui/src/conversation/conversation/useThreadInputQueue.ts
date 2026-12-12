@@ -59,6 +59,8 @@ export function useThreadInputQueue(
     value: string;
   } | null>(null);
   const bindingRef = useRef<QueueBinding | null>(binding);
+  const allowedRef = useRef(isMutationAllowed);
+  useLayoutEffect(() => { allowedRef.current = isMutationAllowed; }, [isMutationAllowed]);
   const requestVersionRef = useRef(0);
   const snapshotRef = useRef<{
     binding: QueueBinding;
@@ -178,7 +180,7 @@ export function useThreadInputQueue(
     async (
       action: () => Promise<ThreadInputReceipt>,
     ): Promise<ThreadInputReceipt | null> => {
-      if (!scope || bindingRef.current !== binding || isMutationAllowed?.() === false) return null;
+      if (!scope || bindingRef.current !== binding || allowedRef.current?.() === false) return null;
       const capturedBinding = binding;
       try {
         const receipt = await action();
@@ -203,11 +205,12 @@ export function useThreadInputQueue(
         return null;
       }
     },
-    [binding, refresh, scope, isMutationAllowed],
+    [binding, refresh, scope],
   );
 
   const update = useCallback(
-    (itemId: string, expectedVersion: number, text: string) => {
+    (itemId: string, expectedVersion: number, text: string,
+      configuration?: ThreadInputQueueSnapshot["items"][number]["configuration"]) => {
       if (!scope) return Promise.resolve(null);
       return runMutation(() =>
         client.updateThreadInput({
@@ -217,6 +220,7 @@ export function useThreadInputQueue(
           itemId,
           expectedVersion,
           content: { text },
+          ...(configuration ? { configuration } : {}),
         }),
       );
     },

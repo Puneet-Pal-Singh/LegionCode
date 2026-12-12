@@ -330,6 +330,13 @@ async function projectUndeliveredThreadInputs(
     event.turnId,
     event.runAttemptId,
   ]);
+  // A completed turn can still leave accepted steering unapplied. As with
+  // Stop and failure, require an explicit start before consuming more work.
+  if (event.type === "turn.completed" && pending.rows.length > 0) {
+    await client.query(PAUSE_THREAD_INPUT_QUEUE_SQL, [
+      admission.session_id, event.threadId, "Steering delivery requires reconciliation.",
+    ]);
+  }
   for (const row of pending.rows) {
     if (!row.id || row.accepted_sequence == null) continue;
     const receipt = ThreadInputReceiptSchema.parse({

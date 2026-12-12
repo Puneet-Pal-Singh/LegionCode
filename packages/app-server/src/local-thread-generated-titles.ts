@@ -104,8 +104,8 @@ export class LocalThreadGeneratedTitleMetadata {
     const expected = { ...claim.scope };
     const previewVersion = claim.previewVersion;
     const title = outcome.status === "ready" ? normalizeGeneratedTitle(outcome.title) : null;
-    const status = outcome.status;
-    if (status === "ready" && title === null) return Promise.resolve(null);
+    // Invalid generated text still ends the pending claim, just like a provider failure.
+    const status = title === null ? "failed" : "ready";
     const threadId = ThreadIdSchema.parse(expected.threadId);
     return this.options.serializeMetadataMutation(threadId, async (scope) => {
       if (scope.workspace.workspaceId !== expected.workspaceId ||
