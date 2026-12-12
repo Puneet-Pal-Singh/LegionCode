@@ -187,13 +187,32 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     });
   }
   async remove(input: ThreadInputScope & { itemId: string; expectedVersion: number }): Promise<ThreadInputMutation> {
+    return this.database.transaction(() => this.removeWithin(input)).immediate();
+  }
+  private removeWithin(input: ThreadInputScope & { itemId: string; expectedVersion: number }): ThreadInputMutation {
+    this.authorize(input, true);
+    const current = this.get(input, input.itemId);
+    if (!current || current.version !== input.expectedVersion || current.state !== "pending" || current.delivery !== "queue")
+      return mutationConflict(current);
+    const revision = this.bump(input);
+    const item = this.put({ ...current, state: "cancelled", version: current.version + 1,
+      receipt: ThreadInputReceiptSchema.parse({ status: "cancelled", itemId: current.itemId, version: current.version + 1, revision }) }, current.version);
+    return { status: "changed", item, revision };
+  }
+
+  /** Moving a draft has one commit point. Either both records change, or neither does. */
+  admitSideChat(candidate: TurnAdmission, source: { threadId: string; itemId: string; expectedVersion: number },
+    credentialAcquisition?: RuntimeCredentialReference | null) {
     return this.database.transaction(() => {
-      this.authorize(input, true); const current = this.get(input, input.itemId);
-      if (!current || current.version !== input.expectedVersion || current.state !== "pending") return mutationConflict(current);
-      const revision = this.bump(input);
-      const item = this.put({ ...current, state: "cancelled", version: current.version + 1,
-        receipt: ThreadInputReceiptSchema.parse({ status: "cancelled", itemId: current.itemId, version: current.version + 1, revision }) }, current.version);
-      return { status: "changed" as const, item, revision };
+      const result = this.admissions.admitWithin(candidate, credentialAcquisition);
+      if (!result.newlyAdmitted) return result;
+      const { workspaceId, userId, threadId } = result.admission.run;
+      if (source.threadId === threadId || this.removeWithin({
+        ...source, workspaceId, userId, sessionId: source.threadId,
+      }).status !== "changed") {
+        throw new ThreadInputConflictError("The original queued message changed or already started.", "queue_item_changed");
+      }
+      return result;
     }).immediate();
   }
   async setPaused(input: ThreadInputScope & { paused: boolean; reason: string | null }) {
