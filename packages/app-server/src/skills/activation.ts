@@ -24,7 +24,7 @@ export async function skillContext(access: SkillAccess, prompt: string, contextW
   const explicit = new Set<string>();
   for (const match of prose.matchAll(/(?:^|[\s([{])(?:\$|\/skill:)([a-z0-9]+(?:-[a-z0-9]+)*)(?=$|[\s,;!?)}\]]|[.:](?![\w.-]))/g)) {
     if (/^\d+[km]?$/.test(match[1]!)) continue;
-    if (enabled.some(skill => skill.name === match[1])) explicit.add(match[1]!);
+    if (enabled.some(skill => skill.userInvocable !== false && skill.name === match[1])) explicit.add(match[1]!);
   }
   const query = words(prose.replace(/(?:\$|\/(?:skill|mcp):)(?:\{[^}\n]*\}|[\w.:-]+)/g, " "));
   const ranked = enabled.filter(skill => skill.implicit && !explicit.has(skill.name))

@@ -177,7 +177,7 @@ function ThreadComposer({
   const loadSkills = useCallback(async () => {
     if (!client || !workspaceId || !grantedAt) return [];
     const result = await client.workspaceSkills({ action: "list", workspaceId, grantedAt });
-    return result.skills.filter(skill => skill.enabled);
+    return result.skills.filter(skill => skill.enabled && skill.userInvocable !== false);
   }, [client, workspaceId, grantedAt]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const slash = mentionQuery?.lastIndexOf("/") ?? -1;

@@ -17,6 +17,7 @@ const roots = [
 const header = z.object({
   name: SkillName,
   description: z.string().trim().min(1).max(1024),
+  "user-invocable": z.boolean().optional(),
   "disable-model-invocation": z.boolean().optional(),
 });
 const policy = z.object({
@@ -36,12 +37,12 @@ export function redactHome(text: string) {
   return text.replaceAll(homedir(), "~").replace(/\/(?:Users|home)\/[^/\s]+/g, "~");
 }
 
-export type SkillLocation = Pick<SkillSummary, "scope" | "source"> & { directory: string };
+export type SkillLocation = Pick<SkillSummary, "scope" | "source"> & { directory: string; file: string };
 export type SkillEntry = SkillLocation & Omit<SkillSummary, "enabled">;
 export type SkillReaders = Record<"project" | "personal", LocalWorkspaceFileReader>;
 
 export async function readSkill(readers: SkillReaders, location: SkillLocation, signal: AbortSignal) {
-  const { directory, scope, source } = location;
+  const { directory, file, scope, source } = location;
   if (scope === "app") return;
   const reader = readers[scope];
   const read = async (path: string, limit: number) => {
@@ -51,9 +52,9 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
     return new TextDecoder("utf-8", { fatal: true }).decode(file.content);
   };
   const page = await reader.listDirectory({ path: directory, signal });
-  const md = page.entries.find(e => e.name === "SKILL.md");
+  const md = page.entries.find(e => e.name === file);
   if (page.truncated || md?.kind !== "file" || md.bytes > 65536) return;
-  const content = (await read(directory + "/SKILL.md", 65536)).replaceAll("\r\n", "\n");
+  const content = (await read(directory + "/" + file, 65536)).replaceAll("\r\n", "\n");
   const match = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(content);
   if (!match) return;
   const data = header.parse(yaml(match[1]!));
@@ -62,7 +63,7 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
   let displayName: string | undefined;
   let implicit = !data["disable-model-invocation"];
   const agents = page.entries.find(e => e.name === "agents");
-  if (agents) {
+  if (file === "SKILL.md" && agents) {
     if (agents.kind !== "directory") return;
     const files = await reader.listDirectory({ path: directory + "/agents", signal });
     const config = files.entries.find(e => e.name === "openai.yaml");
@@ -75,45 +76,64 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
     }
   }
   const entry: SkillEntry = {
-    directory, scope, source, implicit, name: data.name, displayName,
+    directory, file, scope, source, implicit, name: data.name, displayName: displayName && redactHome(displayName),
+    userInvocable: data["user-invocable"] !== false,
     description: redactHome(data.description.replace(/\s+/g, " ")),
   };
   return { entry, body };
 }
 
-// Preserve root and native page order even when reads complete out of order.
+// Walk only recognised roots. Stop at a skill boundary so supporting Markdown
+// never becomes a second skill. Bound directory probes even in empty trees.
 export async function discoverSkills(readers: SkillReaders, signal: AbortSignal) {
   const locations: SkillLocation[] = [];
   let incomplete = false;
   for (const scope of ["project", "personal"] as const) {
-    for (const [path, source] of roots) {
+    let budget = 160;
+    for (const [root, source] of roots) {
       if (scope === "project" && (source === "OpenCode config" || source === "System")) continue;
-      signal.throwIfAborted();
-      try {
-        const page = await readers[scope].listDirectory({ path, signal });
-        incomplete ||= page.truncated;
-        for (const item of page.entries) {
-          if (item.kind !== "directory" || !/^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$/.test(item.name)) continue;
-          locations.push({ scope, source, directory: path + "/" + item.name });
-        }
-      } catch (error) {
+      const queue = [{ directory: root, depth: 0 }];
+      while (queue.length) {
         signal.throwIfAborted();
-        // The native directory helper treats absent and symbolic roots alike.
-        if (!(error instanceof Error && "code" in error && error.code === 5)) incomplete = true;
+        if (--budget < 0 || locations.length >= 128) { incomplete = true; break; }
+        const { directory, depth } = queue.shift()!;
+        try {
+          const page = await readers[scope].listDirectory({ path: directory, signal });
+          incomplete ||= page.truncated;
+          if (page.truncated || page.path !== directory) continue;
+          if (page.entries.some(item => item.name === "SKILL.md")) {
+            locations.push({ directory, file: "SKILL.md", scope, source });
+            continue;
+          }
+          for (const item of page.entries) {
+            if (!/^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$/.test(item.name)) continue;
+            if (item.kind === "directory") {
+              if (depth >= 5 || queue.length >= budget) { incomplete = true; continue; }
+              queue.push({ directory: directory + "/" + item.name, depth: depth + 1 });
+            } else if (item.kind === "file" && /\.md$/i.test(item.name) && !/^readme\.md$/i.test(item.name)) {
+              if (locations.length >= 128) { incomplete = true; break; }
+              locations.push({ directory, file: item.name, scope, source });
+            }
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          if (depth || !(error instanceof Error && "code" in error && error.code === 5)) incomplete = true;
+        }
       }
     }
   }
   const entries = new Map<string, SkillEntry>();
-  incomplete ||= locations.length > 128;
-  for (let i = 0; i < Math.min(locations.length, 128); i += 4) {
+  for (let i = 0; i < locations.length; i += 4) {
     signal.throwIfAborted();
     const batch = await Promise.all(locations.slice(i, i + 4).map(async location => {
       try { return (await readSkill(readers, location, signal))?.entry; }
       catch { return undefined; }
     }));
     for (const entry of batch) {
-      if (!entry) incomplete = true;
-      else if (!entries.has(entry.name)) entries.set(entry.name, entry);
+      if (!entry) { incomplete = true; continue; }
+      const winner = entries.get(entry.name);
+      if (winner) winner.shadowed = (winner.shadowed ?? 0) + 1;
+      else entries.set(entry.name, entry);
     }
   }
   signal.throwIfAborted();

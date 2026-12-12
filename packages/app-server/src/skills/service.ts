@@ -81,7 +81,7 @@ export class LocalSkills {
       const result = await use({
         incomplete: catalog.incomplete,
         skills: [
-          ...Array.from(catalog.entries.values(), ({ directory, ...summary }) =>
+          ...Array.from(catalog.entries.values(), ({ directory, file, ...summary }) =>
             ({ ...summary, enabled: !disabled.has(summary.name) })),
           ...defaults.map(({ body, ...skill }) => ({ ...skill, enabled: !disabled.has(skill.name) })),
         ],
@@ -93,7 +93,7 @@ export class LocalSkills {
             this.cache = undefined;
             throw error;
           });
-          if (!current || current.entry.name !== name || location.implicit !== current.entry.implicit) {
+          if (!current || current.entry.name !== name || location.userInvocable !== current.entry.userInvocable || location.implicit !== current.entry.implicit) {
             this.cache = undefined;
             throw new Error("Skill changed during use");
           }

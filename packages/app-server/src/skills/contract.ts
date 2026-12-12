@@ -16,6 +16,8 @@ export const LocalSkillsResultSchema = z.object({
     source: z.enum(["LegionCode", "Agents", "Claude", "OpenCode", "Codex", "OpenCode config", "System", "App"]),
     scope: z.enum(["project", "personal", "app"]),
     displayName: z.string().max(96).optional(),
+    shadowed: z.number().int().positive().optional(),
+    userInvocable: z.boolean().optional(),
     implicit: z.boolean(),
     enabled: z.boolean(),
   }).strict()).max(131),
