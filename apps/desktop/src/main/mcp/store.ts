@@ -20,7 +20,8 @@ function mapConfig(config: Configuration, map: (value: string, key: string) => s
   const entries = (values: Record<string,string>) =>
     Object.fromEntries(Object.entries(values).map(([k,v]) => [k, map(v,k)]));
   if (config.type === "http") return { ...config, url: map(config.url, ":url"), headers: entries(config.headers) };
-  return { ...config, args: config.args.map((arg,i) => map(arg, ":" + i)), env: entries(config.env) };
+  return { ...config, ...(config.cwd ? { cwd: map(config.cwd, ":cwd") } : {}),
+    args: config.args.map((arg,i) => map(arg, ":" + i)), env: entries(config.env) };
 }
 
 function publicServer({ grant: credentials, ...entry }: Entry): Server {
@@ -31,6 +32,7 @@ function visible(entry: Entry): Server {
   const config = mapConfig(entry.config, (value, key) => {
     if (value.includes(":-")) return hidden;
     if (!value || !value.replace(variable, "").replace(/^Bearer $/i, "")) return value;
+    if (key === ":cwd") return value;
     if (key === ":url" && !/[?#@]/.test(value)) return value;
     return hidden;
   });
@@ -46,6 +48,7 @@ function disabled(entry: Draft, previous?: Server): Server {
   if (prior && (
     (prior.type === "http" && next.type === "http" && (next.url === hidden || next.url === prior.url)) ||
     (prior.type === "stdio" && next.type === "stdio" && next.command === prior.command &&
+      (next.cwd === hidden || next.cwd === prior.cwd) && !!next.loginEnv === !!prior.loginEnv &&
       next.args.length === prior.args.length && next.args.every((arg, i) => arg === hidden || arg === prior.args[i]))
   )) {
     mapConfig(prior, (value,key) => { saved.set(key,value); return value; });

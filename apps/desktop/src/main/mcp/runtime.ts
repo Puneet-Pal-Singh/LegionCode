@@ -2,7 +2,7 @@ import { z } from "zod";
 import { LocalTurnConfigurationSchema, ProviderIdSchema, WorkspaceIdSchema, type LocalTurnConfiguration } from "@repo/platform-protocol";
 import { scopeMcpCatalog, type LocalMcpPort, type LocalMcpScope } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { McpCallSchema } from "@legioncode/execution-engine/runtime/tools/McpCallTool";
-import { server } from "../../shared/mcp";
+import { MAX_MCP_TIMEOUT_MS, server } from "../../shared/mcp";
 import type { DesktopBrowserHost } from "../desktop-browser-host";
 import type { ServerStore } from "./store";
 import { invoke } from "./connection";
@@ -96,7 +96,8 @@ export class McpRuntimeClient implements LocalMcpPort {
         resolve(result);
       };
       // Wait for transport cleanup after Stop, even though the result is discarded.
-      const timer = setTimeout(() => { cancel(); finish(null); }, message.type === "mcp-call" ? 36000 : 3000);
+      const timer = setTimeout(() => { cancel(); finish(null); },
+        message.type === "mcp-call" ? MAX_MCP_TIMEOUT_MS * 2 + 16000 : 3000);
       this.pending.set(id, finish);
       signal.addEventListener("abort", cancel, { once: true });
       try { this.post(message); } catch { finish(null); }
