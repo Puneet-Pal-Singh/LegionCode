@@ -15,6 +15,7 @@ import { QueueActionsMenu } from "./QueueActionsMenu.js";
 interface ThreadInputQueuePanelProps {
   snapshot: ThreadInputQueueSnapshot | null;
   error: string | null;
+  onUseSelectedModel?: (item: ThreadInputQueueSnapshot["items"][number]) => Promise<ThreadInputReceipt | null>;
   onOpenSideChat?: (item: ThreadInputQueueSnapshot["items"][number]) => Promise<void>;
   onRetry?: () => void | Promise<unknown>;
   mutationUnavailableReason?: string;
@@ -44,11 +45,11 @@ interface ThreadInputQueuePanelProps {
   resolveImageSourceId?: (attachmentId: string) => string | undefined;
 }
 
-type QueueActionKind = "save" | "remove" | "steer" | "start" | "side" | "retry";
+type QueueActionKind = "save" | "model" | "remove" | "steer" | "start" | "side" | "retry";
 type PendingAction = { scope: string | null; itemId: string | null; kind: QueueActionKind };
 type QueueEdit = { scope: string; itemId: string; version: number; draft: string };
 const ACTION_LABELS: Record<QueueActionKind, string> = {
-  side: "Opening side chat…",
+  side: "Opening side chat…", model: "Updating saved model…",
   save: "Saving queued message…", remove: "Removing queued message…",
   steer: "Sending steering input…", start: "Starting queued message…", retry: "Refreshing queue…",
 };
@@ -96,8 +97,8 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
       const result = await action();
       if (current()) settle?.(result);
     } catch (error) {
-      if (current() && kind === "side") {
-        setLocalError({ scope, message: error instanceof Error ? error.message : "Could not open a side chat." });
+      if (current() && (kind === "side" || kind === "model")) {
+        setLocalError({ scope, message: error instanceof Error ? error.message : "Could not complete this queue action." });
       } else if (current()) setLocalError({ scope, message: "Queue action could not be confirmed. Refresh the queue before retrying." });
     } finally {
       if (current()) { pendingRef.current = null; setPending(null); }
@@ -110,6 +111,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
       else if (receipt.status === "conflict") setLocalError({ scope, message: receipt.message });
       else settle?.(receipt);
     });
+  const modelMismatch = props.snapshot?.paused && props.snapshot.pauseReason === "local_provider_selection_changed";
   const items =
     props.snapshot?.items.filter(
       (item) =>
@@ -138,7 +140,9 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
         aria-label={`Queued follow-ups${queuedCount ? ` (${queuedCount})` : ""}`}>
       {props.snapshot?.paused && queuedCount > 0 ? (
         <p role="status" className="px-1 pt-2 text-[12px] text-amber-200">
-          Queue paused. Start a message when you’re ready.
+          {modelMismatch
+            ? "Queue paused. Switch back to the saved model or choose “Use selected model” from the message menu, then press Start."
+            : "Queue paused. Start a message when you’re ready."}
         </p>
       ) : null}
       {error ? (
@@ -167,7 +171,9 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
               ? "Input delivery could not be confirmed."
               : item.delivery === "steer"
                 ? props.snapshot?.paused ? "Delivery uncertain. Refresh to check this message." : "Sending…"
-                : item.state === "consuming" ? "Starting…" : null;
+                : item.state === "consuming" ? "Starting…"
+                : modelMismatch && item.configuration.modelId
+                  ? `Saved model · ${item.configuration.providerId} / ${item.configuration.modelId}` : null;
           const canSave = canEditOrRemove && !editVersionChanged && !mutationsDisabled &&
             Boolean(editing?.draft.trim() || item.mediaRefs.length);
           const cancelEdit = () => {
@@ -328,6 +334,8 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                         <QueueActionsMenu
                           disabled={mutationsDisabled}
                           queuingEnabled={props.queuingEnabled}
+                          onUseSelectedModel={modelMismatch && props.onUseSelectedModel ? () =>
+                            void mutate("model", item.itemId, () => props.onUseSelectedModel!(item)) : undefined}
                           onOpenSideChat={props.onOpenSideChat ? () =>
                             void runAction("side", item.itemId, () => props.onOpenSideChat!(item)) : undefined}
                           onEdit={() => {

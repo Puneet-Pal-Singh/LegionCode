@@ -99,6 +99,12 @@ export function createLocalThreadInputOperations(options: {
         // preparation cleanup settled. Unknown cleanup replaces that refusal.
         if (error instanceof AppServerOperationError && error.operationCode === "local_harness_execution_unavailable")
           throw error;
+        if (error instanceof AppServerOperationError && error.operationCode === "local_provider_selection_changed") {
+          // The provider rejected this selection before admission. Keep the
+          // captured configuration until the user chooses how to proceed.
+          await repository.setPaused({ ...scope, paused: true, reason: error.operationCode });
+          return { status: "conflict", code: "queue_paused", message: "The selected model changed. Review the saved model before starting this message." };
+        }
         if (error instanceof ThreadInputConflictError && ["queue_item_changed", "queue_revision_conflict", "queue_paused", "thread_not_idle"].includes(error.code))
           return ThreadInputReceiptSchema.parse({ status: "conflict", code: error.code, message: error.message });
         // Preserve actual intent and require explicit reconciliation. This also
