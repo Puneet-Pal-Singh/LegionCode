@@ -310,6 +310,7 @@ function SelectedConversation({
   return (
     <ChatInterfaceView
       ref={scrollRef}
+      summaryActive={active && !sideMove}
       workspaceId={thread.workspaceId}
       threadId={thread.id}
       runAttemptId={admission?.runAttemptId ?? null}

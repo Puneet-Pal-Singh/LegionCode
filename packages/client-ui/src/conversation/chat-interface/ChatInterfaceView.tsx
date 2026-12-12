@@ -1,3 +1,4 @@
+import { useSummaryConversation } from "../../workspace/SummaryContent.js";
 import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
 import {
   ChatErrorNotice,
@@ -48,6 +49,7 @@ export interface ChatInterfaceViewProps {
   workspaceId: string | null;
   threadId: string | null;
   runAttemptId: string | null;
+  summaryActive?: boolean;
   artifactIdentity?: EditArtifactIdentity | null;
   showHeroComposer: boolean;
   showProjectChip?: boolean;
@@ -119,6 +121,7 @@ export const ChatInterfaceView = forwardRef<
   HTMLDivElement,
   ChatInterfaceViewProps
 >(function ChatInterfaceView(props, scrollRef) {
+  useSummaryConversation(props.summaryActive === false ? null : props);
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-black"
