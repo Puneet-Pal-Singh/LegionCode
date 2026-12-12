@@ -54,6 +54,7 @@ export { ChatMessage, type ChatMessageProps } from "./conversation/ChatMessage.j
 export { MessageArtifacts } from "./conversation/chat-message/MessageArtifacts.js";
 export type { ArtifactOpenHandler, ArtifactOpenOptions } from "./conversation/artifactOpen.js";
 export { DiffViewer, ChangesList, ChangeItem, DiffLine } from "./review/index.js";
+export { ReviewPatchCache } from "./review/ReviewPatchCache.js";
 export { ReviewScopeDropdown } from "./review/ReviewScopeDropdown.js";
 export { FileTypeIcon } from "./review/FileTypeIcon.js";
 export { OpenCodeGoAllowance } from "./harness/OpenCodeGoAllowance.js";

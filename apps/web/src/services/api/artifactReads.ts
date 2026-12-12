@@ -69,8 +69,8 @@ export async function getEditArtifactDiff(input: {
   artifactId: string;
   path: string;
   identity: EditArtifactIdentity;
-}): Promise<EditArtifactDiffResponse> {
-  return createHostedAppServerClient({ timeoutMs: null, maxResponseBytes: null })
+}, signal?: AbortSignal): Promise<EditArtifactDiffResponse> {
+  return createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null })
     .getEditArtifactDiff(input);
 }
 
