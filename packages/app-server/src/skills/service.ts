@@ -1,3 +1,4 @@
+import { withReferences } from "./references.js";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -97,7 +98,10 @@ export class LocalSkills {
             this.cache = undefined;
             throw new Error("Skill changed during use");
           }
-          return redactHome(current.body);
+          const body = location.file === "SKILL.md" && location.scope !== "app"
+            ? await withReferences(readers[location.scope], location.directory, current.body, signal)
+            : current.body;
+          return redactHome(body);
         },
       });
       binding.assertCurrent();
