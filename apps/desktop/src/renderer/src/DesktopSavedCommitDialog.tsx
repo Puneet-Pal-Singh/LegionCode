@@ -1,6 +1,7 @@
 import {
   ChangeItem,
   readDevicePreferences,
+  pullRequestDefaults,
   useDevicePreferences,
   PickerModal,
   useModalFocus,
@@ -491,9 +492,13 @@ function SavedPublicationDialog({ evidence, publication, availability, onClose, 
 }) {
   const { receipt, publication: previous } = evidence;
   const [repository, setRepository] = useState("");
-  const [baseBranch, setBaseBranch] = useState<string>(() => readDevicePreferences().pullRequestBase);
-  const [title, setTitle] = useState(() => readDevicePreferences().useCommitTitle ? evidence.commitSummary.split("\n", 1)[0]?.slice(0, 240) ?? "" : "");
-  const [body, setBody] = useState("");
+  const [defaults] = useState(() => {
+    const settings = readDevicePreferences();
+    return { base: settings.pullRequestBase, ...pullRequestDefaults(settings, evidence.commitSummary, "desktop") };
+  });
+  const [baseBranch, setBaseBranch] = useState<string>(defaults.base);
+  const [title, setTitle] = useState(defaults.title);
+  const [body, setBody] = useState(defaults.body);
   const canEdit = !previous || previous.status === "cancelled";
   const reconcileTarget = previous?.status === "pushed" || previous?.status === "indeterminate"
     ? previous : null;
