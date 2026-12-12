@@ -25,6 +25,7 @@ import {
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
+import { MCP_CALL_SIZE_HINT } from "../tools/McpCallTool.js";
 import type { RiskyActionCategory } from "@repo/shared-types";
 
 const READ_ONLY_RUN_MODES = new Set<RunMode>(["ask", "review", "plan"]);
@@ -138,7 +139,9 @@ function resolveRegisteredToolCall(
   if (!parsedInput.success) {
     return reject(
       "invalid_tool_input",
-      `Input for tool "${definition.id}" does not match its registered schema.`,
+      definition.id === "mcp_call" && parsedInput.error.issues.some(issue => issue.message === MCP_CALL_SIZE_HINT)
+        ? MCP_CALL_SIZE_HINT
+        : `Input for tool "${definition.id}" does not match its registered schema.`,
     );
   }
   return {
