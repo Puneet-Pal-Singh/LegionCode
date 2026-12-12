@@ -82,7 +82,7 @@ export type LocalTurnServiceOptions = {
   providers: LocalProviderService;
   harnessSelection?: { environmentId: string; operations: LocalHarnessOperations };
   media?: LocalTurnMediaPort;
-  queuedInputs?: Pick<LocalPersistence["threadInputs"], "reserveQueuedStart" | "listAcceptedForTurn">;
+  queuedInputs?: Pick<LocalPersistence["threadInputs"], "reserveQueuedStart" | "listAcceptedForTurn" | "admitSideChat">;
   onResourcesReleased?(admission: TurnAdmission): Promise<void>;
   runtime?: {
     readonly configurationOptions: LocalTurnConfigurationOptions;
@@ -413,11 +413,16 @@ export class LocalTurnService {
       assertProviderSelection(await this.options.providers.getSelection(), selection);
       binding.assertCurrent();
       this.resources.assertAcceptingAdmission();
+      if (params.queuedSource && (!this.options.queuedInputs || "folderAnchor" in binding)) {
+        throw new AppServerOperationError(409, "conflict", "This workspace cannot move queued inputs.", "local_queue_source_unavailable", false);
+      }
       const { admission, newlyAdmitted } =
         await (queued ? this.options.queuedInputs!.reserveQueuedStart({ ...queued.scope, itemId: queued.item.itemId,
           expectedVersion: queued.command.expectedVersion, expectedRevision: queued.command.expectedThreadRevision,
           explicitStart: queued.explicitStart, expectedPredecessorTurnId: predecessorTurnId, candidate,
-          credentialAcquisition: credentialReference }) : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
+          credentialAcquisition: credentialReference })
+          : params.queuedSource ? this.options.queuedInputs!.admitSideChat(candidate, params.queuedSource, credentialReference)
+          : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
       published();
       if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
       return await this.confirmAdmission(admission, newlyAdmitted ? model : undefined);
@@ -456,6 +461,9 @@ export class LocalTurnService {
         }
         published();
         return await this.confirmAdmission(validated);
+      }
+      if (params.queuedSource && error instanceof ThreadInputConflictError) {
+        throw new AppServerOperationError(409, "conflict", "The original queued message changed or already started.", "local_queue_source_changed", false);
       }
       if (error instanceof LocalHarnessControlPlaneError) {
         if (error.code === "revision_conflict") throw localHarnessSelectionChanged();

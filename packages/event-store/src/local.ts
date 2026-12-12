@@ -111,6 +111,7 @@ export class LocalPersistence {
   readonly events: EventStore & { listAll(): Promise<readonly PlatformEvent[]> };
   readonly lifecycleEvents: LifecycleEventStore;
   readonly threadInputs: ThreadInputRepository & {
+    admitSideChat(...args: Parameters<LocalThreadInputRepository["admitSideChat"]>): Promise<ReturnType<LocalThreadInputRepository["admitSideChat"]>>;
     reserveQueuedStart(input: LocalQueuedInputStart): Promise<ReturnType<LocalThreadInputRepository["reserveQueuedStart"]>>;
     readForMedia: LocalThreadInputRepository["readForMedia"];
     listAcceptedForTurn: LocalThreadInputRepository["listAcceptedForTurn"];
@@ -257,6 +258,7 @@ export class LocalPersistence {
       this.inputQueue = inputs;
       this.readThreadUserHistory = async (input) => this.guardStorage(() => readLocalThreadUserHistory(this.database, admissions, inputs, input));
       this.threadInputs = {
+        admitSideChat: (...args) => this.guardThreadInputStorage(() => inputs.admitSideChat(...args)),
         enqueue: (input) => this.guardThreadInputStorage(() => inputs.enqueue(input)),
         list: (input) => this.guardThreadInputStorage(() => inputs.list(input)),
         getById: (input) => this.guardThreadInputStorage(() => inputs.getById(input)),

@@ -225,6 +225,7 @@ export function assertLocalAppServerRequestBudget(request: AppServerRequest, ser
 export const LocalTurnStartParamsSchema = z.object({
   workspaceId: WorkspaceIdSchema,
   threadId: ThreadIdSchema,
+  queuedSource: RemoveThreadInputCommandSchema.pick({ threadId: true, itemId: true, expectedVersion: true }).optional(),
   clientRequestId: EventIdempotencyKeySchema,
   prompt: z.string().max(24_000),
   images: z.array(ThreadInputImageSchema).max(MAX_LOCAL_APP_SERVER_IMAGES).optional(),
