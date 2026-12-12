@@ -1,4 +1,5 @@
 import type { AppServerClient } from "@legioncode/sdk";
+import { samePollSnapshot } from "./samePollSnapshot";
 import type { LocalWorkspaceProjectsResponse, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -27,7 +28,7 @@ export function useDesktopProjectNavigation(input: {
     try {
       const result = await input.client.listLocalWorkspaceProjects();
       if (id !== request.current || context.current.client !== input.client || !context.current.enabled) return;
-      setNavigation(result);
+      setNavigation((current) => samePollSnapshot(current, result) ? current : result);
       setStatus("ready");
     } catch {
       if (id !== request.current || context.current.client !== input.client || !context.current.enabled) return;

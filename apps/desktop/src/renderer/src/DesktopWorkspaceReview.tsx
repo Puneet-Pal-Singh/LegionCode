@@ -1,5 +1,6 @@
 import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import { ReviewPatchCache } from "@legioncode/client-ui";
+import { samePollSnapshot } from "./samePollSnapshot";
 import type { WorkspaceId } from "@repo/platform-protocol";
 import type { DiffContent, GitStatusReady } from "@repo/shared-types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -44,7 +45,7 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls, com
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<WorkspaceRead | null>(null);
   const [fileRead, setFileRead] = useState<FileRead | null>(null);
-  const statusFingerprint = useRef<string | undefined>(undefined);
+  const lastStatus = useRef<GitStatusReady | undefined>(undefined);
   const patches = useMemo(() => new ReviewPatchCache<{ read: FileRead; fetchedAt: number }>(),
     [client, workspaceId, comparisonRef]);
   const pendingPatchReads = useRef(0);
@@ -75,16 +76,15 @@ function LiveWorkspaceReview({ client, workspaceId, controls, scopeControls, com
         const status = await client.getGitStatus({ workspaceId, comparison, comparisonRef }, controller.signal);
         if (!status.gitAvailable) throw new Error("Workspace is not a Git repository.");
         if (!active) return;
-        const fingerprint = JSON.stringify(status);
-        if (statusFingerprint.current === fingerprint) return;
-        statusFingerprint.current = fingerprint;
+        if (samePollSnapshot(lastStatus.current, status)) return;
+        lastStatus.current = status;
         patches.clear();
         setResult({ git: status });
       } catch (error) {
         if (!active) return;
         const serverCode = error instanceof AppServerClientError ? error.serverCode : undefined;
-        if (serverCode === "workspace_git_busy" && statusFingerprint.current !== undefined) return;
-        statusFingerprint.current = undefined;
+        if (serverCode === "workspace_git_busy" && lastStatus.current !== undefined) return;
+        lastStatus.current = undefined;
         patches.clear();
         const noBase = serverCode === "workspace_git_no_base";
         setResult({ error: noBase ? "No base branch found. Use Uncommitted to review this checkout."
