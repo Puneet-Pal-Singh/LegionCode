@@ -308,6 +308,12 @@ export function createLocalNativeRuntime(
         },
         async createKernelPorts(admission, bound, signal, execution) {
           signal.throwIfAborted();
+          // A server can be disabled or a tab can navigate after the composer
+          // checks its references. Never silently run a different task.
+          if (configuration.mcpTools?.length && !execution?.tools["mcp_call"]) {
+            throw new RuntimeKernelError("tool_policy_denied",
+              "An attached MCP tool is unavailable. Remove it or attach it again before retrying.");
+          }
           const credentialReference = await readLocalNativeCredentialReference(options.persistence.turnAdmissions, admission);
           signal.throwIfAborted();
           await resolvePolicy();
