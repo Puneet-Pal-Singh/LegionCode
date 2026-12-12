@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
+import { WorkspacePluginDirectory } from "./WorkspacePluginDirectory";
 import { PluginServers } from "./PluginServers";
 
 type Result = Awaited<ReturnType<AppServerClient["workspaceSkills"]>>;
@@ -68,11 +69,11 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
     } finally { wait(false); }
   }
 
-  async function inspect() {
+  async function inspect(definition = body) {
     wait(true);
     fail("");
     try {
-      const input = mode === "import" ? unpack(body) : {
+      const input = mode === "import" || !mode ? unpack(definition) : {
         text: JSON.stringify({ name, [mode === "command" ? "commands" : "skills"]:
           [{ name, description, body, agent: agent || undefined }] }),
         servers: undefined,
@@ -89,6 +90,11 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
   return <fieldset disabled={busy || reading} className="ui-surface-section min-w-0 space-y-3 p-4">
     <legend className="px-1 font-medium">Workspace plugins</legend>
     {!mode && <>
+      <WorkspacePluginDirectory installed={installed.map(item => item.id)} choose={definition => {
+        edit("import");
+        write(definition);
+        void inspect(definition);
+      }} />
       {installed.map(item => <div key={item.id} className="flex items-center justify-between gap-3">
         <div className="min-w-0 break-all">{item.id}
           <p className="text-xs text-zinc-400">{item.names.join(" · ")}</p>
