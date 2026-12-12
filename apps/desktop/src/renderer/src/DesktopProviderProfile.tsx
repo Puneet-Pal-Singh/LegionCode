@@ -1,5 +1,6 @@
 import { FolderOpen, Plus, RefreshCw, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import type { DesktopCodexSignInStatus } from "../../shared/desktop-api";
 import { discoveryVariablePattern } from "../../shared/local-provider-profile";
 import type {
   CatalogKind,
@@ -82,8 +83,7 @@ export function DesktopProviderProfile({
   instanceId?: string;
 }) {
   const state = useLocalProfile(kind);
-  const [account, setAccount] = useState("Checking sign-in…");
-  const [revision, setRevision] = useState(0);
+  const [account, setAccount] = useState<DesktopCodexSignInStatus["state"] | "checking">("checking");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [preparation, setPreparation] = useState("");
@@ -97,32 +97,22 @@ export function DesktopProviderProfile({
   const codex = kind === "codex";
 
   useEffect(() => {
-    if (!codex) return;
+    if (!codex || !prefs || state?.loading) return;
     let current = true;
-    setAccount("Checking sign-in…");
+    setAccount("checking");
     void window.desktop
       .credential({ operation: "codex-sign-in-status" })
       .then((result) => {
         if (!current) return;
-        const status =
-          "codexSignIn" in result ? result.codexSignIn.state : "unavailable";
-        setAccount(
-          {
-            chatgpt: "Signed in with ChatGPT",
-            api_key: "Signed in with an API key",
-            signed_out: "Signed out",
-            not_found: "CLI not found",
-            unavailable: "Sign-in unavailable",
-          }[status],
-        );
+        setAccount("codexSignIn" in result ? result.codexSignIn.state : "unavailable");
       })
       .catch(() => {
-        if (current) setAccount("Sign-in unavailable");
+        if (current) setAccount("unavailable");
       });
     return () => {
       current = false;
     };
-  }, [codex, revision, prefs?.home, prefs?.shadow, prefs?.binary]);
+  }, [codex, prefs, state?.loading, state?.checkedAt]);
 
   async function command(action: ProfileCommand) {
     setBusy(true);
@@ -153,11 +143,15 @@ export function DesktopProviderProfile({
       </p>
     );
   const rows = catalog?.models ?? [];
-  const signInLabel =
-    catalog?.account && account === "Checking sign-in…"
-      ? "Signed in with ChatGPT"
-      : account;
-  const signedIn = account.startsWith("Signed in") || Boolean(catalog?.account);
+  const signInLabel = {
+    checking: "Checking sign-in…",
+    chatgpt: "Signed in with ChatGPT",
+    api_key: "Signed in with an API key",
+    signed_out: "Signed out",
+    not_found: "CLI not found",
+    unavailable: "Sign-in unavailable",
+  }[account];
+  const signedIn = account === "chatgpt" || account === "api_key";
   return (
     <div className="local-provider-profile">
       <div className="lp-status">
@@ -167,7 +161,7 @@ export function DesktopProviderProfile({
             {!prefs.enabled
               ? "Disabled"
               : codex
-                ? catalog?.account?.plan
+                ? signedIn && catalog?.account?.plan
                   ? `${signInLabel} · ${catalog.account.plan}`
                   : signInLabel
                 : catalog?.error
@@ -183,18 +177,15 @@ export function DesktopProviderProfile({
           className="lp-button"
           aria-label="Refresh account and models"
           disabled={state.loading || busy}
-          onClick={() => {
-            void refreshProfile(kind, true);
-            setRevision((v) => v + 1);
-          }}
+          onClick={() => void refreshProfile(kind, true)}
         >
           <RefreshCw size={14} />
           Refresh
         </button>
       </div>
-      {catalog?.error && (
+      {(state.error || catalog?.error) && (
         <p role="alert" className="lp-feedback">
-          {catalog.error}
+          {state.error ?? catalog?.error}
         </p>
       )}
       {error && (
@@ -204,14 +195,12 @@ export function DesktopProviderProfile({
       )}
       <fieldset disabled={busy}>
         {codex && (
-          <Row label="Account" hint={catalog?.account?.label ?? account}>
+          <Row label="CLI account" hint={signedIn ? catalog?.account?.label : undefined}>
             <button
               type="button"
               className="lp-button"
-              onClick={async () => {
-                await command({ action: "login" });
-                setRevision((n) => n + 1);
-              }}
+              disabled={state.loading || account === "checking"}
+              onClick={() => void command({ action: "login" })}
             >
               {signedIn ? "Change account" : "Sign in"}
             </button>
@@ -219,10 +208,8 @@ export function DesktopProviderProfile({
               <button
                 type="button"
                 className="lp-button"
-                onClick={async () => {
-                  await command({ action: "logout" });
-                  setRevision((n) => n + 1);
-                }}
+                disabled={state.loading || account === "checking"}
+                onClick={() => void command({ action: "logout" })}
               >
                 Sign out
               </button>

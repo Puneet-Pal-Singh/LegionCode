@@ -146,7 +146,7 @@ export function DesktopSettingsDialog({
           loadInstalledHarnesses={loadInstalledHarnesses}
           localCodex={build.platform === "darwin" ? {
             connectionId: LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
-            binary: profiles.codex?.profile?.prefs.binary || "~/.local/bin/codex",
+            binary: profiles.codex?.profile?.binaryPath ?? (profiles.codex?.profile?.prefs.binary || "codex"),
             signIn: async () => { await changeProfile("codex", { action: "login" }); },
             verify: async () => {
               const result = await window.desktop.credential({ operation: "codex-sign-in-status" });

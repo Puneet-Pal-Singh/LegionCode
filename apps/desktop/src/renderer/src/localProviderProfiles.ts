@@ -63,6 +63,8 @@ export function refreshProfile(
       if (generation === generations[kind])
         update(kind, {
           loading: false,
+          catalog: undefined,
+          checkedAt: undefined,
           error: "Could not read local provider settings.",
         });
     })
