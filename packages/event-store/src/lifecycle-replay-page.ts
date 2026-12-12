@@ -3,6 +3,7 @@ import { EventStoreError, LifecycleReplayEventTooLargeError } from "./errors.js"
 import type { ReplayLifecycleEventsInput, ReplayLifecycleEventsResult } from "./lifecycle-types.js";
 
 const MIN_PAGE_BYTES = appServerJsonByteLength({ events: [], nextSequence: null });
+const FRAME_WITHOUT_CURSOR_BYTES = MIN_PAGE_BYTES - "null".length;
 
 /** One exact encoded-result budget shared by persistent and in-memory replay.
  * A rejected event is never appended or consumed as the returned cursor. */
@@ -33,7 +34,9 @@ export class LifecycleReplayPage {
     }
     if (this.maxBytes !== undefined) {
       const encodedByteLength = appServerJsonByteLength(event);
-      const frameBytes = appServerJsonByteLength({ events: [], nextSequence: event.sequence });
+      // The checked sequence is a positive integer. Its decimal digits are
+      // the only variable bytes in the otherwise constant JSON frame.
+      const frameBytes = FRAME_WITHOUT_CURSOR_BYTES + String(event.sequence).length;
       const commaBytes = this.events.length > 0 ? 1 : 0;
       if (frameBytes + this.eventBytes + commaBytes + encodedByteLength > this.maxBytes) {
         if (this.events.length === 0) {
