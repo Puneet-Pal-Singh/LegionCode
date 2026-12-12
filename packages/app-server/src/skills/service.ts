@@ -94,7 +94,7 @@ export class LocalSkills {
             this.cache = undefined;
             throw error;
           });
-          if (!current || current.entry.name !== name || location.userInvocable !== current.entry.userInvocable || location.implicit !== current.entry.implicit) {
+          if (!current || current.entry.name !== name || location.agent !== current.entry.agent || location.userInvocable !== current.entry.userInvocable || location.implicit !== current.entry.implicit) {
             this.cache = undefined;
             throw new Error("Skill changed during use");
           }

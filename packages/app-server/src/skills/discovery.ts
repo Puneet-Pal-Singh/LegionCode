@@ -1,3 +1,4 @@
+import { commandName } from "./commands.js";
 import { homedir } from "node:os";
 import { parseDocument } from "yaml";
 import { z } from "zod";
@@ -12,11 +13,19 @@ const roots = [
   [".codex/skills", "Codex"],
   [".codex/skills/.system", "System"],
   [".config/opencode/skills", "OpenCode config"],
+  [".legioncode/commands", "LegionCode"],
+  [".agents/commands", "Agents"],
+  [".claude/commands", "Claude"],
+  [".opencode/commands", "OpenCode"],
+  [".codex/prompts", "Codex"],
+  [".config/opencode/commands", "OpenCode config"],
 ] as const;
 
 const header = z.object({
-  name: SkillName,
-  description: z.string().trim().min(1).max(1024),
+  agent: z.enum(["plan", "build"]).optional(),
+  "argument-hint": z.string().optional(),
+  name: SkillName.optional(),
+  description: z.string().trim().min(1).max(1024).optional(),
   "user-invocable": z.boolean().optional(),
   "disable-model-invocation": z.boolean().optional(),
 });
@@ -58,12 +67,15 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
   if (page.truncated || md?.kind !== "file" || md.bytes > 65536) return;
   const content = (await read(directory + "/" + file, 65536)).replaceAll("\r\n", "\n");
   const match = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(content);
-  if (!match) return;
-  const data = header.parse(yaml(match[1]!));
-  const body = content.slice(match[0].length).trim();
+  const command = /^(?:\.config\/opencode|\.[a-z]+)\/(commands|prompts)(?:\/|$)/.test(directory);
+  if (!match && (!command || content.startsWith("---"))) return;
+  const data = header.parse(match ? yaml(match[1]!) : {});
+  if (!command && (!data.name || !data.description)) return;
+  const name = command ? commandName(data.name ?? file.replace(/\.md$/i, "")) : data.name!;
+  const body = content.slice(match?.[0].length ?? 0).trim();
   if (!body) return;
   let displayName: string | undefined;
-  let implicit = !data["disable-model-invocation"];
+  let implicit = !command && !data["disable-model-invocation"];
   const agents = page.entries.find(e => e.name === "agents");
   if (file === "SKILL.md" && agents) {
     if (agents.kind !== "directory") return;
@@ -78,9 +90,10 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
     }
   }
   const entry: SkillEntry = {
-    directory, file, scope, source, implicit, name: data.name, displayName: displayName && redactHome(displayName),
+    directory, file, scope, source, implicit, name, agent: data.agent,
+    argumentHint: data["argument-hint"] && redactHome(data["argument-hint"].slice(0, 160)), displayName: displayName && redactHome(displayName),
     userInvocable: data["user-invocable"] !== false,
-    description: redactHome(data.description.replace(/\s+/g, " ")),
+    description: redactHome((data.description ?? "Custom command").replace(/\s+/g, " ")),
   };
   return { entry, body };
 }
