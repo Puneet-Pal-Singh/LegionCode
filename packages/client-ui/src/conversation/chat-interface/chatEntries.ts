@@ -46,8 +46,8 @@ function indexTranscript(
   type ConversationTurn = (typeof conversationTurns)[number];
   const workflowAnchorByTurnId = new Map<string, ConversationTurn>();
   const rootPromptByTurnId = new Map<string, string>();
-  const assistantsByTurnId = new Map<string, Message[]>();
-  const repeated = new Set<string>();
+  const firstByTurnId = new Map<string, ConversationTurn>();
+  const repeated = new Map<string, Message[]>();
   for (const turn of conversationTurns) {
     if (!turn.turnId) continue;
     const bounds = boundsByTurnId.get(turn.turnId);
@@ -65,16 +65,18 @@ function indexTranscript(
     } else if (!workflowAnchorByTurnId.has(turn.turnId)) {
       workflowAnchorByTurnId.set(turn.turnId, turn);
     }
-    const assistants = assistantsByTurnId.get(turn.turnId);
-    if (assistants) {
-      repeated.add(turn.turnId);
-      assistants.push(...(turn.assistantMessages ?? []));
+    const first = firstByTurnId.get(turn.turnId);
+    if (!first) {
+      firstByTurnId.set(turn.turnId, turn);
     } else {
-      assistantsByTurnId.set(turn.turnId, [...(turn.assistantMessages ?? [])]);
+      const assistants = repeated.get(turn.turnId) ?? [...(first.assistantMessages ?? [])];
+      if (turn.assistantMessages) assistants.push(...turn.assistantMessages);
+      repeated.set(turn.turnId, assistants);
     }
   }
   return { canonicalBoundsByTurnId, bounded, boundsByTurnId, workflowAnchorByTurnId,
-    rootPromptByTurnId, assistantsByTurnId, repeated,
+    rootPromptByTurnId, firstByTurnId, repeated,
+    plainRows: new WeakMap<ConversationTurn, ChatInterfaceEntry[]>(),
     rows: new WeakMap<LifecycleProjection, ChatInterfaceEntry[]>() };
 }
 
@@ -90,7 +92,7 @@ export function buildChatEntries(
     indexes.set(conversationTurns, index);
   }
   const { bounded, boundsByTurnId, workflowAnchorByTurnId, rootPromptByTurnId,
-    assistantsByTurnId, repeated, rows } = index;
+    firstByTurnId, repeated, plainRows, rows } = index;
   const entries: ChatInterfaceEntry[] = [];
   const emittedWorkflowTurnIds = new Set<string>();
   let hasBranches = false;
@@ -114,7 +116,7 @@ export function buildChatEntries(
     // boundaries always take the full ordered pass below.
     const reusable = projection && turnId && projection.turnId === turnId &&
       !repeated.has(turnId) && !conversationTurn.steer ? projection : null;
-    const cached = reusable && rows.get(reusable);
+    const cached = !projection ? plainRows.get(conversationTurn) : reusable && rows.get(reusable);
     if (cached) {
       if (hasWorkflow && turnId) emittedWorkflowTurnIds.add(turnId);
       if (entriesByTurn) entriesByTurn.set(conversationTurn, cached);
@@ -152,7 +154,7 @@ export function buildChatEntries(
       !emittedWorkflowTurnIds.has(turnId)
     ) {
       const assistantMessage = representativeAssistant(
-        assistantsByTurnId.get(turnId) ?? [],
+        repeated.get(turnId) ?? conversationTurn.assistantMessages ?? [],
       );
       turnEntries.push({
         kind: "workflow",
@@ -174,6 +176,7 @@ export function buildChatEntries(
       }
     }
     if (reusable) rows.set(reusable, turnEntries);
+    else if (!projection) plainRows.set(conversationTurn, turnEntries);
     if (entriesByTurn) entriesByTurn.set(conversationTurn, turnEntries);
     else entries.push(...turnEntries);
   }
@@ -189,7 +192,7 @@ export function buildChatEntries(
   const continuationEntriesByPromptId = new Map<string, ChatInterfaceEntry[]>();
   const latestContinuationByPromptId = new Map<string, LifecycleProjection>();
   const revisedPromptIds = findRevisedPromptIds(
-    conversationTurns,
+    firstByTurnId,
     projectionsByTurnId,
     boundsByTurnId,
     bounded,
@@ -206,9 +209,7 @@ export function buildChatEntries(
     continuationEntriesByPromptId.set(projection.originalPromptId, continuation);
     latestContinuationByPromptId.set(projection.originalPromptId, projection);
   }
-  const activeTurnHasTranscript = conversationTurns.some(
-    (turn) => turn.turnId === activeTurnId,
-  );
+  const activeTurnHasTranscript = activeTurnId && firstByTurnId.has(activeTurnId);
   if (
     activeProjection?.continuationOfTurnId &&
     activeProjection.originalPromptId &&
@@ -380,7 +381,7 @@ function groupWorkflowContinuations(
 }
 
 function findRevisedPromptIds(
-  conversationTurns: ReturnType<typeof buildConversationTurns<Message>>,
+  firstByTurnId: ReadonlyMap<string, Transcript[number]>,
   projectionsByTurnId: Readonly<Record<string, LifecycleProjection>>,
   boundsByTurnId: ReadonlyMap<string, CanonicalConversationTurnBounds>,
   bounded: boolean,
@@ -390,7 +391,7 @@ function findRevisedPromptIds(
     if (!projection.revisionOfTurnId) continue;
     const promptId = findLogicalPromptId(
       projection.revisionOfTurnId,
-      conversationTurns,
+      firstByTurnId,
       projectionsByTurnId,
       boundsByTurnId,
       bounded,
@@ -402,7 +403,7 @@ function findRevisedPromptIds(
 
 function findLogicalPromptId(
   initialTurnId: string,
-  conversationTurns: ReturnType<typeof buildConversationTurns<Message>>,
+  firstByTurnId: ReadonlyMap<string, Transcript[number]>,
   projectionsByTurnId: Readonly<Record<string, LifecycleProjection>>,
   boundsByTurnId: ReadonlyMap<string, CanonicalConversationTurnBounds>,
   bounded: boolean,
@@ -423,9 +424,7 @@ function findLogicalPromptId(
       currentTurnId = targetProjection.revisionOfTurnId;
       continue;
     }
-    const turn = conversationTurns.find(
-      (candidate) => candidate.turnId === currentTurnId,
-    );
+    const turn = firstByTurnId.get(currentTurnId);
     return boundsByTurnId.get(currentTurnId)?.rootUserMessageId ??
       (bounded ? null : turn?.userMessage?.id ?? null);
   }
