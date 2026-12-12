@@ -223,7 +223,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                     <textarea
                       ref={editInputRef}
                       aria-label="Edit queued follow-up"
-                      disabled={mutationsDisabled}
+                      readOnly={mutationsDisabled || !canEditOrRemove}
                       className="ui-input min-h-9 min-w-0 flex-1 resize-y p-2 text-sm outline-none"
                       value={editing.draft}
                       maxLength={100000}
@@ -232,6 +232,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                         if (event.key !== "Escape" && (event.key !== "Enter" || event.shiftKey)) return;
                         event.preventDefault();
                         event.stopPropagation();
+                        if (pendingRef.current?.kind === "save") return;
                         if (event.key === "Escape") cancelEdit();
                         else if (!event.repeat) saveEdit();
                       }}
@@ -245,6 +246,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                     <button
                       type="button"
                       className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400"
+                      disabled={pending?.kind === "save"}
                       onClick={cancelEdit}
                     >
                       Cancel
@@ -338,8 +340,9 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
                             void mutate("model", item.itemId, () => props.onUseSelectedModel!(item)) : undefined}
                           onOpenSideChat={props.onOpenSideChat ? () =>
                             void runAction("side", item.itemId, () => props.onOpenSideChat!(item)) : undefined}
+                          editDisabled={Boolean(editing)}
                           onEdit={() => {
-                            if (!scope || scopeRef.current !== scope || pendingRef.current) return;
+                            if (editRef.current || !scope || scopeRef.current !== scope || pendingRef.current) return;
                             const next = { scope, itemId: item.itemId, version: item.version, draft: item.text };
                             editRef.current = next;
                             setEdit(next);
