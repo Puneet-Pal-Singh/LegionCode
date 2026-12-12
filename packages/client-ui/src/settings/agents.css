@@ -74,7 +74,8 @@
   overflow-wrap: anywhere;
 }
 .lc-agent-option > svg { flex: none; color: var(--lc-color-text-secondary); }
-.lc-agent-option > span { flex: 1; min-width: 0; }
+.lc-agent-option > span[aria-hidden] { flex: none; }
+.lc-agent-option > span:not([aria-hidden]) { flex: 1; min-width: 0; }
 .lc-agent-option strong { font-size: 1.05rem; font-weight: 550; }
 .lc-agent-option small { display: block; color: var(--lc-color-text-secondary); font-size: .95rem; margin-top: .25rem; }
 button.lc-agent-option:not(:disabled):hover { background: var(--lc-color-surface-elevated); }
