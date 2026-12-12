@@ -8,24 +8,36 @@ export function mergeLifecycleProjections(
   observed: ProjectionMap,
   active: LifecycleProjection | null,
 ): ProjectionMap {
+  // Only reconcile overlapping snapshots. History pages normally add a
+  // handful of turns to a much larger set of already settled turns.
+  const merged: Record<string, LifecycleProjection> = {};
   const observedIds = Object.keys(observed);
-  // While streaming, the active turn is usually the only one with another
-  // candidate. Keep prior snapshots intact and reconcile just that turn.
-  const merged: Record<string, LifecycleProjection> = observedIds.length ? {} : { ...replayed };
-  if (!observedIds.length) {
-    for (const id in merged) {
-      const snapshot = merged[id];
-      if (id !== active?.turnId && snapshot?.recovery && snapshot.activeThinking) {
-        merged[id] = applyConversationLifecycleRecovery(snapshot, snapshot.recovery);
-      }
+  for (const id of observedIds) reconcile(id);
+  for (const id of Object.keys(replayed)) {
+    if (observedIds.length && Object.hasOwn(observed, id)) continue;
+    if (id === active?.turnId) {
+      reconcile(id);
+      continue;
     }
+    const snapshot = replayed[id]!;
+    if (snapshot.recovery && observedIds.length) {
+      reconcile(id);
+      continue;
+    }
+    merged[id] = snapshot.recovery && snapshot.activeThinking
+      ? applyConversationLifecycleRecovery(snapshot, snapshot.recovery)
+      : snapshot;
   }
-  const turnIds = observedIds.length
-    ? new Set([...observedIds, ...Object.keys(replayed), ...(active ? [active.turnId] : [])])
-    : active ? [active.turnId] : [];
+  if (active && !Object.hasOwn(merged, active.turnId)) reconcile(active.turnId);
+  return merged;
 
-  for (const turnId of turnIds) {
+  function reconcile(turnId: string) {
     const activeProjection = active?.turnId === turnId ? active : undefined;
+    const only = activeProjection ?? observed[turnId];
+    if (only && !replayed[turnId] && (!activeProjection || !observed[turnId]) && !only.recovery) {
+      merged[turnId] = only;
+      return;
+    }
     const snapshots = [
       observed[turnId],
       replayed[turnId],
@@ -63,8 +75,6 @@ export function mergeLifecycleProjections(
     }
     merged[turnId] = projection;
   }
-
-  return merged;
 }
 
 function isProjectionNewer(
