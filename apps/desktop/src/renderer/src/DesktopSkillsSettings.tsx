@@ -1,3 +1,4 @@
+import { SkillInstaller } from "./SkillInstaller";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SettingsSwitch } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
@@ -29,13 +30,17 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
     setError("");
     try {
       const next = await client.workspaceSkills(params);
-      if (revision.current !== id) return;
+      if (revision.current !== id) return false;
       setResult(next);
       setPreview(params.action === "preview" ? params.name : "");
+      return true;
     } catch {
       if (revision.current === id) setError(params.action === "set"
         ? "Could not save this change. Reload to check the current setting."
+        : params.action === "install" || params.action === "remove"
+          ? "Could not change the plugin. Reload and check name conflicts or workspace limits."
         : "Could not read skills. Check workspace access and try again.");
+      return false;
     } finally {
       if (revision.current === id) setBusy(false);
     }
@@ -64,6 +69,9 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
           Desktop also reads .legioncode/skills, .claude/skills, .opencode/skills and .codex/skills,
           plus ~/.config/opencode/skills and ~/.codex/skills/.system. Switches apply to this workspace.</p>
       </details>
+      <SkillInstaller client={client} workspaceId={workspaceId} grantedAt={grantedAt}
+        installed={result?.installed ?? []} busy={busy}
+        change={operation => request({ ...operation, workspaceId, grantedAt })} />
       <div className="flex gap-3">
         <input type="search" aria-label="Search skills" placeholder="Search skills or sources"
           className="min-w-0 flex-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2"
@@ -89,7 +97,7 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
                 <SettingsSwitch checked={skill.enabled} disabled={busy} label={"Enable " + skill.name}
                   onCheckedChange={enabled => void request({ ...target, action: "set", enabled })} />
               </div>
-              <p className="text-xs text-zinc-400">{skill.displayName && skill.displayName + " · "}{skill.scope} · {skill.source}{skill.agent && " · " + skill.agent}
+              <p className="text-xs text-zinc-400">{skill.displayName && skill.displayName + " · "}{skill.scope} · {skill.source} {skill.plugin}{skill.agent && " · " + skill.agent}
                 {skill.userInvocable === false ? (skill.implicit ? " · Automatic only" : " · Invocation blocked")
                   : !skill.implicit && " · Explicit only"}
                 {skill.shadowed && " · Overrides " + skill.shadowed + " duplicate(s)"}</p>

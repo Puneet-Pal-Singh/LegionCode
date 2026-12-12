@@ -28,7 +28,7 @@ interface Props {
 }
 
 export function McpImport({ existing, busy, cancel, save, initialSource }: Props) {
-  const [review, setReview] = useState<ReturnType<typeof importMcp>>(() => {
+  const [review, setReview] = useState<ReturnType<typeof importMcp> | undefined>(() => {
     if (!initialSource) return;
     try { return importMcp(initialSource, existing); }
     catch { return { choices: [], skipped: [{ name: "Plugin", reason: "Invalid MCP proposal" }], overrides: false }; }
