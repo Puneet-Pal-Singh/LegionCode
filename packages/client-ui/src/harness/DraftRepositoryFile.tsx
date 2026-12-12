@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import { harnessControlClass } from "./HarnessConnectionSetup.js";
 import { readDevicePreferences } from "../settings/devicePreferences.js";
@@ -18,6 +18,11 @@ export function DraftRepositoryFile({ reader, remaining, disabled, onInsert }: {
   const [ref, setRef] = useState("");
   const [path, setPath] = useState("");
   const [pending, setPending] = useState(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [error, setError] = useState("");
   const repository = selected ? repositories?.[Number(selected)] : undefined;
 
@@ -46,6 +51,8 @@ export function DraftRepositoryFile({ reader, remaining, disabled, onInsert }: {
     try {
       const { owner, name: repo } = repository;
       const { contents } = await reader.getRepositoryContents({ owner, repo, path: file, ref: revision });
+      // Review or send can close the picker while GitHub is still reading.
+      if (!active.current) return;
       if (Array.isArray(contents) || contents.type !== "file" || contents.path !== file ||
           contents.encoding !== "base64" || !contents.content || contents.size > 128_000)
         throw new Error("Unsupported file");
