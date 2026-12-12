@@ -673,16 +673,20 @@ export class RuntimeKernel {
       toolCallCount += 1
     ) {
       prepared.executionSignal.throwIfAborted();
-      const effectiveContext = await refreshContext();
+      let dispatchedContext = await refreshContext();
       const providerInput = {
         run,
         runAttemptId,
         turn,
         workspace,
-        context: effectiveContext,
+        context: dispatchedContext,
         toolResults,
         signal: prepared.executionSignal,
-        refreshContext,
+        refreshContext: async () => {
+          // A staged follow-up may add images just before provider dispatch.
+          dispatchedContext = await refreshContext();
+          return dispatchedContext;
+        },
         onThreadInputsApplied: async (inputs: readonly import("./types.js").AppliedThreadInput[]) => {
           for (const input of inputs) {
             await prepared.lifecycle.applyThreadInput({
@@ -718,15 +722,15 @@ export class RuntimeKernel {
           );
         }
         await lifecycle.updateUsage(step.usage);
-        const latestContext =
-          this.activeContexts.get(turn.id) ?? effectiveContext;
-        const providerBudget = reconcileProviderContextBudget(
-          latestContext.budgetSnapshot,
-          step.usage,
-        );
+        // Manual compaction can replace the live context during a provider
+        // request. Its older token count still belongs in usage, but must not
+        // overwrite the compacted budget or the retained image estimate.
+        const providerBudget = this.activeContexts.get(turn.id) === dispatchedContext
+          ? reconcileProviderContextBudget(dispatchedContext.budgetSnapshot, step.usage)
+          : undefined;
         if (providerBudget) {
           const measuredContext = {
-            ...latestContext,
+            ...dispatchedContext,
             budgetSnapshot: providerBudget,
           };
           this.activeContexts.set(turn.id, measuredContext);
