@@ -11,12 +11,14 @@ const world = 1005;
 export class WebMcpDocument {
   private current?: WebMcpPage;
   private lifetime = new AbortController();
-  private busy = false;
+  private running?: Promise<unknown>;
+  private scanning?: Promise<WebMcpPage | undefined>;
   private documentStart = 0;
   constructor(private readonly contents: WebContents) {}
 
   clear() {
     this.current = undefined;
+    this.scanning = undefined;
     this.lifetime.abort();
     this.lifetime = new AbortController();
   }
@@ -53,9 +55,15 @@ export class WebMcpDocument {
     };
     signal.addEventListener("abort", abort, { once: true });
     try {
-      const result: unknown = await Promise.race([
-        this.contents.executeJavaScriptInIsolatedWorld(world, [{ code }]), cancelled,
-      ]);
+      const execution = this.contents.executeJavaScriptInIsolatedWorld(world, [{ code }]);
+      if (call) {
+        // Stop may finish before a website acknowledges cancellation. Do
+        // not overlap it with another invocation on the same document.
+        this.running = execution;
+        const release = () => { if (this.running === execution) this.running = undefined; };
+        void execution.then(release, release);
+      }
+      const result: unknown = await Promise.race([execution, cancelled]);
       signal.throwIfAborted();
       return this.contents.isDestroyed() ? null : result;
     } finally {
@@ -64,7 +72,24 @@ export class WebMcpDocument {
   }
 
   async discover() {
-    if (this.busy) return this.snapshot;
+    if (this.running) return this.snapshot;
+    if (this.scanning) return this.scanning;
+    const lifetime = this.lifetime;
+    const scan = this.readCatalog();
+    this.scanning = scan;
+    try {
+      const result = await scan;
+      if (!result && lifetime === this.lifetime) this.clear();
+      return result;
+    } catch (error) {
+      if (lifetime === this.lifetime) this.clear();
+      throw error;
+    } finally {
+      if (this.scanning === scan) this.scanning = undefined;
+    }
+  }
+
+  private async readCatalog() {
     const { origin, hostname } = new URL(this.contents.getURL());
     if (origin.length > 300) return;
     const signal = AbortSignal.timeout(3000);
@@ -72,7 +97,7 @@ export class WebMcpDocument {
     if (!Array.isArray(discovery)) return;
     const [start, tools] = discovery;
     if (typeof start !== "number" || !Array.isArray(tools) || !tools.length) { this.clear(); return; }
-    if (start !== this.documentStart) this.clear();
+    if (start !== this.documentStart) this.current = undefined;
     this.documentStart = start;
     const prior = this.current;
     if (prior?.origin === origin && JSON.stringify(prior.tools) === JSON.stringify(tools)) return prior;
@@ -85,15 +110,10 @@ export class WebMcpDocument {
   async invoke(input: McpCall, revision: string, signal: AbortSignal) {
     const page = this.snapshot;
     const tool = page?.tools.find(t => t.name === input.tool);
-    if (this.busy || !page || page.name !== input.server || page.revision !== revision || !tool) return null;
-    this.busy = true;
-    try {
-      const result = await this.run(page.origin, {
-        ...tool, start: this.documentStart, input: input.arguments,
-      }, AbortSignal.any([signal, AbortSignal.timeout(30000)]));
-      return this.snapshot === page && typeof result === "string" ? result : null;
-    } finally {
-      this.busy = false;
-    }
+    if (this.running || this.scanning || !page || page.name !== input.server || page.revision !== revision || !tool) return null;
+    const result = await this.run(page.origin, {
+      ...tool, start: this.documentStart, input: input.arguments,
+    }, AbortSignal.any([signal, AbortSignal.timeout(30000)]));
+    return this.snapshot === page && typeof result === "string" ? result : null;
   }
 }
