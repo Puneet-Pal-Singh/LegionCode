@@ -178,6 +178,7 @@ function ScopedRightPanel({
       onClose={onClose}
       onResize={onResize}
       onSearchFiles={matchingFiles ? (query) => { setFileQuery(query); openFiles(); } : undefined}
+      onShow={onShow}
       onOpenBrowser={openBrowser}
       actions={{ browser: openBrowser, terminal: openTerminal, files: openFiles, changes: openChanges }}
     >
