@@ -14,6 +14,9 @@ export const contentItem = z.object({
 export type ContentItem = z.infer<typeof contentItem>;
 
 export const contentRequest = z.object({
+  scope: z.object({
+    workspaceId: z.string().max(256), providerId: z.string().max(256), agentId: z.literal("native"),
+  }).strict(),
   revision: z.string().uuid(),
   read: z.object({ item: contentItem, values: z.record(key, z.string().max(2048)) }).strict().optional(),
 }).strict();

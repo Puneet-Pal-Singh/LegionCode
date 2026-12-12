@@ -16,7 +16,7 @@ import {
   type ThreadId,
   type WorkspaceId,
 } from "@repo/platform-protocol";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   LocalTurnConfigurationSchema,
   type AppServerClient,
@@ -211,6 +211,10 @@ function ThreadComposer({
     providerReady,
   );
   const selectedRoute = pendingSelection ?? modelPicker.selection;
+  const mcpScope = useMemo(() => ({
+    workspaceId: workspaceId ?? "", providerId: selectedRoute?.providerId ?? "", agentId: "native" as const,
+  }), [workspaceId, selectedRoute?.providerId]);
+  const availableMcpTools = useCallback(() => loadMcpTools(mcpScope), [mcpScope]);
   const selectedModel = selectedRoute
     ? modelPicker.current?.models[selectedRoute.providerId]?.find(
         (model) => model.id === selectedRoute.modelId,
@@ -337,7 +341,7 @@ function ThreadComposer({
       if (delivery && (attached || contextAction)) {
         throw new Error("Send tool selections and context changes after the active turn finishes.");
       }
-      if (!pendingConfiguration) await validateAttachments(attached);
+      if (!pendingConfiguration) await validateAttachments(attached, mcpScope);
       const message = !prompt.trim() && attached?.length && !annotations.length && !images?.length
         ? "Use the attached MCP tools. Ask for any missing details before calling them." : prompt;
       const sent = desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + message : message, annotations);
@@ -391,7 +395,7 @@ function ThreadComposer({
       ) : null}
       {panel && <ComposerCommandDialog panel={panel} goal={goal} budget={contextBudget} usage={usage}
         onSetGoal={changeGoal} onClose={() => setPanel(undefined)} />}
-      {pickingTools && openPicker && <DesktopMcpPicker
+      {pickingTools && openPicker && <DesktopMcpPicker key={JSON.stringify(mcpScope)} scope={mcpScope}
         showContent={pickingTools === "content"}
         scanWeb={pickingTools === "web"}
         selection={attached}
@@ -409,7 +413,7 @@ function ThreadComposer({
       />}
       <ChatInputBar
         composerCommands={commands}
-        loadMcpTools={build && openPicker ? loadMcpTools : undefined}
+        loadMcpTools={build && openPicker ? availableMcpTools : undefined}
         onAttachMcpTool={build && openPicker ? ref => {
           if (attached?.some(t => t.revision === ref.revision && t.tool === ref.tool)) return;
           if (attached && attached.length >= 32) return setError("Remove a tool before attaching more than 32.");

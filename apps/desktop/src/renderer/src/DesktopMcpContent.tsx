@@ -3,7 +3,8 @@ import type { ContentItem, ContentRequest } from "../../shared/mcp-content";
 
 const action = "rounded-md bg-white/10 px-3 py-1.5 hover:bg-white/15 disabled:opacity-50";
 
-export function DesktopMcpContent({ servers, onInsert }: {
+export function DesktopMcpContent({ servers, onInsert, scope }: {
+  scope: ContentRequest["scope"];
   servers: { name: string; revision: string }[];
   onInsert: (context: string) => void;
 }) {
@@ -27,7 +28,7 @@ export function DesktopMcpContent({ servers, onInsert }: {
     setBusy(true);
     setError("");
     try {
-      const result = await window.desktop.mcpContent({ revision: server.revision, read });
+      const result = await window.desktop.mcpContent({ scope, revision: server.revision, read });
       if ("error" in result) setError(result.error);
       else if ("preview" in result) setPreview(result.preview);
       else {

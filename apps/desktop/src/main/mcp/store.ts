@@ -239,9 +239,9 @@ export class ServerStore {
   async content(input: unknown): Promise<ContentReply> {
     try {
       const request = contentRequest.parse(input);
-      const entry = this.enabled().find(s => s.revision === request.revision);
+      const entry = this.enabled().find(s => s.revision === request.revision && allowsMcp(s.access, request.scope));
       if (!entry) throw new McpProblem("Enable this server before browsing its content.");
-      return await this.use(entry, parent => this.pool.run(entry, "preview", parent, entry.authorize,
+      return await this.use(entry, parent => this.pool.run(entry, JSON.stringify(["preview", request.scope.workspaceId, request.scope.providerId]), parent, entry.authorize,
         (client, signal, redact) => browseContent(client, signal, redact, request.read)));
     } catch (error) {
       return { error: error instanceof McpProblem ? error.message :

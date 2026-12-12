@@ -2,7 +2,8 @@ import { DesktopMcpContent } from "./DesktopMcpContent";
 import { Globe, Plug, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { LocalTurnConfiguration } from "@legioncode/sdk";
-import type { Server } from "../../shared/mcp";
+import type { ContentRequest } from "../../shared/mcp-content";
+import { allowsMcp, type Server } from "../../shared/mcp";
 
 type Selection = LocalTurnConfiguration["mcpTools"];
 type Reference = NonNullable<Selection>[number];
@@ -12,33 +13,36 @@ const same = (a: Reference, b: Reference) =>
 const matches = (servers: Source[], ref: Reference) => servers.some(s =>
   s.name === ref.server && s.revision === ref.revision && s.tools.some(t => t.name === ref.tool));
 
-async function sources(discover = false) {
+type Scope = ContentRequest["scope"];
+
+async function sources(scope: Scope, discover = false, preview = false) {
   const [reply, pages] = await Promise.all([
     window.desktop.manageMcp({ action: "list" }), window.desktop.listWebMcp(discover),
   ]);
-  const servers: Source[] = "servers" in reply ? reply.servers.filter(server => server.enabled)
+  const servers: Source[] = "servers" in reply ? reply.servers.filter(server => (preview || reply.gatewayEnabled) && server.enabled && allowsMcp(server.access, scope))
     .map(({ name, revision, selected, tools }) => ({
       name, revision, tools: tools.filter(t => !selected || selected.includes(t.name)),
     })) : [];
-  return { servers: [...servers, ...pages], error: "error" in reply ? reply.error : "", count: pages.length };
+  return { servers: [...servers, ...pages], error: "error" in reply ? reply.error : !reply.gatewayEnabled && !preview ? "Turn on the MCP gateway in Settings to use installed tools." : "", count: pages.length };
 }
 
-export async function loadMcpTools() {
-  const { servers } = await sources();
+export async function loadMcpTools(scope: Scope) {
+  const { servers } = await sources(scope);
   return servers.flatMap(({ name, origin, tools, revision }) => tools.map(tool => ({
     server: name, revision, origin, tool: tool.name, description: tool.description,
   })));
 }
 
-export async function validateAttachments(selection: Selection) {
+export async function validateAttachments(selection: Selection, scope: Scope) {
   if (!selection?.length) return;
-  const { servers } = await sources();
+  const { servers } = await sources(scope);
   const stale = selection.find(ref => !matches(servers, ref));
   if (stale) throw new Error(stale.server + " / " + stale.tool + " changed or disconnected. Reattach it or remove it before sending.");
 }
 
 const action = "rounded-md px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-white/10 disabled:opacity-50";
 type Props = {
+  scope: Scope;
   selection: Selection;
   build: boolean;
   onChange: (selection: Selection) => void;
@@ -49,7 +53,7 @@ type Props = {
   onClose: () => void;
 };
 
-export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose, onInsert, showContent, scanWeb }: Props) {
+export function DesktopMcpPicker({ scope, selection, build, onChange, onManage, onClose, onInsert, showContent, scanWeb }: Props) {
   const [content, setContent] = useState(Boolean(showContent));
   const dialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState(selection);
@@ -68,7 +72,7 @@ export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose
   useEffect(() => {
     let active = true;
     setBusy(true);
-    void sources(request > 0).then(result => {
+    void sources(scope, request > 0 && !content, content).then(result => {
       if (!active) return;
       setCatalog(result.servers);
       setScanned(request > 0);
@@ -77,7 +81,7 @@ export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose
     }).catch(() => { if (active) setError("Unable to load tools. Reopen this picker to retry."); })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
-  }, [request]);
+  }, [request, scope, content]);
 
   const stale = selected?.filter(ref => !matches(catalog, ref)) ?? [];
   const search = query.trim().toLowerCase();
@@ -104,7 +108,7 @@ export function DesktopMcpPicker({ selection, build, onChange, onManage, onClose
             onClick={() => setContent(true)}>Prompts & resources</button>
         </div>
         {content ? busy ? <p className="p-4">Loading servers…</p> :
-          <DesktopMcpContent servers={catalog.filter(s => !s.origin)} onInsert={onInsert} /> : <>
+          <DesktopMcpContent scope={scope} servers={catalog.filter(s => !s.origin)} onInsert={onInsert} /> : <>
         <p className="px-4 pt-1 text-xs leading-5 text-zinc-400">
           {build ? "Pick tools to limit this message to your selection. Each call needs your approval."
             : "Switch to Build in the composer to attach tools. Plan has no MCP access."}

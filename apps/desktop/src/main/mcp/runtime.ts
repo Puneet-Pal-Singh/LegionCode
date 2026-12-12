@@ -22,8 +22,6 @@ type Response = z.infer<typeof response>;
 export function createMcpHost(store: ServerStore, send: (message: Response) => void, browser?: DesktopBrowserHost) {
   const active = new Map<string, AbortController>();
   async function execute(message: Request, signal: AbortSignal) {
-    if (!store.gatewayEnabled) return message.type === "mcp-catalog" ? [] : null;
-    signal = AbortSignal.any([signal, store.gatewaySignal]);
     signal.throwIfAborted();
     if (message.type === "mcp-catalog") {
       const selection = message.tools;
@@ -38,7 +36,7 @@ export function createMcpHost(store: ServerStore, send: (message: Response) => v
     const { input, revision } = message;
     const document = browser?.findWebMcp(revision);
     if (document) return document.invoke(input, revision, signal);
-    return store.call(message.scope, revision, input, signal);
+    return store.call(message.scope, revision, input, AbortSignal.any([signal, store.gatewaySignal]));
   }
   return {
     handle(value: unknown) {
