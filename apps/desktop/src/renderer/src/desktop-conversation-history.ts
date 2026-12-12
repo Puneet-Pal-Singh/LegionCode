@@ -33,7 +33,7 @@ export async function readDesktopHistoryWindow(
     JSON.stringify(continuation.turnIds) !== JSON.stringify(previous.window.turnIds))) {
     throw new Error("Saved message navigation no longer belongs to this history snapshot");
   }
-  const iterator = iterateLocalThreadHistory((params) => client.getThreadHistoryPage(params, signal), request, { signal });
+  const iterator = iterateLocalThreadHistory(client, request, { signal });
   try {
     const first = await iterator.next();
     if (!first.value) throw new Error("Saved history did not return a page");

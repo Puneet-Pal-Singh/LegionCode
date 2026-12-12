@@ -28,7 +28,6 @@ import {
   type LocalWorkspaceWorktreesResult,
   LocalTurnStartParamsSchema,
   LocalTurnInterruptParamsSchema,
-  LocalThreadHistoryParamsSchema,
   type LocalTurnStartParams,
   type LocalTurnInterruptParams,
   type LocalThreadHistoryParams,
@@ -321,10 +320,17 @@ export type AppServerClient = {
   clearProviderSelection(): Promise<null>;
 };
 
+// Only the exact SDK reader returns a freshly parsed thread/history envelope.
+// Wrappers and injected readers still need validation at the iterator boundary.
+const historyReaders = new WeakSet<AppServerClient["getThreadHistoryPage"]>();
+export function isParsedHistoryReader(reader: AppServerClient["getThreadHistoryPage"]): boolean {
+  return historyReaders.has(reader);
+}
+
 export function createAppServerClient(
   options: AppServerClientOptions,
 ): AppServerClient {
-  return {
+  const client: AppServerClient = {
     listHarnessConnections: (params) => request(options, { method: "harness/connections/list", params: HarnessConnectionsListRequestSchema.parse(params) }, AppServerResultSchemas["harness/connections/list"]),
     checkOpenCodeGoQuota: async (params, signal) => {
       signal?.throwIfAborted();
@@ -377,11 +383,11 @@ export function createAppServerClient(
       method: "turn/get", params: { turnId: TurnIdSchema.parse(turnId) },
     }, AppServerResultSchemas["turn/get"], signal)).admission,
     getThreadHistoryPage: async (params, signal) => {
-      const verified = LocalThreadHistoryParamsSchema.parse(params);
+      const latest = params.latest;
       const page = await request(options, {
-        method: "thread/history", params: verified,
+        method: "thread/history", params,
       }, AppServerResultSchemas["thread/history"], signal);
-      if (verified.latest && typeof page.hasEarlier !== "boolean") {
+      if (latest && typeof page.hasEarlier !== "boolean") {
         throw invalidResponse("thread/history", "Latest history did not include its earlier-history receipt");
       }
       return page;
@@ -764,6 +770,8 @@ export function createAppServerClient(
       return result.selection;
     },
   };
+  historyReaders.add(client.getThreadHistoryPage);
+  return client;
 }
 
 async function turnScopeRequest<Schema extends z.ZodTypeAny>(
