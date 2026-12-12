@@ -1,5 +1,5 @@
-import type { ThreadTitleMessage as CoreMessage, ThreadTitleGenerator } from "./ThreadTitleTypes.js";
-import { decodeThreadTitle, THREAD_TITLE_MAX_CHARACTERS } from "./ThreadTitleOutput.js";
+import type { ThreadTitleGenerator } from "./ThreadTitleTypes.js";
+import { decodeThreadTitle, type TitleOutputFailure } from "./ThreadTitleOutput.js";
 
 export type TitleAttemptResult =
   | { ok: true; title: string }
@@ -7,7 +7,7 @@ export type TitleAttemptResult =
       ok: false;
       reason: string;
       retryable: boolean;
-      correction?: CoreMessage[];
+      correction?: TitleOutputFailure;
       originalPending?: true;
     };
 
@@ -100,35 +100,21 @@ export async function attemptThreadTitle(
       ok: false,
       reason: decoded.reason,
       retryable: true,
-      // Never replay a rejected response: it may contain unrelated text or reasoning.
-      correction: [
-        {
-          role: "user",
-          content: `The previous title was rejected (${decoded.reason}). Name the specific task in at most ${THREAD_TITLE_MAX_CHARACTERS} characters. Use the requested format and the language of the quoted message.`,
-        },
-      ],
+      correction: decoded.reason,
     };
   } catch (error) {
-    const failure = controller.signal.aborted
-      ? { reason: "timeout", retryable: true }
-      : classifyTitleProviderError(error);
+    const failure = request.signal?.aborted
+      ? { reason: "cancelled", retryable: false }
+      : controller.signal.aborted
+        ? { reason: "timeout", retryable: true }
+        : classifyTitleProviderError(error);
     outcome = failure.reason;
     return {
       ok: false,
       ...failure,
       retryable: failure.retryable && originalSettled,
       ...(!originalSettled ? { originalPending: true as const } : {}),
-      ...(failure.reason === "malformed_output"
-        ? {
-            correction: [
-              {
-                role: "user" as const,
-                content:
-                  "The previous response did not match the required title schema. Return only the required title object, with no additional properties or explanation.",
-              },
-            ],
-          }
-        : {}),
+      ...(failure.reason === "malformed_output" ? { correction: failure.reason } : {}),
     };
   } finally {
     request.signal?.removeEventListener("abort", onAttemptAbort);
