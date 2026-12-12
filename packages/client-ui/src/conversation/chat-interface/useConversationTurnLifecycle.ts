@@ -56,6 +56,9 @@ export function useConversationTurnLifecycle(
     if (!canonicalTurnId || !shouldFollow) return;
     const controller = new AbortController();
     const scope = { turnId: canonicalTurnId, client: lifecycleClient };
+    // This SDK subscription orders events and pins the attempt. Reconcile
+    // against prior readers only until this one catches up.
+    let lastFromReader: LifecycleProjection | null = null;
     void followConversationLifecycleProjection({
       turnId: canonicalTurnId,
       lifecycleClient,
@@ -67,9 +70,13 @@ export function useConversationTurnLifecycle(
         const previous = current?.turnId === canonicalTurnId && current.client === lifecycleClient
           ? current.projection : null;
         if (previous === projection) return;
+        const advancing = previous && previous === lastFromReader &&
+          !previous.recovery && !projection.recovery && !previous.terminal &&
+          projection.lastSequence > previous.lastSequence;
+        lastFromReader = projection;
         const next = {
           ...scope,
-          projection: previous
+          projection: previous && !advancing
             ? mergeLifecycleProjections({}, { [canonicalTurnId]: previous }, projection)[canonicalTurnId]!
             : projection,
         };
