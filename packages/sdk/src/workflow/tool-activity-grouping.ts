@@ -39,7 +39,6 @@ export function groupToolActivity(
   let first: WorkflowItem | undefined;
   let reasoning: WorkflowItem | null = null;
   let children: WorkflowItem[] = [];
-  let lastTool: WorkflowItem | undefined;
   const filePositions = new Map<string, number>();
   const flush = () => {
     if (!first) return;
@@ -47,13 +46,12 @@ export function groupToolActivity(
       key: `segment:${first.itemId}`,
       reasoning,
       children,
-      familyLabels: lastTool ? deriveFamilyLabels(children.slice(0, -1), lastTool) : [],
+      familyLabels: deriveFamilyLabels(children),
       isActive: isSegmentActive(reasoning, children),
     });
     first = undefined;
     reasoning = null;
     children = [];
-    lastTool = undefined;
     filePositions.clear();
   };
 
@@ -73,7 +71,6 @@ export function groupToolActivity(
     } else if (isToolItem(item)) {
       first ??= item;
       appendTool(children, filePositions, item);
-      lastTool = item;
     } else {
       flush();
       if (item.kind === "commentary" || item.kind === "reasoning" || HARD_BOUNDARY_KINDS.has(item.kind)) {
@@ -216,16 +213,13 @@ function createStandaloneSegment(item: WorkflowItem): ToolActivitySegment {
   };
 }
 
-function deriveFamilyLabels(
-  previousChildren: readonly WorkflowItem[],
-  newItem: WorkflowItem,
-): readonly string[] {
-  const labels = [...new Set(previousChildren.map(getItemFamilyLabel))];
-  const newLabel = getItemFamilyLabel(newItem);
-  if (!labels.includes(newLabel)) {
-    labels.push(newLabel);
-  }
-  return labels;
+function deriveFamilyLabels(children: readonly WorkflowItem[]): readonly string[] {
+  // Repeated reads/edits can update an earlier slot, not just the last one.
+  if (children.length === 0) return [];
+  if (children.length === 1) return [getItemFamilyLabel(children[0]!)];
+  const labels = new Set<string>();
+  for (const child of children) labels.add(getItemFamilyLabel(child));
+  return [...labels];
 }
 
 function getItemFamilyLabel(item: WorkflowItem): string {
@@ -266,9 +260,21 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
 export function buildActiveWorkflowTrace(
   segments: readonly ToolActivitySegment[],
 ): ActiveWorkflowTraceProjection {
-  const activeSegment = [...segments]
-    .reverse()
-    .find((segment) => segment.children.some(isActiveToolItem));
+  let activeSegment: ToolActivitySegment | undefined;
+  let pendingRequest: WorkflowItem | undefined;
+  // Prefer the newest pending approval to any pending question, preserving
+  // the order within each segment without flattening the whole timeline.
+  for (let index = segments.length - 1; index >= 0; index--) {
+    const segment = segments[index]!;
+    for (const item of segment.children) {
+      if (!activeSegment && isActiveToolItem(item)) activeSegment = segment;
+      if (pendingRequest?.kind !== "approval_request" && isRequestItem(item) &&
+          item.request?.state === "pending" && (!pendingRequest || item.kind === "approval_request")) {
+        pendingRequest = item;
+      }
+    }
+    if (activeSegment && pendingRequest?.kind === "approval_request") break;
+  }
   const currentSegments = collectCurrentTraceSegments(segments);
   // A permission request has its own history row, while its original tool
   // remains active until the tool's canonical completion event arrives.
@@ -276,17 +282,14 @@ export function buildActiveWorkflowTrace(
     activeSegment && !currentSegments.includes(activeSegment)
       ? [activeSegment, ...currentSegments]
       : currentSegments;
-  const children = traceSegments.flatMap((segment) =>
-    segment.children.filter((item) => isToolItem(item) || isRequestItem(item)),
-  );
-  const pendingRequests = [...segments]
-    .reverse()
-    .flatMap((segment) => segment.children)
-    .filter((item) => isRequestItem(item) && item.request?.state === "pending");
-  const pendingRequest =
-    pendingRequests.find((item) => item.kind === "approval_request") ??
-    pendingRequests[0];
-  const consumedSegmentKeys = traceSegments.map((segment) => segment.key);
+  const children: WorkflowItem[] = [];
+  const consumedSegmentKeys: string[] = [];
+  for (const segment of traceSegments) {
+    consumedSegmentKeys.push(segment.key);
+    for (const item of segment.children) {
+      if (isToolItem(item) || isRequestItem(item)) children.push(item);
+    }
+  }
   if (pendingRequest) {
     return {
       state:
@@ -301,29 +304,18 @@ export function buildActiveWorkflowTrace(
       consumedSegmentKeys,
     };
   }
-  const reasoningTitle = latestReasoningTitle(segments);
-
   if (activeSegment) {
     return {
       state: "tool",
       title: buildSegmentTitle(activeSegment),
       children,
-      consumedSegmentKeys: traceSegments.map((segment) => segment.key),
-    };
-  }
-
-  if (reasoningTitle) {
-    return {
-      state: "thinking",
-      title: reasoningTitle,
-      children,
-      consumedSegmentKeys: traceSegments.map((segment) => segment.key),
+      consumedSegmentKeys,
     };
   }
 
   return {
     state: "thinking",
-    title: "Thinking",
+    title: latestReasoningTitle(segments) || "Thinking",
     children,
     consumedSegmentKeys,
   };
@@ -365,7 +357,8 @@ function collectCurrentTraceSegments(
 function latestReasoningTitle(
   segments: readonly ToolActivitySegment[],
 ): string | null {
-  for (const segment of [...segments].reverse()) {
+  for (let index = segments.length - 1; index >= 0; index--) {
+    const segment = segments[index]!;
     const reasoning =
       segment.reasoning ??
       segment.children.find((item) => item.kind === "reasoning");
