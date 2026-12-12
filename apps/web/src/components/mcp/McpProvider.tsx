@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { McpAccount, type Account } from "./account";
 import { McpNotice, serverRecord, validBearer, type McpServer } from "./endpoint";
 import { preferences } from "./preferences";
@@ -15,22 +15,35 @@ function VerifiedAccount({ account, children }: { account: string; children: Rea
   const [checkedTools] = useState<Account["checkedTools"]>(() => new Map());
   const [tokens] = useState(() => new Map<string, { endpoint: string; token: string }>());
 
+  // An open dialog and its request are bound to the identity of one server.
+  // Preserve that identity across unrelated writes, including from other tabs.
+  const activeServers = useRef<McpServer[]>([]);
+  const reconcile = useCallback((next: McpServer[]) => {
+    const previous = new Map(activeServers.current.map(server => [server.id, server]));
+    const retained = new Set<string>();
+    activeServers.current = next.map(server => {
+      const prior = previous.get(server.id);
+      if (!prior || prior.endpoint !== server.endpoint || prior.enabled !== server.enabled ||
+          prior.name !== server.name) return server;
+      if (server.enabled) retained.add(server.id);
+      return prior;
+    });
+    for (const id of checkedTools.keys()) if (!retained.has(id)) checkedTools.delete(id);
+    for (const id of tokens.keys()) if (!retained.has(id)) tokens.delete(id);
+    setServers(activeServers.current);
+  }, [checkedTools, tokens]);
+
   useEffect(() => {
     let active = true;
     const load = () => {
       void preferences(account).then(next => {
         if (!active) return;
-        checkedTools.clear();
-        for (const [id, auth] of tokens) {
-          if (!next.some(s => s.id === id && s.enabled && s.endpoint === auth.endpoint)) tokens.delete(id);
-        }
-        setServers(next);
+        reconcile(next);
         setError("");
       }).catch(() => {
         if (active) {
           setError("Cannot load MCP servers. Check browser storage permissions.");
-          setServers([]);
-          tokens.clear();
+          reconcile([]);
         }
       }).finally(() => { if (active) setLoading(false); });
     };
@@ -39,20 +52,23 @@ function VerifiedAccount({ account, children }: { account: string; children: Rea
     changes.current = channel;
     if (channel) channel.onmessage = load;
     return () => { active = false; checkedTools.clear(); tokens.clear(); channel?.close(); changes.current = null; };
-  }, [account, tokens, checkedTools]);
+  }, [account, tokens, checkedTools, reconcile]);
 
   async function save(update: (items: McpServer[]) => McpServer[]) {
     const next = await preferences(account, update);
-    setServers(next);
+    reconcile(next);
     changes.current?.postMessage("changed");
   }
 
   function authorize(server: McpServer, bearer: string) {
     if (!validBearer(bearer)) throw new McpNotice("Enter the token only, without the Bearer prefix.");
+    if (!activeServers.current.some(item => item.id === server.id && item.enabled && item.endpoint === server.endpoint))
+      throw new McpNotice("Select an enabled server.");
     checkedTools.delete(server.id);
     if (bearer) tokens.set(server.id, { endpoint: server.endpoint, token: bearer });
     else tokens.delete(server.id);
-    setServers(items => items.map(item => item.id === server.id ? { ...item } : item));
+    activeServers.current = activeServers.current.map(item => item.id === server.id ? { ...item } : item);
+    setServers(activeServers.current);
   }
 
   const value: Account = {
@@ -81,18 +97,17 @@ function VerifiedAccount({ account, children }: { account: string; children: Rea
         if (item.id !== server.id) return [item];
         return action === "remove" ? [] : [{ ...item, enabled: action === "enable" }];
       }));
-      checkedTools.delete(server.id);
-      tokens.delete(server.id);
     },
     async connect(server, signal) {
       const { discover } = await import("./client");
       signal.throwIfAborted();
       const auth = tokens.get(server.id);
-      if (!server.enabled || !servers.includes(server) || (auth && auth.endpoint !== server.endpoint))
+      if (!server.enabled || !activeServers.current.includes(server) || (auth && auth.endpoint !== server.endpoint))
         throw new McpNotice("Select an enabled server.");
       checkedTools.delete(server.id);
       const catalog = await discover(server.endpoint, auth?.token ?? "", signal);
       signal.throwIfAborted();
+      if (!activeServers.current.includes(server)) throw new McpNotice("The server changed. Select it again.");
       checkedTools.set(server.id, catalog.entries.filter(e => e.kind === "tool")
         .map(({ name, description }) => ({ name, description: description?.slice(0, 512) })));
       return catalog;
