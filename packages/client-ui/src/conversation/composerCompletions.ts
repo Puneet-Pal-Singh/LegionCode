@@ -59,14 +59,19 @@ export type Completion = {
   run?: () => void;
 };
 
+export function completionNamespace({ slash, query }: Token) {
+  return slash ? query.match(/^(skill|mcp):/)?.[1] : undefined;
+}
+
 export function completionRows(
-  { slash, query, lineStart }: Token,
+  token: Token,
   commands: readonly ComposerCommand[],
   skills: Skill[],
   tools: Tool[],
   attach: ComposerSources["onAttachMcpTool"],
 ) {
-  const namespace = slash && query.match(/^(skill|mcp):/)?.[1];
+  const { slash, query, lineStart } = token;
+  const namespace = completionNamespace(token);
   const search = namespace ? query.slice(namespace.length + 1) : query;
   const matches: Array<{ row: Completion; score: number }> = [];
   function add(row: Completion, name: string, extra = "") {

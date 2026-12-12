@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Blocks, BookOpen, Command, Globe, Folder, Settings, User, type LucideIcon } from "lucide-react";
 import {
-  completionRows, findCompletion, replaceCompletion,
+  completionNamespace, completionRows, findCompletion, replaceCompletion,
   type Completion, type ComposerSources,
 } from "./composerCompletions.js";
 
@@ -50,8 +50,9 @@ export function useSkillPicker(
   if (key !== dismissed && dismissed) dismiss("");
   if (key !== navigation.key && navigation.key) navigate({ key: "", row: "" });
 
-  const skills = useCatalog(open ? loadSkills : undefined, session);
-  const tools = useCatalog(open && toolsEnabled ? loadMcpTools : undefined, session);
+  const namespace = token && completionNamespace(token);
+  const skills = useCatalog(open && namespace !== "mcp" ? loadSkills : undefined, session);
+  const tools = useCatalog(open && toolsEnabled && namespace !== "skill" ? loadMcpTools : undefined, session);
   const rows = open && token
     ? completionRows(token, composerCommands, skills.items, tools.items, onAttachMcpTool) : [];
   const loading = skills.loading || tools.loading;
@@ -91,7 +92,7 @@ export function useSkillPicker(
     return true;
   }
 
-  const showWorkspaceHint = needsWorkspace && (!token?.slash || token.query.startsWith("skill:"));
+  const showWorkspaceHint = needsWorkspace && (!token?.slash || namespace === "skill");
   const unavailable = [skills.failed && "Skills", tools.failed && "MCP tools"].filter(Boolean).join(" and ");
   return {
     handle, activeId, listId: open ? id : undefined,
