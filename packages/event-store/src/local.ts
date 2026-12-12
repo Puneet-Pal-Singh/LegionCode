@@ -391,6 +391,9 @@ export class LocalPersistence {
     if (String(journalMode).toLowerCase() !== "wal") {
       throw corruptStore("SQLite WAL mode could not be enabled");
     }
+    // Reclaim oversized WAL files on reuse after a checkpoint without
+    // forcing checkpoints during active writes.
+    this.database.pragma("journal_size_limit = 4194304");
     this.database.pragma("synchronous = FULL");
     const synchronous = this.database.pragma("synchronous", { simple: true });
     if (synchronous !== 2) throw corruptStore("SQLite FULL durability is unavailable");
