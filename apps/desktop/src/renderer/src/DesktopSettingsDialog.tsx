@@ -41,6 +41,7 @@ interface Props {
     | (NonNullable<HarnessConnectionSettingsProps["scope"]> & {
         client: AppServerClient;
         grantedAt: string;
+        projectName?: string;
       })
     | null;
   build: DesktopBuildInfo;
@@ -177,7 +178,7 @@ export function DesktopSettingsDialog({
         }
         hooksContent={
           <DesktopEntireSettings key={harnessKey} scope={currentHarnessScope}
-            projectName={skillsWorkspace?.workspaceId === currentHarnessScope?.workspaceId ? skillsWorkspace?.displayName : undefined} />
+            projectName={currentHarnessScope?.projectName} />
         }
       />
     </>
