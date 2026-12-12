@@ -68,6 +68,7 @@ export function DesktopMcpPicker({ scope, selection, build, onChange, onManage, 
   const [scanned, setScanned] = useState(false);
   const [empty, setEmpty] = useState(false);
   const [request, setRequest] = useState(scanWeb ? 1 : 0);
+  const completedScan = useRef(0);
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -76,8 +77,12 @@ export function DesktopMcpPicker({ scope, selection, build, onChange, onManage, 
   useEffect(() => {
     let active = true;
     setBusy(true);
-    void sources(scope, request > 0 && !content, content).then(result => {
+    // Returning from a prompt preview should read the current page snapshots,
+    // without scanning every open tab again.
+    const discover = !content && request > completedScan.current;
+    void sources(scope, discover, content).then(result => {
       if (!active) return;
+      if (discover) completedScan.current = request;
       setCatalog(result.servers);
       setScanned(request > 0);
       setEmpty(!result.count);
