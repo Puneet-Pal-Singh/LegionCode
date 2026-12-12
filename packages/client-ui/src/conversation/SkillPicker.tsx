@@ -64,6 +64,10 @@ export function useSkillPicker(
   function select(row: Completion) {
     if (!token) return;
     const { value, position } = replaceCompletion(input, token, row.run ? "" : row.label);
+    // Before punctuation the caret still touches the inserted mention.
+    // Completing it should close the menu even if the text did not change.
+    const completed = !row.run && findCompletion(value, position);
+    if (completed) dismiss(JSON.stringify([session, completed]));
     insert(value, position);
     row.run?.();
   }
