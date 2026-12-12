@@ -14,6 +14,7 @@ const schema = z.object({
   handoffActivity: z.boolean().catch(false),
   cloudDraftHistory: z.enum(["inherit", "none", "recent", "history"]).catch("inherit"),
   reviewCloudDraft: z.boolean().catch(false),
+  cloudPackageManager: z.enum(["auto", "npm", "pnpm", "yarn", "bun"]).catch("auto"),
   cloudProjectFiles: z.boolean().catch(true),
   cloudFilePicker: z.boolean().catch(true),
   preferredHarness: z.enum(["none", "codex", "claude", "opencode", "antigravity"]).catch("none"),

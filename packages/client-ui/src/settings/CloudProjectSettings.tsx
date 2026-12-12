@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
+import { RepositoryCommands } from "../workspace/RepositoryCommands.js";
 import { CloudEnvironmentDetails } from "./CloudEnvironmentDetails.js";
 import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import { HostedWorkspaceConfigurationForm, type HostedWorkspaceConfigurationEditorProps } from "../workspace/HostedWorkspaceConfigurationEditor.js";
@@ -8,7 +9,7 @@ import { useHostedWorkspaceConfiguration } from "../workspace/useHostedWorkspace
 import { PreferenceGroupView } from "./PreferenceControls.js";
 
 export type Project = Omit<HostedWorkspaceConfigurationEditorProps, "onClose"> & {
-  client: HostedWorkspaceConfigurationEditorProps["client"] & Partial<Pick<AppServerClient, "initialize">>;
+  client: HostedWorkspaceConfigurationEditorProps["client"] & Partial<Pick<AppServerClient, "initialize" | "getRepositoryContents">>;
 };
 
 export function CloudProjectSettings({ project, onAdd, status }: {
@@ -46,6 +47,15 @@ export function CloudProjectSettings({ project, onAdd, status }: {
       </div>
       <button type="button" className="lc-key-action" disabled={branchState === "loading"}
         onClick={() => void editor.reload()}><RefreshCw size={13} aria-hidden /> Refresh</button>
+    </div>}
+    {configuration && project.client.getRepositoryContents && <div className="lc-catalog-row">
+      <div className="lc-connection-label">
+        <strong>Project commands</strong>
+        <small>Copy commands from the starting branch’s root package.json. Scripts won’t run here.</small>
+      </div>
+      <RepositoryCommands key={configuration.selectedBranch} buttonClass="lc-key-action"
+        source={{ owner: configuration.repository.owner, repo: configuration.repository.name, ref: configuration.selectedBranch }}
+        read={project.client.getRepositoryContents} />
     </div>}
     {project.client.initialize && <CloudEnvironmentDetails check={project.client.initialize} initial={status} />}
     <dialog ref={dialog} aria-label="Cloud project settings"

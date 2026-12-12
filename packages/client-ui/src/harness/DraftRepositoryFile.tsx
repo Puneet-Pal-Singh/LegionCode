@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import { harnessControlClass } from "./HarnessConnectionSetup.js";
+import { readRepositoryText } from "../workspace/readRepositoryText.js";
+import { RepositoryCommands } from "../workspace/RepositoryCommands.js";
 import { readDevicePreferences } from "../settings/devicePreferences.js";
 
 export type RepositoryReader = Pick<AppServerClient, "listRepositories" | "getRepositoryContents">
@@ -76,16 +78,10 @@ export function DraftRepositoryFile({ reader, workspaceId, remaining, disabled, 
     setError("");
     try {
       const { owner, name: repo } = repository;
-      const { contents } = await reader.getRepositoryContents({ owner, repo, path: file, ref: revision });
+      const { text, sha } = await readRepositoryText(reader.getRepositoryContents, { owner, repo, ref: revision }, file);
       // Review or send can close the picker while GitHub is still reading.
       if (!active.current) return;
-      if (Array.isArray(contents) || contents.type !== "file" || contents.path !== file ||
-          contents.encoding !== "base64" || !contents.content || contents.size > 128_000)
-        throw new Error("Unsupported file");
-      const bytes = Uint8Array.from(atob(contents.content), (char) => char.charCodeAt(0));
-      if (bytes.byteLength !== contents.size || bytes.includes(0)) throw new Error("Invalid file");
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      const source = "\n\n" + owner + "/" + repo + "/" + file + " (" + revision + ", blob " + contents.sha + ")\n" + text;
+      const source = "\n\n" + owner + "/" + repo + "/" + file + " (" + revision + ", blob " + sha + ")\n" + text;
       if (source.length > remaining) {
         setError("This file exceeds the remaining request length. Paste a smaller excerpt.");
         return;
@@ -121,6 +117,10 @@ export function DraftRepositoryFile({ reader, workspaceId, remaining, disabled, 
           {repository && <>
             <input className={harnessControlClass} aria-label="Branch or commit" placeholder="Branch or commit"
               value={ref} onChange={(event) => setRef(event.target.value)} />
+            {ref.trim() && <RepositoryCommands key={JSON.stringify([selected, ref])}
+              buttonClass={harnessControlClass} read={reader.getRepositoryContents}
+              source={{ owner: repository.owner, repo: repository.name, ref: ref.trim() }}
+              insert={{ remaining, append: onInsert }} />}
             <input className={harnessControlClass} aria-label="File path" placeholder="src/index.ts"
               value={path} onChange={(event) => setPath(event.target.value)} />
             <button type="button" className={harnessControlClass + " justify-self-start"}

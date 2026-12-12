@@ -29,7 +29,7 @@ export const sections = {
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections executable binary path config.toml sign in CODEX_HOME environment variables launch arguments" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
-  cloud: { title: "Cloud", icon: Cloud, terms: "cloud environments workspace project name configuration sandbox repository starting branch startup agents server connection status available capabilities protocol github" },
+  cloud: { title: "Cloud", icon: Cloud, terms: "cloud environments workspace project name configuration sandbox repository starting branch startup agents server connection status available capabilities protocol github package.json scripts project commands" },
   account: { title: "Cloud account", icon: CircleUserRound, terms: "cloud sign in sign out github reconnect reauthorize environment connections" },
 };
 
@@ -110,6 +110,8 @@ export const groups: PreferenceGroup[] = [
     { id: "confirmWorktreeSwitch", desktop: true, label: "Confirm worktree switch", description: "Review the folder and branch before switching from the worktree picker." },
   ] },
   { section: "cloud", title: "Repository defaults on this device", rows: [
+    { id: "cloudPackageManager", label: "Package manager", description: "Format project commands for copying or inserting in drafts. Auto uses packageManager in package.json or npm when unspecified.",
+      options: { auto: "Auto", npm: "npm", pnpm: "pnpm", yarn: "Yarn", bun: "Bun" } },
     { id: "repositoryScope", label: "Repository filter", description: "Choose which GitHub repositories appear in the project and cloud draft pickers.",
       options: { all: "All accessible", owner: "Owned by me", member: "Member access" } },
     { id: "repositorySort", label: "Repository order", description: "Choose how GitHub sorts repositories in both pickers.",
