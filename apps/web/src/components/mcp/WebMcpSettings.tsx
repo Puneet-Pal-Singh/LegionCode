@@ -114,7 +114,7 @@ export function WebMcpSettings() {
       {!showForm && <button className={secondary} type="button" onClick={() => setAdding(true)}>Add server</button>}
     </div>
     {showForm && <ConnectionGroup title="Add a server">
-      <form onSubmit={add} className="space-y-4 p-5">
+      <form onSubmit={add} onInput={() => setAdding(true)} className="space-y-4 p-5">
         <label className="block">Server name
           <input className={field + " mt-1"} required name="label" maxLength={64} placeholder="Server name" />
         </label>
