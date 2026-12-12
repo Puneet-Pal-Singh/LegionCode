@@ -27,6 +27,7 @@ import {
 } from "./fileMentions.js";
 import {
   CHAT_IMAGE_MIME_TYPES,
+  hasUnknownFileType,
   type ChatSubmitAttachments,
 } from "./chatImageAttachments.js";
 import { ChatImageAttachmentStrip } from "./ChatImageAttachmentStrip.js";
@@ -126,7 +127,9 @@ export function ChatInputBar(props: ChatInputBarProps) {
 }
 
 function OwnedImageDraftInputBar(props: ChatInputBarProps) {
-  const imageDraft = useChatImageAttachmentDraft(!props.isHidden && (props.attachmentsAvailable ?? true));
+  const imageDraft = useChatImageAttachmentDraft(!props.isHidden && (props.attachmentsAvailable ?? true), [], {
+    scopeKey: props.sessionId, viewActive: props.viewActive,
+  });
   return <ChatInputBarView {...props} imageDraft={imageDraft} />;
 }
 
@@ -742,6 +745,7 @@ function ChatInputBarView({
           `}
         >
           <input
+            key={sessionId}
             ref={imageInputRef}
             type="file"
             disabled={!attachmentsAvailable}
@@ -837,7 +841,8 @@ function ChatInputBarView({
             }}
             onPaste={(event) => {
               if (attachmentsAvailable) imageDraft.handlePaste(event);
-              else if (Array.from(event.clipboardData.files).some((file) => file.type.startsWith("image/"))) {
+              else if (Array.from(event.clipboardData.files ?? []).some((file) =>
+                hasUnknownFileType(file.type) || file.type.startsWith("image/"))) {
                 event.preventDefault();
                 imageDraft.reportError(attachmentsUnavailableReason ?? "Image attachments are unavailable.");
               }

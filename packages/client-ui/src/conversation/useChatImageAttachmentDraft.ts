@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createChatImageAttachment,
+  hasUnknownFileType,
   validateNextImageAttachment,
   type ChatImageAttachment,
 } from "./chatImageAttachments.js";
@@ -125,10 +126,20 @@ export function useChatImageAttachmentDraft(
   const remove = useCallback(
     (attachmentId: string) => {
       if (!isActive()) return;
+      // History can confirm a send while its original promise is still pending.
+      // A late rejection must not put that confirmed attachment back.
+      const submitted = cell.detached.get(attachmentId);
+      if (submitted) {
+        cell.detached.delete(attachmentId);
+        URL.revokeObjectURL(submitted.previewUrl);
+        publish();
+        return;
+      }
       const removed = cell.attachments.find(
         (attachment) => attachment.id === attachmentId,
       );
-      if (removed) URL.revokeObjectURL(removed.previewUrl);
+      if (!removed) return;
+      URL.revokeObjectURL(removed.previewUrl);
       replaceAttachments(
         cell.attachments.filter(
           (attachment) => attachment.id !== attachmentId,
@@ -136,7 +147,7 @@ export function useChatImageAttachmentDraft(
       );
       setError(null);
     },
-    [cell, isActive, replaceAttachments, setError],
+    [cell, isActive, publish, replaceAttachments, setError],
   );
 
   const clear = useCallback(() => {
@@ -178,14 +189,14 @@ export function useChatImageAttachmentDraft(
         for (const attachment of detached) URL.revokeObjectURL(attachment.previewUrl);
         return;
       }
-      for (const attachment of detached) {
-        cell.detached.delete(attachment.id);
-      }
+      const pending = detached.filter((attachment) => cell.detached.delete(attachment.id));
+      if (!pending.length) return;
 
       if (accepted) {
-        for (const attachment of detached) {
+        for (const attachment of pending) {
           URL.revokeObjectURL(attachment.previewUrl);
         }
+        publish();
         return;
       }
 
@@ -193,21 +204,21 @@ export function useChatImageAttachmentDraft(
         cell.attachments.map((attachment) => attachment.id),
       );
       replaceAttachments([
-        ...detached.filter((attachment) => !currentIds.has(attachment.id)),
+        ...pending.filter((attachment) => !currentIds.has(attachment.id)),
         ...cell.attachments,
       ]);
     },
-    [cell, isActive, replaceAttachments, setError],
+    [cell, isActive, publish, replaceAttachments],
   );
 
   const handlePaste = useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const items = Array.from(event.clipboardData.items)
-        .filter((item) => item.kind === "file" && (!item.type || item.type.startsWith("image/")))
+      const items = Array.from(event.clipboardData.items ?? [])
+        .filter((item) => item.kind === "file" && (hasUnknownFileType(item.type) || item.type.startsWith("image/")))
         .map((item) => item.getAsFile())
         .filter((file): file is File => file !== null);
-      const files = items.length ? items : Array.from(event.clipboardData.files)
-        .filter((file) => !file.type || file.type.startsWith("image/"));
+      const files = items.length ? items : Array.from(event.clipboardData.files ?? [])
+        .filter((file) => hasUnknownFileType(file.type) || file.type.startsWith("image/"));
       if (files.length === 0) return;
       event.preventDefault();
       void addFiles(files, "paste");

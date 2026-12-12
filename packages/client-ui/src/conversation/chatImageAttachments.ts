@@ -68,12 +68,18 @@ export function isChatImageMimeType(value: string): value is ChatImageMimeType {
   return CHAT_IMAGE_MIME_TYPE_SET.has(value);
 }
 
+// Some clipboard and file providers send a generic binary type. The file
+// signature and the decoder still have to agree before an image is accepted.
+export function hasUnknownFileType(type: string): boolean {
+  return !type || type === "application/octet-stream";
+}
+
 export function validateNextImageAttachment(input: {
   file: File;
   existingAttachments: ChatImageAttachment[];
 }): string | null {
   if (!input.file.size) return "This file is empty. Choose another image.";
-  if (input.file.type && !isChatImageMimeType(input.file.type)) {
+  if (!hasUnknownFileType(input.file.type) && !isChatImageMimeType(input.file.type)) {
     return "Only PNG, JPEG, WebP, and GIF images can be attached.";
   }
   if (input.file.size > CHAT_MEDIA_LIMITS.maxImageBytes) {
@@ -98,16 +104,16 @@ export async function createChatImageAttachment(
 ): Promise<ChatImageAttachment> {
   const error = validateNextImageAttachment({ file, existingAttachments: [] });
   if (error) throw new Error(error);
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const bytes = await readImageBytes(file);
   const mediaType = sniffImageMediaType(bytes);
   const name = normalizeAttachmentName(file.name);
-  if (!mediaType || (file.type && mediaType !== file.type)) {
+  if (!mediaType || (!hasUnknownFileType(file.type) && mediaType !== file.type)) {
     throw new Error(`${name} is not a valid PNG, JPEG, WebP or GIF image.`);
   }
   validateImageDimensions(bytes, mediaType, DEFAULT_CHAT_IMAGE_SETTINGS.maxDecodedPixels);
-  // Some clipboard and drag sources omit MIME. Use the verified signature,
-  // keeping the original bytes intact for authenticated storage.
-  const image = file.type ? file : file.slice(0, file.size, mediaType);
+  // A dropped file can move or change on disk. Preview and submit the same
+  // verified snapshot, without reopening the original file after decode.
+  const image = new Blob([bytes], { type: mediaType });
   const previewUrl = URL.createObjectURL(image);
   try {
     await checkPreview(previewUrl, name);
@@ -117,7 +123,7 @@ export async function createChatImageAttachment(
       mediaType,
       dataUrl: await readFileAsDataUrl(image),
       previewUrl,
-      byteSize: file.size,
+      byteSize: image.size,
       source,
     };
   } catch (cause) {
@@ -179,6 +185,23 @@ export function formatAttachmentSize(byteSize: number): string {
   return Number.isInteger(megabytes)
     ? `${megabytes} MB`
     : `${megabytes.toFixed(1)} MB`;
+}
+
+async function readImageBytes(file: File): Promise<Uint8Array<ArrayBuffer>> {
+  try {
+    const buffer = typeof file.arrayBuffer === "function"
+      ? await file.arrayBuffer()
+      : await new Promise<ArrayBuffer>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => reader.result instanceof ArrayBuffer ? resolve(reader.result) : reject();
+          reader.onerror = reader.onabort = () => reject();
+          reader.readAsArrayBuffer(file);
+        });
+    if (buffer.byteLength !== file.size) throw new Error("File size changed");
+    return new Uint8Array(buffer);
+  } catch {
+    throw new Error("The image could not be read. Choose the file again.");
+  }
 }
 
 function readFileAsDataUrl(file: Blob): Promise<string> {
