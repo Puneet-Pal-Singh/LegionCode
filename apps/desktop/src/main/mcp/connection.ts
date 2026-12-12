@@ -64,7 +64,13 @@ function connectOptions(config: Configuration, signal: AbortSignal, authorize?: 
         ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))) {
     throw new McpProblem("Use HTTPS or loopback HTTP without embedded credentials or fragments.");
   }
-  for (const value of url.searchParams.values()) secrets.add(value);
+  for (const [key, value] of url.searchParams) {
+    // Literal feature switches and version numbers also occur in JSON
+    // schemas. Keep every other query value and all substitutions protected.
+    if (/^(?:version|api[-_]?version|v|debug|enabled|limit|page|offset)$/i.test(key) &&
+        /^(?:v?\d{1,5}(?:\.\d{1,5}){0,2}|true|false|on|off)$/i.test(value)) continue;
+    secrets.add(value);
+  }
   const secure = config.oauth && oauthFetch(url.origin, signal);
   let initializing = true;
   let bearer: Promise<string> | undefined;
@@ -144,6 +150,8 @@ export async function discover(client: Client, signal: AbortSignal, redact: (s: 
   for (let page = 0; page < 8; page++) {
     const list = await client.listTools({ cursor }, { signal, timeout: 8000 });
     for (const item of list.tools) {
+      // Only advertise tools that accept synchronous calls.
+      if (item.execution?.taskSupport === "required") continue;
       const schema = JSON.stringify(item.inputSchema);
       if (redact(schema) !== schema || redact(item.name) !== item.name ||
           result.some(t => t.name === item.name)) throw new McpProblem("Ambiguous or sensitive tool metadata.");
