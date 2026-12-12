@@ -55,6 +55,9 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
       <p>Type <code>$</code> or <code>/skill:</code> in chat to choose up to four skills. Without a selection, one skill can
         match your request automatically. Selected instructions go to your model on that turn.
         Project skills take priority over personal skills. Reload after adding or editing skills.</p>
+      <p>Start a line with <code>/</code> to use a custom command. Put Markdown files in
+        <code> .legioncode/commands</code> in your workspace or home folder.
+        Use <code>$ARGUMENTS</code> for the rest of the line or <code>$1</code>, <code>$2</code> for individual arguments.</p>
       <details className="text-xs leading-5 text-zinc-400">
         <summary className="cursor-pointer text-zinc-200">Where skills live</summary>
         <p>Place a folder containing SKILL.md under .agents/skills in your workspace or home folder.
@@ -76,16 +79,20 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
       {Boolean(result?.skills.length) && !visible?.length && <p>No matching skills.</p>}
       <ul className="divide-y divide-white/10">
         {visible?.map(skill => {
+          const label = skill.name.startsWith("/") ? skill.name : "$" + skill.name;
           const expanded = preview === skill.name;
           const target = { workspaceId, grantedAt, name: skill.name };
           return (
             <li key={skill.name} className="space-y-2 py-4">
               <div className="flex items-center gap-3">
-                <h3 className="min-w-0 flex-1 break-all font-medium text-white">${skill.name}</h3>
+                <h3 className="min-w-0 flex-1 break-all font-medium text-white">{label}</h3>
                 <SettingsSwitch checked={skill.enabled} disabled={busy} label={"Enable " + skill.name}
                   onCheckedChange={enabled => void request({ ...target, action: "set", enabled })} />
               </div>
-              <p className="text-xs text-zinc-400">{skill.displayName && skill.displayName + " · "}{skill.scope} · {skill.source}{!skill.implicit && " · Explicit only"}</p>
+              <p className="text-xs text-zinc-400">{skill.displayName && skill.displayName + " · "}{skill.scope} · {skill.source}{skill.agent && " · " + skill.agent}
+                {skill.userInvocable === false ? (skill.implicit ? " · Automatic only" : " · Invocation blocked")
+                  : !skill.implicit && " · Explicit only"}
+                {skill.shadowed && " · Overrides " + skill.shadowed + " duplicate(s)"}</p>
               <p className="break-words">{skill.description}</p>
               <button type="button" aria-expanded={expanded} disabled={busy}
                 className="text-blue-300 hover:underline"
