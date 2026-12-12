@@ -12,6 +12,8 @@ const DesktopHostedWorkspace = lazy(async () => ({
 export function DesktopHost() {
   const account = useDesktopHostedAccount();
   const [build, setBuild] = useState<DesktopBuildInfo | null>(null);
+  const [buildFailed, setBuildFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [placement, setPlacement] = useState<"local" | "cloud">(() => {
     const { startupPlacement, lastPlacement } = readDevicePreferences();
     return startupPlacement === "last" ? lastPlacement : startupPlacement;
@@ -29,14 +31,26 @@ export function DesktopHost() {
   };
   useEffect(() => {
     let current = true;
-    void window.desktop.getBuildInfo().then((value) => { if (current) setBuild(value); });
+    void window.desktop.getBuildInfo().then(
+      (value) => { if (current) setBuild(value); },
+      () => { if (current) setBuildFailed(true); },
+    );
     return () => { current = false; };
-  }, []);
+  }, [attempt]);
   useEffect(() => window.desktop.onOpenWorkspaceRequested(() => {
     if (currentPlacement.current !== "cloud") return;
     setPlacement("local");
     setNativeOpenRequestId((value) => value + 1);
   }), []);
+  if (!build && buildFailed) return (
+    <main className="grid h-full place-content-center gap-3 text-center">
+      <p role="alert">Couldn’t load desktop information.</p>
+      <button type="button" className="lc-key-action justify-self-center" onClick={() => {
+        setBuildFailed(false);
+        setAttempt(value => value + 1);
+      }}>Retry</button>
+    </main>
+  );
   if (!build && placement === "cloud") return <ClientShellLoading label="Loading Cloud" />;
   return <>
     <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
