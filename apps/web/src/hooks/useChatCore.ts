@@ -436,7 +436,9 @@ export function useChatCore(
     );
 
   const projectionRefreshTurnRef = useRef<string | null>(null);
-  const startedProjectionTurnId = activeTurnProjection.projection?.startedAt
+  // Terminal status already refreshes the session. Reopening a settled chat
+  // must not also request the entire sidebar for the old start event.
+  const startedProjectionTurnId = !activeTurnProjection.isTerminal && activeTurnProjection.projection?.startedAt
     ? activeTurnProjection.turnId
     : null;
   useEffect(() => {

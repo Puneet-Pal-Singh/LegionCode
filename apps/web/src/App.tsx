@@ -214,6 +214,7 @@ function AppContent() {
     renameRepository,
   } = useSessionManager({
     hydrateFromServer: isAuthenticated && !isLoading,
+    accountId: verifiedUserId,
   });
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
   const currentSessions = useRef(sessions);

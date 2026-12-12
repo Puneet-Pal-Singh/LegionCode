@@ -30,6 +30,7 @@ export type SessionHydrationStatus = "idle" | "loading" | "ready" | "failed";
 
 interface UseSessionManagerOptions {
   hydrateFromServer?: boolean;
+  accountId?: string;
 }
 
 function createSessionsMap(
@@ -71,11 +72,14 @@ function replaceSessionById(
   sessions: AgentSession[],
   updatedSession: AgentSession,
 ): AgentSession[] {
-  return sessions.map((session) =>
-    session.id === updatedSession.id
-      ? mergeProjectionIfChanged(session, updatedSession)
-      : session,
-  );
+  const index = sessions.findIndex((session) => session.id === updatedSession.id);
+  if (index < 0) return sessions;
+  const current = sessions[index]!;
+  const merged = mergeProjectionIfChanged(current, updatedSession);
+  if (merged === current) return sessions;
+  const next = sessions.slice();
+  next[index] = merged;
+  return next;
 }
 
 function reconcileSessionPersistence(
@@ -176,7 +180,17 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
   const activeSessionIdRef = useRef<string | null>(null);
   const activeSelectionChangedRef = useRef(false);
   const localMutationVersionRef = useRef(0);
-  const sessionProjectionRefreshRef = useRef<Promise<void> | null>(null);
+  // Pending titles, focus and active-session polls read the same account list.
+  // Share only overlapping reads. Explicit post-mutation reads stay fresh.
+  const readProjections = useMemo(() => {
+    let pending: ReturnType<typeof SessionMetadata.hydrateSessionsFromServer> | undefined;
+    return () => {
+      pending ??= SessionMetadata.hydrateSessionsFromServer().finally(() => { pending = undefined; });
+      return pending;
+    };
+  }, [options.accountId, hydrateFromServer]);
+  const currentReader = useRef(readProjections);
+  currentReader.current = readProjections;
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -191,8 +205,8 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
 
   // The v3 session snapshot is a read-only recovery cache. Persist only the
   // per-tab selection after the server has supplied its owned session list.
+  const sessionsMap = useMemo(() => createSessionsMap(sessions), [sessions]);
   useEffect(() => {
-    const sessionsMap = createSessionsMap(sessions);
     const refActiveSessionId = activeSessionIdRef.current;
     const effectiveActiveSessionId =
       refActiveSessionId && sessionsMap[refActiveSessionId]
@@ -206,7 +220,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       effectiveActiveSessionId,
       sessionsMap,
     );
-  }, [activeSessionId, sessions, sessionHydrationStatus]);
+  }, [activeSessionId, sessions, sessionsMap, sessionHydrationStatus]);
 
   const selectActiveSession = useCallback((sessionId: string | null): void => {
     activeSessionIdRef.current = sessionId;
@@ -366,14 +380,17 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
         hydrationCreationWindowRef.current = null;
       }
     };
-  }, [hydrateFromServer, pendingActiveSessionId]);
+  }, [hydrateFromServer, pendingActiveSessionId, options.accountId]);
 
-  const mergeTitleServerSessions = useCallback(
+  const appliedProjections = useRef(new WeakSet<Record<string, AgentSession>>());
+  const mergeServerSessions = useCallback(
     (
       serverSessions: Awaited<
         ReturnType<typeof SessionMetadata.hydrateSessionsFromServer>
       >,
     ) => {
+      if (appliedProjections.current.has(serverSessions)) return;
+      appliedProjections.current.add(serverSessions);
       setSessions((current) => {
         const next = current.map((session) => {
           const serverSession = serverSessions[session.id];
@@ -392,38 +409,16 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
   usePendingTitleProjectionRefresh({
     enabled: hydrateFromServer && sessionHydrationStatus === "ready",
     sessions,
-    onServerSessions: mergeTitleServerSessions,
+    readProjection: readProjections,
+    onServerSessions: mergeServerSessions,
   });
 
   const refreshSessionProjections = useCallback(async (): Promise<void> => {
-    if (sessionProjectionRefreshRef.current) {
-      return await sessionProjectionRefreshRef.current;
+    const serverSessions = await readProjections();
+    if (isMountedRef.current && currentReader.current === readProjections) {
+      mergeServerSessions(serverSessions);
     }
-    const refresh = (async () => {
-      const serverSessions =
-        await SessionMetadata.hydrateSessionsFromServer();
-      if (!isMountedRef.current) return;
-      setSessions((current) => {
-        const next = current.map((session) => {
-          const serverSession = serverSessions[session.id];
-          return serverSession
-            ? mergeProjectionIfChanged(session, serverSession)
-            : session;
-        });
-        if (next.every((session, index) => session === current[index])) {
-          return current;
-        }
-        sessionsRef.current = next;
-        return next;
-      });
-    })();
-    sessionProjectionRefreshRef.current = refresh;
-    try {
-      await refresh;
-    } finally {
-      sessionProjectionRefreshRef.current = null;
-    }
-  }, []);
+  }, [readProjections, mergeServerSessions]);
 
   const hasActiveSessions = useMemo(
     () => sessions.some(
@@ -767,9 +762,11 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
 
   const refreshSessionProjection = useCallback(
     async (id: string): Promise<void> => {
+      if (!isMountedRef.current || currentReader.current !== readProjections) return;
       try {
         const serverSessions =
           await SessionMetadata.hydrateSessionsFromServer();
+        if (!isMountedRef.current || currentReader.current !== readProjections) return;
         const serverSession = serverSessions[id];
         if (!serverSession) {
           return;
@@ -786,7 +783,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
         );
       }
     },
-    [],
+    [readProjections],
   );
 
   const pinSession = useCallback(
