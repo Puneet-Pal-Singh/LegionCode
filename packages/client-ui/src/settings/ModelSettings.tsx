@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, Cpu, Search, Star } from "lucide-react";
 import { isUsableCredential, type ProviderSettingsModel, type ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
@@ -14,6 +14,35 @@ const capabilities: Record<string, (model: ProviderSettingsModel) => boolean> = 
   "Structured output": model => Boolean(model.capabilities?.supportsStructuredOutputs),
 };
 const filters = ["All", "Visible", "Hidden", "Favorites"] as const;
+
+// A missing list can reappear after a runtime restart or a credential change.
+// Bind the request to the mounted provider and ignore replies from its old scope.
+function ModelInventoryStatus({ id, load }: {
+  id: string;
+  load: ProviderSettingsPort["loadManageProviderModels"];
+}) {
+  const [attempt, setAttempt] = useState(0);
+  const [status, setStatus] = useState<"loading" | "empty" | "failed">("loading");
+  useEffect(() => {
+    let active = true;
+    setStatus("loading");
+    async function discover() {
+      try {
+        const models = await load(id, 150);
+        if (active && !models.length) setStatus("empty");
+      } catch {
+        if (active) setStatus("failed");
+      }
+    }
+    void discover();
+    return () => { active = false; };
+  }, [id, load, attempt]);
+  if (status === "failed") return <>
+    <span role="alert">Couldn’t load models.</span>
+    <button type="button" className="lc-key-action" onClick={() => setAttempt(value => value + 1)}>Retry</button>
+  </>;
+  return <span role="status">{status === "empty" ? "No models available." : "Loading…"}</span>;
+}
 
 export function ModelSettings({ provider, initialProvider, isVisible, onProviders, scope }: {
   provider: ProviderSettingsPort;
@@ -31,26 +60,8 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
   const entries = provider.catalog.filter(e => isVisible(e.providerId) && connected.has(e.providerId));
   const selected = entries.some(e => e.providerId === source) ? source : "";
   const groups = entries.filter(e => !selected || e.providerId === selected);
-  const requested = useRef(new Set<string>());
-  const [failed, setFailed] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<string[]>([]);
-
-  async function load(id: string) {
-    requested.current.add(id);
-    setFailed(ids => ids.filter(item => item !== id));
-    try {
-      await provider.loadManageProviderModels(id, 150);
-    } catch {
-      setFailed(ids => [...ids, id]);
-    }
-  }
-  useEffect(() => {
-    for (const { providerId } of groups) {
-      if (!requested.current.has(providerId) && !provider.loadingManageModelsForProviderIds[providerId]) {
-        void load(providerId);
-      }
-    }
-  });
+  const filtered = Boolean(query.trim() || capability || filter !== "All");
 
   const results = groups.map(({ providerId: id, displayName }) => {
     const visible = (model: string) => provider.visibleModelIds[id]?.has(model) ?? true;
@@ -60,13 +71,13 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
       if (capability && !capabilities[capability]?.(model)) return false;
       if (filter === "Favorites" && !isFavorite(id, model.id)) return false;
       if (filter === "Visible" && (!visible(model.id) || !isProviderModelAvailable(model))) return false;
-      if (filter === "Hidden" && visible(model.id)) return false;
+      if (filter === "Hidden" && (visible(model.id) || !isProviderModelAvailable(model))) return false;
       return [displayName, id, model.id, model.name, formatModelDisplayName(model)].join(" ")
         .toLowerCase().includes(query.trim().toLowerCase());
     }).sort((a, b) => a.name.localeCompare(b.name));
-    const loading = provider.loadingManageModelsForProviderIds[id] || (!all && !failed.includes(id));
-    return { id, displayName, visible, models, matches, loading };
-  }).filter(group => group.matches.length || group.loading || failed.includes(group.id) || (!query && !capability && filter === "All"));
+    const loading = provider.loadingManageModelsForProviderIds[id] || provider.status === "loading";
+    return { id, displayName, visible, models, matches, loading, hasInventory: Boolean(all?.length) };
+  }).filter(group => group.matches.length || group.loading || !group.hasInventory || !filtered);
   const busy = Boolean(provider.visibilityUnavailableReason);
 
   return <div className="lc-connections">
@@ -107,23 +118,32 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
         </div>
       </div>
       {!results.length && <p className="lc-settings-note">No models match these filters.</p>}
-      {results.map(({ id, displayName, visible, models, matches, loading }) => {
+      {results.map(({ id, displayName, visible, models, matches, loading, hasInventory }) => {
         const count = models.filter(m => visible(m.id)).length;
+        const targets = matches.filter(isProviderModelAvailable);
+        const hide = targets.every(model => visible(model.id));
+        const action = (hide ? "Hide" : "Show") + (filtered ? " matching" : " all");
+        function changeVisibility() {
+          const ids = new Set(provider.visibleModelIds[id] ?? models.map(model => model.id));
+          for (const model of targets) {
+            if (hide) ids.delete(model.id);
+            else ids.add(model.id);
+          }
+          provider.setProviderVisibleModels(id, [...ids]);
+        }
         const limited = matches.length > 50 && !expanded.includes(id);
         return <section className="lc-preference-rows" key={id}>
           <div className="lc-catalog-row lc-catalog-header">
             <ProviderIcon providerId={id} />
             <div className="lc-connection-label"><strong>{displayName}</strong>
-              <span>{loading ? "Loading…" : count + " of " + models.length + " visible"}</span></div>
-            {failed.includes(id) ? <button type="button" className="lc-key-action" onClick={() => void load(id)}>Retry</button>
-              : models.length > 0 && !loading && <button type="button" className="lc-key-action" disabled={busy}
-                aria-label={(count === models.length ? "Hide" : "Show") + " all " + displayName + " models"}
-                onClick={() => provider.setProviderVisibleModels(id, count === models.length ? [] : models.map(m => m.id))}>
-                {count === models.length ? "Hide all" : "Show all"}
+              {hasInventory && <span>{loading ? "Loading…" : count + " of " + models.length + " visible"}</span>}</div>
+            {!hasInventory ? provider.status === "loading" ? <span>Loading…</span> :
+              <ModelInventoryStatus id={id} load={provider.loadManageProviderModels} />
+              : targets.length > 0 && !loading && <button type="button" className="lc-key-action" disabled={busy}
+                aria-label={action + " " + displayName + " models"} onClick={changeVisibility}>
+                {action}
               </button>}
           </div>
-          {failed.includes(id) && <p className="lc-catalog-row" role="alert">Couldn’t refresh this model list.</p>}
-          {!matches.length && !loading && !failed.includes(id) && <p className="lc-catalog-row">No models available.</p>}
           {(limited ? matches.slice(0, 50) : matches).map(model => {
             const label = formatModelDisplayName(model);
             const favorite = isFavorite(id, model.id);
@@ -138,7 +158,7 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
               {model.contextWindow && <span className="lc-settings-note" title="Context window">
                 {model.contextWindow.toLocaleString()} tokens
               </span>}
-              {provider.selectedProviderId === id && provider.selectedModelId === model.id && <span className="lc-source-tag">Selected</span>}
+              {available && visible(model.id) && provider.selectedProviderId === id && provider.selectedModelId === model.id && <span className="lc-source-tag">Selected</span>}
               <SettingsSwitch label={"Show " + label + " from " + displayName} checked={available && visible(model.id)}
                 disabled={!available || busy || loading} onCheckedChange={() => provider.toggleModelVisibility(id, model.id)} />
             </div>;
