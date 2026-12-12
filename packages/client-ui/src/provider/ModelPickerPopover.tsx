@@ -29,7 +29,6 @@ import {
 import {
   type ModelPickerDiscoveryView as ProviderModelDiscoveryView,
   type ModelPickerModel as ProviderModelOption,
-  type ModelPickerModelsMetadata as ProviderModelsMetadata,
 } from "./modelPickerTypes.js";
 import { isProviderModelAvailable } from "./providerModelAvailability.js";
 import { formatModelDisplayName } from "./modelDisplayName.js";
@@ -69,10 +68,7 @@ export interface ModelPickerPopoverProps {
   selectedProviderId: string | null;
   selectedModelId: string | null;
   selectedModelView?: ProviderModelDiscoveryView;
-  selectedProviderMetadata?: ProviderModelsMetadata | null;
-  hasMoreSelectedProviderModels?: boolean;
-  isLoadingMoreSelectedProviderModels?: boolean;
-  isRefreshingSelectedProviderModels?: boolean;
+  getProviderPage?: (providerId: string) => { hasMore?: boolean; busy?: boolean };
   onSelectModel: (providerId: string, modelId: string) => Promise<void | "close">;
   harnesses?: readonly ModelPickerHarness[];
   harnessChoice?: PickerHarnessChoice;
@@ -101,6 +97,8 @@ interface ProviderGroup {
   displayName: string;
   models: ProviderModelOption[];
   isModelListLoaded: boolean;
+  hasMore: boolean;
+  busy: boolean;
 }
 
 interface EffectiveSelection {
@@ -250,8 +248,7 @@ export function ModelPickerPopover({
   visibleModelIds,
   selectedProviderId,
   selectedModelId,
-  hasMoreSelectedProviderModels = false,
-  isLoadingMoreSelectedProviderModels = false,
+  getProviderPage,
   onSelectModel,
   harnesses = [],
   harnessChoice,
@@ -260,7 +257,6 @@ export function ModelPickerPopover({
   onLoadMoreSelectedProviderModels,
   onEnsureSelectedProviderModels,
   onRefreshSelectedProviderModels,
-  isRefreshingSelectedProviderModels,
   hasSavedProviders,
   onConnectProvider,
   onManageAgents,
@@ -375,6 +371,7 @@ export function ModelPickerPopover({
   const browsingSelection = browsedHarness?.id === harnessChoice?.harnessId &&
     (!selectedSource || selectedSource.providerId === activeProviderId);
   const filteredGroups = useMemo((): ProviderGroup[] => {
+    if (!isOpen || browsedHarness) return [];
     const query = searchQuery.trim().toLowerCase();
     return sources.flatMap((entry) => {
       const { providerId } = entry;
@@ -388,22 +385,28 @@ export function ModelPickerPopover({
         (!favoritesOnly || isFavorite(providerId, model.id)) &&
         (providerMatches || formatModelDisplayName(model).toLowerCase().includes(query) || model.name.toLowerCase().includes(query) || model.id.toLowerCase().includes(query)),
       );
-      if (matches.length === 0 && (favoritesOnly || models.length > 0 || !providerMatches)) return [];
+      const page = getProviderPage?.(providerId);
+      const hasMore = Boolean(page?.hasMore && onLoadMoreSelectedProviderModels);
+      if (!hasMore && matches.length === 0 && (favoritesOnly || models.length > 0 || !providerMatches)) return [];
       return [{
         providerId,
         displayName,
         models: matches,
+        hasMore,
+        busy: Boolean(page?.busy),
         isModelListLoaded: Object.prototype.hasOwnProperty.call(providerModels, providerId),
       }];
     }).sort((first, second) => Number(second.providerId === AXIS_PROVIDER_ID) - Number(first.providerId === AXIS_PROVIDER_ID));
-  }, [sources, selectedSource, providerModels, searchQuery, visibleModelIds, favoritesOnly, isFavorite]);
+  }, [isOpen, browsedHarness, getProviderPage, onLoadMoreSelectedProviderModels, sources, selectedSource, providerModels, searchQuery, visibleModelIds, favoritesOnly, isFavorite]);
 
   const inventoryProviderId = selectedSource?.providerId ?? activeProviderId;
   useEffect(() => {
     if (!isOpen || browsedHarness || !inventoryProviderId || !onEnsureSelectedProviderModels) return;
-    void onEnsureSelectedProviderModels(inventoryProviderId).catch((error) => {
-      console.error("[model-picker/load-selected] Failed to load selected provider models:", error);
+    let active = true;
+    void onEnsureSelectedProviderModels(inventoryProviderId).catch(() => {
+      if (active) setSelectionError("Couldn’t load models. Refresh this provider to retry.");
     });
+    return () => { active = false; };
   }, [browsedHarness, inventoryProviderId, isOpen, onEnsureSelectedProviderModels]);
 
   const popoverVisible = popoverPosition.visibility === "visible";
@@ -474,12 +477,13 @@ export function ModelPickerPopover({
     }
   }
 
-  async function loadMore() {
-    if (!inventoryProviderId || !onLoadMoreSelectedProviderModels) return;
+  async function loadMore(group: ProviderGroup) {
+    if (!onLoadMoreSelectedProviderModels || group.busy) return;
+    setSelectionError(null);
     try {
-      await onLoadMoreSelectedProviderModels(inventoryProviderId);
-    } catch (error) {
-      console.error("[model-picker/load-more] Failed to load more models:", error);
+      await onLoadMoreSelectedProviderModels(group.providerId);
+    } catch {
+      setSelectionError("Couldn’t load more " + group.displayName + " models. Try again.");
     }
   }
 
@@ -683,7 +687,7 @@ export function ModelPickerPopover({
                       ref={modelListRef}
                       data-testid="model-picker-model-list"
                       className="max-h-48 min-h-24 flex-1 overflow-y-auto overscroll-contain p-2 @[38rem]:max-h-none"
-                      aria-busy={isLoading || selecting || isLoadingMoreSelectedProviderModels || isHydratingVisibleModels}
+                      aria-busy={isLoading || selecting || filteredGroups.some(group => group.busy) || isHydratingVisibleModels}
                     >
                       {isLoading || isHydratingVisibleModels ? (
                         <p role="status" className="px-2 py-3 text-zinc-400">{loadingLabel}</p>
@@ -718,14 +722,14 @@ export function ModelPickerPopover({
                             <ProviderIcon providerId={group.providerId} className="size-5!" />
                             {group.displayName}
                             <span className="text-zinc-500">{group.models.length}</span>
-                            {inventoryProviderId === group.providerId && onRefreshSelectedProviderModels &&
+                            {onRefreshSelectedProviderModels &&
                               <button type="button" className="ml-auto rounded p-1 hover:bg-white/10"
-                                aria-label={"Refresh " + group.displayName + " models"} disabled={selecting || isRefreshingSelectedProviderModels}
+                                aria-label={"Refresh " + group.displayName + " models"} disabled={selecting || group.busy}
                                 onClick={() => {
                                   setSelectionError(null);
                                   void onRefreshSelectedProviderModels(group.providerId).catch(() => setSelectionError("Couldn’t refresh models."));
                                 }}>
-                                <RefreshCw size={13} className={isRefreshingSelectedProviderModels ? "animate-spin" : ""} />
+                                <RefreshCw size={13} className={group.busy ? "animate-spin" : ""} />
                               </button>}
                           </div>
                           {group.models.map((model) => {
@@ -770,23 +774,19 @@ export function ModelPickerPopover({
                               </div>
                             );
                           })}
-                          {group.models.length === 0 ? (
+                          {group.hasMore ? (
+                            <button type="button" className="ui-popover-item mt-1 w-full disabled:opacity-50"
+                              aria-label={"Load more " + group.displayName + " models"}
+                              onClick={() => void loadMore(group)} disabled={group.busy || selecting}>
+                              {group.busy ? "Loading more…" : "Load more"}
+                            </button>
+                          ) : group.models.length === 0 ? (
                             <p className="px-2 py-2 text-zinc-400">
                               {group.displayName} · {group.isModelListLoaded ? "No models available." : "Loading models…"}
                             </p>
                           ) : null}
                         </div>
                       )) : null}
-                      {inventoryProviderId === selectedProviderId && hasMoreSelectedProviderModels && onLoadMoreSelectedProviderModels && !isLoading ? (
-                        <button
-                          type="button"
-                          className="ui-popover-item mt-1 w-full disabled:opacity-50"
-                          onClick={() => void loadMore()}
-                          disabled={isLoadingMoreSelectedProviderModels}
-                        >
-                          {isLoadingMoreSelectedProviderModels ? "Loading more…" : "Load more"}
-                        </button>
-                      ) : null}
                     </div>
                   </section>
                 )}

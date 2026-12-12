@@ -44,7 +44,6 @@ export function useWebComposerProviderControls({
     lastResolvedConfig,
     providerModels,
     manageProviderModels,
-    providerModelsMetadata,
     providerModelsPage,
     visibleModelIds,
     loadingModelsForProviderId,
@@ -124,24 +123,10 @@ export function useWebComposerProviderControls({
               : undefined
           }
           selectedModelView={selectedModelView}
-          selectedProviderMetadata={
-            selectedProviderId
-              ? (providerModelsMetadata[selectedProviderId] ?? null)
-              : null
-          }
-          hasMoreSelectedProviderModels={
-            selectedProviderId
-              ? (providerModelsPage[selectedProviderId]?.hasMore ?? false)
-              : false
-          }
-          isLoadingMoreSelectedProviderModels={
-            selectedProviderId !== null &&
-            loadingModelsForProviderId === selectedProviderId
-          }
-          isRefreshingSelectedProviderModels={
-            selectedProviderId !== null &&
-            refreshingModelsForProviderId === selectedProviderId
-          }
+          getProviderPage={id => ({
+            hasMore: providerModelsPage[id]?.hasMore,
+            busy: loadingModelsForProviderId === id || refreshingModelsForProviderId === id,
+          })}
           onSelectModel={async (providerId, modelId) => {
             // Model selection is scoped to the next turn. The current
             // run was already admitted with its own model and must not

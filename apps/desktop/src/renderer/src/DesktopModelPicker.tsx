@@ -433,9 +433,10 @@ export function DesktopModelPicker({
         await controls.selectModel(providerId, modelId);
         if (changed) onModelSwitchWarning?.();
       }}
-      selectedProviderMetadata={selection ? current?.pages[selection.providerId]?.metadata ?? null : null}
-      isLoadingMoreSelectedProviderModels={selection ? controls.readingModels[selection.providerId] ?? false : false}
-      hasMoreSelectedProviderModels={selection ? current?.pages[selection.providerId]?.page.hasMore ?? false : false}
+      getProviderPage={id => ({
+        hasMore: current?.pages[id]?.page.hasMore,
+        busy: controls.readingModels[id],
+      })}
       onLoadMoreSelectedProviderModels={controls.loadMore}
       onEnsureSelectedProviderModels={controls.ensureModels}
       onRefreshSelectedProviderModels={controls.refreshModels}

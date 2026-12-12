@@ -22,9 +22,10 @@ export function DesktopHostedModelPicker({ controls, disabled = false, onConnect
     visibleModelIds={provider.visibleModelIds}
     selectedProviderId={selected}
     selectedModelId={provider.selectedModelId}
-    selectedProviderMetadata={selected ? picker.pages[selected]?.metadata : null}
-    hasMoreSelectedProviderModels={selected ? picker.pages[selected]?.page.hasMore : false}
-    isLoadingMoreSelectedProviderModels={selected ? picker.loadingModels[selected] : false}
+    getProviderPage={id => ({
+      hasMore: picker.pages[id]?.page.hasMore,
+      busy: picker.loadingModels[id],
+    })}
     onSelectModel={controls.selectModel}
     onLoadMoreSelectedProviderModels={picker.loadMore}
     onEnsureSelectedProviderModels={picker.ensureModels}
