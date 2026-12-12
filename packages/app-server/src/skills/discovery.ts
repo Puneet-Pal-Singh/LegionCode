@@ -41,7 +41,9 @@ export type SkillLocation = Pick<SkillSummary, "scope" | "source"> & { directory
 export type SkillEntry = SkillLocation & Omit<SkillSummary, "enabled">;
 export type SkillReaders = Record<"project" | "personal", LocalWorkspaceFileReader>;
 
-export async function readSkill(readers: SkillReaders, location: SkillLocation, signal: AbortSignal) {
+type Page = Awaited<ReturnType<LocalWorkspaceFileReader["listDirectory"]>>;
+
+export async function readSkill(readers: SkillReaders, location: SkillLocation, signal: AbortSignal, listed?: Page) {
   const { directory, file, scope, source } = location;
   if (scope === "app") return;
   const reader = readers[scope];
@@ -51,7 +53,7 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
       throw new Error("Invalid skill file");
     return new TextDecoder("utf-8", { fatal: true }).decode(file.content);
   };
-  const page = await reader.listDirectory({ path: directory, signal });
+  const page = listed ?? await reader.listDirectory({ path: directory, signal });
   const md = page.entries.find(e => e.name === file);
   if (page.truncated || md?.kind !== "file" || md.bytes > 65536) return;
   const content = (await read(directory + "/" + file, 65536)).replaceAll("\r\n", "\n");
@@ -86,13 +88,13 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
 // Walk only recognised roots. Stop at a skill boundary so supporting Markdown
 // never becomes a second skill. Bound directory probes even in empty trees.
 export async function discoverSkills(readers: SkillReaders, signal: AbortSignal) {
-  const locations: SkillLocation[] = [];
+  const locations: { location: SkillLocation; page: Page }[] = [];
   let incomplete = false;
   for (const scope of ["project", "personal"] as const) {
     let budget = 160;
     for (const [root, source] of roots) {
       if (scope === "project" && (source === "OpenCode config" || source === "System")) continue;
-      const queue = [{ directory: root, depth: 0 }];
+      const queue: Array<{ directory: string; depth: number }> = [{ directory: root, depth: 0 }];
       while (queue.length) {
         signal.throwIfAborted();
         if (--budget < 0 || locations.length >= 128) { incomplete = true; break; }
@@ -102,7 +104,7 @@ export async function discoverSkills(readers: SkillReaders, signal: AbortSignal)
           incomplete ||= page.truncated;
           if (page.truncated || page.path !== directory) continue;
           if (page.entries.some(item => item.name === "SKILL.md")) {
-            locations.push({ directory, file: "SKILL.md", scope, source });
+            locations.push({ location: { directory, file: "SKILL.md", scope, source }, page });
             continue;
           }
           for (const item of page.entries) {
@@ -112,7 +114,7 @@ export async function discoverSkills(readers: SkillReaders, signal: AbortSignal)
               queue.push({ directory: directory + "/" + item.name, depth: depth + 1 });
             } else if (item.kind === "file" && /\.md$/i.test(item.name) && !/^readme\.md$/i.test(item.name)) {
               if (locations.length >= 128) { incomplete = true; break; }
-              locations.push({ directory, file: item.name, scope, source });
+              locations.push({ location: { directory, file: item.name, scope, source }, page });
             }
           }
         } catch (error) {
@@ -125,8 +127,8 @@ export async function discoverSkills(readers: SkillReaders, signal: AbortSignal)
   const entries = new Map<string, SkillEntry>();
   for (let i = 0; i < locations.length; i += 4) {
     signal.throwIfAborted();
-    const batch = await Promise.all(locations.slice(i, i + 4).map(async location => {
-      try { return (await readSkill(readers, location, signal))?.entry; }
+    const batch = await Promise.all(locations.slice(i, i + 4).map(async ({ location, page }) => {
+      try { return (await readSkill(readers, location, signal, page))?.entry; }
       catch { return undefined; }
     }));
     for (const entry of batch) {
