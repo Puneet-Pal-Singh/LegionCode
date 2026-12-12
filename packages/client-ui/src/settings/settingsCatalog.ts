@@ -110,11 +110,11 @@ export const groups: PreferenceGroup[] = [
     { id: "confirmWorktreeSwitch", desktop: true, label: "Confirm worktree switch", description: "Review the folder and branch before switching from the worktree picker." },
   ] },
   { section: "cloud", title: "Repository defaults on this device", rows: [
-    { id: "repositoryScope", label: "Repository access", description: "Choose which GitHub repositories appear when adding a cloud project on this device.",
+    { id: "repositoryScope", label: "Repository filter", description: "Choose which GitHub repositories appear in the project and cloud draft pickers.",
       options: { all: "All accessible", owner: "Owned by me", member: "Member access" } },
-    { id: "repositorySort", label: "Repository order", description: "Choose how GitHub sorts repositories in the project picker.",
+    { id: "repositorySort", label: "Repository order", description: "Choose how GitHub sorts repositories in both pickers.",
       options: { updated: "Last updated", pushed: "Last push", created: "Newest first", full_name: "Name" } },
-    { id: "requireBranchChoice", label: "Choose a starting branch", description: "Require a branch selection each time you add a project. Otherwise the repository default is selected when available." },
+    { id: "requireBranchChoice", label: "Choose a starting branch", description: "Require a branch when adding a project or a branch or commit when inserting a file. Otherwise use the repository default." },
   ] },
   { section: "cloud", title: "Cloud agent drafts on this device", rows: [
     { id: "cloudDraftHistory", label: "Starting context", description: "Choose how much chat history to include when opening a cloud draft. You can change it before sending.",

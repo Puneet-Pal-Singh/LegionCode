@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import { harnessControlClass } from "./HarnessConnectionSetup.js";
+import { readDevicePreferences } from "../settings/devicePreferences.js";
 
 export type RepositoryReader = Pick<AppServerClient, "listRepositories" | "getRepositoryContents">;
 type Repository = { name: string; owner: string; branch: string };
@@ -12,6 +13,7 @@ export function DraftRepositoryFile({ reader, remaining, disabled, onInsert }: {
   onInsert: (source: string) => void;
 }) {
   const [repositories, setRepositories] = useState<Repository[]>();
+  const [{ repositoryScope, repositorySort, requireBranchChoice }] = useState(readDevicePreferences);
   const [selected, setSelected] = useState("");
   const [ref, setRef] = useState("");
   const [path, setPath] = useState("");
@@ -23,11 +25,11 @@ export function DraftRepositoryFile({ reader, remaining, disabled, onInsert }: {
     setPending(true);
     setError("");
     try {
-      const { repositories } = await reader.listRepositories({ sort: "updated", perPage: 100 });
+      const { repositories } = await reader.listRepositories({ type: repositoryScope, sort: repositorySort, perPage: 100 });
       setRepositories(repositories.map((entry) => ({
         name: entry.name, owner: entry.owner.login, branch: entry.default_branch,
       })));
-      if (!repositories.length) setError("No repositories are available through your GitHub connection.");
+      if (!repositories.length) setError("No repositories found. Check your Cloud repository filter and GitHub access.");
     } catch {
       setError("Could not load repositories. Check your GitHub connection.");
     } finally {
@@ -75,11 +77,11 @@ export function DraftRepositoryFile({ reader, remaining, disabled, onInsert }: {
           <select className={harnessControlClass + " min-w-0"} aria-label="Repository" value={selected}
             onChange={({ target }) => {
               setSelected(target.value);
-              setRef(target.value ? repositories[Number(target.value)]?.branch ?? "" : "");
+              setRef(target.value && !requireBranchChoice ? repositories[Number(target.value)]?.branch ?? "" : "");
               setPath("");
               setError("");
             }}>
-            <option value="">Choose a recent repository</option>
+            <option value="">Choose a repository</option>
             {repositories.map(({ owner, name }, index) =>
               <option key={owner + "/" + name} value={index}>{owner}/{name}</option>)}
           </select>
