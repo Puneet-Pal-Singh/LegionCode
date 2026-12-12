@@ -36,9 +36,9 @@ export function useWebComposerProviderControls({
     credentials: savedKeys,
     status,
     error: providerStoreError,
-    selectedProviderId,
+    selectedProviderId: storedProviderId,
     selectedCredentialId,
-    selectedModelId,
+    selectedModelId: storedModelId,
     axisQuota,
     selectedModelView,
     lastResolvedConfig,
@@ -57,6 +57,10 @@ export function useWebComposerProviderControls({
     applySessionSelection,
   } = useProviderStore(runId, sessionId);
   const credentials = useMemo(() => savedKeys.filter(isConnectedCredential), [savedKeys]);
+  const missingKey = Boolean(storedProviderId && selectedCredentialId && storedProviderId !== AXIS_PROVIDER_ID &&
+    !credentials.some(key => key.providerId === storedProviderId && key.credentialId === selectedCredentialId));
+  const selectedProviderId = missingKey ? null : storedProviderId;
+  const selectedModelId = missingKey ? null : storedModelId;
   const isModelPickerLoading = useMemo(
     () =>
       isProviderModelBootstrapLoading({
@@ -99,7 +103,7 @@ export function useWebComposerProviderControls({
     if (!selectedProviderId) {
       return;
     }
-    void ensureProviderModelsFresh(selectedProviderId);
+    void ensureProviderModelsFresh(selectedProviderId).catch(() => undefined);
   }, [ensureProviderModelsFresh, selectedProviderId]);
 
   return {
@@ -160,7 +164,9 @@ export function useWebComposerProviderControls({
       ) : null,
     providerNotice: (
       <>
-        {providerStoreError && (status === "error" || providerStoreError.startsWith("Your selected")) ? (
+        {missingKey && status === "ready" ? (
+          <div role="alert" className="mt-2 text-xs text-amber-200">The selected key is unavailable. Choose a connected provider and model.</div>
+        ) : providerStoreError && (status === "error" || providerStoreError.startsWith("Your selected")) ? (
           <div role="alert" className="mt-2 text-xs text-amber-200">
             {providerStoreError}
           </div>

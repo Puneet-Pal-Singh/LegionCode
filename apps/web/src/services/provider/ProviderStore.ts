@@ -597,19 +597,14 @@ export class ProviderStore {
         return;
       }
 
-      let providerModels = this.state.providerModels;
       try {
-        const models = await this.loadProviderModels(req.providerId);
-        if (this.isWorkspaceEpochStale("connectCredential", epoch)) {
-          return;
-        }
-        providerModels = {
-          ...providerModels,
-          [req.providerId]: models,
-        };
+        await this.loadProviderModels(req.providerId);
       } catch (error) {
         this.log("[connectCredential] model preload failed", { error });
       }
+      if (this.isWorkspaceEpochStale("connectCredential", epoch)) return;
+      // Discovery already published its result. Keep other providers' concurrent updates.
+      const providerModels = this.state.providerModels;
 
       const defaultModelId =
         (preferences.defaultProviderId === req.providerId
@@ -709,10 +704,8 @@ export class ProviderStore {
         providerModels: this.state.providerModels,
         visibleModelIds: this.state.visibleModelIds,
         selectedProviderId: this.state.selectedProviderId,
-        selectedCredentialId:
-          this.state.selectedCredentialId === credentialId
-            ? null
-            : this.state.selectedCredentialId,
+        // An explicit route must remain unavailable until the user chooses a new key.
+        selectedCredentialId: this.state.selectedCredentialId,
         selectedModelId: this.state.selectedModelId,
         hasExplicitSessionSelection: this.hasExplicitSessionSelection,
       });
@@ -1032,7 +1025,7 @@ export class ProviderStore {
         },
         selectedModelView: result.view,
         selectedModelId:
-          this.state.selectedProviderId === providerId
+          this.state.selectedProviderId === providerId && !this.hasExplicitSessionSelection
             ? resolveSelectedModelIdForProvider(
                 providerId,
                 this.state.selectedModelId,
@@ -1058,6 +1051,11 @@ export class ProviderStore {
         error instanceof Error
           ? error.message
           : "Failed to load provider models";
+      // A failed continuation must leave the last successful cursor available for Retry.
+      if (options.append && this.state.providerModelsPage[providerId]) {
+        this.setState({ error: message });
+        throw error;
+      }
       this.setState({
         providerModels: {
           ...this.state.providerModels,
