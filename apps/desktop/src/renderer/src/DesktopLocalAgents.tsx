@@ -1,4 +1,4 @@
-import { SettingsSwitch, harnessLabels, updateDevicePreferences, useDevicePreferences } from "@legioncode/client-ui";
+import { ProviderIcon, SettingsSwitch, harnessLabels, updateDevicePreferences, useDevicePreferences } from "@legioncode/client-ui";
 import { HarnessKindSchema, type HarnessKind } from "@repo/platform-protocol";
 import { useEffect, useState } from "react";
 import { TerminalModelSchema } from "../../shared/desktop-terminal";
@@ -33,7 +33,10 @@ export function DesktopLocalAgents({ onOpen }: {
           const enabled = kind === "claude" || kind === "antigravity" ? prefs[`${kind}LocalEnabled`] : profile?.enabled ?? true;
           const missing = installed && !installed.includes(kind);
           return <button key={kind} type="button" disabled={!enabled || missing} onClick={() => setBlocked(!onOpen(kind))}>
-            {profile?.label ?? harnessLabels[kind]}
+            <span className="flex items-center gap-1.5">
+              <ProviderIcon providerId={kind} className="size-4!" />
+              {profile?.label ?? harnessLabels[kind]}
+            </span>
             <small className="block text-xs text-zinc-400">{!enabled ? "Disabled" : missing ? "CLI missing" : installed ? "Installed" : "Open CLI"}</small>
           </button>;
         })}
@@ -76,7 +79,7 @@ function LocalDefaults({ kind }: { kind: "claude" | "antigravity" }) {
   const label = harnessLabels[kind];
   return <>
     <div className="lc-agent-method">
-      <h3>Show in local agent pickers</h3>
+      <h3>Show in composer</h3>
       <SettingsSwitch label={`Enable ${label}`} checked={prefs[`${kind}LocalEnabled`]}
         onCheckedChange={enabled => updateDevicePreferences({ [`${kind}LocalEnabled`]: enabled })} />
     </div>

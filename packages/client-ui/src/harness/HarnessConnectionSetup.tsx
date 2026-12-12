@@ -85,7 +85,7 @@ export const harnessLabels: Record<HarnessKind, string> = {
   codex: "Codex",
   opencode: "OpenCode",
   claude: "Claude Code",
-  antigravity: "Antigravity (Gemini)",
+  antigravity: "Antigravity",
 };
 
 const providerHints: Record<HarnessKind, string> = {

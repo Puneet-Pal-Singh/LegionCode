@@ -78,7 +78,7 @@ export const composerGroup = {
 export const groups: PreferenceGroup[] = [
   { section: "handoffs", title: "Agent handoffs", rows: [
     { id: "preferredHarness", label: "Preferred agent", description: "List this agent first when available. You still choose the account and model.",
-      options: { none: "Default order", codex: "Codex", claude: "Claude Code", opencode: "OpenCode", antigravity: "Antigravity (Gemini)" } },
+      options: { none: "Default order", codex: "Codex", claude: "Claude Code", opencode: "OpenCode", antigravity: "Antigravity" } },
     { id: "handoffHistory", label: "Conversation history", description: "Choose the starting context for a handoff. You can review it before sending.",
       options: { none: "New request only", recent: "Last four entries", history: "First request and recent history" } },
     { id: "handoffBudget", label: "History limit", description: "Limit quoted history in UTF-8 bytes. Your new request takes priority.",
