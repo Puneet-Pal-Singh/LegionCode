@@ -29,7 +29,7 @@ export function ChangedFilesCard({
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
   // Only missing line counts require a patch while a file is collapsed.
   const missingCounts = useMemo(() => files.filter(needsDiffForCounts), [files]);
-  const diffStates = useChangedFileDiffStates(missingCounts, loadFileDiff);
+  const diffStates = useChangedFileDiffStates(missingCounts, loadFileDiff, "counts");
   const totals = useMemo(() => calculateChangedFileTotals(files, diffStates), [files, diffStates]);
   const togglePath = (path: string) =>
     setExpandedPaths((current) => {
@@ -100,9 +100,7 @@ function ChangedFileRow({
           {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
         </span>
       </button>
-      {isExpanded && (needsDiffForCounts(file)
-        ? <ChangedFileInlineDiff diffState={diffState} />
-        : <ExpandedFileDiff file={file} loadFileDiff={loadFileDiff} />)}
+      {isExpanded && <ExpandedFileDiff file={file} loadFileDiff={loadFileDiff} />}
     </div>
   );
 }
