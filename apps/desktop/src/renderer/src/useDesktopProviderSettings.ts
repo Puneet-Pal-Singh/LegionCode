@@ -61,7 +61,7 @@ async function currentPreferenceScope(scope: Scope, assertCurrent: (scope: Scope
 export function useDesktopProviderSettings(
   client: AppServerClient | null,
   enabled: boolean,
-): ProviderSettingsPort {
+): ProviderSettingsPort & { visibilityBusy: boolean } {
   const active = useRef<Scope | null>(null);
   // Main owns the vault even when the Local runtime starts or restarts.
   const credentialScope = useMemo<CredentialScope | null>(() =>
@@ -531,6 +531,7 @@ export function useDesktopProviderSettings(
     },
     toggleModelVisibility,
     setProviderVisibleModels: saveVisibility,
+    visibilityBusy,
     visibilitySaveError,
     visibilityUnavailableReason: visibilityBusy
       ? "Saving model visibility…"

@@ -14,7 +14,7 @@ import {
   type SettingsSection,
 } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Thread } from "@repo/platform-protocol";
 import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from "../../shared/desktop-api";
@@ -85,6 +85,17 @@ export function DesktopSettingsDialog({
     };
   };
   const provider = useDesktopProviderSettings(ready ? client : null, open);
+  const [closeRequested, setCloseRequested] = useState(false);
+  const requestClose = useCallback(() => {
+    if (provider.visibilityBusy) setCloseRequested(true);
+    else onClose();
+  }, [provider.visibilityBusy, onClose]);
+  // Closing invalidates the local preference scope and refreshes the composer.
+  useEffect(() => {
+    if (!closeRequested || (open && provider.visibilityBusy)) return;
+    setCloseRequested(false);
+    if (open && !provider.visibilitySaveError) onClose();
+  }, [closeRequested, open, provider.visibilityBusy, provider.visibilitySaveError, onClose]);
   const preferences = useComposerPreferences();
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
@@ -147,7 +158,7 @@ export function DesktopSettingsDialog({
       )}
       <SharedSettingsDialog
         isOpen={open}
-        onClose={onClose}
+        onClose={requestClose}
         initialSection={initialSection}
         provider={provider}
         agentConnections={<div className="grid gap-4">
@@ -155,7 +166,7 @@ export function DesktopSettingsDialog({
           <div ref={mountHarnessSettings} />
           {localAgents && <DesktopLocalAgents project={localAgents.project} onOpen={(kind) => {
             if (!localAgents.open(kind)) return false;
-            onClose();
+            requestClose();
             return true;
           }} />}
         </div>}
