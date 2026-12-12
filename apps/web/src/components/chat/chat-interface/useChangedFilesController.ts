@@ -16,7 +16,6 @@ import {
 import {
   areFileStatusListsEqual,
   buildArtifactChangedFileDiffCacheKey,
-  cloneFileStatuses,
   ReviewPatchCache,
 } from "@legioncode/client-ui";
 import {
@@ -535,10 +534,9 @@ function useChangedFileSnapshots(
         source: "canonical-turn-diff",
       });
       setSnapshots((current) => {
-        const next = cloneFileStatuses(files);
-        return areFileStatusListsEqual(current[latestAssistantMessageId], next)
+        return areFileStatusListsEqual(current[latestAssistantMessageId], files)
           ? current
-          : { ...current, [latestAssistantMessageId]: next };
+          : { ...current, [latestAssistantMessageId]: files };
       });
       return;
     }
