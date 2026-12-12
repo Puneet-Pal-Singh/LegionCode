@@ -83,7 +83,7 @@ async function connectOptions(config: Configuration, signal: AbortSignal, author
   }
   const secure = config.oauth && oauthFetch(url.origin, signal);
   let initializing = true;
-  let bearer: Promise<string> | undefined;
+  let refreshing: Promise<string> | undefined;
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: { headers: values(config.headers) },
     fetch: async (input, init) => {
@@ -92,8 +92,11 @@ async function connectOptions(config: Configuration, signal: AbortSignal, author
         const first = initializing;
         initializing = false;
         const send = async (force: boolean) => {
-          if (!bearer || force) bearer = authorize(signal, force);
-          const token = await bearer;
+          // A live transport can outlast its access token. Share only the
+          // in-flight lookup so a rotated grant is used by the next request.
+          refreshing ??= authorize(signal, force).finally(() => { refreshing = undefined; });
+          const token = await refreshing;
+          signal.throwIfAborted();
           secrets.add(token);
           const headers = new Headers(init?.headers);
           headers.set("authorization", "Bearer " + token);
@@ -130,26 +133,42 @@ async function connectOptions(config: Configuration, signal: AbortSignal, author
   return { transport, redact };
 }
 
-export async function withServer<T>(config: Configuration, parent: AbortSignal,
-  run: (client: Client, signal: AbortSignal, redact: (value: string) => string) => Promise<T>,
-  authorize?: Authorize) {
+export type Operation<T> = (client: Client, signal: AbortSignal, redact: (value: string) => string) => Promise<T>;
+
+export async function openServer(config: Configuration, parent: AbortSignal, authorize?: Authorize) {
   const stop = new AbortController();
   const startup = config.startupTimeoutMs ?? 8000;
-  const signal = AbortSignal.any([parent, stop.signal, AbortSignal.timeout(startup + (config.toolTimeoutMs ?? 20000) + 10000)]);
+  const signal = AbortSignal.any([parent, AbortSignal.timeout(startup)]);
+  const abort = () => stop.abort();
   signal.throwIfAborted();
-  const { transport, redact } = await connectOptions(config, signal, authorize);
+  signal.addEventListener("abort", abort, { once: true });
   const client = new Client({ name: "legioncode-desktop", version: "1" });
   try {
+    const { transport, redact } = await connectOptions(config, stop.signal, authorize);
+    signal.throwIfAborted();
+    client.onclose = abort;
     await client.connect(transport, { timeout: startup, signal });
-    return await run(client, signal, redact);
-  } finally {
-    if (transport instanceof StreamableHTTPClientTransport && transport.sessionId && !signal.aborted) {
-      const timer = setTimeout(() => stop.abort(), 1000);
-      await transport.terminateSession().catch(() => undefined);
-      clearTimeout(timer);
+    signal.throwIfAborted();
+    let closing: Promise<void> | undefined;
+    async function shutdown() {
+      if (transport instanceof StreamableHTTPClientTransport && transport.sessionId && !stop.signal.aborted) {
+        const timer = setTimeout(abort, 1000);
+        await transport.terminateSession().catch(() => undefined);
+        clearTimeout(timer);
+      }
+      abort();
+      await client.close().catch(() => undefined);
     }
-    stop.abort();
-    await transport.close();
+    return {
+      client, redact, abort, signal: stop.signal,
+      close: () => closing ??= shutdown(),
+    };
+  } catch (error) {
+    abort();
+    await client.close().catch(() => undefined);
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", abort);
   }
 }
 
@@ -176,8 +195,8 @@ export async function discover(client: Client, signal: AbortSignal, redact: (s: 
   throw new McpProblem("Too many pages of tools.");
 }
 
-export async function invoke(server: Server & { authorize?: Authorize }, name: string, args: Record<string, unknown>, parent: AbortSignal) {
-  return withServer(server.config, parent, async (client, signal, redact) => {
+export function invoke(server: Server, name: string, args: Record<string, unknown>): Operation<string> {
+  return async (client, signal, redact) => {
     const current = (await discover(client, signal, redact)).find(t => t.name === name);
     const approved = server.tools.find(t => t.name === name);
     if (!server.enabled || !current || !approved || JSON.stringify(current) !== JSON.stringify(approved))
@@ -192,5 +211,5 @@ export async function invoke(server: Server & { authorize?: Authorize }, name: s
     const text = JSON.stringify(content, (_, v) => typeof v === "string" ? redact(v) : v);
     const safe = redact(text);
     return safe.length <= 32000 ? safe : safe.slice(0, 31980) + "\n[truncated]";
-  }, server.authorize);
+  };
 }
