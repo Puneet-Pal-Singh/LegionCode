@@ -1,6 +1,6 @@
 import { McpConnectionFields, readConnectionFields } from "./McpConnectionFields";
 import { useState } from "react";
-import { draft, type Draft, type Server } from "../../shared/mcp";
+import { draft, maskedMcpValue, variable, type Draft, type Server } from "../../shared/mcp";
 
 export const button =
   "inline-flex items-center justify-center gap-2 rounded-lg border border-zinc-700 px-3 py-1.5 font-medium hover:bg-zinc-800 disabled:opacity-50";
@@ -39,8 +39,15 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
           const entries = readConnectionFields(data, http);
           const rawArgs = String(data.get("args") ?? "");
           const args = rawArgs ? rawArgs.split(/\r?\n/) : [];
-          if (!http && needsInput && args.some(arg => !arg.trim())) {
-            setError("Fill in the missing arguments or delete unused lines.");
+          const cwd = get("cwd");
+          if (!http && cwd && !cwd.startsWith("/") && cwd !== maskedMcpValue &&
+              cwd.matchAll(variable).next().value?.index !== 0) {
+            setError("Use an absolute working directory or start it with an environment variable.");
+            return;
+          }
+          if (!http && needsInput && config?.type === "stdio" &&
+              (args.some(arg => !arg.trim()) || (!args.length && config.args.includes("")))) {
+            setError("Fill in the missing arguments. For a command without arguments, add a new server manually.");
             return;
           }
           const limits = {
@@ -61,7 +68,7 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
                     } : undefined,
                   }
                 : {
-                    type: "stdio", ...limits, cwd: get("cwd") || undefined,
+                    type: "stdio", ...limits, cwd: cwd || undefined,
                     command: get("target"),
                     args,
                     env: entries,
@@ -163,7 +170,7 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
             </label>
           )}
           {!http && <label className="block">Working directory · optional
-              <input name="cwd" className={field} placeholder="/absolute/path" pattern="(/.*|[$][{].*|••••••••)"
+              <input name="cwd" className={field} placeholder="/absolute/path"
                 defaultValue={config?.type === "stdio" ? config.cwd : undefined} />
           </label>}
           <label className="flex items-center gap-2">

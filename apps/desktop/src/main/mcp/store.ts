@@ -3,7 +3,7 @@ import { readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { getDesktopProtectedProfilePath, prepareDesktopPrivateDirectory } from "../desktop-private-profile";
 import { z } from "zod";
-import { allowsMcp, command, server, variable, type Configuration, type Draft, type McpReply, type Server } from "../../shared/mcp";
+import { allowsMcp, command, maskedMcpValue as hidden, server, variable, type Configuration, type Draft, type McpReply, type Server } from "../../shared/mcp";
 import type { LocalMcpScope } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { contentRequest, type ContentReply } from "../../shared/mcp-content";
 import { browseContent } from "./content";
@@ -16,7 +16,6 @@ const stored = server.extend({ grant: grant.optional() }).array().max(24);
 const settings = z.object({ servers: stored, gatewayEnabled: z.boolean() });
 type Entry = Server & { grant?: Grant };
 
-const hidden = "••••••••";
 
 function mapConfig(config: Configuration, map: (value: string, key: string) => string): Configuration {
   const entries = (values: Record<string,string>) =>

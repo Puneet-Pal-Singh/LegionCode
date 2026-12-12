@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+export const maskedMcpValue = "••••••••";
 export const MCP_CHANNEL = "desktop:mcp";
 export const variable = /\$\{(?:env:)?([A-Za-z_]\w*)(?::-([^{}]*))?\}|\{env:([A-Za-z_]\w*)\}/g;
 const name = z.string().regex(/^[\w.-]{1,80}$/);
