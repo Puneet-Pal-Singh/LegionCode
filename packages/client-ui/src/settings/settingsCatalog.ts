@@ -121,6 +121,7 @@ export const groups: PreferenceGroup[] = [
       options: { inherit: "Use handoff settings", none: "New request only", recent: "Last four entries", history: "First request and recent history" } },
     { id: "reviewCloudDraft", label: "Review before sending", description: "Show the model, request, inserted code and included history before you send a cloud draft." },
     { id: "cloudFilePicker", label: "Show GitHub file picker", description: "Offer to insert files into cloud drafts. Hiding the picker leaves GitHub permissions unchanged." },
+    { id: "cloudProjectFiles", label: "Start in the current project", description: "Preselect the project in the GitHub file picker when it appears in the results. Use its starting branch unless a branch prompt is required." },
   ] },
   { section: "cloud", title: "Startup", rows: [
     { id: "startupPlacement", desktop: true, label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",

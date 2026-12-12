@@ -52,6 +52,7 @@ export function Preferences({ section, desktop = false, composer }: {
       return <PreferenceGroupView key={group.title} title={group.title}>
         {rows.map((field) => {
           const { id } = field;
+          if (id === "cloudProjectFiles" && !settings.cloudFilePicker) return null;
           if (id === "sidebarView") return <PreferenceControl key={id} field={field} value={sidebarView}
             onChange={(value) => setSidebarView(value === "activity" ? "activity" : "projects")} />;
           if (id === "systemAlerts") return <PreferenceControl key={id} field={field}

@@ -28,7 +28,7 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
   generate: (request: HarnessGenerateRequest, signal?: AbortSignal) => Promise<HarnessGenerateResponse>;
   onClose?: () => void;
 }) {
-  const { listRepositories, getRepositoryContents } = repositoryClient;
+  const { listRepositories, getRepositoryContents, readHostedWorkspaceConfiguration } = repositoryClient;
   const [selection, setSelection] = useState("");
   const [prompt, setPrompt] = useState(initialPrompt);
   const [draft, setDraft] = useState<DraftState>({ state: "idle" });
@@ -122,7 +122,8 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
       </label>
       {prompt.length > 32_000 && <p role="alert">Shorten your draft to 32,000 characters before sending.</p>}
       {!locked && !reviewing && showFiles && listRepositories && getRepositoryContents && (
-        <DraftRepositoryFile reader={{ listRepositories, getRepositoryContents }} disabled={busy}
+        <DraftRepositoryFile workspaceId={target.scope.workspaceId}
+          reader={{ listRepositories, getRepositoryContents, readHostedWorkspaceConfiguration }} disabled={busy}
           remaining={32_000 - prompt.length} onInsert={(source) => setPrompt((value) =>
             value.length + source.length <= 32_000 ? value + source : value)} />
       )}

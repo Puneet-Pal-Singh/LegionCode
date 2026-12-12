@@ -3,17 +3,19 @@ import type { AppServerClient } from "@legioncode/sdk";
 import { harnessControlClass } from "./HarnessConnectionSetup.js";
 import { readDevicePreferences } from "../settings/devicePreferences.js";
 
-export type RepositoryReader = Pick<AppServerClient, "listRepositories" | "getRepositoryContents">;
+export type RepositoryReader = Pick<AppServerClient, "listRepositories" | "getRepositoryContents">
+  & Partial<Pick<AppServerClient, "readHostedWorkspaceConfiguration">>;
 type Repository = { name: string; owner: string; branch: string };
 
-export function DraftRepositoryFile({ reader, remaining, disabled, onInsert }: {
+export function DraftRepositoryFile({ reader, workspaceId, remaining, disabled, onInsert }: {
   reader: RepositoryReader;
+  workspaceId: string;
   remaining: number;
   disabled: boolean;
   onInsert: (source: string) => void;
 }) {
   const [repositories, setRepositories] = useState<Repository[]>();
-  const [{ repositoryScope, repositorySort, requireBranchChoice }] = useState(readDevicePreferences);
+  const [{ repositoryScope, repositorySort, requireBranchChoice, cloudProjectFiles }] = useState(readDevicePreferences);
   const [selected, setSelected] = useState("");
   const [ref, setRef] = useState("");
   const [path, setPath] = useState("");
@@ -31,10 +33,34 @@ export function DraftRepositoryFile({ reader, remaining, disabled, onInsert }: {
     setError("");
     try {
       const { repositories } = await reader.listRepositories({ type: repositoryScope, sort: repositorySort, perPage: 100 });
-      setRepositories(repositories.map((entry) => ({
-        name: entry.name, owner: entry.owner.login, branch: entry.default_branch,
-      })));
-      if (!repositories.length) setError("No repositories found. Check your Cloud repository filter and GitHub access.");
+      if (!active.current) return;
+      const choices = repositories.map((entry) => ({
+        id: String(entry.id), name: entry.name, owner: entry.owner.login, branch: entry.default_branch,
+      }));
+      if (!choices.length) {
+        setError("No repositories found. Check your Cloud repository filter and GitHub access.");
+        return;
+      }
+      setRepositories(choices);
+      if (cloudProjectFiles && reader.readHostedWorkspaceConfiguration) {
+        try {
+          const project = await reader.readHostedWorkspaceConfiguration({ workspaceId });
+          if (!active.current) return;
+          if (project.workspaceId !== workspaceId) throw new Error("Project changed");
+          const index = choices.findIndex(choice => choice.owner === project.repository.owner &&
+            choice.name === project.repository.name &&
+            choice.id === project.repository.providerRepoId);
+          if (index >= 0) {
+            setRepositories(choices.map((choice, i) => i === index ? { ...choice, branch: project.selectedBranch } : choice));
+            setSelected(String(index));
+            if (!requireBranchChoice) setRef(project.selectedBranch);
+          } else {
+            setError("The current project is outside these results. Choose a repository or check your filter.");
+          }
+        } catch {
+          setError("Couldn’t load the current project. Choose a repository manually.");
+        }
+      }
     } catch {
       setError("Could not load repositories. Check your GitHub connection.");
     } finally {
