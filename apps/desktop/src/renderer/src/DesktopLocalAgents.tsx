@@ -59,11 +59,9 @@ export function LocalAgentActions({ kind, project, installed, onOpen }: {
   const enabled = kind === "claude" || kind === "antigravity"
     ? prefs[`${kind}LocalEnabled`] : profiles[kind]?.profile?.prefs.enabled ?? true;
   return <>
-    {onOpen && installed && <div className="lc-agent-method">
-      <div><h3>Terminal</h3><p>Open {harnessLabels[kind]} in {project} to sign in and approve changes.</p></div>
-      <button type="button" className="lc-key-action" disabled={!enabled}
-        onClick={() => setBlocked(!onOpen())}>Open CLI</button>
-    </div>}
+    {onOpen && installed && <button type="button" className="lc-key-action" disabled={!enabled}
+      title={enabled ? `Open ${harnessLabels[kind]}${project ? " in " + project : ""}` : "Enable Show in composer to open the CLI"}
+      onClick={() => setBlocked(!onOpen())}>Open CLI</button>}
     {blocked && <p role="alert">Could not open a terminal. Check project access and close an unused terminal.</p>}
     {(kind === "claude" || kind === "antigravity") && (
       <LocalDefaults key={kind + ":" + prefs[`${kind}LocalModel`]} kind={kind} />

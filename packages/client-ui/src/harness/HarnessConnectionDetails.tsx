@@ -81,7 +81,7 @@ export function HarnessConnectionDetails({
       </details>}
       {client.getHarnessModels && connectionId ? (
         <details className="lc-agent-disclosure">
-          <summary>Project models</summary>
+          <summary>Check model availability</summary>
           <HarnessModelCheck
             client={client}
             onDraft={onDraft}

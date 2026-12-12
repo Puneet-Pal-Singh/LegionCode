@@ -1,8 +1,11 @@
 import { FolderOpen, Plus, X } from "lucide-react";
-import { SettingsSwitch } from "@legioncode/client-ui";
+import { ProviderIcon, SettingsSwitch } from "@legioncode/client-ui";
 import type { HarnessInstanceStatus } from "@repo/platform-protocol";
 import { useEffect, useState, type ReactNode } from "react";
-import type { DesktopCodexSignInStatus, DesktopLocalCodexConnectionResult } from "../../shared/desktop-api";
+import type {
+  DesktopCodexSignInStatus,
+  DesktopLocalCodexConnectionResult,
+} from "../../shared/desktop-api";
 import { discoveryVariablePattern } from "../../shared/local-provider-profile";
 import type {
   CatalogKind,
@@ -13,11 +16,9 @@ import {
   codexPinnedRuntimePlatforms,
   codexPinnedRuntimeVersion,
 } from "@repo/harness-codex/settings";
+import { CodexAuthentication } from "./CodexAuthentication";
 import { LocalProfileModels } from "./LocalProfileModels";
-import {
-  changeProfile,
-  useLocalProfile,
-} from "./localProviderProfiles";
+import { changeProfile, useLocalProfile } from "./localProviderProfiles";
 
 function Row({
   label,
@@ -78,7 +79,10 @@ export function DesktopProviderProfile({
   kind,
   arch,
   instance,
-  onSaved, locked, saveProject, chooseWorkspace,
+  onSaved,
+  locked,
+  saveProject,
+  chooseWorkspace,
   actions,
   installationPrompt,
 }: {
@@ -94,7 +98,9 @@ export function DesktopProviderProfile({
 }) {
   const instanceId = instance?.instanceId;
   const state = useLocalProfile(kind);
-  const [account, setAccount] = useState<DesktopCodexSignInStatus["state"] | "checking">("checking");
+  const [account, setAccount] = useState<
+    DesktopCodexSignInStatus["state"] | "checking"
+  >("checking");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [preparation, setPreparation] = useState("");
@@ -107,15 +113,19 @@ export function DesktopProviderProfile({
   const catalog = state?.catalog;
   const codex = kind === "codex";
 
+  const checkSignIn =
+    codex && !installationPrompt && Boolean(prefs) && !state?.loading;
   useEffect(() => {
-    if (!codex || !prefs || state?.loading) return;
+    if (!checkSignIn) return;
     let current = true;
     setAccount("checking");
     void window.desktop
       .credential({ operation: "codex-sign-in-status" })
       .then((result) => {
         if (!current) return;
-        setAccount("codexSignIn" in result ? result.codexSignIn.state : "unavailable");
+        setAccount(
+          "codexSignIn" in result ? result.codexSignIn.state : "unavailable",
+        );
       })
       .catch(() => {
         if (current) setAccount("unavailable");
@@ -123,7 +133,7 @@ export function DesktopProviderProfile({
     return () => {
       current = false;
     };
-  }, [codex, prefs, state?.loading, state?.checkedAt]);
+  }, [checkSignIn, state?.checkedAt]);
 
   async function command(action: ProfileCommand) {
     setBusy(true);
@@ -154,14 +164,20 @@ export function DesktopProviderProfile({
       if (result.state === "saved") onSaved(result.instance);
       else if (result.state === "sign_in_required") {
         setAccount(result.signIn.state);
-        setError("Your Codex account changed. Sign in with ChatGPT and try again.");
+        setError(
+          "Your Codex account changed. Sign in with ChatGPT and try again.",
+        );
       } else {
-        setError(result.state === "workspace_changed"
-          ? "The project changed. Reopen settings to connect it."
-          : "Could not connect this project. Try again.");
+        setError(
+          result.state === "workspace_changed"
+            ? "The project changed. Reopen settings to connect it."
+            : "Could not connect this project. Try again.",
+        );
       }
     } catch {
-      setError("Could not confirm the connection. Refresh before trying again.");
+      setError(
+        "Could not confirm the connection. Refresh before trying again.",
+      );
     } finally {
       setBusy(false);
     }
@@ -176,107 +192,196 @@ export function DesktopProviderProfile({
       </p>
     );
   const rows = catalog?.models ?? [];
-  const signInLabel = {
-    checking: "Checking sign-in…",
-    chatgpt: "Signed in with ChatGPT",
-    api_key: "Signed in with an API key",
-    signed_out: "Signed out",
-    not_found: "CLI not found",
-    unavailable: "Sign-in unavailable",
-  }[account];
-  const signedIn = account === "chatgpt" || account === "api_key";
   const missing = Boolean(installationPrompt) && (codex || !prefs.serverUrl);
-  const connected = !missing && (codex ? signedIn : Boolean(catalog && !catalog.error));
-  const accountLabel = connected && catalog?.account?.label;
-  const summary = missing ? "CLI not detected. Install it or choose an executable in Advanced."
-    : codex ? signInLabel : state.error || catalog?.error ? "Model discovery unavailable"
-    : catalog ? "Connected" : "Checking connection…";
+  const paths = (
+    <>
+      <section className="lp-section">
+        <h4>{codex ? "Codex executable" : "OpenCode executable"}</h4>
+        <p className="lp-description">
+          {prefs.binary ? "Custom installation" : "Default installation"} ·{" "}
+          {codex
+            ? "Used for local sign-in and model discovery."
+            : "Used for model discovery."}
+        </p>
+        <div className="lp-path-row">
+          <code>
+            {profile.binaryPath ?? (prefs.binary || "No executable found")}
+          </code>
+          <button
+            type="button"
+            className="lp-button"
+            aria-label={`Choose ${codex ? "Codex" : "OpenCode"} executable`}
+            onClick={() => void command({ action: "chooseBinary" })}
+          >
+            <FolderOpen size={14} aria-hidden />
+            Choose…
+          </button>
+          {prefs.binary && (
+            <button
+              type="button"
+              className="lp-button"
+              onClick={() => save({ binary: "" })}
+            >
+              Use default
+            </button>
+          )}
+        </div>
+      </section>
+      {codex && profile.config && (
+        <section className="lp-config">
+          <div>
+            <h4>Codex configuration</h4>
+            <code>{profile.config.path}</code>
+          </div>
+
+          {profile.config.state === "available" && (
+            <button
+              type="button"
+              className="lp-button"
+              onClick={() => void command({ action: "revealCodexConfig" })}
+            >
+              <FolderOpen size={14} aria-hidden />
+              Show in Finder
+            </button>
+          )}
+          {profile.config.state !== "available" && (
+            <p role="status" className="lp-description">
+              {profile.config.state === "missing"
+                ? "No configuration file yet. After creating it, refresh to show it in Finder."
+                : "Check file permissions and the home paths in Advanced, then refresh."}
+            </p>
+          )}
+        </section>
+      )}
+    </>
+  );
+  const models = (
+    <LocalProfileModels
+      prefs={prefs}
+      catalog={rows}
+      save={save}
+      error={catalog?.error}
+    />
+  );
+  const sources = !codex
+    ? [
+        ...new Set(
+          rows.flatMap((row) =>
+            row.id.includes("/") ? [row.id.split("/")[0]] : [],
+          ),
+        ),
+      ]
+    : [];
   return (
     <div className="local-provider-profile">
       <fieldset disabled={busy}>
-        {missing ? installationPrompt : <>
-        <div className="lc-agent-method">
-          <div>
-            <h3 className="lc-agent-identity" data-connected={connected}>
-              {accountLabel || (codex ? "Codex CLI" : "OpenCode")}
-            </h3>
-            <p role="status">
-              {summary}
-              {connected && catalog?.account?.plan && ` · ${catalog.account.plan}`}
-              {catalog?.version && ` · v${catalog.version}`}
-              {instance && (instance.state === "ready" ? " · Saved for this project" : ` · ${instance.reason ?? "Check project connection"}`)}
-            </p>
-          </div>
-          {!missing && codex && (
-            <div className="flex flex-wrap gap-2">
-              {account !== "checking" && (
-                <button type="button" className="lp-button"
-                  disabled={state.loading}
-                  onClick={() => void command({ action: "login" })}>
-                  {signedIn ? "Change account" : "Sign in with ChatGPT"}
-                </button>
+        {missing ? (
+          installationPrompt
+        ) : (
+          <>
+            {codex ? (
+              <CodexAuthentication
+                account={account}
+                details={catalog?.account}
+                loading={Boolean(state.loading)}
+                terminal={actions}
+                login={() => void command({ action: "login" })}
+                logout={() => void command({ action: "logout" })}
+              />
+            ) : (
+              <>
+                <div className="lc-agent-method">
+                  <div className="lc-agent-brand">
+                    <ProviderIcon providerId="opencode" />
+                    <div>
+                      <h3>OpenCode</h3>
+                      <p role="status">
+                        {state.loading
+                          ? "Checking models…"
+                          : catalog?.error || state.error
+                            ? "Model discovery unavailable"
+                            : (catalog?.account?.label ??
+                              "Local model catalog")}
+                      </p>
+                    </div>
+                  </div>
+                  {actions}
+                </div>
+                <div className="lc-agent-method">
+                  <div>
+                    <h3>Providers</h3>
+                    <p>
+                      {sources.length
+                        ? sources.join(", ")
+                        : state.loading
+                          ? "Checking providers…"
+                          : catalog?.error || state.error
+                            ? "Check the connection in Advanced, then refresh."
+                            : prefs.serverUrl
+                              ? "No providers reported by the server."
+                              : "Run opencode auth login in your terminal, then refresh."}
+                    </p>
+                  </div>
+                </div>
+                {models}
+              </>
+            )}
+            {instance && (
+              <Row label="Project connection">
+                <span role="status">
+                  {instance.reason ??
+                    (instance.state === "ready"
+                      ? "Connected"
+                      : "Saved · " + instance.state.replaceAll("_", " "))}
+                </span>
+              </Row>
+            )}
+            {codex &&
+              account === "chatgpt" &&
+              !instance &&
+              (saveProject || chooseWorkspace) && (
+                <Row
+                  label="Project access"
+                  hint={
+                    saveProject
+                      ? "Use this ChatGPT account for the current project."
+                      : "Open a local Git project to connect this account."
+                  }
+                >
+                  <button
+                    type="button"
+                    className="lp-button"
+                    disabled={locked || state.loading}
+                    onClick={saveProject ? connectProject : chooseWorkspace}
+                  >
+                    {saveProject ? "Connect to project" : "Open folder"}
+                  </button>
+                </Row>
               )}
-              {signedIn && (
-                <button type="button" className="lp-button" disabled={state.loading}
-                  onClick={() => void command({ action: "logout" })}>Sign out</button>
-              )}
-            </div>
-          )}
-        </div>
-        {codex && !missing && account === "chatgpt" && !instance && (saveProject || chooseWorkspace) && (
-          <Row label="Project access" hint={saveProject ? "Use this ChatGPT account for the current project." : "Open a local Git project to connect this account."}>
-            <button type="button" className="lp-button" disabled={locked || state.loading}
-              onClick={saveProject ? connectProject : chooseWorkspace}>
-              {saveProject ? "Connect to project" : "Open folder"}
-            </button>
-          </Row>
+            <Row label="Show in composer">
+              <SettingsSwitch
+                label="Show in composer"
+                checked={prefs.enabled}
+                onCheckedChange={(enabled) => void save({ enabled })}
+              />
+            </Row>
+            {codex && paths}
+          </>
         )}
-        <Row label="Show in composer">
-          <SettingsSwitch label="Show in composer" checked={prefs.enabled}
-            onCheckedChange={enabled => void save({ enabled })} />
-        </Row>
-        <Row
-          label="Usage access"
-          hint={
-            codex
-              ? "Read local Codex session activity."
-              : "Read local usage activity and OpenCode Go limits."
-          }
+        {(error || state.error) && (
+          <p role="alert" className="lp-feedback">
+            {error || state.error}
+          </p>
+        )}
+        <details
+          key={missing ? "installation" : "advanced"}
+          className="lc-agent-disclosure"
         >
-          <SettingsSwitch label="Usage access" checked={prefs.usageAccess}
-            onCheckedChange={usageAccess => void save({ usageAccess })} />
-        </Row>
-        {prefs.usageAccess && (
-          <Row label="Last activity">
-            <span>
-              {profile.lastActivity
-                ? new Date(profile.lastActivity).toLocaleString()
-                : "No recorded activity"}
-            </span>
-          </Row>
-        )}
-        {prefs.usageAccess && profile.sessions !== undefined && (
-          <Row label="Recorded sessions">
-            <span>{profile.sessions.toLocaleString()}</span>
-          </Row>
-        )}
-        {!codex && prefs.usageAccess && (
-          <Row label="OpenCode Go limits">
-            <span>
-              {catalog?.usage?.length
-                ? catalog.usage
-                    .map((m) => `${m.label} ${m.percent}%`)
-                    .join(" · ")
-                : "No limits reported"}
-            </span>
-          </Row>
-        )}
-        <LocalProfileModels prefs={prefs} catalog={rows} save={save} error={catalog?.error} />
-        </>}
-        {(error || state.error) && <p role="alert" className="lp-feedback">{error || state.error}</p>}
-        <details className="lc-agent-disclosure">
-          <summary>{missing ? "Use an existing installation" : "Advanced"}</summary>
-          {actions}
+          <summary>
+            {missing ? "Use an existing installation" : "Advanced"}
+          </summary>
+          {(!codex || missing) && paths}
+          {codex && !missing && models}
           <Row label="Display name">
             <Field
               label="Display name"
@@ -284,68 +389,55 @@ export function DesktopProviderProfile({
               save={(label) => save({ label })}
             />
           </Row>
-          <section className="lp-section">
-            <h4>{codex ? "Codex executable" : "OpenCode executable"}</h4>
-            <p className="lp-description">
-              {prefs.binary ? "Custom installation" : "Default installation"} ·{" "}
-              {codex
-                ? "Used for local sign-in and model discovery."
-                : "Used for model discovery."}
-            </p>
-            <div className="lp-path-row">
-              <code>
-                {profile.binaryPath ?? (prefs.binary || "No executable found")}
-              </code>
-              <button
-                type="button"
-                className="lp-button"
-                aria-label={`Choose ${codex ? "Codex" : "OpenCode"} executable`}
-                onClick={() => void command({ action: "chooseBinary" })}
-              >
-                <FolderOpen size={14} aria-hidden />
-                Choose…
-              </button>
-              {prefs.binary && (
-                <button
-                  type="button"
-                  className="lp-button"
-                  onClick={() => save({ binary: "" })}
-                >
-                  Use default
-                </button>
-              )}
-            </div>
-          </section>
-          {codex && profile.config && (
-            <section className="lp-section">
-              <h4>Codex configuration</h4>
-              <div className="lp-path-row">
-                <code>{profile.config.path}</code>
-                {profile.config.state === "available" && (
-                  <button
-                    type="button"
-                    className="lp-button"
-                    onClick={() => void command({ action: "revealCodexConfig" })}
-                  >
-                    <FolderOpen size={14} aria-hidden />
-                    Show in Finder
-                  </button>
-                )}
-              </div>
-              {profile.config.state !== "available" && (
-                <p role="status" className="lp-description">
-                  {profile.config.state === "missing"
-                    ? "No configuration file yet. After creating it, refresh to show it in Finder."
-                    : "Check file permissions and the home paths below, then refresh."}
-                </p>
-              )}
-            </section>
+          <Row
+            label="Usage access"
+            hint={
+              codex
+                ? "Read local Codex session activity."
+                : "Read local usage activity and OpenCode Go limits."
+            }
+          >
+            <SettingsSwitch
+              label="Usage access"
+              checked={prefs.usageAccess}
+              onCheckedChange={(usageAccess) => void save({ usageAccess })}
+            />
+          </Row>
+          {prefs.usageAccess && (
+            <Row label="Last activity">
+              <span>
+                {profile.lastActivity
+                  ? new Date(profile.lastActivity).toLocaleString()
+                  : "No recorded activity"}
+              </span>
+            </Row>
+          )}
+          {prefs.usageAccess && profile.sessions !== undefined && (
+            <Row label="Recorded sessions">
+              <span>{profile.sessions.toLocaleString()}</span>
+            </Row>
+          )}
+          {!codex && prefs.usageAccess && (
+            <Row label="OpenCode Go limits">
+              <span>
+                {catalog?.usage?.length
+                  ? catalog.usage
+                      .map((m) => `${m.label} ${m.percent}%`)
+                      .join(" · ")
+                  : "No limits reported"}
+              </span>
+            </Row>
           )}
           <section className="lp-section">
             <h4>Runtime</h4>
-            <Row label="Environment" hint="Computer that runs this CLI.">
+            <Row label="Device">
               <span>{profile.device}</span>
             </Row>
+            {catalog?.version && (
+              <Row label="CLI version">
+                <span>{catalog.version}</span>
+              </Row>
+            )}
             {codex && (
               <Row
                 label="Managed runtime"
@@ -469,7 +561,7 @@ export function DesktopProviderProfile({
             )}
           </section>
           <section className="lp-section">
-            <h4>Environment</h4>
+            <h4>Environment variables</h4>
             <Row
               label="Variables"
               hint="Model discovery accepts uppercase provider names ending in _API_KEY, _API_TOKEN or _BASE_URL."
@@ -484,7 +576,15 @@ export function DesktopProviderProfile({
               </button>
             </Row>
             {profile.variables.map((key) => (
-              <Row key={key} label={key} hint={discoveryVariablePattern.test(key) ? undefined : "Unused by model discovery"}>
+              <Row
+                key={key}
+                label={key}
+                hint={
+                  discoveryVariablePattern.test(key)
+                    ? undefined
+                    : "Unused by model discovery"
+                }
+              >
                 <span>••••••</span>
                 <button
                   type="button"

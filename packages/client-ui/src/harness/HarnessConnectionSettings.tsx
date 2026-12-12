@@ -1,4 +1,4 @@
-import { ArrowUpRight, Cloud, Laptop, RefreshCw } from "lucide-react";
+import { ArrowUpRight, RefreshCw, Terminal } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
   HarnessGenerateRequest,
@@ -243,14 +243,14 @@ function ScopedSettings({
   const entry = selection?.kind === "catalog" ? selection.entry
     : tabs.find(item => item.kind === (chosen?.harness ?? first)) ?? harnessCatalog[0];
   const instances = status.instances.filter(item => item.harness === entry.kind);
-  const selectedInstance = chosen ?? instances[0];
-  const isLocalCodexSubscription = local && !!localCodexConnectionId && selectedInstance?.harness === "codex" &&
-    selectedInstance.connectionId === localCodexConnectionId;
   const profile = local ? localProfiles?.[entry.kind] : undefined;
+  const subscription = local && entry.kind === "codex" && localCodexConnectionId
+    ? instances.find(item => item.connectionId === localCodexConnectionId) : undefined;
+  const projectInstances = subscription ? instances.filter(item => item !== subscription) : instances;
+  const selectedInstance = chosen && chosen !== subscription ? chosen : projectInstances[0];
   const installed = installation.kinds.includes(entry.kind);
   const scopeAvailable = Boolean(client && scope);
   const location = local ? "This computer" : "Cloud workspace";
-  const LocationIcon = local ? Laptop : Cloud;
   const canConnect = !local && scopeAvailable && loadConnections && scope && entry.kind !== "gemini" && entry.kind !== "pi";
   const checking = (scopeAvailable && status.state === "loading") ||
     (Boolean(loadInstalledHarnesses) && installation.state === "checking");
@@ -268,7 +268,7 @@ function ScopedSettings({
       <AgentInstallation entry={entry} openGuide={openInstallGuide} />
     ) : null;
 
-  const projectDetails = selectedInstance && client && !isLocalCodexSubscription ? (
+  const projectDetails = selectedInstance && client ? (
     <HarnessConnectionDetails
       key={selectedInstance.instanceId}
       instance={selectedInstance}
@@ -292,7 +292,8 @@ function ScopedSettings({
   return (
     <section className="lc-provider-connections @container grid gap-4 text-sm" aria-label="Coding agents">
       <div className="lc-agent-toolbar">
-        <span><LocationIcon size={16} aria-hidden />{location}</span>
+        <h3>Coding agents</h3>
+        <span>{location}</span>
         {(scopeAvailable || loadInstalledHarnesses) &&
           <button type="button" onClick={reload} disabled={checking || setup.state === "submitting"}>
             <RefreshCw size={14} aria-hidden /> Refresh
@@ -345,35 +346,40 @@ function ScopedSettings({
       <section key={entry.kind} id="agent-settings-panel" role="tabpanel" tabIndex={0}
         aria-labelledby={`agent-tab-${entry.kind}`} className="lc-agent-panel">
         {profile ? profile({
-          instance: isLocalCodexSubscription ? selectedInstance : undefined,
+          instance: subscription,
           onSaved: showSavedInstance,
           locked: locked || checking || (scopeAvailable && status.state !== "ready"),
           actions,
           installationPrompt,
-        }) : installationPrompt ?? (!selectedInstance && !canConnect ? (
-          <div className="lc-agent-method">
-            <div>
-              <h3>{local ? `${entry.label} CLI` : entry.label}</h3>
-              <p>{local
-                ? installed ? "Installed on this computer." : checking ? "Checking installation…"
-                  : installation.state === "error" ? "Installation status unavailable." : "Install the CLI on this computer, then refresh."
-                : checking ? "Checking accounts…"
-                  : "Open a connected cloud workspace to manage this agent."}</p>
+        }) : installationPrompt ?? (local && installed ? (
+          <div className="lc-agent-auth">
+            <h3>Authentication</h3>
+            <div className="lc-agent-method">
+              <div className="lc-agent-brand">
+                <Terminal size={23} aria-hidden />
+                <div><h3>{entry.label} CLI</h3><p>Sign in through the CLI on this computer.</p></div>
+              </div>
             </div>
+            {actions}
+          </div>
+        ) : !local && !selectedInstance && !canConnect && !checking ? (
+          <div className="lc-agent-empty">
+            <ProviderIcon providerId={entry.icon} />
+            <h3>{entry.label}</h3>
+            <p>Open a connected cloud workspace to manage this agent.</p>
           </div>
         ) : null)}
-        {instances.length > 1 && <label className="lc-agent-method">Connection
+        {projectInstances.length > 1 && <label className="lc-agent-method">Connection
           <select className="lc-key-action" value={selectedInstance?.instanceId}
             onChange={event => setSelection({kind: "instance", id: event.target.value})}>
-            {instances.map((item, index) => <option value={item.instanceId} key={item.instanceId}>
+            {projectInstances.map((item, index) => <option value={item.instanceId} key={item.instanceId}>
               {item.accountLabel ?? `Connection ${index+1}`} · {healthLabels[item.state]}
             </option>)}
           </select>
         </label>}
-        {!profile && installed && actions}
-        {profile && projectDetails ? (
+        {local && projectDetails ? (
           <details className="lc-agent-disclosure">
-            <summary>Project connection</summary>
+            <summary>{subscription ? "Other project accounts" : "Project connection"}</summary>
             {projectDetails}
           </details>
         ) : projectDetails}

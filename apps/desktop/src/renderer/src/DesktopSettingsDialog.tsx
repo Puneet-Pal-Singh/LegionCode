@@ -72,6 +72,8 @@ export function DesktopSettingsDialog({
   const profiles = useLocalProfiles();
   const loadInstalledHarnesses = useCallback(() => window.desktop.listInstalledHarnesses(),
     [profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary]);
+  const currentHarnessScope =
+    ready && harnessScope?.client === client ? harnessScope : null;
   const localProfiles: HarnessConnectionSettingsProps["localProfiles"] = {
     opencode: options => <DesktopProviderProfile kind="opencode" arch={build.arch} {...options} />,
   };
@@ -112,8 +114,6 @@ export function DesktopSettingsDialog({
     },
     [harnessContainer],
   );
-  const currentHarnessScope =
-    ready && harnessScope?.client === client ? harnessScope : null;
   const harnessKey = JSON.stringify([
     currentHarnessScope?.workspaceId,
     currentHarnessScope?.environmentId,
@@ -143,6 +143,7 @@ export function DesktopSettingsDialog({
           loadInstalledHarnesses={loadInstalledHarnesses}
           openInstallGuide={kind => window.desktop.openAgentInstallGuide(kind)}
           localCodexConnectionId={build.platform === "darwin" ? LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID : undefined}
+          localProfiles={localProfiles}
           onRefreshProfiles={kind => {
             if (kind === "opencode" || (kind === "codex" && build.platform === "darwin"))
               void refreshProfile(kind, true);

@@ -1440,6 +1440,19 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
 .lc-agent-panel .lp-section { padding-inline: 0; }
 .lc-agent-panel fieldset > .lp-row { margin-inline: 0; }
 .lc-agent-panel .lp-row { padding-block: 1.15rem; border-color: var(--stroke); }
+.lp-config {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .7rem;
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+  padding: 1rem 1.1rem;
+  margin: 1rem 0 .65rem;
+}
+.lp-config code { display: block; margin-top: .25rem; color: var(--muted); font-size: .92rem; }
+.lp-config > p { flex-basis: 100%; }
 .lc-agent-panel .lp-button { padding: .4rem .8rem; }
 .lc-provider-connections :is(button,input,select,summary):focus-visible { outline: 1px solid white; outline-offset: 1px; }
 .local-provider-profile button:disabled { opacity: .45; }
