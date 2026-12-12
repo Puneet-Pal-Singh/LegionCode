@@ -28,6 +28,12 @@ Try LegionCode Cloud (currently in private alpha) by [requesting access](https:/
 
 Once approved, follow [Your first task](https://legioncode.dev/docs/quickstart/) to connect a repository and provider, make a small edit, and review it.
 
+### Settings
+
+Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for separate agent connections. On Desktop you can also choose a local Codex or OpenCode executable.
+
+Use **Cloud account** for GitHub access and repository picker preferences. In a selected cloud project, **Environments → Edit project** changes the name and starting branch for future tasks. **Git & worktrees** includes draft defaults and, on Desktop, controls for switching between linked worktrees.
+
 ### Run from source
 
 Local development is being stabilized. See the [local development guide](https://legioncode.dev/docs/local-development/) for prerequisites, environment variables, Cloudflare bindings, and verification steps.
