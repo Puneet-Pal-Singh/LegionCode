@@ -4,7 +4,7 @@ import { McpImport } from "./McpImport";
 
 // MCP proposals stay in the renderer until reviewed. They never travel with
 // the instruction bundle or change project/agent access on installation.
-export function PluginServers({ source }: { source: string }) {
+export function PluginServers({ source, workspaceId }: { source: string; workspaceId: string }) {
   const [existing, setExisting] = useState<string[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -14,7 +14,9 @@ export function PluginServers({ source }: { source: string }) {
     setBusy(true);
     setError("");
     try {
-      const result = await window.desktop.manageMcp(entries ? { action: "add", entries } : { action: "list" });
+      const result = await window.desktop.manageMcp(entries ? { action: "add", entries: entries.map(entry => ({
+        ...entry, access: { ...entry.access, workspaceIds: entry.access?.workspaceIds ?? [workspaceId] },
+      })) } : { action: "list" });
       if ("error" in result) return setError(result.error);
       if (entries) setSaved(true);
       else setExisting(result.servers.map(server => server.name));
@@ -25,7 +27,7 @@ export function PluginServers({ source }: { source: string }) {
   if (saved) return <p role="status">Saved disabled. Check access in Settings → MCP before enabling.</p>;
   return (
     <div className="space-y-2">
-      <p>This plugin proposes optional MCP servers. Importing saves them separately on this device,
+      <p>This plugin proposes optional MCP servers. Importing saves them separately for this project,
         even if you cancel or remove the plugin. Installation alone skips all servers.</p>
       {existing ? <McpImport initialSource={source} existing={existing} busy={busy}
         cancel={() => setExisting(undefined)} save={entries => void manage(entries)} /> :

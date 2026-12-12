@@ -43,19 +43,24 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
             setError("Fill in the missing arguments or delete unused lines.");
             return;
           }
+          const limits = {
+            startupTimeoutMs: Number(get("startupTimeoutMs")) || undefined,
+            catalogTimeoutMs: Number(get("catalogTimeoutMs")) || undefined,
+            toolTimeoutMs: Number(get("toolTimeoutMs")) || undefined,
+          };
           save([
             draft.parse({
-              name: get("name"),
+              name: get("name"), access: editing?.access,
               config: http
                 ? {
-                    type: "http", url: get("target"), headers: entries,
+                    type: "http", ...limits, url: get("target"), headers: entries,
                     oauth: oauth ? {
                       clientId: get("clientId") || undefined,
                       scope: get("scope") || undefined,
                     } : undefined,
                   }
                 : {
-                    type: "stdio",
+                    type: "stdio", ...limits, cwd: get("cwd") || undefined, loginEnv: data.has("loginEnv"),
                     command: get("target"),
                     args,
                     env: entries,
@@ -156,8 +161,28 @@ export function McpEditor({ mode, busy, save, cancel, needsInput }: Props) {
               />
             </label>
           )}
+          {!http && <>
+            <label className="block">Working directory · optional
+              <input name="cwd" className={field} placeholder="/absolute/path" pattern="(/|[$][{]).*"
+                defaultValue={config?.type === "stdio" ? config.cwd : undefined} />
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" name="loginEnv" defaultChecked={config?.type === "stdio" && config.loginEnv} />
+              Use my login shell for PATH and referenced variables
+            </label>
+          </>}
           <McpConnectionFields http={http} values={http === (config?.type === "http") ? values : undefined} />
         </div>
+        <details>
+          <summary className="cursor-pointer text-zinc-300">Timeouts in milliseconds</summary>
+          <div className="mt-3 grid gap-2 sm:grid-cols-3">
+            {(["startupTimeoutMs", "catalogTimeoutMs", "toolTimeoutMs"] as const).map((key, i) =>
+              <label key={key}>{["Startup", "Catalog", "Tool call"][i]}
+                <input type="number" min={1000} max={120000} name={key} className={field}
+                  defaultValue={config?.[key]} placeholder={i === 2 ? "20000" : "8000"} />
+              </label>)}
+          </div>
+        </details>
         <p className={hint}>
           {
             "Use ${NAME}, ${NAME:-default}, ${env:NAME} or {env:NAME} to read variables at connection time. Keep secrets out of commands, arguments and URLs."

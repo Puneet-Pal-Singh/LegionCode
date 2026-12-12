@@ -12,7 +12,7 @@ export function DesktopMcpSettings({ project }: { project?: McpProject }) {
   const [all, setAll] = useState(!project);
   const workspaceId = all ? undefined : project?.id;
   function saveNew(entries: Draft[]) {
-    return run({ action: "add", entries: entries.map(entry => workspaceId
+    return run({ action: "add", entries: entries.map(entry => workspaceId && !entry.access?.workspaceIds
       ? { ...entry, access: { ...entry.access, workspaceIds: [workspaceId] } } : entry) });
   }
   const [servers, setServers] = useState<Server[]>();

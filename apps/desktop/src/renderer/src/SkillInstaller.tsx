@@ -137,7 +137,7 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
           <p>{entry.description}</p>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-black/20 p-2 text-xs">{entry.body}</pre>
         </div>)}
-      {review.servers && <PluginServers source={review.servers} />}
+      {review.servers && <PluginServers workspaceId={workspaceId} source={review.servers} />}
       <button type="button" className={button} onClick={() => show(undefined)}>Back</button>
       <button type="button" className={button + " ml-2"} onClick={async () => {
         if (await change({ action: "install", bundle: review.bundle })) reset();

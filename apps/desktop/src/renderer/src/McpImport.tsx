@@ -3,17 +3,18 @@ import { variable, type Draft } from "../../shared/mcp";
 import { ImportProblem, importMcp } from "../../shared/importMcp";
 import { button, primary } from "./McpEditor";
 
-function preview({ config }: Draft) {
+function preview({ config, access }: Draft) {
+  const options = { access, startupTimeoutMs: config.startupTimeoutMs, toolTimeoutMs: config.toolTimeoutMs, catalogTimeoutMs: config.catalogTimeoutMs };
   const values = config.type === "http" ? config.headers : config.env;
   const maskDefaults = (text: string) => text.replace(variable, ref => ref.replace(/:-.*}$/, ":-••••}"));
   const masked = Object.fromEntries(Object.entries(values).map(([key, value]) => [
     key, value.match(variable)?.map(maskDefaults).join(" ") || "••••••••",
   ]));
   if (config.type === "stdio") {
-    return { command: maskDefaults(config.command), args: config.args.map(maskDefaults), env: masked };
+    return { ...options, cwd: config.cwd && maskDefaults(config.cwd), command: maskDefaults(config.command), args: config.args.map(maskDefaults), env: masked };
   }
   return {
-    url: maskDefaults(config.url).replace(/([?#]).*$/, "$1••••").replace(/\/\/[^/]+@/, "//••••@"),
+    ...options, url: maskDefaults(config.url).replace(/([?#]).*$/, "$1••••").replace(/\/\/[^/]+@/, "//••••@"),
     headers: masked,
     oauth: config.oauth,
   };
@@ -70,7 +71,7 @@ export function McpImport({ existing, busy, cancel, save, initialSource }: Props
             Servers stay disabled until you check and enable them.
           </p>
           {review.overrides && <p role="status" className="text-amber-300">
-            Project overrides won’t transfer. Enabled servers are available across local projects.
+            Project overrides need review. Access starts blocked for every project. Choose projects under server access before use.
           </p>}
           {review.skipped.length > 0 && (
             <details open={!review.choices.length} className="text-amber-300">
@@ -117,7 +118,7 @@ export function McpImport({ existing, busy, cancel, save, initialSource }: Props
         <>
           <p className="text-zinc-400">
             Choose a T3 Code, Claude, Cursor, OpenCode or Codex config. Desktop reads it locally
-            and only saves the servers you select. Desktop uses its own time limits.
+            and only saves the servers you select. Supported timeouts range from 1 to 120 seconds.
           </p>
           <label className={button + " relative cursor-pointer overflow-hidden focus-within:ring-2"}>
             {reading ? "Reading…" : "Choose config file"}
@@ -143,7 +144,8 @@ export function McpImport({ existing, busy, cancel, save, initialSource }: Props
         <button className={button} onClick={cancel}>Cancel</button>
         {review ? (
           <button className={primary} disabled={!selected.length}
-            onClick={() => save(review.choices.filter(entry => selected.includes(entry.name)))}>
+            onClick={() => save(review.choices.filter(entry => selected.includes(entry.name)).map(entry => review.overrides
+              ? { ...entry, access: { ...entry.access, workspaceIds: [] } } : entry))}>
             Save disabled
           </button>
         ) : (
