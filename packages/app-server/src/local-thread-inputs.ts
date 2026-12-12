@@ -31,6 +31,9 @@ export function createLocalThreadInputOperations(options: {
       throw new AppServerOperationError(404, "not_found", "Local thread was not found in the granted workspace");
     return { sessionId: thread.id, threadId: thread.id, userId: thread.userId, workspaceId: thread.workspaceId };
   };
+  // Only a wake-up list. The durable inbox and the held writer lease still
+  // determine which input, if any, may be admitted after workspace cleanup.
+  const waitingForWriter = new Map<string, ThreadInputScope>();
   const service = new ThreadInputCommandService({
     repository, authorize,
     validateConfiguration: (configuration) => {
@@ -93,6 +96,7 @@ export function createLocalThreadInputOperations(options: {
         if (saved?.receipt?.status !== "started" || saved.receipt.turnId !== admission.turn.id ||
             saved.receipt.runAttemptId !== admission.runAttemptId || saved.receipt.runId !== admission.run.id)
           throw new AppServerOperationError(503, "server_unavailable", "Queued admission requires reconciliation", "THREAD_INPUT_OUTCOME_UNKNOWN", false);
+        waitingForWriter.delete(scope.threadId);
         return saved.receipt;
       } catch (error) {
         // A known selection refusal reaches this boundary only after the original
@@ -104,6 +108,9 @@ export function createLocalThreadInputOperations(options: {
           // captured configuration until the user chooses how to proceed.
           await repository.setPaused({ ...scope, paused: true, reason: error.operationCode });
           return { status: "conflict", code: "queue_paused", message: "The selected model changed. Review the saved model before starting this message." };
+        }
+        if (!explicitStart && error instanceof ThreadInputConflictError && error.code === "thread_not_idle") {
+          waitingForWriter.set(scope.threadId, scope);
         }
         if (error instanceof ThreadInputConflictError && ["queue_item_changed", "queue_revision_conflict", "queue_paused", "thread_not_idle"].includes(error.code))
           return ThreadInputReceiptSchema.parse({ status: "conflict", code: error.code, message: error.message });
@@ -126,6 +133,22 @@ export function createLocalThreadInputOperations(options: {
       }
     },
     onResourcesReleased: async (admission: TurnAdmission) => {
+      // A different thread may have held the workspace past the short retry
+      // window. Wake each waiter at most once per release, even after Stop.
+      for (const waiting of [...waitingForWriter.values()]) {
+        if (waiting.workspaceId !== admission.run.workspaceId || waiting.userId !== admission.run.userId) continue;
+        waitingForWriter.delete(waiting.threadId);
+        if (waiting.threadId === admission.run.threadId) continue;
+        try {
+          const current = await authorize(waiting);
+          if (current.userId !== waiting.userId) continue;
+          await service.recheckQueue(current);
+          if (waitingForWriter.has(waiting.threadId) || (await repository.list(current)).activeRunId) break;
+        } catch {
+          // A removed or unavailable thread cannot block the releasing thread.
+          console.error("A waiting queue could not be refreshed after workspace release");
+        }
+      }
       const scope = await authorize({ threadId: admission.run.threadId, workspaceId: admission.run.workspaceId });
       const current = await repository.list(scope);
       if (current.paused) return;

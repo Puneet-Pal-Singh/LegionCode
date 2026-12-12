@@ -61,7 +61,7 @@ export class ThreadInputCommandService {
 
   async onTurnTerminal(input: ThreadInputScope & { type: "turn.completed" | "turn.failed" | "turn.interrupted" }): Promise<void> {
     if (input.type !== "turn.completed") return;
-    await this.tryAdvance(input);
+    await this.recheckQueue(input);
   }
 
   private async enqueue(scope: ThreadInputScope, command: InputCommand<"thread.input.enqueue">): Promise<ThreadInputCommandOutcome> {
@@ -189,7 +189,7 @@ export class ThreadInputCommandService {
   }
 
   private async advanceAfterMutation(scope: ThreadInputScope): Promise<void> {
-    try { await this.tryAdvance(scope); }
+    try { await this.recheckQueue(scope); }
     catch {
       // The mutation is already durable. A separate admission failure must
       // not turn its receipt into an ambiguous delivery for the caller.
@@ -197,7 +197,7 @@ export class ThreadInputCommandService {
     }
   }
 
-  private async tryAdvance(scope: ThreadInputScope): Promise<void> {
+  async recheckQueue(scope: ThreadInputScope): Promise<void> {
     await advanceThreadInputQueue(scope, {
       repository: this.ports.repository,
       startQueued: async (input) => (await this.start(input.scope, input.command, input.explicitStart)).result as ThreadInputReceipt,
