@@ -91,8 +91,8 @@ export function DesktopSettingsDialog({
   for (const kind of CatalogKind.options) {
     if (kind === "codex" && build.platform !== "darwin") continue;
     localProfiles[kind] = options => <DesktopProviderProfile kind={kind} provider={provider}
-      setup={<SignInAction verify={profiles[kind]?.catalog?.access === "verify"} kind={kind} chooseWorkspace={onChooseWorkspace} launch={localAgents ? () => {
-        if (!localAgents.open(kind, undefined, undefined, undefined, true)) return false;
+      setup={integration => <SignInAction verify={profiles[kind]?.catalog?.access === "verify"} kind={kind} chooseWorkspace={onChooseWorkspace} launch={localAgents ? () => {
+        if (!localAgents.open(kind, undefined, undefined, undefined, integration ?? true)) return false;
         requestClose();
         return true;
       } : undefined} />}

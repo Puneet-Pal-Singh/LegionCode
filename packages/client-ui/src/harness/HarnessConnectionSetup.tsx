@@ -1,3 +1,4 @@
+import { AgentProviderDialog } from "./AgentProviderDialog.js";
 import { AgentProviderKey } from "./AgentProviderKey.js";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { Check } from "lucide-react";
@@ -245,13 +246,18 @@ export function HarnessConnectionSetup({
       ) : inventory && !canAdd && choices.length === 0 ? (
         <p>Save {providerHints[harness]} in Providers, then return here.</p>
       ) : null}
-      {canAdd && provider && (addingKey ? <>
+      {canAdd && provider && (addingKey && harness === "opencode" ? (
+        <AgentProviderDialog entries={available.map(id => ({ id, name: provider.catalog.find(p => p.providerId === id)?.displayName ?? id }))}
+          close={() => setAddingKey(false)}
+          renderProvider={id => <AgentProviderKey provider={provider} ids={[id]} save={provider.connectCredential}
+            done={() => { setAddingKey(false); setSelected(""); onProviderSaved(); }} />} />
+      ) : addingKey ? <>
         <AgentProviderKey provider={provider} ids={available} save={provider.connectCredential}
           done={() => { setAddingKey(false); setSelected(""); onProviderSaved(); }}
           cancel={() => setAddingKey(false)} />
         <button className="lc-key-action" type="button" onClick={() => setAddingKey(false)}>Cancel</button>
       </> : <div className="lc-agent-buttons">
-        <button type="button" className="lc-key-action" disabled={locked} onClick={() => setAddingKey(true)}>Add API key</button>
+        <button type="button" className="lc-key-action" disabled={locked} onClick={() => setAddingKey(true)}>{harness === "opencode" ? "Add provider" : "Add API key"}</button>
       </div>)}
       {choices.length > 0 && !(canAdd && addingKey) && <div role="group" aria-label="Account" className="lc-agent-options">
         {choices.map(option => {

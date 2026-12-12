@@ -179,3 +179,57 @@
   .lc-agent-options:has(> :nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .lc-agent-options:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.lc-provider-dialog {
+  margin: auto;
+  width: min(46rem, 94vw);
+  height: min(41rem, 88dvh);
+  max-width: none;
+  padding: clamp(1rem, 3vw, 1.65rem);
+  border-radius: .55rem;
+  border: 1px solid var(--stroke);
+  background: var(--pane);
+  color: var(--lc-color-text-primary);
+  font-size: 1rem;
+}
+.lc-provider-dialog[open] {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  gap: .6rem;
+}
+.lc-provider-dialog::backdrop { background: rgb(0 0 0 / 56%); backdrop-filter: blur(5px); }
+.lc-provider-dialog > header, .lc-provider-query, .lc-provider-choices > div > button {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+}
+.lc-provider-dialog > header { justify-content: space-between; margin-bottom: .4rem; }
+.lc-settings .lc-provider-dialog > header h2 { font-size: 1.4rem; font-weight: 550; }
+.lc-provider-dialog > header button, .lc-provider-more { color: var(--muted); padding: .45rem; }
+.lc-provider-query { border: 1px solid var(--stroke); padding-inline: .7rem; border-radius: .45rem; color: var(--muted); }
+.lc-provider-query:focus-within { border-color: var(--muted); }
+.lc-provider-dialog .lc-provider-query input, .lc-provider-dialog .lc-provider-query input:focus-visible {
+  width: 100%;
+  min-width: 0;
+  height: 2.25rem;
+  background: transparent;
+  color: var(--lc-color-text-primary);
+  padding: 0;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+.lc-provider-choices { overflow-y: auto; overscroll-behavior: contain; }
+.lc-provider-choices > div { border: 1px solid var(--stroke); background: var(--panel); border-radius: .4rem; overflow: hidden; }
+.lc-provider-choices > div + div { margin-top: .55rem; }
+.lc-provider-choices > div > button { width: 100%; padding: .65rem .8rem; text-align: left; min-height: 2.6rem; font-weight: 500; }
+.lc-provider-choices > div > button:focus-visible { outline-offset: -3px; }
+.lc-provider-choices > div > button:hover { background: var(--hover); }
+.lc-provider-choices > div > button > svg { color: var(--muted); flex-shrink: 0; }
+.lc-provider-choices button[aria-expanded=true] > svg { transform: rotate(90deg); }
+.lc-provider-choices > div > button > span[aria-hidden] { width: 1.05rem; height: 1.05rem; }
+.lc-provider-choices small { margin-left: auto; color: var(--muted); }
+.lc-provider-choice { display: grid; gap: .75rem; padding: .8rem 1rem 1rem; border-top: 1px solid var(--stroke); }
+.lc-provider-choice > button { justify-self: start; }
+.lc-provider-more { justify-self: center; font-size: .9rem; }
+.lc-provider-dialog > header button:hover, .lc-provider-more:hover { color: inherit; }

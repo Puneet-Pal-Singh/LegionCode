@@ -93,7 +93,7 @@ export function DesktopProviderProfile({
 }: {
   kind: CatalogKind;
   provider: ReturnType<typeof useDesktopProviderSettings>;
-  setup: ReactNode;
+  setup: (integration?: string) => ReactNode;
   arch: string;
   instance?: HarnessInstanceStatus;
   onSaved: (instance: HarnessInstanceStatus) => void;
@@ -344,15 +344,6 @@ export function DesktopProviderProfile({
                   </button>
                 </Row>
               )}
-            {!simple && (
-              <Row label="Show in composer">
-                <SettingsSwitch
-                  label="Show in composer"
-                  checked={prefs.enabled}
-                  onCheckedChange={(enabled) => void save({ enabled })}
-                />
-              </Row>
-            )}
             {codex && paths}
           </>
         )}
@@ -391,6 +382,15 @@ export function DesktopProviderProfile({
                 )}
               </div>
             </div>
+          )}
+          {!simple && !missing && (
+            <Row label="Show in composer">
+              <SettingsSwitch
+                label="Show in composer"
+                checked={prefs.enabled}
+                onCheckedChange={(enabled) => void save({ enabled })}
+              />
+            </Row>
           )}
           {simple && !missing && <LocalDefaults key={kind} kind={kind} />}
           {(!codex || missing) && paths}
@@ -581,7 +581,11 @@ export function DesktopProviderProfile({
                 <h4>Environment variables</h4>
                 <Row
                   label="Variables"
-                  hint="Model discovery accepts uppercase provider names ending in _API_KEY, _API_TOKEN or _BASE_URL."
+                  hint={
+                    kind === "opencode" && profile.linked?.length
+                      ? "Discovery uses linked keys. These variables are paused until you unlink all keys."
+                      : "Model discovery accepts uppercase provider names ending in _API_KEY, _API_TOKEN or _BASE_URL."
+                  }
                 >
                   <button
                     type="button"

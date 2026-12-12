@@ -1,4 +1,8 @@
-import { AgentProviderKey, ProviderIcon } from "@legioncode/client-ui";
+import {
+  AgentProviderDialog,
+  AgentProviderKey,
+  ProviderIcon,
+} from "@legioncode/client-ui";
 import { ArrowUpRight, Check, KeyRound, LogOut, Terminal } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { DesktopCodexSignInStatus } from "../../shared/desktop-api";
@@ -18,7 +22,8 @@ type AccessProps = {
   provider: ReturnType<typeof useDesktopProviderSettings>;
   profile: ProfileSnapshot;
   command: (request: ProfileCommand) => Promise<boolean>;
-  setup: ReactNode;
+  integrations?: { id: string; name: string; connected: boolean }[];
+  setup: (integration?: string) => ReactNode;
 };
 
 export function AgentLink({
@@ -51,7 +56,14 @@ export function AgentLink({
   );
 }
 
-function SavedKeys({ kind, provider, profile, command, setup }: AccessProps) {
+function SavedKeys({
+  kind,
+  provider,
+  profile,
+  command,
+  setup,
+  integrations,
+}: AccessProps) {
   const multiple = kind === "opencode";
   const [adding, setAdding] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -87,36 +99,108 @@ function SavedKeys({ kind, provider, profile, command, setup }: AccessProps) {
       setChecking(false);
     }
   };
-  const missing = ids.filter((id) => !saved(id) && !linked.includes(id));
   const rows = ids.filter(
-    (id) => linked.includes(id) || (saved(id) && (!multiple || adding)),
+    (id) => linked.includes(id) || (!multiple && saved(id)),
   );
+  const integrationId = (id: string) => (id === "together" ? "togetherai" : id);
+  const connected =
+    integrations?.filter(
+      (p) => p.connected && !linked.some((id) => integrationId(id) === p.id),
+    ) ?? [];
+  const entries = [...(integrations ?? [])];
+  for (const id of ids) {
+    if (!entries.some((item) => item.id === integrationId(id)))
+      entries.push({
+        id: integrationId(id),
+        name:
+          provider.catalog.find((p) => p.providerId === id)?.displayName ?? id,
+        connected: false,
+      });
+  }
+  const renderProvider = (target: string) => {
+    const id = ids.find((id) => integrationId(id) === target);
+    const native = integrations?.find((item) => item.id === target);
+    if (id && linked.includes(id))
+      return (
+        <p>
+          Linked from Providers. Unlink it on the agent tab to change access.
+        </p>
+      );
+    return (
+      <>
+        {native && setup(target)}
+        {id &&
+          !(multiple && profile.prefs.serverUrl) &&
+          (saved(id) ? (
+            <button
+              type="button"
+              className="lc-key-action"
+              onClick={() => {
+                setAdding(false);
+                void change(id, true);
+              }}
+            >
+              Use saved key
+            </button>
+          ) : (
+            <AgentProviderKey
+              provider={provider}
+              ids={[id]}
+              save={({ providerId, secret }) =>
+                provider.saveAgentKey(providerId, secret.trim())
+              }
+              done={() => {
+                setAdding(false);
+                void change(id, true);
+              }}
+            />
+          ))}
+      </>
+    );
+  };
   return (
     <div className="lc-agent-keys">
       {multiple && (
         <div className="lc-agent-method">
           <div>
             <h3>Providers</h3>
-            <p>{linked.length} linked from LegionCode</p>
+            <p>
+              {integrations
+                ? linked.length + connected.length + " configured"
+                : linked.length + " linked from LegionCode"}
+              {connected.length > 0 &&
+                " · " + connected.map((p) => p.name).join(", ")}
+            </p>
           </div>
           <div className="lc-agent-buttons">
-            {setup}
-            <button
-              type="button"
-              className="lc-key-action"
-              onClick={() => setAdding(!adding)}
-            >
-              {adding ? "Cancel" : "Add provider"}
-            </button>
+            {profile.prefs.serverUrl && setup()}
+            {!profile.prefs.serverUrl && (
+              <button
+                type="button"
+                className="lc-key-action lc-agent-primary"
+                aria-haspopup="dialog"
+                onClick={() => setAdding(true)}
+              >
+                {linked.length + connected.length
+                  ? "Add provider"
+                  : "Add your first provider"}
+              </button>
+            )}
           </div>
         </div>
       )}
-      {multiple &&
-        adding &&
-        !missing.length &&
-        !rows.some((id) => !linked.includes(id)) && (
-          <p role="status">All available providers are linked.</p>
-        )}
+      {multiple && adding && (
+        <AgentProviderDialog
+          entries={entries.map((p) => ({
+            ...p,
+            connected:
+              p.connected || linked.some((id) => integrationId(id) === p.id),
+          }))}
+          close={() => setAdding(false)}
+          renderProvider={renderProvider}
+          footer={!integrations?.length ? setup() : undefined}
+        />
+      )}
       {profile.invalidLinks && (
         <p role="alert">
           A key or installation changed. Unlink and reconnect the affected
@@ -167,20 +251,10 @@ function SavedKeys({ kind, provider, profile, command, setup }: AccessProps) {
         );
       })}
       {message && <p role="status">{message}</p>}
-      {(!multiple || adding) && missing.length > 0 && (
+      {!multiple && !rows.length && ids[0] && (
         <>
-          <AgentProviderKey
-            provider={provider}
-            ids={missing}
-            save={({ providerId, secret }) =>
-              provider.saveAgentKey(providerId, secret.trim())
-            }
-            done={(id) => {
-              const key = missing.find((item) => item === id);
-              if (key) void change(key, true);
-            }}
-          />
-          {!multiple && <AgentLink kind={kind} keys />}
+          {renderProvider(ids[0])}
+          <AgentLink kind={kind} keys />
         </>
       )}
       {!multiple && !ids.length && (
@@ -233,7 +307,8 @@ export function AgentAuthentication(
       icon: <KeyRound size={22} aria-hidden />,
     },
   ];
-  if (kind === "opencode") return <SavedKeys {...props} />;
+  if (kind === "opencode")
+    return <SavedKeys {...props} integrations={state?.catalog?.integrations} />;
   return (
     <section className="lc-agent-auth">
       <h3>Authentication</h3>
@@ -345,7 +420,7 @@ export function AgentAuthentication(
             ) : connected ? (
               actions
             ) : (
-              setup
+              setup()
             )}
             {codex && !pending && connected && (
               <button

@@ -4,6 +4,8 @@ import {
   SiCloudflare,
   SiClaudecode,
   SiGooglegemini,
+  SiGithubcopilot,
+  SiGithub,
   SiMistralai,
   SiOpencode,
   SiOpenrouter,
@@ -22,6 +24,8 @@ const BRAND_ICONS: Record<string, IconType> = {
   "cloudflare-ai-gateway": SiCloudflare,
   claude: SiClaudecode,
   google: SiGooglegemini,
+  "github-copilot": SiGithubcopilot,
+  "github-models": SiGithub,
   gemini: SiGooglegemini,
   mistral: SiMistralai,
   openai: AiOutlineOpenAI,
@@ -42,7 +46,7 @@ export function ProviderIcon({
   className,
 }: ProviderIconProps): ReactElement {
   const BrandIcon = Object.hasOwn(BRAND_ICONS, providerId) ? BRAND_ICONS[providerId] : undefined;
-  const paths = providerPaths.get(providerId);
+  const paths = providerPaths.get(providerId === "togetherai" ? "together" : providerId);
 
   return (
     <span
