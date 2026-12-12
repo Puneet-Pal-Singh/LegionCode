@@ -6,7 +6,7 @@ import { McpProblem } from "./connection";
 
 // Only advertise identifiers the server actually publishes and the user can
 // review. Never dereference resource URLs in Desktop itself.
-async function list(client: Client, signal: AbortSignal, redact: (value: string) => string) {
+async function list(client: Client, signal: AbortSignal, redact: (value: string) => string, timeout = 8000) {
   const caps = client.getServerCapabilities();
   const items: ContentItem[] = [];
   let limited = false;
@@ -25,7 +25,7 @@ async function list(client: Client, signal: AbortSignal, redact: (value: string)
     let cursor: string | undefined;
     let count = 0;
     for (let page = 0; page < 4; page++) {
-      const options = { signal, timeout: 8000 };
+      const options = { signal, timeout };
       if (kind === "prompt") {
         const result = await client.listPrompts({ cursor }, options);
         for (const p of result.prompts) {
@@ -64,8 +64,8 @@ async function list(client: Client, signal: AbortSignal, redact: (value: string)
 }
 
 export async function browseContent(client: Client, signal: AbortSignal, redact: (value: string) => string,
-  read: ContentRequest["read"]): Promise<ContentReply> {
-  const catalog = await list(client, signal, redact);
+  read: ContentRequest["read"], catalogTimeout?: number, timeout = 10000): Promise<ContentReply> {
+  const catalog = await list(client, signal, redact, catalogTimeout);
   signal.throwIfAborted();
   if (!read) return contentReply.parse(catalog);
   const item = catalog.items.find(candidate => isDeepStrictEqual(candidate, read.item));
@@ -73,7 +73,7 @@ export async function browseContent(client: Client, signal: AbortSignal, redact:
   if (!item || Object.keys(args).some(key => !item.fields.some(f => f.name === key)) ||
       item.fields.some(f => f.required && !args[f.name]))
     throw new McpProblem("The selection changed or a required field is missing. Reload the list.");
-  const options = { signal, timeout: 10000 };
+  const options = { signal, timeout };
   signal.throwIfAborted();
   let text: string;
   if (item.kind === "prompt") {

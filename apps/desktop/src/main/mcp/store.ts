@@ -65,9 +65,13 @@ function disabled(entry: Draft, previous?: Server): Server {
     revision: crypto.randomUUID(), enabled: false, tools: [], checked: null };
 }
 
+function permitted(server: Server, name: string) {
+  return (server.access?.enabledTools?.includes(name) ?? true) && !server.access?.disabledTools?.includes(name);
+}
+
 function approvedTools(server: Server) {
   const names = server.selected;
-  return names ? server.tools.filter(tool => names.includes(tool.name)) : server.tools;
+  return server.tools.filter(tool => permitted(server, tool.name) && (!names || names.includes(tool.name)));
 }
 
 export class ServerStore {
@@ -94,7 +98,7 @@ export class ServerStore {
     if (!this.entries) {
       const raw: unknown = existsSync(this.file)
         ? JSON.parse(safeStorage.decryptString(readFileSync(this.file))) : [];
-      const state = settings.parse(Array.isArray(raw) ? { servers: raw, gatewayEnabled: false } : raw);
+      const state = settings.parse(Array.isArray(raw) ? { servers: raw, gatewayEnabled: raw.some(item => item?.enabled === true) } : raw);
       this.entries = state.servers;
       this.gateway = state.gatewayEnabled;
     }
@@ -164,7 +168,8 @@ export class ServerStore {
         const revision = crypto.randomUUID();
         switch (request.action) {
           case "access":
-            replace({ ...current, revision, access: request.access });
+            replace({ ...current, revision, access: { ...request.access,
+              enabledTools: current.access?.enabledTools, disabledTools: current.access?.disabledTools } });
             break;
           case "cancelSignIn":
             if (this.signingIn.has(current.revision)) this.active.get(current.revision)?.abort();
@@ -199,13 +204,14 @@ export class ServerStore {
             const selected = (request.enabled ? request.selected : undefined)
               ?? current.selected ?? current.tools.map(tool => tool.name);
             const next = { ...current, selected, enabled: request.enabled, revision };
-            if (request.enabled && ((current.tools.length && !selected.length) || approvedTools(next).length !== selected.length))
+            if (request.enabled && ((current.tools.some(t => permitted(current, t.name)) && !selected.length) || approvedTools(next).length !== selected.length))
               throw new McpProblem("Choose at least one tool from the current catalog.");
             replace(next);
             break;
           }
           case "check": {
-            const tools = await this.use(current, "check", signal => this.pool.run(current, "check", signal, this.authorize(current.revision), discover))
+            const tools = await this.use(current, "check", signal => this.pool.run(current, "check", signal, this.authorize(current.revision),
+              (client, active, redact) => discover(client, active, redact, current.config.catalogTimeoutMs)))
               .catch(error => {
                 if (error instanceof McpProblem) throw error;
                 throw new McpProblem(current.config.type === "stdio"
@@ -214,7 +220,7 @@ export class ServerStore {
               });
             // A refresh never expands a previous selection to include newly discovered tools.
             const prior = current.selected ?? (current.checked ? current.tools.map(t => t.name) : undefined);
-            const selected = tools.filter(t => !prior || prior.includes(t.name)).map(t => t.name);
+            const selected = tools.filter(t => permitted(current, t.name) && (!prior || prior.includes(t.name))).map(t => t.name);
             // A check may have rotated the refresh token without changing the server revision.
             const latest = this.list.find(s => s.revision === current.revision);
             replace({ ...current, grant: latest?.grant, revision, enabled: false, checked: new Date().toISOString(), tools, selected });
@@ -222,7 +228,7 @@ export class ServerStore {
         }
       }
       return { servers: this.list.map(entry => ({
-        ...visible(entry),
+        ...visible(entry), tools: entry.tools.filter(tool => permitted(entry, tool.name)),
         activity: this.history.read(entry.name, this.pool.connected(entry.revision), this.active.has(entry.revision)),
       })), gatewayEnabled: this.gateway, agents: ["native"] };
     } catch (error) {
@@ -249,7 +255,7 @@ export class ServerStore {
       if (!entry) throw new McpProblem("Enable this server before browsing its content.");
       const owner = JSON.stringify(["preview", request.scope.workspaceId, request.scope.providerId]);
       return await this.use(entry, "preview", parent => this.pool.run(entry, owner, parent, entry.authorize,
-        (client, signal, redact) => browseContent(client, signal, redact, request.read)));
+        (client, signal, redact) => browseContent(client, signal, redact, request.read, entry.config.catalogTimeoutMs, entry.config.toolTimeoutMs)));
     } catch (error) {
       return { error: error instanceof McpProblem ? error.message :
         "Could not load content. Check the server in Settings and try again." };

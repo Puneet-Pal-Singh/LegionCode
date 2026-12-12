@@ -92,7 +92,7 @@ export class McpRuntimeClient implements LocalMcpPort {
       };
       // Wait for transport cleanup after Stop, even though the result is discarded.
       const timer = setTimeout(() => { cancel(); finish(null); },
-        message.type === "mcp-call" ? MAX_MCP_TIMEOUT_MS * 2 + 16000 : 3000);
+        message.type === "mcp-call" ? MAX_MCP_TIMEOUT_MS * 3 + 16000 : 3000);
       this.pending.set(id, finish);
       signal.addEventListener("abort", cancel, { once: true });
       try { this.post(message); } catch { finish(null); }

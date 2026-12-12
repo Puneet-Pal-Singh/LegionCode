@@ -50,6 +50,7 @@ function sanitize(entry: Draft): Omit<Candidate, "sources"> | undefined {
     if (url.username || url.password || url.search || url.hash || !/^\/(?:v\d+\/)?(?:mcp|sse)?\/?$/.test(url.pathname)) return;
     config.headers = fields(config.headers);
   } else {
+    if (config.cwd?.includes(":-")) return;
     if (!/^[\w./ +@-]+$/.test(config.command) || config.command.includes(":-")) return;
     config.env = fields(config.env);
     config.args = config.args.map((arg, i) => {

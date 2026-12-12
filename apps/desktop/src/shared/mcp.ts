@@ -22,7 +22,7 @@ export function oauthEndpoint(raw: string) {
 
 export const MAX_MCP_TIMEOUT_MS = 120_000;
 const timeout = z.number().int().min(1000).max(MAX_MCP_TIMEOUT_MS).optional();
-const timeouts = { startupTimeoutMs: timeout, toolTimeoutMs: timeout };
+const timeouts = { startupTimeoutMs: timeout, toolTimeoutMs: timeout, catalogTimeoutMs: timeout };
 export const configuration = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("stdio"), command: value.min(1), args: z.array(value).max(128),
@@ -37,7 +37,10 @@ export const configuration = z.discriminatedUnion("type", [
   "Use a public HTTPS endpoint without a query, variables or manual authentication for OAuth.");
 export type Configuration = z.infer<typeof configuration>;
 const ids = z.array(z.string().min(1).max(256)).max(512);
+const toolNames = z.array(z.string().regex(/^[\w.-]{1,128}$/)).max(200);
 export const access = z.object({
+  enabledTools: toolNames.optional(),
+  disabledTools: toolNames.optional(),
   workspaceIds: ids.optional(),
   providerIds: ids.optional(),
   agentIds: z.array(z.literal("native")).max(1).optional(),

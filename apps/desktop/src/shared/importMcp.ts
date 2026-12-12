@@ -23,7 +23,12 @@ const source = z.object({
   bearer_token_env_var: z.string().optional(),
   env_vars: z.array(z.string()).optional(), env_http_headers: strings.optional(),
   enabled: z.boolean().optional(), disabled: z.boolean().optional(),
-  timeout: z.number().optional(), startup_timeout_sec: z.number().optional(),
+  cwd: z.string().optional(),
+  enabled_tools: z.array(z.string()).optional(), disabled_tools: z.array(z.string()).optional(),
+  timeout: z.union([z.number(), z.object({
+    startup: z.number().optional(), catalog: z.number().optional(), execution: z.number().optional(),
+  }).strict()]).optional(),
+  startup_timeout_sec: z.number().optional(),
   tool_timeout_sec: z.number().optional(), oauth: importedOAuth.optional(),
 }).strict();
 
@@ -34,6 +39,14 @@ function reference(key: string) {
 
 function normalize(name: string, raw: unknown): Draft {
   const s = source.parse(raw);
+  const access = s.enabled_tools || s.disabled_tools
+    ? { enabledTools: s.enabled_tools, disabledTools: s.disabled_tools } : undefined;
+  const limits = typeof s.timeout === "number" ? { startup: s.timeout, execution: s.timeout } : s.timeout;
+  const options = {
+    startupTimeoutMs: s.startup_timeout_sec === undefined ? limits?.startup : s.startup_timeout_sec * 1000,
+    toolTimeoutMs: s.tool_timeout_sec === undefined ? limits?.execution : s.tool_timeout_sec * 1000,
+    catalogTimeoutMs: limits?.catalog,
+  };
   if (s.command && !s.oauth && !s.url && !s.headers && !s.http_headers && !s.env_http_headers &&
       !s.bearer_token_env_var && (!s.type || ["local", "stdio"].includes(s.type))) {
     if ((s.env && s.environment) || (Array.isArray(s.command) && s.args)) throw new Error();
@@ -43,9 +56,10 @@ function normalize(name: string, raw: unknown): Draft {
       if (key in env) throw new Error();
       env[key] = reference(key);
     }
-    return draft.parse({ name, config: { type: "stdio", command, args, env } });
+    if (s.cwd && !s.cwd.startsWith("/") && !s.cwd.startsWith("${")) throw new ImportProblem("Choose an absolute working directory before importing.");
+    return draft.parse({ name, access, config: { type: "stdio", command, args, env, cwd: s.cwd, ...options } });
   }
-  if (!s.url || s.command || s.args || s.env || s.environment || s.env_vars ||
+  if (!s.url || s.cwd || s.command || s.args || s.env || s.environment || s.env_vars ||
       s.type === "local" || s.type === "stdio" || (s.headers && s.http_headers)) throw new Error();
   const headers = { ...s.headers, ...s.http_headers };
   function add(key: string, value: string) {
@@ -54,7 +68,7 @@ function normalize(name: string, raw: unknown): Draft {
   }
   if (s.bearer_token_env_var) add("Authorization", "Bearer " + reference(s.bearer_token_env_var));
   for (const [key, variable] of Object.entries(s.env_http_headers ?? {})) add(key, reference(variable));
-  return draft.parse({ name, config: { type: "http", url: s.url, headers, oauth: s.oauth } });
+  return draft.parse({ name, access, config: { type: "http", url: s.url, headers, oauth: s.oauth, ...options } });
 }
 
 /** Parse locally. No lookups, network or launches during review. */
@@ -82,7 +96,11 @@ export function importMcp(text: string, existing: readonly string[]) {
     }
     try {
       choices.push(normalize(name, raw));
-    } catch {
+    } catch (error) {
+      if (error instanceof ImportProblem) {
+        skipped.push({ name, reason: error.message });
+        continue;
+      }
       const keys = raw && typeof raw === "object" ? Object.keys(raw) : [];
       const reason = keys.includes("oauth") && (raw as { oauth?: unknown }).oauth !== false
         ? "Unsupported OAuth settings. Use public HTTPS, a public client ID and optional scopes without client secrets or Authorization headers."

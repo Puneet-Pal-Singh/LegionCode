@@ -30,7 +30,7 @@ export class McpPool {
 
   async run<T>(server: Server, owner: string, parent: AbortSignal, authorize: Authorize, run: Operation<T>) {
     const { revision, config } = server;
-    const budget = (config.startupTimeoutMs ?? 8000) + (config.toolTimeoutMs ?? 20000) + 10000;
+    const budget = (config.startupTimeoutMs ?? 8000) + (config.toolTimeoutMs ?? 20000) + (config.catalogTimeoutMs ?? 8000) + 10000;
     const signal = AbortSignal.any([parent, AbortSignal.timeout(budget)]);
     signal.throwIfAborted();
     let session = this.sessions.get(revision);

@@ -172,13 +172,13 @@ export async function openServer(config: Configuration, parent: AbortSignal, aut
   }
 }
 
-export async function discover(client: Client, signal: AbortSignal, redact: (s: string) => string) {
+export async function discover(client: Client, signal: AbortSignal, redact: (s: string) => string, timeout = 8000) {
   const result: Server["tools"] = [];
   const caps = client.getServerCapabilities();
   if (!caps?.tools && (caps?.prompts || caps?.resources)) return result;
   let cursor: string | undefined;
   for (let page = 0; page < 8; page++) {
-    const list = await client.listTools({ cursor }, { signal, timeout: 8000 });
+    const list = await client.listTools({ cursor }, { signal, timeout });
     for (const item of list.tools) {
       // Only advertise tools that accept synchronous calls.
       if (item.execution?.taskSupport === "required") continue;
@@ -197,7 +197,7 @@ export async function discover(client: Client, signal: AbortSignal, redact: (s: 
 
 export function invoke(server: Server, name: string, args: Record<string, unknown>): Operation<string> {
   return async (client, signal, redact) => {
-    const current = (await discover(client, signal, redact)).find(t => t.name === name);
+    const current = (await discover(client, signal, redact, server.config.catalogTimeoutMs)).find(t => t.name === name);
     const approved = server.tools.find(t => t.name === name);
     if (!server.enabled || !current || !approved || JSON.stringify(current) !== JSON.stringify(approved))
       throw new McpProblem("Tool changed. Refresh and confirm it in Settings.");
