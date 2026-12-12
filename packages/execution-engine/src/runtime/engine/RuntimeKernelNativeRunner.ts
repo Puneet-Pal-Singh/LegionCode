@@ -1,4 +1,6 @@
 import { readPreExecutionRejection } from "../tools/PreExecutionRejection.js";
+import { searchWithExa } from "../mcp/ExaWebSearch.js";
+import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
   createNativeContextAssembly,
@@ -31,11 +33,13 @@ import type {
   RuntimeLifecycleEventStore,
   RuntimeHookOrchestrationPort,
   WorkerProtocolPort,
+  WorkerToolApproval,
   WorkerToolResult,
 } from "@repo/runtime-kernel";
 import { RuntimeKernel, RuntimeKernelError } from "@repo/runtime-kernel";
 import {
   RISKY_ACTION_CATEGORIES,
+  RiskyActionCategorySchema,
   RUN_WORKFLOW_STEPS,
   type ApprovalRequest,
   RUN_TERMINAL_STATES,
@@ -314,7 +318,9 @@ export class RuntimeKernelNativeRunner {
       await this.activateBuildRun(run);
     }
     const runtimeTools = input.workspace && !planMode ? enforceCodingToolFloor(
-      { ...getCodingCoreToolRegistry(), ...input.tools }, input.input.metadata,
+      { ...getCodingCoreToolRegistry(webSearchDefinition.requiredBackendCapabilities), ...input.tools },
+      input.input.metadata,
+      webSearchDefinition.requiredBackendCapabilities,
     ) : {};
     recordTurnModeDecision(run, {
       mode: input.workspace && !planMode ? "action" : "chat",
@@ -426,6 +432,7 @@ export class RuntimeKernelNativeRunner {
         this.options.userId
           ? toProtocolId("usr", this.options.userId)
           : undefined,
+        new Set(Object.keys(runtimeTools)),
       ),
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,
@@ -884,6 +891,7 @@ export class RuntimeKernelNativeRunner {
     return new KernelToolWorker({
       runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
       toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
+        webSearch: searchWithExa,
         scope: new RuntimeWorkspaceScope({ runId: manifest.runId, threadId: turn.threadId, turnId: turn.id,
           runAttemptId, workspaceId: manifest.workspaceId, root: manifest.filesystemRoot }),
       }),
@@ -1003,7 +1011,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     turnId: Turn["id"];
     workspace: KernelWorkspaceManifest;
     toolCall: ToolCallItemContent;
-    approval: ApprovalResolution | null;
+    approval: WorkerToolApproval | null;
     signal?: AbortSignal;
   }): Promise<WorkerToolResult> {
     const toolName = input.toolCall.toolName;
@@ -1033,7 +1041,8 @@ class KernelToolWorker implements WorkerProtocolPort {
       const operation = this.options.toolGateway.execute({
           taskId: input.toolCall.toolCallId,
           toolName,
-          toolInput: {
+          approval: input.approval,
+          toolInput: toolName === webSearchDefinition.id ? input.toolCall.input : {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },
@@ -1294,6 +1303,7 @@ class NativeApprovalWaitPort implements ApprovalWaitPort {
     request: ApprovalRequestedPayload;
   }): ApprovalRequest {
     const toolName = readString(input.request.metadata.toolName) ?? "tool";
+    const category = RiskyActionCategorySchema.safeParse(input.request.metadata.category);
     const action =
       readString(input.request.metadata.action) ??
       readString(input.request.metadata.toolName) ??
@@ -1305,7 +1315,7 @@ class NativeApprovalWaitPort implements ApprovalWaitPort {
       turnId: input.turnId,
       itemId: input.request.itemId ?? undefined,
       origin: "agent",
-      category: RISKY_ACTION_CATEGORIES.SHELL_COMMAND,
+      category: category.success ? category.data : RISKY_ACTION_CATEGORIES.SHELL_COMMAND,
       title: `Approve ${toolName}`,
       reason: input.request.question,
       actionFingerprint: `kernel:${toolName}:${action}:${input.request.approvalId}`,

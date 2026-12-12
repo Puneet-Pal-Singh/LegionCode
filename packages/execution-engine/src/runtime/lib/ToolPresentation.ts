@@ -132,6 +132,14 @@ const TOOL_PRESENTERS: Record<
     presentApplyPatch(validateToolPresentationInput("apply_patch", input)),
   format_file: (input) =>
     presentFormatFile(validateToolPresentationInput("format_file", input)),
+  web_search: (input) => {
+    const { query } = validateToolPresentationInput("web_search", input);
+    return {
+      description: `Search the web for “${query}”`,
+      displayText: `Searching the web for “${query}”`,
+      summary: `Web search · ${query}`,
+    };
+  },
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
   mcp_call: (input) => {
     const { server, tool } = validateToolPresentationInput("mcp_call", input);

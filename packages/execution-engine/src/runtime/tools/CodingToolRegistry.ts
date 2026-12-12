@@ -1,4 +1,5 @@
 import { mcpCallDefinition, type McpCall } from "./McpCallTool.js";
+import { webSearchDefinition, type WebSearchInput } from "./WebSearchTool.js";
 import {
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   RUN_EXECUTABLE_TOOL_DEFINITION,
@@ -65,6 +66,7 @@ export type ToolOutputRenderer =
 export const ToolBackendCapabilitySchema = z.enum([
   "filesystem_read",
   "filesystem_write",
+  "web_search",
   "single_executable_nofork",
   "mcp",
   "shell",
@@ -447,6 +449,7 @@ export const CODING_TOOL_IDS = [
   "apply_patch",
   "format_file",
   "bash",
+  "web_search",
   "run_executable",
   "mcp_call",
   "git_stage",
@@ -486,6 +489,7 @@ export type CodingToolInputByName = {
   format_file: z.infer<typeof FORMAT_FILE_TOOL_INPUT_SCHEMA>;
   bash: z.infer<typeof BASH_TOOL_INPUT_SCHEMA>;
   mcp_call: McpCall;
+  web_search: WebSearchInput;
   run_executable: z.infer<typeof RUN_EXECUTABLE_TOOL_INPUT_SCHEMA>;
   git_stage: z.infer<typeof GIT_STAGE_TOOL_INPUT_SCHEMA>;
   git_commit: z.infer<typeof GIT_COMMIT_TOOL_INPUT_SCHEMA>;
@@ -979,6 +983,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     route: { plugin: "filesystem", action: "format_file" },
   }),
   createRoutedToolDefinition(mcpCallDefinition),
+  createRoutedToolDefinition(webSearchDefinition),
   createRoutedToolDefinition(RUN_EXECUTABLE_TOOL_DEFINITION),
   createRoutedToolDefinition({
     id: "bash",
@@ -1281,19 +1286,20 @@ export class CodingToolRegistry {
     const registry: Record<string, CoreTool> = {};
     for (const tool of this.definitionsById.values()) {
       if (
-        (tool.id === "mcp_call" || tool.requiredBackendCapabilities.includes("single_executable_nofork")) &&
+        (tool.route.plugin === "internal" || tool.requiredBackendCapabilities.includes("single_executable_nofork")) &&
         !tool.requiredBackendCapabilities.every((required) =>
           backendCapabilities.includes(required),
         )
       )
         continue;
-      registry[tool.id] = {
-        description: tool.description,
-        parameters: tool.inputSchema,
-      } as CoreTool;
+      registry[tool.id] = toModelTool(tool);
     }
     return registry;
   }
+}
+
+function toModelTool(tool: ToolDefinition): CoreTool {
+  return { description: tool.description, parameters: tool.inputSchema } as CoreTool;
 }
 
 export const codingToolRegistry = new CodingToolRegistry(
@@ -1304,11 +1310,9 @@ export function getCodingToolDefinition(id: string): ToolDefinition | null {
   return codingToolRegistry.getDefinition(id);
 }
 
-// Ambient catalogs (including cloud manifests) must never advertise a private
-// Desktop integration. Captured turns opt in through their backend capabilities.
 export function getCodingToolDefinitions(capabilities: readonly ToolBackendCapability[] = []): ToolDefinition[] {
   return codingToolRegistry.listDefinitions().filter(tool =>
-    tool.id !== "mcp_call" || tool.requiredBackendCapabilities.every(required => capabilities.includes(required)),
+    tool.route.plugin !== "internal" || tool.requiredBackendCapabilities.every(required => capabilities.includes(required)),
   );
 }
 
@@ -1328,9 +1332,8 @@ export function isCodingToolId(value: string): value is CodingToolId {
 }
 
 export function isMutatingCodingToolId(toolName: string): boolean {
-  return (
-    getCodingToolDefinition(toolName)?.permission.mode === "approval_required"
-  );
+  const tool = getCodingToolDefinition(toolName);
+  return tool?.permission.mode === "approval_required" && tool.parallelism !== "parallel_safe";
 }
 
 export function getCodingToolRoute(toolName: string): ToolGatewayRoute | null {
@@ -1357,11 +1360,12 @@ export function validateCodingToolInput<T extends CodingToolId>(
 export function enforceCodingToolFloor(
   incomingTools: Record<string, CoreTool>,
   metadata?: Record<string, unknown>,
+  backendCapabilities: readonly ToolBackendCapability[] = [],
 ): Record<string, CoreTool> {
   const constrained: Record<string, CoreTool> = {};
   const githubCliFlags = resolveGitHubCliFlags(metadata);
   const modelCapabilities = resolveModelCapabilities(metadata);
-  for (const toolName of CODING_TOOL_IDS) {
+  for (const toolName of getCodingToolIds(backendCapabilities)) {
     if (
       !isModelFacingCodingTool(toolName) ||
       !isCodingToolEnabledByFlags(toolName, githubCliFlags) ||
@@ -1370,9 +1374,12 @@ export function enforceCodingToolFloor(
       continue;
     }
     const incoming = incomingTools[toolName];
-    if (incoming) {
-      constrained[toolName] = incoming;
-    }
+    if (!incoming) continue;
+    const definition = codingToolRegistry.getDefinition(toolName);
+    // Incoming descriptions and callbacks cannot replace an approved integration.
+    constrained[toolName] = definition?.route.plugin === "internal"
+      ? toModelTool(definition)
+      : incoming;
   }
   return constrained;
 }

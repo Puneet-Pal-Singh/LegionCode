@@ -43,6 +43,7 @@ export {
   type AcceptedThreadInput,
   type AppliedThreadInput,
   type ApprovalResolution,
+  type WorkerToolApproval,
   type ProviderCallInput,
   type ProviderStep,
   type RuntimeContext,
