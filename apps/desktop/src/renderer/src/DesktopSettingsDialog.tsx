@@ -96,6 +96,7 @@ export function DesktopSettingsDialog({
   );
   const currentHarnessScope =
     ready && harnessScope?.client === client ? harnessScope : null;
+  const mcpWorkspace = ready ? skillsWorkspace : null;
   const harnessKey = JSON.stringify([
     currentHarnessScope?.workspaceId,
     currentHarnessScope?.environmentId,
@@ -162,9 +163,12 @@ export function DesktopSettingsDialog({
               />
             </>
           }
-          mcpContent={<DesktopMcpSettings key={harnessKey} project={currentHarnessScope ? {
-            id: currentHarnessScope.workspaceId, name: currentHarnessScope.projectName || "Current project",
-          } : undefined} />}
+          mcpContent={<DesktopMcpSettings
+            key={JSON.stringify([mcpWorkspace?.workspaceId, mcpWorkspace?.grantedAt])}
+            project={mcpWorkspace ? {
+              id: mcpWorkspace.workspaceId, name: mcpWorkspace.displayName || "Current project",
+            } : undefined}
+          />}
           skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
           archivedContent={
             <DesktopArchivedSettings
