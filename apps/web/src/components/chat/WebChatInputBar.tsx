@@ -70,7 +70,6 @@ export function WebChatInputBar({
       submissionUnavailableReason={props.submissionUnavailableReason ?? (needsProvider
         ? "Connect a provider to start." : undefined)}
       showSubmissionUnavailableNotice={props.showSubmissionUnavailableNotice ?? !needsProvider}
-      providerDialog={props.isHidden ? null : providerControls.providerDialog}
       composerPreferences={preferences}
       showContextWindowUsage={preferences.showContextWindowUsage}
     />

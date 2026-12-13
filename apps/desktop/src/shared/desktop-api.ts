@@ -34,6 +34,8 @@ export const DesktopOpenWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema
 export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSchema>;
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
+export const AGENT_INSTALL_GUIDE_CHANNEL = "desktop:agent-install-guide";
+export const GuideAgent = z.enum(["codex", "claude", "opencode", "antigravity"]);
 export const INSTALLED_HARNESSES_CHANNEL = "desktop:list-installed-harnesses";
 export const LOCAL_CODEX_CONNECTION_SAVE_CHANNEL = "desktop:save-local-codex-connection";
 export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
@@ -47,7 +49,7 @@ export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
 export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]);
 export type HostedAgentsOpenResult = z.infer<typeof HostedAgentsOpenResultSchema>;
 
-export const InstalledDesktopHarnessSchema = z.enum(["codex", "claude", "opencode", "gemini", "pi"]);
+export const InstalledDesktopHarnessSchema = z.enum(["codex", "claude", "opencode", "antigravity", "gemini", "pi"]);
 export type InstalledDesktopHarness = z.infer<typeof InstalledDesktopHarnessSchema>;
 
 export const DesktopCodexSignInStatusSchema = z.union([
@@ -168,11 +170,13 @@ export type DesktopApi = {
   publicInstructions(url: string): Promise<string>;
   discoverMcp(): Promise<AgentDiscovery>;
   manageMcp(command: McpCommand): Promise<McpReply>;
+  openAgentInstallGuide(kind: z.infer<typeof GuideAgent>, page?: "keys" | "docs"): Promise<void>;
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
   saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
   hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;
+  cancelHostedDraft(request: Pick<HostedRequest, "scope" | "requestId">): Promise<void>;
   hostedRequest(request: HostedRequest, onResponse?: (metadata: HostedResponseMetadata) => void): Promise<HostedRequestResult>;
 };
 

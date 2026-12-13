@@ -2,6 +2,7 @@ import { McpProvider } from "./components/mcp/McpProvider";
 import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
+  CloudAgentProvider,
   ClientShellLoading,
   ChatErrorNotice,
   WorkspaceFrame,
@@ -379,6 +380,14 @@ function AppContent() {
     : workspaceSelectionIsResolved
       ? (ownedWorkspaceSelection?.workspaceId ?? null)
       : undefined;
+  // Agent setup and handoffs must agree on the selected workspace, even while a session is changing.
+  const settingsScope = harnessScope?.workspaceId === providerScopeWorkspaceId ? harnessScope : null;
+  // Keep a valid editor mounted while its acknowledged save refreshes the project list.
+  const settingsProject = hostedContext && handshake?.environmentId && workspaceSelectionIsResolved &&
+    !workspaceSelectionError && harnessWorkspace.success && harnessWorkspace.data === providerScopeWorkspaceId
+    ? { client: hostedContext.client, workspaceId: harnessWorkspace.data,
+        scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection }
+    : undefined;
   const setupSession = useSetupPreferenceScope(
     isAuthenticated ? authenticatedUserId : undefined,
     providerScopeWorkspaceId,
@@ -885,6 +894,11 @@ function AppContent() {
 
   return (
     <McpProvider account={verifiedUserId}>
+    <CloudAgentProvider
+      sessionId={activeSessionId}
+      client={settingsScope ? hostedContext?.client ?? null : null}
+      workspaceId={settingsScope?.workspaceId}
+    >
     <ClientShell
       environment={environment.status === "ready" ? undefined : environment}
     >
@@ -1271,8 +1285,10 @@ function AppContent() {
 
           <SettingsDialog
             isOpen={isSettingsDialogOpen}
-            harnessClient={harnessScope ? hostedContext?.client ?? null : null}
-            harnessScope={harnessScope}
+            environment={{ kind: "cloud", status: environment, project: settingsProject,
+              chooseProject: verifiedUserId ? () => handleOpenRepositoryPicker() : undefined }}
+            harnessClient={settingsScope ? hostedContext?.client ?? null : null}
+            harnessScope={settingsScope}
             harnessAccountId={verifiedUserId ?? null}
             runId={
               isAuthenticated
@@ -1294,6 +1310,7 @@ function AppContent() {
         </div>
       </WorkspaceFrame>
     </ClientShell>
+    </CloudAgentProvider>
     </McpProvider>
   );
 }

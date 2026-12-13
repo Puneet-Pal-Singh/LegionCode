@@ -5,6 +5,9 @@ import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
 import { useThreadSidebarActivity, type SidebarActivitySection } from "./useThreadSidebarActivity.js";
 import { useThreadSidebarHistory } from "./useThreadSidebarHistory.js";
+import { ThreadAlerts } from "./ThreadAlerts.js";
+import { orderSidebarProjects } from "./sidebarOrder.js";
+import { useDevicePreferences } from "../settings/devicePreferences.js";
 import { useSidebarView } from "./sidebarViewPreference.js";
 import { WorkspaceSidebarToggle } from "../workspace/WorkspaceSidebarToggle.js";
 
@@ -20,7 +23,7 @@ const FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
   { value: "completed", label: "Completed" },
   { value: "idle", label: "Idle" },
 ];
-const INITIAL_VISIBLE_ROWS = 5;
+
 const LOAD_MORE_ROWS = 10;
 const ACTIVITY_SECTIONS = [
   { value: "working", label: "Working", empty: "No chats working right now" },
@@ -107,15 +110,17 @@ export function ThreadSidebar({
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
-  const [pendingArchiveId, setPendingArchiveId] = useState<string | null>(null);
+  const { groupSize, projectOrder, chatOrder, compactRows, confirmArchive, confirmUnpin } = useDevicePreferences();
+  const initialRows = Number(groupSize);
+  const [pendingAction, setPendingAction] = useState<ThreadSidebarGroupProps["pendingAction"]>(null);
   const [previewSelectionId, setPreviewSelectionId] = useState<string | null>(null);
   const [isProjectsOpen, setIsProjectsOpen] = useState(true);
   const [isArchivedOpen, setIsArchivedOpen] = useState(false);
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<ReadonlySet<string>>(() => new Set());
   const [visibleCounts, setVisibleCounts] = useState<Readonly<Record<string, number>>>({});
   const [focusedIndex, setFocusedIndex] = useState(0);
-  const activity = useThreadSidebarActivity(model, onActivityReview);
   const isActivity = useSidebarView() === "activity";
+  const activity = useThreadSidebarActivity(model, onActivityReview, isActivity);
   const history = useThreadSidebarHistory(model, onSelect);
   const activityId = useId();
   const activitySectionRefs = useRef(new Map<SidebarActivitySection, HTMLButtonElement>());
@@ -149,8 +154,14 @@ export function ThreadSidebar({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  useEffect(() => setVisibleCounts({}), [initialRows]);
+
+  const projects = useMemo(
+    () => isActivity ? [] : orderSidebarProjects(model, projectOrder, chatOrder),
+    [model, projectOrder, chatOrder, isActivity],
+  );
   const groups = useMemo(
-    () => model.workspaceGroups
+    () => projects
       .map((group) => {
         const label = group.workspaceSelectionId === recentWorkspaceSelectionId ? "Recents" : group.label;
         const workspaceMatches = Boolean(
@@ -161,7 +172,8 @@ export function ThreadSidebar({
           workspaceSelectionId: group.workspaceSelectionId,
           label,
           placement: group.placement,
-          threads: group.threads.filter((thread) =>
+          threads: statusFilter === "all" && (!normalizedQuery || workspaceMatches)
+            ? group.threads : group.threads.filter((thread) =>
             matches(thread, workspaceMatches ? "" : normalizedQuery, statusFilter),
           ),
         };
@@ -172,9 +184,10 @@ export function ThreadSidebar({
         group.label?.toLocaleLowerCase().includes(normalizedQuery) ||
         group.threads.length > 0,
       ),
-    [model.workspaceGroups, normalizedQuery, statusFilter, recentWorkspaceSelectionId],
+    [projects, normalizedQuery, statusFilter, recentWorkspaceSelectionId],
   );
-  const pinned = model.pinned.filter((thread) =>
+  const unfiltered = !normalizedQuery && statusFilter === "all";
+  const pinned = isActivity ? [] : unfiltered ? model.pinned : model.pinned.filter((thread) =>
     matches(thread, normalizedQuery, statusFilter) ||
     Boolean(
       normalizedQuery &&
@@ -182,24 +195,22 @@ export function ThreadSidebar({
       matches(thread, "", statusFilter),
     ),
   );
-  const archived = model.status === "ready"
-    ? model.archived.filter((thread) => matches(thread, normalizedQuery, statusFilter))
-    : [];
-  const visiblePinned = visibleItems(pinned, visibleCounts["\0pinned"] ?? INITIAL_VISIBLE_ROWS);
+  const archived = isActivity || model.status !== "ready" ? [] : unfiltered
+    ? model.archived : model.archived.filter((thread) => matches(thread, normalizedQuery, statusFilter));
+  const visiblePinned = visibleItems(pinned, visibleCounts["\0pinned"] ?? initialRows);
   const orderedGroups = collapsibleProjects
     ? [...groups.filter((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId && isProjectsOpen),
       ...groups.filter((group) => group.workspaceSelectionId === recentWorkspaceSelectionId)]
     : groups;
   const visibleGroups = orderedGroups.map((group) => ({
     ...group,
-    visibleThreads: visibleItems(group.threads, visibleCounts[group.workspaceSelectionId] ?? INITIAL_VISIBLE_ROWS),
+    visibleThreads: visibleItems(group.threads, visibleCounts[group.workspaceSelectionId] ?? initialRows),
   }));
-  const visibleArchived = visibleItems(archived, visibleCounts["\0archived"] ?? INITIAL_VISIBLE_ROWS);
+  const visibleArchived = visibleItems(archived, visibleCounts["\0archived"] ?? initialRows);
   const expansion = normalizedQuery ? searchExpansion : activityExpansion;
   let nextActivityIndex = 0;
   const activitySections = ACTIVITY_SECTIONS.map((section) => {
-    const items = activity.groups[section.value].filter((item) =>
-      !normalizedQuery ||
+    const items = !normalizedQuery ? activity.groups[section.value] : activity.groups[section.value].filter((item) =>
       item.title.toLocaleLowerCase().includes(normalizedQuery) ||
       item.workspaceLabel?.toLocaleLowerCase().includes(normalizedQuery),
     );
@@ -207,7 +218,7 @@ export function ThreadSidebar({
       (items.length > 0 && (Boolean(normalizedQuery) || section.value !== "settled"));
     const listKey = `\0activity:${section.value}`;
     const visibleEntries = expanded
-      ? visibleItems(items, visibleCounts[listKey] ?? INITIAL_VISIBLE_ROWS)
+      ? visibleItems(items, visibleCounts[listKey] ?? initialRows)
           .map((item) => ({ item, workspaceLabel: item.workspaceLabel ?? "No project" }))
       : [];
     const startIndex = nextActivityIndex;
@@ -233,7 +244,7 @@ export function ThreadSidebar({
 
   function resetListInteractions(): void {
     setFocusedIndex(0);
-    setPendingArchiveId(null);
+    setPendingAction(null);
     if (previewSelectionId !== null) {
       setPreviewSelectionId(null);
       onPreviewSelectionChange?.(null);
@@ -276,16 +287,18 @@ export function ThreadSidebar({
     }
   }
 
-  async function confirmArchive(selectionId: string): Promise<void> {
-    if (!onArchive) return;
-    await onArchive(selectionId);
-    setPendingArchiveId(null);
-  }
-
   const groupInteractions = {
     focusedIndex: activeIndex,
     rowRefs: rowRefs.current,
-    pendingArchiveId,
+    pendingAction,
+    compactRows,
+    requestAction: (action, selectionId) => {
+      if (action === "archive" ? confirmArchive : confirmUnpin) {
+        setPendingAction({ action, selectionId });
+      } else {
+        void (action === "archive" ? onArchive : onUnpin)?.(selectionId);
+      }
+    },
     onFocus: setFocusedIndex,
     onKeyDown: handleKeyDown,
     onSelect: history.select,
@@ -297,9 +310,7 @@ export function ThreadSidebar({
     onRenameSession,
     threadMutationUnavailableReason,
     onVisibleSelectionChange,
-    onConfirmArchive: confirmArchive,
-    onCancelArchive: () => setPendingArchiveId(null),
-    setPendingArchiveId,
+    cancelAction: () => setPendingAction(null),
   } satisfies Partial<ThreadSidebarGroupProps>;
   const activeDescendant = entries[activeIndex] ? `thread-${entries[activeIndex].item.selectionId}` : undefined;
 
@@ -330,6 +341,7 @@ export function ThreadSidebar({
 
   return (
     <aside className="lc-thread-sidebar ui-sidebar-surface !text-zinc-100 flex h-full flex-col overflow-hidden border-r" style={{ width }} aria-label="Workspace navigation">
+      <ThreadAlerts model={model} onSelect={history.select} />
       <div className="flex h-14 shrink-0 items-center gap-2 px-4">
         {onClose ? (
           <WorkspaceSidebarToggle side="left" expanded label="Close sidebar" onClick={onClose} />
@@ -480,7 +492,7 @@ export function ThreadSidebar({
                           hasMore={section.visibleEntries.length < section.items.length}
                           onShowMore={() => setVisibleCounts((current) => ({
                             ...current,
-                            [section.listKey]: Math.min((current[section.listKey] ?? INITIAL_VISIBLE_ROWS) + LOAD_MORE_ROWS, section.items.length),
+                            [section.listKey]: Math.min((current[section.listKey] ?? initialRows) + LOAD_MORE_ROWS, section.items.length),
                           }))}
                         />
                       </div>
@@ -534,7 +546,7 @@ export function ThreadSidebar({
                   hasMore={visiblePinned.length < pinned.length}
                   onShowMore={() => setVisibleCounts((current) => ({
                     ...current,
-                    ["\0pinned"]: Math.min((current["\0pinned"] ?? INITIAL_VISIBLE_ROWS) + LOAD_MORE_ROWS, pinned.length),
+                    ["\0pinned"]: Math.min((current["\0pinned"] ?? initialRows) + LOAD_MORE_ROWS, pinned.length),
                   }))}
                 />
               </section>
@@ -576,7 +588,7 @@ export function ThreadSidebar({
                   hasMore={group.visibleThreads.length < group.threads.length}
                   onShowMore={() => setVisibleCounts((current) => ({
                     ...current,
-                    [group.workspaceSelectionId]: Math.min((current[group.workspaceSelectionId] ?? INITIAL_VISIBLE_ROWS) + LOAD_MORE_ROWS, group.threads.length),
+                    [group.workspaceSelectionId]: Math.min((current[group.workspaceSelectionId] ?? initialRows) + LOAD_MORE_ROWS, group.threads.length),
                   }))}
                 />;
               return isRecent ? (
@@ -605,7 +617,7 @@ export function ThreadSidebar({
                     hasMore={visibleArchived.length < archived.length}
                     onShowMore={() => setVisibleCounts((current) => ({
                       ...current,
-                      ["\0archived"]: Math.min((current["\0archived"] ?? INITIAL_VISIBLE_ROWS) + LOAD_MORE_ROWS, archived.length),
+                      ["\0archived"]: Math.min((current["\0archived"] ?? initialRows) + LOAD_MORE_ROWS, archived.length),
                     }))}
                   />
                 ) : null}
@@ -659,7 +671,7 @@ function matches(item: ThreadSidebarItem, query: string, statusFilter: StatusFil
     (!query || item.title.toLocaleLowerCase().includes(query));
 }
 
-function visibleItems(items: ThreadSidebarItem[], limit: number): ThreadSidebarItem[] {
+function visibleItems(items: readonly ThreadSidebarItem[], limit: number): readonly ThreadSidebarItem[] {
   if (items.length <= limit) return items;
   const selectedIndex = items.findIndex((item) => item.isSelected);
   if (selectedIndex < 0 || selectedIndex < limit) return items.slice(0, limit);

@@ -2,6 +2,8 @@ import { useSkillPicker } from "./SkillPicker.js";
 import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
 import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { ComposerSnapshot, useComposerSnapshot } from "../harness/composerHandoff.js";
+import { useDevicePreference } from "../settings/devicePreferences.js";
 import { motion } from "framer-motion";
 import {
   X,
@@ -190,6 +192,7 @@ function ChatInputBarView({
   permissionEnvironment,
   onPermissionModeChange,
 }: Omit<ChatInputBarProps, "imageDraft"> & { imageDraft: ChatImageAttachmentDraftBinding }) {
+  const spellcheck = useDevicePreference("spellcheck");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pendingCaret = useRef<{ value: string; position: number } | null>(null);
@@ -249,6 +252,7 @@ function ChatInputBarView({
   const isPlanMode = mode === "plan";
   const canSwitchToBuild = Boolean(onModeChange) &&
     (!availableModes || availableModes.includes("build"));
+  const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
   useSummaryComposer(viewActive && !isHidden && (!isComposerActiveRun || onFollowUpSubmit) ? {
     createOutput() {
       const textarea = textareaRef.current;
@@ -665,8 +669,8 @@ function ChatInputBarView({
         }}
         className={
           layout === "hero"
-            ? "relative w-full max-w-4xl mx-auto"
-            : "relative w-full max-w-4xl mx-auto px-4 pb-3"
+            ? "relative w-full lc-chat-width mx-auto"
+            : "relative w-full lc-chat-width mx-auto px-4 pb-3"
         }
       >
         {picker.popup}
@@ -874,6 +878,7 @@ function ChatInputBarView({
           />
 
           <textarea
+            spellCheck={spellcheck}
             ref={textareaRef}
             value={input}
             onChange={(e) => {
@@ -930,7 +935,7 @@ function ChatInputBarView({
               {visibleUnavailableReason}
             </p>
           ) : null}
-          {providerNotice}
+          <ComposerSnapshot.Provider value={composerSnapshot}>{providerNotice}</ComposerSnapshot.Provider>
           <ChatComposerToolbar
             addControl={
               <ChatComposerPlusMenu
@@ -945,8 +950,10 @@ function ChatInputBarView({
                 onOpenMcp={onOpenMcp}
               />
             }
-            modelPicker={renderModelPicker?.(() =>
-              showSwitchWarning(IDLE_SWITCH_WARNING),
+            modelPicker={renderModelPicker && (
+              <ComposerSnapshot.Provider value={composerSnapshot}>
+                {renderModelPicker(() => showSwitchWarning(IDLE_SWITCH_WARNING))}
+              </ComposerSnapshot.Provider>
             )}
             permissionControl={
               <ChatComposerPermissionControl

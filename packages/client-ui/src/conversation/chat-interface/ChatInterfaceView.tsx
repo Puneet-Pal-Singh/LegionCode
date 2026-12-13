@@ -1,5 +1,8 @@
+import { useMemo } from "react";
 import { useSummaryConversation } from "../../workspace/SummaryContent.js";
+import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
 import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
+import { useDevicePreference } from "../../settings/devicePreferences.js";
 import {
   ChatErrorNotice,
   type ChatErrorNoticeProps,
@@ -121,10 +124,15 @@ export const ChatInterfaceView = forwardRef<
   HTMLDivElement,
   ChatInterfaceViewProps
 >(function ChatInterfaceView(props, scrollRef) {
+  const handoffHistory = useMemo(() => {
+    const { chatEntries, hydrationStatus } = props;
+    return () => hydrationStatus === "readable" || hydrationStatus === "partial"
+      ? readHandoffHistory(chatEntries) : [];
+  }, [props.chatEntries, props.hydrationStatus]);
   useSummaryConversation(props.summaryActive === false ? null : props);
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-black"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-color-background)]"
       data-thread-surface={props.threadId ?? undefined}
     >
       {props.lifecycleProjection ? (
@@ -143,10 +151,10 @@ export const ChatInterfaceView = forwardRef<
             projectUnavailableReason={props.projectUnavailableReason}
             showProjectChip={props.showProjectChip}
           >
-            {props.renderComposer("hero")}
+            <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("hero")}</HandoffHistory.Provider>
           </HeroComposer>
         ) : props.showSessionPlaceholder ? (
-          <div className="mx-auto max-w-4xl space-y-3">
+          <div className="mx-auto lc-chat-width space-y-3">
             {props.placeholderError ? (
               <ChatErrorNotice {...props.placeholderError} />
             ) : null}
@@ -177,7 +185,7 @@ export const ChatInterfaceView = forwardRef<
             ) : null}
           </div>
         ) : (
-          <div className="mx-auto max-w-4xl space-y-5 sm:space-y-6">
+          <div className="mx-auto lc-chat-width space-y-5 sm:space-y-6">
             {props.hydrationStatus === "recovery-required" ||
             props.hydrationStatus === "failed" ||
             props.hydrationStatus === "partial" ? (
@@ -212,8 +220,8 @@ export const ChatInterfaceView = forwardRef<
       </div>
       {props.showHeroComposer || props.showSessionPlaceholder ? null : (
         <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4">
-          <div className="mx-auto max-w-4xl">
-            {props.renderComposer("docked")}
+          <div className="mx-auto lc-chat-width">
+            <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("docked")}</HandoffHistory.Provider>
           </div>
         </div>
       )}
@@ -222,6 +230,7 @@ export const ChatInterfaceView = forwardRef<
 });
 
 function Transcript(props: ChatInterfaceViewProps) {
+  const showTimeMarkers = useDevicePreference("showTimeMarkers");
   const dateMarkers = conversationDateMarkers(props.chatEntries);
   return (
     <>
@@ -245,7 +254,7 @@ function Transcript(props: ChatInterfaceViewProps) {
                 onArtifactOpen={props.onArtifactOpen}
               />
             ) : null}
-            {dateMarkers.has(entry.message.id) ? (
+            {showTimeMarkers && dateMarkers.has(entry.message.id) ? (
               <ConversationTimeMarker at={entry.message.createdAt} />
             ) : null}
             <ChatMessage
@@ -571,7 +580,7 @@ export function HeroComposer({
     </button>
   ) : null;
   return (
-    <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full justify-center">
+    <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full lc-chat-width justify-center">
       <div className="min-w-0 w-full">
         <h1 className="lc-composer-hero-heading text-center">
           What should we build{projectName ? " in " : "?"}
@@ -600,7 +609,7 @@ export function HeroComposer({
 
 function ChatLoadingIndicator() {
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-4xl items-center justify-center py-8">
+    <div className="mx-auto flex min-h-full w-full lc-chat-width items-center justify-center py-8">
       <div
         role="status"
         aria-label="Loading conversation"

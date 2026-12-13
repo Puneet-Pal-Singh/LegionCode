@@ -402,6 +402,11 @@ async function dispatch(
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.models(request.params);
     }
+    case "harness/generate": {
+      if (composition.environment !== "hosted" || !composition.harnessOperations?.generate)
+        throw new AppServerOperationError(503, "server_unavailable", "Cloud agent drafts are unavailable", undefined, false);
+      return composition.harnessOperations.generate(request.params);
+    }
     case "harness/selection/read": {
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.readSelection(request.params);

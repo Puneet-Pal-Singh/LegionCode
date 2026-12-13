@@ -10,7 +10,7 @@ import { TERMINAL_COMMAND_CHANNEL, TERMINAL_EVENT_CHANNEL, TerminalCommandSchema
 import { contextBridge, ipcRenderer } from "electron";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema, HostedAccountSnapshotSchema } from "../shared/hosted-account";
 import {
-  HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, HostedRequestSchema,
+  CANCEL_HOSTED_DRAFT, CancelHostedDraftSchema, HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, HostedRequestSchema,
   HostedRequestResultSchema, HostedResponseEventSchema, parseHostedEnvelope, sameHostedScope,
   type HostedResponseMetadata,
 } from "../shared/hosted-request";
@@ -35,6 +35,7 @@ import {
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
   HostedAgentsOpenResultSchema,
+  AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent,
   INSTALLED_HARNESSES_CHANNEL,
   InstalledDesktopHarnessSchema,
   LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
@@ -112,6 +113,9 @@ const desktopApi: DesktopApi = {
   hostedAccount: async (command) => HostedAccountSnapshotSchema.parse(
     await ipcRenderer.invoke(HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema.parse(command)),
   ),
+  cancelHostedDraft: async (value) => {
+    await ipcRenderer.invoke(CANCEL_HOSTED_DRAFT, CancelHostedDraftSchema.parse(value));
+  },
   hostedRequest: async (value, onResponse) => {
     const input = HostedRequestSchema.parse(value);
     parseHostedEnvelope(input.serializedEnvelope);
@@ -195,6 +199,9 @@ const desktopApi: DesktopApi = {
   publicInstructions: url => ipcRenderer.invoke("desktop:public-instructions", url),
   discoverMcp: async () => agentDiscovery.parse(await ipcRenderer.invoke(MCP_DISCOVERY)),
   manageMcp: async command => mcpReply.parse(await ipcRenderer.invoke(MCP_CHANNEL, mcpCommand.parse(command))),
+  openAgentInstallGuide: async (kind, page) => {
+    await ipcRenderer.invoke(AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent.parse(kind), page);
+  },
   listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
     .max(InstalledDesktopHarnessSchema.options.length)
     .parse(await ipcRenderer.invoke(INSTALLED_HARNESSES_CHANNEL)),

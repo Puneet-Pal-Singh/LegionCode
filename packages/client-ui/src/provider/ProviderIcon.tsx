@@ -2,12 +2,18 @@ import type { IconType } from "react-icons";
 import {
   SiAnthropic,
   SiCloudflare,
-  SiGoogle,
+  SiClaudecode,
+  SiGooglegemini,
+  SiGithubcopilot,
+  SiGithub,
+  SiMistralai,
   SiOpencode,
   SiOpenrouter,
   SiVercel,
 } from "react-icons/si";
 import { AiOutlineOpenAI } from "react-icons/ai";
+import { LegionCodeMark } from "../LegionCodeMark.js";
+import { providerPaths } from "./providerPaths.js";
 import { Cpu } from "lucide-react";
 import type { ReactElement } from "react";
 
@@ -16,19 +22,18 @@ const BRAND_ICONS: Record<string, IconType> = {
   "cloudflare-ai": SiCloudflare,
   "cloudflare-workers-ai": SiCloudflare,
   "cloudflare-ai-gateway": SiCloudflare,
-  google: SiGoogle,
+  claude: SiClaudecode,
+  google: SiGooglegemini,
+  "github-copilot": SiGithubcopilot,
+  "github-models": SiGithub,
+  gemini: SiGooglegemini,
+  mistral: SiMistralai,
   openai: AiOutlineOpenAI,
   opencode: SiOpencode,
   "opencode-go": SiOpencode,
   "opencode-zen": SiOpencode,
   openrouter: SiOpenrouter,
   vercel: SiVercel,
-};
-
-const PROVIDER_MONOGRAMS: Record<string, string> = {
-  cerebras: "C",
-  pi: "π",
-  together: "T",
 };
 
 export interface ProviderIconProps {
@@ -40,8 +45,8 @@ export function ProviderIcon({
   providerId,
   className,
 }: ProviderIconProps): ReactElement {
-  const BrandIcon = BRAND_ICONS[providerId];
-  const monogram = PROVIDER_MONOGRAMS[providerId];
+  const BrandIcon = Object.hasOwn(BRAND_ICONS, providerId) ? BRAND_ICONS[providerId] : undefined;
+  const paths = providerPaths.get(providerId === "togetherai" ? "together" : providerId);
 
   return (
     <span
@@ -55,8 +60,12 @@ export function ProviderIcon({
     >
       {BrandIcon ? (
         <BrandIcon size={17} />
-      ) : monogram ? (
-        <span className="text-sm font-semibold tracking-tight">{monogram}</span>
+      ) : providerId === "axis" ? (
+        <LegionCodeMark className="size-[17px]" />
+      ) : paths ? (
+        <svg viewBox="0 0 24 24" width={17} height={17} fill="currentColor" fillRule="evenodd">
+          {paths.map(path => <path key={path} d={path} />)}
+        </svg>
       ) : (
         <Cpu size={17} />
       )}

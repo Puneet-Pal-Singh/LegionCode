@@ -1,10 +1,10 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
-  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, ComposerWorkspaceBar,
+  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, ComposerWorkspaceBar,
   ConversationHero, EnvironmentSummaryMenu, PickerModal, ThreadSidebar,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
-  useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft,
+  useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
 import { projectThreadSidebar, RunIdSchema } from "@legioncode/sdk";
 import { ThreadIdSchema, type HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
@@ -154,7 +154,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const [rightOpen, setRightOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [settings, setSettings] = useState<"general" | "connect" | "agents" | "manage-models-only" | null>(null);
+  const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [review, setReview] = useState<{ key: string; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -245,7 +245,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
       annotationIds, browserDraft: browserDrafts.draft, moveBrowserDraft: browserDrafts.move });
   const connectProvider = () => setSettings("connect");
   const manageAgents = () => setSettings("agents");
-  const manageModels = () => setSettings("manage-models-only");
+  const manageModels = () => setSettings("models");
   const metadataReads = useRef<{ owner: string | null; seen: Set<string> }>({ owner: accountKey, seen: new Set() });
   if (metadataReads.current.owner !== accountKey) metadataReads.current = { owner: accountKey, seen: new Set() };
   const observe = useCallback((controller: Parameters<typeof handoff.observe>[0] | null) => {
@@ -261,6 +261,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
+    <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
       <WorkspaceFrame className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
@@ -282,6 +283,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
           {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
+            onOpenEnvironment={() => setSettings("environment")}
             branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}
@@ -368,6 +370,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
         </WorkspaceSummaryLayout>
       </WorkspaceFrame>
     </ClientShell>
+    </CloudAgentProvider>
     {active && pickerOpen && metadataClient && binding ? <PickerModal>
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}
         onManageGitHubAccess={() => { setPickerOpen(false); void account.perform("reauthorize"); }}
@@ -381,8 +384,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     <DesktopHostedSettingsDialog open={active && settings !== null} active={active}
       onClose={() => setSettings(null)} provider={provider.provider} hostedAccount={account}
       client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
-      initialSection={settings === "agents" || settings === "connect" ? settings : "general"}
-      providerDialogVariant={settings === "manage-models-only" ? settings : null}
+      initialSection={settings ?? "general"}
+      onAddProject={binding && !sessions.pendingCreation && !sessions.mutating ? openPicker : undefined}
       onSessionsChanged={sessions.reload} />
   </>;
 }

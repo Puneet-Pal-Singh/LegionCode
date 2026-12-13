@@ -2,6 +2,7 @@ import {
   ReviewFileStack,
   ReviewPanelLayout,
   useChangesPanelViewState,
+  useDevicePreferences,
   type ReviewCommentContext,
 } from "@legioncode/client-ui";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
@@ -84,8 +85,11 @@ export function DesktopReviewPresentation({
   truncated?: boolean;
 }) {
   const viewState = useChangesPanelViewState();
-  const [hideTests, setHideTests] = useState(false);
-  const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
+  const preferences = useDevicePreferences();
+  const [hideTests, setHideTests] = useState(preferences.hideTests);
+  const [ignoreWhitespace, setIgnoreWhitespace] = useState(preferences.ignoreWhitespace);
+  useEffect(() => setHideTests(preferences.hideTests), [preferences.hideTests]);
+  useEffect(() => setIgnoreWhitespace(preferences.ignoreWhitespace), [preferences.ignoreWhitespace]);
   const [threadsByPatch, setThreadsByPatch] = useState(new Map<string, DiffCommentThread[]>());
   const lastPath = useRef<string | null>(null);
   useEffect(() => { if (controls.isReviewVisible) void loadDiffSurface(); }, [controls.isReviewVisible]);
