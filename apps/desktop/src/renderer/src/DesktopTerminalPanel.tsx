@@ -1,6 +1,10 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { useEffect, useRef, useState } from "react";
+import { harnessLabels, readDevicePreferences, useDevicePreferences } from "@legioncode/client-ui";
+import type { OpenLocalAgent } from "./DesktopRightPanel";
+import { TerminalHandoff } from "./TerminalHandoff";
+import type { LocalAgentTab } from "./useDesktopSidebarTabs";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import "@xterm/xterm/css/xterm.css";
 import { TERMINAL_CHUNK_SIZE } from "../../shared/desktop-terminal";
@@ -61,27 +65,48 @@ function adoptTerminalStyles(element: HTMLElement) {
   };
 }
 
-export function DesktopTerminalPanel({ workspace, label }: { workspace: TerminalWorkspace; label: string }) {
+export function DesktopTerminalPanel({ workspace, label, agent, launch }: { launch: OpenLocalAgent; workspace: TerminalWorkspace; label: string; agent?: LocalAgentTab }) {
+  const draft = agent?.draft;
+  const [hasSelection, setHasSelection] = useState(false);
+  const [selection, setSelection] = useState<{ text: string; lines: string[] }>();
+  const [paste, setPaste] = useState<"ready" | "waiting" | "inserted">("ready");
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string | null>("Starting terminal…");
   const { workspaceId, grantedAt } = workspace;
+  const { cursorBlink, cursorStyle, terminalSize } = useDevicePreferences();
+  const live = useRef<{ terminal: Terminal; fit: FitAddon } | null>(null);
+
+  // Refit the existing emulator without restarting the shell or its agent.
+  useEffect(() => {
+    if (!live.current) return;
+    const { terminal, fit } = live.current;
+    terminal.options.cursorBlink = cursorBlink;
+    terminal.options.cursorStyle = cursorStyle;
+    terminal.options.fontSize = Number(terminalSize);
+    if (container.current?.clientWidth && container.current.clientHeight) fit.fit();
+  }, [cursorBlink, cursorStyle, terminalSize]);
 
   useEffect(() => {
     const host = container.current;
     if (!host) return;
     const id = crypto.randomUUID();
     const background = getComputedStyle(host).getPropertyValue("--desktop-terminal-bg").trim();
+    const preferences = readDevicePreferences();
     const terminal = new Terminal({
-      scrollback: 5000,
-      fontSize: 13,
+      scrollback: Number(preferences.scrollback),
+      fontSize: Number(preferences.terminalSize),
       fontFamily: '"SF Mono", Menlo, Consolas, monospace',
       lineHeight: 1.2,
-      cursorBlink: true,
+      macOptionClickForcesSelection: true,
+      altClickMovesCursor: false,
+      cursorBlink: preferences.cursorBlink,
+      cursorStyle: preferences.cursorStyle,
       theme: { ...terminalPalette, background, cursorAccent: background },
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
+    live.current = { terminal, fit };
     const releaseStyles = terminal.element && adoptTerminalStyles(terminal.element);
     let started = false;
     let ready = false;
@@ -97,7 +122,7 @@ export function DesktopTerminalPanel({ workspace, label }: { workspace: Terminal
       if (started) return;
       started = true;
       void window.desktop.terminal({
-        operation: "open", id, workspaceId, grantedAt, cols: terminal.cols, rows: terminal.rows,
+        operation: "open", id, workspaceId, grantedAt, agent: agent?.kind, setup: agent?.setup, model: agent?.model, cols: terminal.cols, rows: terminal.rows,
       }).catch(showUnavailable);
     };
     const sendSize = ({ cols, rows }: { cols: number; rows: number }) => {
@@ -118,9 +143,17 @@ export function DesktopTerminalPanel({ workspace, label }: { workspace: Terminal
               void window.desktop.terminal({ operation: "ack", id, size: event.data.length }).catch(showUnavailable);
           });
           break;
+        case "agent_access_changed":
+          ready = false;
+          setStatus("Could not use the saved key. Reconnect the provider in Coding agents, then open a new session.");
+          break;
+        case "agent_missing":
+          ready = false;
+          setStatus(`Install ${agent ? harnessLabels[agent.kind] : "the agent CLI"} on this computer, then open a new tab.`);
+          break;
         case "exit":
           ready = false;
-          setStatus(`Shell exited with status ${event.exitCode}.`);
+          setStatus(`${agent ? harnessLabels[agent.kind] : "Shell"} exited with status ${event.exitCode}.`);
           break;
         case "closed":
           ready = false;
@@ -129,6 +162,7 @@ export function DesktopTerminalPanel({ workspace, label }: { workspace: Terminal
         case "error": showUnavailable(); break;
       }
     });
+    const selectionChange = agent && terminal.onSelectionChange(() => setHasSelection(terminal.hasSelection()));
     const input = terminal.onData((value) => {
       if (!ready) return;
       let offset = 0;
@@ -150,17 +184,63 @@ export function DesktopTerminalPanel({ workspace, label }: { workspace: Terminal
       observer.disconnect();
       unsubscribe();
       input.dispose();
+      selectionChange?.dispose();
       dimensions.dispose();
+      live.current = null;
       terminal.dispose();
       releaseStyles?.();
       if (started) void window.desktop.terminal({ operation: "close", id }).catch(() => {});
     };
-  }, [workspaceId, grantedAt]);
+  }, [workspaceId, grantedAt, agent]);
 
   return (
     <div className="desktop-sidebar-terminal">
       <div ref={container} className="desktop-sidebar-terminal-screen" aria-label={label} />
+      {agent && <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+        <button type="button" className="underline" aria-haspopup="dialog"
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            const terminal = live.current?.terminal;
+            if (!terminal) return;
+            const text = plainText(terminal.getSelection()).trim();
+            // Some TUIs handle mouse selection internally. Offer only the
+            // current viewport for manual selection, never the scrollback.
+            const lines: string[] = [];
+            if (!text) {
+              const buffer = terminal.buffer.active;
+              for (let i = 0; i < terminal.rows; i++) {
+                const line = buffer.getLine(buffer.viewportY + i);
+                if (!line) continue;
+                const value = plainText(line.translateToString(true));
+                if (line.isWrapped && lines.length) lines[lines.length - 1] += value;
+                else lines.push(value);
+              }
+            }
+            setSelection({ text, lines: lines.filter(line => line.trim()) });
+          }}>{hasSelection ? "Hand off selection" : "Hand off reply"}</button>
+        {!hasSelection && <span>Choose visible lines or paste a reply.</span>}
+        {selection && <TerminalHandoff agent={agent} selection={selection.text} lines={selection.lines}
+          launch={launch} close={() => setSelection(undefined)} />}
+      </div>}
+      {draft && !status && paste !== "inserted" && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          <button type="button" className="underline" onClick={() => {
+            const terminal = live.current?.terminal;
+            // Wait until the interactive CLI can accept literal multi-line text.
+            // The draft never enters argv, terminal startup or the clipboard.
+            if (!terminal?.modes.bracketedPasteMode) return setPaste("waiting");
+            terminal.paste(plainText(draft));
+            terminal.focus();
+            setPaste("inserted");
+          }}>Insert handoff</button>
+          <span role="status">{paste === "waiting" ? "Wait for the CLI prompt and try again." : "Review in the CLI before sending."}</span>
+        </div>
+      )}
       {status ? <p role="status" className="desktop-sidebar-terminal-status">{status}</p> : null}
     </div>
   );
+}
+
+function plainText(value: string) {
+  return value.replace(/\p{Cc}/gu, char => "\t\r\n".includes(char) ? char : "");
 }
