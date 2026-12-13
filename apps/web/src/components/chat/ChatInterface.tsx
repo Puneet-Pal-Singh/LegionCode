@@ -654,7 +654,7 @@ export function ChatInterface({
       ? `${latestMessage.id}:${latestMessage.role}`
       : null,
     lifecycleSequence: latestLifecycleSequence,
-    placeholderVisible: showStableSessionPlaceholder,
+    placeholderVisible: showStableSessionPlaceholder && chatEntries.length === 0,
     scopeKey: `${sessionId}:${runId}`,
     scrollRef,
   });

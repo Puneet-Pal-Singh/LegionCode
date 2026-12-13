@@ -157,12 +157,13 @@ export const ChatInterfaceView = forwardRef<
           >
             <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("hero")}</HandoffHistory.Provider>
           </HeroComposer>
-        ) : props.showSessionPlaceholder ? (
+        ) : null}
+        {props.showSessionPlaceholder && !props.showHeroComposer ? (
           <div className="mx-auto lc-chat-width space-y-3">
             {props.placeholderError ? (
               <ChatErrorNotice {...props.placeholderError} />
             ) : null}
-            <ChatLoadingIndicator />
+            <span role="status" className="sr-only">Loading conversation</span>
             {props.continuation?.status === "stopped" ? (
               <div
                 role="status"
@@ -188,7 +189,8 @@ export const ChatInterfaceView = forwardRef<
               </div>
             ) : null}
           </div>
-        ) : (
+        ) : null}
+        {!props.showHeroComposer && (!props.showSessionPlaceholder || props.chatEntries.length > 0) && (
           <div className="mx-auto lc-chat-width space-y-5 sm:space-y-6">
             {props.hydrationStatus === "recovery-required" ||
             props.hydrationStatus === "failed" ||
@@ -293,6 +295,7 @@ function resolveUserMessageEdit(
 ) {
   const hasContinuationTarget = entry.editTargetTurnId !== undefined;
   if (
+    props.showSessionPlaceholder ||
     !props.onUserMessageEdit ||
     entry.editUnavailable ||
     entry.message.role !== "user" ||
@@ -617,18 +620,6 @@ export function HeroComposer({
         ) : null}
         {children}
       </div>
-    </div>
-  );
-}
-
-function ChatLoadingIndicator() {
-  return (
-    <div className="mx-auto flex min-h-full w-full lc-chat-width items-center justify-center py-8">
-      <div
-        role="status"
-        aria-label="Loading conversation"
-        className="h-5 w-5 animate-spin rounded-full border-2 border-zinc-800 border-t-zinc-300"
-      />
     </div>
   );
 }

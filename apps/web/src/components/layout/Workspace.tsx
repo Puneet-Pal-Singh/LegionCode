@@ -759,6 +759,7 @@ export function Workspace({
             className={cn(
               "relative flex shrink-0 flex-col overflow-hidden border-l border-zinc-800 bg-black",
               "max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-50 max-[1100px]:shadow-[-24px_0_60px_rgba(0,0,0,0.55)]",
+              !isConversationSurfaceReady && "invisible",
               isMobile && "border-l-0",
               !isRightSidebarOpen && "border-transparent",
             )}
@@ -843,14 +844,6 @@ export function Workspace({
                 />
               )}
             />
-          ) : null}
-          {!isConversationSurfaceReady ? (
-            <div className="absolute inset-0 z-[110] flex items-center justify-center bg-black">
-              <div
-                aria-hidden="true"
-                className="h-5 w-5 animate-spin rounded-full border-2 border-zinc-800 border-t-zinc-300"
-              />
-            </div>
           ) : null}
           <GitCommitDialog
             isOpen={isGitCommitOpen}
