@@ -269,12 +269,14 @@ function SelectedConversation({
     admission?.userMessage.id ?? null,
   );
   const messages = useMemo(() => convertConversationHistoryMessages(projectConversationHistoryMessages(
-    conversation.messages.map((message) => ({ ...message, data: { metadata: {
-      ...message.data?.metadata,
-      imageAttachments: (imagePreviews.referencesByMessage.get(message.id) ?? []).map((source) => ({
+    conversation.messages.map((message) => {
+      const metadata = message.data?.metadata;
+      if (metadata?.imageAttachments === undefined) return message;
+      const imageAttachments = (imagePreviews.referencesByMessage.get(message.id) ?? []).map((source) => ({
         ...source.reference, src: source.token,
-      })),
-    } } })),
+      }));
+      return { ...message, data: { metadata: { ...metadata, imageAttachments } } };
+    }),
   )), [conversation.messages, imagePreviews.referencesByMessage]);
   const bounds = useMemo(() => {
     const lastUsers = new Map(conversation.messagesWindow?.lastUserByTurn.map((last) => [last.turnId, last.itemId]));

@@ -161,7 +161,7 @@ export function DesktopHostedConversation({
   useChatAutoScroll({ activeRun: active && executionActive,
     latestMessageKey: lastEntry ? lastEntry.kind === "message" ? lastEntry.message.id : lastEntry.key : null,
     lifecycleSequence: projection?.lastSequence ?? 0,
-    placeholderVisible: !active || controller.loading,
+    placeholderVisible: !active || (controller.loading && !controller.historyReady && entries.length === 0),
     scopeKey, scrollRef });
   const showHeroComposer = controller.historyReady && !controller.loading && entries.length === 0;
   const unavailableArtifact = async (): Promise<never> => {
