@@ -1,6 +1,6 @@
 import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
 export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
-import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
+import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessGenerateRequestSchema, HarnessGenerateResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
 import { HarnessOpenCodeGoQuotaRequestSchema, HarnessOpenCodeGoQuotaResponseSchema } from "@repo/platform-protocol";
 import { BYOKPreferenceSchema, BYOKPreferencesUpdateRequestSchema, BYOKResolutionSchema, BYOKResolveRequestSchema } from "@repo/shared-types";
 import { BYOKCredentialSchema, BYOKCredentialConnectRequestSchema, BYOKCredentialUpdateRequestSchema, BYOKCredentialValidateRequestSchema, BYOKCredentialValidateResponseSchema } from "@repo/shared-types";
@@ -569,6 +569,7 @@ export const AppServerMethodSchema = z.enum([
   "harness/setup",
   "harness/status",
   "harness/models",
+  "harness/generate",
   "harness/selection/read",
   "harness/selection/select",
   "initialize",
@@ -681,6 +682,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("harness/setup"), params: HarnessSetupRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/status"), params: HarnessStatusRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/models"), params: HarnessModelsRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("harness/generate"), params: HarnessGenerateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/selection/read"), params: HarnessSelectionReadRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/selection/select"), params: HarnessSelectRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/configuration/read"), params: HostedWorkspaceConfigurationReadRequestSchema }).strict(),
@@ -789,6 +791,7 @@ export const AppServerResultSchemas = {
   "harness/setup": HarnessSetupResponseSchema,
   "harness/status": HarnessStatusResponseSchema,
   "harness/models": HarnessModelsResponseSchema,
+  "harness/generate": HarnessGenerateResponseSchema,
   "harness/selection/read": HarnessSelectionResponseSchema,
   "harness/selection/select": HarnessSelectionResponseSchema,
   "workspace/configuration/read": HostedWorkspaceConfigurationSchema,
@@ -897,6 +900,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("harness/setup", AppServerResultSchemas["harness/setup"]),
   success("harness/status", AppServerResultSchemas["harness/status"]),
   success("harness/models", AppServerResultSchemas["harness/models"]),
+  success("harness/generate", AppServerResultSchemas["harness/generate"]),
   success("harness/selection/read", AppServerResultSchemas["harness/selection/read"]),
   success("harness/selection/select", AppServerResultSchemas["harness/selection/select"]),
   success("workspace/configuration/read", AppServerResultSchemas["workspace/configuration/read"]),
