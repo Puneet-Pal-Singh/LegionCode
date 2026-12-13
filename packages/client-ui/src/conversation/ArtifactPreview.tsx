@@ -1,4 +1,4 @@
-import { Maximize2, FileCode, Loader2 } from "lucide-react";
+import { Maximize2, FileCode } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { cn } from "../classnames.js";
@@ -99,7 +99,7 @@ export function ArtifactPreview({ title, content: initialContent, onOpen, status
       <div className="relative max-h-48 overflow-hidden group min-h-[100px] flex flex-col">
         {currentState.status === "loading" ? (
           <div className="flex-1 flex items-center justify-center bg-zinc-950/20">
-            <Loader2 size={16} className="animate-spin text-zinc-600" />
+            <span role="status" className="text-sm text-zinc-400">Loading preview…</span>
           </div>
         ) : currentState.status === "error" ? (
           <div className="flex flex-col items-center justify-center gap-2 p-5 text-center">

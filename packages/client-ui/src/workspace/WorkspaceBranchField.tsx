@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { GitBranch, LoaderCircle, RefreshCw } from "lucide-react";
+import { GitBranch, RefreshCw } from "lucide-react";
 
 /** Branch presentation extracted from the existing authorized project picker. */
 export function WorkspaceBranchField({
@@ -32,7 +32,7 @@ export function WorkspaceBranchField({
       </label>
       {state === "loading" ? (
         <div role="status" className="flex h-10 items-center gap-2 text-xs text-[#969daa]">
-          <LoaderCircle className="animate-spin" size={14} /> Loading branches…
+          Loading branches…
         </div>
       ) : state === "error" ? (
         <button type="button" onClick={onRetry} disabled={disabled}
