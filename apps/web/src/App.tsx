@@ -8,7 +8,6 @@ import {
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
   type AppServerEnvironmentSnapshot,
 } from "@legioncode/client-ui";
-import { motion } from "framer-motion";
 import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
 import { useSessionManager } from "./hooks/useSessionManager";
 import { useSessionPullRequests } from "./hooks/useSessionPullRequests";
@@ -1073,12 +1072,8 @@ function AppContent() {
                   registerFileCreatedRefresh,
                 }) =>
                   showWorkspace ? (
-                    <motion.div
+                    <div
                       key={`conversation-${activeSessionId}`}
-                      initial={false}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 1 }}
-                      transition={{ duration: 0 }}
                       className="absolute inset-0 flex"
                     >
                       <Workspace
@@ -1149,14 +1144,10 @@ function AppContent() {
                         savedSources={savedSources}
                         onOpenRepositoryPicker={handleOpenRepositoryPicker}
                       />
-                    </motion.div>
+                    </div>
                   ) : (
-                    <motion.div
+                    <div
                       key={`setup-${activeSessionId}`}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.2 }}
                       className="absolute inset-0 flex"
                     >
                       <RunContextProvider
@@ -1212,17 +1203,13 @@ function AppContent() {
                           }}
                         />
                       </RunContextProvider>
-                    </motion.div>
+                    </div>
                   )
                 }
               </SessionConversationSurface>
             ) : showShellSetupSurface && setupSession ? (
-              <motion.div
+              <div
                 key={`setup-shell-${setupSession.id}`}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
                 className="absolute inset-0 flex"
               >
                 <RunContextProvider
@@ -1269,26 +1256,22 @@ function AppContent() {
                     }}
                   />
                 </RunContextProvider>
-              </motion.div>
+              </div>
             ) : isPreparingSetupShell ? (
-              <motion.div
+              <div
                 key="preparing-setup-shell"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
+                role="status"
                 className="flex-1 flex flex-col items-center justify-center gap-3 text-zinc-500 text-sm"
               >
-                <div className="animate-spin h-8 w-8 rounded-full border-2 border-zinc-700 border-t-zinc-100" />
                 Preparing setup workspace...
-              </motion.div>
+              </div>
             ) : (
-              <motion.div
+              <div
                 key="empty"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
                 className="flex-1 flex items-center justify-center text-zinc-600 italic text-sm"
               >
                 Select or create a task to get started
-              </motion.div>
+              </div>
             )}
           </SessionSubmissionContext.Provider>
 

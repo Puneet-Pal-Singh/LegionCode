@@ -139,15 +139,6 @@ body {
   font-weight: 500;
 }
 
-.lc-client-spinner {
-  width: 20px;
-  height: 20px;
-  border: 2px solid #3f3f46;
-  border-top-color: #e4e4e7;
-  border-radius: 999px;
-  animation: lc-client-spin 0.8s linear infinite;
-}
-
 .lc-client-error {
   flex-direction: column;
   gap: 12px;
@@ -351,17 +342,6 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   .lc-workspace-sidebar { position: static; max-width: none; flex: 0 0 auto; }
   .lc-workspace-sidebar-open { display: flex; }
   .lc-workspace-sidebar-backdrop { display: none; }
-}
-
-@keyframes lc-client-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .lc-client-spinner {
-    animation: none;
-  }
 }
 
 @layer utilities {
