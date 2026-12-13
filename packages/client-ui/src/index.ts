@@ -26,6 +26,8 @@ export {
   type ModelPickerPopoverProps,
   type ModelPickerReasoning,
 } from "./provider/ModelPickerPopover.js";
+export { LocalAgentButton } from "./harness/LocalAgentHandoff.js";
+export { CloudAgentProvider } from "./harness/CloudAgentProvider.js";
 export { harnessCatalog } from "./harness/providerConnectionCatalog.js";
 export { ModelPickerDetailsPanel, type ModelPickerDetailsPanelProps } from "./provider/ModelPickerDetailsPanel.js";
 export type { ModelPickerModel, ModelPickerDiscoveryView, ModelPickerModelsMetadata } from "./provider/modelPickerTypes.js";
@@ -158,6 +160,8 @@ export { readComposerPreferences, updateComposerPreferences, useComposerPreferen
 
 export type { ProviderSettingsPort, ProviderSettingsCredential, ProviderSettingsModel } from "./provider/ProviderSettingsPort.js";
 export { ConnectionGroup, ConnectionTabs, ConnectionSearch, connectionAction } from "./settings/ConnectionSettings.js";
+export { pullRequestDefaults } from "./settings/pullRequestDefaults.js";
+export { CloudAccount } from "./settings/CloudAccount.js";
 export { SettingsSwitch } from "./settings/Switch.js";
 
 export { ManageModelsDialog, type ManageModelsDialogProps } from "./provider/ManageModelsDialog.js";
@@ -170,6 +174,8 @@ export { ArchivedChatsSettingsView, type ArchivedSettingsItem } from "./settings
 
 export { HooksSettingsView } from "./settings/HooksSettingsView.js";
 
+export { DeviceAppearance } from "./settings/DeviceAppearance.js";
+export { useDevicePreferences, readDevicePreferences, updateDevicePreferences } from "./settings/devicePreferences.js";
 export { SharedSettingsDialog, SettingsGeneralPanel, type SharedSettingsDialogProps, type SettingsSection } from "./settings/SettingsDialog.js";
 
 export { ReviewDialogFrame, ReviewDialogCloseButton } from "./workspace/ReviewDialogFrame.js";
@@ -210,6 +216,8 @@ export type {
   HarnessConnectionPlacement,
   HarnessConnectionQuery,
 } from "./harness/HarnessConnectionSetup.js";
-export { useCloudHarnessConnectionLoader } from "./harness/HarnessConnectionSetup.js";
+export { AgentProviderDialog } from "./harness/AgentProviderDialog.js";
+export { AgentProviderKey } from "./harness/AgentProviderKey.js";
+export { harnessLabels, useCloudHarnessConnectionLoader } from "./harness/HarnessConnectionSetup.js";
 
 export { ControlledReasoningEffortPicker } from "./provider/ControlledReasoningEffortPicker.js";
