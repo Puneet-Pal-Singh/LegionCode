@@ -2,12 +2,15 @@ import { WebMcpSettings } from "../mcp/WebMcpSettings";
 import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  CloudAccount,
   HarnessConnectionSettings,
   OpenCodeGoAllowance,
   SharedSettingsDialog,
+  type SharedSettingsDialogProps,
   useCloudHarnessConnectionLoader,
   type HarnessConnectionSettingsProps,
 } from "@legioncode/client-ui";
+import { useAuth } from "../../contexts/AuthContext";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import type { SettingsSection } from "../../lib/settings-dialog-events.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
@@ -31,6 +34,7 @@ interface SettingsDialogProps {
   harnessScope?: HarnessConnectionSettingsProps["scope"];
   harnessAccountId?: string | null;
   hookAudits?: readonly HookSettingsAuditReadModel[];
+  environment?: SharedSettingsDialogProps["environment"];
   initialSection?: SettingsSection;
   onUnarchiveSession?: (sessionId: string) => Promise<void>;
   onClose: () => void;
@@ -44,10 +48,12 @@ export function SettingsDialog({
   harnessAccountId = null,
   hookAudits = [],
   initialSection = "general",
+  environment,
   onUnarchiveSession = async () => undefined,
   onClose,
 }: SettingsDialogProps) {
   const store = useProviderStore(runId, undefined, workspaceId);
+  const provider = providerSettingsAdapter(store);
   // Retain an in-flight setup's identity when agent settings are hidden or closed.
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
@@ -65,38 +71,35 @@ export function SettingsDialog({
 
   return (
     <>
-      {createPortal(
+      {harnessScope && createPortal(
         <HarnessConnectionSettings
           key={JSON.stringify([harnessAccountId, harnessScope?.workspaceId, harnessScope?.environmentId])}
           client={harnessClient}
           scope={harnessScope}
           placement="cloud"
+          cloudProvider={harnessScope.workspaceId === workspaceId ? { ...provider, catalog: provider.catalog.filter(p => isProviderVisible(p.providerId)) } : undefined}
           loadConnections={loadHarnessConnections}
+          openCodeAllowance={harnessAccountId && harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota
+            ? <OpenCodeGoAllowance client={harnessClient} scope={harnessScope} />
+            : undefined}
           active={isOpen && harnessAttached && Boolean(harnessClient && harnessScope)}
         />,
         harnessContainer,
       )}
       <SharedSettingsDialog
+        key={JSON.stringify([harnessAccountId, workspaceId])}
         isOpen={isOpen}
         onClose={onClose}
         initialSection={initialSection}
-        provider={providerSettingsAdapter(store)}
-        isProviderVisible={isProviderVisible}
-        agentConnections={
-          <>
-            <div ref={mountHarnessSettings} />
-            {harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota &&
-              harnessAccountId && harnessScope ? (
-                <OpenCodeGoAllowance
-                  key={JSON.stringify([harnessAccountId, harnessScope.workspaceId, harnessScope.environmentId])}
-                  client={harnessClient}
-                  scope={harnessScope}
-                />
-              ) : null}
-          </>
-        }
-        composerSettings={<ComposerSettingsSection />}
+        environment={environment}
         mcpContent={<WebMcpSettings />}
+        accountContent={<WebCloudAccount />}
+        gitAvailable
+        provider={provider}
+        isProviderVisible={isProviderVisible}
+        agentConnections={harnessScope ? <div ref={mountHarnessSettings} /> :
+          <p role="status" className="lc-settings-note">Open a connected cloud project to manage its coding agents.</p>}
+        composerSettings={<ComposerSettingsSection />}
         archivedContent={
           <ArchivedChatsSettings
             isActive
@@ -113,4 +116,30 @@ export function SettingsDialog({
       />
     </>
   );
+}
+
+function WebCloudAccount() {
+  const { user, isAuthenticated, isLoading, sessionCheckError, refreshSession, login, logout } = useAuth();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const busy = pending || isLoading;
+  const signedIn = isAuthenticated && Boolean(user);
+  const run = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setPending(true);
+    setError(undefined);
+    try {
+      await action();
+    } catch {
+      setError("The account change could not be confirmed. Refresh your sign-in status and try again.");
+    } finally {
+      setPending(false);
+    }
+  };
+  const status = busy ? "Checking account…" : sessionCheckError ? "Unable to verify account. Refresh to retry."
+    : signedIn ? "Signed in as " + user?.login : "Sign in with GitHub to access cloud workspaces.";
+  return <CloudAccount status={status} signedIn={signedIn} busy={busy} checking={busy} error={error}
+    description="Your GitHub account determines which repositories are available in the cloud."
+    refresh={() => void run(refreshSession)} toggle={() => signedIn ? void run(logout) : login()}
+    reauthorize={() => login(true)} />;
 }

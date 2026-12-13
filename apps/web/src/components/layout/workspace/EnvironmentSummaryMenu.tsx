@@ -6,6 +6,7 @@ import {
 import type { Branch, Repository } from "../../../services/GitHubService";
 import { listBranches } from "../../../services/GitHubService";
 import { BranchSelectorPanel } from "../../github/BranchSelector";
+import { dispatchOpenSettingsDialog } from "../../../lib/settings-dialog-events";
 import { useAuth } from "../../../contexts/AuthContext";
 
 export type EnvironmentSummaryMenuProps = Omit<
@@ -20,6 +21,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   return (
     <SharedEnvironmentSummaryMenu
       {...props}
+      onOpenEnvironment={() => dispatchOpenSettingsDialog("environment")}
       renderBranchPanel={repo && onBranchChange ? (panel) => (
         <SummaryBranchPanel
           key={JSON.stringify([accountId, repo.owner.login, repo.name])}
