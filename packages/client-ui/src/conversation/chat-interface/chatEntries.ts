@@ -244,31 +244,31 @@ export function buildChatEntries(
     const projection = conversationTurn.turnId
       ? projectionsByTurnId[conversationTurn.turnId]
       : undefined;
-    const isContinuation = Boolean(projection?.continuationOfTurnId);
+    if (projection?.continuationOfTurnId) continue;
     const promptId =
       (conversationTurn.turnId
         ? rootPromptByTurnId.get(conversationTurn.turnId)
         : undefined) ?? (bounded ? undefined : conversationTurn.userMessage?.id);
-    const turnEntries = (entriesByTurn.get(conversationTurn) ?? []).map(
-      (entry) =>
-        isTurnInRevisedBranch(
-          projection?.originalPromptId ?? promptId,
-          revisedPromptIds,
-        )
-          ? { ...entry, historyStatus: "revised" as const }
-          : entry,
-    );
-    if (isContinuation) continue;
+    const original = entriesByTurn.get(conversationTurn) ?? [];
+    const turnEntries = isTurnInRevisedBranch(projection?.originalPromptId ?? promptId, revisedPromptIds)
+      ? original.map((entry) => ({ ...entry, historyStatus: "revised" as const }))
+      : original;
     const latestContinuation = promptId
       ? latestContinuationByPromptId.get(promptId)
       : undefined;
+    // Continuation rows and their latest projection are indexed together.
+    // Most turns in an edited chat need no edit target or history grouping.
+    if (!latestContinuation) {
+      entries.push(...turnEntries);
+      continue;
+    }
     const continuationEntries = promptId
       ? continuationEntriesByPromptId.get(promptId)
       : undefined;
     const continuationAnchor = !conversationTurn.turnId ||
       workflowAnchorByTurnId.get(conversationTurn.turnId) === conversationTurn;
     const withEditTarget = (entry: ChatInterfaceEntry): ChatInterfaceEntry =>
-      latestContinuation && entry.kind === "message" &&
+      entry.kind === "message" &&
       entry.message.role === "user" && entry.message.id === promptId
         ? {
             ...entry,
@@ -276,7 +276,7 @@ export function buildChatEntries(
             editTargetTerminal: Boolean(latestContinuation.terminal),
           }
         : entry;
-    if (latestContinuation && continuationEntries && continuationAnchor) {
+    if (continuationEntries && continuationAnchor) {
       const allEntries = [...turnEntries, ...continuationEntries];
       const groupedEntries = groupWorkflowContinuations(
         allEntries,
@@ -294,15 +294,6 @@ export function buildChatEntries(
       );
     } else {
       entries.push(...turnEntries.map(withEditTarget));
-      if (continuationEntries && continuationAnchor) {
-        entries.push(
-          ...continuationEntries.map((entry) =>
-            isTurnInRevisedBranch(promptId, revisedPromptIds)
-              ? { ...entry, historyStatus: "revised" as const }
-              : entry,
-          ),
-        );
-      }
     }
     if (promptId && continuationAnchor) continuationEntriesByPromptId.delete(promptId);
   }
@@ -325,6 +316,7 @@ function markRevisedHistory<T extends ChatInterfaceEntry>(
   promptId: string,
   revisedPromptIds: ReadonlySet<string>,
 ): T {
+  if (!revisedPromptIds.size) return entry;
   const revisedEntry = isTurnInRevisedBranch(
     entry.projection?.originalPromptId ?? promptId,
     revisedPromptIds,
@@ -387,6 +379,7 @@ function findRevisedPromptIds(
   bounded: boolean,
 ): Set<string> {
   const revisedPromptIds = new Set<string>();
+  const roots = new Map<string, string | null>();
   for (const projection of Object.values(projectionsByTurnId)) {
     if (!projection.revisionOfTurnId) continue;
     const promptId = findLogicalPromptId(
@@ -395,6 +388,7 @@ function findRevisedPromptIds(
       projectionsByTurnId,
       boundsByTurnId,
       bounded,
+      roots,
     );
     if (promptId) revisedPromptIds.add(promptId);
   }
@@ -407,10 +401,16 @@ function findLogicalPromptId(
   projectionsByTurnId: Readonly<Record<string, LifecycleProjection>>,
   boundsByTurnId: ReadonlyMap<string, CanonicalConversationTurnBounds>,
   bounded: boolean,
+  roots: Map<string, string | null>,
 ): string | null {
   const visited = new Set<string>();
   let currentTurnId: string | null = initialTurnId;
+  let root: string | null = null;
   while (currentTurnId && !visited.has(currentTurnId)) {
+    if (roots.has(currentTurnId)) {
+      root = roots.get(currentTurnId) ?? null;
+      break;
+    }
     visited.add(currentTurnId);
     const targetProjection: LifecycleProjection | undefined =
       projectionsByTurnId[currentTurnId];
@@ -418,17 +418,21 @@ function findLogicalPromptId(
       targetProjection?.originalPromptId &&
       targetProjection.continuationOfTurnId
     ) {
-      return targetProjection.originalPromptId;
+      root = targetProjection.originalPromptId;
+      break;
     }
     if (targetProjection?.revisionOfTurnId) {
       currentTurnId = targetProjection.revisionOfTurnId;
       continue;
     }
     const turn = firstByTurnId.get(currentTurnId);
-    return boundsByTurnId.get(currentTurnId)?.rootUserMessageId ??
+    root = boundsByTurnId.get(currentTurnId)?.rootUserMessageId ??
       (bounded ? null : turn?.userMessage?.id ?? null);
+    break;
   }
-  return null;
+  // Share resolved ancestry only within this snapshot, including broken cycles.
+  for (const id of visited) roots.set(id, root);
+  return root;
 }
 
 function isTurnInRevisedBranch(
