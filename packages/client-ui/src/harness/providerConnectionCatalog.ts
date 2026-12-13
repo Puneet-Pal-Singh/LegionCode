@@ -1,10 +1,11 @@
 import { harnessLabels } from "./HarnessConnectionSetup.js";
 
 export const harnessCatalog = [
-  { kind: "codex", label: harnessLabels.codex, icon: "openai" },
-  { kind: "claude", label: harnessLabels.claude, icon: "anthropic" },
+  { kind: "codex", label: harnessLabels.codex, icon: "codex" },
+  { kind: "claude", label: harnessLabels.claude, icon: "claude" },
   { kind: "opencode", label: harnessLabels.opencode, icon: "opencode" },
-  { kind: "gemini", label: "Gemini CLI", icon: "google" },
+  { kind: "antigravity", label: harnessLabels.antigravity, icon: "antigravity" },
+  { kind: "gemini", label: "Gemini CLI", icon: "gemini" },
   { kind: "pi", label: "Pi", icon: "pi" },
 ] as const;
 
