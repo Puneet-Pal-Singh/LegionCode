@@ -38,6 +38,7 @@ import { nativeProviderAdmissionBindingMigration } from "./0042-native-provider-
 import { taskCheckoutIssuanceMigration } from "./0043-task-checkout-issuance.js";
 import { harnessBindingsMigration } from "./0045-harness-bindings.js";
 import { hookObserverEventsMigration } from "./0048-hook-observer-events.js";
+import { antigravityHarnessMigration } from "./0047-antigravity-harness.js";
 import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
 import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
 import type { SqlMigration } from "./types.js";
@@ -127,5 +128,6 @@ export const persistenceMigrations = [
   taskCheckoutIssuanceMigration,
   harnessBindingsMigration,
   harnessControlPlaneMigration,
+  antigravityHarnessMigration,
   hookObserverEventsMigration,
 ] as const;
