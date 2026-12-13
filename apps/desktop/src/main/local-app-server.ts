@@ -4,7 +4,7 @@ import { LocalObserverStore } from "./hooks/local-observers";
 import { EntireRequestSchema } from "../shared/entire-connector";
 import { manageEntire } from "./hooks/entire-settings";
 import { ResolveWorkspaceFileSchema, replyWithWorkspaceFileTarget } from "./local-workspace-file-target";
-import { TerminalOpenSchema } from "../shared/desktop-terminal";
+import { TerminalLaunch } from "./terminal-profile";
 import { DesktopTerminalHost } from "./desktop-terminal-host";
 import { RuntimeCredentialClient, type RuntimeCredentialRequest, type RuntimeCredentialCancel } from "./runtime-credentials";
 import { createDesktopNativeComposition } from "./native-runtime-composition";
@@ -38,7 +38,7 @@ let shutdownRequested = false;
 let shutdownStarted = false;
 let retainedKeepAlive: ReturnType<typeof setInterval> | undefined;
 let activeExport: AbortController | undefined;
-const terminals = new DesktopTerminalHost();
+
 
 if (!parentPort) {
   throw new Error("Local App Server requires an Electron utility process");
@@ -46,6 +46,7 @@ if (!parentPort) {
 
 const mcp = new McpRuntimeClient(message => parentPort.postMessage(message));
 const runtimeCredentials = new RuntimeCredentialClient((message) => parentPort.postMessage(message));
+const terminals = new DesktopTerminalHost(runtimeCredentials);
 process.once("exit", () => runtimeCredentials.close());
 // Queue termination during async startup. The backend installs its own persistent
 // SIGTERM handler before returning the actual resource-owning control.
@@ -57,7 +58,7 @@ parentPort.on("message", async ({ data, ports }) => {
     requestShutdown();
     return;
   }
-  const terminal = TerminalOpenSchema.safeParse(data);
+  const terminal = TerminalLaunch.safeParse(data);
   if (terminal.success && ports?.length === 1) {
     const port = ports[0]!;
     const bindWorkspace = processControl?.bindWorkspaceFiles;
