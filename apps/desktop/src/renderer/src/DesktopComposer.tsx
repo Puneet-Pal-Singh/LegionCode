@@ -4,6 +4,7 @@ import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding 
 import {
   ChatErrorNotice,
   ChatInputBar,
+  LocalAgentButton,
   type ChatInputBarProps,
   type ChatSubmitAttachments,
   type ComposerDelivery,
@@ -92,7 +93,7 @@ export function DesktopComposer(props: DesktopComposerProps) {
   if (!draft) throw new Error("Desktop composer requires its scoped draft binding.");
   return (
     <ThreadComposer
-      key={props.workspaceId && props.threadId ? `${props.workspaceId}:${props.threadId}` : "unbound-composer"}
+      key={JSON.stringify([props.workspaceId, props.grantedAt, props.threadId])}
       {...props}
       draft={draft}
     />
@@ -233,6 +234,7 @@ function ThreadComposer({
   const visibleEffort = pendingConfiguration ? pendingEffort : selectedEffort;
   const showReasoningPicker = Boolean(reasoningKey && reasoningEfforts.length &&
     (!pendingEffort || reasoningEfforts.includes(pendingEffort)));
+  const reviewHandoff = useRef<() => void>(null);
   const attachmentsAvailable = Boolean(
     scopeReady &&
     configurationOptions?.attachments &&
@@ -294,7 +296,16 @@ function ThreadComposer({
   );
   const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
-  const localExecutionNotice = localChoice ? "Local harness execution is unavailable in this build." : undefined;
+  const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
+  const canReviewHandoff = Boolean(localChoice && selectedAgent?.openTerminal && !configurationLocked &&
+    workspaceId && grantedAt && viewActive && !isHidden && !submitting);
+  const localExecutionNotice = localChoice
+    ? selectedAgent?.openTerminal
+      ? input.trim()
+        ? "Send opens a handoff preview. Insert the reviewed text in the CLI to continue."
+        : "The selected model opens in the CLI. Approve changes in its terminal."
+      : "Open Coding agents to check the installed CLI."
+    : undefined;
   const unavailable =
     localExecutionNotice ??
     submissionUnavailableReason ??
@@ -496,12 +507,12 @@ function ThreadComposer({
         contextBudget={contextBudget}
         usage={usage}
         showContextWindowUsage={preferences.showContextWindowUsage}
-        submissionUnavailableReason={unavailable}
+        submissionUnavailableReason={canReviewHandoff ? undefined : unavailable}
         showSubmissionUnavailableNotice={false}
         attachmentsAvailable={attachmentsAvailable}
         attachmentsUnavailableReason={attachmentsUnavailableReason}
         renderModelPicker={
-          isHidden || !showNativeRoute
+          isHidden || (!showNativeRoute && !harnesses?.length)
             ? undefined
             : (onModelSwitchWarning) => (
               <DesktopModelPicker
@@ -528,7 +539,18 @@ function ThreadComposer({
               />
             )
         }
-        providerNotice={localExecutionNotice ? <p role="status" className="mt-2 text-sm text-zinc-400">{localExecutionNotice} <button type="button" className="underline" onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>Use LegionCode</button></p> : pendingEffort && !showReasoningPicker ? (
+        providerNotice={localExecutionNotice ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+            <span role="status">{localExecutionNotice}</span>
+            {selectedAgent?.openTerminal && (
+              <LocalAgentButton review={reviewHandoff} agent={selectedAgent} choice={localChoice} disabled={configurationLocked} />
+            )}
+            <button type="button" className="underline"
+              onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>
+              Use LegionCode
+            </button>
+          </div>
+        ) : pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
         ) : reasoningNeedsConfirmation ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
@@ -544,8 +566,13 @@ function ThreadComposer({
         ) : undefined}
         isLoading={busy}
         canStop={busy && Boolean(onStop) && !stopping}
-        onSubmit={(attachments) => submit(attachments)}
-        onFollowUpSubmit={canFollowUp ? submit : undefined}
+        onSubmit={(attachments) => {
+          if (!localChoice) return submit(attachments);
+          // Preview leaves native drafts and attachments in the composer.
+          if (canReviewHandoff) reviewHandoff.current?.();
+          return false;
+        }}
+        onFollowUpSubmit={!localChoice && canFollowUp ? submit : undefined}
         onStop={
           onStop
             ? () => {
