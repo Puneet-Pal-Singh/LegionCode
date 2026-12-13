@@ -157,41 +157,40 @@ export const ChatInterfaceView = forwardRef<
           >
             <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("hero")}</HandoffHistory.Provider>
           </HeroComposer>
-        ) : null}
-        {props.showSessionPlaceholder && !props.showHeroComposer ? (
-          <div className="mx-auto lc-chat-width space-y-3">
-            {props.placeholderError ? (
-              <ChatErrorNotice {...props.placeholderError} />
-            ) : null}
-            <span role="status" className="sr-only">Loading conversation</span>
-            {props.continuation?.status === "stopped" ? (
-              <div
-                role="status"
-                className="flex items-center gap-3 text-sm text-zinc-400"
-              >
-                <span>Live updates stopped.</span>
-                <button
-                  type="button"
-                  onClick={props.continuation.onRetry}
-                  className="text-zinc-200 underline underline-offset-2 hover:text-white"
-                >
-                  Retry updates
-                </button>
-                {props.canStopPendingTurn && props.onStopPendingTurn ? (
-                  <button
-                    type="button"
-                    onClick={props.onStopPendingTurn}
-                    className="text-zinc-200 underline underline-offset-2 hover:text-white"
+        ) : (
+          <div className="mx-auto lc-chat-width space-y-5 sm:space-y-6">
+            {props.showSessionPlaceholder ? (
+              <div className="space-y-3">
+                {props.placeholderError ? (
+                  <ChatErrorNotice {...props.placeholderError} />
+                ) : null}
+                <span role="status" className="sr-only">Loading conversation</span>
+                {props.continuation?.status === "stopped" ? (
+                  <div
+                    role="status"
+                    className="flex items-center gap-3 text-sm text-zinc-400"
                   >
-                    Stop
-                  </button>
+                    <span>Live updates stopped.</span>
+                    <button
+                      type="button"
+                      onClick={props.continuation.onRetry}
+                      className="text-zinc-200 underline underline-offset-2 hover:text-white"
+                    >
+                      Retry updates
+                    </button>
+                    {props.canStopPendingTurn && props.onStopPendingTurn ? (
+                      <button
+                        type="button"
+                        onClick={props.onStopPendingTurn}
+                        className="text-zinc-200 underline underline-offset-2 hover:text-white"
+                      >
+                        Stop
+                      </button>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
             ) : null}
-          </div>
-        ) : null}
-        {!props.showHeroComposer && (!props.showSessionPlaceholder || props.chatEntries.length > 0) && (
-          <div className="mx-auto lc-chat-width space-y-5 sm:space-y-6">
             {props.hydrationStatus === "recovery-required" ||
             props.hydrationStatus === "failed" ||
             props.hydrationStatus === "partial" ? (
@@ -220,7 +219,9 @@ export const ChatInterfaceView = forwardRef<
               </div>
             ) : null}
             {props.debugPanel}
-            <Transcript {...props} />
+            {!props.showSessionPlaceholder || props.chatEntries.length > 0 ? (
+              <Transcript {...props} />
+            ) : null}
           </div>
         )}
       </div>
