@@ -141,6 +141,10 @@ const config: Configuration = {
     // also walks production dependencies, including unused icon sets.
     "!**/node_modules/{react-icons,lucide-react,react,react-dom,react-syntax-highlighter,shiki}/**/*",
     "!**/node_modules/{@pierre,@shikijs,@xterm}/*/**/*",
+    "!**/node_modules/{framer-motion,motion-dom,motion-utils,tailwind-merge}/**/*",
+    "!**/node_modules/{prismjs,highlight.js,refractor,oniguruma-to-es,oniguruma-parser}/**/*",
+    // Declaration files are consumed at type-check time only.
+    "!**/node_modules/**/*.d.{ts,mts,cts}",
     // Keep native binaries and loaders. Compilation sources are build inputs.
     "!**/node_modules/{better-sqlite3,node-pty}/{deps,src}/**/*",
   ],
