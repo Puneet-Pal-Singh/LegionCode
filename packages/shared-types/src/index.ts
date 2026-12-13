@@ -9,6 +9,16 @@ export {
   type ChatImageAttachmentRef,
 } from "./chat-media.js";
 
+// Internal service binding contracts. The public SDK exposes only the
+// credential-free harness requests and responses from platform-protocol.
+export {
+  AGENT_DRAFT_PATH,
+  AgentDraftRequestSchema,
+  AgentDraftResultSchema,
+  AgentDraftRouteSchema,
+  type AgentDraftResult,
+} from "./private/agent-draft.js";
+
 export {
   INTERNAL_RUNTIME_EVENT_SIGNATURE_HEADER,
   INTERNAL_RUNTIME_EVENT_TIMESTAMP_HEADER,
