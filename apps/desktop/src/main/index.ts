@@ -6,7 +6,7 @@ import { MCP_CONTENT, MCP_PICKER } from "../shared/mcp-content";
 import { WEB_MCP_LIST } from "../shared/web-mcp";
 import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
-import { codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
+import { interactiveProfile, codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
 import { LocalHooksCommandSchema } from "../shared/local-hooks";
 import { chooseHookCommand } from "./hooks/choose-hook-command";
 import { ENTIRE_CHANNEL, EntireCommandSchema } from "../shared/entire-connector";
@@ -40,6 +40,7 @@ import {
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
+  AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent,
   INSTALLED_HARNESSES_CHANNEL,
   LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
   DesktopLocalCodexConnectionRequestSchema,
@@ -69,7 +70,7 @@ import { DesktopHostedAccount } from "./hosted-account";
 import { resolveDesktopNativeHostBrokerConfiguration } from "./native-host-broker-composition";
 import { DesktopNativeHostSetup } from "./native-host-setup";
 import { DesktopHostedAppServer } from "./hosted-app-server";
-import { HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, type HostedRequestScope } from "../shared/hosted-request";
+import { CANCEL_HOSTED_DRAFT, HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, type HostedRequestScope } from "../shared/hosted-request";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema } from "../shared/hosted-account";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
@@ -99,7 +100,15 @@ const localAppServer = new LocalAppServerSupervisor(
   mcp,
   browser,
 );
-const terminals = new DesktopTerminalTransport((request, port) => localAppServer.connectTerminal(request, port));
+const terminals = new DesktopTerminalTransport((request, port) => {
+  const kind = request.agent;
+  const profile = kind ? interactiveProfile(kind, !request.setup) : undefined;
+  if (profile && !profile.enabled && !request.setup) throw new Error("This local agent is disabled");
+  localAppServer.connectTerminal({
+    request,
+    profile: profile && { chrome: profile.chrome, binary: profile.binary, codexHome: profile.codexHome, grant: profile.grant, geminiHome: profile.geminiHome },
+  }, port);
+});
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
 const hostedAgentsWindow = new HostedAgentsWindow(
@@ -226,6 +235,10 @@ handleNativeInvoke(HOSTED_HOOKS_CHANNEL, async (event, value) => {
   return result;
 });
 
+handleNativeInvoke(CANCEL_HOSTED_DRAFT, (_event, value) => {
+  hostedAppServer?.cancelDraft(value);
+});
+
 handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
   if (!hostedAppServer || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
   try {
@@ -318,10 +331,29 @@ handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
   return mcp.manage(command);
 });
-handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command)));
-handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind)));
+handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command), providerCredentialStore));
+handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind), providerCredentialStore));
+handleNativeInvoke(AGENT_INSTALL_GUIDE_CHANNEL, (_event, input, page) => {
+  const kind = GuideAgent.parse(input);
+  if (page === "keys") return shell.openExternal({
+    codex: "https://platform.openai.com/api-keys",
+    claude: "https://platform.claude.com/settings/keys",
+    antigravity: "https://aistudio.google.com/apikey",
+    opencode: "https://opencode.ai/docs/cli/providers/",
+  }[kind]);
+  const guides = {
+    codex: "https://developers.openai.com/codex/cli/",
+    claude: "https://code.claude.com/docs/en/setup",
+    opencode: "https://opencode.ai/docs/",
+    antigravity: "https://antigravity.google/docs/cli/getting-started",
+  };
+  return shell.openExternal(guides[kind]);
+});
 handleNativeInvoke(INSTALLED_HARNESSES_CHANNEL, () =>
-  listInstalledHarnesses(app.getPath("home")),
+  listInstalledHarnesses(app.getPath("home"), {
+    codex: interactiveProfile("codex").binary, opencode: interactiveProfile("opencode").binary,
+    claude: interactiveProfile("claude").binary, antigravity: interactiveProfile("antigravity").binary,
+  }),
 );
 
 function readVerifiedCodexSignIn() {
