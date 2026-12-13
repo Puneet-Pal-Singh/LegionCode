@@ -53,7 +53,8 @@ export const AppServerController = {
     const preferenceUpdate = methodHint === "provider/preferences/update";
     const largeThreadInput = methodHint !== null && LARGE_THREAD_INPUT_METHODS.has(methodHint);
     const chatSubmission = methodHint === "turn/submit";
-    const authenticatedLargeBody = preferenceUpdate || largeThreadInput || chatSubmission;
+    const agentDraft = methodHint === "harness/generate";
+    const authenticatedLargeBody = agentDraft || preferenceUpdate || largeThreadInput || chatSubmission;
     let earlyAuth: Awaited<ReturnType<typeof getAuthenticatedUserSession>> | undefined;
     if (authenticatedLargeBody) {
       try {
@@ -86,7 +87,8 @@ export const AppServerController = {
     }
     const body = await readBoundedBody(
       request,
-      chatSubmission ? MAX_CHAT_SUBMISSION_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
+      // Allow the bounded 32k character prompt even with JSON escapes.
+      agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
     );
     if (body.oversized) {
       return json(env, request, 413, {
@@ -122,7 +124,7 @@ export const AppServerController = {
     let envelope: unknown;
     try { envelope = JSON.parse(body.value); } catch { /* Dispatcher validates malformed input. */ }
     const parsed = AppServerRequestSchema.safeParse(envelope);
-    if ((preferenceUpdate || largeThreadInput || chatSubmission) &&
+    if (authenticatedLargeBody &&
       (!parsed.success || parsed.data.method !== methodHint)) {
       return json(env, request, 400, { code: "invalid_request", message: "App Server method does not match the request routing hint" });
     }
