@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, ChevronDown, GitBranch, Loader2, Search } from "lucide-react";
+import { Check, ChevronDown, GitBranch, Search } from "lucide-react";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss";
 import { cn } from "@legioncode/client-ui";
 
@@ -81,7 +81,6 @@ function BranchSelectorTrigger({
   if (isLoading) {
     return (
       <div className="flex items-center gap-2 px-2 py-1.5 text-sm font-medium text-zinc-500">
-        <Loader2 size={14} className="animate-spin" />
         Loading...
       </div>
     );
