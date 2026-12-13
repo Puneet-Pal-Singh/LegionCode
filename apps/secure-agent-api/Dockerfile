@@ -28,7 +28,20 @@ RUN git init \
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o redis-binary ./cmd/redis-server/
 
 # ==========================================
-# Stage 2: Final Runtime Image
+# Stage 2: Only ship bundled runtime code. CLI binaries are verified on demand.
+# ==========================================
+FROM --platform=${SANDBOX_IMAGE_PLATFORM} ${BASE_IMAGE} AS agent-builder
+USER root
+WORKDIR /build
+COPY container-tools/agents/package*.json ./
+RUN npm ci --include=dev --ignore-scripts --no-audit --no-fund
+COPY container-tools/agents/*.mjs ./
+RUN node_modules/.bin/esbuild run.mjs --bundle --platform=node --target=node22 --format=esm \
+    --banner:js="import { createRequire } from 'node:module';const require = createRequire(import.meta.url);" \
+    --outfile=/out/run.mjs
+
+# ==========================================
+# Stage 3: Final Runtime Image
 # ==========================================
 FROM --platform=${SANDBOX_IMAGE_PLATFORM} ${BASE_IMAGE}
 USER root
@@ -70,5 +83,8 @@ RUN python3 -m pip install --no-cache-dir --only-binary=:all: --require-hashes \
 # 4. Copy Pre-compiled Go Binary from Stage 1
 COPY --from=go-builder /app/redis-binary /usr/local/bin/my-redis-server
 RUN chmod +x /usr/local/bin/my-redis-server && mkdir -p /data
+
+COPY --from=agent-builder /out/run.mjs /opt/legioncode/agents/run.mjs
+COPY container-tools/agents/prepare.mjs /opt/legioncode/agents/prepare.mjs
 
 WORKDIR /root
