@@ -2,7 +2,6 @@ import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
   ConversationContinuationNotice,
-  ClientShellLoading,
   ChatInterfaceView,
   useCompletedTurnReview,
   type ChatImageAttachmentDraftBinding,
@@ -344,11 +343,14 @@ function SelectedConversation({
               actionLabel=""
             />
           ) : null}
-          {conversation.loading ? (
-            <div className="mb-3 [&>.lc-client-screen]:!h-auto [&>.lc-client-screen]:!w-full [&>.lc-client-screen]:!bg-transparent">
-              <ClientShellLoading label="Reading saved conversation…" />
+          {conversation.outgoing !== null ? (
+            <div className="mb-3 flex flex-col items-end gap-1" role="status">
+              <div className="max-h-[30vh] max-w-full overflow-auto whitespace-pre-wrap rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-sm [overflow-wrap:anywhere]">
+                {conversation.outgoing || "Image attachment"}
+              </div>
+              <span className="text-xs text-zinc-400">{conversation.deliveryPending ? "Sending…" : "Sent"}</span>
             </div>
-          ) : null}
+          ) : conversation.loading ? <span className="sr-only" role="status">Reading saved conversation</span> : null}
           {!showHeroComposer && conversation.deliveryError ? (
             <ChatErrorNotice
               message="Message delivery could not be confirmed."

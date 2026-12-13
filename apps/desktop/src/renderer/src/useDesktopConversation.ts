@@ -55,6 +55,9 @@ export function useDesktopConversation(
   const [hasEarlier, setHasEarlier] = useState(false);
   const [nextCursor, setNextCursor] = useState<EventCursor | null>(null);
   const [delivering, setDelivering] = useState(false);
+  // Presentation only. Never add an unconfirmed prompt to saved history,
+  // command inputs, or agent handoffs.
+  const [outgoing, setOutgoing] = useState<string | null>(null);
   const [interrupting, setInterrupting] = useState(false);
   const stopCommand = useRef<Promise<void> | null>(null);
   const scope = useRef<AbortController | null>(null);
@@ -91,7 +94,10 @@ export function useDesktopConversation(
     setLoading(enabled);
     setHistoryError(null);
     setReplayError(null);
-    if (!scopeMatches || !enabled) setAdmittedTurnId(null);
+    if (!scopeMatches || !enabled) {
+      setAdmittedTurnId(null);
+      setOutgoing(null);
+    }
     if (!scopeMatches) {
       setInitialReadSettled(false);
       setError(null);
@@ -165,12 +171,14 @@ export function useDesktopConversation(
         return visible;
       });
       setAdmissions(history);
+      setOutgoing(null);
       setAdmittedTurnId(null);
       setHistoryReady(true);
       setInitialReadSettled(true);
       setLoading(false);
     })().catch((error: unknown) => {
       if (controller.signal.aborted) return;
+      setOutgoing(null);
       setAdmittedTurnId(null);
       setHistoryError(error instanceof Error ? error.message : "Saved local conversation could not be loaded.");
       setInitialReadSettled(true);
@@ -339,6 +347,7 @@ export function useDesktopConversation(
     if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
     pendingRequest.current = request;
     commandPending.current = true;
+    setOutgoing(request.prompt);
     setDelivering(true);
     setError(null);
     const notify = admissionConfirmed.current;
@@ -373,6 +382,7 @@ export function useDesktopConversation(
       return true;
     } catch (error) {
       if (!controller.signal.aborted && scope.current === controller) {
+        setOutgoing(null);
         // This boundary rejection proves only the current attempt was not dispatched.
         // An earlier uncertain attempt can still have admitted the same identity.
         const operationCode =
@@ -540,6 +550,7 @@ export function useDesktopConversation(
     activeProjection: scopeReadable ? activeProjection : null,
     awaitingActiveReplay: scopeReadable && awaitingActiveReplay && active.continuationStatus !== "stopped",
     deliveryPending: scopeReadable && delivering,
+    outgoing: scopeReadable && (delivering || admittedTurnId) ? outgoing : null,
     executionActive: scopeReadable && executionActive,
     submissionUnavailableReason,
     nextPage: enabled && historyReady && !loading && (body.window?.hasLater || nextCursor) ? () => {
