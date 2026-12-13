@@ -15,6 +15,10 @@ export interface ProviderSettingsCredential {
   keyFingerprint?: string;
   status?: string;
 }
+export function isUsableCredential({ status }: ProviderSettingsCredential): boolean {
+  return status === undefined || status === "present" || status === "connected";
+}
+
 export type ProviderSettingsModel = ModelPickerModel & { provider?: string };
 export const providerCredentialKey = (
   credential: ProviderSettingsCredential,
