@@ -14,6 +14,27 @@ import { PlatformClientOperationError } from "./errors.js";
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const ACTIVE_POLL_INTERVAL_MS = 150;
 const FIRST_POLL_INTERVAL_MS = 75;
+const STARTUP_WINDOW_MS = 2_000;
+
+// Only a fresh turn should poll through short gaps in provider startup.
+// A reopened chat, tool wait or approval must retain the normal idle backoff.
+function startupDeadline(event: LifecycleEvent, deadline: number): number {
+  switch (event.type) {
+    case "turn.started": {
+      const age = Date.now() - Date.parse(event.createdAt);
+      return age >= 0 && age < STARTUP_WINDOW_MS
+        ? performance.now() + STARTUP_WINDOW_MS - age
+        : 0;
+    }
+    case "assistant_message.delta":
+    case "tool_call.started":
+    case "approval.requested":
+    case "user_input.requested":
+      return 0;
+    default:
+      return deadline;
+  }
+}
 const MIN_POLL_PAUSE_MS = 40;
 const MAX_RETRY_DELAY_MS = 2_000;
 const NON_RETRYABLE_LIFECYCLE_ERROR_CODES = new Set([
@@ -135,6 +156,7 @@ export async function* followLifecycleEvents(
   );
 
   const replayStarted = performance.now();
+  let startupUntil = 0;
   // Yield directly from the validated page. A second async iterator
   // would add a promise round trip for every saved event on thread open.
   input.options?.onLifecycleContinuationStatus?.("replaying");
@@ -149,6 +171,7 @@ export async function* followLifecycleEvents(
     const page = acceptLifecycleReplayPage(response, state);
     if (page.recovery) input.options?.onLifecycleRecovery?.(page.recovery);
     for (const event of page.events) {
+      startupUntil = startupDeadline(event, startupUntil);
       yield event;
       if (isTerminalLifecycleEventType(event.type)) terminal = true;
     }
@@ -158,13 +181,14 @@ export async function* followLifecycleEvents(
     }
     if (page.nextSequence === null) break;
   }
-  yield* pollLiveEvents(input, state, replayStarted);
+  yield* pollLiveEvents(input, state, replayStarted, startupUntil);
 }
 
 async function* pollLiveEvents(
   input: LifecycleContinuationInput,
   state: ReturnType<typeof createLifecycleOrderingState>,
   replayStarted: number,
+  startupUntil: number,
 ): AsyncIterable<LifecycleEvent> {
   let attempt = 0;
   input.options?.onLifecycleContinuationStatus?.("following");
@@ -198,13 +222,14 @@ async function* pollLiveEvents(
       if (page.recovery) input.options?.onLifecycleRecovery?.(page.recovery);
       const hasNew = page.events.length > 0;
       for (const event of page.events) {
+        startupUntil = startupDeadline(event, startupUntil);
         yield event;
         if (isTerminalLifecycleEventType(event.type)) return;
       }
 
       // Drain bounded pages immediately. Only an exhausted cursor needs
       // a timer, backing off to the idle cadence when nothing is arriving.
-      interval = page.nextSequence !== null ? 0 : hasNew || interval === 0
+      interval = page.nextSequence !== null ? 0 : hasNew || interval === 0 || performance.now() < startupUntil
         ? ACTIVE_POLL_INTERVAL_MS
         : Math.min(interval * 2, DEFAULT_POLL_INTERVAL_MS);
     } catch (error) {
