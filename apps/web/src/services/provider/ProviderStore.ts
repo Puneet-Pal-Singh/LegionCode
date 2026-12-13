@@ -50,6 +50,16 @@ import { resolveWebProviderProductPolicy } from "../../lib/provider-product-poli
 import { preloadConnectedProviderModels } from "./ConnectedProviderModelPreloader.js";
 
 const WEB_PROVIDER_POLICY = resolveWebProviderProductPolicy();
+const HIDDEN_SELECTION = "Your selected model is hidden. Choose a visible model before sending.";
+
+// Keep failed keys available for removal in Settings, but never use one as a routing default.
+export function isConnectedCredential(credential: ProviderCredential): boolean {
+  return credential.status === "connected" && credential.deletedAt === null;
+}
+
+function deriveConnectedSelection(input: Parameters<typeof deriveSelectionSnapshot>[0]) {
+  return deriveSelectionSnapshot({ ...input, credentials: input.credentials.filter(isConnectedCredential) });
+}
 
 export type ProviderModelsMetadataState = ProviderModelsMetadata;
 
@@ -91,6 +101,7 @@ export interface ProviderStoreState {
   // Status tracking
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
+  visibilitySaveError?: string;
   isValidating: boolean;
   loadingModelsForProviderId: string | null;
   loadingManageModelsForProviderIds: Record<string, boolean>;
@@ -332,7 +343,7 @@ export class ProviderStore {
     this.runScopeEpoch += 1;
     this.clearInflightByScope("run");
     this.lastResolveSelectionKey = null;
-    const defaults = deriveSelectionSnapshot({
+    const defaults = deriveConnectedSelection({
       catalog: this.state.catalog,
       credentials: this.state.credentials,
       preferences: this.state.preferences,
@@ -384,7 +395,7 @@ export class ProviderStore {
       return this.getState();
     }
     const saved = readSessionScopedSelection(sessionId);
-    const defaults = deriveSelectionSnapshot({
+    const defaults = deriveConnectedSelection({
       catalog: this.state.catalog,
       credentials: this.state.credentials,
       preferences: this.state.preferences,
@@ -452,11 +463,12 @@ export class ProviderStore {
   private async executeBootstrap(epoch: number): Promise<void> {
     this.setState({ status: "loading", error: null });
     try {
-      const [rawCatalog, credentials, preferences] = await Promise.all([
+      const [rawCatalog, savedKeys, preferences] = await Promise.all([
         this.apiClient.getCatalog(),
         this.apiClient.getCredentials(),
         this.apiClient.getPreferences(),
       ]);
+      const credentials = savedKeys.filter((key) => key.deletedAt === null);
       const catalog = rawCatalog.filter((entry) =>
         canShowProviderInPrimaryUi(WEB_PROVIDER_POLICY, entry.providerId),
       );
@@ -464,7 +476,7 @@ export class ProviderStore {
         return;
       }
       const visibleModelIds = this.hydrateVisibleModelIds(preferences);
-      const selection = deriveSelectionSnapshot({
+      const selection = deriveConnectedSelection({
         catalog,
         credentials,
         preferences,
@@ -495,6 +507,9 @@ export class ProviderStore {
       void preloadConnectedProviderModels({
         catalog,
         credentials,
+        selectedProviderId: selection.selectedProviderId,
+        selectedModelId: selection.selectedModelId,
+        visibleModelIds,
         loadPickerModels: (providerId) =>
           this.ensureProviderModelsFresh(providerId),
         loadManageModels: (providerId) =>
@@ -575,24 +590,21 @@ export class ProviderStore {
 
     try {
       const credential = await this.apiClient.connectCredential(req);
+      if (credential.providerId !== req.providerId || !isConnectedCredential(credential))
+        throw new Error("The provider did not confirm this connection.");
       const preferences = await this.apiClient.getPreferences();
       if (this.isWorkspaceEpochStale("connectCredential", epoch)) {
         return;
       }
 
-      let providerModels = this.state.providerModels;
       try {
-        const models = await this.loadProviderModels(req.providerId);
-        if (this.isWorkspaceEpochStale("connectCredential", epoch)) {
-          return;
-        }
-        providerModels = {
-          ...providerModels,
-          [req.providerId]: models,
-        };
+        await this.loadProviderModels(req.providerId);
       } catch (error) {
         this.log("[connectCredential] model preload failed", { error });
       }
+      if (this.isWorkspaceEpochStale("connectCredential", epoch)) return;
+      // Discovery already published its result. Keep other providers' concurrent updates.
+      const providerModels = this.state.providerModels;
 
       const defaultModelId =
         (preferences.defaultProviderId === req.providerId
@@ -613,7 +625,7 @@ export class ProviderStore {
                 ? credential
                 : existing,
             );
-      const selection = deriveSelectionSnapshot({
+      const selection = deriveConnectedSelection({
         catalog: this.state.catalog,
         credentials: nextCredentials,
         preferences,
@@ -685,17 +697,15 @@ export class ProviderStore {
       const nextCredentials = this.state.credentials.filter(
         (credential) => credential.credentialId !== credentialId,
       );
-      const selection = deriveSelectionSnapshot({
+      const selection = deriveConnectedSelection({
         catalog: this.state.catalog,
         credentials: nextCredentials,
         preferences: this.state.preferences,
         providerModels: this.state.providerModels,
         visibleModelIds: this.state.visibleModelIds,
         selectedProviderId: this.state.selectedProviderId,
-        selectedCredentialId:
-          this.state.selectedCredentialId === credentialId
-            ? null
-            : this.state.selectedCredentialId,
+        // An explicit route must remain unavailable until the user chooses a new key.
+        selectedCredentialId: this.state.selectedCredentialId,
         selectedModelId: this.state.selectedModelId,
         hasExplicitSessionSelection: this.hasExplicitSessionSelection,
       });
@@ -756,20 +766,21 @@ export class ProviderStore {
     const epoch = this.workspaceEpoch;
 
     try {
-      await this.apiClient.validateCredential(credentialId, { mode });
+      const result = await this.apiClient.validateCredential(credentialId, { mode });
       if (this.isWorkspaceEpochStale("validateCredential", epoch)) {
         return;
       }
 
-      // Update credential status if validation succeeded
-      const credential = this.state.credentials.find(
-        (c) => c.credentialId === credentialId,
-      );
-      if (credential) {
-        const updated = { ...credential, status: "connected" as const };
+      if (result.credentialId !== credentialId || !result.valid) {
+        throw new Error(mode === "format" ? "The saved key format is invalid." : "Provider validation failed.");
+      }
+      // A format check cannot establish that the provider accepts the key.
+      if (mode === "live") {
         this.setState({
-          credentials: this.state.credentials.map((c) =>
-            c.credentialId === credentialId ? updated : c,
+          credentials: this.state.credentials.map((credential) =>
+            credential.credentialId === credentialId && credential.status === "failed" && credential.deletedAt === null
+              ? { ...credential, status: "connected" as const }
+              : credential,
           ),
         });
       }
@@ -791,19 +802,20 @@ export class ProviderStore {
   ): Promise<void> {
     const key = "preferences";
 
-    if (this.inflight.has(key)) {
-      this.log("[updatePreferences] Request already in flight");
-      await this.inflight.get(key)?.promise;
-      return;
-    }
-
-    const promise = this.executeUpdatePreferences(partial);
+    // A second edit has a different payload even while the first is pending.
+    // Keep write order and never replay queued edits into a new workspace.
+    const previous = this.inflight.get(key)?.promise;
+    const epoch = this.workspaceEpoch;
+    const promise = previous
+      ? previous.catch(() => undefined).then(() => {
+          if (epoch === this.workspaceEpoch) return this.executeUpdatePreferences(partial);
+        })
+      : this.executeUpdatePreferences(partial);
     this.trackInflight(key, promise, "workspace");
-
     try {
       await promise;
     } finally {
-      this.inflight.delete(key);
+      if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key);
     }
   }
 
@@ -1013,7 +1025,7 @@ export class ProviderStore {
         },
         selectedModelView: result.view,
         selectedModelId:
-          this.state.selectedProviderId === providerId
+          this.state.selectedProviderId === providerId && !this.hasExplicitSessionSelection
             ? resolveSelectedModelIdForProvider(
                 providerId,
                 this.state.selectedModelId,
@@ -1039,6 +1051,11 @@ export class ProviderStore {
         error instanceof Error
           ? error.message
           : "Failed to load provider models";
+      // A failed continuation must leave the last successful cursor available for Retry.
+      if (options.append && this.state.providerModelsPage[providerId]) {
+        this.setState({ error: message });
+        throw error;
+      }
       this.setState({
         providerModels: {
           ...this.state.providerModels,
@@ -1174,7 +1191,7 @@ export class ProviderStore {
       if (this.isWorkspaceEpochStale("updatePreferences", epoch)) {
         return;
       }
-      const selection = deriveSelectionSnapshot({
+      const selection = deriveConnectedSelection({
         catalog: this.state.catalog,
         credentials: this.state.credentials,
         preferences: updated,
@@ -1261,7 +1278,7 @@ export class ProviderStore {
       this.setState({ error: unavailableReason });
       throw new Error(unavailableReason);
     }
-    const selection = deriveSelectionSnapshot({
+    const selection = deriveConnectedSelection({
       catalog: this.state.catalog,
       credentials: this.state.credentials,
       preferences: this.state.preferences,
@@ -1315,6 +1332,9 @@ export class ProviderStore {
     epoch: number,
   ): Promise<ProviderResolution> {
     this.log("[resolveForChat] Starting");
+    // A different session may own the picker by the time the request resolves.
+    const explicitSelection = this.hasExplicitSessionSelection;
+    const { providerModels, visibleModelIds } = this.state;
     const request: {
       providerId?: string;
       credentialId?: string;
@@ -1334,7 +1354,7 @@ export class ProviderStore {
       const config = await this.apiClient.resolveForChat(request);
       const normalizedCredentialId =
         config.credentialId.trim().length > 0 ? config.credentialId : null;
-      const effectiveModelId = this.hasExplicitSessionSelection
+      const effectiveModelId = explicitSelection
         ? config.providerId === selection.selectedProviderId &&
           normalizedCredentialId === selection.selectedCredentialId &&
           config.modelId === selection.selectedModelId
@@ -1343,12 +1363,12 @@ export class ProviderStore {
         : resolveModelForResolvedProvider(
             config.providerId,
             config.modelId,
-            this.state.providerModels,
-            this.state.visibleModelIds,
+            providerModels,
+            visibleModelIds,
           );
       if (!effectiveModelId) {
         throw new Error(
-          this.hasExplicitSessionSelection
+          explicitSelection
             ? "The selected provider, credential, or model is unavailable. Select an available option and retry."
             : `No visible model is selected for provider "${config.providerId}". Select at least one visible model and retry.`,
         );
@@ -1405,145 +1425,54 @@ export class ProviderStore {
    * Toggle model visibility for a provider and persist to backend
    */
   toggleModelVisibility(providerId: string, modelId: string): void {
-    const currentSet = this.state.visibleModelIds[providerId];
-    let next: Set<string>;
-    if (currentSet) {
-      next = new Set(currentSet);
-      if (next.has(modelId)) {
-        next.delete(modelId);
-      } else {
-        next.add(modelId);
-      }
-    } else {
-      // Provider was unconfigured. Initialize from the complete management
-      // inventory (not the intentionally curated picker subset),
-      // then remove the toggled model to hide it.
-      const allModelIds = (
-        this.state.manageProviderModels[providerId] ??
-        this.state.providerModels[providerId] ??
-        []
-      ).map((m) => m.id);
-      next = new Set(allModelIds);
-      next.delete(modelId);
-    }
-    const newVisibleModelIds = {
-      ...this.state.visibleModelIds,
-      [providerId]: next,
-    };
-    const nextProviderModels = {
-      ...this.state.providerModels,
-      [providerId]: this.syncPickerModelsWithVisibleManagedModels(
-        providerId,
-        this.state.providerModels[providerId] ?? [],
-        newVisibleModelIds,
-      ),
-    };
-    const selection =
-      this.state.selectedProviderId === providerId
-        ? deriveSelectionSnapshot({
-            catalog: this.state.catalog,
-            credentials: this.state.credentials,
-            preferences: this.state.preferences,
-            providerModels: nextProviderModels,
-            visibleModelIds: newVisibleModelIds,
-            selectedProviderId: this.state.selectedProviderId,
-            selectedCredentialId: this.state.selectedCredentialId,
-            selectedModelId: this.state.selectedModelId,
-            hasExplicitSessionSelection: this.hasExplicitSessionSelection,
-          })
-        : null;
-    const selectedModelWasHidden =
-      this.hasExplicitSessionSelection &&
-      this.state.selectedProviderId === providerId &&
-      this.state.selectedModelId !== null &&
-      !newVisibleModelIds[providerId]?.has(this.state.selectedModelId);
-    this.setState({
-      providerModels: nextProviderModels,
-      visibleModelIds: newVisibleModelIds,
-      selectedProviderId:
-        selection?.selectedProviderId ?? this.state.selectedProviderId,
-      selectedCredentialId:
-        selection?.selectedCredentialId ?? this.state.selectedCredentialId,
-      selectedModelId: selection?.selectedModelId ?? this.state.selectedModelId,
-      error: selectedModelWasHidden
-        ? "Your selected model is hidden. Choose a visible model before sending."
-        : this.state.error,
-    });
-    // Persist changes to backend (fire and forget with error logging)
-    this.persistVisibilityChanges(newVisibleModelIds).catch((error) => {
-      this.log("[toggleModelVisibility] Failed to persist changes", {
-        providerId,
-        modelId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
+    const inventory = this.state.manageProviderModels[providerId] ?? this.state.providerModels[providerId] ?? [];
+    const ids = new Set(this.state.visibleModelIds[providerId] ?? inventory
+      .filter(model => (model.availability ?? "available") === "available")
+      .map(model => model.id));
+    if (!ids.delete(modelId)) ids.add(modelId);
+    this.setProviderVisibleModels(providerId, [...ids]);
   }
 
-  /**
-   * Set visible models for a provider and persist to backend
-   */
   setProviderVisibleModels(providerId: string, modelIds: string[]): void {
-    const newVisibleModelIds = {
-      ...this.state.visibleModelIds,
-      [providerId]: new Set(modelIds),
-    };
-    const nextProviderModels = {
-      ...this.state.providerModels,
-      [providerId]: this.syncPickerModelsWithVisibleManagedModels(
-        providerId,
-        this.state.providerModels[providerId] ?? [],
-        newVisibleModelIds,
-      ),
-    };
-    const selection =
-      this.state.selectedProviderId === providerId
-        ? deriveSelectionSnapshot({
-            catalog: this.state.catalog,
-            credentials: this.state.credentials,
-            preferences: this.state.preferences,
-            providerModels: nextProviderModels,
-            visibleModelIds: newVisibleModelIds,
-            selectedProviderId: this.state.selectedProviderId,
-            selectedCredentialId: this.state.selectedCredentialId,
-            selectedModelId: this.state.selectedModelId,
-            hasExplicitSessionSelection: this.hasExplicitSessionSelection,
-          })
-        : null;
-    const selectedModelWasHidden =
-      this.hasExplicitSessionSelection &&
-      this.state.selectedProviderId === providerId &&
-      this.state.selectedModelId !== null &&
-      !newVisibleModelIds[providerId]?.has(this.state.selectedModelId);
-    this.setState({
-      providerModels: nextProviderModels,
-      visibleModelIds: newVisibleModelIds,
-      selectedProviderId:
-        selection?.selectedProviderId ?? this.state.selectedProviderId,
-      selectedCredentialId:
-        selection?.selectedCredentialId ?? this.state.selectedCredentialId,
-      selectedModelId: selection?.selectedModelId ?? this.state.selectedModelId,
-      error: selectedModelWasHidden
-        ? "Your selected model is hidden. Choose a visible model before sending."
-        : this.state.error,
-    });
-    // Persist changes to backend (fire and forget with error logging)
-    this.persistVisibilityChanges(newVisibleModelIds).catch((error) => {
-      this.log("[setProviderVisibleModels] Failed to persist changes", {
-        providerId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    const next = { ...this.state.visibleModelIds, [providerId]: new Set(modelIds) };
+    this.applyVisibility(providerId, next);
+    void this.updatePreferences({ visibleModelIds: serializeVisibleModelIds(next) }).catch(() => {
+      // Only roll back the latest optimistic snapshot. A later full save also
+      // includes earlier edits, and may still succeed.
+      if (this.state.visibleModelIds !== next) return;
+      this.applyVisibility(providerId, this.hydrateVisibleModelIds(this.state.preferences),
+        "Couldn’t save model visibility. Restored the last saved settings.");
     });
   }
 
-  /**
-   * Persist visibility changes to backend
-   * Converts Sets to arrays for API payload
-   */
-  private async persistVisibilityChanges(
+  private applyVisibility(
+    providerId: string,
     visibleModelIds: Record<string, Set<string>>,
-  ): Promise<void> {
-    await this.updatePreferences({
-      visibleModelIds: serializeVisibleModelIds(visibleModelIds),
+    visibilitySaveError?: string,
+  ): void {
+    const providerModels = {
+      ...this.state.providerModels,
+      [providerId]: this.syncPickerModelsWithVisibleManagedModels(
+        providerId, this.state.providerModels[providerId] ?? [], visibleModelIds,
+      ),
+    };
+    const selection = deriveConnectedSelection({
+      catalog: this.state.catalog,
+      credentials: this.state.credentials,
+      preferences: this.state.preferences,
+      providerModels,
+      visibleModelIds,
+      selectedProviderId: this.state.selectedProviderId,
+      selectedCredentialId: this.state.selectedCredentialId,
+      selectedModelId: this.state.selectedModelId,
+      hasExplicitSessionSelection: this.hasExplicitSessionSelection,
+    });
+    const { selectedProviderId, selectedModelId } = selection;
+    const hidden = selectedProviderId && selectedModelId &&
+      visibleModelIds[selectedProviderId]?.has(selectedModelId) === false;
+    this.setState({
+      ...selection, providerModels, visibleModelIds, visibilitySaveError,
+      error: hidden ? HIDDEN_SELECTION : this.state.error === HIDDEN_SELECTION ? null : this.state.error,
     });
   }
 
@@ -1654,7 +1583,7 @@ export class ProviderStore {
 
   private currentResolveSelectionKey(): string {
     return this.buildResolveSelectionKey(
-      deriveSelectionSnapshot({
+      deriveConnectedSelection({
         catalog: this.state.catalog,
         credentials: this.state.credentials,
         preferences: this.state.preferences,
@@ -1678,7 +1607,7 @@ export class ProviderStore {
     const credential = this.state.credentials.find(
       (item) => item.credentialId === selectedCredentialId,
     );
-    if (!credential || credential.providerId !== selectedProviderId) {
+    if (!credential || credential.providerId !== selectedProviderId || !isConnectedCredential(credential)) {
       return "Your selected credential is unavailable. Choose a connected credential.";
     }
     const visibleModels = this.state.visibleModelIds[selectedProviderId];
