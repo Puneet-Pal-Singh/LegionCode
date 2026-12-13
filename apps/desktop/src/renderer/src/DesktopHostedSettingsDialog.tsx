@@ -1,4 +1,6 @@
 import { DesktopHostedHooks } from "./DesktopHostedHooks";
+import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
+import { restoreBrowserPreferences } from "./browserPreferences";
 import { createPortal } from "react-dom";
 import { WorkspaceScopeIdSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -8,7 +10,6 @@ import {
   HooksSettingsView,
   HarnessConnectionSettings,
   useCloudHarnessConnectionLoader,
-  SharedProviderDialog,
   SharedSettingsDialog,
   updateComposerPreferences,
   useComposerPreferences,
@@ -41,13 +42,13 @@ export interface DesktopHostedSettingsDialogProps {
   readonly workspaceClient?: AppServerClient | null;
   readonly workspaceId?: string | null;
   readonly initialSection?: SettingsSection;
-  readonly providerDialogVariant?: "connect-only" | "manage-models-only" | null;
+  readonly onAddProject?: () => void;
   readonly onSessionsChanged?: () => void | Promise<void>;
 }
 
 /** Shared settings presentation over hosted commands; local keys are never consulted. */
 export function DesktopHostedSettingsDialog({ open, active, onClose, provider, hostedAccount,
-  client, workspaceClient = null, workspaceId = null, initialSection = "general", providerDialogVariant, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
+  client, workspaceClient = null, workspaceId = null, initialSection = "general", onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
   const preferences = useComposerPreferences();
   const isOpen = open && active;
   const [container] = useState(() => document.createElement("div"));
@@ -66,7 +67,7 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
   }, [accountKey, workspaceClient, workspaceId]);
   const result = handshake && handshake.target === target && handshake.attempt === attempt ? handshake : null;
   const scope = result?.state === "ready" ? result.scope : null;
-  const agentsActive = attached && isOpen && !providerDialogVariant;
+  const agentsActive = attached && isOpen;
   const mountAgents = useCallback((slot: HTMLDivElement | null) => {
     if (slot) slot.appendChild(container);
     else container.remove();
@@ -96,6 +97,7 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
       client={target.client}
       scope={scope}
       placement="cloud"
+      cloudProvider={provider}
       active={agentsActive}
       loadConnections={loadConnections}
     />
@@ -113,25 +115,21 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
         : "Sign in to manage Cloud agent connections."}
     </p>
   ), container);
-  if (providerDialogVariant) return <>{agents}<SharedProviderDialog
-    isOpen={isOpen}
-    onClose={onClose}
-    variant={providerDialogVariant}
-    provider={provider}
-    recoveryAdvice={(message) => ({ message: message ?? "Hosted provider configuration is unavailable.",
-      remediation: "Check your hosted account and workspace access, then reconnect or select a provider." })}
-  /></>;
   return <>{agents}<SharedSettingsDialog
+    key={JSON.stringify([accountKey, workspaceId])}
     isOpen={isOpen}
     onClose={onClose}
     initialSection={initialSection}
     provider={provider}
     agentConnections={<div ref={mountAgents} />}
     generalScopeDescription="Provider connections and model visibility belong to the selected hosted workspace. Keys saved on this computer are not uploaded to Cloud."
-    composerSettings={<>
-      <DesktopHostedAccount controls={hostedAccount} />
-      <ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />
-    </>}
+    environment={{ kind: "cloud", chooseProject: onAddProject,
+      project: target ? { client: target.client, workspaceId: target.workspaceId,
+        scopeKey: target.accountKey, onSaved: onSessionsChanged } : undefined }}
+    accountContent={<DesktopHostedAccount controls={hostedAccount} />}
+    browserContent={<DesktopBrowserSettings />}
+    onRestoreBrowser={restoreBrowserPreferences}
+    composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
     archivedContent={<HostedArchivedSettings client={client} account={hostedAccount}
       enabled={isOpen} onSessionsChanged={onSessionsChanged} />}
     hooksContent={target && snapshot?.state === "signed_in" && snapshot.account

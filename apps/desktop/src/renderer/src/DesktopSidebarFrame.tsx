@@ -1,3 +1,5 @@
+import type { HarnessKind } from "@repo/platform-protocol";
+import { DesktopLocalAgents } from "./DesktopLocalAgents";
 import { Resizer } from "@legioncode/client-ui";
 import { FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -15,7 +17,7 @@ const tabIcons = { new: Plus, terminal: SquareTerminal, files: FolderOpen, chang
 export type DesktopSidebarTools = Partial<Record<(typeof tools)[number]["id"], () => void>>;
 
 export function DesktopSidebarFrame({
-  tabs, activeId, dockedTabId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onShow, onSearchFiles, onOpenBrowser, actions, visible = true, children,
+  tabs, activeId, dockedTabId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onShow, onSearchFiles, onOpenBrowser, onOpenAgent, actions, visible = true, children,
 }: {
   tabs: readonly DesktopSidebarTab[];
   activeId: string;
@@ -28,6 +30,7 @@ export function DesktopSidebarFrame({
   onShow: () => void;
   onSearchFiles?: (query: string) => void;
   onOpenBrowser?: (url?: string) => void;
+  onOpenAgent?: (kind: HarnessKind) => boolean;
   actions: DesktopSidebarTools;
   visible?: boolean;
   children: (tab: DesktopSidebarTab, active: boolean) => ReactNode;
@@ -211,6 +214,7 @@ export function DesktopSidebarFrame({
                     </button>
                   ))}
                 </div>
+                {onOpenAgent && <DesktopLocalAgents onOpen={onOpenAgent} />}
               </div>
             ) : children(tab, active)}
           </div>

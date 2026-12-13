@@ -2,6 +2,7 @@ import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
 import {
   ClientShell,
   ClientShellLoading,
+  readDevicePreferences,
   getInitialRightSidebarWidth,
   clampRightSidebarWidth,
   EnvironmentSummaryMenu,
@@ -28,7 +29,7 @@ import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from
 import { desktopWorkspaceAvailability } from "./desktop-workspace-availability";
 import { DesktopSettingsDialog } from "./DesktopSettingsDialog";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
-import { DesktopRightPanel } from "./DesktopRightPanel";
+import { DesktopRightPanel, type OpenLocalAgent } from "./DesktopRightPanel";
 import { DesktopWorkspaceFilesMount } from "./DesktopWorkspaceFilesMount";
 import { DesktopConversation } from "./DesktopConversation";
 import { DesktopComposer } from "./DesktopComposer";
@@ -91,7 +92,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [threadLoadState, setThreadLoadState] =
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
-  const [settingsTarget, setSettingsTarget] = useState<SettingsSection | "manage-models-only" | null>(null);
+  const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>(null);
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
   const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
@@ -115,6 +116,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     () => window.matchMedia("(min-width: 1280px)").matches,
   );
   const [rightPanelWidth, setRightPanelWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
+  const agentLauncher = useRef<OpenLocalAgent>(null);
   const rightPanelToggleRef = useRef<HTMLButtonElement>(null);
   const [changesRequestId, setChangesRequestId] = useState(0);
   const restoreRightPanelFocus = useRef(false);
@@ -212,7 +214,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       : null,
     [sdkReady, initialization, appServerClient, environment, workspace],
   );
-  const pickerHarnesses = useDesktopPickerHarnesses(harnessScope, active && sdkReady, providerRevision);
+  const launchAgent = useCallback<OpenLocalAgent>((...args) => agentLauncher.current?.(...args) ?? false, []);
+  const pickerHarnesses = useDesktopPickerHarnesses(harnessScope, active && sdkReady, providerRevision, launchAgent);
 
   const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;
   const draftScope = boundDraft ? `${boundDraft.workspaceId}:${workspace.grantedAt}:${boundDraft.id}` : "welcome";
@@ -874,7 +877,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
 
   const openComposerProjectPicker = () => {
     if (!active || projectChangeUnavailableReason || workspaceCommand.current || workspacePickerActive.current) return;
-    if (canBrowseWorktrees && !projects.currentIntent.current) {
+    if (canBrowseWorktrees && !projects.currentIntent.current && readDevicePreferences().projectPicker === "worktrees") {
       setWorktreePickerScope(threadScope.current);
     } else {
       void chooseWorkspace(Boolean(projects.currentIntent.current));
@@ -891,6 +894,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       <EnvironmentSummaryMenu
         key={reviewSourceKey}
         enableKeyboardShortcut
+        onOpenEnvironment={() => setSettingsTarget("environment")}
         commandExecution={commandExecution}
         repo={{ default_branch: workspace.branch ?? "" }}
         branch={workspace.branch ?? ""}
@@ -980,6 +984,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           rightPanel={
             active ? (
               <DesktopRightPanel
+                agentLauncher={agentLauncher}
                 browserDraft={browserDrafts.draft}
                 browserImageDraft={imageDraft}
                 visible={rightPanelOpen}
@@ -1114,7 +1119,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               onConnectProvider={() => setSettingsTarget("connect")}
               onManageAgents={() => setSettingsTarget("agents")}
               onOpenToolSettings={setSettingsTarget}
-              onManageModels={() => setSettingsTarget("manage-models-only")}
+              onManageModels={() => setSettingsTarget("models")}
               harnesses={pickerHarnesses}
               providerRevision={providerRevision}
               configurationOptions={turnConfigurationOptions}
@@ -1183,7 +1188,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                 onConnectProvider={() => setSettingsTarget("connect")}
                 onManageAgents={() => setSettingsTarget("agents")}
                 onOpenToolSettings={setSettingsTarget}
-                onManageModels={() => setSettingsTarget("manage-models-only")}
+                onManageModels={() => setSettingsTarget("models")}
                 harnesses={pickerHarnesses}
                 providerRevision={providerRevision}
                 configurationOptions={turnConfigurationOptions}
@@ -1231,10 +1236,23 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         />
       ) : null}
       <DesktopSettingsDialog
+        localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
+          project: workspace.displayName,
+          open: launchAgent,
+        } : undefined}
         open={active && settingsTarget !== null}
         hostedAccount={hostedAccount}
-        initialSection={settingsTarget && settingsTarget !== "manage-models-only" ? settingsTarget : "general"}
-        providerDialogVariant={settingsTarget === "manage-models-only" ? settingsTarget : null}
+        onBrowseWorktrees={canBrowseWorktrees && workspace && !projectChangeUnavailableReason && !projects.currentIntent.current
+          ? () => {
+            if (!workspaceCommand.current && !workspacePickerActive.current && !projects.currentIntent.current &&
+              threadScope.current === renderedThreadScope) setWorktreePickerScope(renderedThreadScope);
+          } : undefined}
+        onOpenCloud={onPlacementChange ? () => {
+          setSettingsTarget(null);
+          setProviderRevision(value => value + 1);
+          onPlacementChange("cloud");
+        } : undefined}
+        initialSection={settingsTarget ?? "general"}
         onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
         onUnarchiveThread={unarchiveThread}
         onClose={() => {
@@ -1243,6 +1261,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         }}
         client={appServerClient}
         ready={sdkReady}
+        environment={environment ?? undefined}
+        commandExecution={commandExecution}
         skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
         harnessScope={harnessScope}
         build={build}

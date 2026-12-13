@@ -1,9 +1,14 @@
+import type { TerminalOpen, TerminalModel } from "../../shared/desktop-terminal";
+import type { HarnessKind } from "@repo/platform-protocol";
 import { useCallback, useState } from "react";
 import { BROWSER_TAB_LIMIT } from "../../shared/desktop-browser";
 
+export type LocalAgentTab = { kind: HarnessKind; setup?: TerminalOpen["setup"]; model?: TerminalModel; draft?: string; append?: (proposal: string) => boolean };
+
 export type DesktopSidebarTabKind = "new" | "files" | "changes" | "terminal";
 export type DesktopSidebarTab = { id: string; title: string } & (
-  | { kind: DesktopSidebarTabKind }
+  | { kind: Exclude<DesktopSidebarTabKind, "terminal"> }
+  | { kind: "terminal"; agent?: LocalAgentTab }
   | { kind: "browser"; initialUrl?: string }
 );
 
