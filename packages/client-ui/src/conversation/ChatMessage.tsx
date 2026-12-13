@@ -1,5 +1,6 @@
 import type { Message } from "@ai-sdk/react";
 import type { ArtifactOpenHandler } from "./artifactOpen.js";
+import { useDevicePreference } from "../settings/devicePreferences.js";
 import { useState } from "react";
 import { cn } from "../classnames.js";
 import { MessageContent } from "./chat-message/MessageContent.js";
@@ -41,6 +42,8 @@ export function ChatMessage({
   loadArtifactContent,
   historyStatus,
 }: ChatMessageProps) {
+  const showChangedFiles = useDevicePreference("showChangedFiles");
+  const spellcheck = useDevicePreference("spellcheck");
   const isUser = message.role === "user";
   const [isEditing, setIsEditing] = useState(false);
   const [editedContent, setEditedContent] = useState(message.content);
@@ -66,7 +69,7 @@ export function ChatMessage({
         className={cn(
           isUser
             ? "flex min-w-0 w-fit max-w-[92%] flex-col items-end sm:max-w-[62%]"
-            : "max-w-4xl min-w-0 flex-1",
+            : "lc-chat-width min-w-0 flex-1",
         )}
       >
         {historyStatus ? (
@@ -82,6 +85,7 @@ export function ChatMessage({
               <ChatImageGallery images={imagePreviews} />
             ) : null}
             <textarea
+              spellCheck={spellcheck}
               value={editedContent}
               onChange={(event) => setEditedContent(event.target.value)}
               className="min-h-24 w-full rounded-2xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-100 outline-none focus:border-zinc-400"
@@ -127,6 +131,7 @@ export function ChatMessage({
           <MessageArtifacts message={message} onArtifactOpen={onArtifactOpen} loadArtifactContent={loadArtifactContent} />
         )}
         {!isUser &&
+          showChangedFiles &&
           changedFilesSummary &&
           changedFilesSummary.files.length > 0 && (
             <ChangedFilesCard
