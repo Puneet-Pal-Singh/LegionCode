@@ -120,7 +120,13 @@ export function useChatHydration(
       activeRequestIdentityRef.current === currentRequestIdentity;
 
     void service
-      .hydrateMessages(normalizedSessionId, controller.signal)
+      .hydrateMessages(
+        normalizedSessionId,
+        controller.signal,
+        requestStartMessages.length === 0 ? (prefix) => {
+          if (isCurrent() && prefix.length > 0) publishSnapshot(prefix);
+        } : undefined,
+      )
       .then((result) => {
         if (!isCurrent()) return;
         if (result.status === "readable" || result.status === "empty") {

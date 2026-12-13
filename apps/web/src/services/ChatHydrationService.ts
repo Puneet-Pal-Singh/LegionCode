@@ -37,6 +37,7 @@ export class ChatHydrationService {
   async hydrateMessages(
     sessionId: string,
     signal?: AbortSignal,
+    onFirstPage?: (messages: Message[]) => void,
   ): Promise<HydrationResult> {
     const requestId = crypto.randomUUID();
     const startedAt = Date.now();
@@ -46,7 +47,13 @@ export class ChatHydrationService {
       const result = await readConversationHistory<ConversationHistoryMessage>(
         async (cursor, snapshot, pageSignal) =>
           this.fetchHistoryPage(sessionId, cursor, snapshot, pageSignal),
-        { signal },
+        {
+          signal,
+          ...(onFirstPage ? {
+            onFirstPage: (rows: ConversationHistoryMessage[]) =>
+              onFirstPage(convertConversationHistoryMessages(projectConversationHistoryMessages(rows))),
+          } : {}),
+        },
       );
       const displayRecords = projectConversationHistoryMessages(result.messages);
       const messages = convertConversationHistoryMessages(displayRecords);
@@ -54,7 +61,6 @@ export class ChatHydrationService {
         requestId,
         sessionId,
         messageCount: messages.length,
-        messageIds: summarizeServerMessages(result.messages),
         durationMs: Date.now() - startedAt,
       });
       return {
@@ -126,13 +132,8 @@ export class ChatHydrationService {
       requestId: pageRequestId,
       sessionId,
       messageCount: page.messages.length,
-      messageIds: summarizeServerMessages(page.messages),
       hasNextCursor: page.nextCursor !== null,
     });
     return page;
   }
-}
-
-function summarizeServerMessages(messages: ConversationHistoryMessage[]): string {
-  return messages.map((message) => `${message.role}:${message.id ?? "missing"}`).join(",");
 }

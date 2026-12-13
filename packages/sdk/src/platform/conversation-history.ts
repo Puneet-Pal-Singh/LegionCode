@@ -210,7 +210,9 @@ export function parseConversationHistoryPage(
   return parsed.data;
 }
 
-export interface ConversationHistoryReadOptions {
+export interface ConversationHistoryReadOptions<TMessage = unknown> {
+  /** Publish a validated prefix while the remaining pages are in flight. */
+  onFirstPage?: (messages: TMessage[]) => void;
   signal?: AbortSignal;
   pageSize?: number;
 }
@@ -242,7 +244,7 @@ export async function readConversationHistory<TMessage>(
     snapshot: string | null,
     signal?: AbortSignal,
   ) => Promise<ConversationHistoryPage<TMessage>>,
-  options: ConversationHistoryReadOptions = {},
+  options: ConversationHistoryReadOptions<TMessage> = {},
 ): Promise<ConversationHistoryReadResult<TMessage>> {
   const messages: TMessage[] = [];
   const seenCursors = new Set<string>();
@@ -316,6 +318,9 @@ export async function readConversationHistory<TMessage>(
       );
     }
     messages.push(...page.messages);
+    if (cursor === null && !options.signal?.aborted && page.messages.length) {
+      options.onFirstPage?.(page.messages);
+    }
     seenCursors.add(page.nextCursor);
     cursor = page.nextCursor;
   }
