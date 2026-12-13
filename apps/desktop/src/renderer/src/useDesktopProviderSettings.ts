@@ -61,7 +61,7 @@ async function currentPreferenceScope(scope: Scope, assertCurrent: (scope: Scope
 export function useDesktopProviderSettings(
   client: AppServerClient | null,
   enabled: boolean,
-): ProviderSettingsPort {
+): ProviderSettingsPort & { visibilityBusy: boolean; saveAgentKey(providerId: string, secret: string): Promise<void> } {
   const active = useRef<Scope | null>(null);
   // Main owns the vault even when the Local runtime starts or restarts.
   const credentialScope = useMemo<CredentialScope | null>(() =>
@@ -263,6 +263,7 @@ export function useDesktopProviderSettings(
       secret: string;
       label?: string;
       config?: ProviderConnectionConfig;
+      saveOnly?: boolean;
     }) => {
       const scope = requireScope();
       const providerId = ProviderIdSchema.parse(request.providerId);
@@ -322,6 +323,7 @@ export function useDesktopProviderSettings(
           { providerId, status: receipt.status },
         ]);
         invalidateInventory(current);
+        if (request.saveOnly) return;
         if (current !== scope) {
           setError("Credential saved in protected storage. Choose its model when the Local runtime is ready.");
           return;
@@ -522,6 +524,7 @@ export function useDesktopProviderSettings(
     selectedCredentialId: null,
     selectedModelId: selection?.modelId ?? null,
     connectCredential,
+    saveAgentKey: (providerId: string, secret: string) => connectCredential({ providerId, secret, saveOnly: true }),
     disconnectCredential,
     applySessionSelection,
     loadProviderModels: loadModels,
@@ -531,6 +534,7 @@ export function useDesktopProviderSettings(
     },
     toggleModelVisibility,
     setProviderVisibleModels: saveVisibility,
+    visibilityBusy,
     visibilitySaveError,
     visibilityUnavailableReason: visibilityBusy
       ? "Saving model visibility…"
