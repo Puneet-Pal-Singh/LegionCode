@@ -6,7 +6,9 @@
 ARG GO_IMAGE=docker.io/library/golang:1.23-bookworm@sha256:167053a2bb901972bf2c1611f8f52c44d5fe7e762e5cab213708d82c421614db
 ARG REDIS_REPO_URL=https://github.com/Puneet-Pal-Singh/go-redis.git
 ARG REDIS_REPO_REF=0c1f4b75474c3c7f64474ee0b0ddb1ef75df96e2
-ARG BASE_IMAGE=docker.io/cloudflare/sandbox:0.12.3@sha256:23f67e16131b780865a5fa5aa3c8607408a730105c248836409f4e02bb6bf042
+ARG BASE_IMAGE=docker.io/library/ubuntu:jammy-20260731.1@sha256:3b06811b2afd352be909dd088a004166d665dc76d38b13eada33522a9d915c6f
+ARG NODE_IMAGE=docker.io/library/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+ARG SANDBOX_IMAGE=docker.io/cloudflare/sandbox:1.0.3@sha256:fc1740c3cba26461f0ab1771287c84018ab2cca43a70ebb823087c85d780aaec
 ARG SANDBOX_IMAGE_PLATFORM=linux/amd64
 ARG UBUNTU_SNAPSHOT=20260802T000000Z
 
@@ -30,13 +32,16 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o redis-binary
 # ==========================================
 # Stage 2: Only ship bundled runtime code. CLI binaries are verified on demand.
 # ==========================================
-FROM --platform=${SANDBOX_IMAGE_PLATFORM} ${BASE_IMAGE} AS agent-builder
+FROM --platform=${SANDBOX_IMAGE_PLATFORM} ${SANDBOX_IMAGE} AS sandbox-sdk
+FROM --platform=${SANDBOX_IMAGE_PLATFORM} ${NODE_IMAGE} AS node-runtime
+FROM node-runtime AS agent-builder
 USER root
 WORKDIR /build
 COPY container-tools/agents/package*.json ./
-RUN npm ci --include=dev --ignore-scripts --no-audit --no-fund
 COPY container-tools/agents/*.mjs ./
-RUN node_modules/.bin/esbuild run.mjs --bundle --platform=node --target=node22 --format=esm \
+RUN --mount=type=tmpfs,target=/build/node_modules --mount=type=tmpfs,target=/root/.npm \
+    npm ci --include=dev --ignore-scripts --no-audit --no-fund \
+    && node_modules/.bin/esbuild run.mjs --bundle --platform=node --target=node22 --format=esm \
     --banner:js="import { createRequire } from 'node:module';const require = createRequire(import.meta.url);" \
     --outfile=/out/run.mjs
 
@@ -49,12 +54,15 @@ USER root
 ARG UBUNTU_SNAPSHOT
 ENV DEBIAN_FRONTEND=noninteractive
 # 1. Install only the runtime packages we actually need.
-# cloudflare/sandbox already includes node, npm, npx, git, and curl, so we do not reinstall them here.
+COPY --from=node-runtime /usr/local/ /usr/local/
+COPY --from=sandbox-sdk /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
+COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 # The packaged Rust compiler brings its linker explicitly; the previous Rustup-only layer exposed rustc
 # but could not produce binaries because no linker was installed.
 RUN sed -i -E "s#http://(archive|security).ubuntu.com/ubuntu/#https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#g" /etc/apt/sources.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
+    ca-certificates curl git \
     gh=2.4.0+dfsg1-2 \
     netcat-openbsd=1.218-4ubuntu1 \
     python3=3.10.6-1~22.04.1 \
@@ -87,4 +95,7 @@ RUN chmod +x /usr/local/bin/my-redis-server && mkdir -p /data
 COPY --from=agent-builder /out/run.mjs /opt/legioncode/agents/run.mjs
 COPY container-tools/agents/prepare.mjs /opt/legioncode/agents/prepare.mjs
 
+# The Node image links yarn from /usr/local/bin into /opt.
+COPY --from=node-runtime /opt/ /opt/
 WORKDIR /root
+CMD ["sleep", "infinity"]
