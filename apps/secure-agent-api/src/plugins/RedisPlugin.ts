@@ -22,12 +22,12 @@ export class RedisPlugin implements IPlugin {
     console.log(`[Sidecar:Redis] Initializing ${mode}...`);
 
     // 1. Prepare Data Directory (Just in case)
-    await sandbox.exec("mkdir -p /data");
+    await sandbox.exec(["mkdir", "-p", "/data"]);
 
     // 2. Start the Service
     if (USE_CUSTOM_BINARY) {
       // Check binary existence
-      const checkBin = await sandbox.exec("ls -l /usr/local/bin/my-redis-server");
+      const checkBin = await sandbox.exec(["ls", "-l", "/usr/local/bin/my-redis-server"]);
       if (checkBin.exitCode !== 0) {
         throw new Error(`Binary missing! ls result: ${checkBin.stderr}`);
       }
@@ -38,11 +38,11 @@ export class RedisPlugin implements IPlugin {
       // It should default to port 6378 and internal memory map.
       // We explicitly capture stdout/stderr to redis.log
       const cmd = "nohup /usr/local/bin/my-redis-server > /root/redis.log 2>&1 &";
-      await sandbox.exec(cmd);
+      await sandbox.exec(["bash", "-c", cmd]);
 
     } else {
       console.log("[Sidecar:Redis] 🚀 Booting Standard redis-server...");
-      await sandbox.exec("redis-server --port 6379 --daemonize yes --logfile /root/redis.log");
+      await sandbox.exec(["redis-server", "--port", "6379", "--daemonize", "yes", "--logfile", "/root/redis.log"]);
     }
 
     // 3. Health Check (Check 6379 AND 6378)
@@ -52,14 +52,14 @@ export class RedisPlugin implements IPlugin {
       await new Promise(r => setTimeout(r, 500));
       
       // Check Standard 6379
-      if ((await sandbox.exec("nc -z localhost 6379")).exitCode === 0) {
+      if ((await sandbox.exec(["nc", "-z", "localhost", "6379"])).exitCode === 0) {
         this.activePort = 6379;
         console.log(`[Sidecar:Redis] ✅ Active on 6379`);
         return;
       }
 
       // Check Custom 6378 (Your default)
-      if ((await sandbox.exec("nc -z localhost 6378")).exitCode === 0) {
+      if ((await sandbox.exec(["nc", "-z", "localhost", "6378"])).exitCode === 0) {
         this.activePort = 6378;
         console.log(`[Sidecar:Redis] ✅ Active on 6378`);
         return;
@@ -69,7 +69,7 @@ export class RedisPlugin implements IPlugin {
     }
 
     // 4. CRITICAL FAILURE: DUMP LOGS
-    const logs = await sandbox.exec("cat /root/redis.log");
+    const logs = await sandbox.exec(["cat", "/root/redis.log"]);
     console.error("------------------------------------------------");
     console.error("❌ REDIS STARTUP FAILED. INTERNAL LOGS:");
     console.error(logs.stdout || "(Log file is empty)");
@@ -87,12 +87,12 @@ export class RedisPlugin implements IPlugin {
     void payload;
     void onLog;
     const port = this.activePort || 6378;
-    const check = await sandbox.exec(`nc -z localhost ${port}`);
+    const check = await sandbox.exec(["nc", "-z", "localhost", String(port)]);
     
     // Always fetch logs if check fails
     let logs: string[] = [];
     if (check.exitCode !== 0) {
-        const logCmd = await sandbox.exec("cat /root/redis.log");
+        const logCmd = await sandbox.exec(["cat", "/root/redis.log"]);
         logs = logCmd.stdout ? logCmd.stdout.split("\n") : ["Unable to read logs"];
     }
 
