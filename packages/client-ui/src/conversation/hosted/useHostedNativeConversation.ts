@@ -113,9 +113,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   // Only the canonical history reader can confirm a durable source message.
   // Optimistic rows below may already carry reserved identity and are not receipts.
   const canonicalMessages: readonly Message[] = history.messages;
+  const displayed = history.preview ?? history.messages;
   const messages = useMemo(() => {
     const draft = visibleDelivery?.optimisticDraft;
-    if (!draft || history.messages.some((message) => message.id === draft.id)) return history.messages;
+    if (!draft || displayed.some((message) => message.id === draft.id)) return displayed;
     const appendMessage = buildChatAppendMessage(draft.prompt, [...draft.imageAttachments ?? []]);
     const message: Message = { id: draft.id, role: appendMessage.role, content: appendMessage.content as Message["content"] };
     const reserved = visibleDelivery?.optimisticScope;
@@ -125,9 +126,12 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         workspaceId: reserved.workspaceId, threadId: reserved.threadId, turnId: reserved.turnId, runAttemptId: reserved.runAttemptId,
       } } : {}),
     };
-    return [...history.messages, Object.keys(metadata).length > 0 ? Object.assign(message, { data: { metadata } }) : message];
-  }, [history.messages, visibleDelivery?.optimisticDraft, visibleDelivery?.optimisticScope]);
-  const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages]);
+    return [...displayed, Object.keys(metadata).length > 0 ? Object.assign(message, { data: { metadata } }) : message];
+  }, [displayed, visibleDelivery?.optimisticDraft, visibleDelivery?.optimisticScope]);
+  const conversationTurns = useMemo(
+    () => messages === canonicalMessages && history.turns ? history.turns : buildConversationTurns(messages),
+    [messages, canonicalMessages, history.turns],
+  );
   const active = (captured: Owner | null): captured is Owner => Boolean(
     captured && owner.current === captured && !captured.controller.signal.aborted &&
     current.current === captured.identity && captured.identity.enabled,
