@@ -1,4 +1,4 @@
-import type { TurnId } from "@repo/platform-protocol";
+import type { LifecycleEvent, TurnId } from "@repo/platform-protocol";
 import {
   applyConversationLifecycleEvent,
   applyConversationLifecycleRecovery,
@@ -28,11 +28,47 @@ export interface ConversationLifecycleProjectionBindings {
   ) => void;
 }
 
+// Ordering and attempt checks still run on every event. During replay only
+// the final projection is visible, so append consecutive text in one update.
+function createProjectionFold(turnId: TurnId) {
+  let projection = createLifecycleProjection(turnId);
+  let pending: LifecycleEvent | undefined;
+  let text = "";
+
+  function flush() {
+    if (pending?.type !== "assistant_message.delta") return;
+    projection = applyConversationLifecycleEvent(projection, {
+      ...pending,
+      payload: { ...pending.payload, delta: text },
+    });
+    pending = undefined;
+    text = "";
+  }
+
+  return {
+    accept(event: LifecycleEvent, replaying: boolean) {
+      if (replaying && event.type === "assistant_message.delta" && event.payload.delta?.trim()) {
+        if (pending?.type === "assistant_message.delta" && pending.itemId !== event.itemId) flush();
+        text += event.payload.delta;
+        pending = event;
+        return;
+      }
+      flush();
+      projection = applyConversationLifecycleEvent(projection, event);
+    },
+    snapshot(recovery?: LifecycleProjection["recovery"]) {
+      flush();
+      projection = applyConversationLifecycleRecovery(projection, recovery ?? undefined);
+      return projection;
+    },
+  };
+}
+
 /** Publish a complete saved snapshot before continuing the same projection live. */
 export async function followConversationLifecycleProjection(
   input: ConversationLifecycleProjectionBindings,
 ): Promise<void> {
-  let projection = createLifecycleProjection(input.turnId);
+  const fold = createProjectionFold(input.turnId);
   const ordering = createLifecycleOrderingState(input.turnId, null);
   let following = false;
   // Both transports replay to the cursor before signalling "following".
@@ -43,11 +79,12 @@ export async function followConversationLifecycleProjection(
     onLifecycleRecovery: (recovery) => {
       if (input.signal.aborted) return;
       ordering.acceptRecovery(recovery);
-      projection = applyConversationLifecycleRecovery(projection, recovery);
+      const projection = fold.snapshot(recovery);
       if (following) input.onProjection(projection);
     },
     onLifecycleContinuationStatus: (status) => {
       if (input.signal.aborted) return;
+      const projection = fold.snapshot();
       if (status === "following" && !following) {
         following = true;
         input.onProjection(projection);
@@ -61,10 +98,12 @@ export async function followConversationLifecycleProjection(
   )) {
     if (input.signal.aborted) return;
     if (!ordering.accept(event)) continue;
-    projection = applyConversationLifecycleEvent(projection, event);
-    if (following) input.onProjection(projection);
+    fold.accept(event, !following);
+    if (following) input.onProjection(fold.snapshot());
   }
-  if (!input.signal.aborted && projection.terminal) {
+  if (input.signal.aborted) return;
+  const projection = fold.snapshot();
+  if (projection.terminal) {
     // Finite readers can end at the saved terminal without a live handoff.
     // Flush once at EOF so a historical approval is never shown in between.
     if (!following) input.onProjection(projection);
@@ -78,7 +117,7 @@ export async function replayConversationLifecycleProjection(input: {
   readonly lifecycleClient: Pick<PlatformClient, "replayLifecycleEvents">;
   readonly signal: AbortSignal;
 }): Promise<LifecycleProjection | null> {
-  let projection = createLifecycleProjection(input.turnId);
+  const fold = createProjectionFold(input.turnId);
   let afterSequence: number | null = null;
   const ordering = createLifecycleOrderingState(input.turnId, null);
   do {
@@ -88,12 +127,10 @@ export async function replayConversationLifecycleProjection(input: {
     );
     if (input.signal.aborted) return null;
     const page = acceptLifecycleReplayPage(replay, ordering);
-    for (const event of page.events) {
-      projection = applyConversationLifecycleEvent(projection, event);
-    }
-    projection = applyConversationLifecycleRecovery(projection, page.recovery);
+    for (const event of page.events) fold.accept(event, true);
+    const projection = fold.snapshot(page.recovery);
     afterSequence = page.nextSequence;
-    if (projection.terminal) break;
+    if (projection.terminal) return projection;
   } while (afterSequence !== null);
-  return projection;
+  return fold.snapshot();
 }
