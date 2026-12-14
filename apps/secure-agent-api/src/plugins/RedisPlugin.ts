@@ -1,5 +1,5 @@
 // src/plugins/RedisPlugin.ts
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, PluginResult, LogCallback } from "../interfaces/types";
 import { RedisTool } from "../schemas/redis"; // Import the definition
 
