@@ -62,7 +62,7 @@ COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-cert
 RUN sed -i -E "s#http://(archive|security).ubuntu.com/ubuntu/#https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#g" /etc/apt/sources.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-    ca-certificates curl git \
+    ca-certificates curl file git jq unzip wget zip \
     gh=2.4.0+dfsg1-2 \
     netcat-openbsd=1.218-4ubuntu1 \
     python3=3.10.6-1~22.04.1 \
