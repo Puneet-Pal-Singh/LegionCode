@@ -167,3 +167,25 @@ export function hasLocalHyperdriveConfiguration(config) {
       entry.localConnectionString.trim().length > 0,
   );
 }
+
+/** The SDK 1.x scheduler delegates instance limits to the sandbox coordinator. */
+export function sandboxCapacity(config) {
+  const sandbox = config.containers?.find(
+    (entry) => entry.class_name === "Sandbox",
+  );
+  const coordinator = config.durable_objects?.bindings?.some(
+    (entry) =>
+      entry.name === "SANDBOX_CAPACITY" &&
+      entry.class_name === "SandboxCapacity",
+  );
+  const limit = Number(config.vars?.SANDBOX_MAX_INSTANCES);
+  if (
+    sandbox?.scheduling_policy !== "durable_object" ||
+    !sandbox.images?.sandbox?.dockerfile ||
+    !coordinator ||
+    !Number.isSafeInteger(limit) ||
+    limit <= 0
+  )
+    return null;
+  return limit;
+}
