@@ -16,7 +16,8 @@ import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution
 // messages can be reloaded from Postgres. Execution logs are ephemeral
 // debugging state with no Postgres equivalent.
 import { DurableObject } from "cloudflare:workers";
-import { getSandbox, type Sandbox } from "@cloudflare/sandbox";
+import { getSandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, Message } from "../interfaces/types";
 import { StreamHandler } from "./StreamHandler";
 import { StorageService } from "../services/StorageService";

@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../../ports/Sandbox";
 import type { PluginResult } from "../../interfaces/types";
 import { runSafeCommand } from "../security/SafeCommand";
 import { withToolboxCommandContext } from "../security/ToolboxCommandContext";
