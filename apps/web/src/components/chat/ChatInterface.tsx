@@ -368,14 +368,18 @@ export function ChatInterface({
     () => buildConversationTurns(messages),
     [messages],
   );
+  const modelLabel = useCallback(
+    (modelId: string) => resolveModelLabel(modelId, providerModels),
+    [providerModels],
+  );
   const messageMetadataById = useMemo(() => {
     return buildTurnMessageMetadata(
       conversationTurns,
       debugEvents,
-      (modelId) => resolveModelLabel(modelId, providerModels),
+      modelLabel,
       mode === "plan" ? "Plan" : "Build",
     );
-  }, [conversationTurns, debugEvents, mode, providerModels]);
+  }, [conversationTurns, debugEvents, mode, modelLabel]);
   const {
     pendingApproval,
     matchingInChatOption,
@@ -690,9 +694,7 @@ export function ChatInterface({
       artifactIdentity={conversationScope}
       messageMetadataById={messageMetadataById}
       modeLabel={mode === "plan" ? "Plan" : "Build"}
-      resolveModelLabel={(modelId) =>
-        resolveModelLabel(modelId, providerModels)
-      }
+      resolveModelLabel={modelLabel}
       onArtifactOpen={onArtifactOpen}
       onReviewOpen={onReviewOpen}
       snapshots={changedFileSnapshotsByAssistantMessageId}

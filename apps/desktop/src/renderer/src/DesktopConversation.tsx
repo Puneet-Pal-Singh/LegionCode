@@ -528,7 +528,7 @@ function SelectedConversation({
             ? "Plan"
             : "Mode unavailable"
       }
-      resolveModelLabel={(modelId) => modelId}
+      resolveModelLabel={String}
       snapshots={{}}
       artifacts={{}}
       loadChangedFileDiff={unavailableArtifact}

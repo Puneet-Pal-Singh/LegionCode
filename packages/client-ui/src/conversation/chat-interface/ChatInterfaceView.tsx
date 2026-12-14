@@ -254,6 +254,8 @@ function Transcript(props: ChatInterfaceViewProps) {
             />
           );
         }
+        const hasArtifacts = Boolean(entry.message.toolInvocations?.length);
+        const changes = resolveMessageChangedFilesSummary(props, entry.message.id);
         return (
           <Fragment key={entry.message.id}>
             {entry.precedingActivity ? (
@@ -269,15 +271,12 @@ function Transcript(props: ChatInterfaceViewProps) {
             ) : null}
             <ChatMessage
               resolveHydratedImageSource={props.resolveHydratedImageSource}
-              loadArtifactContent={props.loadArtifactContent}
+              loadArtifactContent={hasArtifacts ? props.loadArtifactContent : undefined}
               message={entry.message}
               metadata={props.messageMetadataById[entry.message.id]}
-              onArtifactOpen={props.onArtifactOpen}
-              onReviewOpen={props.onReviewOpen}
-              changedFilesSummary={resolveMessageChangedFilesSummary(
-                props,
-                entry.message.id,
-              )}
+              onArtifactOpen={hasArtifacts ? props.onArtifactOpen : undefined}
+              onReviewOpen={changes ? props.onReviewOpen : undefined}
+              changedFilesSummary={changes}
               hookAudits={entry.projection?.hookAudits}
               onEdit={resolveUserMessageEdit(props, entry)}
               historyStatus={entry.historyStatus}
@@ -327,7 +326,20 @@ function TurnWorkflowEntry({
     : null;
   const isCurrentTurn = props.lifecycleProjection?.turnId === turnId;
   const terminal = entry.projection.terminal;
-  const terminalViewModel = buildLifecycleTerminalViewModel(entry.projection);
+  const terminalViewModel = useMemo(
+    () => buildLifecycleTerminalViewModel(entry.projection),
+    [entry.projection],
+  );
+  const fallback = entry.assistantMessage
+    ? props.messageMetadataById[entry.assistantMessage.id]
+    : undefined;
+  const { resolveModelLabel, modeLabel } = props;
+  const metadata = useMemo(
+    () => terminalViewModel || entry.projection.assistantText
+      ? buildLifecycleMessageMetadata(entry.projection, fallback, resolveModelLabel, modeLabel)
+      : undefined,
+    [terminalViewModel, entry.projection, fallback, resolveModelLabel, modeLabel],
+  );
   const continuationStartedAt = entry.projection.continuationOfTurnId
     ? parseValidTimestamp(entry.projection.startedAt)
     : null;
@@ -388,14 +400,7 @@ function TurnWorkflowEntry({
             role: "assistant",
             content: entry.projection.assistantText,
           }}
-          metadata={buildLifecycleMessageMetadata(
-            entry.projection,
-            entry.assistantMessage
-              ? props.messageMetadataById[entry.assistantMessage.id]
-              : undefined,
-            props.resolveModelLabel,
-            props.modeLabel,
-          )}
+          metadata={metadata}
           onArtifactOpen={props.onArtifactOpen}
           onReviewOpen={props.onReviewOpen}
           hookAudits={entry.projection.hookAudits}
@@ -420,14 +425,7 @@ function TurnWorkflowEntry({
             includeCurrentTurnReview={isCurrentTurn}
             projection={entry.projection}
             hookAudits={entry.projection.hookAudits}
-            metadata={buildLifecycleMessageMetadata(
-              entry.projection,
-              entry.assistantMessage
-                ? props.messageMetadataById[entry.assistantMessage.id]
-                : undefined,
-              props.resolveModelLabel,
-              props.modeLabel,
-            )}
+            metadata={metadata}
           />
         </div>
       ) : null}
@@ -479,7 +477,10 @@ function TerminalMessage(
 ) {
   const terminal = props.terminalViewModel;
   const completedTurnReview = useCompletedTurnReview(props.projection, null);
-  if (!terminal) return null;
+  const message = useMemo(
+    () => ({ id: terminal.id, role: "assistant" as const, content: terminal.content }),
+    [terminal.id, terminal.content],
+  );
 
   const openCanonicalTurnReview = () => {
     if (!completedTurnReview.turnId) return;
@@ -514,13 +515,7 @@ function TerminalMessage(
 
   return (
     <ChatMessage
-      resolveHydratedImageSource={props.resolveHydratedImageSource}
-      loadArtifactContent={props.loadArtifactContent}
-      message={{
-        id: terminal.id,
-        role: "assistant",
-        content: terminal.content,
-      }}
+      message={message}
       changedFilesSummary={
         props.projection.workspaceSnapshotState === "unavailable"
           ? undefined

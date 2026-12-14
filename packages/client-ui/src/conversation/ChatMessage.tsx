@@ -1,7 +1,7 @@
 import type { Message } from "@ai-sdk/react";
 import type { ArtifactOpenHandler } from "./artifactOpen.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { cn } from "../classnames.js";
 import { MessageContent } from "./chat-message/MessageContent.js";
 import { MessageActions } from "./chat-message/MessageActions.js";
@@ -30,7 +30,7 @@ export interface ChatMessageProps {
   historyStatus?: "revised" | "edited";
 }
 
-export function ChatMessage({
+export const ChatMessage = memo(function ChatMessage({
   message,
   metadata,
   onArtifactOpen,
@@ -156,7 +156,7 @@ export function ChatMessage({
       </div>
     </div>
   );
-}
+});
 
 export function readMessageImagePreviews(
   message: Message,

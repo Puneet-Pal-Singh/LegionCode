@@ -236,7 +236,7 @@ export function DesktopHostedConversation({
     retryHydration={controller.reload}
     messageMetadataById={{}}
     modeLabel={session.mode === "plan" ? "Plan" : session.mode === "build" ? "Build" : "Mode unavailable"}
-    resolveModelLabel={(modelId) => modelId}
+    resolveModelLabel={String}
     snapshots={{}}
     artifacts={{}}
     loadChangedFileDiff={unavailableArtifact}
