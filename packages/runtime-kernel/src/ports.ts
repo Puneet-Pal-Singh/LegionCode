@@ -27,21 +27,24 @@ import type {
 export type ContextCompactionMode = "automatic" | "manual";
 
 export interface ContextCompactionPort {
+  /** Return null when the current provider input cannot be made smaller safely. */
   compact(input: {
     run: Run;
     turn: Turn;
     context: RuntimeContext;
     mode: ContextCompactionMode;
+    overflow?: boolean;
     signal?: AbortSignal;
   }): Promise<{
     context: RuntimeContext;
     preservedContextReference: string;
     summary: string;
-  }>;
+  } | null>;
 }
 
 export interface ContextAssemblyPort {
   assemble(input: {
+    previousContext?: RuntimeContext;
     run: Run;
     turn: Turn;
     workspace: WorkspaceManifest | null;

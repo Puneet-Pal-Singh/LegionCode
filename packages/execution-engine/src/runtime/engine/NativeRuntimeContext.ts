@@ -12,6 +12,7 @@ import type { RunInput } from "../types.js";
 import { buildAgenticLoopSystemPrompt } from "./AgenticLoop.js";
 import {
   buildProviderContextMessages,
+  compactionMarker,
   estimateConversationTokens,
   estimateAttachmentTokens,
   summarizeConversationForCompaction,
@@ -26,8 +27,13 @@ export function createNativeContextAssembly(
   skillContextTokens = 0,
 ): ContextAssemblyPort {
   return {
-    assemble: async ({ toolResults }) => {
-      const messages = await readMessages(toolResults);
+    assemble: async ({ toolResults, previousContext }) => {
+      const compactedContext = previousContext?.metadata.compactedContext;
+      const retained = typeof compactedContext === "string" ? { compactedContext } : {};
+      const transcript = await readMessages(toolResults);
+      const messages = typeof compactedContext === "string"
+        ? buildProviderContextMessages({ messages: transcript, compactedContext })
+        : transcript;
       const repositoryText = JSON.stringify(input.repositoryContext ?? {});
       const conversationTokens = estimateConversationTokens(messages);
       // Preserve the cost of persistent reference material through compaction
@@ -53,6 +59,7 @@ export function createNativeContextAssembly(
         return {
           instructions: input.prompt,
           metadata: JsonRecordSchema.parse({
+            ...retained,
             repositoryContext: input.repositoryContext ?? {},
           }),
         };
@@ -100,6 +107,7 @@ export function createNativeContextAssembly(
       return {
         instructions: input.prompt,
         metadata: JsonRecordSchema.parse({
+          ...retained,
           repositoryContext: input.repositoryContext ?? {},
         }),
         budgetSnapshot: snapshot,
@@ -119,22 +127,35 @@ export function createNativeContextCompaction(
   }>,
 ): ContextCompactionPort {
   return {
-    compact: async ({ context, turn }) => {
+    compact: async ({ context, turn, overflow }) => {
       await readMessages();
       const taskContext = await readTaskContext();
+      const previous = context.metadata.compactedContext;
+      const current = buildProviderContextMessages({
+        ...taskContext,
+        compactedContext: typeof previous === "string" ? previous : null,
+      });
+      const tight =
+        overflow || (typeof previous === "string" && previous.startsWith("overflow:"));
+      const compactedContext = compactionMarker(taskContext, tight);
+      const compactedMessages = buildProviderContextMessages({
+        ...taskContext,
+        compactedContext,
+      });
+      const conversationTokens = estimateConversationTokens(compactedMessages);
+      const attachmentTokens = estimateAttachmentTokens(compactedMessages);
+      // Compare like-for-like projections even without a model window or when
+      // the last published snapshot measured a different provider request.
+      const previousTokens = estimateConversationTokens(current) + estimateAttachmentTokens(current);
+      if (conversationTokens + attachmentTokens >= previousTokens) {
+        return null;
+      }
       const summary = summarizeConversationForCompaction(
         taskContext.messages,
         input.prompt,
         taskContext.activeTaskStartIndex,
       );
       const budget = context.budgetSnapshot;
-      const compactedMessages = buildProviderContextMessages({
-        messages: taskContext.messages,
-        compactedContext: summary,
-        activeTaskStartIndex: taskContext.activeTaskStartIndex,
-      });
-      const conversationTokens = estimateConversationTokens(compactedMessages);
-      const attachmentTokens = estimateAttachmentTokens(compactedMessages);
       const compactedTokens =
         conversationTokens +
         attachmentTokens +
@@ -163,13 +184,13 @@ export function createNativeContextCompaction(
           instructions: context.instructions,
           metadata: JsonRecordSchema.parse({
             ...context.metadata,
-            compactedContext: summary,
+            compactedContext,
             compactedTurnId: turn.id,
           }),
           ...(compactedBudget ? { budgetSnapshot: compactedBudget } : {}),
           ...(context.usage ? { usage: context.usage } : {}),
         },
-        preservedContextReference: `context:${turn.id}:compacted`,
+        preservedContextReference: `context:${turn.id}:${compactedContext}`,
         summary,
       };
     },
