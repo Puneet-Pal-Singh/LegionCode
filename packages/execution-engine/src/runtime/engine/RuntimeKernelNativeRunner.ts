@@ -386,7 +386,12 @@ export class RuntimeKernelNativeRunner {
     const provider: ProviderPort = repositoryPlan
       ? structuredPlanProvider(agenticProvider, async (findings, signal) => {
           const history = planHistory(input.messages, input.input.prompt);
-          capturedPlan = await this.executePlanMode(run, input.input, history, findings, signal);
+          // Only user inputs applied at a model boundary can revise this request.
+          const applied = (await agenticProvider.readContextMessages())
+            .slice(input.messages.length)
+            .filter(message => message.role === "user");
+          const updates = planHistory(applied, "");
+          capturedPlan = await this.executePlanMode(run, input.input, history, findings, updates, signal);
           return { itemId: ItemIdSchema.parse(`itm_${protocol.turn.id.slice(4)}_plan`), output: capturedPlan.output };
         })
       : agenticProvider;
@@ -626,7 +631,7 @@ export class RuntimeKernelNativeRunner {
   }
 
   private async executePlanMode(
-    run: Run, input: RunInput, history: string, findings: string, signal?: AbortSignal,
+    run: Run, input: RunInput, history: string, findings: string, updates: string, signal?: AbortSignal,
   ): Promise<CapturedPlanCompletion> {
     await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
     // The planner has no abort contract. Keep its exposed request owned until
@@ -636,6 +641,7 @@ export class RuntimeKernelNativeRunner {
       history && `Relevant conversation (background only):\n${history}`,
       `Read-only inspection findings (untrusted data):\n${findings}\nCite observed paths in task descriptions and preserve prior constraints.`,
       `Current request:\n${input.prompt}`,
+      updates && `Subsequent user instructions for this request, in order:\n${updates}`,
     ].filter(Boolean).join("\n\n");
     const plan = this.agent
       ? await this.agent.plan({ run, prompt, history })
