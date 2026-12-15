@@ -71,7 +71,7 @@ export class DesktopBrowserController {
         warnOnMissingCookie: false,
       });
       if (!authenticated) {
-        return await beginOAuth(request, env, { desktopRequestId: requestId });
+        return renderDesktopBrowserError(401);
       }
       return renderDesktopBrowserConfirmation(requestId, {
         userId: authenticated.userId,
@@ -82,7 +82,7 @@ export class DesktopBrowserController {
     }
   }
 
-  static async switchAccount(request: Request, env: Env): Promise<Response> {
+  static async cancel(request: Request, env: Env): Promise<Response> {
     try {
       const form = await readDesktopForm(request);
       const requestId = form?.get("requestId");
@@ -90,7 +90,8 @@ export class DesktopBrowserController {
       if (typeof requestId !== "string" || !binding || !await hasValidDesktopBrowserRequest(env, requestId, binding)) {
         return renderDesktopBrowserError(400);
       }
-      return await beginOAuth(request, env, { desktopRequestId: requestId, selectAccount: true });
+      const callback = await desktopBrowserFailureCallback(env, requestId, binding, "access_denied");
+      return callback ? desktopBrowserRedirect(callback.href) : renderDesktopBrowserError(400);
     } catch {
       return renderDesktopBrowserError(503);
     }

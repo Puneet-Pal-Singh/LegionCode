@@ -52,9 +52,9 @@ export function renderDesktopBrowserConfirmation(
       <input type="hidden" name="expectedUserId" value="${escapeHtml(account.userId)}">
       <button type="submit">Continue as ${escapeHtml(account.login)}</button>
     </form>
-    <form method="post" action="/auth/desktop/github">
+    <form method="post" action="/auth/desktop/cancel">
       ${requestField}
-      <button class="secondary" type="submit">Use a different GitHub account</button>
+      <button class="secondary" type="submit">Cancel</button>
     </form>
   `, 200);
 }
