@@ -51,7 +51,18 @@ export async function listenForHostedAuth(
     }
     void redeem(code).then(
       () => {
-        send(response, 200, "Signed in. You can return to LegionCode.");
+        response.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+          "Referrer-Policy": "no-referrer",
+        });
+        response.end(`<!doctype html><html lang="en"><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1"><title>Signed in · LegionCode</title>
+          <style>body{display:grid;place-items:center;height:100vh;margin:0;background:#101010;color:#aaa;
+          font:14px system-ui;text-align:center}h1{color:white;font-size:18px;font-weight:500}
+          span{color:#49bd98}a{color:#eee;text-underline-offset:4px}strong{font-size:20px}</style>
+          <main><strong>LegionCode</strong><h1><span>✓</span> You’re signed in</h1>
+          <p>You can close this tab.</p><a href="legioncode://open">Open LegionCode</a></main></html>`);
         settle("signed-in");
       },
       () => {

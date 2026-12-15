@@ -164,6 +164,13 @@ function requestFolder(path?: string) {
   owner?.webContents.send(WORKSPACE_OPEN_REQUESTED_CHANNEL);
 }
 
+app.on("open-url", (event, url) => {
+  if (url !== "legioncode://open") return;
+  event.preventDefault();
+  const main = BrowserWindow.getAllWindows().find(win => expectedRendererUrls.has(win.webContents.id));
+  main?.show();
+  main?.focus();
+});
 app.on("open-file", (event, path) => {
   event.preventDefault();
   requestFolder(path);
@@ -285,6 +292,9 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
   if (!hostedAccount || isQuitting || shutdownPromise) throw new Error("Hosted account is unavailable");
   const parent = BrowserWindow.fromWebContents(event.sender);
   if (!parent) throw new Error("Desktop window is unavailable");
+  if (command.operation === "cancel-login" || command.operation === "reopen-login") {
+    return hostedAccount.browserAction(command.operation);
+  }
   if (openingProfile) return openingProfile;
   const controller = hostedAccount;
   const operation = async (): Promise<HostedAccountSnapshot> => {

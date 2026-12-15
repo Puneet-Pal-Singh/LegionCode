@@ -17,6 +17,7 @@ import { sealUnsignedMacApp } from "./scripts/unsigned-mac-app.mjs";
 const config: Configuration = {
   appId: "dev.legioncode.desktop",
   productName: "LegionCode Desktop",
+  protocols: [{ name: "Open LegionCode", schemes: ["legioncode"] }],
   asar: true,
   beforePack: async (context) => {
     try {

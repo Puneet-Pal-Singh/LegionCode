@@ -19,6 +19,14 @@ export class DesktopHostedAccount {
   private disconnection: Promise<HostedAccountSnapshot> | null = null;
   private readonly pending = new Set<Promise<unknown>>();
   private closing = false;
+  private browser?: AbortController;
+  private reopen: (() => Promise<void>) | null = null;
+
+  async browserAction(action: "cancel-login" | "reopen-login") {
+    if (action === "cancel-login") this.browser?.abort();
+    else await this.reopen?.();
+    return this.snapshot;
+  }
 
   constructor() {
     this.session = session.fromPartition(partition);
@@ -165,7 +173,13 @@ export class DesktopHostedAccount {
         });
         if (!response.ok) throw new Error("Could not remove connection");
       } else {
-        await signInThroughBrowser({ window: parent, brainOrigin: BRAIN, hostedSession: this.session, intent, provider, owner });
+        this.browser = new AbortController();
+        const completed = await signInThroughBrowser({
+          window: parent, brainOrigin: BRAIN, hostedSession: this.session, intent, provider, owner,
+          signal: this.browser.signal, onReady: reopen => { this.reopen = reopen; },
+        });
+        this.browser = undefined;
+        if (!completed && intent === "login") return this.publish("signed_out");
       }
       return await this.readSession(generation);
     } catch {
@@ -214,6 +228,7 @@ export class DesktopHostedAccount {
 
   async close(): Promise<void> {
     this.closing = true;
+    this.browser?.abort();
     ++this.generation;
     await this.connection;
     await this.disconnection;

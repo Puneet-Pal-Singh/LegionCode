@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
+import { BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
 import { useDesktopHostedAccount, type DesktopHostedAccountControls } from "./useDesktopHostedAccount";
@@ -12,15 +12,20 @@ const DesktopHostedWorkspace = lazy(async () => ({
 export function DesktopHost() {
   const account = useDesktopHostedAccount();
   const { snapshot, busy, refresh, perform, error } = account;
+  const [provider, setProvider] = useState<"github" | "google" | null>(null);
+  if (provider) return <BrowserSignIn provider={provider}
+    reopen={() => void window.desktop.hostedAccount({ operation: "reopen-login" })}
+    back={() => void window.desktop.hostedAccount({ operation: "cancel-login" })} />;
   if (!snapshot && busy) return <ClientShellLoading label="Checking account" />;
   if (snapshot?.state === "sign_out_failed") return <main className="lc-welcome"><section>
     <p>Couldn’t confirm sign-out. Reconnect and try again.</p>
     <button onClick={() => void perform("disconnect")}>Retry sign-out</button>
   </section></main>;
   if (!snapshot?.account || !["signed_in", "offline"].includes(snapshot.state)) {
-    return <Welcome desktop busy={busy} error={error ?? (snapshot?.state === "unavailable"
-      ? "First sign-in needs an internet connection. Check your network and try again." : null)}
-      retry={() => void refresh()} login={provider => void perform(provider === "github" ? "connect" : "google")} />;
+    return <Welcome desktop busy={busy} error={error} retry={() => void refresh()} login={choice => {
+      setProvider(choice);
+      void perform(choice === "github" ? "connect" : "google").finally(() => setProvider(null));
+    }} />;
   }
   return <SignedIn key={snapshot.account.id} account={account} />;
 }
