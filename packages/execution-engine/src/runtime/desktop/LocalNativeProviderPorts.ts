@@ -15,7 +15,7 @@ import {
   createNativeContextAssembly,
   createNativeContextCompaction,
 } from "../engine/NativeRuntimeContext.js";
-import { getAgenticLoopMaxSteps } from "../engine/RunAgenticLoopPolicy.js";
+import { resolveExecutionBudget } from "../engine/NativeProviderStepBudget.js";
 import { getCodingCoreToolRegistry } from "../tools/CodingToolRegistry.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
@@ -39,7 +39,7 @@ export function createLocalNativeProviderPorts(options: {
   >;
 }): Pick<
   RuntimeKernelDependencies,
-  "provider" | "contextAssembly" | "contextCompaction"
+  "provider" | "maxToolCalls" | "contextAssembly" | "contextCompaction"
 > & {
   readonly toolTracker: NativeProviderToolTracker;
 } {
@@ -87,6 +87,10 @@ export function createLocalNativeProviderPorts(options: {
       messages: [{ role: "user", content: skills }, ...request.messages],
     }),
   } : options.gateway;
+  const executionBudget = resolveExecutionBudget(
+    options.metadata,
+    options.execution ? "build" : "inspect",
+  );
   const provider = new KernelAgenticProvider({
     runId: admission.run.id,
     conversationId: admission.run.threadId,
@@ -97,10 +101,11 @@ export function createLocalNativeProviderPorts(options: {
     llmGateway: gateway,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
-    maxSteps: getAgenticLoopMaxSteps(options.metadata),
+    ...executionBudget,
   });
   return {
     provider,
+    maxToolCalls: executionBudget.maxToolCalls,
     toolTracker: provider,
     contextAssembly: createNativeContextAssembly(
       input,

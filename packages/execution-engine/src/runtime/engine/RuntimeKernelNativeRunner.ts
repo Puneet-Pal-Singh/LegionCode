@@ -78,10 +78,9 @@ import {
 } from "../cost/index.js";
 import {
   buildAgenticLoopFinalMessage,
-  getAgenticLoopMaxSteps,
   recordAgenticLoopMetadata,
 } from "./RunAgenticLoopPolicy.js";
-import { getNativeToolCallSafetyLimit } from "./NativeProviderStepBudget.js";
+import { resolveExecutionBudget } from "./NativeProviderStepBudget.js";
 import { createRunManifest, ensureManifestMatch } from "./RunManifestPolicy.js";
 import {
   createStreamResponse,
@@ -359,8 +358,10 @@ export class RuntimeKernelNativeRunner {
       originalPromptId: input.originalPromptId,
       workspace: input.workspace,
     });
-    const maxSteps = getAgenticLoopMaxSteps(input.input.metadata);
-    const agenticProvider = planMode ? null : new KernelAgenticProvider({
+    const executionBudget = planMode ? undefined : resolveExecutionBudget(
+      input.input.metadata, input.workspace ? "build" : "answer",
+    );
+    const agenticProvider = !executionBudget ? null : new KernelAgenticProvider({
       runId: run.id, conversationId: run.sessionId, agentType: run.agentType,
       workspaceHints: run.metadata,
       input: input.input,
@@ -374,7 +375,7 @@ export class RuntimeKernelNativeRunner {
         completed: this.recordModelStepCompleted.bind(this),
       },
       isRunCancelled: this.isRunCancelled.bind(this),
-      maxSteps,
+      ...executionBudget,
       rootPromptId: input.originalPromptId,
     });
     let capturedPlan: CapturedPlanCompletion | null = null;
@@ -445,7 +446,7 @@ export class RuntimeKernelNativeRunner {
       }),
       hooks: planMode ? undefined : input.hookOrchestration,
       producerId: "runtime-kernel-native",
-      maxToolCalls: getNativeToolCallSafetyLimit(maxSteps),
+      maxToolCalls: executionBudget?.maxToolCalls,
       clock: { now },
       signal: this.activeTurn?.abortController.signal,
     });

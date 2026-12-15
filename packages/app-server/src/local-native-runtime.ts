@@ -367,14 +367,13 @@ export function createLocalNativeRuntime(
             messages,
             skillContext: context,
             gateway,
-            ...(modelSnapshot.contextWindow !== undefined || configuration.reasoningEffort !== undefined ? {
-              metadata: {
-                ...(modelSnapshot.contextWindow !== undefined
-                  ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
-                ...(configuration.reasoningEffort !== undefined
-                  ? { reasoningEffort: configuration.reasoningEffort } : {}),
-              },
-            } : {}),
+            metadata: {
+              modelCapabilities: modelSnapshot.capabilities,
+              ...(modelSnapshot.contextWindow !== undefined
+                ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
+              ...(configuration.reasoningEffort !== undefined
+                ? { reasoningEffort: configuration.reasoningEffort } : {}),
+            },
             signal,
             execution,
           });
