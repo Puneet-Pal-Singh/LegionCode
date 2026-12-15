@@ -1,7 +1,8 @@
 import { ArrowUpRight, Monitor, Cloud } from "lucide-react";
 import type { ReactNode } from "react";
 import type { SignInProvider } from "@repo/shared-types";
-import { SiGithub, SiGoogle } from "react-icons/si";
+import { FcGoogle } from "react-icons/fc";
+import { SiGithub } from "react-icons/si";
 
 function Download() {
   return <a className="sign-in__policy" href="https://github.com/Puneet-Pal-Singh/LegionCode/releases" target="_blank" rel="noreferrer">
@@ -40,7 +41,7 @@ export function Welcome({ desktop, busy, error, retry, login }: {
               Continue with GitHub
             </button>
             <button type="button" className="sign-in__provider" disabled={busy} onClick={() => login("google")}>
-              <SiGoogle size={20} aria-hidden="true" />
+              <FcGoogle size={20} aria-hidden="true" />
               Continue with Google
             </button>
             {busy && <p className="sign-in__help" role="status">Waiting for sign-in…</p>}

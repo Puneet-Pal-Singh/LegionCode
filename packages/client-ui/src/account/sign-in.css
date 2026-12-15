@@ -61,26 +61,26 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 9px;
   width: 100%;
-  min-height: 46px;
-  border: 1px solid #e4e4e7;
+  min-height: 42px;
+  border: 1px solid #363636;
   border-radius: 8px;
-  padding: 10px 16px;
-  background: #fafafa;
-  color: #101011;
+  padding: 9px 16px;
+  background: #212121;
+  color: #f4f4f5;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 22px;
   cursor: pointer;
 }
 
 .sign-in__provider:hover {
-  background: #ffffff;
+  background: #2c2c2c;
 }
 
 .sign-in__provider:active {
-  background: #e4e4e7;
+  background: #191919;
 }
 
 .sign-in__provider:focus-visible {
@@ -90,8 +90,8 @@
 
 .sign-in__provider svg {
   flex-shrink: 0;
-  width: 20px;
-  height: 20px;
+  width: 17px;
+  height: 17px;
 }
 
 .sign-in__help {
