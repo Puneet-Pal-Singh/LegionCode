@@ -1,10 +1,5 @@
-/**
- * GitHub Authentication Context
- *
- * Manages authentication state and provides GitHub session information
- * throughout the React application.
- */
-
+import { ProviderStore } from "../services/provider/ProviderStore";
+import { bindHostedAccount } from "../services/api/appServerClient";
 import React, {
   createContext,
   useContext,
@@ -40,6 +35,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     promise: Promise<void>;
   } | null>(null);
   const authGenerationRef = useRef(0);
+  const identity = useRef<string | null | undefined>(undefined);
+  const channel = useRef<BroadcastChannel | null>(null);
+
+  const clearAccount = useCallback(() => {
+    authGenerationRef.current += 1;
+    checkSessionInFlightRef.current = null;
+    setIsLoading(true);
+    setIsAuthenticated(false);
+    setUser(null);
+    ProviderStore.getInstance().reset();
+    window.location.replace(window.location.pathname);
+  }, []);
 
   const checkSession = useCallback(async () => {
     if (checkSessionInFlightRef.current) {
@@ -51,13 +58,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const session = await GitHubService.getSession();
         if (generation !== authGenerationRef.current) return;
+        const next = session.user?.id ?? null;
+        if (identity.current && identity.current !== next) {
+          clearAccount();
+          return;
+        }
+        if (next) bindHostedAccount(next);
+        if (identity.current === undefined) channel.current?.postMessage("revalidate");
+        identity.current = next;
         setIsAuthenticated(session.authenticated);
         setUser(session.authenticated ? session.user : null);
         setSessionCheckError(null);
         setHasVerifiedSession(true);
       } catch (error) {
         if (generation !== authGenerationRef.current) return;
-        console.error("Session check failed:", error);
+        if (identity.current) ProviderStore.getInstance().reset();
         setSessionCheckError(
           error instanceof Error ? error.message : "Session check unavailable",
         );
@@ -70,15 +85,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
     checkSessionInFlightRef.current = { token, promise: request };
     return request;
-  }, []);
+  }, [clearAccount]);
 
   useEffect(() => {
-    const result = GitHubService.handleOAuthCallback();
-    if (result.success && import.meta.env.MODE === "development") {
-      console.log("[auth] OAuth callback handled successfully");
+    GitHubService.handleOAuthCallback();
+    const refresh = () => { void checkSession(); };
+    if (typeof BroadcastChannel !== "undefined") {
+      channel.current = new BroadcastChannel("legioncode-account");
+      channel.current.onmessage = refresh;
     }
-
-    void checkSession();
+    const timer = window.setInterval(refresh, 120000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    window.addEventListener("online", refresh);
+    refresh();
+    return () => {
+      channel.current?.close();
+      channel.current = null;
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      window.removeEventListener("online", refresh);
+    };
   }, [checkSession]);
 
   const login = useCallback((reauthorize = false) => {
@@ -90,20 +118,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    try {
-      await GitHubService.logout();
-      authGenerationRef.current += 1;
-      checkSessionInFlightRef.current = null;
-      setIsAuthenticated(false);
-      setUser(null);
-      setHasVerifiedSession(true);
-      setSessionCheckError(null);
-      setIsLoading(false);
-    } catch (error) {
-      console.error("Logout failed:", error);
-      throw error;
-    }
-  }, []);
+    await GitHubService.logout();
+    channel.current?.postMessage("revalidate");
+    clearAccount();
+  }, [clearAccount]);
 
   const refreshSession = useCallback(async () => {
     await checkSession();

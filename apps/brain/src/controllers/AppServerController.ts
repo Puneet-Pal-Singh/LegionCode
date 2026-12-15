@@ -135,6 +135,11 @@ export const AppServerController = {
           protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
           ok: false, error: { code: "unauthorized", message: "Unauthorized", ...threadInputAuthFailureDetails(parsed.data.method, 401), ...turnAuthFailureDetails(parsed.data.method, 401) },
         });
+        const expectedOwner = request.headers.get("X-LegionCode-Account");
+        if (expectedOwner !== null && expectedOwner !== auth.userId) return json(env, request, 403, {
+          protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
+          ok: false, error: { code: "forbidden", message: "Account changed. Refresh the page." },
+        });
         if (!auth.cloudAccess) return json(env, request, 403, {
           protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
           ok: false, error: { code: "forbidden", message: "Cloud invitation required" },
