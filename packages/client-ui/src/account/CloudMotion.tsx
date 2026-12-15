@@ -6,7 +6,7 @@ const scenes = ["Pixel drift", "Wire waves", "Particle bloom", "Orbit"];
 
 export function CloudMotion() {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [mode, setMode] = useState(0);
+  const [mode, setMode] = useState(scenes.indexOf("Particle bloom"));
   const [playing, setPlaying] = useState(() => !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const elapsed = useRef(0);
   const render = useRef<ReturnType<typeof cloudRenderer> | null>(null);
