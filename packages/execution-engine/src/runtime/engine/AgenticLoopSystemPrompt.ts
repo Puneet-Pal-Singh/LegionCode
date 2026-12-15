@@ -6,7 +6,7 @@ import {
 } from "../tools/CodingToolRegistry.js";
 
 type PromptInput =
-  | { finalSynthesisOnly: true }
+  | { finalSynthesisOnly: true; tools: Readonly<Record<string, never>> }
   | {
       finalSynthesisOnly: false;
       tools: Readonly<Record<string, CoreTool>>;

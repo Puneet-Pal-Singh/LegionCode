@@ -24,6 +24,7 @@ import {
   type PermissionPolicy,
 } from "@repo/permission-policy";
 import {
+  isExecutionLimitCode,
   PermissionProfileIdSchema,
   LocalTurnConfigurationSchema,
   TurnAdmissionSchema,
@@ -332,7 +333,7 @@ export function createLocalNativeRuntime(
             manifestGitClosureUnknown = true;
             throw error;
           }
-          const messages = await readConversation(
+          const { messages, settledCallIds } = await readConversation(
             options.persistence,
             admission,
             signal,
@@ -366,16 +367,16 @@ export function createLocalNativeRuntime(
           const provider = createLocalNativeProviderPorts({
             admission,
             messages,
+            settledCallIds,
             skillContext: context,
             gateway,
-            ...(modelSnapshot.contextWindow !== undefined || configuration.reasoningEffort !== undefined ? {
-              metadata: {
-                ...(modelSnapshot.contextWindow !== undefined
-                  ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
-                ...(configuration.reasoningEffort !== undefined
-                  ? { reasoningEffort: configuration.reasoningEffort } : {}),
-              },
-            } : {}),
+            metadata: {
+              modelCapabilities: modelSnapshot.capabilities,
+              ...(modelSnapshot.contextWindow !== undefined
+                ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
+              ...(configuration.reasoningEffort !== undefined
+                ? { reasoningEffort: configuration.reasoningEffort } : {}),
+            },
             signal,
             execution,
           });
@@ -687,7 +688,8 @@ async function readConversation(
   current: TurnAdmission,
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
-): Promise<NativeMessages> {
+): Promise<{ messages: NativeMessages; settledCallIds: string[] }> {
+  let settledCallIds: string[] = [];
   let messages: NativeMessages = [];
   const history = await contextAdmissions(persistence.turnAdmissions,
     { id: current.run.threadId, workspaceId: current.run.workspaceId }, () => signal.throwIfAborted(), current);
@@ -715,6 +717,16 @@ async function readConversation(
     if (events.some((event) => event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
         event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId))
       throw new Error("Native history lifecycle crosses canonical admission scope");
+    // Carry only identities across consecutive limited turns, never raw tool outputs.
+    const limited = events.some(event => event.type === "turn.failed" &&
+      isExecutionLimitCode(event.payload.outcome.failure.code));
+    if (limited) {
+      for (const event of events) {
+        if (event.type === "tool_call.completed") settledCallIds.push(event.toolCallId);
+      }
+    } else {
+      settledCallIds = [];
+    }
     const nativeInputOwner = admission.run.harnessSelection?.selection == null &&
       admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
     const inputs = nativeInputOwner ? await persistence.threadInputs?.listAcceptedForTurn({ sessionId: admission.run.threadId,
@@ -739,7 +751,7 @@ async function readConversation(
       }
     }
   }
-  return messages;
+  return { messages, settledCallIds };
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,

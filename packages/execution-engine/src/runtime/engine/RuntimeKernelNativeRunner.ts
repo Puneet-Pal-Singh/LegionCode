@@ -6,6 +6,8 @@ import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import type { CoreMessage } from "ai";
 import { createNativeContextPorts } from "./NativeRuntimeContext.js";
 import {
+  isExecutionLimitCode,
+  toPublicProtocolError,
   JsonRecordSchema,
   ItemIdSchema,
   PermissionProfileIdSchema,
@@ -77,10 +79,9 @@ import {
 } from "../cost/index.js";
 import {
   buildAgenticLoopFinalMessage,
-  getAgenticLoopMaxSteps,
   recordAgenticLoopMetadata,
 } from "./RunAgenticLoopPolicy.js";
-import { getNativeToolCallSafetyLimit } from "./NativeProviderStepBudget.js";
+import { resolveExecutionBudget } from "./NativeProviderStepBudget.js";
 import { createRunManifest, ensureManifestMatch } from "./RunManifestPolicy.js";
 import {
   createStreamResponse,
@@ -363,7 +364,10 @@ export class RuntimeKernelNativeRunner {
       originalPromptId: input.originalPromptId,
       workspace: input.workspace,
     });
-    const maxSteps = getAgenticLoopMaxSteps(input.input.metadata);
+    const executionBudget = resolveExecutionBudget(
+      input.input.metadata,
+      !input.workspace ? "answer" : repositoryPlan ? "inspect" : "build",
+    );
     const agenticProvider = new KernelAgenticProvider({
       runId: run.id, conversationId: run.sessionId, agentType: run.agentType,
       workspaceHints: run.metadata,
@@ -378,7 +382,7 @@ export class RuntimeKernelNativeRunner {
         completed: this.recordModelStepCompleted.bind(this),
       },
       isRunCancelled: this.isRunCancelled.bind(this),
-      maxSteps,
+      ...executionBudget,
       rootPromptId: input.originalPromptId,
     });
     let capturedPlan: CapturedPlanCompletion | null = null;
@@ -419,7 +423,7 @@ export class RuntimeKernelNativeRunner {
           })
         : undefined,
       ...(planMode ? { artifactCapture: "omitted_read_only" as const } : {}),
-      ...createNativeContextPorts(input.input, agenticProvider, runtimeTools, {
+      ...createNativeContextPorts(input.input, agenticProvider, agenticProvider.requestTools, {
         workspaceHints: run.metadata,
       }),
       provider,
@@ -445,14 +449,16 @@ export class RuntimeKernelNativeRunner {
       }),
       hooks: planMode ? undefined : input.hookOrchestration,
       producerId: "runtime-kernel-native",
-      maxToolCalls: getNativeToolCallSafetyLimit(maxSteps),
+      maxToolCalls: executionBudget.maxToolCalls,
       clock: { now },
       signal: this.activeTurn?.abortController.signal,
     });
     this.resolveActiveKernel(protocol.turn.id, kernel);
-    const result = await this.startKernelTurn(kernel, protocol, run, repositoryPlan ? undefined : agenticProvider);
+    const result = await this.startKernelTurn(kernel, protocol, run, agenticProvider, repositoryPlan);
     const interrupted = this.interruptedTurns.delete(protocol.turn.id);
     if (repositoryPlan) {
+      if (interrupted) agenticProvider.recordCancelled();
+      recordAgenticLoopMetadata(run, agenticProvider.buildResult());
       return await finalizeCanonicalPlanTurn({
         run, deps: this.getRunCompletionDependencies(),
         canonicalPlanCompletion: {
@@ -468,11 +474,10 @@ export class RuntimeKernelNativeRunner {
       return result;
     }
     if (await this.isRunCancelled()) {
-      agenticProvider?.recordCancelled();
-      if (agenticProvider) recordAgenticLoopMetadata(run, agenticProvider.buildResult());
+      agenticProvider.recordCancelled();
+      recordAgenticLoopMetadata(run, agenticProvider.buildResult());
       return createStreamResponse("");
     }
-    if (!agenticProvider) throw new Error("Native build provider is unavailable");
     const finalMessage = buildAgenticLoopFinalMessage(agenticProvider.buildResult());
     recordAgenticLoopMetadata(run, agenticProvider.buildResult());
     const modelParts =
@@ -654,7 +659,8 @@ export class RuntimeKernelNativeRunner {
       runAttemptId: RunAttemptId;
     },
     run: Run,
-    provider?: KernelAgenticProvider,
+    provider: KernelAgenticProvider,
+    repositoryPlan: boolean,
   ) {
     try {
       const activeTurn = this.activeTurn;
@@ -700,15 +706,18 @@ export class RuntimeKernelNativeRunner {
           ),
         );
         await kernel.interruptTurn(protocol.turn.id, "Run cancelled by user.");
-        provider?.recordCancelled();
-        if (provider) recordAgenticLoopMetadata(run, provider.buildResult());
+        provider.recordCancelled();
+        if (!repositoryPlan) recordAgenticLoopMetadata(run, provider.buildResult());
         return createStreamResponse("");
       }
-      if (!provider) return createStreamResponse("");
-      provider?.recordTerminalError(error);
-      if (provider) recordAgenticLoopMetadata(run, provider.buildResult());
-      const terminalState = resolveNativeKernelTerminalState(error);
-      const message = buildNativeKernelTerminalMessage(error, terminalState);
+      provider.recordTerminalError(error);
+      // Plan projects the canonical terminal exactly once in finalizeCanonicalPlanTurn.
+      if (repositoryPlan) return createStreamResponse("");
+      recordAgenticLoopMetadata(run, provider.buildResult());
+      const limit = error instanceof RuntimeKernelError && isExecutionLimitCode(error.code)
+        ? toPublicProtocolError(error) : undefined;
+      const terminalState = limit ? RUN_TERMINAL_STATES.FAILED_RUNTIME : resolveNativeKernelTerminalState(error);
+      const message = limit?.message ?? buildNativeKernelTerminalMessage(error, terminalState);
       console.error(
         formatRuntimeDiagnosticLogLine("runtime-kernel/native", "turn-failed", {
           runId: run.id,
@@ -722,7 +731,7 @@ export class RuntimeKernelNativeRunner {
       await finalizeRunWithAssistantMessage({
         run,
         runtimeFinal: createRuntimeFinalText(message),
-        metadata: { terminalState },
+        metadata: { terminalState, ...(limit ? { code: limit.code, retryable: false } : {}) },
         deps: this.getRunCompletionDependencies(),
       });
       // The lifecycle terminal is the canonical failed-turn renderer. Do not
