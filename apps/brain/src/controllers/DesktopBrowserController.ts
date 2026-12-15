@@ -19,7 +19,6 @@ import {
   renderDesktopBrowserError,
 } from "../services/auth/DesktopBrowserPage";
 import { beginGitHubOAuth } from "../services/auth/GitHubOAuthLogin";
-import { hasPrivateAlphaAccess } from "../services/auth/PrivateAlphaAccessPolicy";
 import type { Env } from "../types/ai";
 
 export class DesktopBrowserController {
@@ -60,9 +59,6 @@ export class DesktopBrowserController {
       if (!authenticated) {
         return await beginGitHubOAuth(request, env, { desktopRequestId: requestId });
       }
-      if (!hasPrivateAlphaAccess(authenticated.session.login, env, { requestUrl: request.url })) {
-        return renderDesktopBrowserError(403);
-      }
       return renderDesktopBrowserConfirmation(requestId, {
         userId: authenticated.userId,
         login: authenticated.session.login,
@@ -100,9 +96,6 @@ export class DesktopBrowserController {
       });
       if (!authenticated || authenticated.userId !== expectedUserId) {
         return renderDesktopBrowserError(400);
-      }
-      if (!hasPrivateAlphaAccess(authenticated.session.login, env, { requestUrl: request.url })) {
-        return renderDesktopBrowserError(403);
       }
 
       const callback = await finishDesktopBrowserHandoff(env, request, requestId, binding);

@@ -47,5 +47,6 @@ export interface IdentitySessionRepository {
     userId: string,
     now: string,
   ): Promise<IdentitySessionRecord | null>;
+  hasCloudInvitation?(userId: string, logins: string[]): Promise<boolean>;
   revokeSession(sessionHash: string, now: string): Promise<void>;
 }

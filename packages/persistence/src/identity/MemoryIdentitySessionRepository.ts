@@ -59,6 +59,16 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
     return sessions[0]?.record ?? null;
   }
 
+  private readonly invitations = new Map<string, string>();
+
+  async hasCloudInvitation(userId: string, logins: string[]): Promise<boolean> {
+    const login = this.users.get(userId)?.login.toLowerCase();
+    if (login && logins.includes(login) && !this.invitations.has(login)) {
+      this.invitations.set(login, userId);
+    }
+    return logins.some((name) => this.invitations.get(name) === userId);
+  }
+
   async revokeSession(sessionHash: string, now: string): Promise<void> {
     const session = this.sessions.get(sessionHash);
     if (session) {

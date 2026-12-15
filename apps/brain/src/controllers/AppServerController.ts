@@ -135,6 +135,10 @@ export const AppServerController = {
           protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
           ok: false, error: { code: "unauthorized", message: "Unauthorized", ...threadInputAuthFailureDetails(parsed.data.method, 401), ...turnAuthFailureDetails(parsed.data.method, 401) },
         });
+        if (!auth.cloudAccess) return json(env, request, 403, {
+          protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
+          ok: false, error: { code: "forbidden", message: "Cloud invitation required" },
+        });
         harnessOperations = composeHostedHarnessOperations(request, env, auth.userId, environmentId);
         hostedProviderCredentialService = composeHostedProviderCredentials(request, env, auth.userId);
         hostedProviderPreferenceService = composeHostedProviderPreferences(request, env, auth.userId);

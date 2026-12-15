@@ -141,6 +141,24 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
     return mapSessionRow(row);
   }
 
+  async hasCloudInvitation(userId: string, logins: string[]): Promise<boolean> {
+    // Only a provider-verified GitHub binding can claim an invitation. A
+    // rename, unlink or subsequent reuse of the name cannot move it.
+    const claim = await this.client.query(
+      `INSERT INTO cloud_invitations (login, github_subject, user_id)
+       SELECT lower(provider_login), provider_account_id, user_id FROM accounts
+       WHERE provider = 'github' AND user_id = $1 AND lower(provider_login) = ANY($2::text[])
+       ON CONFLICT DO NOTHING`,
+      [userId, logins],
+    );
+    if (claim.rowCount) return true;
+    const grant = await this.client.query(
+      "SELECT 1 FROM cloud_invitations WHERE user_id = $1 AND login = ANY($2::text[])",
+      [userId, logins],
+    );
+    return grant.rowCount > 0;
+  }
+
   async revokeSession(sessionHash: string, now: string): Promise<void> {
     await this.client.query(
       `
