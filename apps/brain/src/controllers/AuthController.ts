@@ -31,7 +31,6 @@ import { errorResponse, jsonResponse } from "../http/response";
 import { getCorsHeaders } from "../lib/cors";
 import {
   getPrivateAlphaWaitlistUrl,
-  hasPrivateAlphaAccess,
 } from "../services/auth/PrivateAlphaAccessPolicy";
 import {
   GITHUB_OAUTH_TTL_SECONDS,
@@ -171,22 +170,6 @@ export class AuthController {
       // Fetch user details
       console.log("[auth/callback] fetching user details");
       const user = await fetchGitHubUser(tokenResponse.access_token);
-      if (!hasPrivateAlphaAccess(user.login, env, { requestUrl: request.url })) {
-        console.warn("[auth/callback] private-alpha access denied");
-        if (desktopRequestId !== undefined) {
-          const response = renderDesktopBrowserError(403);
-          response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
-          return response;
-        }
-        return new Response(null, {
-          status: 302,
-          headers: {
-            Location: getPrivateAlphaWaitlistUrl(env),
-            "Set-Cookie": githubOAuthVerifierCookie(""),
-            ...getCorsHeaders(request, env),
-          },
-        });
-      }
       const commitIdentityDefaults =
         await resolveGitHubProfileIdentityFromOAuth(
           tokenResponse.access_token,
@@ -253,6 +236,8 @@ export class AuthController {
         authenticated: true,
         user: {
           id: session.userId,
+          cloudAccess: authenticatedSession.cloudAccess,
+          waitlistUrl: getPrivateAlphaWaitlistUrl(env),
           login: session.login,
           avatar: session.avatar,
           email: session.email,

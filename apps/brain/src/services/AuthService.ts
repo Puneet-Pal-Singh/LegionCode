@@ -26,6 +26,7 @@ import {
 } from "@legioncode/github-bridge";
 import type { GitCommitIdentityState } from "@repo/shared-types";
 import { DependencyError } from "../domain/errors";
+import { hasCloudAccess } from "./auth/PrivateAlphaAccessPolicy";
 import type { Env } from "../types/ai";
 import { withWorkspaceRepository } from "./workspaces/WorkspacePersistenceFactory";
 
@@ -182,7 +183,7 @@ export async function getAuthenticatedUserSession(
   request: Request,
   env: Env,
   options: { warnOnMissingCookie?: boolean } = {},
-): Promise<{ userId: string; session: UserSessionRecord } | null> {
+): Promise<{ userId: string; session: UserSessionRecord; cloudAccess: boolean } | null> {
   const sessionToken = extractSessionToken(request);
   if (!sessionToken) {
     if (options.warnOnMissingCookie ?? true) {
@@ -197,7 +198,12 @@ export async function getAuthenticatedUserSession(
     return null;
   }
 
-  return { userId: session.userId, session };
+  const cloudAccess = await hasCloudAccess(request, env, (logins) =>
+    withIdentitySessionRepository(env, async (repository) =>
+      await repository.hasCloudInvitation?.(session.userId, logins) ?? false,
+    ),
+  );
+  return { userId: session.userId, session, cloudAccess };
 }
 
 export async function getUserSessionByUserId(
