@@ -1,10 +1,10 @@
-import { Github, ArrowUpRight, Monitor, Cloud } from "lucide-react";
+import { ArrowUpRight, Monitor, Cloud } from "lucide-react";
 import type { ReactNode } from "react";
 import type { SignInProvider } from "@repo/shared-types";
-import { LegionCodeMark } from "../LegionCodeMark.js";
+import { SiGithub, SiGoogle } from "react-icons/si";
 
 function Download() {
-  return <a href="https://github.com/Puneet-Pal-Singh/LegionCode/releases" target="_blank" rel="noreferrer">
+  return <a className="sign-in__policy" href="https://github.com/Puneet-Pal-Singh/LegionCode/releases" target="_blank" rel="noreferrer">
     Download Desktop <ArrowUpRight size={14} /></a>;
 }
 
@@ -15,24 +15,76 @@ export function Welcome({ desktop, busy, error, retry, login }: {
   retry: () => void;
   login: (provider: SignInProvider) => void;
 }) {
-  return <main className="lc-welcome">
-    <section aria-labelledby="welcome-heading">
-      <LegionCodeMark className="lc-welcome-mark" />
-      <h1 id="welcome-heading">Welcome to LegionCode</h1>
-      <p>{desktop ? "Sign in once on this device. Local development is free, with no card or cloud invitation required."
-        : "Sign in to manage your account and work in LegionCode Cloud. Cloud access is by invitation."}</p>
-      <div className="lc-welcome-actions">
-        <button disabled={busy} onClick={() => login("github")}><Github size={19} />Continue with GitHub</button>
-        <button disabled={busy} onClick={() => login("google")}><b aria-hidden="true">G</b>Continue with Google</button>
+  return (
+    <main className="sign-in">
+      <div className="sign-in__layout">
+        <div className="sign-in__entry">
+          <div className="sign-in__wordmark" role="img" aria-label="LegionCode">
+            <span aria-hidden="true">
+              Legion<span className="sign-in__wordmark-muted">Code</span>
+            </span>
+          </div>
+
+          <section className="sign-in__content" aria-labelledby="sign-in-title">
+            <h1 id="sign-in-title" className="sign-in__title">
+              {desktop ? "Welcome to LegionCode" : "Sign in to LegionCode"}
+            </h1>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => login("github")}
+              className="sign-in__provider"
+            >
+              <SiGithub size={20} aria-hidden="true" />
+              Continue with GitHub
+            </button>
+            <button type="button" className="sign-in__provider" disabled={busy} onClick={() => login("google")}>
+              <SiGoogle size={20} aria-hidden="true" />
+              Continue with Google
+            </button>
+            {busy && <p className="sign-in__help" role="status">Waiting for sign-in…</p>}
+            {!busy && error && <p className="sign-in__help" role="alert">
+              {error} <button className="sign-in__policy" onClick={retry}>Retry</button>
+            </p>}
+            <p className="sign-in__help">
+              {desktop ? "Sign in once on this device. Local development is free, with no card or cloud invitation required. Your code and chats stay local until you choose Cloud."
+                : <>Cloud access is by invitation.<br /><Download /> to work locally for free.</>}
+            </p>
+            <p className="sign-in__consent">
+              By continuing, you agree to our
+              <br />
+              <a
+                className="sign-in__policy"
+                href="https://legioncode.dev/terms/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Terms of Service
+              </a>{" "}
+              and{" "}
+              <a
+                className="sign-in__policy"
+                href="https://legioncode.dev/privacy/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Privacy Policy
+              </a>
+            </p>
+          </section>
+        </div>
+
+        <aside className="sign-in__visual" aria-label="Build with LegionCode">
+          <div className="sign-in__artwork" aria-hidden="true" />
+          <p className="sign-in__tagline">
+            Brainstorm in Chat. <br />
+            Build in Cloud.
+          </p>
+        </aside>
       </div>
-      {busy && <p role="status">Waiting for sign-in…</p>}
-      {!busy && error && <p role="alert">{error} <button onClick={retry}>Retry</button></p>}
-      <small>{desktop ? "Signing in keeps your code and chats on this computer. You choose when to use Cloud."
-        : <>Want to work locally for free? <Download /></>}</small>
-      <footer><a href="https://legioncode.dev/terms/" target="_blank" rel="noreferrer">Terms of Service</a>
-        <span>·</span><a href="https://legioncode.dev/privacy/" target="_blank" rel="noreferrer">Privacy Policy</a></footer>
-    </section>
-  </main>;
+    </main>
+  );
 }
 
 export function CloudPending({ local, offline, refresh, children, waitlistUrl }: {
