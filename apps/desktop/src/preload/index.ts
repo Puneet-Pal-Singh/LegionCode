@@ -30,8 +30,6 @@ import {
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
-  HOSTED_AGENTS_OPEN_CHANNEL,
-  HostedAgentsOpenResultSchema,
   AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent,
   INSTALLED_HARNESSES_CHANNEL,
   InstalledDesktopHarnessSchema,
@@ -184,9 +182,6 @@ const desktopApi: DesktopApi = {
   pickWorkspace: async () => {
     const selection: unknown = await ipcRenderer.invoke(WORKSPACE_PICK_CHANNEL);
     return selection === null ? null : WorkspaceSelectionSchema.parse(selection);
-  },
-  openCloudAgents: async () => {
-    return HostedAgentsOpenResultSchema.parse(await ipcRenderer.invoke(HOSTED_AGENTS_OPEN_CHANNEL));
   },
   localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
   localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL, CatalogKind.parse(kind))),

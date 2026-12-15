@@ -34,7 +34,6 @@ import {
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
-  HOSTED_AGENTS_OPEN_CHANNEL,
   AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent,
   INSTALLED_HARNESSES_CHANNEL,
   LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
@@ -49,7 +48,6 @@ import {
   type LocalAppServerHostConfig,
 } from "../shared/desktop-api";
 import { createWindowOptions } from "./window-options";
-import { HostedAgentsWindow } from "./hosted-agents-window";
 import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
@@ -108,9 +106,6 @@ const terminals = new DesktopTerminalTransport((request, port) => {
 });
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
-const hostedAgentsWindow = new HostedAgentsWindow(
-  !app.isPackaged && process.env.LEGIONCODE_DESKTOP_CLOUD_PREVIEW === "local",
-);
 const verifiedPullRequestLinks = new Map<number, Map<string, HostedRequestScope>>();
 const MAX_VERIFIED_PULL_REQUEST_LINKS = 200;
 let isQuitting = false;
@@ -220,11 +215,6 @@ handleNativeInvoke(TERMINAL_COMMAND_CHANNEL, (event, command) => {
 handleNativeInvoke(ENVIRONMENT_SNAPSHOT_CHANNEL, () =>
   localAppServer.getEnvironment(),
 );
-handleNativeInvoke(HOSTED_AGENTS_OPEN_CHANNEL, async (event) => {
-  const owner = BrowserWindow.fromWebContents(event.sender);
-  if (!owner || shutdownPromise || isQuitting) throw new Error("Desktop is closing");
-  return hostedAgentsWindow.open(owner);
-});
 handleNativeInvoke(HOSTED_HOOKS_CHANNEL, async (event, value) => {
   if (!hostedAccount || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
   const result = await manageHostedHooks(hostedAccount, value);
@@ -271,7 +261,7 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
   if (command.operation === "disconnect") return hostedAccount.disconnect();
   const parent = BrowserWindow.fromWebContents(event.sender);
   if (!parent) throw new Error("Desktop window is unavailable");
-  return hostedAccount.connect(parent, command.operation === "reauthorize");
+  return hostedAccount.connect(parent, command.operation);
 });
 handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
   if (nativeHostSetup?.running) throw new Error("Local execution setup is still running");

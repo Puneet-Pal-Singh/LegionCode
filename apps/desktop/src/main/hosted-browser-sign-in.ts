@@ -6,12 +6,14 @@ const SIGN_IN_TIMEOUT = 5 * 60_000;
 const SESSION_CONFIRMATION_TIMEOUT = 20_000;
 const SESSION_COOKIE = "legioncode_session";
 
-export type HostedSignInIntent = "login" | "reauthorize";
+export type HostedSignInIntent = "login" | "reauthorize" | "link";
 
 interface SignInOptions {
   brainOrigin: string;
   hostedSession: Session;
   intent: HostedSignInIntent;
+  provider: "github" | "google";
+  owner?: string;
   window: BrowserWindow;
 }
 
@@ -23,8 +25,9 @@ export async function signInThroughBrowser(options: SignInOptions): Promise<bool
     if (result === "cancelled" || window.isDestroyed()) return false;
     const { response } = await dialog.showMessageBox(window, {
       type: "warning",
-      message: "Cloud sign-in could not be completed",
-      detail: "Try signing in again in your default browser.",
+      message: "Account access could not be confirmed",
+      detail: options.intent === "login" ? "Try signing in again in your default browser." :
+        "Sign in to the same LegionCode account on the web first. If this identity belongs to another account, use your original sign-in or contact support.",
       buttons: ["Try Again", "Cancel"],
       defaultId: 0,
       cancelId: 1,
@@ -54,7 +57,7 @@ async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "ca
     });
     closeListener = listener.close;
     const startUrl = new URL("/auth/desktop/start", brainOrigin);
-    startUrl.search = new URLSearchParams({ callback: listener.callbackUrl, state, challenge, intent }).toString();
+    startUrl.search = new URLSearchParams({ callback: listener.callbackUrl, state, challenge, intent, provider: options.provider, ...(options.owner ? { owner: options.owner } : {}) }).toString();
     signal.throwIfAborted();
     void dialog.showMessageBox(window, {
       type: "info",

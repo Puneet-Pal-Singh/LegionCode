@@ -30,7 +30,6 @@ export const DesktopOpenWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema
 });
 export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSchema>;
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
-export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
 export const AGENT_INSTALL_GUIDE_CHANNEL = "desktop:agent-install-guide";
 export const GuideAgent = z.enum(["codex", "claude", "opencode", "antigravity"]);
 export const INSTALLED_HARNESSES_CHANNEL = "desktop:list-installed-harnesses";
@@ -43,8 +42,6 @@ export const DesktopGitHubPullRequestUrlSchema = z.string().max(512).regex(
 );
 
 export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
-export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]);
-export type HostedAgentsOpenResult = z.infer<typeof HostedAgentsOpenResultSchema>;
 
 export const InstalledDesktopHarnessSchema = z.enum(["codex", "claude", "opencode", "antigravity", "gemini", "pi"]);
 export type InstalledDesktopHarness = z.infer<typeof InstalledDesktopHarnessSchema>;
@@ -158,7 +155,6 @@ export type DesktopApi = {
   onOpenWorkspaceRequested(listener: () => void): () => void;
   openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
   pickWorkspace(): Promise<WorkspaceSelection | null>;
-  openCloudAgents(): Promise<HostedAgentsOpenResult>;
   localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
   manageMcp(command: McpCommand): Promise<McpReply>;
