@@ -10,6 +10,7 @@ import type {
 } from "@repo/runtime-kernel";
 import { estimateRequest } from "../llm/RequestAccounting.js";
 import { buildAgenticLoopWorkspaceContext } from "./RunContinuationContext.js";
+import type { KernelAgenticProviderOptions } from "./KernelAgenticProvider.js";
 import type { RunInput } from "../types.js";
 import { buildAgenticLoopSystemPrompt } from "./AgenticLoop.js";
 import {
@@ -25,7 +26,10 @@ export function createNativeContextAssembly(
     toolResults?: readonly ToolResult[],
   ) => Promise<readonly CoreMessage[]>,
   tools: Readonly<Record<string, CoreTool>>,
-  skills?: string,
+  { skills, workspaceHints }: {
+    skills?: string;
+    workspaceHints?: KernelAgenticProviderOptions["workspaceHints"];
+  } = {},
 ): ContextAssemblyPort {
   return {
     assemble: async ({ toolResults }) => {
@@ -61,17 +65,14 @@ export function createNativeContextAssembly(
         messages: skills ? [{ role: "user", content: skills }, ...messages] : messages,
         skillPrefix: skills ? true : undefined,
         system: buildAgenticLoopSystemPrompt({
+          tools,
+          finalSynthesisOnly: false,
           workspaceContext: buildAgenticLoopWorkspaceContext({
             repositoryContext: input.repositoryContext,
             prompt: input.prompt,
+            continuation: workspaceHints?.continuation,
+            workspaceBootstrap: workspaceHints?.workspaceBootstrap,
           }),
-          finalSynthesisOnly: false,
-          requiresMutation: false,
-          completedMutatingToolCount: 0,
-          completedReadOnlyToolCount: 0,
-          explicitCiLogRequest: false,
-          encounteredCiLogsAuthorizationBoundary: false,
-          attemptedCiLogsCliFallback: false,
         }),
       });
       const tokensUsed = estimate.inputTokens;

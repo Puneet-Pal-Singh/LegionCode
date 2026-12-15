@@ -107,7 +107,7 @@ export function createLocalNativeProviderPorts(options: {
       input,
       provider.readContextMessages.bind(provider),
       tools,
-      skills,
+      { skills },
     ),
     contextCompaction: createNativeContextCompaction(
       input,

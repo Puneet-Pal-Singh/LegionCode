@@ -157,7 +157,7 @@ export class KernelAgenticProvider implements ProviderPort {
       agentType: string;
       workspaceHints?: Pick<
         Run["metadata"],
-        "continuation" | "workspaceBootstrap" | "gitTaskStrategy"
+        "continuation" | "workspaceBootstrap"
       >;
       input: Pick<
         RunInput,
@@ -307,12 +307,6 @@ export class KernelAgenticProvider implements ProviderPort {
                 messages,
                 system: buildAgenticLoopSystemPrompt({
                   finalSynthesisOnly: true,
-                  requiresMutation: this.requiresMutation,
-                  completedMutatingToolCount: this.completedMutatingToolCount,
-                  completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                  explicitCiLogRequest: false,
-                  encounteredCiLogsAuthorizationBoundary: false,
-                  attemptedCiLogsCliFallback: false,
                 }),
                 model: this.options.input.modelId,
                 providerId: this.options.input.providerId,
@@ -349,15 +343,9 @@ export class KernelAgenticProvider implements ProviderPort {
                   continuation: this.options.workspaceHints?.continuation,
                   workspaceBootstrap:
                     this.options.workspaceHints?.workspaceBootstrap,
-                  gitTaskStrategy: this.options.workspaceHints?.gitTaskStrategy,
                 }),
                 finalSynthesisOnly: false,
-                requiresMutation: this.requiresMutation,
-                completedMutatingToolCount: this.completedMutatingToolCount,
-                completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                explicitCiLogRequest: false,
-                encounteredCiLogsAuthorizationBoundary: false,
-                attemptedCiLogsCliFallback: false,
+                tools: this.options.tools,
               }),
               tools: this.options.tools,
               model: this.options.input.modelId,
