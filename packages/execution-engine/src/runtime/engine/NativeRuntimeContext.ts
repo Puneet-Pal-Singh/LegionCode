@@ -8,6 +8,8 @@ import type {
   ContextCompactionPort,
   ToolResult,
 } from "@repo/runtime-kernel";
+import { estimateRequest } from "../llm/RequestAccounting.js";
+import { buildAgenticLoopWorkspaceContext } from "./RunContinuationContext.js";
 import type { RunInput } from "../types.js";
 import { buildAgenticLoopSystemPrompt } from "./AgenticLoop.js";
 import {
@@ -23,29 +25,11 @@ export function createNativeContextAssembly(
     toolResults?: readonly ToolResult[],
   ) => Promise<readonly CoreMessage[]>,
   tools: Readonly<Record<string, CoreTool>>,
-  skillContextTokens = 0,
+  skills?: string,
 ): ContextAssemblyPort {
   return {
     assemble: async ({ toolResults }) => {
       const messages = await readMessages(toolResults);
-      const repositoryText = JSON.stringify(input.repositoryContext ?? {});
-      const conversationTokens = estimateConversationTokens(messages);
-      // Preserve the cost of persistent reference material through compaction
-      // without placing its contents in the serializable context metadata.
-      const repositoryContextTokens = Math.ceil(repositoryText.length / 4) + skillContextTokens;
-      const systemTokens = Math.ceil(
-        buildAgenticLoopSystemPrompt({
-          finalSynthesisOnly: false,
-          requiresMutation: false,
-          completedMutatingToolCount: 0,
-          completedReadOnlyToolCount: 0,
-          explicitCiLogRequest: false,
-          encounteredCiLogsAuthorizationBoundary: false,
-          attemptedCiLogsCliFallback: false,
-        }).length / 4,
-      );
-      const toolDefinitionTokens = Math.ceil(JSON.stringify(tools).length / 4);
-      const attachmentTokens = estimateAttachmentTokens(messages);
       const contextWindowLimit = readPositiveInteger(
         input.metadata?.contextWindowTokens,
       );
@@ -69,21 +53,40 @@ export function createNativeContextAssembly(
         1,
         contextWindowLimit - reservedOutputTokens - safetyReserveTokens,
       );
-      const tokensUsed =
-        systemTokens +
-        conversationTokens +
-        attachmentTokens +
-        toolDefinitionTokens +
-        repositoryContextTokens;
+      const estimate = estimateRequest({
+        providerId: input.providerId,
+        providerTransport: input.providerTransport,
+        model: input.modelId,
+        tools,
+        messages: skills ? [{ role: "user", content: skills }, ...messages] : messages,
+        skillPrefix: skills ? true : undefined,
+        system: buildAgenticLoopSystemPrompt({
+          workspaceContext: buildAgenticLoopWorkspaceContext({
+            repositoryContext: input.repositoryContext,
+            prompt: input.prompt,
+          }),
+          finalSynthesisOnly: false,
+          requiresMutation: false,
+          completedMutatingToolCount: 0,
+          completedReadOnlyToolCount: 0,
+          explicitCiLogRequest: false,
+          encounteredCiLogsAuthorizationBoundary: false,
+          attemptedCiLogsCliFallback: false,
+        }),
+      });
+      const tokensUsed = estimate.inputTokens;
       const snapshot = ContextBudgetSnapshotSchema.parse({
         providerId: input.providerId ?? "unknown",
         modelId: input.runtimeModelId ?? input.modelId ?? "unknown",
         contextWindowLimit,
-        systemTokens,
-        conversationTokens,
-        toolDefinitionTokens,
-        attachmentTokens,
-        repositoryContextTokens,
+        systemTokens: estimate.systemTokens,
+        conversationTokens: estimate.conversationTokens,
+        toolDefinitionTokens: estimate.toolDefinitionTokens,
+        attachmentTokens: estimate.attachmentTokens,
+        // Workspace information is already in system. Only skills are
+        // retained outside history by the local gateway.
+        repositoryContextTokens: estimate.skillTokens,
+        skillTokens: estimate.skillTokens,
         reservedOutputTokens,
         safetyReserveTokens,
         effectiveInputBudget,

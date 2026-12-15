@@ -84,6 +84,7 @@ export function createLocalNativeProviderPorts(options: {
   const gateway: Pick<ILLMGateway, "generateText"> = skills ? {
     generateText: request => options.gateway.generateText({
       ...request,
+      skillPrefix: true,
       messages: [{ role: "user", content: skills }, ...request.messages],
     }),
   } : options.gateway;
@@ -106,7 +107,7 @@ export function createLocalNativeProviderPorts(options: {
       input,
       provider.readContextMessages.bind(provider),
       tools,
-      skills ? Math.ceil((skills.length + 16) / 4) : 0,
+      skills,
     ),
     contextCompaction: createNativeContextCompaction(
       input,
