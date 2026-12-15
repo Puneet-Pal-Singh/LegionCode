@@ -312,23 +312,26 @@ export function createLocalNativeRuntime(
           await resolvePolicy();
           signal.throwIfAborted();
           const manifests = new MemoryWorkspaceManifestRepository();
-          if (!("folderAnchor" in bound)) try {
-            const git = await options.createGitService(bound, signal);
-            await manifests.create(
-              await readManifest(admission, bound, git, signal),
-            );
-          } catch (error) {
-            // A Git rejection (including constructor failure after spawn) is not
-            // positive physical closure. Retain this exact host binding/fence.
-            manifestGitClosureUnknown = true;
-            throw error;
-          }
-          const messages = await readConversation(
-            options.persistence,
-            admission,
-            signal,
-            options.media,
-          );
+          // These reads share the granted binding but neither depends on
+          // the other's result. Drain both before releasing any resources.
+          const loadManifest = async () => {
+            if ("folderAnchor" in bound) return;
+            try {
+              const git = await options.createGitService(bound, signal);
+              await manifests.create(await readManifest(admission, bound, git, signal));
+            } catch (error) {
+              // A rejected Git operation does not prove physical closure.
+              manifestGitClosureUnknown = true;
+              throw error;
+            }
+          };
+          const [manifest, conversation] = await Promise.allSettled([
+            loadManifest(),
+            readConversation(options.persistence, admission, signal, options.media),
+          ]);
+          if (manifest.status === "rejected") throw manifest.reason;
+          if (conversation.status === "rejected") throw conversation.reason;
+          const messages = conversation.value;
           bound.assertCurrent();
           signal.throwIfAborted();
           const user = admission.userMessage;
@@ -591,17 +594,22 @@ async function readManifest(
   signal: AbortSignal,
 ) {
   await assertHeldRoot(binding, signal);
-  const probe = await git.probeRepository({
-    workspaceRoot: binding.filesystemRoot,
-  });
-  const status = await git.getStatus({
-    runId: admission.run.id,
-    workspaceRoot: binding.filesystemRoot,
-  });
-  const head = await git.readRepositoryHead({
-    runId: admission.run.id,
-    workspaceRoot: binding.filesystemRoot,
-  });
+  const input = { runId: admission.run.id, workspaceRoot: binding.filesystemRoot };
+  // HEAD is independently read twice by the Git owner. Keep the branch
+  // and status observations ordered and cross-check all three below.
+  const readWorkspace = async () => {
+    const probe = await git.probeRepository({ workspaceRoot: input.workspaceRoot });
+    signal.throwIfAborted();
+    return { probe, status: await git.getStatus(input) };
+  };
+  const [workspace, revision] = await Promise.allSettled([
+    readWorkspace(),
+    Promise.resolve().then(() => git.readRepositoryHead(input)),
+  ]);
+  if (workspace.status === "rejected") throw workspace.reason;
+  if (revision.status === "rejected") throw revision.reason;
+  const { probe, status } = workspace.value;
+  const head = revision.value;
   await assertHeldRoot(binding, signal);
   const objectIdLength = head.objectFormat === "sha1" ? 40 : head.objectFormat === "sha256" ? 64 : 0;
   const absentHead = "0".repeat(objectIdLength);
