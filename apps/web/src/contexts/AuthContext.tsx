@@ -1,5 +1,3 @@
-import { deleteHostedAccount, type AccountDeletionResult } from "@legioncode/sdk";
-import { getBrainHttpBase } from "../lib/platform-endpoints.js";
 import { ProviderStore } from "../services/provider/ProviderStore";
 import { bindHostedAccount } from "../services/api/appServerClient";
 import React, {
@@ -21,7 +19,7 @@ interface AuthContextType {
   sessionCheckError: string | null;
   login: (reauthorize?: boolean) => void;
   logout: () => Promise<void>;
-  deleteAccount: (confirmation: "DELETE") => Promise<AccountDeletionResult>;
+  deleteAccount: (confirmation: "DELETE") => Promise<GitHubService.AccountDeletionResult>;
   refreshSession: () => Promise<void>;
 }
 
@@ -132,7 +130,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const deleteAccount = useCallback(async (confirmation: "DELETE") => {
     if (!user || identity.current !== user.id) return "changed" as const;
-    const result = await deleteHostedAccount(getBrainHttpBase(), fetch, user.id, confirmation);
+    const result = await GitHubService.deleteAccount(user.id, confirmation);
     if (result === "deleted") endSession();
     return result;
   }, [user, endSession]);

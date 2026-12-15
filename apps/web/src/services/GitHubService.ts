@@ -9,6 +9,8 @@ import {
   GitHubSessionResponseSchema,
   type GitHubSessionResponse, type SignInProvider,
 } from "@repo/shared-types";
+import { deleteHostedAccount } from "@legioncode/sdk";
+export type { AccountDeletionResult } from "@legioncode/sdk";
 import type {
   RepositoryContentsResponse,
   RepositoryReadBranch,
@@ -70,6 +72,10 @@ export async function getSession(): Promise<GitHubSessionResponse> {
  */
 export function beginSignIn(provider: SignInProvider, intent: "login" | "link" = "login"): void {
   window.location.assign(`${BRAIN_API_URL}/auth/${provider}/${intent}`);
+}
+
+export function deleteAccount(owner: string, confirmation: "DELETE") {
+  return deleteHostedAccount(BRAIN_API_URL, fetch, owner, confirmation);
 }
 
 export async function removeConnection(owner: string, method: SignInProvider | "repositories") {
