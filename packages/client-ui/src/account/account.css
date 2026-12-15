@@ -1,0 +1,31 @@
+.lc-welcome {
+  display: grid;
+  height: 100%;
+  padding: 36px 24px;
+  overflow: auto;
+  background: #101010;
+  color: #fafafa;
+  font: 14px/1.55 var(--lc-font-sans, system-ui);
+  text-align: center;
+}
+.lc-welcome section { width: min(100%, 358px); margin: auto; }
+.lc-welcome section > svg { display: block; margin: 0 auto 22px; }
+.lc-welcome .lc-welcome-mark { width: 54px; height: 54px; }
+.lc-welcome h1 { margin: 0; font-size: clamp(22px, 4vw, 27px); font-weight: 600; line-height: 1.25; letter-spacing: -.035em; }
+.lc-welcome p { margin: 12px 0; color: #adadb3; text-wrap: pretty; }
+.lc-welcome-actions { display: grid; gap: 10px; margin: 27px 0 21px; }
+.lc-welcome-actions > :is(button,a) {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  min-height: 44px; border-radius: 10px; background: #232323; border: 1px solid #383838;
+  font-weight: 550; color: #fafafa; cursor: pointer;
+}
+.lc-welcome-actions > :first-child { color: #121212; background: #fafafa; border-color: transparent; }
+.lc-welcome-actions b { width: 19px; font: bold 20px Arial,sans-serif; }
+.lc-welcome-actions > :hover { opacity: .88; }
+.lc-welcome-actions button:disabled { opacity: .55; cursor: wait; }
+.lc-welcome small, .lc-welcome footer { display: block; font-size: 12.5px; color: #a1a1aa; }
+.lc-welcome footer { margin-top: 36px; display: flex; justify-content: center; gap: 10px; }
+.lc-welcome a { display: inline-flex; align-items: center; }
+.lc-welcome :is(a:hover, p button, small a) { text-decoration: underline; text-underline-offset: 3px; }
+.lc-welcome [role=alert] { color: #ffaba2; }
+.lc-welcome :focus-visible { outline: 2px solid #c5d6ff; outline-offset: 3px; }

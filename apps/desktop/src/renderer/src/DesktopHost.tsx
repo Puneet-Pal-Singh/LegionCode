@@ -1,8 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
+import { Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
-import { useDesktopHostedAccount } from "./useDesktopHostedAccount";
+import { useDesktopHostedAccount, type DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 
 const DesktopHostedWorkspace = lazy(async () => ({
   default: (await import("./DesktopHostedWorkspace")).DesktopHostedWorkspace,
@@ -11,10 +11,29 @@ const DesktopHostedWorkspace = lazy(async () => ({
 /** Placement is a view choice. Mounted controllers retain their original request custody. */
 export function DesktopHost() {
   const account = useDesktopHostedAccount();
+  const { snapshot, busy, refresh, perform, error } = account;
+  if (!snapshot && busy) return <ClientShellLoading label="Checking account" />;
+  if (snapshot?.state === "sign_out_failed") return <main className="lc-welcome"><section>
+    <p>Couldn’t confirm sign-out. Reconnect and try again.</p>
+    <button onClick={() => void perform("disconnect")}>Retry sign-out</button>
+  </section></main>;
+  if (!snapshot?.account || !["signed_in", "offline"].includes(snapshot.state)) {
+    return <Welcome desktop busy={busy} error={error ?? (snapshot?.state === "unavailable"
+      ? "First sign-in needs an internet connection. Check your network and try again." : null)}
+      retry={() => void refresh()} login={provider => void perform(provider === "github" ? "connect" : "google")} />;
+  }
+  return <SignedIn key={snapshot.account.id} account={account} />;
+}
+
+function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
+  const profile = account.snapshot!.account!;
+  const offline = account.snapshot?.state === "offline";
+  const canUseCloud = !offline && profile.cloudAccess;
   const [build, setBuild] = useState<DesktopBuildInfo | null>(null);
   const [buildFailed, setBuildFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [placement, setPlacement] = useState<"local" | "cloud">(() => {
+    if (!canUseCloud || account.snapshot?.pendingOpen) return "local";
     const { startupPlacement, lastPlacement } = readDevicePreferences();
     return startupPlacement === "last" ? lastPlacement : startupPlacement;
   });
@@ -22,7 +41,7 @@ export function DesktopHost() {
   useEffect(() => {
     if (readDevicePreferences().lastPlacement !== placement) updateDevicePreferences({ lastPlacement: placement });
   }, [placement]);
-  const [nativeOpenRequestId, setNativeOpenRequestId] = useState(0);
+  const [nativeOpenRequestId, setNativeOpenRequestId] = useState(account.snapshot?.pendingOpen ? 1 : 0);
   const currentPlacement = useRef(placement);
   currentPlacement.current = placement;
   const choosePlacement = (next: "local" | "cloud") => {
@@ -57,7 +76,12 @@ export function DesktopHost() {
       <DesktopLocalWorkspace build={build} active={placement === "local"} onPlacementChange={choosePlacement}
         hostedAccount={account} nativeOpenRequestId={nativeOpenRequestId} />
     </div>
-    {cloudVisited && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
+    {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}
+      refresh={() => void account.refresh()} local={() => choosePlacement("local")}>
+      <p>{profile.name || profile.login}</p>
+      <button onClick={() => void account.perform("disconnect")}>Log out</button>
+    </CloudPending>}
+    {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
       <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
         <DesktopHostedWorkspace active={placement === "cloud"} build={build}
           account={account} onPlacementChange={choosePlacement} />
