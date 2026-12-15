@@ -43,7 +43,7 @@
   align-self: center;
   justify-self: center;
   width: min(100%, 298px);
-  padding: 64px 0 88px;
+  padding: 48px 0 72px;
   text-align: center;
 }
 
@@ -124,11 +124,6 @@
 }
 
 @media (min-width: 880px) {
-  .sign-in__layout {
-    display: grid;
-    grid-template-columns: 43% 57%;
-  }
-
   .sign-in__entry {
     position: relative;
     grid-template-rows: 1fr;
@@ -144,12 +139,19 @@
   .sign-in__content {
     padding: 0;
   }
+}
+
+@media (min-width: 1120px) and (min-height: 640px) {
+  .sign-in__layout {
+    display: grid;
+    grid-template-columns: 43% 57%;
+  }
 
   .sign-in__visual {
     position: relative;
     display: flex;
     align-items: center;
-    min-height: max(100svh, 480px);
+    min-height: 100svh;
     overflow: hidden;
     border-left: 1px solid var(--lc-color-border, #1a1a1a);
     padding: 56px clamp(32px, 5vw, 64px);
