@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
+import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 const LOOPBACK_HOST = "127.0.0.1";
 const CALLBACK_PATH = "/legioncode-auth";
@@ -51,18 +52,12 @@ export async function listenForHostedAuth(
     }
     void redeem(code).then(
       () => {
-        response.writeHead(200, {
-          "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        response.writeHead(303, {
+          Location: new URL("/desktop-auth", DESKTOP_HOSTED_TARGET.appOrigin).href,
+          "Cache-Control": "no-store",
           "Referrer-Policy": "no-referrer",
         });
-        response.end(`<!doctype html><html lang="en"><meta charset="utf-8">
-          <meta name="viewport" content="width=device-width,initial-scale=1"><title>Signed in · LegionCode</title>
-          <style>body{display:grid;place-items:center;height:100vh;margin:0;background:#000;color:#aaa;
-          font:14px system-ui;text-align:center}h1{color:white;font-size:18px;font-weight:500}
-          span{color:#49bd98}a{color:#eee;text-underline-offset:4px}strong{font-size:20px}</style>
-          <main><strong>LegionCode</strong><h1><span>✓</span> You’re signed in</h1>
-          <p>You can close this tab.</p><a href="legioncode://open">Open LegionCode</a></main></html>`);
+        response.end();
         settle("signed-in");
       },
       () => {

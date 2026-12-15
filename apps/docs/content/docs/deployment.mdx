@@ -112,6 +112,16 @@ Before enabling account sign-in, apply persistence migrations through `0050_acco
 | GitHub | `GITHUB_CLIENT_ID` | `GITHUB_CLIENT_SECRET` | `GITHUB_REDIRECT_URI` | `/auth/github/callback` |
 | Google | `GOOGLE_CLIENT_ID` | `GOOGLE_CLIENT_SECRET` | `GOOGLE_REDIRECT_URI` | `/auth/google/callback` |
 
+Desktop opens `/login` on the Brain Worker's separate browser domain
+(`app-dev.legioncode.dev` in dev and `app.legioncode.dev` in production).
+Keep `DESKTOP_APP_ORIGIN` aligned with that custom domain. Keep the registered
+OAuth callbacks on the API domain so its host-only browser cookies work.
+Before releasing Desktop, verify that `HEAD /login?provider=github` and
+`HEAD /login?provider=google` return 204 for configured providers. A 503
+indicates missing configuration. Complete a browser sign-in for each provider,
+confirm the selected account, and verify that Desktop signs in before the
+browser reaches `/desktop-auth`. Check both destination buttons.
+
 For private alpha, set `PRIVATE_ALPHA_ACCESS_MODE=allowlist` in production and list approved GitHub logins in `PRIVATE_ALPHA_GITHUB_LOGINS`. This controls access to hosted work. A user can sign in and use Desktop locally while waiting for an invitation.
 
 ## Rename cutover
