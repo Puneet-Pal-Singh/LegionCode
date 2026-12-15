@@ -191,19 +191,21 @@ function count(value: number | undefined): number | undefined {
 export function reconcileUsage(usage: LLMUsage, estimate: Estimate): LLMUsage {
   const input = count(usage.promptTokens);
   const output = count(usage.completionTokens);
-  const measured =
-    usage.measurementSource !== "estimate" &&
-    input !== undefined &&
-    output !== undefined &&
-    (input + output > 0 || estimate.inputTokens === 0);
-  const promptTokens = measured ? input : estimate.inputTokens;
+  // The hosted stream bridge supplies an all-zero placeholder on missing usage.
+  const placeholder = usage.measurementSource == null &&
+    input === 0 && output === 0 && estimate.inputTokens > 0;
+  const reported = !placeholder && usage.measurementSource !== "estimate";
+  const hasInput = input !== undefined && (reported || usage.reportedSide === "input");
+  const hasOutput = output !== undefined && (reported || usage.reportedSide === "output");
+  const promptTokens = hasInput ? input : estimate.inputTokens;
   const completionTokens = output ?? 0;
   const read = count(usage.cachedInputTokens);
   const write = count(usage.cacheWriteTokens);
   return {
     ...usage,
     requestEstimate: estimate,
-    measurementSource: measured ? "provider" : "estimate",
+    measurementSource: hasInput && hasOutput ? "provider" : "estimate",
+    reportedSide: hasInput === hasOutput ? undefined : hasInput ? "input" : "output",
     promptTokens,
     completionTokens,
     totalTokens: promptTokens + completionTokens,

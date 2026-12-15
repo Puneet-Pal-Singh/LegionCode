@@ -907,9 +907,10 @@ function normalizeResponsesUsage(
   provider: string,
   model: string,
 ): LLMUsage {
-  const promptTokens = usage?.input_tokens ?? usage?.prompt_tokens ?? 0;
-  const completionTokens =
-    usage?.output_tokens ?? usage?.completion_tokens ?? 0;
+  const input = usage?.input_tokens ?? usage?.prompt_tokens;
+  const output = usage?.output_tokens ?? usage?.completion_tokens;
+  const promptTokens = input ?? 0;
+  const completionTokens = output ?? 0;
   return {
     provider,
     model,
@@ -918,8 +919,9 @@ function normalizeResponsesUsage(
     totalTokens: promptTokens + completionTokens,
     cachedInputTokens: usage?.input_tokens_details?.cached_tokens ?? undefined,
     reasoningTokens: usage?.output_tokens_details?.reasoning_tokens ?? undefined,
-    measurementSource: (usage?.input_tokens ?? usage?.prompt_tokens) == null ||
-      (usage?.output_tokens ?? usage?.completion_tokens) == null ? "estimate" : "provider",
+    measurementSource: input == null || output == null ? "estimate" : "provider",
+    ...(input != null && output == null ? { reportedSide: "input" } : {}),
+    ...(output != null && input == null ? { reportedSide: "output" } : {}),
     raw: usage,
   };
 }

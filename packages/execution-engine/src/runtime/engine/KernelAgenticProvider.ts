@@ -97,6 +97,7 @@ function toUsageSnapshot(
     modelId: usage.model || input.run.modelId,
     inputTokens: usage.promptTokens,
     outputTokens: usage.completionTokens,
+    ...(usage.reportedSide ? { reportedSide: usage.reportedSide } : {}),
     cachedInputTokens: usage.cachedInputTokens ?? null,
     cacheWriteTokens: usage.cacheWriteTokens ?? null,
     ...(usage.requestEstimate ? { requestEstimate: usage.requestEstimate } : {}),

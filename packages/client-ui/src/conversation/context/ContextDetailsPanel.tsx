@@ -56,7 +56,9 @@ export function ContextDetailsPanel({
         <Metric
           label="Provider input"
           value={formatOptional(
-            usage?.measurementSource === "provider" ? usage.inputTokens : null,
+            usage?.measurementSource === "provider" || usage?.reportedSide === "input"
+              ? usage.inputTokens
+              : null,
           )}
         />
         <Metric
@@ -66,7 +68,9 @@ export function ContextDetailsPanel({
         <Metric
           label="Output tokens"
           value={formatOptional(
-            usage?.measurementSource === "provider" ? usage.outputTokens : null,
+            usage?.measurementSource === "provider" || usage?.reportedSide === "output"
+              ? usage.outputTokens
+              : null,
           )}
         />
         {usage?.reasoningTokens != null ? (

@@ -490,6 +490,7 @@ export class LLMGateway implements ILLMGateway {
       totalTokens: usage.totalTokens,
       measurementSource: usage.measurementSource,
       requestEstimate: usage.requestEstimate,
+      ...(usage.reportedSide ? { reportedSide: usage.reportedSide } : {}),
       cachedInputTokens: usage.cachedInputTokens,
       cacheWriteTokens: usage.cacheWriteTokens,
       providerCostUsd: resolved.providerCostUsd,

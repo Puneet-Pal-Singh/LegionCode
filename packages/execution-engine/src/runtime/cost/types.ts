@@ -19,6 +19,7 @@ export interface RuntimeDurableObjectState {
  */
 export interface LLMUsage {
   measurementSource?: UsageCostSnapshot["measurementSource"];
+  reportedSide?: UsageCostSnapshot["reportedSide"];
   requestEstimate?: UsageCostSnapshot["requestEstimate"];
   cacheWriteTokens?: number;
   provider: string;
@@ -51,6 +52,7 @@ export interface CostEvent {
   completionTokens: number;
   totalTokens: number;
   measurementSource?: LLMUsage["measurementSource"];
+  reportedSide?: LLMUsage["reportedSide"];
   requestEstimate?: LLMUsage["requestEstimate"];
   cachedInputTokens?: number;
   cacheWriteTokens?: number;

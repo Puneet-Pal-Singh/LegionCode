@@ -315,6 +315,8 @@ export const UsageCostSnapshotSchema = z
     cumulativeThreadCost: z.number().finite().nonnegative().nullable(),
     currency: z.string().min(1).max(12),
     measurementSource: UsageMeasurementSourceSchema,
+    // Only this side was measured when the aggregate is an estimate.
+    reportedSide: z.enum(["input", "output"]).optional(),
   })
   .strict();
 export type UsageCostSnapshot = z.infer<typeof UsageCostSnapshotSchema>;

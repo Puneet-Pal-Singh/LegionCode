@@ -31,6 +31,6 @@ export function reconcileProviderContextBudget(
       100,
       (tokensUsed / Math.max(1, budget.effectiveInputBudget)) * 100,
     ),
-    measurementSource: usage.measurementSource,
+    measurementSource: usage.reportedSide === "input" ? "provider" : usage.measurementSource,
   });
 }
