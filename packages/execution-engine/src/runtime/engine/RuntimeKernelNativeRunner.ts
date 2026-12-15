@@ -2,10 +2,7 @@ import { readPreExecutionRejection } from "../tools/PreExecutionRejection.js";
 import { searchWithExa } from "../mcp/ExaWebSearch.js";
 import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import type { CoreMessage, CoreTool } from "ai";
-import {
-  createNativeContextAssembly,
-  createNativeContextCompaction,
-} from "./NativeRuntimeContext.js";
+import { createNativeContextPorts } from "./NativeRuntimeContext.js";
 import {
   JsonRecordSchema,
   ItemIdSchema,
@@ -407,22 +404,16 @@ export class RuntimeKernelNativeRunner {
           })
         : undefined,
       ...(planMode ? { artifactCapture: "omitted_read_only" as const } : {}),
-      contextAssembly: agenticProvider ? createNativeContextAssembly(
-        input.input,
-        agenticProvider.readContextMessages.bind(agenticProvider),
-        runtimeTools,
-        { workspaceHints: run.metadata },
-      ) : {
-        // The structured planner owns its real request and gateway preflight.
-        // It does not consume conversation history, so an agentic transcript
-        // budget/automatic-compaction threshold would misrepresent that request.
-        assemble: async () => ({ instructions: input.input.prompt, metadata: { phase: "planning" } }),
-      },
-      contextCompaction: agenticProvider ? createNativeContextCompaction(
-        input.input,
-        agenticProvider.readContextMessages.bind(agenticProvider),
-        agenticProvider.readTaskContextProjection.bind(agenticProvider),
-      ) : undefined,
+      ...(agenticProvider
+        ? createNativeContextPorts(input.input, agenticProvider, runtimeTools, {
+            workspaceHints: run.metadata,
+          })
+        : {
+            // The structured planner owns its request and gateway preflight.
+            contextAssembly: {
+              assemble: async () => ({ instructions: input.input.prompt, metadata: { phase: "planning" } }),
+            },
+          }),
       provider,
       worker,
       toolAuthorization: new RegistryToolAuthorization(
