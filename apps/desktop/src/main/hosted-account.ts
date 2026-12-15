@@ -1,3 +1,4 @@
+import { forgetOfflineAccount, offlineAccount, rememberOfflineAccount } from "./account-profile";
 import { signInThroughBrowser } from "./hosted-browser-sign-in";
 import { type BrowserWindow, session, type Session } from "electron";
 import { GitHubSessionResponseSchema } from "@repo/shared-types";
@@ -74,6 +75,11 @@ export class DesktopHostedAccount {
       const response = await this.session.fetch(`${BRAIN}/auth/session`, {
         credentials: "include", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15_000),
       });
+      if (this.closing || generation !== this.generation) throw new Error("Account changed");
+      if (response.status === 401 || response.status === 403) {
+        forgetOfflineAccount();
+        return this.publish("signed_out");
+      }
       if (!response.ok) {
         await response.body?.cancel();
         throw new Error("Hosted account is unavailable");
@@ -99,6 +105,13 @@ export class DesktopHostedAccount {
       for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
       const parsed = GitHubSessionResponseSchema.parse(JSON.parse(new TextDecoder().decode(body)));
       if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
+      if (parsed.authenticated) {
+        try { rememberOfflineAccount(parsed.user); }
+        catch {
+          forgetOfflineAccount();
+          console.warn("Offline access could not be saved on this device");
+        }
+      } else forgetOfflineAccount();
       return parsed.authenticated
         ? this.publish("signed_in", parsed.user)
         : this.publish("signed_out");
@@ -116,7 +129,8 @@ export class DesktopHostedAccount {
     // A late response to a concurrent status read could invalidate a verified session.
     const promise = this.readSession(generation).catch(() => {
       if (generation !== this.generation || this.closing) return this.snapshot;
-      return this.publish("unavailable");
+      const account = offlineAccount();
+      return account ? this.publish("offline", account) : this.publish("unavailable");
     }).finally(() => {
       if (this.statusRead?.promise === promise) this.statusRead = null;
     });
@@ -174,16 +188,20 @@ export class DesktopHostedAccount {
   private async revoke(): Promise<HostedAccountSnapshot> {
     const generation = ++this.generation;
     const account = this.snapshot.account;
+    const offline = this.snapshot.state === "offline";
+    forgetOfflineAccount();
     this.publish("unavailable");
     await this.connection;
     await Promise.allSettled([...this.pending]);
     // Revoke before erasing the jar. Failed revocation remains visible and retryable.
     try {
+      if (!offline) {
       const response = await this.session.fetch(`${BRAIN}/auth/logout`, {
         method: "POST", credentials: "include", redirect: "error", signal: AbortSignal.timeout(15_000),
       });
       await response.body?.cancel();
       if (!response.ok) throw new Error("Hosted sign-out failed");
+      }
       await this.session.clearStorageData();
       await this.session.cookies.flushStore();
       if (this.closing || generation !== this.generation) return this.snapshot;
