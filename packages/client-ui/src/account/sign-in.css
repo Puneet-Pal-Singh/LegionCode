@@ -9,7 +9,7 @@
 .sign-in {
   height: 100%;
   overflow: hidden;
-  background: #101010;
+  background: var(--lc-color-background, #000);
   color: #fafafa;
   font-family: "LegionCode Inter", "Helvetica Neue", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -18,7 +18,6 @@
 .sign-in__layout {
   height: 100%;
   overflow-y: auto;
-  background: #101010;
 }
 
 .sign-in__entry {
@@ -152,9 +151,8 @@
     align-items: center;
     min-height: max(100svh, 480px);
     overflow: hidden;
-    border-left: 1px solid #282828;
+    border-left: 1px solid var(--lc-color-border, #1a1a1a);
     padding: 56px clamp(32px, 5vw, 64px);
-    background: radial-gradient(ellipse at 50% 48%, #202020, #141414 68%, #121212);
   }
 
   .sign-in__artwork { position: absolute; inset: 0; width: 100%; height: 100%; }

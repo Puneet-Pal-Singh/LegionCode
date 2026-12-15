@@ -58,7 +58,7 @@ export async function listenForHostedAuth(
         });
         response.end(`<!doctype html><html lang="en"><meta charset="utf-8">
           <meta name="viewport" content="width=device-width,initial-scale=1"><title>Signed in · LegionCode</title>
-          <style>body{display:grid;place-items:center;height:100vh;margin:0;background:#101010;color:#aaa;
+          <style>body{display:grid;place-items:center;height:100vh;margin:0;background:#000;color:#aaa;
           font:14px system-ui;text-align:center}h1{color:white;font-size:18px;font-weight:500}
           span{color:#49bd98}a{color:#eee;text-underline-offset:4px}strong{font-size:20px}</style>
           <main><strong>LegionCode</strong><h1><span>✓</span> You’re signed in</h1>

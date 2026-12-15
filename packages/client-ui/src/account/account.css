@@ -3,7 +3,7 @@
   height: 100%;
   padding: 36px 24px;
   overflow: auto;
-  background: #101010;
+  background: var(--lc-color-background, #000);
   color: #fafafa;
   font: 14px/1.55 var(--lc-font-sans, system-ui);
   text-align: center;
