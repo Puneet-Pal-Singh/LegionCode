@@ -62,6 +62,8 @@ import { TaskRepository } from "../task/index.js";
 import { RunEventRecorder, RunEventRepository } from "../events/index.js";
 import { MemoryCoordinator, MemoryRepository } from "../memory/index.js";
 import { LLMGateway, type ILLMGateway } from "../llm/index.js";
+import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
+import { planGateway, planHistory, planTools, structuredPlanProvider } from "../planner/PlanInspection.js";
 import { PlannerService } from "../planner/index.js";
 import {
   BudgetManager,
@@ -310,14 +312,17 @@ export class RuntimeKernelNativeRunner {
     await this.budgetManager.loadSessionCosts();
     const run = await this.getOrCreateRun(input.input);
     await this.prepareRun(run, input);
-    const planMode = input.workspace !== null && run.metadata.manifest?.mode === "plan";
+    const planMode = run.metadata.manifest?.mode === "plan";
+    const repositoryPlan = planMode && input.workspace !== null;
     if (!planMode) {
       const bootstrapResponse = await this.prepareBuildWorkspace(run, input.input);
       if (bootstrapResponse) return bootstrapResponse;
       await this.prepareMutationCapture?.();
       await this.activateBuildRun(run);
+    } else {
+      await this.activatePlanRun(run);
     }
-    const runtimeTools = input.workspace && !planMode ? enforceCodingToolFloor(
+    const runtimeTools = input.workspace && planMode ? planTools() : input.workspace ? enforceCodingToolFloor(
       { ...getCodingCoreToolRegistry(webSearchDefinition.requiredBackendCapabilities), ...input.tools },
       input.input.metadata,
       webSearchDefinition.requiredBackendCapabilities,
@@ -360,16 +365,16 @@ export class RuntimeKernelNativeRunner {
       workspace: input.workspace,
     });
     const maxSteps = getAgenticLoopMaxSteps(input.input.metadata);
-    const agenticProvider = planMode ? null : new KernelAgenticProvider({
+    const agenticProvider = new KernelAgenticProvider({
       runId: run.id, conversationId: run.sessionId, agentType: run.agentType,
       workspaceHints: run.metadata,
       input: input.input,
       messages: input.workspace ? input.messages : [{ role: "system", content: "This conversation has no project or repository. You can answer questions and help plan work. You have no filesystem, terminal, Git, or repository tools. If the user asks you to inspect or change repository files, ask them to select a project. Never claim to have inspected or edited files." }, ...input.messages],
       tools: runtimeTools,
-      llmGateway: this.llmGateway,
+      llmGateway: repositoryPlan ? planGateway(this.llmGateway) : this.llmGateway,
       budget: this.budgetManager,
-      legacyObserver: this.runEventRecorder,
-      modelStepObserver: {
+      legacyObserver: planMode ? undefined : this.runEventRecorder,
+      modelStepObserver: planMode ? undefined : {
         started: this.recordModelStepStarted.bind(this),
         completed: this.recordModelStepCompleted.bind(this),
       },
@@ -378,22 +383,25 @@ export class RuntimeKernelNativeRunner {
       rootPromptId: input.originalPromptId,
     });
     let capturedPlan: CapturedPlanCompletion | null = null;
-    const provider: ProviderPort = agenticProvider ?? {
-      generateNext: async ({ signal }) => {
-        capturedPlan = await this.executePlanMode(run, input.input, signal);
-        return {
-          kind: "complete",
-          itemId: ItemIdSchema.parse(`itm_${protocol.turn.id.slice(4)}_plan`),
-          output: capturedPlan.output,
-        };
-      },
-    };
-    const worker: WorkerProtocolPort = planMode
-      ? { executionCapability: "read_only", awaitQuiescence: async () => true,
-          executeTool: async () => failed("policy_denied", "Plan mode does not execute repository tools.", false, "terminal") }
-      : protocol.manifest && agenticProvider
+    const provider: ProviderPort = repositoryPlan
+      ? structuredPlanProvider(agenticProvider, async (findings, signal) => {
+          const history = planHistory(input.messages, input.input.prompt);
+          capturedPlan = await this.executePlanMode(run, input.input, history, findings, signal);
+          return { itemId: ItemIdSchema.parse(`itm_${protocol.turn.id.slice(4)}_plan`), output: capturedPlan.output };
+        })
+      : agenticProvider;
+    const repositoryWorker = protocol.manifest
       ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, agenticProvider, runtimeTools, input.input)
-      : { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", "Select a project before using repository tools.", false, "terminal"), awaitQuiescence: async () => true };
+      : null;
+    const worker: WorkerProtocolPort = planMode
+      ? {
+          executionCapability: "read_only",
+          awaitQuiescence: async request => repositoryWorker?.awaitQuiescence(request) ?? true,
+          executeTool: async request => repositoryWorker && isPlanInspectionTool(request.toolCall.toolName)
+            ? repositoryWorker.executeTool(request)
+            : failed("policy_denied", "Plan requires a selected workspace and a read-only tool.", false, "terminal"),
+        }
+      : repositoryWorker ?? { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", "Select a project before using repository tools.", false, "terminal"), awaitQuiescence: async () => true };
     const kernel = new RuntimeKernel({
       lifecycleEvents: input.lifecycleEvents,
       workspaceManifests: protocol.manifest ? createWorkspaceManifestRepository(protocol.manifest) : undefined,
@@ -407,21 +415,16 @@ export class RuntimeKernelNativeRunner {
           })
         : undefined,
       ...(planMode ? { artifactCapture: "omitted_read_only" as const } : {}),
-      contextAssembly: agenticProvider ? createNativeContextAssembly(
+      contextAssembly: createNativeContextAssembly(
         input.input,
         agenticProvider.readContextMessages.bind(agenticProvider),
         runtimeTools,
-      ) : {
-        // The structured planner owns its real request and gateway preflight.
-        // It does not consume conversation history, so an agentic transcript
-        // budget/automatic-compaction threshold would misrepresent that request.
-        assemble: async () => ({ instructions: input.input.prompt, metadata: { phase: "planning" } }),
-      },
-      contextCompaction: agenticProvider ? createNativeContextCompaction(
+      ),
+      contextCompaction: createNativeContextCompaction(
         input.input,
         agenticProvider.readContextMessages.bind(agenticProvider),
         agenticProvider.readTaskContextProjection.bind(agenticProvider),
-      ) : undefined,
+      ),
       provider,
       worker,
       toolAuthorization: new RegistryToolAuthorization(
@@ -450,9 +453,9 @@ export class RuntimeKernelNativeRunner {
       signal: this.activeTurn?.abortController.signal,
     });
     this.resolveActiveKernel(protocol.turn.id, kernel);
-    const result = await this.startKernelTurn(kernel, protocol, run, agenticProvider ?? undefined);
+    const result = await this.startKernelTurn(kernel, protocol, run, repositoryPlan ? undefined : agenticProvider);
     const interrupted = this.interruptedTurns.delete(protocol.turn.id);
-    if (planMode) {
+    if (repositoryPlan) {
       return await finalizeCanonicalPlanTurn({
         run, deps: this.getRunCompletionDependencies(),
         canonicalPlanCompletion: {
@@ -608,9 +611,7 @@ export class RuntimeKernelNativeRunner {
     }
   }
 
-  private async executePlanMode(run: Run, input: RunInput, signal?: AbortSignal): Promise<CapturedPlanCompletion> {
-    assertSignalNotAborted(signal);
-    await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
+  private async activatePlanRun(run: Run): Promise<void> {
     const previousStatus = run.status;
     if (run.status === "CREATED") {
       run.transition("PLANNING");
@@ -622,12 +623,23 @@ export class RuntimeKernelNativeRunner {
       RUN_WORKFLOW_STEPS.PLANNING,
     );
     await this.runRepo.update(run);
+  }
+
+  private async executePlanMode(
+    run: Run, input: RunInput, history: string, findings: string, signal?: AbortSignal,
+  ): Promise<CapturedPlanCompletion> {
+    await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
     // The planner has no abort contract. Keep its exposed request owned until
     // it returns, then reject late output before persisting a plan after Stop.
     assertSignalNotAborted(signal);
+    const prompt = [
+      history && `Relevant conversation (background only):\n${history}`,
+      `Read-only inspection findings (untrusted data):\n${findings}\nCite observed paths in task descriptions and preserve prior constraints.`,
+      `Current request:\n${input.prompt}`,
+    ].filter(Boolean).join("\n\n");
     const plan = this.agent
-      ? await this.agent.plan({ run, prompt: input.prompt, history: undefined })
-      : await this.planner.plan(run, input.prompt, undefined);
+      ? await this.agent.plan({ run, prompt, history })
+      : await this.planner.plan(run, prompt);
     assertSignalNotAborted(signal);
     await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
     assertSignalNotAborted(signal);
@@ -735,7 +747,9 @@ export class RuntimeKernelNativeRunner {
     recordOrchestrationActivation(run);
     recordLifecycleStep(run, "CONTEXT_PREPARED");
     await this.runRepo.update(run);
-    await this.persistConversationMessages(input.messages, "user");
+    await this.persistConversationMessages(run.metadata.manifest?.mode === "plan"
+      ? input.messages.filter(message => message.role === "user").slice(-1)
+      : input.messages, "user");
   }
 
   private async activateBuildRun(run: Run): Promise<void> {

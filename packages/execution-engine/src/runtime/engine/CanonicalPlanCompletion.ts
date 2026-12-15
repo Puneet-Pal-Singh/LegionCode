@@ -39,7 +39,7 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
   const protocolRun = RunSchema.parse(input.run);
   const turn = TurnSchema.parse(input.turn);
   if (run.metadata.manifest?.mode !== "plan" || protocolRun.mode !== "plan" ||
-    (protocolRun.executionCapability !== "repository" && protocolRun.executionCapability !== "conversation") || protocolRun.id !== run.id || turn.runId !== run.id ||
+    protocolRun.executionCapability !== "repository" || protocolRun.id !== run.id || turn.runId !== run.id ||
     turn.threadId !== protocolRun.threadId) throw invalid();
 
   const events: LifecycleEvent[] = [];
@@ -58,7 +58,7 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
       if (event.type === "item.started" && event.payload.kind === "context_compaction") compactions.add(event.itemId);
       if (event.type === "tool_call.started") {
         const name = event.payload.toolName;
-        if (protocolRun.executionCapability !== "repository" || !name || !isPlanInspectionTool(name) ||
+        if (!name || !isPlanInspectionTool(name) ||
           calls.has(event.toolCallId) || inspectionItems.has(event.itemId)) throw invalid();
         calls.set(event.toolCallId, { itemId: event.itemId, name });
         inspectionItems.add(event.itemId);

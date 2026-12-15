@@ -16,7 +16,7 @@ import {
   createNativeContextCompaction,
 } from "../engine/NativeRuntimeContext.js";
 import { getAgenticLoopMaxSteps } from "../engine/RunAgenticLoopPolicy.js";
-import { getCodingCoreToolRegistry } from "../tools/CodingToolRegistry.js";
+import { planGateway, planTools } from "../planner/PlanInspection.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
 /** Adapts trusted local admission/history to the same provider/context owner used by the native runner. */
@@ -72,7 +72,7 @@ export function createLocalNativeProviderPorts(options: {
     ? { ...selectLocalCapturedTools(options.execution) }
     : {};
   if (!options.execution) {
-    const registry = getCodingCoreToolRegistry();
+    const registry = planTools();
     for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
       const tool = registry[id];
       if (!tool || tool.type === "provider-defined") throw new Error("Registered local read tool is unavailable");
@@ -99,7 +99,7 @@ export function createLocalNativeProviderPorts(options: {
     input,
     messages: options.messages,
     tools,
-    llmGateway: gateway,
+    llmGateway: options.execution ? gateway : planGateway(gateway),
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
     maxSteps: getAgenticLoopMaxSteps(options.metadata),
