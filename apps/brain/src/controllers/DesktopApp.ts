@@ -3,12 +3,20 @@ import {
   desktopBrowserHeaders,
   desktopBrowserRedirect,
   renderDesktopBrowserError,
+  renderDesktopDestinations,
+  renderDesktopApproval,
 } from "../services/auth/DesktopBrowserPage";
 import type { Env } from "../types/ai";
 
 // The app domain only serves browser pages. OAuth and session cookies stay on the API host.
 export function handleDesktopApp(request: Request, env: Env): Response {
   const url = new URL(request.url);
+  if (request.method === "GET" && url.pathname === "/desktop-auth") {
+    return renderDesktopDestinations(env.FRONTEND_URL);
+  }
+  if (request.method === "GET" && url.pathname === "/desktop-auth/confirm") {
+    return renderDesktopApproval(new URL(env.GITHUB_REDIRECT_URI).origin);
+  }
   if (url.pathname !== "/login") return renderDesktopBrowserError(404);
   if (request.method !== "GET" && request.method !== "HEAD") return renderDesktopBrowserError(405);
 

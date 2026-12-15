@@ -141,7 +141,7 @@ export class AuthController {
           </form>`, 200);
       }
       const token = await signIn(env, identity);
-      const response = desktopRequestId ? desktopBrowserRedirect(desktopBrowserConfirmationUrl(desktopRequestId)) : frontend(env);
+      const response = desktopRequestId ? desktopBrowserRedirect(desktopBrowserConfirmationUrl(desktopRequestId, env.DESKTOP_APP_ORIGIN)) : frontend(env);
       response.headers.append("Set-Cookie", createSessionCookie(token));
       response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
       return response;
@@ -174,7 +174,7 @@ export class AuthController {
       const url = await desktopBrowserFailureCallback(env, id, binding, cancelled ? "access_denied" : "sign_in_failed");
       if (url) return desktopBrowserRedirect(url.href);
     }
-    const response = linked && id ? desktopBrowserRedirect(desktopBrowserConfirmationUrl(id)) :
+    const response = linked && id ? desktopBrowserRedirect(desktopBrowserConfirmationUrl(id, env.DESKTOP_APP_ORIGIN)) :
       frontend(env, linked ? undefined : cancelled ? "cancelled" : "conflict");
     response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
     return response;

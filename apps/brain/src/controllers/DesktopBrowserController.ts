@@ -73,10 +73,15 @@ export class DesktopBrowserController {
       if (!authenticated) {
         return renderDesktopBrowserError(401);
       }
-      return renderDesktopBrowserConfirmation(requestId, {
-        userId: authenticated.userId,
-        login: authenticated.session.login,
-      });
+      const account = { userId: authenticated.userId, login: authenticated.session.login };
+      if (env.DESKTOP_APP_ORIGIN && request.headers.get("Origin") === env.DESKTOP_APP_ORIGIN) {
+        const headers = desktopBrowserHeaders();
+        headers.set("Access-Control-Allow-Origin", env.DESKTOP_APP_ORIGIN);
+        headers.set("Access-Control-Allow-Credentials", "true");
+        headers.set("Vary", "Origin");
+        return Response.json(account, { headers });
+      }
+      return renderDesktopBrowserConfirmation(requestId, account);
     } catch {
       return renderDesktopBrowserError(503);
     }
@@ -84,7 +89,7 @@ export class DesktopBrowserController {
 
   static async cancel(request: Request, env: Env): Promise<Response> {
     try {
-      const form = await readDesktopForm(request);
+      const form = await readDesktopForm(request, env);
       const requestId = form?.get("requestId");
       const binding = readDesktopBrowserBinding(request);
       if (typeof requestId !== "string" || !binding || !await hasValidDesktopBrowserRequest(env, requestId, binding)) {
@@ -99,7 +104,7 @@ export class DesktopBrowserController {
 
   static async approve(request: Request, env: Env): Promise<Response> {
     try {
-      const form = await readDesktopForm(request);
+      const form = await readDesktopForm(request, env);
       const requestId = form?.get("requestId");
       const expectedUserId = form?.get("expectedUserId");
       const binding = readDesktopBrowserBinding(request);
@@ -143,9 +148,10 @@ export class DesktopBrowserController {
   }
 }
 
-function readDesktopForm(request: Request): Promise<FormData> | null {
+function readDesktopForm(request: Request, env: Env): Promise<FormData> | null {
+  const origin = request.headers.get("Origin");
   if (
-    request.headers.get("Origin") !== new URL(request.url).origin ||
+    !origin || (origin !== new URL(request.url).origin && origin !== env.DESKTOP_APP_ORIGIN) ||
     request.headers.get("Content-Type")?.split(";", 1)[0] !== "application/x-www-form-urlencoded"
   ) {
     return null;
