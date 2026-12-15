@@ -3,7 +3,7 @@ import {
   desktopBrowserHeaders,
   desktopBrowserRedirect,
   renderDesktopBrowserError,
-  renderDesktopDestinations,
+  renderDesktopComplete,
   renderDesktopApproval,
 } from "../services/auth/DesktopBrowserPage";
 import type { Env } from "../types/ai";
@@ -15,10 +15,10 @@ export async function handleDesktopApp(request: Request, env: Env): Promise<Resp
     return serveAgents(request.method, url.pathname, env.AGENTS_ORIGIN);
   }
   if (request.method === "GET" && url.pathname === "/desktop-auth") {
-    return renderDesktopDestinations(env.FRONTEND_URL);
+    return renderDesktopComplete();
   }
   if (request.method === "GET" && url.pathname === "/desktop-auth/confirm") {
-    return renderDesktopApproval(new URL(env.GITHUB_REDIRECT_URI).origin);
+    return renderDesktopApproval(new URL(env.GITHUB_REDIRECT_URI).origin, env.FRONTEND_URL);
   }
   if (url.pathname !== "/login") return renderDesktopBrowserError(404);
   if (request.method !== "GET" && request.method !== "HEAD") return renderDesktopBrowserError(405);

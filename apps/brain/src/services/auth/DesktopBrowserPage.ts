@@ -41,25 +41,6 @@ export function desktopBrowserRedirect(location: string): Response {
   return new Response(null, { status: 303, headers });
 }
 
-export function renderDesktopBrowserConfirmation(
-  requestId: string,
-  account: { userId: string; login: string },
-): Response {
-  const requestField = `<input type="hidden" name="requestId" value="${escapeHtml(requestId)}">`;
-  return renderPage("Sign in to LegionCode Desktop", `
-    <p>Confirm the LegionCode account for this device.</p>
-    <form method="post" action="/auth/desktop/approve">
-      ${requestField}
-      <input type="hidden" name="expectedUserId" value="${escapeHtml(account.userId)}">
-      <button type="submit">Continue as ${escapeHtml(account.login)}</button>
-    </form>
-    <form method="post" action="/auth/desktop/cancel">
-      ${requestField}
-      <button class="secondary" type="submit">Cancel</button>
-    </form>
-  `, 200);
-}
-
 export function renderDesktopBrowserError(status: number): Response {
   const title = status === 503 ? "Sign-in is temporarily unavailable" : "Could not complete Desktop sign-in";
   return renderPage(title, "<p>Return to LegionCode Desktop to try again.</p>", status);
@@ -88,6 +69,8 @@ export function renderPage(title: string, content: string, status: number, heade
         background: #212121; cursor: pointer; font: inherit; font-weight: 500; text-decoration: none }
       .secondary { background: #141415; border-color: #29292b }
       :is(button, a):hover { background: #2c2c2c }
+      button.cancel { background: transparent; color: #a1a1aa; border: 0; width: auto; margin: 12px auto 0; font-size: 13px }
+      button.cancel:hover { color: white }
       :focus-visible { outline: 2px solid white; outline-offset: 4px }
       svg { width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.7; fill: none; stroke-linecap: round; stroke-linejoin: round }
       footer { text-align: center; font-size: 12px; color: #8e8e96; padding: 22px 0 28px }
@@ -101,36 +84,49 @@ export function renderPage(title: string, content: string, status: number, heade
 </html>`, { status, headers });
 }
 
-export function renderDesktopDestinations(frontendUrl: string): Response {
-  return renderPage("Continue in LegionCode", `
-    <p>Where would you like to continue?</p>
-    <a href="legioncode://open">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" rx="2" width="20" height="14"/><path d="M12 17v4m-4 0h8"/></svg>
-      Continue on desktop
-    </a>
-    <a class="secondary" href="${escapeHtml(frontendUrl)}" rel="noreferrer">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="2.5"/><path d="M2 9h20M6 6h.15M9 6h.15"/></svg>
-      Continue to Web Agents
-    </a>`, 200);
+export function renderDesktopComplete(): Response {
+  return renderPage("Desktop sign-in complete", "<p>You can close this tab and return to LegionCode.</p>", 200);
+}
+
+function destinationForm(frontendUrl: string, apiOrigin: string, account?: {
+  requestId: string; userId: string; login: string;
+}): string {
+  return `
+    <p role="status">${account ? "Signed in as " + escapeHtml(account.login) : "Checking your account…"}</p>
+    <form ${account ? "" : "hidden"} method="post" action="${apiOrigin}/auth/desktop/approve">
+      <input type="hidden" name="requestId" value="${escapeHtml(account?.requestId ?? "")}">
+      <input type="hidden" name="expectedUserId" value="${escapeHtml(account?.userId ?? "")}">
+      <button type="submit">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" rx="2" width="20" height="14"/><path d="M12 17v4m-4 0h8"/></svg>
+        Continue on desktop
+      </button>
+      <a class="secondary" href="${escapeHtml(frontendUrl)}" rel="noreferrer">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="2.5"/><path d="M2 9h20M6 6h.15M9 6h.15"/></svg>
+        Continue to Web Agents
+      </a>
+      <button type="submit" class="cancel" formaction="${apiOrigin}/auth/desktop/cancel">Cancel</button>
+    </form>`;
+}
+
+export function renderDesktopBrowserConfirmation(
+  requestId: string,
+  account: { userId: string; login: string },
+  frontendUrl: string,
+): Response {
+  return renderPage("Continue in LegionCode", destinationForm(frontendUrl, "", { ...account, requestId }), 200);
 }
 
 // Only the API origin can read its host-only binding and session cookies. Resolve
 // the account there, then require an explicit POST for that exact identity.
-export function renderDesktopApproval(apiOrigin: string): Response {
+export function renderDesktopApproval(apiOrigin: string, frontendUrl: string): Response {
   const headers = desktopBrowserHeaders();
   const nonce = createDesktopBrowserBinding();
   headers.set("Referrer-Policy", "strict-origin");
   headers.set("Content-Security-Policy",
     `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src ${apiOrigin}; ` +
     `base-uri 'none'; form-action 'self' ${apiOrigin} http://127.0.0.1:*; frame-ancestors 'none'`);
-  return renderPage("Sign in to LegionCode Desktop", `
-    <p role="status">Checking your account…</p>
-    <form hidden method="post" action="${apiOrigin}/auth/desktop/approve">
-      <input type="hidden" name="requestId">
-      <input type="hidden" name="expectedUserId">
-      <button type="submit">Continue</button>
-      <button type="submit" class="secondary" formaction="${apiOrigin}/auth/desktop/cancel">Cancel</button>
-    </form>
+  return renderPage("Continue in LegionCode", `
+    ${destinationForm(frontendUrl, apiOrigin)}
     <noscript>Enable JavaScript and try again from Desktop.</noscript>
     <script nonce="${nonce}">
       const requestId = location.hash.slice(1);
@@ -145,8 +141,7 @@ export function renderDesktopApproval(apiOrigin: string): Response {
         const form = document.querySelector("form");
         form.elements.requestId.value = requestId;
         form.elements.expectedUserId.value = account.userId;
-        form.querySelector("button").textContent = "Continue as " + account.login;
-        message.textContent = "Confirm your account for this device.";
+        message.textContent = "Signed in as " + account.login;
         form.hidden = false;
       }
       loadAccount().catch(() => {

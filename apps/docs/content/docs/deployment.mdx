@@ -128,8 +128,10 @@ OAuth callbacks on the API domain so its host-only browser cookies work.
 Before releasing Desktop, verify that `HEAD /login?provider=github` and
 `HEAD /login?provider=google` return 204 for configured providers. A 503
 indicates missing configuration. Complete a browser sign-in for each provider,
-confirm the selected account, and verify that Desktop signs in before the
-browser reaches `/desktop-auth`. Check both destination buttons.
+check the account and both destinations on `/desktop-auth/confirm`. Only
+**Continue on desktop** approves the device. Verify that Desktop takes focus
+and the browser reaches `/desktop-auth` without a second prompt. In a separate
+attempt, choose **Continue to Web Agents** and verify the signed-in workspace.
 
 For private alpha, set `PRIVATE_ALPHA_ACCESS_MODE=allowlist` in production and list approved GitHub logins in `PRIVATE_ALPHA_GITHUB_LOGINS`. This controls access to hosted work. A user can sign in and use Desktop locally while waiting for an invitation.
 

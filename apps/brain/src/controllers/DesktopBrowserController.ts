@@ -81,7 +81,7 @@ export class DesktopBrowserController {
         headers.set("Vary", "Origin");
         return Response.json(account, { headers });
       }
-      return renderDesktopBrowserConfirmation(requestId, account);
+      return renderDesktopBrowserConfirmation(requestId, account, env.FRONTEND_URL);
     } catch {
       return renderDesktopBrowserError(503);
     }
