@@ -38,7 +38,6 @@ import type {
 } from "../types.js";
 import { isTerminalToolFailure } from "./ToolFailureTerminalPolicy.js";
 import {
-  buildCorrectionHintText,
   buildUnavailableToolError,
   createCloudSandboxRunCapabilityManifest,
   serializeStructuredToolError,
@@ -199,8 +198,6 @@ export class AgenticLoop {
     this.reset();
     const messages: CoreMessage[] = [...initialMessages];
     const requiresMutation = false;
-    const latestTurnExplicitCiLogRequest =
-      latestTurnRequestsCiLogs(initialMessages);
     const capabilityManifest = createCloudSandboxRunCapabilityManifest({
       runId: this.config.runId,
       workspaceRoot: this.config.workspaceRoot,
@@ -209,12 +206,9 @@ export class AgenticLoop {
       providerId: context.providerId,
       modelId: context.runtimeModelId ?? context.modelId,
     });
-    let encounteredCiLogsAuthorizationBoundary = false;
-    let attemptedCiLogsCliFallback = false;
-    let latestCorrectionHint: string | undefined;
     let stopReason: StopReason | null = null;
     const execution = new ExecutionBudgetTracker(this.config);
-    const { maxToolCalls } = this.config;
+    const requestTools = this.config.maxToolCalls === 0 ? {} : tools;
     let finalTranscriptParts: TranscriptPart[] = [];
 
     for (let step = 0; execution.canRequestModel(step); step++) {
@@ -252,8 +246,7 @@ export class AgenticLoop {
       // Call LLM with tool definitions for this step.
       let response: LLMTextResponse | null = null;
       const llmCallStartedAt = Date.now();
-      const requestToolCount =
-        maxToolCalls === 0 ? 0 : Object.keys(tools).length;
+      const requestToolCount = Object.keys(requestTools).length;
       console.log(
         formatRuntimeDiagnosticLogLine("agentic-loop/model", "started", {
           runId: this.config.runId,
@@ -279,18 +272,11 @@ export class AgenticLoop {
               },
               messages,
               system: buildAgenticLoopSystemPrompt({
-                workspaceContext: context.workspaceContext,
                 finalSynthesisOnly: false,
-                requiresMutation,
-                completedMutatingToolCount: this.completedMutatingToolCount,
-                completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                explicitCiLogRequest: latestTurnExplicitCiLogRequest,
-                encounteredCiLogsAuthorizationBoundary,
-                attemptedCiLogsCliFallback,
-                capabilityManifest,
-                latestCorrectionHint,
+                tools: requestTools,
+                workspaceContext: context.workspaceContext,
               }),
-              tools: maxToolCalls === 0 ? undefined : tools,
+              tools: requestToolCount ? requestTools : undefined,
               model: context.modelId,
               providerId: context.providerId,
               runtimeModelId: context.runtimeModelId,
@@ -392,10 +378,6 @@ export class AgenticLoop {
         this.toolExecutionCount++;
         this.recordToolLifecycle(toolCall, "requested");
         await context.onToolRequested?.(toolCall);
-        if (isCiLogsCliFallbackToolCall(toolCall)) {
-          attemptedCiLogsCliFallback = true;
-        }
-
         if (await isCancellationRequested(context)) {
           stopReason = "cancelled";
           break;
@@ -449,7 +431,6 @@ export class AgenticLoop {
               manifest: capabilityManifest,
             });
             const message = serializeStructuredToolError(structuredError);
-            latestCorrectionHint = buildCorrectionHintText(structuredError);
             const recoverable =
               structuredError.availableAlternatives.length > 0;
             console.warn(`[agentic-loop] ${message} (call: ${toolCall.id})`);
@@ -530,11 +511,6 @@ export class AgenticLoop {
           } else {
             this.failedToolCount++;
             const toolError = result.error?.message || "Tool execution failed";
-            if (
-              isCiLogsAuthorizationBoundaryFailure(toolCall.toolName, toolError)
-            ) {
-              encounteredCiLogsAuthorizationBoundary = true;
-            }
             const activityMetadata = extractToolActivityMetadata(
               result.output?.metadata,
             );
@@ -575,17 +551,6 @@ export class AgenticLoop {
           const toolErrorMessage = structuredError
             ? serializeStructuredToolError(structuredError)
             : errorMessage;
-          if (structuredError) {
-            latestCorrectionHint = buildCorrectionHintText(structuredError);
-          }
-          if (
-            isCiLogsAuthorizationBoundaryFailure(
-              toolCall.toolName,
-              toolErrorMessage,
-            )
-          ) {
-            encounteredCiLogsAuthorizationBoundary = true;
-          }
           const executionTimeMs = 0;
           this.recordToolLifecycle(toolCall, "failed", toolErrorMessage);
           await context.onToolFailed?.(
@@ -1037,63 +1002,6 @@ function readToolOutputLength(result: TaskResult): number {
 function boundLogText(value: string): string {
   const compact = value.replace(/\s+/g, " ").trim();
   return compact.length <= 240 ? compact : `${compact.slice(0, 237)}...`;
-}
-
-function latestTurnRequestsCiLogs(initialMessages: CoreMessage[]): boolean {
-  const latestUserMessage = [...initialMessages]
-    .reverse()
-    .find((message) => message.role === "user");
-  if (!latestUserMessage) {
-    return false;
-  }
-
-  const latestTurnText = extractTextParts(
-    latestUserMessage.content,
-  ).toLowerCase();
-
-  const asksForLogs = /\b(log|logs)\b/.test(latestTurnText);
-  const asksForCiContext =
-    /\b(ci|check|checks|workflow|actions|job|run)\b/.test(latestTurnText);
-  return asksForLogs && asksForCiContext;
-}
-
-function isCiLogsAuthorizationBoundaryFailure(
-  toolName: string,
-  errorMessage: string,
-): boolean {
-  if (toolName !== "github_actions_job_logs_get") {
-    return false;
-  }
-
-  return /\b(401|403)\b|unauthori[sz]ed|additional authorization|actions read access/i.test(
-    errorMessage,
-  );
-}
-
-function isCiLogsCliFallbackToolCall(toolCall: AgenticLoopToolCall): boolean {
-  return toolCall.toolName === "github_cli_actions_job_logs_get";
-}
-
-function extractTextParts(content: CoreMessage["content"]): string {
-  if (typeof content === "string") {
-    return content;
-  }
-
-  if (!Array.isArray(content)) {
-    return "";
-  }
-
-  return content
-    .filter(
-      (
-        part,
-      ): part is {
-        type: "text";
-        text: string;
-      } => part.type === "text" && typeof part.text === "string",
-    )
-    .map((part) => part.text)
-    .join("\n");
 }
 
 function normalizeAssistantText(

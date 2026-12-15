@@ -1,5 +1,5 @@
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
-import type { CoreMessage, CoreTool } from "ai";
+import type { CoreMessage } from "ai";
 import { z } from "zod";
 import type {
   LifecycleEventStore,
@@ -44,10 +44,7 @@ import {
 } from "@legioncode/execution-engine/runtime";
 import type { Env } from "../types/ai";
 import { parseExecuteRunRequest } from "./parsing/RunEngineRequestParser";
-import {
-  SerializableToolDefinitionSchema,
-  type ExecuteRunPayload,
-} from "./parsing/ExecuteRunPayloadSchema";
+import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
 import { RunAdmissionService, settledAdmissionRejection } from "./RunAdmissionService";
@@ -110,10 +107,6 @@ import { ChatImageAttachmentRefSchema } from "@repo/shared-types";
 import { ChatMediaStore } from "../services/chat/ChatMediaStore";
 import { resolveChatImageSettings } from "../services/chat/ChatImageSettings";
 import { BrainLifecycleEventStore } from "../services/lifecycle/BrainLifecycleEventStore";
-import {
-  getCodingCoreToolRegistry,
-  enforceCodingToolFloor,
-} from "@legioncode/execution-engine/runtime";
 import { RuntimeWorkspaceScopeResponseSchema } from "./RuntimeWorkspaceScope";
 import {
   TaskCheckoutExecutionOrchestrator,
@@ -1459,7 +1452,6 @@ export class RunEngineRequestHandler {
             env: this.env, sessionId: effectivePayload.sessionId, runId: effectivePayload.runId, userId: effectivePayload.userId,
             correlationId: effectivePayload.correlationId, requestOrigin: effectivePayload.requestOrigin,
           }, resources.agent, resources.runEngineDeps);
-          const runtimeTools = resources.workspace ? toRuntimeCoreTools(effectivePayload.tools) : {};
           const hookOrchestration = resources.hooks;
           this.threadInputRegistry.register(turnId, async (threadInput) =>
             await runtimeRunner.acceptThreadInput(threadInput),
@@ -1514,7 +1506,7 @@ export class RunEngineRequestHandler {
           const executionResponse = await runtimeRunner.execute({
             input: effectivePayload.input,
             messages: effectivePayload.messages as CoreMessage[],
-            tools: runtimeTools,
+            tools: effectivePayload.tools,
             lifecycleEvents: this.createLifecycleEventStore(),
             hookOrchestration,
             turnId,
@@ -1956,28 +1948,6 @@ function readLatestUserMessageId(
     return message.id?.trim() || null;
   }
   return null;
-}
-
-function toRuntimeCoreTools(
-  tools: ExecuteRunPayload["tools"],
-): Record<string, CoreTool> {
-  const parsedTools: Record<string, CoreTool> = {};
-  if (tools) {
-    for (const [toolName, definition] of Object.entries(tools)) {
-      const validatedDefinition =
-        SerializableToolDefinitionSchema.parse(definition);
-      parsedTools[toolName] = {
-        ...validatedDefinition,
-        parameters: validatedDefinition.parameters ?? {},
-      } as CoreTool;
-    }
-  }
-
-  if (Object.keys(parsedTools).length === 0) {
-    return getCodingCoreToolRegistry();
-  }
-
-  return enforceCodingToolFloor(parsedTools);
 }
 
 type ParsedLifecycleQuery<T> =

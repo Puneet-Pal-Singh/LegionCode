@@ -27,21 +27,23 @@ import type {
 export type ContextCompactionMode = "automatic" | "manual";
 
 export interface ContextCompactionPort {
+  /** A manual checkpoint can preserve an existing projection without replacing input. */
   compact(input: {
     run: Run;
     turn: Turn;
     context: RuntimeContext;
     mode: ContextCompactionMode;
+    overflow?: boolean;
     signal?: AbortSignal;
-  }): Promise<{
-    context: RuntimeContext;
+  }): Promise<({
     preservedContextReference: string;
     summary: string;
-  }>;
+  } & ({ context: RuntimeContext } | { unchanged: true })) | null>;
 }
 
 export interface ContextAssemblyPort {
   assemble(input: {
+    previousContext?: RuntimeContext;
     run: Run;
     turn: Turn;
     workspace: WorkspaceManifest | null;
@@ -63,6 +65,12 @@ export interface ToolAuthorizationPort {
     itemId: ItemId;
     toolCall: ToolCallItemContent;
   }): Promise<ToolAuthorizationResult>;
+}
+
+export const PLAN_INSPECTION_TOOLS = Object.freeze(["read_file", "list_files", "glob", "grep"] as const);
+
+export function isPlanInspectionTool(name: string): boolean {
+  return PLAN_INSPECTION_TOOLS.some(id => id === name);
 }
 
 /** Host-owned scope for file reads in a pinned non-Git folder. */

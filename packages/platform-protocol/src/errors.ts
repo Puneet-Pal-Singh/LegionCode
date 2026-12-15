@@ -88,7 +88,7 @@ const PublicClassificationSchema = z.object({
 });
 const PublicErrorDetailsSchema = z.object({
   providerStatusCode: z.number().int().min(100).max(599).optional(),
-  reason: z.literal("observation_integrity_lost").optional(),
+  reason: z.enum(["observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale"]).optional(),
 });
 
 /** Public error text is a contract, never a redacted upstream diagnostic.
@@ -128,7 +128,11 @@ export function toPublicProtocolError(
     }
     return {
       code,
-      message: PUBLIC_ERROR_MESSAGES[code],
+      message: code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
+        ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
+        : code === "policy_denied" && publicDetails.reason === "mcp_selection_stale"
+          ? "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying."
+          : PUBLIC_ERROR_MESSAGES[code],
       retryable,
       correlationId: trustedCorrelationId,
       details: Object.keys(publicDetails).length > 0 ? publicDetails : null,

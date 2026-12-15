@@ -1,3 +1,4 @@
+import { discoveryDefinition, type DiscoveryInput } from "./ToolDiscovery.js";
 import { mcpCallDefinition, type McpCall } from "./McpCallTool.js";
 import { webSearchDefinition, type WebSearchInput } from "./WebSearchTool.js";
 import {
@@ -69,6 +70,7 @@ export const ToolBackendCapabilitySchema = z.enum([
   "web_search",
   "single_executable_nofork",
   "mcp",
+  "tool_discovery",
   "shell",
   "git",
   "network",
@@ -452,6 +454,7 @@ export const CODING_TOOL_IDS = [
   "web_search",
   "run_executable",
   "mcp_call",
+  "tool_discover",
   "git_stage",
   "git_commit",
   "git_push",
@@ -489,6 +492,7 @@ export type CodingToolInputByName = {
   format_file: z.infer<typeof FORMAT_FILE_TOOL_INPUT_SCHEMA>;
   bash: z.infer<typeof BASH_TOOL_INPUT_SCHEMA>;
   mcp_call: McpCall;
+  tool_discover: DiscoveryInput;
   web_search: WebSearchInput;
   run_executable: z.infer<typeof RUN_EXECUTABLE_TOOL_INPUT_SCHEMA>;
   git_stage: z.infer<typeof GIT_STAGE_TOOL_INPUT_SCHEMA>;
@@ -983,6 +987,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     route: { plugin: "filesystem", action: "format_file" },
   }),
   createRoutedToolDefinition(mcpCallDefinition),
+  createRoutedToolDefinition(discoveryDefinition),
   createRoutedToolDefinition(webSearchDefinition),
   createRoutedToolDefinition(RUN_EXECUTABLE_TOOL_DEFINITION),
   createRoutedToolDefinition({

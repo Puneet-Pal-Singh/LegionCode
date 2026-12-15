@@ -1,6 +1,8 @@
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
 import type { WorkerToolApproval } from "@repo/runtime-kernel";
 import { createGrantMatcherKey } from "../contracts/RegistryToolAuthorization.js";
+import type { HostedBuildTools } from "../tools/HostedBuildTools.js";
+import { discoveryDefinition } from "../tools/ToolDiscovery.js";
 import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import type { WebSearchPort } from "../mcp/ExaWebSearch.js";
 import {
@@ -59,6 +61,7 @@ export class RuntimeToolGateway {
   constructor(
     private readonly input: {
       readonly executor: RuntimeExecutionService;
+      readonly buildTools?: HostedBuildTools;
       readonly webSearch?: WebSearchPort;
       readonly manifest: RunCapabilityManifest;
       readonly scope: RuntimeWorkspaceScope;
@@ -91,7 +94,7 @@ export class RuntimeToolGateway {
         false,
       );
     }
-    if (!this.isAvailable(definition)) {
+    if (!this.isAvailable(definition) || (this.input.buildTools && !this.input.buildTools.available.has(definition.id))) {
       return this.failure(
         input.taskId,
         "tool_unavailable",
@@ -125,6 +128,11 @@ export class RuntimeToolGateway {
     try {
       const result = await definition.execute(toolInput, {
         execute: async (plugin, action, payload) => {
+          if (plugin === "internal" && action === discoveryDefinition.route.action) {
+            input.signal?.throwIfAborted();
+            if (!this.input.buildTools) throw new Error("Tool discovery unavailable.");
+            return this.input.buildTools.discover(payload);
+          }
           if (plugin === "internal" && action === webSearchDefinition.route.action) {
             return this.executeWebSearch(payload, input);
           }
