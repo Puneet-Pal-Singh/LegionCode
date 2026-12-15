@@ -92,7 +92,7 @@ export async function proveIdentity(
   if (session.provider === "google") {
     if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REDIRECT_URI) throw new Error("Google unavailable");
     const response = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
       body: new URLSearchParams({
         client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET,
         redirect_uri: env.GOOGLE_REDIRECT_URI, grant_type: "authorization_code", code, code_verifier: verifier,
@@ -101,7 +101,7 @@ export async function proveIdentity(
     if (!response.ok) throw new Error("Google exchange failed");
     const token = z.object({ access_token: z.string().min(1) }).parse(await response.json());
     const profile = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
-      redirect: "error", signal: AbortSignal.timeout(15000),
+      redirect: "manual", signal: AbortSignal.timeout(15000),
       headers: { Authorization: "Bearer " + token.access_token },
     });
     if (!profile.ok) throw new Error("Google profile unavailable");

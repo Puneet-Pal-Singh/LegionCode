@@ -51,10 +51,10 @@ async function serveAgents(method: string, pathname: string, origin: string): Pr
   const target = new URL(origin);
   target.pathname = asset ? path : "/";
   try {
-    const response = await fetch(target, { method, redirect: "error" });
+    const response = await fetch(target, { method, redirect: "manual" });
     const type = response.headers.get("Content-Type") ?? "";
     if (asset && type.startsWith("text/html")) return new Response(null, { status: 404 });
-    if (!response.ok) return new Response(null, { status: response.status });
+    if (!response.ok) return new Response(null, { status: response.status >= 400 ? response.status : 502 });
     return new Response(response.body, {
       headers: {
         "Content-Type": type,
