@@ -54,6 +54,9 @@ export interface IdentitySessionRecord {
 }
 
 export interface IdentitySessionRepository {
+  deleteAccount?(userId: string, sessionHash: string): Promise<"deleted" | "active" | "changed">;
+  pendingArtifactCleanup?(owner?: string): Promise<{ owner: string; artifactId: string }[]>;
+  finishArtifactCleanup?(owner: string, artifactId: string): Promise<void>;
   signIn?(input: AccountSignIn): Promise<IdentitySessionRecord>;
   link?(userId: string, identity: ProviderIdentity): Promise<boolean>;
   remove?(userId: string, method: IdentityProvider | "repositories"): Promise<boolean>;

@@ -49,6 +49,21 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
     return true;
   }
 
+  async deleteAccount(userId: string, sessionHash: string) {
+    const session = this.sessions.get(sessionHash);
+    if (!isActiveSession(session, new Date().toISOString()) || session.record.userId !== userId) {
+      return "changed" as const;
+    }
+    this.users.delete(userId);
+    for (const [key, entry] of this.sessions) {
+      if (entry.record.userId === userId) this.sessions.delete(key);
+    }
+    for (const [login, owner] of this.invitations) {
+      if (owner === userId) this.invitations.set(login, "");
+    }
+    return "deleted" as const;
+  }
+
   async remove(userId: string, method: IdentityProvider | "repositories") {
     const providers = this.users.get(userId);
     if (!providers) return false;

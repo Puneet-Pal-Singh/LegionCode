@@ -1,3 +1,4 @@
+import { deleteHostedAccount } from "./deleteHostedAccount.js";
 import type { JsonValue } from "@repo/shared-types";
 import type { SqlClient, SqlRow } from "../sql.js";
 import type {
@@ -81,6 +82,24 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
       }
       return true;
     });
+  }
+
+  deleteAccount(userId: string, sessionHash: string) {
+    return this.client.transaction(tx => deleteHostedAccount(tx, userId, sessionHash));
+  }
+
+  async pendingArtifactCleanup(owner?: string) {
+    const result = await this.client.query<{ owner: string; artifactId: string }>(
+      `SELECT owner_id AS owner, artifact_id AS "artifactId" FROM account_artifact_cleanup
+       WHERE $1::uuid IS NULL OR owner_id = $1 ORDER BY queued_at, owner_id, artifact_id LIMIT 100`,
+      [owner ?? null],
+    );
+    return result.rows;
+  }
+
+  async finishArtifactCleanup(owner: string, artifactId: string) {
+    await this.client.query("DELETE FROM account_artifact_cleanup WHERE owner_id = $1 AND artifact_id = $2",
+      [owner, artifactId]);
   }
 
   async remove(userId: string, method: IdentityProvider | "repositories"): Promise<boolean> {
