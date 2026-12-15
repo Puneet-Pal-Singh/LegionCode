@@ -30,7 +30,7 @@ export const sections = {
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
   cloud: { title: "Cloud & usage", icon: Cloud, terms: "cloud environments workspace project name configuration sandbox repository starting branch startup agents server connection status available capabilities protocol github package.json scripts project commands" },
-  account: { title: "Account", icon: CircleUserRound, terms: "profile link sign in sign out logout github google" },
+  account: { title: "Account", icon: CircleUserRound, terms: "profile name email avatar link unlink sign-in methods sign in sign out log out logout github google" },
   privacy: { title: "Privacy", icon: ShieldCheck, terms: "telemetry analytics data sharing" },
 };
 

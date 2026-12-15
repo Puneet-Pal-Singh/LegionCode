@@ -67,6 +67,17 @@
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 :is(.lc-account-trigger,.lc-account-profile) small { font-size: .85rem; color: var(--lc-color-text-secondary); }
+.lc-account-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+  text-wrap: balance;
+  color: var(--muted);
+  user-select: text;
+}
+.lc-account-method, div.lc-account-value { display: flex; align-items: center; gap: 10px; }
+.lc-account-method svg { flex: none; }
+.lc-account-value .lc-account-avatar { width: 28px; height: 28px; font-size: 11px; }
 .lc-signout {
   background: var(--lc-color-background);
   border: 1px solid #303033;

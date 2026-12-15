@@ -162,8 +162,8 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
               </optgroup>)}
             </select><ChevronDown size={14} />
           </div>
-          <button type="button" aria-label="Restore device defaults" title="Restore device defaults"
-            onClick={() => reset.current?.showModal()}><RotateCcw size={14} /><span>Restore device defaults</span></button>
+          {active !== "account" && <button type="button" aria-label="Restore device defaults" title="Restore device defaults"
+            onClick={() => reset.current?.showModal()}><RotateCcw size={14} /><span>Restore device defaults</span></button>}
           <button type="button" aria-label="Close settings" title="Close settings (Esc)" onClick={onClose}><X size={18} /></button>
         </header>
         <section className="lc-settings-scroll" ref={body} tabIndex={-1} aria-label={titleOf(active)}>

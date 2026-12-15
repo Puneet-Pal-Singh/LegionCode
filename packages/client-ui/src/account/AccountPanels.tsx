@@ -1,7 +1,10 @@
 import { useState, type ReactNode } from "react";
+import { FcGoogle } from "react-icons/fc";
+import { SiGithub } from "react-icons/si";
 import { createPortal } from "react-dom";
 import { SettingsFrame } from "../settings/SettingsFrame.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
+import { AccountAvatar, profileName } from "./AccountIdentity.js";
 import { AccountMenu } from "./AccountMenu.js";
 import { useAppAccount } from "./AccountProvider.js";
 
@@ -42,6 +45,7 @@ export function AccountPanel({ section }: { section: SettingsSection }) {
   if (!account) return null;
   const { user, offline, busy } = account;
   const disabled = busy || pending;
+  const name = profileName(user);
   const label = user.name || user.login;
   const connected = user.githubScopes?.some(scope => scope === "repo" || scope === "public_repo");
   const hasGitHub = user.providers.includes("github");
@@ -60,23 +64,52 @@ export function AccountPanel({ section }: { section: SettingsSection }) {
 
   return <>
     {section === "account" && <>
-      <Row title={label} detail={user.email || user.login}>
-        {action("Log out", account.requestLogout, false)}
-      </Row>
-      {(["github", "google"] as const).map(provider => {
-        const name = provider === "github" ? "GitHub" : "Google";
-        const linked = user.providers.includes(provider);
-        const last = linked && user.providers.length === 1;
-        return <Row key={provider} title={name}
-          detail={last ? "Only sign-in method. Link another before removing it." : linked ? "Linked for sign-in" : "Available for sign-in"}>
-          {linked ? action("Unlink", () => {
-            const impact = provider === "github" && connected ? " This also disconnects GitHub repositories." : "";
-            if (window.confirm("Unlink " + name + " from " + label + "?" + impact)) return account.remove(provider);
-          }, offline || last) : action("Link " + name, () => account.link(provider))}
-        </Row>;
-      })}
-      <p className="lc-settings-note">Linked to a different account? Use the original sign-in or{" "}
-        <a href="https://github.com/Puneet-Pal-Singh/LegionCode/issues" target="_blank" rel="noreferrer">request help</a>. Keep personal details private.</p>
+      <section className="lc-preference-group">
+        <h3>Profile</h3>
+        <div className="lc-preference-rows">
+          <div className="lc-preference-row">
+            <span>Name</span>
+            <div className="lc-account-value">
+              <AccountAvatar name={name || "Account"} />
+              <bdi>{name || "Not provided"}</bdi>
+            </div>
+          </div>
+          <div className="lc-preference-row">
+            <span>Email</span>
+            <bdi className="lc-account-value">{user.email || "Not provided"}</bdi>
+          </div>
+        </div>
+      </section>
+      <section className="lc-preference-group">
+        <h3>Sign-in methods</h3>
+        <div className="lc-preference-rows">
+          {(["github", "google"] as const).map(provider => {
+            const providerName = provider === "github" ? "GitHub" : "Google";
+            const Icon = provider === "github" ? SiGithub : FcGoogle;
+            const linked = user.providers.includes(provider);
+            const last = linked && user.providers.length === 1;
+            return <div className="lc-preference-row" key={provider}>
+              <div className="lc-account-method">
+                <Icon size={18} aria-hidden="true" />
+                <div className="lc-preference-copy">
+                  <span>{providerName}</span>
+                  <p>{last ? "Only sign-in method" : linked ? "Linked" : "Not linked"}</p>
+                </div>
+              </div>
+              {linked ? action("Unlink " + providerName, () => {
+                const impact = provider === "github" && connected ? " This also disconnects GitHub repositories." : "";
+                if (window.confirm("Unlink " + providerName + " from " + label + "?" + impact)) return account.remove(provider);
+              }, offline || last) : action("Link " + providerName, () => account.link(provider))}
+            </div>;
+          })}
+        </div>
+      </section>
+      <div className="lc-preference-rows">
+        <div className="lc-preference-row">
+          <span>Log out of this device</span>
+          {action("Log out", account.requestLogout, false)}
+        </div>
+      </div>
     </>}
     {section === "privacy" && <Privacy id={user.id} />}
     {section === "git" && <>
@@ -103,7 +136,11 @@ export function AccountPanel({ section }: { section: SettingsSection }) {
       <Row title="Usage history" detail="Machine usage is unavailable. Your agent provider tracks its own quota separately." />
     </>}
     {offline && section !== "cloud" && <p className="lc-settings-note">Offline · Account details may be out of date.</p>}
-    {(failure || account.error) && <p className="lc-settings-note" role="alert">{failure || account.error}</p>}
+    {(failure || account.error) && <p className="lc-settings-note" role="alert">
+      {failure || account.error}
+      {section === "account" && <> Need help?{" "}
+        <a href="https://github.com/Puneet-Pal-Singh/LegionCode/issues" target="_blank" rel="noreferrer">Report an issue</a> without sharing personal details.</>}
+    </p>}
   </>;
 }
 

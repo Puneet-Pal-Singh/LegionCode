@@ -38,7 +38,7 @@ Once approved, follow [Your first task](https://legioncode.dev/docs/quickstart/)
 
 Select your name at the bottom left of the welcome screen or workspace. Choose **Settings** to manage your account, **Support** for help, or **Log out** to end access on this device. When cloud tasks are running, you can keep them running or stop them before logging out. Tasks left running may continue to use machine time.
 
-In **Account**, link another sign-in method before removing your last one. In **Privacy**, optional analytics are off by default.
+Choose your name in the menu to open **Settings → Account**. Review your name and email, manage GitHub and Google sign-in, or log out of this device. Link another method before removing your last one. In **Privacy**, optional analytics are off by default.
 
 Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. In a cloud workspace, select a saved account and choose **Connect to workspace**.
 

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, BookOpen, ChevronRight, ChevronUp, LifeBuoy, LogOut, MessageSquare, Settings, ShieldCheck } from "lucide-react";
+import { AccountAvatar, profileName } from "./AccountIdentity.js";
 import { useAppAccount } from "./AccountProvider.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 
@@ -46,10 +47,8 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
 
   if (!account) return null;
   const { user, offline } = account;
-  // Google can supply an email as the login when the profile has no name.
-  const name = [user.name?.trim(), user.login.trim()].find(value => value && !value.includes("@")) || "Account";
-  const initials = name.split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
-  const avatar = <span aria-hidden="true" className="lc-account-avatar">{initials}</span>;
+  const name = profileName(user) || "Account";
+  const avatar = <AccountAvatar name={name} />;
   const choose = (section: SettingsSection) => { dismiss(); openSettings(section); };
   const inline = position.left + position.width + supportWidth + 12 > window.innerWidth || window.innerHeight <= 460;
   return <>
