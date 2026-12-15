@@ -303,6 +303,8 @@ export interface RunOrchestrationTelemetry {
 }
 
 export type AgenticLoopStopReason =
+  | "model_final_missing"
+  | "provider_failed"
   | "model_output_limit_exceeded"
   | "tool_loop_limit_exceeded"
   | "max_steps_reached"

@@ -452,8 +452,9 @@ export class KernelAgenticProvider implements ProviderPort {
       }
 
       if (finalRecovery && !visibleText.trim()) {
-        throw new Error(
-          "[runtime-kernel/native] Provider returned an empty final answer during synthesis recovery",
+        throw new RuntimeKernelError(
+          "model_final_missing",
+          "The model returned no visible answer during final recovery.",
         );
       }
 
@@ -577,6 +578,13 @@ export class KernelAgenticProvider implements ProviderPort {
 
   recordTerminalError(error: unknown): void {
     if (this.limit) return;
+    if (
+      error instanceof RuntimeKernelError &&
+      (error.code === "model_final_missing" || error.code === "provider_failed")
+    ) {
+      this.stopReason = error.code;
+      return;
+    }
     this.failedToolCount += 1;
     this.stopReason = "tool_error";
     const detail =

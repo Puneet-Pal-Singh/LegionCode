@@ -127,6 +127,9 @@ export function buildAgenticLoopFinalMessage(
       source: "runtime",
     };
   }
+  if (result.stopReason === "model_final_missing" || result.stopReason === "provider_failed") {
+    return { text: buildFallbackLoopSummary(result), source: "runtime" };
+  }
   const mutationScopedTurn = isMutationScopedTurn(result);
   const assistantText = getLastAssistantText(result.messages);
 
@@ -291,6 +294,9 @@ function getFallbackRetryHint(
   switch (stopReason) {
     case "tool_error":
       return "Retry the request after fixing the failed step.";
+    case "model_final_missing":
+    case "provider_failed":
+      return "Review completed work before continuing with the remaining steps.";
     case "model_output_limit_exceeded":
     case "budget_exceeded":
     case "tool_loop_limit_exceeded":
@@ -422,6 +428,10 @@ function describeLoopStopReason(
   stopReason: AgenticLoopResult["stopReason"],
 ): string {
   switch (stopReason) {
+    case "model_final_missing":
+      return "The model stopped without returning a final answer.";
+    case "provider_failed":
+      return "The model request failed before completion.";
     case "tool_error":
       return "I stopped because a required tool action failed.";
     case "budget_exceeded":
