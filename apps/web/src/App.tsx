@@ -47,8 +47,9 @@ import {
 import { doesSessionContextMatchRepository } from "./lib/repository-context-match";
 import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
-import { GitHubSignInPage } from "./components/onboarding/GitHubSignInPage";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
+import { Welcome, CloudPending } from "@legioncode/client-ui";
+import { beginSignIn } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
@@ -119,9 +120,7 @@ function App() {
 
   return (
     <AuthProvider>
-      <GitHubContextProvider>
-        <AppContent />
-      </GitHubContextProvider>
+      <AccountGate />
     </AuthProvider>
   );
 }
@@ -130,6 +129,26 @@ function App() {
  * App Content - Contains the main application logic
  * Separated to allow useAuth hook access within AuthProvider
  */
+function AccountGate() {
+  const { user, isLoading, sessionCheckError, refreshSession, logout } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const failure = new URLSearchParams(window.location.search).get("accountError");
+  const message = failure === "cancelled" ? "Sign-in was cancelled." :
+    failure === "conflict" ? "That login belongs to another account. Use your original sign-in or contact support." :
+    failure ? "Sign-in could not be completed. Please try again." : null;
+  if (isLoading) return <ClientShellLoading label="Checking account" />;
+  if (!user || sessionCheckError) return <Welcome busy={busy} error={sessionCheckError
+    ? "Connect to the internet to verify your account." : message}
+    retry={() => { window.history.replaceState({}, "", location.pathname); void refreshSession(); }}
+    login={provider => { setBusy(true); beginSignIn(provider); }} />;
+  if (!user.cloudAccess) return <CloudPending waitlistUrl={user.waitlistUrl} refresh={() => void refreshSession()}>
+    <p>{user.name || user.login}</p>
+    {message && <p role="alert">{message}</p>}
+    <button onClick={() => void logout()}>Log out</button>
+  </CloudPending>;
+  return <GitHubContextProvider key={user.id}><AppContent /></GitHubContextProvider>;
+}
+
 function AppContent() {
   const {
     isAuthenticated,
@@ -138,7 +157,6 @@ function AppContent() {
     sessionCheckError,
     login,
     logout,
-    refreshSession,
     user,
   } = useAuth();
   const verifiedUserId = isAuthenticated && hasVerifiedSession && !isLoading && !sessionCheckError
@@ -866,30 +884,6 @@ function AppContent() {
   // Show loading state while auth, session, or workspace context is settling.
   if (isShellContextLoading) {
     return <ClientShellLoading label="Checking session" />;
-  }
-
-  if (!hasVerifiedSession) {
-    if (!sessionCheckError) {
-      return <ClientShellLoading label="Checking session" />;
-    }
-
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-background px-5 py-10 text-text-primary">
-        <section className="w-full max-w-[440px] rounded-2xl border border-border-subtle bg-surface p-6">
-          <ChatErrorNotice
-            message="Unable to verify your session."
-            remediation="Retry the session check. Sign-in is available after the server confirms that no session exists."
-            technicalDetails={sessionCheckError}
-            actionLabel="Retry"
-            onOpen={() => void refreshSession()}
-          />
-        </section>
-      </main>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return <GitHubSignInPage onLogin={login} />;
   }
 
   return (

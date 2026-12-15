@@ -221,3 +221,5 @@ export { AgentProviderKey } from "./harness/AgentProviderKey.js";
 export { harnessLabels, useCloudHarnessConnectionLoader } from "./harness/HarnessConnectionSetup.js";
 
 export { ControlledReasoningEffortPicker } from "./provider/ControlledReasoningEffortPicker.js";
+
+export { Welcome, CloudPending } from "./account/Welcome.js";
