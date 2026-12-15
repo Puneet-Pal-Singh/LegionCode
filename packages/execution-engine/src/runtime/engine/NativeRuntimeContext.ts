@@ -52,6 +52,7 @@ export function createNativeContextPorts(
       system: buildAgenticLoopSystemPrompt({
         tools,
         finalSynthesisOnly: false,
+        planMode: input.mode === "plan",
         workspaceContext: buildAgenticLoopWorkspaceContext({
           repositoryContext: input.repositoryContext,
           prompt: input.prompt,

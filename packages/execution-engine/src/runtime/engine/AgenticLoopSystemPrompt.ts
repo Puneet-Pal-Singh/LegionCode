@@ -1,3 +1,4 @@
+import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { CoreTool } from "ai";
 import {
   getCodingToolDefinition,
@@ -9,6 +10,7 @@ type PromptInput =
   | {
       finalSynthesisOnly: false;
       tools: Readonly<Record<string, CoreTool>>;
+      planMode?: boolean;
       workspaceContext?: string;
     };
 
@@ -47,6 +49,12 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
         "Preserve unrelated work. Verify changes and report what actually changed.",
       );
     }
+  }
+
+  if (input.planMode && ids.some(isPlanInspectionTool)) {
+    sections.push(
+      "Plan mode is read-only. Inspect before making repository claims and cite observed paths in proposed steps.",
+    );
   }
 
   if (input.workspaceContext) {

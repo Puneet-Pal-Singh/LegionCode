@@ -161,6 +161,7 @@ export class KernelAgenticProvider implements ProviderPort {
       >;
       input: Pick<
         RunInput,
+        | "mode"
         | "modelId"
         | "providerId"
         | "runtimeModelId"
@@ -345,6 +346,7 @@ export class KernelAgenticProvider implements ProviderPort {
                     this.options.workspaceHints?.workspaceBootstrap,
                 }),
                 finalSynthesisOnly: false,
+                planMode: this.options.input.mode === "plan",
                 tools: this.options.tools,
               }),
               tools: this.options.tools,

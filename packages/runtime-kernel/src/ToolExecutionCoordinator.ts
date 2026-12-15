@@ -11,6 +11,7 @@ import type {
 import type { WorkspaceManifest } from "@repo/workspace-core";
 import { ApprovalCoordinator } from "./ApprovalCoordinator.js";
 import { RuntimeKernelError, toProtocolError } from "./errors.js";
+import { isPlanInspectionTool } from "./ports.js";
 import type { RuntimeFolderReadScope, ToolAuthorizationPort, WorkerProtocolPort } from "./ports.js";
 import { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
 import type {
@@ -303,8 +304,8 @@ export class ToolExecutionCoordinator {
     try {
       if (!("filesystemRoot" in workspace)) {
         if (!this.worker.executeFolderTool ||
-            (toolCall.toolName !== "read_file" && toolCall.toolName !== "list_files"))
-          throw new RuntimeKernelError("tool_policy_denied", "Folder Plan allows only file reads and listings");
+            !isPlanInspectionTool(toolCall.toolName))
+          throw new RuntimeKernelError("tool_policy_denied", "Folder Plan allows only file reads, listings and searches");
         return await this.worker.executeFolderTool({ scope: workspace, toolCall, signal });
       }
       return await this.worker.executeTool({

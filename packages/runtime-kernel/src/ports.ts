@@ -67,6 +67,12 @@ export interface ToolAuthorizationPort {
   }): Promise<ToolAuthorizationResult>;
 }
 
+export const PLAN_INSPECTION_TOOLS = Object.freeze(["read_file", "list_files", "glob", "grep"] as const);
+
+export function isPlanInspectionTool(name: string): boolean {
+  return PLAN_INSPECTION_TOOLS.some(id => id === name);
+}
+
 /** Host-owned scope for file reads in a pinned non-Git folder. */
 export interface RuntimeFolderReadScope {
   readonly kind: "folder_read_only";
