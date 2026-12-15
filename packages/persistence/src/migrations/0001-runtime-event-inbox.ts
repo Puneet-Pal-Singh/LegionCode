@@ -37,6 +37,7 @@ import { legacyHistoryImportReceiptsMigration } from "./0034-legacy-history-impo
 import { nativeProviderAdmissionBindingMigration } from "./0042-native-provider-admission-binding.js";
 import { taskCheckoutIssuanceMigration } from "./0043-task-checkout-issuance.js";
 import { harnessBindingsMigration } from "./0045-harness-bindings.js";
+import { accountProvidersMigration } from "./0050-account-providers.js";
 import { cloudInvitationsMigration } from "./0049-cloud-invitations.js";
 import { hookObserverEventsMigration } from "./0048-hook-observer-events.js";
 import { antigravityHarnessMigration } from "./0047-antigravity-harness.js";
@@ -132,4 +133,5 @@ export const persistenceMigrations = [
   antigravityHarnessMigration,
   hookObserverEventsMigration,
   cloudInvitationsMigration,
+  accountProvidersMigration,
 ] as const;

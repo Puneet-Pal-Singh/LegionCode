@@ -227,6 +227,7 @@ export {
 } from "./providers/index.js";
 export type {
   EncryptedOAuthToken,
+  AccountSignIn, ProviderIdentity, IdentityProvider,
   GitHubIdentitySessionInput,
   IdentitySessionRecord,
   IdentitySessionRepository,

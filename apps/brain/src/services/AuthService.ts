@@ -13,6 +13,7 @@ import {
   readWorkerDatabaseConfig,
   withPostgresSqlClient,
   type DatabaseMigrationsMode,
+  type IdentityProvider, type ProviderIdentity,
   type IdentitySessionRecord,
   type IdentitySessionRepository,
   type SqlClient,
@@ -42,7 +43,8 @@ export interface UserSessionRecord {
   email: string | null;
   name?: string | null;
   githubScopes?: string[];
-  encryptedToken: EncryptedToken;
+  encryptedToken?: EncryptedToken;
+  providers?: IdentityProvider[];
   createdAt: number;
   commitIdentity?: GitCommitIdentityState;
   workspaceId?: string;
@@ -149,6 +151,23 @@ export async function createGitHubOAuthSession(
   };
 }
 
+export async function signIn(env: Env, identity: ProviderIdentity) {
+  const now = new Date();
+  const { token, sessionHash, expiresAt } = await createOpaqueSessionCredentials(now);
+  await withIdentitySessionRepository(env, (repository) => {
+    if (!repository.signIn) throw new SessionStoreUnavailableError();
+    return repository.signIn({ ...identity, sessionHash, sessionExpiresAt: expiresAt, now: now.toISOString() });
+  });
+  return token;
+}
+
+export function changeIdentity(env: Env, userId: string, action: ProviderIdentity | IdentityProvider | "repositories") {
+  return withIdentitySessionRepository(env, (repository) => {
+    if (!repository.link || !repository.remove) throw new SessionStoreUnavailableError();
+    return typeof action === "string" ? repository.remove(userId, action) : repository.link(userId, action);
+  });
+}
+
 export async function verifySessionToken(
   token: string,
   env: Env,
@@ -162,13 +181,13 @@ export async function getGitHubClient(
   env: Env,
 ): Promise<AuthResult | null> {
   const authenticatedSession = await getAuthenticatedUserSession(request, env);
-  if (!authenticatedSession) {
+  if (!authenticatedSession?.session.encryptedToken) {
     return null;
   }
 
   const { userId, session } = authenticatedSession;
   const accessToken = await decryptToken(
-    session.encryptedToken,
+    authenticatedSession.session.encryptedToken,
     env.GITHUB_TOKEN_ENCRYPTION_KEY,
   );
 
@@ -390,6 +409,7 @@ async function mapIdentitySession(
     avatar: record.avatar,
     email: record.email,
     name: record.name,
+    providers: record.providers,
     githubScopes: record.githubScopes,
     encryptedToken: record.encryptedToken,
     createdAt: record.createdAt,

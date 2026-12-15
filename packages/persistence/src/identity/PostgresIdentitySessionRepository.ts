@@ -1,6 +1,7 @@
 import type { JsonValue } from "@repo/shared-types";
 import type { SqlClient, SqlRow } from "../sql.js";
 import type {
+  AccountSignIn, ProviderIdentity, IdentityProvider,
   EncryptedOAuthToken,
   GitHubIdentitySessionInput,
   IdentitySessionRecord,
@@ -23,6 +24,7 @@ interface AccountRow extends SqlRow {
 interface SessionRow extends SqlRow {
   auth_session_id: string;
   user_id: string;
+  providers: IdentityProvider[];
   provider_login: string;
   avatar_url: string | null;
   primary_email: string | null;
@@ -39,33 +41,62 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
   async createGitHubSession(
     input: GitHubIdentitySessionInput,
   ): Promise<IdentitySessionRecord> {
-    return await this.client.transaction(async (tx) => {
-      const existingUserId = await findExistingGitHubUserId(
-        tx,
-        input.providerAccountId,
-      );
-      const tentativeUserId = existingUserId ?? (await insertUser(tx, input));
-      const account = await upsertGitHubAccount(tx, tentativeUserId, input);
-      const userId = account.userId;
-      await updateUser(tx, userId, input);
-      if (userId !== tentativeUserId) {
-        await deleteUserIfUnreferenced(tx, tentativeUserId);
-      }
-      await insertOAuthToken(tx, userId, account.id, input);
-      const authSessionId = await insertAuthSession(tx, userId, input);
+    return this.signIn({ ...input, provider: "github", grant: input });
+  }
 
-      return {
-        authSessionId,
-        userId,
-        login: input.login,
-        avatar: input.avatarUrl,
-        email: input.email,
-        name: input.displayName,
-        githubScopes: input.scopes,
-        encryptedToken: input.encryptedAccessToken,
-        createdAt: new Date(input.now).getTime(),
-        expiresAt: input.sessionExpiresAt,
-      };
+  async signIn(input: AccountSignIn): Promise<IdentitySessionRecord> {
+    return this.client.transaction(async (tx) => {
+      const tentative = await findUserId(tx, input) ?? await insertUser(tx, input);
+      const account = await upsertAccount(tx, tentative, input);
+      if (account.userId !== tentative) await deleteUserIfUnreferenced(tx, tentative);
+      await tx.query("UPDATE users SET last_seen_at = $2 WHERE id = $1", [account.userId, input.now]);
+      if (input.provider === "github" && input.grant) {
+        await insertOAuthToken(tx, account.userId, account.id, input.grant);
+      }
+      await insertAuthSession(tx, account.userId, input);
+      const record = await new PostgresIdentitySessionRepository(tx).findSessionByHash(input.sessionHash, input.now);
+      if (!record) throw new Error("Account session creation failed");
+      return record;
+    });
+  }
+
+  async link(userId: string, identity: ProviderIdentity): Promise<boolean> {
+    return this.client.transaction(async (tx) => {
+      await tx.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      const params = [userId, identity.provider, identity.providerAccountId];
+      await tx.query(
+        `INSERT INTO accounts (user_id, provider, provider_account_id, provider_login, provider_email, avatar_url)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+        [...params, identity.login, identity.email, identity.avatarUrl],
+      );
+      const result = await tx.query<IdRow>(
+        "SELECT id FROM accounts WHERE user_id = $1 AND provider = $2 AND provider_account_id = $3",
+        params,
+      );
+      const account = result.rows[0];
+      if (!account) return false;
+      if (identity.provider === "github" && identity.grant) {
+        await tx.query("DELETE FROM oauth_tokens WHERE account_id = $1", [account.id]);
+        await insertOAuthToken(tx, userId, account.id, identity.grant);
+      }
+      return true;
+    });
+  }
+
+  async remove(userId: string, method: IdentityProvider | "repositories"): Promise<boolean> {
+    return this.client.transaction(async (tx) => {
+      await tx.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      if (method === "repositories") {
+        await tx.query("DELETE FROM oauth_tokens WHERE user_id = $1 AND provider = 'github'", [userId]);
+        return true;
+      }
+      const remaining = await tx.query(
+        "SELECT 1 FROM accounts WHERE user_id = $1 AND provider = $2",
+        [userId, method === "google" ? "github" : "google"],
+      );
+      if (!remaining.rowCount) return false;
+      await tx.query("DELETE FROM accounts WHERE user_id = $1 AND provider = $2", [userId, method]);
+      return true;
     });
   }
 
@@ -172,26 +203,26 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
   }
 }
 
-async function findExistingGitHubUserId(
+async function findUserId(
   client: SqlClient,
-  providerAccountId: string,
+  input: ProviderIdentity,
 ): Promise<string | null> {
   const result = await client.query<ExistingAccountRow>(
     `
       SELECT user_id
       FROM accounts
-      WHERE provider = 'github'
+      WHERE provider = $2
         AND provider_account_id = $1
       LIMIT 1
     `,
-    [providerAccountId],
+    [input.providerAccountId, input.provider],
   );
   return result.rows[0]?.user_id ?? null;
 }
 
 async function insertUser(
   client: SqlClient,
-  input: GitHubIdentitySessionInput,
+  input: AccountSignIn,
 ): Promise<string> {
   const result = await client.query<IdRow>(
     `
@@ -211,29 +242,10 @@ async function insertUser(
   return readReturnedId(result.rows[0], "users");
 }
 
-async function updateUser(
+async function upsertAccount(
   client: SqlClient,
   userId: string,
-  input: GitHubIdentitySessionInput,
-): Promise<void> {
-  await client.query(
-    `
-      UPDATE users
-      SET display_name = $2,
-          avatar_url = $3,
-          primary_email = $4,
-          last_seen_at = $5,
-          updated_at = $5
-      WHERE id = $1
-    `,
-    [userId, input.displayName, input.avatarUrl, input.email, input.now],
-  );
-}
-
-async function upsertGitHubAccount(
-  client: SqlClient,
-  userId: string,
-  input: GitHubIdentitySessionInput,
+  input: AccountSignIn,
 ): Promise<{ id: string; userId: string }> {
   const result = await client.query<AccountRow>(
     `
@@ -247,7 +259,7 @@ async function upsertGitHubAccount(
         created_at,
         updated_at
       )
-      VALUES ($1, 'github', $2, $3, $4, $5, $6, $6)
+      VALUES ($1, $7, $2, $3, $4, $5, $6, $6)
       ON CONFLICT (provider, provider_account_id)
       DO UPDATE SET
         provider_login = EXCLUDED.provider_login,
@@ -263,6 +275,7 @@ async function upsertGitHubAccount(
       input.email,
       input.avatarUrl,
       input.now,
+      input.provider,
     ],
   );
   const row = result.rows[0];
@@ -298,7 +311,7 @@ async function insertOAuthToken(
   client: SqlClient,
   userId: string,
   accountId: string,
-  input: GitHubIdentitySessionInput,
+  input: NonNullable<ProviderIdentity["grant"]>,
 ): Promise<void> {
   await client.query(
     `
@@ -313,7 +326,7 @@ async function insertOAuthToken(
         created_at,
         updated_at
       )
-      VALUES ($1, $2, 'github', $3::jsonb, $4, $5::jsonb, $6, $7, $7)
+      VALUES ($1, $2, 'github', $3::jsonb, $4, $5::jsonb, $6, now(), now())
     `,
     [
       userId,
@@ -322,7 +335,6 @@ async function insertOAuthToken(
       input.tokenFingerprint,
       JSON.stringify(input.scopes),
       input.tokenExpiresAt ?? null,
-      input.now,
     ],
   );
 }
@@ -330,7 +342,7 @@ async function insertOAuthToken(
 async function insertAuthSession(
   client: SqlClient,
   userId: string,
-  input: GitHubIdentitySessionInput,
+  input: AccountSignIn,
 ): Promise<string> {
   const result = await client.query<IdRow>(
     `
@@ -361,11 +373,12 @@ function mapSessionRow(row: SessionRow): IdentitySessionRecord {
     authSessionId: row.auth_session_id,
     userId: row.user_id,
     login: row.provider_login,
+    providers: row.providers,
     avatar: row.avatar_url ?? "",
     email: row.primary_email,
     name: row.display_name,
     githubScopes: readScopes(row.scopes_json),
-    encryptedToken: readEncryptedToken(row.encrypted_access_token_json),
+    encryptedToken: row.encrypted_access_token_json == null ? undefined : readEncryptedToken(row.encrypted_access_token_json),
     createdAt: Number(row.created_at_ms),
     expiresAt: toIsoString(row.expires_at),
   };
@@ -421,7 +434,9 @@ function toIsoString(value: string | Date): string {
 const SESSION_SELECT_COLUMNS = `
     auth_sessions.id AS auth_session_id,
     users.id AS user_id,
-    accounts.provider_login,
+    COALESCE(accounts.provider_login, google.provider_login) AS provider_login,
+    ARRAY(SELECT provider FROM accounts AS linked WHERE linked.user_id = users.id
+          AND provider IN ('github', 'google') ORDER BY provider) AS providers,
     users.avatar_url,
     users.primary_email,
     users.display_name,
@@ -432,14 +447,17 @@ const SESSION_SELECT_COLUMNS = `
 `;
 
 const GITHUB_ACCOUNT_AND_TOKEN_JOIN_SQL = `
-  INNER JOIN accounts
+  LEFT JOIN accounts google ON google.user_id = users.id AND google.provider = 'google'
+  LEFT JOIN accounts
     ON accounts.user_id = users.id
     AND accounts.provider = 'github'
-  INNER JOIN LATERAL (
+  LEFT JOIN LATERAL (
     SELECT encrypted_access_token_json, scopes_json
     FROM oauth_tokens
     WHERE oauth_tokens.account_id = accounts.id
       AND oauth_tokens.provider = 'github'
+      AND (oauth_tokens.expires_at IS NULL OR oauth_tokens.expires_at > $2)
+      AND oauth_tokens.scopes_json ?| ARRAY['repo', 'public_repo']
     ORDER BY oauth_tokens.created_at DESC
     LIMIT 1
   ) oauth_tokens ON true
@@ -465,7 +483,7 @@ ${SESSION_SELECT_COLUMNS}
   INNER JOIN users
     ON users.id = auth_sessions.user_id
 ${GITHUB_ACCOUNT_AND_TOKEN_JOIN_SQL}
-  WHERE auth_sessions.user_id = $1
+  WHERE oauth_tokens.encrypted_access_token_json IS NOT NULL AND auth_sessions.user_id = $1
     AND auth_sessions.revoked_at IS NULL
     AND auth_sessions.expires_at > $2
   ORDER BY auth_sessions.last_seen_at DESC, auth_sessions.created_at DESC
