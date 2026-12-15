@@ -46,6 +46,17 @@ export function buildProviderContextMessages(
     : olderToolResultBoundary(task, 2);
   const limit = marker?.[1] === "overflow" ? 384 : 1_024;
   return task.messages.map((message, index) => {
+    if (index < task.activeTaskStartIndex && message.role === "user") {
+      const content =
+        typeof message.content === "string"
+          ? compactRepetitions(message.content)
+          : message.content.map((part) =>
+              part.type === "text"
+                ? { ...part, text: compactRepetitions(part.text) }
+                : part,
+            );
+      return { ...message, content };
+    }
     if (
       index < task.activeTaskStartIndex &&
       message.role === "assistant" &&
@@ -63,6 +74,19 @@ export function buildProviderContextMessages(
       ),
     };
   });
+}
+
+// Collapse only exact consecutive repetitions in historical user text.
+// Preserve every distinct instruction in place, including image captions.
+function compactRepetitions(text: string): string {
+  if (text.length <= 1_024) return text;
+  const compact = text.replace(
+    /(?<!\S)(\S{1,128}\s)\1{15,}/gu,
+    (run: string, word: string) =>
+      `${word}[repeated ${run.length / word.length} times] `,
+  );
+  const labeled = `Compacted conversation context:\n${compact}`;
+  return labeled.length < text.length ? labeled : text;
 }
 
 // Only shorten text payloads. Keep structured outcomes, continuation offsets,
@@ -116,8 +140,25 @@ export function summarizeConversationForCompaction(
     messages,
     ...(activeTaskStartIndex !== undefined ? { activeTaskStartIndex } : {}),
   });
-  const header =
-    "Earlier messages excerpted. Full results remain in the transcript.";
+  // Lifecycle progress stays out of provider input. Record the position and
+  // tool name without copying output or arguments into durable summaries.
+  let calls = 0;
+  let completed = 0;
+  let latest = "";
+  for (const message of projection.activeTask) {
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      calls += message.content.filter(
+        (part) => part.type === "tool-call",
+      ).length;
+    }
+    if (message.role === "tool") {
+      completed += message.content.length;
+      latest = message.content.at(-1)?.toolName ?? latest;
+    }
+  }
+  const header = completed
+    ? `Last completed tool ${completed} of ${calls} (${latest}). Full results remain in the transcript.`
+    : "Earlier messages excerpted. Full results remain in the transcript.";
   return boundText(
     `${header} Active request: ${prompt} (active messages: ${projection.activeTask.length})`,
     CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,

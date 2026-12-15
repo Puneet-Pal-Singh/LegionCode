@@ -1,5 +1,6 @@
 import type { CoreMessage, CoreTool } from "ai";
 import {
+  CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
   ContextBudgetSnapshotSchema,
   JsonRecordSchema,
 } from "@repo/platform-protocol";
@@ -127,7 +128,7 @@ export function createNativeContextCompaction(
   }>,
 ): ContextCompactionPort {
   return {
-    compact: async ({ context, turn, overflow }) => {
+    compact: async ({ context, turn, overflow, mode }) => {
       await readMessages();
       const taskContext = await readTaskContext();
       const previous = context.metadata.compactedContext;
@@ -147,14 +148,23 @@ export function createNativeContextCompaction(
       // Compare like-for-like projections even without a model window or when
       // the last published snapshot measured a different provider request.
       const previousTokens = estimateConversationTokens(current) + estimateAttachmentTokens(current);
-      if (conversationTokens + attachmentTokens >= previousTokens) {
-        return null;
-      }
       const summary = summarizeConversationForCompaction(
         taskContext.messages,
         input.prompt,
         taskContext.activeTaskStartIndex,
       );
+      if (conversationTokens + attachmentTokens >= previousTokens) {
+        // A manual request can checkpoint progress on an already compacted
+        // transcript. Never replace the current input or retry on a no-op.
+        if (mode === "manual" && typeof previous === "string") {
+          return {
+            unchanged: true,
+            preservedContextReference: `context:${turn.id}:${previous}`,
+            summary: `Kept current compaction. ${summary}`.slice(0, CONTEXT_COMPACTION_SUMMARY_MAX_CHARS),
+          };
+        }
+        return null;
+      }
       const budget = context.budgetSnapshot;
       const compactedTokens =
         conversationTokens +

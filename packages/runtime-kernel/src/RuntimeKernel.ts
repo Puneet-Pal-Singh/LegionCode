@@ -947,6 +947,15 @@ export class RuntimeKernel {
         overflow,
         signal: prepared.executionSignal,
       });
+      if (result && "unchanged" in result) {
+        await prepared.lifecycle.settleContextCompaction({
+          ...base,
+          phase: "compacted",
+          preservedContextReference: result.preservedContextReference,
+          summary: result.summary,
+        });
+        return false;
+      }
       const before = context.budgetSnapshot;
       const after = result?.context.budgetSnapshot;
       if (

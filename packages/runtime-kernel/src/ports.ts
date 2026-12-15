@@ -27,7 +27,7 @@ import type {
 export type ContextCompactionMode = "automatic" | "manual";
 
 export interface ContextCompactionPort {
-  /** Return null when the current provider input cannot be made smaller safely. */
+  /** A manual checkpoint can preserve an existing projection without replacing input. */
   compact(input: {
     run: Run;
     turn: Turn;
@@ -35,11 +35,10 @@ export interface ContextCompactionPort {
     mode: ContextCompactionMode;
     overflow?: boolean;
     signal?: AbortSignal;
-  }): Promise<{
-    context: RuntimeContext;
+  }): Promise<({
     preservedContextReference: string;
     summary: string;
-  } | null>;
+  } & ({ context: RuntimeContext } | { unchanged: true })) | null>;
 }
 
 export interface ContextAssemblyPort {
