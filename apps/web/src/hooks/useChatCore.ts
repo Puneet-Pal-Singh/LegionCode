@@ -384,6 +384,7 @@ export function useChatCore(
     selectedModelId,
     providerModels,
     manageProviderModels,
+    prepareForChat,
     resolveForChat,
   } = useProviderStore(runId, sessionId);
   const selectedModel =
@@ -434,6 +435,18 @@ export function useChatCore(
       activeTurnProjection,
       isSubmitting || isStopping,
     );
+
+  // Resolve the selected model once while drafting. Send joins the
+  // same selection's request or retries a failed lookup through the store.
+  const hasDraft = input.length > 0 && !canonicalRunLoading &&
+    isWorkspaceExecutionAllowed && isModelConfigReady &&
+    Boolean(selectedProviderId && selectedModelId);
+  useEffect(() => {
+    if (!hasDraft || !prepareForChat) return;
+    void prepareForChat().catch(() => {
+      logClientWarning("chat/prepare", "provider-resolution-unavailable", {});
+    });
+  }, [hasDraft, prepareForChat, selectedProviderId, selectedModelId, selectedCredentialId]);
 
   const projectionRefreshTurnRef = useRef<string | null>(null);
   // Terminal status already refreshes the session. Reopening a settled chat

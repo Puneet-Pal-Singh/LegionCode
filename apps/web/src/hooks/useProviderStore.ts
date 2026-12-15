@@ -72,6 +72,7 @@ type UseProviderStoreResult = ProviderStoreState & {
   applySessionSelection: (
     request: SessionSelectionRequest,
   ) => Promise<ProviderResolution>;
+  prepareForChat: () => Promise<void>;
   resolveForChat: () => Promise<ProviderResolution>;
   toggleModelVisibility: (providerId: string, modelId: string) => void;
   setProviderVisibleModels: (providerId: string, modelIds: string[]) => void;
@@ -195,6 +196,9 @@ export function useProviderStore(
     (request: SessionSelectionRequest) => store.applySessionSelection(request),
     [store],
   );
+  const prepareForChat = useCallback(async () => {
+    if (runId && sessionId) await store.prepareForChat(runId, sessionId);
+  }, [runId, sessionId, store]);
   const resolveForChat = useCallback(() => store.resolveForChat(), [store]);
   const toggleModelVisibility = useCallback(
     (providerId: string, modelId: string) =>
@@ -224,6 +228,7 @@ export function useProviderStore(
     updatePreferences,
     setSelection,
     applySessionSelection,
+    prepareForChat,
     resolveForChat,
     toggleModelVisibility,
     setProviderVisibleModels,
