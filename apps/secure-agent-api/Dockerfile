@@ -27,7 +27,7 @@ RUN git init \
     && git remote add origin "${REDIS_REPO_URL}" \
     && git fetch --depth 1 origin "${REDIS_REPO_REF}" \
     && git checkout --detach FETCH_HEAD
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o redis-binary ./cmd/redis-server/
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o redis-binary ./cmd/redis-server/
 
 # ==========================================
 # Stage 2: Only ship bundled runtime code. CLI binaries are verified on demand.
@@ -89,8 +89,8 @@ RUN python3 -m pip install --no-cache-dir --only-binary=:all: --require-hashes \
     && rm /tmp/container-requirements.txt
 
 # 4. Copy Pre-compiled Go Binary from Stage 1
-COPY --from=go-builder /app/redis-binary /usr/local/bin/my-redis-server
-RUN chmod +x /usr/local/bin/my-redis-server && mkdir -p /data
+COPY --from=go-builder --chmod=0755 /app/redis-binary /usr/local/bin/my-redis-server
+RUN mkdir -p /data
 
 COPY --from=agent-builder /out/run.mjs /opt/legioncode/agents/run.mjs
 COPY container-tools/agents/prepare.mjs /opt/legioncode/agents/prepare.mjs
