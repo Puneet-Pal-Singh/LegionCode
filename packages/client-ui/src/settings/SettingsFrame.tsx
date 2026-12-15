@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, RotateCcw, Search, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, RotateCcw, Search, X } from "lucide-react";
 import { useModalFocus } from "../hooks/modal-focus.js";
 import { availablePreference, groups, navigation, sections, type SettingsSection } from "./settingsCatalog.js";
 import { restoreDevicePreferences } from "./devicePreferences.js";
@@ -46,7 +46,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
   const titleOf = (section: SettingsSection) => section === "git" && !available("terminal") ? "Git" : sections[section].title;
   const searching = Boolean(query.trim());
   const results = searching ? findSettings(query, available) : [];
-  useModalFocus({ isOpen: true, modalRef: modal, onClose });
+  useModalFocus({ isOpen: true, modalRef: modal, initialFocusRef: search, onClose });
   useEffect(() => {
     if (body.current) body.current.scrollTop = 0;
     if (document.activeElement === document.body && modal.current?.isConnected) {
@@ -97,6 +97,10 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
         }
       }}>
       <aside className="lc-settings-sidebar">
+        <button type="button" className="lc-settings-back" onClick={onClose}
+          aria-label="Back to workspace from Settings" title="Back to workspace (Esc)">
+          <ArrowLeft size={16} aria-hidden /> Settings
+        </button>
         <div className="lc-settings-search" title="Search settings (/ or Ctrl/⌘ F)">
           <Search size={16} aria-hidden />
           <input ref={search} aria-label="Search settings" placeholder="Search settings" value={query}
