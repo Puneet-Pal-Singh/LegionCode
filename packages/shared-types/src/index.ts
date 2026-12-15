@@ -599,6 +599,7 @@ export {
 export {
   GitHubUserSchema,
   GitHubSessionResponseSchema,
+  type AppAccount, type SignInProvider,
   type GitHubUser,
   type GitHubSessionResponse,
 } from "./hosted-auth.js";
