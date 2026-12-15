@@ -68,6 +68,13 @@ and `SANDBOX_MAX_INSTANCES` value. The secure runner limits active containers
 to three in dev and six in production. Check `pnpm gate:cloudflare-capacity`
 and `pnpm gate:cloudflare-dev-isolation` before promoting a build.
 
+Run `pnpm gate:secure-container-image` to build and check the Linux image.
+The image includes the pinned Rust packages in compressed form. The first
+Rust compilation or `rustdoc` invocation unpacks them locally under
+`/opt/legioncode/rust`. Reserve at least 360 MiB of writable space for that
+step. Later commands reuse the compiler offline. A `rustc --version` check
+returns the version recorded during the image build without unpacking Rust.
+
 From the repository root, the deploy entrypoints are:
 
 ```bash
