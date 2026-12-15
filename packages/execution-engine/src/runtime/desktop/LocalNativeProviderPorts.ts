@@ -75,8 +75,12 @@ export function createLocalNativeProviderPorts(options: {
     const registry = getCodingCoreToolRegistry();
     for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
       const tool = registry[id];
-      if (!tool) throw new Error("Registered local read tool is unavailable");
-      tools[id] = tool;
+      if (!tool || tool.type === "provider-defined") throw new Error("Registered local read tool is unavailable");
+      tools[id] = id === "grep"
+        ? { ...tool, description: "Search for literal text in workspace files. Optional glob supports *, ? and ** segments." }
+        : id === "glob"
+          ? { ...tool, description: "Find workspace files using *, ? and ** path segments." }
+          : tool;
     }
   }
   // Only the original user input is eligible for history and compaction.

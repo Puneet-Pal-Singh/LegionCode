@@ -3,10 +3,7 @@ import {
   isReservedNativeWorkspacePath,
   type NativeDirectoryEntry,
 } from "./NativeFilesystemBridge.js";
-import {
-  formatLocalDirectory,
-  LOCAL_DIRECTORY_ENTRY_LIMIT,
-} from "./LocalDirectoryOutput.js";
+import { LOCAL_DIRECTORY_ENTRY_LIMIT } from "./LocalDirectoryOutput.js";
 
 // Node supports buffer-encoded directory names, but the installed Node typings
 // omit that overload. Describe only the runtime methods consumed here; the
@@ -105,12 +102,12 @@ export async function readLocalDirectory(input: {
       );
     await input.validateAfterOperation();
     input.assertActive();
-    return formatLocalDirectory({
+    return {
       path: input.path,
       entries,
       truncated,
       reservedPathsOmitted,
-    });
+    };
   } finally {
     await directory.close();
   }

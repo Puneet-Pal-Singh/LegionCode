@@ -1,3 +1,4 @@
+import { searchLocalWorkspace } from "./LocalWorkspaceSearch.js";
 import type { RuntimeExecutionService } from "../types.js";
 import {
   codingToolRegistry,
@@ -63,21 +64,20 @@ export function createNativeReadExecutionService(options: {
       ) {
         throw new Error("Native read does not match the granted exact attempt");
       }
-      const path =
-        route.id === "list_files"
-          ? LIST_FILES_TOOL_INPUT_SCHEMA.parse(payload).path || "."
-          : READ_FILE_TOOL_INPUT_SCHEMA.parse(payload).path;
-      if (/[\r\n\0]/.test(path))
-        throw new Error(
-          "Control characters are not allowed in workspace paths",
-        );
       const signal = execution.signal
         ? AbortSignal.any([execution.signal, binding.signal])
         : binding.signal;
       signal.throwIfAborted();
       await binding.assertCurrent();
       signal.throwIfAborted();
-      if (route.id === "list_files") {
+      const check = async (path: string) => {
+        if (/[\r\n\0]/.test(path)) throw new Error("Invalid workspace path");
+        signal.throwIfAborted();
+        await binding.assertCurrent();
+        signal.throwIfAborted();
+      };
+      const list = async (path: string) => {
+        await check(path);
         // One first page only. The canonical list_files schema has no cursor input.
         const page = await listDirectory({
           path,
@@ -96,25 +96,35 @@ export function createNativeReadExecutionService(options: {
           throw new Error(
             "Native directory returned an invalid bounded receipt",
           );
-        return formatLocalDirectory(page);
-      }
+        return page;
+      };
+      const read = async (path: string) => {
+        await check(path);
+        // readFile is the actual bridge R operation, which resolves only after child and pipe closure.
+        const result = await readFile({ path, signal });
+        await binding.assertCurrent();
+        signal.throwIfAborted();
+        if (
+          result.path !== path ||
+          !Number.isSafeInteger(result.bytes) ||
+          result.bytes < 0 ||
+          result.bytes > 4 * 1024 * 1024 ||
+          Buffer.byteLength(result.content, "utf8") !== result.bytes
+        ) {
+          throw new Error("Native read returned an invalid bounded receipt");
+        }
+        return result.content;
+      };
+      if (route.id === "glob" || route.id === "grep")
+        return searchLocalWorkspace(route.id, payload, list, read);
+      if (route.id === "list_files")
+        return formatLocalDirectory(
+          await list(LIST_FILES_TOOL_INPUT_SCHEMA.parse(payload).path || "."),
+        );
       const input = READ_FILE_TOOL_INPUT_SCHEMA.parse(payload);
-      // readFile is the actual bridge R operation, which resolves only after child and pipe closure.
-      const result = await readFile({ path: input.path, signal });
-      await binding.assertCurrent();
-      signal.throwIfAborted();
-      if (
-        result.path !== input.path ||
-        !Number.isSafeInteger(result.bytes) ||
-        result.bytes < 0 ||
-        result.bytes > 4 * 1024 * 1024 ||
-        Buffer.byteLength(result.content, "utf8") !== result.bytes
-      ) {
-        throw new Error("Native read returned an invalid bounded receipt");
-      }
       return formatLocalReadFile({
         path: input.path,
-        content: result.content,
+        content: await read(input.path),
         offset: input.offset,
         limit: input.limit,
       });
