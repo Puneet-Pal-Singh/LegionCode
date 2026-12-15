@@ -1,3 +1,4 @@
+import { withProviderMetadata } from "./ProviderUsage.js";
 // Shared runtime provider adapter.
 // Base adapter for OpenAI-compatible providers (OpenAI, LiteLLM, etc.)
 
@@ -69,7 +70,7 @@ export async function* streamGenerationHelper(
       case "finish":
         finishReason = chunk.finishReason;
         if (chunk.usage) {
-          finalUsage = standardizeUsage(chunk.usage, model);
+          finalUsage = withProviderMetadata(standardizeUsage(chunk.usage, model), chunk.experimental_providerMetadata);
           yield {
             type: "finish",
             usage: finalUsage,
@@ -89,7 +90,7 @@ export async function* streamGenerationHelper(
     ]);
 
   if (!finalUsage) {
-    finalUsage = standardizeUsage(finalUsageResult, model);
+    finalUsage = withProviderMetadata(standardizeUsage(finalUsageResult, model), await streamProducer.experimental_providerMetadata);
   }
 
   return {
@@ -165,7 +166,7 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
       });
     }
 
-    const usage = this.standardizeUsage(result.usage, model);
+    const usage = withProviderMetadata(this.standardizeUsage(result.usage, model), result.experimental_providerMetadata);
 
     return {
       content: result.text,
@@ -236,7 +237,7 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
         case "finish":
           finishReason = chunk.finishReason;
           if (chunk.usage) {
-            finalUsage = standardizeUsageCb(chunk.usage);
+            finalUsage = withProviderMetadata(standardizeUsageCb(chunk.usage), chunk.experimental_providerMetadata);
             yield {
               type: "finish",
               usage: finalUsage,
@@ -256,7 +257,7 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
       ]);
 
     if (!finalUsage) {
-      finalUsage = standardizeUsageCb(finalUsageResult);
+      finalUsage = withProviderMetadata(standardizeUsageCb(finalUsageResult), await streamResult.experimental_providerMetadata);
     }
 
     return {

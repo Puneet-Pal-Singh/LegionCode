@@ -30,6 +30,12 @@ const convertToolSchema = zodToJsonSchema as unknown as (
 
 const ResponsesUsageSchema = z
   .object({
+    input_tokens_details: z.object({
+      cached_tokens: z.number().int().nonnegative().nullish(),
+    }).nullish(),
+    output_tokens_details: z.object({
+      reasoning_tokens: z.number().int().nonnegative().nullish(),
+    }).nullish(),
     input_tokens: z.number().int().nonnegative().optional(),
     output_tokens: z.number().int().nonnegative().optional(),
     prompt_tokens: z.number().int().nonnegative().optional(),
@@ -907,6 +913,10 @@ function normalizeResponsesUsage(
     promptTokens,
     completionTokens,
     totalTokens: promptTokens + completionTokens,
+    cachedInputTokens: usage?.input_tokens_details?.cached_tokens ?? undefined,
+    reasoningTokens: usage?.output_tokens_details?.reasoning_tokens ?? undefined,
+    measurementSource: (usage?.input_tokens ?? usage?.prompt_tokens) == null ||
+      (usage?.output_tokens ?? usage?.completion_tokens) == null ? "estimate" : "provider",
     raw: usage,
   };
 }
