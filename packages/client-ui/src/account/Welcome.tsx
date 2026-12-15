@@ -1,6 +1,7 @@
 import { ArrowUpRight, Monitor, Cloud } from "lucide-react";
 import type { ReactNode } from "react";
 import type { SignInProvider } from "@repo/shared-types";
+import { CloudMotion } from "./CloudMotion.js";
 import { FcGoogle } from "react-icons/fc";
 import { SiGithub } from "react-icons/si";
 
@@ -53,7 +54,7 @@ export function Welcome({ desktop, busy, error, retry, login }: {
         </div>
 
         <aside className="sign-in__visual" aria-label="Build with LegionCode">
-          <div className="sign-in__artwork" aria-hidden="true" />
+          <CloudMotion />
           <p className="sign-in__tagline">
             Brainstorm in Chat. <br />
             Build in Cloud.
@@ -87,7 +88,7 @@ export function CloudPending({ local, offline, refresh, children, waitlistUrl }:
 function Consent() {
   return (
             <p className="sign-in__consent">
-              By continuing, you agree to our
+              You agree to our
               {" "}
               <a
                 className="sign-in__policy"

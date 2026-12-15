@@ -25,7 +25,7 @@
   display: grid;
   grid-template-rows: auto 1fr;
   min-height: 100%;
-  padding: 28px 24px;
+  padding: 28px 16px;
 }
 
 .sign-in__wordmark {
@@ -43,15 +43,15 @@
 .sign-in__content {
   align-self: center;
   justify-self: center;
-  width: min(100%, 352px);
+  width: min(100%, 298px);
   padding: 64px 0 88px;
   text-align: center;
 }
 
 .sign-in__title {
-  margin: 0 0 28px;
-  font-size: 24px;
-  font-weight: 600;
+  margin: 0 0 21px;
+  font-size: 21px;
+  font-weight: 550;
   line-height: 1.25;
   letter-spacing: -0.6px;
   text-wrap: balance;
@@ -63,13 +63,13 @@
   justify-content: center;
   gap: 9px;
   width: 100%;
-  min-height: 42px;
+  min-height: 36px;
   border: 1px solid #363636;
   border-radius: 8px;
-  padding: 9px 16px;
+  padding: 6px 14px;
   background: #212121;
   color: #f4f4f5;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 22px;
   cursor: pointer;
@@ -102,9 +102,9 @@
 }
 
 .sign-in__consent {
-  margin: 40px 0 0;
+  margin: 24px 0 0;
   color: #b4b4bb;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 20px;
 }
 
@@ -127,7 +127,7 @@
 @media (min-width: 880px) {
   .sign-in__layout {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 43% 57%;
   }
 
   .sign-in__entry {
@@ -150,39 +150,41 @@
     position: relative;
     display: flex;
     align-items: center;
-    min-height: max(100svh, 600px);
+    min-height: max(100svh, 480px);
     overflow: hidden;
     border-left: 1px solid #282828;
     padding: 56px clamp(32px, 5vw, 64px);
-    background: #191919;
+    background: radial-gradient(ellipse at 50% 48%, #1b2021, #131415 68%, #121212);
   }
 
-  .sign-in__artwork {
-    position: absolute;
-    inset: 5% 0 10% 15%;
-    background-image: url("./sign-in-cloud.webp");
-    background-position: right top;
-    background-size: cover;
-    background-repeat: no-repeat;
-    mask-image: linear-gradient(
-      90deg,
-      transparent,
-      rgb(0 0 0 / 18%) 35%,
-      #000 85%
-    );
+  .sign-in__artwork { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .sign-in__controls { position: absolute; bottom: 7%; right: 7%; display: flex; align-items: center; }
+  .sign-in__controls button {
+    display: grid; place-items: center; width: 24px; height: 30px;
+    color: #adadad; cursor: pointer; border-radius: 4px;
   }
+  .sign-in__controls button:last-child { margin-left: 8px; }
+  .sign-in__controls button::before { transition: background .2s; }
+  .sign-in__controls button[aria-pressed]::before {
+    content: ""; width: 18px; height: 3px; border-radius: 4px; background: #484848;
+  }
+  .sign-in__controls button:hover::before { background: #999; }
+  .sign-in__controls button[aria-pressed=true]::before { background: #e7e7e7; }
+  .sign-in__controls button:hover { color: white; }
+  .sign-in__controls button:focus-visible { outline: 1px solid white; }
 
   .sign-in__tagline {
-    position: relative;
+    position: absolute;
+    bottom: 7%;
     margin: 0;
-    font-size: clamp(25px, 2.6vw, 32px);
-    font-weight: 600;
+    font-size: clamp(20px, 1.9vw, 28px);
+    font-weight: 520;
     line-height: 1.25;
     letter-spacing: -0.025em;
   }
 }
 
-.sign-in__provider + .sign-in__provider { margin-top: 10px; }
+.sign-in__provider + .sign-in__provider { margin-top: 8px; }
 .sign-in__provider:disabled { opacity: .55; cursor: wait; }
 .sign-in__help[role="alert"] { color: #ffaba2; }
 .sign-in__help button { cursor: pointer; }
@@ -193,7 +195,7 @@
   text-align: center;
   align-items: center;
   justify-items: center;
-  padding: 24px;
+  padding: 24px 16px;
   overflow: auto;
 }
 .sign-in__waiting section { font-size: 14px; color: #a1a1aa; }
