@@ -47,6 +47,7 @@ import {
 import { resolveReasoningEffortForRequest } from "../lib/model-reasoning-preferences";
 import { loadSessionBranchPreference } from "../lib/session-branch-preference";
 import {
+  beginReplyTiming,
   buildChatAppendMessage,
   toRedactedImageMetadata,
   type ChatImageAttachment,
@@ -643,6 +644,7 @@ export function useChatCore(
       revisionTarget?: string,
     ): Promise<SubmissionOutcome> => {
       if (!isMutationAllowed()) return { status: "unconfirmed", message: CONVERSATION_RECOVERY_REASON };
+      const recordTurn = beginReplyTiming("web");
       const bootstrapScopeKey = runScopeKey;
       const bootstrapScopeGeneration = runScopeGenerationRef.current;
       const bootstrapMountGeneration = mountGenerationRef.current;
@@ -836,6 +838,7 @@ export function useChatCore(
             activeScopeKeyRef.current = requestScopeKey;
             activeConversationScopeRef.current = scope;
             if (!ownsInvocationScope()) return true;
+            recordTurn(scope.turnId);
             setConversationScope(scope);
             setError((current) =>
               isTurnScopeRecoveryError(current) ? null : current,

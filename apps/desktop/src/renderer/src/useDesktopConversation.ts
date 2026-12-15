@@ -12,7 +12,7 @@ import {
   type LocalTurnStartParams,
   type LocalThreadHistoryMessagesContinuation,
 } from "@legioncode/sdk";
-import { useConversationTurnLifecycle } from "@legioncode/client-ui";
+import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/client-ui";
 import { ChatImageAttachmentRefSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -289,6 +289,7 @@ export function useDesktopConversation(
     queuedSource?: LocalTurnStartParams["queuedSource"],
     draftImageIds: readonly string[] = [],
   ): Promise<boolean> {
+    const recordTurn = beginReplyTiming("desktop");
     const controller = scope.current;
     if (
       !enabled ||
@@ -371,6 +372,7 @@ export function useDesktopConversation(
         client, workspaceId: thread.workspaceId, threadId: thread.id,
         turnId: admission.turn.id,
       };
+      recordTurn(admission.turn.id);
       setAdmittedTurnId(admission.turn.id);
       setHistoryReady(false);
       setMessagesContinuation(null);

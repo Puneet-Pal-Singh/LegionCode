@@ -4,6 +4,7 @@ import {
   ChatErrorNotice,
   ChatInputBar,
   captureHostedNativeDraft,
+  startHostedReplyTiming,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
   type ChatSubmitAttachments,
@@ -96,6 +97,7 @@ export function DesktopHostedComposer({
     const captured = Object.freeze({ ...draft });
     const capturedImages = Object.freeze((attachments?.imageAttachments ?? []).map((image) => Object.freeze({ ...image })));
     const messageId = crypto.randomUUID();
+    if (!delivery) startHostedReplyTiming(messageId);
     const capturedLifetime = lifetime.current;
     const token = Symbol();
     submitting.current = token;

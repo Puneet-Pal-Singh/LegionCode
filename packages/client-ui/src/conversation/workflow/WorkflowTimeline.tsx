@@ -173,7 +173,7 @@ function WorkflowSegment({
   if (commentary) {
     return (
       <div className="py-1 text-[15px] leading-7 text-zinc-100">
-        <MarkdownMessageContent content={itemDisplayText(commentary) ?? ""} />
+        <MarkdownMessageContent content={itemDisplayText(commentary) ?? ""} isReply />
       </div>
     );
   }
@@ -455,7 +455,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
           <div className="min-w-0 text-zinc-100">
             {isCommentary ? (
               <div className="py-1 text-[15px] leading-7">
-                <MarkdownMessageContent content={text ?? ""} />
+                <MarkdownMessageContent content={text ?? ""} isReply />
               </div>
             ) : (
               <span>{label}</span>

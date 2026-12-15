@@ -1,4 +1,5 @@
 import { memo, type ReactNode } from "react";
+import { observeReplyText } from "../firstReplyTiming.js";
 import { DeferredMarkdown } from "../../DeferredMarkdown.js";
 import { cn } from "../../classnames.js";
 import {
@@ -26,12 +27,15 @@ function openingParagraph(text: string) {
 export const MarkdownMessageContent = memo(function MarkdownMessageContent({
   content,
   isUser = false,
+  isReply = false,
 }: {
   content: string;
   isUser?: boolean;
+  isReply?: boolean;
 }) {
   return (
     <div
+      ref={isReply ? observeReplyText : undefined}
       className={cn(
         "lc-markdown break-words text-sm leading-relaxed",
         "[&_p]:m-0 [&_p+*]:mt-3 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1",
@@ -94,7 +98,7 @@ export function MessageContent({
     </div>
   ) : (
     <div className="space-y-3">
-      <MarkdownMessageContent content={content} />
+      <MarkdownMessageContent content={content} isReply />
     </div>
   );
 }
