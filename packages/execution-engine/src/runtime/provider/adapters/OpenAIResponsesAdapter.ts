@@ -606,8 +606,8 @@ function buildResponsesRequestBody(
   return body;
 }
 
-function buildResponsesInput(
-  messages: CoreMessage[],
+export function buildResponsesInput(
+  messages: readonly CoreMessage[],
   system: string | undefined,
 ): Array<Record<string, unknown>> {
   const input: Array<Record<string, unknown>> = [];
@@ -771,7 +771,7 @@ function extractResponsesReasoningSummary(
   return text ? [{ type: "reasoning", text, displaySafe: true }] : undefined;
 }
 
-function buildResponsesTools(
+export function buildResponsesTools(
   tools: Record<string, CoreTool> | undefined,
 ): ResponsesToolDefinition[] | undefined {
   if (!tools) {
@@ -805,11 +805,14 @@ function readToolParameters(tool: CoreTool): Record<string, unknown> | null {
   );
 }
 
-function readJsonSchemaRecord(value: unknown): Record<string, unknown> | null {
+export function readJsonSchemaRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
   const record = value as Record<string, unknown>;
+  if (record.jsonSchema && typeof record.jsonSchema === "object") {
+    return record.jsonSchema as Record<string, unknown>;
+  }
   if (typeof record.safeParse === "function" && "_def" in record) {
     const schema = convertToolSchema(value, {
       $refStrategy: "none",
