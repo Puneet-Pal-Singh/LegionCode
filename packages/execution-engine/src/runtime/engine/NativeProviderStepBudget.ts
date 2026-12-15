@@ -6,12 +6,14 @@ export interface ExecutionBudget {
   readonly maxToolCalls: number;
 }
 
+const stepLimit = z.number().int().min(1).max(128);
+const callLimit = z.number().int().min(0).max(400);
 const limits = z.object({
-  agenticLoopMaxSteps: z.number().int().min(1).max(128).optional(),
-  agenticLoopMaxToolCalls: z.number().int().min(0).max(400).optional(),
+  agenticLoopMaxSteps: stepLimit.optional(),
+  agenticLoopMaxToolCalls: callLimit.optional(),
 });
 
-/** A step buys one model response. Each tool in its batch consumes a call.
+/** Each model response counts as one step, regardless of batch size.
  * Explicit limits constrain this turn and never expand the safety envelope.
  */
 export function resolveExecutionBudget(
@@ -52,4 +54,47 @@ export function resolveExecutionBudget(
           Math.max(100, maxSteps * 16),
         ),
   };
+}
+
+/** Admission is atomic. Prior results protect against replay without charging
+ * their calls to the new turn. The kernel separately counts actual dispatches.
+ */
+export class ExecutionBudgetTracker {
+  private readonly seen: Set<string>;
+  private readonly maxSteps: number;
+  private readonly maxToolCalls: number;
+  private calls = 0;
+  private batches = 0;
+
+  constructor(budget: ExecutionBudget, settled: Iterable<string> = []) {
+    this.maxSteps = stepLimit.parse(budget.maxSteps);
+    this.maxToolCalls = callLimit.parse(budget.maxToolCalls);
+    this.seen = new Set(settled);
+  }
+
+  canRequestModel(stepsExecuted: number): boolean {
+    return stepsExecuted < this.maxSteps;
+  }
+
+  admitBatch(ids: readonly string[]): "admitted" | "duplicate" | "limit" {
+    if (this.calls + ids.length > this.maxToolCalls) return "limit";
+    if (
+      new Set(ids).size !== ids.length ||
+      ids.some((id) => this.seen.has(id))
+    ) {
+      return "duplicate";
+    }
+    for (const id of ids) this.seen.add(id);
+    this.calls += ids.length;
+    if (ids.length) this.batches += 1;
+    return "admitted";
+  }
+
+  snapshot() {
+    return {
+      maxSteps: this.maxSteps,
+      maxToolCalls: this.maxToolCalls,
+      toolBatches: this.batches,
+    };
+  }
 }

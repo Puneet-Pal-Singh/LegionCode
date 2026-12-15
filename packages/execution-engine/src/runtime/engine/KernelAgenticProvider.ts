@@ -42,6 +42,7 @@ import {
 } from "./AgenticLoop.js";
 import { shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
 import { buildNativeProviderMessages } from "./NativeProviderFinalRecoveryMessages.js";
+import { ExecutionBudgetTracker } from "./NativeProviderStepBudget.js";
 import { generateNativeProviderFinalRecovery } from "./NativeProviderFinalRecovery.js";
 import { buildAgenticLoopWorkspaceContext } from "./RunContinuationContext.js";
 import { formatRuntimeDiagnosticLogLine } from "../lib/RuntimeDiagnosticLog.js";
@@ -141,8 +142,7 @@ export class KernelAgenticProvider implements ProviderPort {
   >();
   private consumedToolResults = 0;
   private stepsExecuted = 0;
-  private batches = 0;
-  private readonly admittedCallIds: Set<string>;
+  private readonly execution: ExecutionBudgetTracker;
   private limit?: RuntimeKernelError;
   private toolExecutionCount = 0;
   private failedToolCount = 0;
@@ -196,16 +196,17 @@ export class KernelAgenticProvider implements ProviderPort {
       messages: options.messages,
       ...(options.rootPromptId ? { rootPromptId: options.rootPromptId } : {}),
     });
-    this.admittedCallIds = new Set(options.settledCallIds);
+    const settled = new Set(options.settledCallIds);
     // Hosted continuations restore the active task's typed tool transcript.
     for (const message of taskContext.activeTask) {
       if (message.role !== "tool") continue;
       for (const part of message.content) {
         if (part.type === "tool-result") {
-          this.admittedCallIds.add(toProtocolId("toolcall", part.toolCallId));
+          settled.add(toProtocolId("toolcall", part.toolCallId));
         }
       }
     }
+    this.execution = new ExecutionBudgetTracker(options, settled);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
     this.requiresMutation = false;
@@ -306,7 +307,7 @@ export class KernelAgenticProvider implements ProviderPort {
     let visibleText: string;
 
     do {
-      if (this.stepsExecuted >= this.options.maxSteps) {
+      if (!this.execution.canRequestModel(this.stepsExecuted)) {
         this.stopAtLimit("model_step_limit_exceeded");
       }
       if (finalOnlyRecoveryAttempts) await this.checkCost();
@@ -474,22 +475,17 @@ export class KernelAgenticProvider implements ProviderPort {
         ),
       };
     }
-    // Admit the entire batch before exposing any call to observers or workers.
-    if (
-      input.toolResults.length + toolCalls.length >
-      this.options.maxToolCalls
-    ) {
-      this.stopAtLimit("tool_loop_limit_exceeded");
-    }
     await this.checkCost();
-    for (const call of toolCalls) {
-      const id = toProtocolId("toolcall", call.id);
-      if (this.admittedCallIds.has(id)) {
-        throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
-      }
-      this.admittedCallIds.add(id);
+    const admission = this.execution.admitBatch(
+      toolCalls.map((call) => toProtocolId("toolcall", call.id)),
+    );
+    if (admission === "limit") this.stopAtLimit("tool_loop_limit_exceeded");
+    if (admission === "duplicate") {
+      throw new RuntimeKernelError(
+        "invalid_tool_input",
+        "Repeated tool call identity",
+      );
     }
-    this.batches += 1;
     const commentary = resolveModelCommentary(visibleText);
     if (commentary) {
       await this.options.legacyObserver?.recordMessageEmitted(
@@ -592,11 +588,7 @@ export class KernelAgenticProvider implements ProviderPort {
   buildResult() {
     return {
       stopReason: this.stopReason,
-      executionBudget: {
-        maxSteps: this.options.maxSteps,
-        maxToolCalls: this.options.maxToolCalls,
-        toolBatches: this.batches,
-      },
+      executionBudget: this.execution.snapshot(),
       messages: [...this.messages],
       toolExecutionCount: this.toolExecutionCount,
       failedToolCount: this.failedToolCount,
@@ -647,9 +639,7 @@ export class KernelAgenticProvider implements ProviderPort {
           runId: this.options.runId,
           sessionId: this.options.conversationId,
           step: this.stepsExecuted,
-          maxSteps: this.options.maxSteps,
-          maxToolCalls: this.options.maxToolCalls,
-          toolBatches: this.batches,
+          ...this.execution.snapshot(),
           toolCalls: input.toolResults.length,
         },
       ),

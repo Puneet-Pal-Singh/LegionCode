@@ -56,7 +56,7 @@ import {
   stableSerialize,
 } from "./AgenticLoopToolHelpers.js";
 
-import type { ExecutionBudget } from "./NativeProviderStepBudget.js";
+import { ExecutionBudgetTracker, type ExecutionBudget } from "./NativeProviderStepBudget.js";
 
 export interface AgenticLoopConfig extends ExecutionBudget {
   runId: string;
@@ -169,14 +169,6 @@ export class AgenticLoop {
     llmGateway: ILLMGateway,
     executor: TaskExecutor,
   ) {
-    if (
-      !Number.isSafeInteger(config.maxSteps) ||
-      config.maxSteps < 1 ||
-      !Number.isSafeInteger(config.maxToolCalls) ||
-      config.maxToolCalls < 0
-    ) {
-      throw new RangeError("Invalid execution budget");
-    }
     this.config = config;
     this.llmGateway = llmGateway;
     this.executor = executor;
@@ -217,12 +209,11 @@ export class AgenticLoop {
     let attemptedCiLogsCliFallback = false;
     let latestCorrectionHint: string | undefined;
     let stopReason: StopReason | null = null;
-    let toolBatches = 0;
-    const { maxSteps, maxToolCalls } = this.config;
-    const dispatched = new Set<string>();
+    const execution = new ExecutionBudgetTracker(this.config);
+    const { maxToolCalls } = this.config;
     let finalTranscriptParts: TranscriptPart[] = [];
 
-    for (let step = 0; step < this.config.maxSteps; step++) {
+    for (let step = 0; execution.canRequestModel(step); step++) {
       if (await isCancellationRequested(context)) {
         stopReason = "cancelled";
         break;
@@ -377,16 +368,14 @@ export class AgenticLoop {
         break;
       }
 
-      if (this.toolExecutionCount + response.toolCalls.length > maxToolCalls) {
+      const admission = execution.admitBatch(response.toolCalls.map(call => call.id));
+      if (admission === "limit") {
         stopReason = "tool_loop_limit_exceeded";
         break;
       }
-      for (const call of response.toolCalls) {
-        if (dispatched.has(call.id))
-          throw new Error("Repeated tool call identity");
-        dispatched.add(call.id);
+      if (admission === "duplicate") {
+        throw new Error("Repeated tool call identity");
       }
-      toolBatches += 1;
       // Execute requested tools
       const toolResults: AgenticLoopToolResult[] = [];
 
@@ -667,7 +656,7 @@ export class AgenticLoop {
 
     return {
       stopReason,
-      executionBudget: { maxSteps, maxToolCalls, toolBatches },
+      executionBudget: execution.snapshot(),
       messages,
       toolExecutionCount: this.toolExecutionCount,
       failedToolCount: this.failedToolCount,
