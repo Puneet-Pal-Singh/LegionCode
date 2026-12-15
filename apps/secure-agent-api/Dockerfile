@@ -54,23 +54,30 @@ USER root
 ARG UBUNTU_SNAPSHOT
 ENV DEBIAN_FRONTEND=noninteractive
 # 1. Install only the runtime packages we actually need.
-COPY --from=node-runtime /usr/local/ /usr/local/
 COPY --from=sandbox-sdk /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
 COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-# The packaged Rust compiler brings its linker explicitly; the previous Rustup-only layer exposed rustc
-# but could not produce binaries because no linker was installed.
+# Keep the system linker ready for native builds. Download the pinned Rust
+# packages and their remaining dependencies without expanding them in the image.
 RUN sed -i -E "s#http://(archive|security).ubuntu.com/ubuntu/#https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#g" /etc/apt/sources.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-    ca-certificates curl file git jq unzip wget zip \
+    ca-certificates curl file git jq unzip wget zip gcc libc6-dev binutils \
     gh=2.4.0+dfsg1-2 \
     netcat-openbsd=1.218-4ubuntu1 \
     python3=3.10.6-1~22.04.1 \
     python3-pip=22.0.2+dfsg-1ubuntu0.7 \
     ripgrep=13.0.0-2ubuntu0.1 \
+    && mkdir -p /opt/legioncode/rust-packages/partial \
+    && apt-get -o Dir::Cache::archives=/opt/legioncode/rust-packages \
+    install -y --no-install-recommends --download-only \
     rustc=1.75.0+dfsg0ubuntu1~bpo0-0ubuntu0.22.04.1 \
     && apt-get clean \
     && rm -rf /var/cache/apt/* /var/lib/apt/lists/*
+
+# Strip the binary before committing its layer. Preserve npm, headers and symlinks.
+RUN --mount=from=node-runtime,source=/usr/local,target=/node-runtime \
+    cp -a /node-runtime/. /usr/local/ \
+    && strip --strip-unneeded /usr/local/bin/node
 
 # 2. Add the lockfile-pinned Node, formatting, and TypeScript tools exposed by
 # the runtime capability manifest.
@@ -94,6 +101,14 @@ RUN mkdir -p /data
 
 COPY --from=agent-builder /out/run.mjs /opt/legioncode/agents/run.mjs
 COPY container-tools/agents/prepare.mjs /opt/legioncode/agents/prepare.mjs
+
+# pip probes rustc --version for its user agent. Record the actual response
+# without committing the expanded compiler to an image layer.
+COPY --chmod=0755 container-tools/rust.sh /usr/local/bin/rustc
+RUN ln -s rustc /usr/local/bin/rustdoc \
+    && rustc --version > /tmp/rustc-version \
+    && mv /tmp/rustc-version /opt/legioncode/rustc-version \
+    && rm -r /opt/legioncode/rust
 
 # The Node image links yarn from /usr/local/bin into /opt.
 COPY --from=node-runtime /opt/ /opt/
