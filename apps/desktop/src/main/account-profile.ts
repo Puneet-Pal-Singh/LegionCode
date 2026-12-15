@@ -15,9 +15,14 @@ export function forgetOfflineAccount() {
   rmSync(offlinePath(), { force: true });
 }
 
+function hasProtectedStorage() {
+  return safeStorage.isEncryptionAvailable() &&
+    (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
+}
+
 export function rememberOfflineAccount(account: Account) {
   const path = offlinePath();
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!hasProtectedStorage()) {
     forgetOfflineAccount();
     return;
   }
@@ -30,9 +35,14 @@ export function rememberOfflineAccount(account: Account) {
 }
 
 export function offlineAccount() {
-  if (!existsSync(offlinePath()) || !safeStorage.isEncryptionAvailable()) return undefined;
-  const data = safeStorage.decryptString(readFileSync(offlinePath()));
-  return GitHubUserSchema.parse(JSON.parse(data));
+  if (!existsSync(offlinePath()) || !hasProtectedStorage()) return undefined;
+  try {
+    const data = safeStorage.decryptString(readFileSync(offlinePath()));
+    return GitHubUserSchema.parse(JSON.parse(data));
+  } catch {
+    console.warn("Offline profile unavailable. Sign in again to restore local access.");
+    return undefined;
+  }
 }
 
 export interface LocalProfile {
