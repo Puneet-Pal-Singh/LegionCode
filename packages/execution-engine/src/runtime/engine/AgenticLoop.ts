@@ -56,7 +56,11 @@ import {
   stableSerialize,
 } from "./AgenticLoopToolHelpers.js";
 
-import { ExecutionBudgetTracker, type ExecutionBudget } from "./NativeProviderStepBudget.js";
+import {
+  ExecutionBudgetTracker,
+  reachedModelOutputLimit,
+  type ExecutionBudget,
+} from "./NativeProviderStepBudget.js";
 
 export interface AgenticLoopConfig extends ExecutionBudget {
   runId: string;
@@ -329,6 +333,11 @@ export class AgenticLoop {
       }
 
       if (stopReason === "cancelled" || response === null) {
+        break;
+      }
+
+      if (reachedModelOutputLimit(response.finishReason)) {
+        stopReason = "model_output_limit_exceeded";
         break;
       }
 

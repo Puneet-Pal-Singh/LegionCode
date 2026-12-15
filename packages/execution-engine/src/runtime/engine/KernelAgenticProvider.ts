@@ -42,7 +42,10 @@ import {
 } from "./AgenticLoop.js";
 import { shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
 import { buildNativeProviderMessages } from "./NativeProviderFinalRecoveryMessages.js";
-import { ExecutionBudgetTracker } from "./NativeProviderStepBudget.js";
+import {
+  ExecutionBudgetTracker,
+  reachedModelOutputLimit,
+} from "./NativeProviderStepBudget.js";
 import { generateNativeProviderFinalRecovery } from "./NativeProviderFinalRecovery.js";
 import { buildAgenticLoopWorkspaceContext } from "./RunContinuationContext.js";
 import { formatRuntimeDiagnosticLogLine } from "../lib/RuntimeDiagnosticLog.js";
@@ -259,16 +262,17 @@ export class KernelAgenticProvider implements ProviderPort {
 
   private stopAtLimit(
     code:
+      | "model_output_limit_exceeded"
       | "model_step_limit_exceeded"
       | "tool_loop_limit_exceeded"
       | "cost_limit_exceeded",
   ): never {
     this.stopReason =
-      code === "tool_loop_limit_exceeded"
-        ? code
-        : code === "model_step_limit_exceeded"
-          ? "max_steps_reached"
-          : "budget_exceeded";
+      code === "model_step_limit_exceeded"
+        ? "max_steps_reached"
+        : code === "cost_limit_exceeded"
+          ? "budget_exceeded"
+          : code;
     this.limit = new RuntimeKernelError(
       code,
       toPublicProtocolError({ code }).message,
@@ -300,6 +304,7 @@ export class KernelAgenticProvider implements ProviderPort {
       : input.context;
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     let finalOnlyRecoveryAttempts = 0;
+    let finishReason: LLMTextResponse["finishReason"];
     let responseParts: LLMTextResponse["parts"];
     let responseUsage: LLMTextResponse["usage"] | null = null;
     let responseReasoningSummary: LLMTextResponse["reasoningSummary"];
@@ -365,6 +370,7 @@ export class KernelAgenticProvider implements ProviderPort {
           },
         );
         const response = recovered;
+        finishReason = response.finishReason;
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         responseParts = response.parts ?? [];
@@ -415,6 +421,7 @@ export class KernelAgenticProvider implements ProviderPort {
             });
           },
         );
+        finishReason = response.finishReason;
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
@@ -427,6 +434,9 @@ export class KernelAgenticProvider implements ProviderPort {
       assertSignalNotAborted(input.signal);
       this.stepsExecuted += 1;
       await this.recordModelStepCompleted(input);
+      if (reachedModelOutputLimit(finishReason)) {
+        this.stopAtLimit("model_output_limit_exceeded");
+      }
       visibleText = projectVisibleTranscriptText(responseParts);
 
       if (

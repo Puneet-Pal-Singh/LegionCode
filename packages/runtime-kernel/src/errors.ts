@@ -10,6 +10,7 @@ export const RUNTIME_KERNEL_ERROR_CODES = [
   "workspace_not_executable",
   "model_final_missing",
   "provider_failed",
+  "model_output_limit_exceeded",
   "model_step_limit_exceeded",
   "cost_limit_exceeded",
   "tool_loop_limit_exceeded",
@@ -153,6 +154,7 @@ function mapProtocolErrorCode(code: RuntimeKernelErrorCode): ProtocolErrorCode {
     case "turn_not_active":
     case "turn_already_owned":
       return "conflict";
+    case "model_output_limit_exceeded":
     case "model_step_limit_exceeded":
     case "cost_limit_exceeded":
     case "tool_loop_limit_exceeded":

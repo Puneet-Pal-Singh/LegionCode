@@ -24,6 +24,7 @@ export const ProtocolErrorCodeSchema = z.enum([
   "policy_denied",
   "approval_required",
   "illegal_lifecycle_transition",
+  "model_output_limit_exceeded",
   "model_step_limit_exceeded",
   "tool_loop_limit_exceeded",
   "cost_limit_exceeded",
@@ -32,9 +33,12 @@ export const ProtocolErrorCodeSchema = z.enum([
 export type ProtocolErrorCode = z.infer<typeof ProtocolErrorCodeSchema>;
 
 export function isExecutionLimitCode(code: string): code is
-  "model_step_limit_exceeded" | "tool_loop_limit_exceeded" | "cost_limit_exceeded" {
-  return code === "model_step_limit_exceeded" || code === "tool_loop_limit_exceeded" ||
-    code === "cost_limit_exceeded";
+  | "model_output_limit_exceeded"
+  | "model_step_limit_exceeded"
+  | "tool_loop_limit_exceeded"
+  | "cost_limit_exceeded" {
+  return code === "model_output_limit_exceeded" || code === "model_step_limit_exceeded" ||
+    code === "tool_loop_limit_exceeded" || code === "cost_limit_exceeded";
 }
 
 export const ProtocolErrorSchema = z
@@ -71,6 +75,7 @@ const PUBLIC_ERROR_MESSAGES = {
   policy_denied: "The operation was denied by policy. Do not repeat it or bypass the permission policy. Continue with permitted work.",
   approval_required: "Approval is required for this operation.",
   illegal_lifecycle_transition: "The operation conflicts with the current lifecycle state.",
+  model_output_limit_exceeded: "The model reached its output limit. Review completed work before requesting the remaining output.",
   model_step_limit_exceeded: "The model step limit was reached. Review completed work and continue only the remaining steps.",
   tool_loop_limit_exceeded: "The tool call limit was reached. Review completed work and continue only the remaining steps.",
   cost_limit_exceeded: "The cost limit was reached. Check the budget and review completed work before continuing.",

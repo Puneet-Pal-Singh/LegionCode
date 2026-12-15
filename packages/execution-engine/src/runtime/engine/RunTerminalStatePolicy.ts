@@ -28,6 +28,7 @@ export function resolveLoopTerminalState(input: {
     return RUN_TERMINAL_STATES.FAILED_TOOL;
   }
   if (
+    input.loopResult.stopReason === "model_output_limit_exceeded" ||
     input.loopResult.stopReason === "max_steps_reached" ||
     input.loopResult.stopReason === "tool_loop_limit_exceeded" ||
     input.loopResult.stopReason === "budget_exceeded"

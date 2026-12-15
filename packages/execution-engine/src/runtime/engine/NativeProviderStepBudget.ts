@@ -56,6 +56,15 @@ export function resolveExecutionBudget(
   };
 }
 
+/** Only explicit provider finish signals establish truncation. */
+export function reachedModelOutputLimit(reason: string | undefined): boolean {
+  return (
+    reason === "length" ||
+    reason === "max_tokens" ||
+    reason === "max_output_tokens"
+  );
+}
+
 /** Admission is atomic. Prior results protect against replay without charging
  * their calls to the new turn. The kernel separately counts actual dispatches.
  */

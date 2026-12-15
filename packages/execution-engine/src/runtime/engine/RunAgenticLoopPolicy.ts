@@ -112,6 +112,7 @@ export function buildAgenticLoopFinalMessage(
   result: AgenticLoopResult,
 ): AssistantTurnOutput {
   if (
+    result.stopReason === "model_output_limit_exceeded" ||
     result.stopReason === "max_steps_reached" ||
     result.stopReason === "budget_exceeded" ||
     result.stopReason === "tool_loop_limit_exceeded"
@@ -290,6 +291,7 @@ function getFallbackRetryHint(
   switch (stopReason) {
     case "tool_error":
       return "Retry the request after fixing the failed step.";
+    case "model_output_limit_exceeded":
     case "budget_exceeded":
     case "tool_loop_limit_exceeded":
     case "max_steps_reached":
@@ -424,6 +426,8 @@ function describeLoopStopReason(
       return "I stopped because a required tool action failed.";
     case "budget_exceeded":
       return "I stopped because the run hit the execution budget.";
+    case "model_output_limit_exceeded":
+      return "The model reached its output limit before finishing.";
     case "max_steps_reached":
       return "The model step limit was reached before completion.";
     case "tool_loop_limit_exceeded":
