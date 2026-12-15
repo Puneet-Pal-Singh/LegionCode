@@ -1,6 +1,7 @@
 // packages/execution-engine/src/runtime/cost/types.ts
 // Phase 3.1: Cost hardening canonical types
 
+import type { UsageCostSnapshot } from "@repo/platform-protocol";
 import type { LLMPhase } from "../llm/types.js";
 
 export interface RuntimeStorage {
@@ -17,6 +18,9 @@ export interface RuntimeDurableObjectState {
  * Standardized LLM usage metadata returned by provider adapters.
  */
 export interface LLMUsage {
+  measurementSource?: UsageCostSnapshot["measurementSource"];
+  requestEstimate?: UsageCostSnapshot["requestEstimate"];
+  cacheWriteTokens?: number;
   provider: string;
   model: string;
   promptTokens: number;
@@ -46,6 +50,10 @@ export interface CostEvent {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  measurementSource?: LLMUsage["measurementSource"];
+  requestEstimate?: LLMUsage["requestEstimate"];
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
   providerCostUsd?: number;
   calculatedCostUsd: number;
   pricingSource: PricingSource;
