@@ -1,163 +1,122 @@
-// An orthographic view of a cloud built from smoothly joined spheres.
-// Sample the volume once. Animation only projects its shell and contour lines.
-const tau = Math.PI * 2;
-const lobes = [
-  [-.705, .10, .315], [-.495, -.105, .315], [.025, -.25, .485],
-  [.545, -.035, .32], [.73, .125, .29],
-  [-.42, .215, .20], [-.13, .195, .22], [.16, .195, .22], [.45, .215, .20],
-] as const;
-function distance(x: number, y: number, z: number) {
-  let d = 2;
-  for (const [cx, cy, r] of lobes) {
-    const s = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2 + z * z) - r;
-    const h = Math.max(0, .096 - Math.abs(s - d));
-    d = Math.min(d, s) - h * h / .384;
-  }
-  return d;
-}
+// A moving volume of dust. Each filament has depth, a drifting centerline
+// and its own eddies. The dispersed outer particles give it a soft edge.
+type Grain = { along: number; across: number; seed: number; scatter: number; size: number };
 
-function surface(x: number, y: number, z: number) {
-  const d = distance(x, y, z);
-  const dx = distance(x + .01, y, z) - d;
-  const dy = distance(x, y + .01, z) - d;
-  const dz = distance(x, y, z + .01) - d;
-  const normal = Math.hypot(dx, dy, dz);
-  const light = Math.max(0, (-dx * .5 - dy * .8 + dz * .32) / normal);
-  const rim = Math.max(0, (dx * .8 - dy * .4 - dz * .2) / normal);
-  const seed = Math.sin(x * 321 + z * 314 + y * 205) * 1234;
-  return { x, y: y + .15, z, light, rim, random: seed - Math.floor(seed) };
+function filaments(rows: number, columns: number) {
+  return Array.from({ length: rows }, (_, row) =>
+    Array.from({ length: columns }, (_, col): Grain => ({
+      along: col * 2 / columns - 1,
+      across: row * 2 / rows - 1,
+      seed: Math.random(),
+      scatter: Math.random() ** 4,
+      size: .003 + .005 * Math.random(),
+    })));
 }
-
-const step = .046;
-function blocks() {
-  const points = [];
-  for (let i = -23; i <= 23; i++) for (let j = -17; j <= 11; j++) {
-    for (let k = -13; k <= 13; k++) {
-      const x = i * step, y = j * step, z = k * step;
-      const d = distance(x, y, z);
-      if (d <= 0 && d >= -step * 1.1) points.push(surface(x, y, z));
-    }
-  }
-  return points;
-}
-
-function contours() {
-  const rings = [];
-  for (let i = -76; i <= 76; i++) {
-    const x = i / 75;
-    const center = -.14 * Math.cos(x * 3.2);
-    const ring = [];
-    for (let j = 0; j <= 96; j++) {
-      const y = Math.cos(j * tau / 96), z = Math.sin(j * tau / 96);
-      let lo = 0, hi = 1;
-      for (let n = 0; n < 11; n++) {
-        const r = (lo + hi) / 2;
-        if (distance(x, center + y * r, z * r) < 0) lo = r;
-        else hi = r;
-      }
-      ring.push(surface(x, center + y * lo, z * lo));
-    }
-    rings.push(ring);
-  }
-  return rings;
-}
-
-type Point = ReturnType<typeof surface>;
 
 export function cloudRenderer(ctx: CanvasRenderingContext2D) {
-  const voxels = blocks();
-  const rings = contours();
-  const sky = Array.from({ length: 130 }, (_, i) => ({
-    x: Math.sin(178.3 * i) * 1.48, y: Math.sin(156.9 * i) * 1.14, z: Math.cos(i * 72),
-  }));
+  const dust = filaments(106, 236);
+  const cubes = filaments(29, 78);
+  const { sin, cos, abs, PI } = Math;
   return (mode: number, time: number, scale: number) => {
-    const angle = .245 + .205 * Math.sin(time * .54);
-    const tilt = .13 + .08 * Math.cos(time * .6);
-    const c = Math.cos(angle), s = Math.sin(angle), a = Math.cos(tilt), b = Math.sin(tilt);
-    function project(x: number, y: number, z: number) {
+    const orbit = mode === 3;
+    const lines = mode === 1;
+    const blocks = mode === 0;
+    const t = time * .56;
+    const yaw = .3 * sin(.75 * t);
+    const c = cos(yaw), s = sin(yaw);
+    const pitch = .28 + .13 * sin(t);
+    const a = cos(pitch), b = sin(pitch);
+    const width = orbit ? .84 : 1.19;
+    const brightness = .92 + .08 * sin(t);
+    ctx.setTransform(scale, 0, 0, scale, ctx.canvas.width / 2, ctx.canvas.height * .45);
+    ctx.globalCompositeOperation = "lighter";
+
+    function drift(p: Grain) {
+      const u = p.along, v = p.across;
+      const falloff = 1 - u * u;
+      const haze = lines ? 0 : (p.seed - .5) * (.023 + .47 * p.scatter);
+      const sweep = u * 4.3 - t + v * 1.35;
+      const swell = sin(sweep + .82 * sin(2.9 * u + v * 3 + t * .58));
+      const curl = v * 3.8 + 2 * u + t * .64 + 1.14 * swell;
+      const radius = (.21 + .11 * sin(4.1 * u + t * .72) + .07 * cos(5 * v - t)) * falloff;
+      const x = u * width + .12 * falloff * sin(curl + t) + haze * .65 + .08 * sin(t + v * 2);
+      const y = -.13 * u + falloff * (.24 * swell + .083 * sin(7 * u - 4 * v - t))
+        + radius * cos(curl) + .16 * v + haze;
+      const z = .34 * v + radius * sin(curl) + .14 * cos(sweep) - haze;
       const depth = z * c - x * s;
-      return { x: x * c + z * s, y: y * a + depth * b, depth: depth * a - y * b };
+      return {
+        x: x * c + z * s,
+        y: (y * a + depth * b) * (orbit ? .78 : 1),
+        depth: depth * a - y * b,
+        alpha: Math.min(.96, Math.max(.015, falloff * (1 - .65 * abs(v))
+          * (.56 + .25 * sin(curl) + .24 * depth) * brightness)),
+      };
     }
-    ctx.setTransform(scale, 0, 0, scale, ctx.canvas.width / 2, ctx.canvas.height * .455 + scale * Math.sin(time * 1.24) * .033);
-    ctx.fillStyle = "#eee";
-    for (const p of sky) {
-      const v = project(p.x, p.y, p.z);
-      ctx.globalAlpha = .24 + .18 * Math.cos(time + p.z * 12);
-      ctx.fillRect(v.x, v.y, .005, .005);
-    }
-    ctx.globalAlpha = 1;
-    if (mode === 1 || mode === 2) {
-      ctx.globalCompositeOperation = "lighter";
-      for (const ring of rings) {
-        ctx.beginPath();
-        for (const p of ring) {
-          const wave = Math.sin(8 * p.x - 2.3 * time + p.z * 3);
-          const spread = mode === 2 ? (.145 + .13 * Math.cos(time * 1.5 + 4 * p.x)) * p.random ** 6 : .025;
-          const v = project(p.x * (1 + spread), p.y + spread * wave, p.z + spread * Math.cos(5 * p.y + time));
-          if (mode === 1) ctx.lineTo(v.x, v.y);
+
+    if (blocks) {
+      ctx.globalCompositeOperation = "source-over";
+      const width = .014;
+      const faces = [new Path2D(), new Path2D(), new Path2D()];
+      for (const [index, offsets] of [
+        [[-1, -.5], [0, -1], [1, -.5], [0, 0]],
+        [[-1, -.5], [0, 0], [0, 1], [-1, .5]],
+        [[1, -.5], [0, 0], [0, 1], [1, .5]],
+      ].entries()) {
+        for (const [x, y] of offsets) faces[index]!.lineTo(x! * width, y! * width);
+        faces[index]!.closePath();
+      }
+      const sorted = cubes.flatMap(row => row.map(drift)).sort((p, q) => p.depth - q.depth);
+      for (const p of sorted) {
+        ctx.translate(p.x, p.y);
+        ctx.globalAlpha = Math.min(1, p.alpha * 2);
+        for (const [i, color] of ["#eee", "#999", "#595959"].entries()) {
+          ctx.fillStyle = color;
+          ctx.fill(faces[i]!);
+        }
+        ctx.translate(-p.x, -p.y);
+      }
+    } else {
+      ctx.fillStyle = "#fff";
+      ctx.lineWidth = .0026;
+      const trail = ctx.createLinearGradient(-1.22, 0, 1.22, 0);
+      trail.addColorStop(0, "transparent");
+      trail.addColorStop(.5, "#eee");
+      trail.addColorStop(1, "transparent");
+      ctx.strokeStyle = trail;
+      for (const row of dust) {
+        if (lines) ctx.beginPath();
+        for (const grain of row) {
+          const p = drift(grain);
+          if (lines) ctx.lineTo(p.x, p.y);
           else {
-            ctx.globalAlpha = Math.min(1, Math.max(.06, .21 + .48 * v.depth + .34 * p.light + .27 * p.rim + .14 * wave));
-            ctx.fillStyle = wave > .6 ? "#ffffff" : "#c8c8c8";
-            const size = .004 + .006 * p.random;
-            ctx.fillRect(v.x, v.y, size, size);
+            const size = grain.size * (1 + .39 * p.depth);
+            ctx.globalAlpha = p.alpha;
+            ctx.fillRect(p.x, p.y, size, size);
           }
         }
-        if (mode === 1) {
-          const pulse = Math.sin(time * 1.65 - ring[0]!.x * 6);
-          ctx.lineWidth = .003;
-          ctx.strokeStyle = pulse > .84 ? "#ffffff" : "#cccccc";
-          ctx.globalAlpha = .21 + .13 * pulse;
+        if (lines) {
+          ctx.globalAlpha = .22 + .12 * sin(5 * row[0]!.across + t);
           ctx.stroke();
         }
       }
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
-      return;
     }
-    const orbit = mode === 3;
-    const ratio = orbit ? .69 : 1;
-    function paths(front: boolean) {
+    if (orbit) {
       for (let n = 0; n < 3; n++) {
+        const angle = .56 * sin(.65 * t + 2 * n);
+        const r = .98 + .1 * n;
         ctx.beginPath();
-        for (let i = 0; i <= 160; i++) {
-          const phase = i * Math.PI / 160 + (front ? 0 : Math.PI);
-          const x = Math.cos(phase) * (1.03 + n * .11);
-          const y = Math.sin(phase) * .32;
-          const rotation = .64 * Math.sin(time * .4 + 2 * n);
-          ctx.lineTo(x * Math.cos(rotation) - y * Math.sin(rotation), x * Math.sin(rotation) + y * Math.cos(rotation));
-        }
-        ctx.strokeStyle = front ? "#ffffff88" : "#ffffff40";
-        ctx.lineWidth = .004;
+        ctx.ellipse(0, 0, r, .29, angle, 0, 2 * PI);
+        ctx.globalAlpha = .43;
+        ctx.strokeStyle = "#eee";
         ctx.stroke();
+        const x = r * cos(2 * t + n), y = .29 * sin(2 * t + n);
+        ctx.beginPath();
+        ctx.arc(x * cos(angle) - y * sin(angle), x * sin(angle) + y * cos(angle), .014, 0, 2 * PI);
+        ctx.globalAlpha = 1;
+        ctx.fill();
       }
     }
-    if (orbit) paths(false);
-    const unit = step * ratio * .49;
-    const top = project(0, -unit, 0), right = project(-unit, 0, 0), near = project(0, 0, unit);
-    const faces = [new Path2D(), new Path2D(), new Path2D()];
-    for (const [index, [origin, u, v]] of [[top, right, near], [near, right, top], [right, top, near]].entries()) {
-      const path = faces[index]!;
-      for (const [i, j] of [[1, 1], [1, -1], [-1, -1], [-1, 1]] as const)
-        path.lineTo(origin!.x + u!.x * i + v!.x * j, origin!.y + u!.y * i + v!.y * j);
-      path.closePath();
-    }
-    function move(p: Point) {
-      const wave = .5 + .5 * Math.sin(time * 1.35 - 3 * p.x);
-      const scatter = orbit ? 0 : .46 * wave ** 3 * p.random ** 23;
-      const v = project(p.x * (ratio + scatter), p.y * ratio - scatter, p.z * (ratio + scatter));
-      const value = 45 + 166 * p.light + 29 * p.random;
-      return { ...v, value, accent: scatter > .038 || (orbit && p.random > .96) };
-    }
-    const sorted = voxels.map(move).sort((p, q) => p.depth - q.depth);
-    for (const v of sorted) {
-      ctx.translate(v.x, v.y);
-      for (let i = 0; i < 3; i++) {
-        const l = Math.round((v.accent ? 252 : v.value) * (i === 0 ? 1 : i === 1 ? .76 : .43));
-        ctx.fillStyle = "rgb(" + l + " " + l + " " + l + ")";
-        ctx.fill(faces[i]!);
-      }
-      ctx.translate(-v.x, -v.y);
-    }
-    if (orbit) paths(true);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
   };
 }
