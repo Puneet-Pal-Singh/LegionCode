@@ -155,7 +155,6 @@ export async function* followLifecycleEvents(
     input.options?.expectedLifecycleAttempt,
   );
 
-  const replayStarted = performance.now();
   let startupUntil = 0;
   // Yield directly from the validated page. A second async iterator
   // would add a promise round trip for every saved event on thread open.
@@ -181,38 +180,38 @@ export async function* followLifecycleEvents(
     }
     if (page.nextSequence === null) break;
   }
-  yield* pollLiveEvents(input, state, replayStarted, startupUntil);
+  yield* pollLiveEvents(input, state, startupUntil);
 }
 
 async function* pollLiveEvents(
   input: LifecycleContinuationInput,
   state: ReturnType<typeof createLifecycleOrderingState>,
-  replayStarted: number,
   startupUntil: number,
 ): AsyncIterable<LifecycleEvent> {
   let attempt = 0;
   input.options?.onLifecycleContinuationStatus?.("following");
-  let interval = FIRST_POLL_INTERVAL_MS;
-  let started = replayStarted;
-  let firstRead = true;
+  // Begin the live read as soon as replay drains. The server holds an
+  // empty tail and wakes it on commit. Keep a timer for older transports.
+  let waitForChange = input.options?.waitForLifecycleChange === true;
+  let interval = waitForChange ? 0 : FIRST_POLL_INTERVAL_MS;
+  let started = performance.now();
   while (!input.options?.signal?.aborted) {
     // Count successful reads and rendering against the polling interval.
     // Keep reads sequential, and always give a slow server the full retry delay.
     if (interval > 0) {
-      const pause = attempt > 0 || interval >= DEFAULT_POLL_INTERVAL_MS ? interval
-        : Math.max(firstRead ? 0 : MIN_POLL_PAUSE_MS, interval - (performance.now() - started));
-      // A slower history replay already consumed the first poll budget.
+      const pause = attempt > 0 ? interval
+        : Math.max(0, interval - (performance.now() - started));
       if (pause > 0) await delay(pause, input.options?.signal);
     }
     if (input.options?.signal?.aborted) return;
     try {
-      firstRead = false;
       started = performance.now();
       const response = await input.replay(
         {
           turnId: input.request.turnId,
           afterSequence: state.lastSequence,
           limit: input.request.replayLimit,
+          ...(waitForChange ? { waitForChange: true as const } : {}),
         },
         input.options,
       );
@@ -227,13 +226,22 @@ async function* pollLiveEvents(
         if (isTerminalLifecycleEventType(event.type)) return;
       }
 
-      // Drain bounded pages immediately. Only an exhausted cursor needs
-      // a timer, backing off to the idle cadence when nothing is arriving.
-      interval = page.nextSequence !== null ? 0 : hasNew || interval === 0 || performance.now() < startupUntil
-        ? ACTIVE_POLL_INTERVAL_MS
-        : Math.min(interval * 2, DEFAULT_POLL_INTERVAL_MS);
+      // Drain saved pages immediately. Count the time spent waiting on
+      // the server toward the next read, and bound fast empty responses.
+      if (page.nextSequence !== null) interval = 0;
+      else if (waitForChange && hasNew && performance.now() < startupUntil) interval = MIN_POLL_PAUSE_MS;
+      else if (hasNew || performance.now() < startupUntil) interval = ACTIVE_POLL_INTERVAL_MS;
+      else interval = Math.min(DEFAULT_POLL_INTERVAL_MS, Math.max(FIRST_POLL_INTERVAL_MS, interval * 2));
     } catch (error) {
       if (input.options?.signal?.aborted) return;
+      // A pre-upgrade server rejects unknown fields on the strict read
+      // contract. Retry that cursor once without the optional wait.
+      if (waitForChange && error instanceof PlatformClientOperationError &&
+          error.statusCode === 400 && (error.code === "UNKNOWN_OPERATION_ERROR" || error.code === "INVALID_REQUEST_CONTRACT")) {
+        waitForChange = false;
+        interval = 0;
+        continue;
+      }
       if (isRetryableLifecycleTransportError(error)) {
         attempt += 1;
         input.options?.onLifecycleContinuationStatus?.("reconnecting");
