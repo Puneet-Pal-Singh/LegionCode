@@ -52,24 +52,6 @@ export interface UserSessionRecord {
   workspaceIds?: string[];
 }
 
-export interface CreateGitHubOAuthSessionInput {
-  providerAccountId: string;
-  login: string;
-  avatarUrl: string;
-  email: string | null;
-  displayName: string | null;
-  accessToken: string;
-  encryptedToken: EncryptedToken;
-  scopes: string[];
-  tokenExpiresInSeconds?: number | null;
-}
-
-export interface CreatedGitHubOAuthSession {
-  sessionToken: string;
-  session: UserSessionRecord;
-  expiresAt: string;
-}
-
 export interface AuthResult {
   client: GitHubAPIClient;
   userId: string;
@@ -113,42 +95,6 @@ export function extractSessionToken(request: Request): string | null {
   } catch {
     return null;
   }
-}
-
-export async function createGitHubOAuthSession(
-  env: Env,
-  input: CreateGitHubOAuthSessionInput,
-): Promise<CreatedGitHubOAuthSession> {
-  const now = new Date();
-  const { token, sessionHash, expiresAt } = await createOpaqueSessionCredentials(now);
-  const tokenFingerprint = await hashSecret(input.accessToken);
-  const tokenExpiresAt = resolveTokenExpiresAt(
-    input.tokenExpiresInSeconds,
-    now,
-  );
-
-  const record = await withIdentitySessionRepository(env, (repository) =>
-    repository.createGitHubSession({
-      providerAccountId: input.providerAccountId,
-      login: input.login,
-      avatarUrl: input.avatarUrl,
-      email: input.email,
-      displayName: input.displayName,
-      encryptedAccessToken: input.encryptedToken,
-      tokenFingerprint,
-      scopes: input.scopes,
-      tokenExpiresAt: tokenExpiresAt?.toISOString() ?? null,
-      sessionHash,
-      sessionExpiresAt: expiresAt,
-      now: now.toISOString(),
-    }),
-  );
-
-  return {
-    sessionToken: token,
-    session: await mapIdentitySession(env, record),
-    expiresAt: record.expiresAt,
-  };
 }
 
 export async function signIn(env: Env, identity: ProviderIdentity) {
@@ -385,17 +331,6 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
-}
-
-function resolveTokenExpiresAt(
-  expiresInSeconds: number | null | undefined,
-  now: Date,
-): Date | null {
-  if (!expiresInSeconds || expiresInSeconds <= 0) {
-    return null;
-  }
-
-  return new Date(now.getTime() + expiresInSeconds * 1000);
 }
 
 async function mapIdentitySession(

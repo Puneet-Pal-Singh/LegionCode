@@ -26,7 +26,7 @@ export function desktopBrowserConfirmationUrl(requestId: string): string {
 export function desktopBrowserHeaders(): Headers {
   return new Headers({
     "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self' https://github.com http://127.0.0.1:*; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self' https://accounts.google.com https://github.com http://127.0.0.1:*; frame-ancestors 'none'",
     "Referrer-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -46,7 +46,7 @@ export function renderDesktopBrowserConfirmation(
 ): Response {
   const requestField = `<input type="hidden" name="requestId" value="${escapeHtml(requestId)}">`;
   return renderPage("Sign in to LegionCode Desktop", `
-    <p>Continue with the same LegionCode Cloud account you use on the web.</p>
+    <p>Confirm the LegionCode account for this device.</p>
     <form method="post" action="/auth/desktop/approve">
       ${requestField}
       <input type="hidden" name="expectedUserId" value="${escapeHtml(account.userId)}">
@@ -60,15 +60,11 @@ export function renderDesktopBrowserConfirmation(
 }
 
 export function renderDesktopBrowserError(status: number): Response {
-  if (status === 403) {
-    return renderPage("LegionCode Cloud access is required",
-      "<p>This GitHub account does not have access yet. Return to LegionCode Desktop to sign in with a different account.</p>", status);
-  }
   const title = status === 503 ? "Sign-in is temporarily unavailable" : "Could not complete Desktop sign-in";
   return renderPage(title, "<p>Return to LegionCode Desktop to try again.</p>", status);
 }
 
-function renderPage(title: string, content: string, status: number): Response {
+export function renderPage(title: string, content: string, status: number): Response {
   const headers = desktopBrowserHeaders();
   headers.set("Content-Type", "text/html; charset=utf-8");
   return new Response(`<!doctype html>
@@ -91,7 +87,7 @@ function renderPage(title: string, content: string, status: number): Response {
 </html>`, { status, headers });
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/gu, (character) => ({
     "&": "&amp;",
     "<": "&lt;",

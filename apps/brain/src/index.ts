@@ -97,12 +97,14 @@ function createRouter(): Router {
     "POST",
   );
 
-  // Auth routes - OAuth flow
-  router.add(/\/auth\/github\/login/, AuthController.handleLogin);
-  router.add(/\/auth\/github\/reauthorize/, AuthController.handleLogin);
-  router.add(/\/auth\/github\/callback/, AuthController.handleCallback);
-  router.add(/\/auth\/session/, AuthController.handleGetSession);
-  router.add(/\/auth\/logout/, AuthController.handleLogout, "POST");
+  // Account and browser handoff routes remain reachable without a cloud grant.
+  router.add(/^\/auth\/(github|google)\/(login|link)$/, AuthController.handleLogin);
+  router.add(/^\/auth\/github\/reauthorize$/, AuthController.handleLogin);
+  router.add(/^\/auth\/(github|google)\/callback$/, AuthController.handleCallback);
+  router.add(/^\/auth\/confirm-link$/, AuthController.confirmLink, "POST");
+  router.add(/^\/auth\/remove$/, AuthController.remove, "POST");
+  router.add(/^\/auth\/session$/, AuthController.handleGetSession);
+  router.add(/^\/auth\/logout$/, AuthController.handleLogout, "POST");
   router.add(/^\/auth\/desktop\/start$/, DesktopBrowserController.start);
   router.add(/^\/auth\/desktop\/confirm$/, DesktopBrowserController.confirm);
   router.add(/^\/auth\/desktop\/github$/, DesktopBrowserController.switchAccount, "POST");
