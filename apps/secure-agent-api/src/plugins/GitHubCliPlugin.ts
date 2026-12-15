@@ -1,4 +1,4 @@
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { z } from "zod";
 import type { IPlugin, LogCallback, PluginExecutionContext, PluginResult } from "../interfaces/types";
 import { GitHubCliTools } from "../schemas/github-cli";

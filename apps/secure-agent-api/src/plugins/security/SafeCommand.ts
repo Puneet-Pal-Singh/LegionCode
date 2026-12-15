@@ -1,4 +1,4 @@
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../../ports/Sandbox";
 import { CloudflareToolboxAdapter } from "../../toolbox/adapters/CloudflareToolboxAdapter";
 import { ToolboxSessionService } from "../../toolbox/services/ToolboxSessionService";
 
