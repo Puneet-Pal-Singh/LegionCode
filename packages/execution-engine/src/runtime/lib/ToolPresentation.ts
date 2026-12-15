@@ -141,6 +141,7 @@ const TOOL_PRESENTERS: Record<
     };
   },
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
+  tool_discover: () => presentDefaultTool("tool_discover"),
   mcp_call: (input) => {
     const { server, tool } = validateToolPresentationInput("mcp_call", input);
     const target = `${server} / ${tool}`;

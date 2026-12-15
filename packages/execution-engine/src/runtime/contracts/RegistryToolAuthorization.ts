@@ -60,8 +60,9 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     }
     // Registration alone does not mean this turn has the integration.
     // Check before creating any approval or consulting stored grants.
-    const singleUse = resolved.definition.route.plugin === "internal";
-    if (singleUse && (
+    const internal = resolved.definition.route.plugin === "internal";
+    const singleUse = internal && resolved.definition.id !== "tool_discover";
+    if (internal && (
       input.run.mode !== "auto_edit" ||
       input.run.executionCapability !== "repository" ||
       !this.availableToolIds.has(resolved.definition.id)
