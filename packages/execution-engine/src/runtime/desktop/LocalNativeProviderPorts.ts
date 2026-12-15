@@ -23,6 +23,7 @@ import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 export function createLocalNativeProviderPorts(options: {
   readonly admission: TurnAdmission;
   readonly messages: CoreMessage[];
+  readonly settledCallIds?: readonly string[];
   readonly skillContext?: string;
   readonly gateway: Pick<ILLMGateway, "generateText">;
   readonly signal: AbortSignal;
@@ -97,6 +98,7 @@ export function createLocalNativeProviderPorts(options: {
     agentType: input.agentType,
     input,
     messages: options.messages,
+    settledCallIds: options.settledCallIds,
     tools,
     llmGateway: gateway,
     budget: options.budget,

@@ -31,6 +31,12 @@ export const ProtocolErrorCodeSchema = z.enum([
 ]);
 export type ProtocolErrorCode = z.infer<typeof ProtocolErrorCodeSchema>;
 
+export function isExecutionLimitCode(code: string): code is
+  "model_step_limit_exceeded" | "tool_loop_limit_exceeded" | "cost_limit_exceeded" {
+  return code === "model_step_limit_exceeded" || code === "tool_loop_limit_exceeded" ||
+    code === "cost_limit_exceeded";
+}
+
 export const ProtocolErrorSchema = z
   .object({
     code: ProtocolErrorCodeSchema,
@@ -100,7 +106,7 @@ export function toPublicProtocolError(
       retryable: readErrorData(input, "retryable"),
     });
     const code = classification.success ? classification.data.code : fallback.code;
-    const retryable = classification.success
+    const retryable = isExecutionLimitCode(code) ? false : classification.success
       ? classification.data.retryable ?? fallback.retryable
       : fallback.retryable;
     const upstreamDetails = readErrorData(input, "details");

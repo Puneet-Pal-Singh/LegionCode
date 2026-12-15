@@ -142,6 +142,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private consumedToolResults = 0;
   private stepsExecuted = 0;
   private batches = 0;
+  private readonly admittedCallIds: Set<string>;
   private limit?: RuntimeKernelError;
   private toolExecutionCount = 0;
   private failedToolCount = 0;
@@ -188,12 +189,23 @@ export class KernelAgenticProvider implements ProviderPort {
       maxSteps: number;
       maxToolCalls: number;
       rootPromptId?: string;
+      settledCallIds?: readonly string[];
     },
   ) {
     const taskContext = projectTaskContext({
       messages: options.messages,
       ...(options.rootPromptId ? { rootPromptId: options.rootPromptId } : {}),
     });
+    this.admittedCallIds = new Set(options.settledCallIds);
+    // Hosted continuations restore the active task's typed tool transcript.
+    for (const message of taskContext.activeTask) {
+      if (message.role !== "tool") continue;
+      for (const part of message.content) {
+        if (part.type === "tool-result") {
+          this.admittedCallIds.add(toProtocolId("toolcall", part.toolCallId));
+        }
+      }
+    }
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
     this.requiresMutation = false;
@@ -468,6 +480,14 @@ export class KernelAgenticProvider implements ProviderPort {
       this.options.maxToolCalls
     ) {
       this.stopAtLimit("tool_loop_limit_exceeded");
+    }
+    await this.checkCost();
+    for (const call of toolCalls) {
+      const id = toProtocolId("toolcall", call.id);
+      if (this.admittedCallIds.has(id)) {
+        throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
+      }
+      this.admittedCallIds.add(id);
     }
     this.batches += 1;
     const commentary = resolveModelCommentary(visibleText);

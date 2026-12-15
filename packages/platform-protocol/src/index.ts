@@ -254,6 +254,7 @@ export {
   type TurnStatus,
 } from "./conversation.js";
 export {
+  isExecutionLimitCode,
   ProtocolErrorCodeSchema,
   ProtocolErrorSchema,
   toPublicProtocolError,

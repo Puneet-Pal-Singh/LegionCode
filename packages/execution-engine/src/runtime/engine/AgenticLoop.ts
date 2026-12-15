@@ -31,6 +31,7 @@ import { isMutatingCodingToolId } from "../tools/CodingToolRegistry.js";
 import { formatRuntimeDiagnosticLogLine } from "../lib/RuntimeDiagnosticLog.js";
 import { Task } from "../task/index.js";
 import type {
+  AgenticLoopStopReason,
   AgenticLoopTerminalLlmIssue,
   AgenticLoopToolLifecycleEvent,
   TaskResult,
@@ -92,13 +93,7 @@ export interface AgenticLoopProviderRetryEvent {
   retryCount: number;
 }
 
-export type StopReason =
-  | "tool_loop_limit_exceeded"
-  | "max_steps_reached"
-  | "budget_exceeded"
-  | "llm_stop"
-  | "tool_error"
-  | "cancelled";
+export type StopReason = AgenticLoopStopReason;
 
 export interface AgenticLoopResult {
   stopReason: StopReason;

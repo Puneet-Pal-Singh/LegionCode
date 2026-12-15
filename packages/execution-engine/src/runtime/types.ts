@@ -247,14 +247,12 @@ export interface RunMetadata {
   };
   agenticLoop?: {
     enabled: boolean;
-    stopReason?:
-      | "tool_loop_limit_exceeded"
-      | "max_steps_reached"
-      | "budget_exceeded"
-      | "llm_stop"
-      | "tool_error"
-      | "cancelled";
-    executionBudget?: { maxSteps: number; maxToolCalls: number; toolBatches: number };
+    stopReason?: AgenticLoopStopReason;
+    executionBudget?: {
+      maxSteps: number;
+      maxToolCalls: number;
+      toolBatches: number;
+    };
     stepsExecuted?: number;
     toolExecutionCount?: number;
     failedToolCount?: number;
@@ -304,15 +302,18 @@ export interface RunOrchestrationTelemetry {
   lastTerminalAt?: string;
 }
 
+export type AgenticLoopStopReason =
+  | "tool_loop_limit_exceeded"
+  | "max_steps_reached"
+  | "budget_exceeded"
+  | "llm_stop"
+  | "tool_error"
+  | "cancelled";
+
 export interface RunContinuationState {
   previousPrompt: string;
   previousOutput?: string;
-  previousStopReason?:
-    | "max_steps_reached"
-    | "budget_exceeded"
-    | "llm_stop"
-    | "tool_error"
-    | "cancelled";
+  previousStopReason?: AgenticLoopStopReason;
   completedFiles: string[];
   restorableEdits: Array<{
     filePath: string;

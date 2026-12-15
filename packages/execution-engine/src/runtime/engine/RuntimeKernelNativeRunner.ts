@@ -7,6 +7,8 @@ import {
   createNativeContextCompaction,
 } from "./NativeRuntimeContext.js";
 import {
+  isExecutionLimitCode,
+  toPublicProtocolError,
   JsonRecordSchema,
   ItemIdSchema,
   PermissionProfileIdSchema,
@@ -698,9 +700,8 @@ export class RuntimeKernelNativeRunner {
       if (!provider) return createStreamResponse("");
       provider?.recordTerminalError(error);
       if (provider) recordAgenticLoopMetadata(run, provider.buildResult());
-      const limit = error instanceof RuntimeKernelError &&
-        (error.code === "cost_limit_exceeded" || error.code === "model_step_limit_exceeded" ||
-          error.code === "tool_loop_limit_exceeded") ? error : undefined;
+      const limit = error instanceof RuntimeKernelError && isExecutionLimitCode(error.code)
+        ? toPublicProtocolError(error) : undefined;
       const terminalState = limit ? RUN_TERMINAL_STATES.FAILED_RUNTIME : resolveNativeKernelTerminalState(error);
       const message = limit?.message ?? buildNativeKernelTerminalMessage(error, terminalState);
       console.error(
