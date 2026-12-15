@@ -36,12 +36,7 @@ export function createNativeContextAssembly(
       const systemTokens = Math.ceil(
         buildAgenticLoopSystemPrompt({
           finalSynthesisOnly: false,
-          requiresMutation: false,
-          completedMutatingToolCount: 0,
-          completedReadOnlyToolCount: 0,
-          explicitCiLogRequest: false,
-          encounteredCiLogsAuthorizationBoundary: false,
-          attemptedCiLogsCliFallback: false,
+          tools,
         }).length / 4,
       );
       const toolDefinitionTokens = Math.ceil(JSON.stringify(tools).length / 4);
