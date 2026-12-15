@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@legioncode/client-ui/styles.css";
+@import "@xterm/xterm/css/xterm.css";
 @source "../../../../../packages/client-ui/src";
 
 .desktop-workspace-frame {
