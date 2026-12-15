@@ -829,14 +829,7 @@ export class RuntimeLifecycleCoordinator {
   async appendAssistantCommentary(itemId: ItemId, text: string): Promise<void> {
     if (!text.trim()) return;
     await this.enqueue(async () => {
-      await this.startItem(itemId, "commentary", {});
-      for (const delta of splitLifecycleOutput(text)) {
-        await this.emit({
-          type: "assistant_message.delta",
-          itemId,
-          payload: { phase: "commentary", delta },
-        });
-      }
+      await this.publishAssistantText(itemId, text, "commentary");
       await this.settleItem(itemId, "completed", { result: {} });
     });
   }
@@ -1362,14 +1355,23 @@ export class RuntimeLifecycleCoordinator {
 
   private async publishAnswer(output: string, itemId: ItemId, canComplete: () => boolean): Promise<void> {
     this.assertCompletionAllowed(canComplete);
-    await this.startItem(itemId, "assistant_message", {});
-    for (const delta of splitLifecycleOutput(output)) {
-      await this.emit({
-        type: "assistant_message.delta",
-        itemId,
-        payload: { phase: "final_answer", delta },
-      });
-    }
+    await this.publishAssistantText(itemId, output, "final_answer");
+  }
+
+  private async publishAssistantText(
+    itemId: ItemId,
+    output: string,
+    phase: "commentary" | "final_answer",
+  ): Promise<void> {
+    const kind = phase === "commentary" ? "commentary" : "assistant_message";
+    const chunks = splitLifecycleOutput(output);
+    // The first committed page should already contain displayable text.
+    // Keep later chunks bounded independently for long answers.
+    const message = (delta: string): EventFields => ({
+      type: "assistant_message.delta", itemId, payload: { phase, delta },
+    });
+    await this.startItem(itemId, kind, {}, message(chunks[0]!));
+    for (let i = 1; i < chunks.length; i++) await this.emit(message(chunks[i]!));
   }
 
   private assertCompletionAllowed(canComplete: () => boolean): void {
@@ -1406,6 +1408,7 @@ export class RuntimeLifecycleCoordinator {
     itemId: ItemId,
     kind: ItemKind,
     payload: JsonRecord,
+    firstDelta?: EventFields,
   ): Promise<void> {
     const current = this.itemStatuses[itemId];
     if (current !== undefined) {
@@ -1418,7 +1421,7 @@ export class RuntimeLifecycleCoordinator {
       type: "item.started",
       itemId,
       payload: { ...payload, kind },
-    });
+    }, firstDelta);
     this.itemStatuses[itemId] = next;
   }
 
@@ -1677,17 +1680,23 @@ export class RuntimeLifecycleCoordinator {
     return itemId;
   }
 
-  private async emit(fields: EventFields): Promise<void> {
+  private async emit(fields: EventFields, firstDelta?: EventFields): Promise<void> {
     if (this.terminalOutcome !== null && !this.isTerminal) {
       throw new LifecycleTransitionError(
         "turn", this.status, fields.type, "terminal settlement is pending canonical reconciliation",
       );
     }
     assertTurnAcceptsLifecycleEvent(this.status, fields.type);
-    const event = this.createEvent(fields, 1);
-    await this.options.sink.appendBatch([event]);
-    this.sequence = event.sequence;
-    await this.liveHooks?.committed(event);
+    const events = [this.createEvent(fields, 1)];
+    if (firstDelta) {
+      assertTurnAcceptsLifecycleEvent(this.status, firstDelta.type);
+      events.push(this.createEvent(firstDelta, 2));
+    }
+    await this.options.sink.appendBatch(events);
+    this.sequence = events[events.length - 1]!.sequence;
+    if (this.liveHooks) {
+      for (const event of events) await this.liveHooks.committed(event);
+    }
   }
 
   private async enqueue(operation: () => Promise<void>): Promise<void> {

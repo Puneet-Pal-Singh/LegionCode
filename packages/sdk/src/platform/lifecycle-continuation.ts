@@ -228,7 +228,14 @@ async function* pollLiveEvents(
 
       // Drain saved pages immediately. Count the time spent waiting on
       // the server toward the next read, and bound fast empty responses.
-      if (page.nextSequence !== null) interval = 0;
+      // A completed model step can publish accounting before its text,
+      // even after the startup window. Re-arm once per advancing cursor.
+      const last = page.events.at(-1);
+      const beforeText = last?.type === "usage.updated" ||
+        last?.type === "context_budget.updated" ||
+        (last?.type === "item.started" &&
+          (last.payload.kind === "assistant_message" || last.payload.kind === "commentary"));
+      if (page.nextSequence !== null || (waitForChange && beforeText)) interval = 0;
       else if (waitForChange && hasNew && performance.now() < startupUntil) interval = MIN_POLL_PAUSE_MS;
       else if (hasNew || performance.now() < startupUntil) interval = ACTIVE_POLL_INTERVAL_MS;
       else interval = Math.min(DEFAULT_POLL_INTERVAL_MS, Math.max(FIRST_POLL_INTERVAL_MS, interval * 2));
