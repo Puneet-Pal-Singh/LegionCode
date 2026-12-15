@@ -90,21 +90,24 @@ function readContextRecord(
 function toUsageSnapshot(
   usage: LLMTextResponse["usage"],
   input: ProviderCallInput,
-  cumulative: { cumulativeTokens: number; cumulativeCost: number },
+  cumulative: { cumulativeTokens: number; cumulativeCost: number | null },
 ): UsageCostSnapshot {
   return UsageCostSnapshotSchema.parse({
     providerId: usage.provider || input.run.providerId,
     modelId: usage.model || input.run.modelId,
     inputTokens: usage.promptTokens,
     outputTokens: usage.completionTokens,
+    ...(usage.reportedSide ? { reportedSide: usage.reportedSide } : {}),
     cachedInputTokens: usage.cachedInputTokens ?? null,
+    cacheWriteTokens: usage.cacheWriteTokens ?? null,
+    ...(usage.requestEstimate ? { requestEstimate: usage.requestEstimate } : {}),
     reasoningTokens: usage.reasoningTokens ?? null,
     totalTokens: usage.totalTokens,
     currentTurnCost: usage.cost ?? null,
     cumulativeThreadTokens: cumulative.cumulativeTokens,
     cumulativeThreadCost: cumulative.cumulativeCost,
     currency: "USD",
-    measurementSource: "provider",
+    measurementSource: usage.measurementSource ?? "provider",
   });
 }
 
@@ -124,7 +127,7 @@ export class KernelAgenticProvider implements ProviderPort {
     | null = null;
   private pendingUsage: UsageCostSnapshot | null = null;
   private cumulativeTokens = 0;
-  private cumulativeCost = 0;
+  private cumulativeCost: number | null = 0;
   private pendingCommentary: string | null = null;
   private pendingReasoningSummary: LLMTextResponse["reasoningSummary"] =
     undefined;
@@ -154,10 +157,11 @@ export class KernelAgenticProvider implements ProviderPort {
       agentType: string;
       workspaceHints?: Pick<
         Run["metadata"],
-        "continuation" | "workspaceBootstrap" | "gitTaskStrategy"
+        "continuation" | "workspaceBootstrap"
       >;
       input: Pick<
         RunInput,
+        | "mode"
         | "modelId"
         | "providerId"
         | "runtimeModelId"
@@ -304,12 +308,6 @@ export class KernelAgenticProvider implements ProviderPort {
                 messages,
                 system: buildAgenticLoopSystemPrompt({
                   finalSynthesisOnly: true,
-                  requiresMutation: this.requiresMutation,
-                  completedMutatingToolCount: this.completedMutatingToolCount,
-                  completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                  explicitCiLogRequest: false,
-                  encounteredCiLogsAuthorizationBoundary: false,
-                  attemptedCiLogsCliFallback: false,
                 }),
                 model: this.options.input.modelId,
                 providerId: this.options.input.providerId,
@@ -346,15 +344,10 @@ export class KernelAgenticProvider implements ProviderPort {
                   continuation: this.options.workspaceHints?.continuation,
                   workspaceBootstrap:
                     this.options.workspaceHints?.workspaceBootstrap,
-                  gitTaskStrategy: this.options.workspaceHints?.gitTaskStrategy,
                 }),
                 finalSynthesisOnly: false,
-                requiresMutation: this.requiresMutation,
-                completedMutatingToolCount: this.completedMutatingToolCount,
-                completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                explicitCiLogRequest: false,
-                encounteredCiLogsAuthorizationBoundary: false,
-                attemptedCiLogsCliFallback: false,
+                planMode: this.options.input.mode === "plan",
+                tools: this.options.tools,
               }),
               tools: this.options.tools,
               model: this.options.input.modelId,
@@ -703,10 +696,12 @@ export class KernelAgenticProvider implements ProviderPort {
 
   private addUsage(usage: LLMTextResponse["usage"]): {
     cumulativeTokens: number;
-    cumulativeCost: number;
+    cumulativeCost: number | null;
   } {
     this.cumulativeTokens += usage.totalTokens;
-    this.cumulativeCost += usage.cost ?? 0;
+    this.cumulativeCost = this.cumulativeCost == null || usage.cost == null
+      ? null
+      : this.cumulativeCost + usage.cost;
     return {
       cumulativeTokens: this.cumulativeTokens,
       cumulativeCost: this.cumulativeCost,

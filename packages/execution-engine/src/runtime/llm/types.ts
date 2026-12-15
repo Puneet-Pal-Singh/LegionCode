@@ -40,6 +40,7 @@ export interface LLMTextRequest {
   temperature?: number;
   reasoningEffort?: ReasoningEffort;
   system?: string;
+  skillPrefix?: true;
   tools?: Record<string, CoreTool>;
   timeoutMs?: number;
   signal?: AbortSignal;

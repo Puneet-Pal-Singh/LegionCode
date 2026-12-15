@@ -30,6 +30,12 @@ const convertToolSchema = zodToJsonSchema as unknown as (
 
 const ResponsesUsageSchema = z
   .object({
+    input_tokens_details: z.object({
+      cached_tokens: z.number().int().nonnegative().nullish(),
+    }).nullish(),
+    output_tokens_details: z.object({
+      reasoning_tokens: z.number().int().nonnegative().nullish(),
+    }).nullish(),
     input_tokens: z.number().int().nonnegative().optional(),
     output_tokens: z.number().int().nonnegative().optional(),
     prompt_tokens: z.number().int().nonnegative().optional(),
@@ -600,8 +606,8 @@ function buildResponsesRequestBody(
   return body;
 }
 
-function buildResponsesInput(
-  messages: CoreMessage[],
+export function buildResponsesInput(
+  messages: readonly CoreMessage[],
   system: string | undefined,
 ): Array<Record<string, unknown>> {
   const input: Array<Record<string, unknown>> = [];
@@ -765,7 +771,7 @@ function extractResponsesReasoningSummary(
   return text ? [{ type: "reasoning", text, displaySafe: true }] : undefined;
 }
 
-function buildResponsesTools(
+export function buildResponsesTools(
   tools: Record<string, CoreTool> | undefined,
 ): ResponsesToolDefinition[] | undefined {
   if (!tools) {
@@ -799,11 +805,14 @@ function readToolParameters(tool: CoreTool): Record<string, unknown> | null {
   );
 }
 
-function readJsonSchemaRecord(value: unknown): Record<string, unknown> | null {
+export function readJsonSchemaRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
   const record = value as Record<string, unknown>;
+  if (record.jsonSchema && typeof record.jsonSchema === "object") {
+    return record.jsonSchema as Record<string, unknown>;
+  }
   if (typeof record.safeParse === "function" && "_def" in record) {
     const schema = convertToolSchema(value, {
       $refStrategy: "none",
@@ -898,15 +907,21 @@ function normalizeResponsesUsage(
   provider: string,
   model: string,
 ): LLMUsage {
-  const promptTokens = usage?.input_tokens ?? usage?.prompt_tokens ?? 0;
-  const completionTokens =
-    usage?.output_tokens ?? usage?.completion_tokens ?? 0;
+  const input = usage?.input_tokens ?? usage?.prompt_tokens;
+  const output = usage?.output_tokens ?? usage?.completion_tokens;
+  const promptTokens = input ?? 0;
+  const completionTokens = output ?? 0;
   return {
     provider,
     model,
     promptTokens,
     completionTokens,
     totalTokens: promptTokens + completionTokens,
+    cachedInputTokens: usage?.input_tokens_details?.cached_tokens ?? undefined,
+    reasoningTokens: usage?.output_tokens_details?.reasoning_tokens ?? undefined,
+    measurementSource: input == null || output == null ? "estimate" : "provider",
+    ...(input != null && output == null ? { reportedSide: "input" } : {}),
+    ...(output != null && input == null ? { reportedSide: "output" } : {}),
     raw: usage,
   };
 }
