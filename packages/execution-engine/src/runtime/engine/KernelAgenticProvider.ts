@@ -251,9 +251,11 @@ export class KernelAgenticProvider implements ProviderPort {
       | "cost_limit_exceeded",
   ): never {
     this.stopReason =
-      code === "model_step_limit_exceeded"
-        ? "max_steps_reached"
-        : "budget_exceeded";
+      code === "tool_loop_limit_exceeded"
+        ? code
+        : code === "model_step_limit_exceeded"
+          ? "max_steps_reached"
+          : "budget_exceeded";
     this.limit = new RuntimeKernelError(
       code,
       toPublicProtocolError({ code }).message,
@@ -570,6 +572,11 @@ export class KernelAgenticProvider implements ProviderPort {
   buildResult() {
     return {
       stopReason: this.stopReason,
+      executionBudget: {
+        maxSteps: this.options.maxSteps,
+        maxToolCalls: this.options.maxToolCalls,
+        toolBatches: this.batches,
+      },
       messages: [...this.messages],
       toolExecutionCount: this.toolExecutionCount,
       failedToolCount: this.failedToolCount,

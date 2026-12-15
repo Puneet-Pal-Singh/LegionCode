@@ -69,10 +69,10 @@ import {
 } from "./RunStatusPolicy.js";
 import {
   buildAgenticLoopFinalMessage,
-  getAgenticLoopMaxSteps,
   recordAgenticLoopMetadata,
   resolveAssistantFinalParts,
 } from "./RunAgenticLoopPolicy.js";
+import { resolveExecutionBudget } from "./NativeProviderStepBudget.js";
 import {
   buildPlanModeResponse,
   persistPlanArtifact,
@@ -596,7 +596,7 @@ export class RunEngine implements IRunEngine {
     const executionScope = requireLegacyRunExecutionScope(this.options);
     const loop = new AgenticLoop(
       {
-        maxSteps: getAgenticLoopMaxSteps(run.input.metadata),
+        ...resolveExecutionBudget(run.input.metadata, "build"),
         runId: run.id,
         sessionId: run.sessionId,
         workspaceRoot: executionScope.workspaceRoot,

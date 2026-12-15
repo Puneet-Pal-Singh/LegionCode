@@ -28,10 +28,13 @@ export function resolveLoopTerminalState(input: {
     return RUN_TERMINAL_STATES.FAILED_TOOL;
   }
   if (
-    code === "TASK_MODEL_NO_ACTION" ||
     input.loopResult.stopReason === "max_steps_reached" ||
+    input.loopResult.stopReason === "tool_loop_limit_exceeded" ||
     input.loopResult.stopReason === "budget_exceeded"
   ) {
+    return RUN_TERMINAL_STATES.FAILED_RUNTIME;
+  }
+  if (code === "TASK_MODEL_NO_ACTION") {
     return RUN_TERMINAL_STATES.COMPLETED_WITH_WARNINGS;
   }
 

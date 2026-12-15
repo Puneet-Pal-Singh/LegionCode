@@ -12,7 +12,6 @@ import {
   getCodingCoreToolRegistry,
 } from "../tools/CodingToolRegistry.js";
 
-const AGENTIC_LOOP_DEFAULT_MAX_STEPS = 25;
 export const TASK_MODEL_NO_ACTION_CODE = "TASK_MODEL_NO_ACTION";
 const TOOL_EXECUTION_FAILED_CODE = "TOOL_EXECUTION_FAILED";
 
@@ -50,27 +49,6 @@ export function resolveAgenticLoopTools(
   );
 }
 
-export function getAgenticLoopMaxSteps(
-  metadata?: Record<string, unknown>,
-): number {
-  const featureFlags = metadata?.featureFlags;
-  if (typeof featureFlags !== "object" || featureFlags === null) {
-    return AGENTIC_LOOP_DEFAULT_MAX_STEPS;
-  }
-
-  const raw = (featureFlags as Record<string, unknown>).agenticLoopMaxSteps;
-  if (
-    typeof raw === "number" &&
-    Number.isInteger(raw) &&
-    raw > 0 &&
-    raw <= 128
-  ) {
-    return raw;
-  }
-
-  return AGENTIC_LOOP_DEFAULT_MAX_STEPS;
-}
-
 export function recordAgenticLoopMetadata(
   run: Run,
   result: AgenticLoopResult,
@@ -78,6 +56,7 @@ export function recordAgenticLoopMetadata(
   run.metadata.agenticLoop = {
     enabled: true,
     stopReason: result.stopReason,
+    executionBudget: result.executionBudget,
     stepsExecuted: result.stepsExecuted,
     toolExecutionCount: result.toolExecutionCount,
     failedToolCount: result.failedToolCount,
@@ -132,6 +111,21 @@ export function buildAgenticLoopFinalOutput(result: AgenticLoopResult): string {
 export function buildAgenticLoopFinalMessage(
   result: AgenticLoopResult,
 ): AssistantTurnOutput {
+  if (
+    result.stopReason === "max_steps_reached" ||
+    result.stopReason === "budget_exceeded" ||
+    result.stopReason === "tool_loop_limit_exceeded"
+  ) {
+    return {
+      text: buildFallbackLoopSummary(result),
+      metadata: {
+        code: result.stopReason,
+        retryable: false,
+        resumeHint: getFallbackRetryHint(result.stopReason),
+      },
+      source: "runtime",
+    };
+  }
   const mutationScopedTurn = isMutationScopedTurn(result);
   const assistantText = getLastAssistantText(result.messages);
 
@@ -297,9 +291,9 @@ function getFallbackRetryHint(
     case "tool_error":
       return "Retry the request after fixing the failed step.";
     case "budget_exceeded":
-      return "Retry with a higher budget or simplify the request so fewer costly steps are needed.";
+    case "tool_loop_limit_exceeded":
     case "max_steps_reached":
-      return "Retry with a narrower prompt or increase max steps so the run can finish.";
+      return "Review the saved changes and continue only the remaining work within the available budget.";
     case "cancelled":
       return "Retry by resubmitting the request and keeping the run active until it completes.";
     default:
@@ -431,7 +425,9 @@ function describeLoopStopReason(
     case "budget_exceeded":
       return "I stopped because the run hit the execution budget.";
     case "max_steps_reached":
-      return "I ran out of tool steps before I could finish the request.";
+      return "The model step limit was reached before completion.";
+    case "tool_loop_limit_exceeded":
+      return "The requested batch would exceed the tool call limit.";
     case "cancelled":
       return "The run was cancelled before I could finish the answer.";
     case "llm_stop":

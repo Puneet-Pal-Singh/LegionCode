@@ -55,8 +55,9 @@ import {
   stableSerialize,
 } from "./AgenticLoopToolHelpers.js";
 
-export interface AgenticLoopConfig {
-  maxSteps: number;
+import type { ExecutionBudget } from "./NativeProviderStepBudget.js";
+
+export interface AgenticLoopConfig extends ExecutionBudget {
   runId: string;
   sessionId: string;
   workspaceRoot: string;
@@ -92,6 +93,7 @@ export interface AgenticLoopProviderRetryEvent {
 }
 
 export type StopReason =
+  | "tool_loop_limit_exceeded"
   | "max_steps_reached"
   | "budget_exceeded"
   | "llm_stop"
@@ -100,6 +102,7 @@ export type StopReason =
 
 export interface AgenticLoopResult {
   stopReason: StopReason;
+  executionBudget?: ExecutionBudget & { toolBatches: number };
   messages: CoreMessage[];
   toolExecutionCount: number;
   failedToolCount: number;
@@ -171,8 +174,13 @@ export class AgenticLoop {
     llmGateway: ILLMGateway,
     executor: TaskExecutor,
   ) {
-    if (config.maxSteps < 1) {
-      throw new Error("maxSteps must be >= 1");
+    if (
+      !Number.isSafeInteger(config.maxSteps) ||
+      config.maxSteps < 1 ||
+      !Number.isSafeInteger(config.maxToolCalls) ||
+      config.maxToolCalls < 0
+    ) {
+      throw new RangeError("Invalid execution budget");
     }
     this.config = config;
     this.llmGateway = llmGateway;
@@ -214,13 +222,12 @@ export class AgenticLoop {
     let attemptedCiLogsCliFallback = false;
     let latestCorrectionHint: string | undefined;
     let stopReason: StopReason | null = null;
+    let toolBatches = 0;
+    const { maxSteps, maxToolCalls } = this.config;
+    const dispatched = new Set<string>();
     let finalTranscriptParts: TranscriptPart[] = [];
 
     for (let step = 0; step < this.config.maxSteps; step++) {
-      this.stepsExecuted = step + 1;
-      const isFinalSynthesisStep =
-        step === this.config.maxSteps - 1 && this.toolExecutionCount > 0;
-
       if (await isCancellationRequested(context)) {
         stopReason = "cancelled";
         break;
@@ -249,19 +256,14 @@ export class AgenticLoop {
         `[agentic-loop] Step ${step + 1}/${this.config.maxSteps} for run ${this.config.runId}`,
       );
 
-      const progress = buildLoopProgressUpdate({
-        isFinalSynthesisStep,
-      });
-      if (progress) {
-        await context.onProgress?.(progress);
-      }
+      this.stepsExecuted = step + 1;
+      await context.onProgress?.(buildLoopProgressUpdate());
 
       // Call LLM with tool definitions for this step.
       let response: LLMTextResponse | null = null;
       const llmCallStartedAt = Date.now();
-      const requestToolCount = isFinalSynthesisStep
-        ? 0
-        : Object.keys(tools).length;
+      const requestToolCount =
+        maxToolCalls === 0 ? 0 : Object.keys(tools).length;
       console.log(
         formatRuntimeDiagnosticLogLine("agentic-loop/model", "started", {
           runId: this.config.runId,
@@ -270,7 +272,6 @@ export class AgenticLoop {
           maxSteps: this.config.maxSteps,
           providerId: context.providerId ?? null,
           modelId: context.runtimeModelId ?? context.modelId ?? null,
-          finalSynthesisStep: isFinalSynthesisStep,
           messageCount: messages.length,
           messageRoles: summarizeMessageRoles(messages),
           toolDefinitionCount: requestToolCount,
@@ -289,7 +290,7 @@ export class AgenticLoop {
               messages,
               system: buildAgenticLoopSystemPrompt({
                 workspaceContext: context.workspaceContext,
-                finalSynthesisOnly: isFinalSynthesisStep,
+                finalSynthesisOnly: false,
                 requiresMutation,
                 completedMutatingToolCount: this.completedMutatingToolCount,
                 completedReadOnlyToolCount: this.completedReadOnlyToolCount,
@@ -299,7 +300,7 @@ export class AgenticLoop {
                 capabilityManifest,
                 latestCorrectionHint,
               }),
-              tools: isFinalSynthesisStep ? undefined : tools,
+              tools: maxToolCalls === 0 ? undefined : tools,
               model: context.modelId,
               providerId: context.providerId,
               runtimeModelId: context.runtimeModelId,
@@ -316,6 +317,12 @@ export class AgenticLoop {
       } catch (error) {
         if (error instanceof AgenticLoopCancelledError) {
           stopReason = "cancelled";
+        } else if (
+          error instanceof BudgetExceededError ||
+          error instanceof SessionBudgetExceededError
+        ) {
+          stopReason = "budget_exceeded";
+          break;
         } else {
           console.error(
             formatRuntimeDiagnosticLogLine("agentic-loop/model", "failed", {
@@ -375,6 +382,16 @@ export class AgenticLoop {
         break;
       }
 
+      if (this.toolExecutionCount + response.toolCalls.length > maxToolCalls) {
+        stopReason = "tool_loop_limit_exceeded";
+        break;
+      }
+      for (const call of response.toolCalls) {
+        if (dispatched.has(call.id))
+          throw new Error("Repeated tool call identity");
+        dispatched.add(call.id);
+      }
+      toolBatches += 1;
       // Execute requested tools
       const toolResults: AgenticLoopToolResult[] = [];
 
@@ -655,6 +672,7 @@ export class AgenticLoop {
 
     return {
       stopReason,
+      executionBudget: { maxSteps, maxToolCalls, toolBatches },
       messages,
       toolExecutionCount: this.toolExecutionCount,
       failedToolCount: this.failedToolCount,
@@ -1106,16 +1124,12 @@ function normalizeStandaloneToolCallMarkup(text: string): string {
   return text;
 }
 
-function buildLoopProgressUpdate(input: { isFinalSynthesisStep: boolean }): {
+function buildLoopProgressUpdate(): {
   phase: "planning" | "execution" | "synthesis";
   label: string;
   summary: string;
   status: "active" | "completed";
-} | null {
-  if (input.isFinalSynthesisStep) {
-    return null;
-  }
-
+} {
   return {
     phase: "execution",
     label: "Thinking",
