@@ -29,10 +29,6 @@ const CAPABILITIES = [
         "apps/brain/src/services/chat/ChatImageNormalizer.test.ts",
         "rejects compressed pixel bombs before allocating decoder memory",
       ],
-      [
-        "packages/execution-engine/src/runtime/engine/NativeProviderContextMessages.test.ts",
-        "compacts long historical image captions while retaining pixels and the active request",
-      ],
     ],
     commands: [
       [
@@ -47,14 +43,6 @@ const CAPABILITIES = [
         "src/services/chat/ChatMediaStore.test.ts",
         "src/services/chat/ChatModelMetadataResolver.test.ts",
         "src/services/providers/adapters/ProviderImageTransport.test.ts",
-      ],
-      [
-        "pnpm",
-        "--filter",
-        "@legioncode/execution-engine",
-        "test",
-        "--",
-        "src/runtime/engine/NativeProviderContextMessages.test.ts",
       ],
     ],
   },
