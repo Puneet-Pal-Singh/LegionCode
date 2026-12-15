@@ -3,10 +3,11 @@ import { verifyState } from "@legioncode/github-bridge";
 import type { ProviderIdentity } from "@repo/persistence";
 import type { Env } from "../types/ai";
 import {
-  changeIdentity, createExpiredSessionCookie, createSessionCookie, getAuthenticatedUserSession,
+  changeIdentity, deleteAuthenticatedAccount, createExpiredSessionCookie, createSessionCookie, getAuthenticatedUserSession,
   isSessionStoreUnavailableError, revokeAuthenticatedSession, signIn,
 } from "../services/AuthService";
 import { errorResponse, jsonResponse } from "../http/response";
+import { cleanDeletedAccounts } from "../services/edit-artifacts/AccountArtifactCleanup";
 import { getCorsHeaders } from "../lib/cors";
 import { getPrivateAlphaWaitlistUrl } from "../services/auth/PrivateAlphaAccessPolicy";
 import {
@@ -177,6 +178,28 @@ export class AuthController {
       frontend(env, linked ? undefined : cancelled ? "cancelled" : "conflict");
     response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
     return response;
+  }
+
+  static async deleteAccount(request: Request, env: Env, context?: ExecutionContext) {
+    if (request.headers.get("Content-Type") !== "application/json" ||
+        (request.headers.has("Origin") && !getCorsHeaders(request, env)["Access-Control-Allow-Origin"])) {
+      return errorResponse(request, env, "Invalid request", 403);
+    }
+    const input = z.object({ owner: z.string().uuid(), confirmation: z.literal("DELETE") }).strict()
+      .safeParse(await request.json().catch(() => null));
+    if (!input.success) return errorResponse(request, env, "Confirm account deletion", 400);
+    const result = await deleteAuthenticatedAccount(request, env, input.data.owner);
+    if (result === "changed") return errorResponse(request, env, "Sign in again", 401);
+    if (result === "active") return errorResponse(request, env, "Stop active Cloud tasks first", 409);
+    // The deletion has committed. A failed object-store request leaves a durable retry.
+    const cleanup = cleanDeletedAccounts(env, input.data.owner).catch(() => {
+      console.warn("Account cleanup deferred until the next scheduled run.");
+    });
+    if (context) context.waitUntil(cleanup);
+    else await cleanup;
+    return jsonResponse(request, env, { deleted: true }, {
+      customHeaders: { "Set-Cookie": createExpiredSessionCookie(), "Cache-Control": "no-store" },
+    });
   }
 
   static async remove(request: Request, env: Env) {

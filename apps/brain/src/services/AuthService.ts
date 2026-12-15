@@ -180,6 +180,16 @@ export async function getUserSessionByUserId(
   );
 }
 
+export async function deleteAuthenticatedAccount(request: Request, env: Env, owner: string) {
+  const token = extractSessionToken(request);
+  if (!token) return "changed" as const;
+  const hash = await hashSessionToken(token);
+  return withIdentitySessionRepository(env, repository => {
+    if (!repository.deleteAccount) throw new SessionStoreUnavailableError();
+    return repository.deleteAccount(owner, hash);
+  });
+}
+
 export async function revokeAuthenticatedSession(
   request: Request,
   env: Env,
@@ -248,7 +258,7 @@ async function readSessionRecord(
   }
 }
 
-async function withIdentitySessionRepository<T>(
+export async function withIdentitySessionRepository<T>(
   env: Env,
   callback: (repository: IdentitySessionRepository) => Promise<T>,
 ): Promise<T> {
