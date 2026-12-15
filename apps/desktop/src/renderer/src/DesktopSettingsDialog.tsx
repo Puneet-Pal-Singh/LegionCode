@@ -24,8 +24,6 @@ import { CatalogKind } from "../../shared/local-provider-profile";
 import { DesktopProviderProfile } from "./DesktopProviderProfile";
 import { refreshProfile, useLocalProfiles } from "./localProviderProfiles";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
-import { DesktopHostedAccount } from "./DesktopHostedAccount";
-import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
 
@@ -46,7 +44,6 @@ interface Props {
       })
     | null;
   build: DesktopBuildInfo;
-  hostedAccount?: DesktopHostedAccountControls;
   initialSection?: SettingsSection;
   onChooseWorkspace?: () => void;
   onOpenCloud?: () => void;
@@ -67,7 +64,6 @@ export function DesktopSettingsDialog({
   onChooseWorkspace,
   onOpenCloud,
   onBrowseWorktrees,
-  hostedAccount,
   build,
 }: Props) {
   const profiles = useLocalProfiles();
@@ -169,7 +165,6 @@ export function DesktopSettingsDialog({
         onBrowseWorktrees={onBrowseWorktrees}
         gitAvailable
         terminalAvailable
-        accountContent={<DesktopHostedAccount controls={hostedAccount} onOpenCloud={onOpenCloud} />}
         browserContent={<DesktopBrowserSettings />}
         onRestoreBrowser={restoreBrowserPreferences}
         composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}

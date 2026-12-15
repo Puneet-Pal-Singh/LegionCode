@@ -314,7 +314,7 @@ export function ChatInterface({
   const showDebugPanel =
     import.meta.env.VITE_ENABLE_CHAT_DEBUG_PANEL === "true";
   const { providerModels } = useProviderStore(runId);
-  const { login, refreshSession } = useAuth();
+  const { refreshSession } = useAuth();
   const {
     reviewCommentError,
     changeInput: handleInputChangeWrapper,
@@ -446,7 +446,7 @@ export function ChatInterface({
   const recoveryAdvice = getProviderRecoveryAdvice(error, scopeRecoveryError);
   const openProviderRecoverySurface = useCallback(() => {
     if (recoveryAdvice.recoveryTarget === "auth") {
-      login(true);
+      void refreshSession();
       return;
     }
     if (
@@ -456,7 +456,7 @@ export function ChatInterface({
       return;
     }
     dispatchOpenSettingsDialog(recoveryAdvice.recoveryTarget);
-  }, [login, recoveryAdvice.recoveryTarget]);
+  }, [refreshSession, recoveryAdvice.recoveryTarget]);
   const chatErrorNotice: ChatErrorNoticeProps | null = mutationUnavailableReason
     ? { message: mutationUnavailableReason, remediation: "Read the saved task status. Its original execution has not been restarted.",
         actionLabel: "Refresh saved status", onOpen: retryScopeRead }

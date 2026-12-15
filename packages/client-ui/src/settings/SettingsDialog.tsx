@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
 import { EnvironmentSettings, type SettingsEnvironment } from "./EnvironmentSettings.js";
+import { useAppAccount } from "../account/AccountProvider.js";
+import { AccountPanel } from "../account/AccountPanels.js";
 import { SettingsFrame } from "./SettingsFrame.js";
 import { ProviderSettings } from "./ProviderSettings.js";
 import { ModelSettings } from "./ModelSettings.js";
@@ -19,7 +21,6 @@ export interface SharedSettingsDialogProps {
   provider: ProviderSettingsPort;
   isProviderVisible?: (providerId: string) => boolean;
   generalContent?: ReactNode;
-  accountContent?: ReactNode;
   environment?: SettingsEnvironment;
   browserContent?: ReactNode;
   onRestoreBrowser?: () => void;
@@ -48,7 +49,6 @@ function OpenSettings({
   provider,
   isProviderVisible = () => true,
   generalContent,
-  accountContent,
   environment,
   browserContent,
   onRestoreBrowser,
@@ -64,6 +64,7 @@ function OpenSettings({
   hooksContent,
   generalScopeDescription,
 }: SharedSettingsDialogProps) {
+  const account = useAppAccount();
   const [activeSection, setActiveSection] = useState(initialSection);
   const [selected, setSelected] = useState<string>();
   const [modelSource, setModelSource] = useState<string>();
@@ -77,15 +78,16 @@ function OpenSettings({
   const available = (section: SettingsSection): boolean => {
     switch (section) {
       case "environment": return environment?.kind === "local";
-      case "cloud": return Boolean(environment || accountContent);
-      case "account": return Boolean(accountContent);
+      case "cloud": return Boolean(environment || account);
+      case "privacy":
+      case "account": return Boolean(account);
       case "handoffs":
       case "agents": return Boolean(agentConnections);
       case "archived": return Boolean(archivedContent);
       case "mcp": return Boolean(mcpContent);
       case "skills": return Boolean(skillsContent);
       case "hooks": return Boolean(hooksContent);
-      case "git": return Boolean(gitAvailable);
+      case "git": return Boolean(gitAvailable || account);
       case "terminal": return Boolean(terminalAvailable);
       case "browser": return Boolean(browserContent);
       default: return true;
@@ -99,16 +101,13 @@ function OpenSettings({
     <SettingsFrame active={section} available={available} view={selected ?? section}
       onSelect={handleSectionSelect} onClose={onClose} onRestoreBrowser={onRestoreBrowser}>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
-      {section === "account" && <>{accountContent}
-        <button type="button" className="lc-key-action" onClick={() => handleSectionSelect("cloud")}>Cloud settings</button>
-      </>}
+      {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section} />}
       {section === "cloud" && <>
         {environment?.kind === "cloud" ? <EnvironmentSettings environment={environment}
           onSelect={handleSectionSelect} onClose={onClose} /> : <div className="lc-catalog-row">
           <div className="lc-connection-label"><strong>Cloud workspace</strong>
             <small>Open Cloud to manage a hosted project, its starting branch and its coding agents. Local credentials stay on this computer.</small>
           </div>
-          {accountContent && <button type="button" className="lc-key-action" onClick={() => handleSectionSelect("account")}>Cloud account</button>}
           {environment?.openCloud && <button type="button" className="lc-key-action"
             onClick={() => { onClose(); environment.openCloud?.(); }}>Open Cloud</button>}
         </div>}

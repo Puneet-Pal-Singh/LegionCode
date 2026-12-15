@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
+import { createHostedDesktopClient } from "./createHostedDesktopClient";
+import { AccountProvider, PendingMenu, BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
 import { useDesktopHostedAccount, type DesktopHostedAccountControls } from "./useDesktopHostedAccount";
@@ -76,15 +77,27 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     </main>
   );
   if (!build && placement === "cloud") return <ClientShellLoading label="Loading Cloud" />;
-  return <>
+  return <AccountProvider actions={{
+    user: profile, offline, busy: account.busy, error: account.error, refresh: account.refresh,
+    link: provider => account.perform(provider === "github" ? "link-github" : "link-google"),
+    remove: method => account.perform(method === "repositories" ? "remove-repositories" :
+      method === "github" ? "unlink-github" : "unlink-google"),
+    connectGit: () => account.perform("reauthorize"),
+    logout: async () => {
+      const result = await account.perform("disconnect");
+      if (result?.state !== "signed_out") throw new Error("Logout failed");
+    },
+    cloudClient: () => createHostedDesktopClient({
+      accountId: profile.id, target: account.snapshot!.target, generation: account.snapshot!.generation,
+    }, { clientVersion: build?.version ?? "0.1.0" }),
+  }}>
     <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
       <DesktopLocalWorkspace build={build} active={placement === "local"} onPlacementChange={choosePlacement}
-        hostedAccount={account} nativeOpenRequestId={nativeOpenRequestId} />
+        nativeOpenRequestId={nativeOpenRequestId} />
     </div>
     {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}
       refresh={() => void account.refresh()} local={() => choosePlacement("local")}>
-      <p>{profile.name || profile.login}</p>
-      <button onClick={() => void account.perform("disconnect")}>Log out</button>
+      <PendingMenu />
     </CloudPending>}
     {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
       <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
@@ -92,5 +105,5 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
           account={account} onPlacementChange={choosePlacement} />
       </Suspense>
     </div> : null}
-  </>;
+  </AccountProvider>;
 }

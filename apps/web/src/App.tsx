@@ -45,8 +45,8 @@ import {
 import { doesSessionContextMatchRepository } from "./lib/repository-context-match";
 import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
-import { Welcome, CloudPending } from "@legioncode/client-ui";
-import { beginSignIn } from "./services/GitHubService";
+import { Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
+import { beginSignIn, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
@@ -136,21 +136,37 @@ function App() {
 function AccountGate() {
   const { user, isLoading, sessionCheckError, refreshSession, logout } = useAuth();
   const [busy, setBusy] = useState(false);
-  const failure = new URLSearchParams(window.location.search).get("accountError");
+  const [failure, setFailure] = useState(() => new URLSearchParams(window.location.search).get("accountError"));
+  function dismissError() {
+    setFailure(null);
+    const url = new URL(location.href);
+    url.searchParams.delete("accountError");
+    window.history.replaceState(history.state, "", url);
+  }
+  useEffect(() => {
+    const reset = () => setBusy(false);
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
   const message = failure === "cancelled" ? "Sign-in was cancelled." :
     failure === "conflict" ? "That login belongs to another account. Use your original sign-in or contact support." :
     failure ? "Sign-in could not be completed. Please try again." : null;
   if (isLoading) return <ClientShellLoading label="Checking account" />;
   if (!user || sessionCheckError) return <Welcome busy={busy} error={sessionCheckError
     ? "Connect to the internet to verify your account." : message}
-    retry={() => { window.history.replaceState({}, "", location.pathname); void refreshSession(); }}
+    retry={() => { dismissError(); void refreshSession(); }}
     login={provider => { setBusy(true); beginSignIn(provider); }} />;
-  if (!user.cloudAccess) return <CloudPending waitlistUrl={user.waitlistUrl} refresh={() => void refreshSession()}>
-    <p>{user.name || user.login}</p>
-    {message && <p role="alert">{message}</p>}
-    <button onClick={() => void logout()}>Log out</button>
-  </CloudPending>;
-  return <GitHubContextProvider key={user.id}><AppContent /></GitHubContextProvider>;
+  return <AccountProvider key={user.id} actions={{
+    user, refresh: refreshSession, logout,
+    link: provider => beginSignIn(provider, "link"),
+    remove: async method => { await removeConnection(user.id, method); await refreshSession(); },
+    connectGit: initiateGitHubReauthorization,
+    cloudClient: () => createHostedAppServerClient(),
+  }}>
+    {message && <div className="lc-account-alert" role="alert">{message}<button onClick={dismissError}>Dismiss</button></div>}
+    {user.cloudAccess ? <GitHubContextProvider><AppContent /></GitHubContextProvider>
+      : <CloudPending waitlistUrl={user.waitlistUrl} refresh={() => void refreshSession()}><PendingMenu /></CloudPending>}
+  </AccountProvider>;
 }
 
 function AppContent() {
@@ -160,7 +176,6 @@ function AppContent() {
     hasVerifiedSession,
     sessionCheckError,
     login,
-    logout,
     user,
   } = useAuth();
   const verifiedUserId = isAuthenticated && hasVerifiedSession && !isLoading && !sessionCheckError
@@ -431,7 +446,7 @@ function AppContent() {
     productMode: setupProductMode,
     setProductMode: setSetupProductMode,
   } = useSessionProductMode(setupSession?.id);
-  const { credentials, reset: resetProviderStore } = useProviderStore(
+  const { credentials } = useProviderStore(
     isAuthenticated ? providerScopeRunId : undefined,
     isAuthenticated
       ? (providerScopeSession?.id ?? setupSession?.id)
@@ -439,10 +454,6 @@ function AppContent() {
     isAuthenticated ? providerScopeWorkspaceId : undefined,
   );
 
-  useEffect(() => {
-    if (isLoading || !hasVerifiedSession || isAuthenticated) return;
-    resetProviderStore();
-  }, [hasVerifiedSession, isAuthenticated, isLoading, resetProviderStore]);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const { isCompact, isMobile } = useWorkspaceViewport();
@@ -630,6 +641,10 @@ function AppContent() {
       return;
     }
 
+    if (!user?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo")) {
+      openSettingsDialog("git");
+      return;
+    }
     setShowRepoPicker(true);
   };
 
@@ -945,12 +960,10 @@ function AppContent() {
                 if (isCompact) setIsSidebarOpen(false);
                 handleOpenRepositoryPicker();
               }}
-              onOpenSettings={() => {
+              onOpenSettings={(section = "general") => {
                 if (isCompact) setIsSidebarOpen(false);
-                openSettingsDialog("general");
+                openSettingsDialog(section);
               }}
-              accountUser={user}
-              onLogout={logout}
               width={isCompact ? Math.min(sidebarWidth, 360) : sidebarWidth}
             />
             {!isCompact ? (

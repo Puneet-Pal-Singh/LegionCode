@@ -27,3 +27,56 @@
 .lc-welcome :is(a:hover, p button, small a) { text-decoration: underline; text-underline-offset: 3px; }
 .lc-welcome [role=alert] { color: #ffaba2; }
 .lc-welcome :focus-visible { outline: 2px solid #c5d6ff; outline-offset: 3px; }
+
+.lc-pending-account { position: fixed; left: 14px; bottom: 14px; width: min(270px, 90vw); }
+.lc-account-menu, .lc-account-support, .lc-signout, .lc-account-trigger {
+  font: 14px/1.4 var(--lc-font-sans, system-ui);
+  text-align: left;
+  color: #efefef;
+}
+.lc-account-menu, .lc-account-support, .lc-signout {
+  background: #232323;
+  border: 1px solid #414141;
+  box-shadow: 0 8px 28px #0005;
+  border-radius: 14px;
+  padding: 6px;
+}
+.lc-account-menu { position: fixed; z-index: 1100; }
+.lc-account-support { position: absolute; left: calc(100% - 3px); bottom: 42px; width: 238px; }
+.lc-account-support.inline-panel { position: static; width: auto; box-shadow: none; background: #1b1b1b; }
+.lc-account-trigger, .lc-account-menu :is(button,a) {
+  display: flex; align-items: center; gap: 10px; padding: 7px 11px; min-height: 37px; width: 100%;
+  border: 0; border-radius: 8px; background: transparent; text-decoration: none; text-align: left; cursor: pointer;
+}
+.lc-account-trigger { padding: 6px 8px; color: inherit; }
+.lc-account-trigger:hover, .lc-account-trigger[aria-expanded=true] { background: #8882; }
+.lc-account-menu :is(button,a):is(:hover,:focus-visible,[aria-expanded=true]) { background: #353535; }
+.lc-account-menu .lc-account-exit { color: #ff726b; }
+.lc-account-menu svg { width: 17px; height: 17px; flex: none; opacity: .78; }
+.lc-account-menu svg:last-child:not(:first-child), .lc-account-trigger svg { margin-left: auto; opacity: .58; }
+.lc-account-menu hr { margin: 5px 6px; border: 0; border-top: 1px solid #393939; }
+.lc-account-avatar {
+  flex: none; display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%;
+  background: #374c62; color: #f1f6fd; font-size: 11px; font-weight: 500;
+}
+.lc-account-profile .lc-account-avatar { width: 32px; height: 32px; }
+:is(.lc-account-trigger,.lc-account-profile) :is(span:nth-child(2),small) {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+:is(.lc-account-trigger,.lc-account-profile) small { font-size: 12px; opacity: .65; }
+.lc-signout { width: min(440px, 94vw); margin: auto; padding: 22px; overflow-wrap: anywhere; }
+.lc-signout::backdrop { background: #0008; }
+.lc-signout h2 { font-size: 17px; font-weight: 600; }
+.lc-signout p { color: #bbb; margin: 12px 0; }
+.lc-signout ul { max-height: 25vh; overflow: auto; }
+.lc-signout div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.lc-signout button { border-radius: 8px; padding: 7px 12px; cursor: pointer; border: 1px solid #555; }
+.lc-signout button:last-child { background: #b5332b; border-color: transparent; color: white; }
+.lc-signout button:disabled { opacity: .55; cursor: wait; }
+.lc-signout button:hover { filter: brightness(1.15); }
+.lc-account-alert { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); background: #392320; color: #ffcac2; padding: 12px; z-index: 1200; border-radius: 8px; }
+.lc-account-alert button { margin-left: 16px; text-decoration: underline; }
+@media (max-height: 460px) {
+  .lc-account-menu { max-height: calc(100vh - 82px); overflow-y: auto; }
+  .lc-pending-account { position: static; margin: 20px auto; }
+}
