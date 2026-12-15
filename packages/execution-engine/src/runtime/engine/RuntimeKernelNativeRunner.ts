@@ -411,6 +411,7 @@ export class RuntimeKernelNativeRunner {
         input.input,
         agenticProvider.readContextMessages.bind(agenticProvider),
         runtimeTools,
+        { workspaceHints: run.metadata },
       ) : {
         // The structured planner owns its real request and gateway preflight.
         // It does not consume conversation history, so an agentic transcript
