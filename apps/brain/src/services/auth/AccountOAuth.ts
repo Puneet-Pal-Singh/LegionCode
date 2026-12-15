@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { IdentityProvider, ProviderIdentity } from "@repo/persistence";
 import { hashSessionToken } from "../AuthService";
 import { parseGitHubScopeList } from "../github/GitHubScopeMatrix";
-import { encryptToken, exchangeCodeForToken, fetchGitHubUser, generateAuthUrl, generateState } from "@legioncode/github-bridge";
+import { encryptToken, exchangeCodeForToken, fetchGitHubUser, generateAuthUrl, generateState, GitHubAPIClient } from "@legioncode/github-bridge";
 import { errorResponse } from "../../http/response";
 import { getCorsHeaders } from "../../lib/cors";
 import type { Env } from "../../types/ai";
@@ -117,13 +117,16 @@ export async function proveIdentity(
   const token = await exchangeCodeForToken(code, {
     clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET, redirectUri: env.GITHUB_REDIRECT_URI,
   }, verifier);
+  const scopes = parseGitHubScopeList(token.scope) ?? [];
   const user = await fetchGitHubUser(token.access_token);
+  const email = scopes.includes("user:email") || scopes.includes("user")
+    ? await primaryGitHubEmail(token.access_token)
+    : user.email;
   const identity: ProviderIdentity = {
     provider: "github", providerAccountId: String(user.id), login: user.login,
-    avatarUrl: user.avatar_url, email: user.email, displayName: user.name,
+    avatarUrl: user.avatar_url, email, displayName: user.name,
   };
   if (session.intent === "reauthorize") {
-    const scopes = parseGitHubScopeList(token.scope) ?? [];
     if (!scopes.some(scope => scope === "repo" || scope === "public_repo")) throw new Error("Repository permission declined");
     identity.grant = {
       encryptedAccessToken: await encryptToken(token.access_token, env.GITHUB_TOKEN_ENCRYPTION_KEY),
@@ -132,4 +135,20 @@ export async function proveIdentity(
     };
   }
   return identity;
+}
+
+// GitHub's profile can omit private addresses. Email is optional profile
+// metadata and must never determine which account owns this identity.
+async function primaryGitHubEmail(accessToken: string): Promise<string | null> {
+  try {
+    const emails = await new GitHubAPIClient(accessToken).listEmails(AbortSignal.timeout(5000));
+    const primary = z.object({ primary: z.literal(true), verified: z.literal(true), email: z.string().email() });
+    for (const entry of emails) {
+      const parsed = primary.safeParse(entry);
+      if (parsed.success) return parsed.data.email;
+    }
+  } catch {
+    console.warn("[auth/github] Primary email lookup unavailable");
+  }
+  return null;
 }

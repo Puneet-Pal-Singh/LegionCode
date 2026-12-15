@@ -457,7 +457,11 @@ const SESSION_SELECT_COLUMNS = `
     ARRAY(SELECT provider FROM accounts AS linked WHERE linked.user_id = users.id
           AND provider IN ('github', 'google') ORDER BY provider) AS providers,
     users.avatar_url,
-    users.primary_email,
+    CASE
+      WHEN google.id IS NULL THEN accounts.provider_email
+      WHEN accounts.id IS NULL THEN google.provider_email
+      ELSE COALESCE(users.primary_email, accounts.provider_email, google.provider_email)
+    END AS primary_email,
     users.display_name,
     oauth_tokens.encrypted_access_token_json,
     oauth_tokens.scopes_json,

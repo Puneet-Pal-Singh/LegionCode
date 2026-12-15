@@ -82,7 +82,9 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
     const profile = providers?.get("github") ?? providers?.get("google");
     const grant = providers?.get("github")?.grant;
     const active = grant && (!grant.tokenExpiresAt || grant.tokenExpiresAt > now) ? grant : undefined;
-    return { ...record, login: profile?.login ?? record.login, providers: [...(providers?.keys() ?? [])],
+    const email = providers?.size === 1 ? profile?.email ?? null
+      : record.email ?? profile?.email ?? providers?.get("google")?.email ?? null;
+    return { ...record, email, login: profile?.login ?? record.login, providers: [...(providers?.keys() ?? [])],
       githubScopes: active?.scopes ?? [], encryptedToken: active?.encryptedAccessToken };
   }
 
