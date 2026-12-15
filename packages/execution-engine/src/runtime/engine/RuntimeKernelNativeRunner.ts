@@ -2,10 +2,7 @@ import { readPreExecutionRejection } from "../tools/PreExecutionRejection.js";
 import { searchWithExa } from "../mcp/ExaWebSearch.js";
 import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import type { CoreMessage, CoreTool } from "ai";
-import {
-  createNativeContextAssembly,
-  createNativeContextCompaction,
-} from "./NativeRuntimeContext.js";
+import { createNativeContextPorts } from "./NativeRuntimeContext.js";
 import {
   JsonRecordSchema,
   ItemIdSchema,
@@ -63,7 +60,7 @@ import { RunEventRecorder, RunEventRepository } from "../events/index.js";
 import { MemoryCoordinator, MemoryRepository } from "../memory/index.js";
 import { LLMGateway, type ILLMGateway } from "../llm/index.js";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
-import { planGateway, planHistory, planTools, structuredPlanProvider } from "../planner/PlanInspection.js";
+import { planHistory, planTools, structuredPlanProvider } from "../planner/PlanInspection.js";
 import { PlannerService } from "../planner/index.js";
 import {
   BudgetManager,
@@ -371,7 +368,7 @@ export class RuntimeKernelNativeRunner {
       input: input.input,
       messages: input.workspace ? input.messages : [{ role: "system", content: "This conversation has no project or repository. You can answer questions and help plan work. You have no filesystem, terminal, Git, or repository tools. If the user asks you to inspect or change repository files, ask them to select a project. Never claim to have inspected or edited files." }, ...input.messages],
       tools: runtimeTools,
-      llmGateway: repositoryPlan ? planGateway(this.llmGateway) : this.llmGateway,
+      llmGateway: this.llmGateway,
       budget: this.budgetManager,
       legacyObserver: planMode ? undefined : this.runEventRecorder,
       modelStepObserver: planMode ? undefined : {
@@ -420,16 +417,9 @@ export class RuntimeKernelNativeRunner {
           })
         : undefined,
       ...(planMode ? { artifactCapture: "omitted_read_only" as const } : {}),
-      contextAssembly: createNativeContextAssembly(
-        input.input,
-        agenticProvider.readContextMessages.bind(agenticProvider),
-        runtimeTools,
-      ),
-      contextCompaction: createNativeContextCompaction(
-        input.input,
-        agenticProvider.readContextMessages.bind(agenticProvider),
-        agenticProvider.readTaskContextProjection.bind(agenticProvider),
-      ),
+      ...createNativeContextPorts(input.input, agenticProvider, runtimeTools, {
+        workspaceHints: run.metadata,
+      }),
       provider,
       worker,
       toolAuthorization: new RegistryToolAuthorization(

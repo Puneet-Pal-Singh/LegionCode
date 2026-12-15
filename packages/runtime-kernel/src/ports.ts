@@ -27,21 +27,23 @@ import type {
 export type ContextCompactionMode = "automatic" | "manual";
 
 export interface ContextCompactionPort {
+  /** A manual checkpoint can preserve an existing projection without replacing input. */
   compact(input: {
     run: Run;
     turn: Turn;
     context: RuntimeContext;
     mode: ContextCompactionMode;
+    overflow?: boolean;
     signal?: AbortSignal;
-  }): Promise<{
-    context: RuntimeContext;
+  }): Promise<({
     preservedContextReference: string;
     summary: string;
-  }>;
+  } & ({ context: RuntimeContext } | { unchanged: true })) | null>;
 }
 
 export interface ContextAssemblyPort {
   assemble(input: {
+    previousContext?: RuntimeContext;
     run: Run;
     turn: Turn;
     workspace: WorkspaceManifest | null;
