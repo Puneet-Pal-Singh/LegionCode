@@ -2,11 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Pause, Play } from "lucide-react";
 import { cloudRenderer } from "./cloudGeometry.js";
 
-const scenes = ["Pixel drift", "Wire waves", "Particle bloom", "Orbit"];
-
 export function CloudMotion() {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [mode, setMode] = useState(scenes.indexOf("Particle bloom"));
   const [playing, setPlaying] = useState(() => !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const elapsed = useRef(0);
   const render = useRef<ReturnType<typeof cloudRenderer> | null>(null);
@@ -21,17 +18,11 @@ export function CloudMotion() {
       if (previous && now - previous < 40) return;
       if (previous) elapsed.current += Math.min(now - previous, 100);
       previous = now;
-      if (playing && elapsed.current >= 9000) {
-        elapsed.current = 0;
-        setMode(current => (current + 1) % scenes.length);
-        return;
-      }
       render.current ??= cloudRenderer(ctx);
       ctx.resetTransform();
       ctx.clearRect(0, 0, element.width, element.height);
       const scale = Math.min(element.width * .37, element.height * .415);
-      render.current(mode, elapsed.current / 1000, scale);
-      element.style.opacity = playing ? String(Math.min(1, (9000 - elapsed.current) / 500, elapsed.current / 450 + .1)) : "1";
+      render.current(elapsed.current / 1000, scale);
     }
     function resize() {
       cancelAnimationFrame(frame);
@@ -53,12 +44,10 @@ export function CloudMotion() {
       document.removeEventListener("visibilitychange", resize);
       motion.removeEventListener("change", reduce);
     };
-  }, [mode, playing]);
+  }, [playing]);
   return <>
     <canvas ref={canvas} className="sign-in__artwork" aria-hidden="true" />
-    <div className="sign-in__controls" role="group" aria-label="Cloud animations">
-      {scenes.map((name, i) => <button key={name} type="button" aria-label={name} title={name}
-        aria-pressed={i === mode} onClick={() => { elapsed.current = 0; setMode(i); }} />)}
+    <div className="sign-in__controls">
       <button type="button" aria-label={playing ? "Pause animation" : "Play animation"}
         onClick={() => setPlaying(value => !value)}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
     </div>

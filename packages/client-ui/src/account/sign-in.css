@@ -163,13 +163,6 @@
     display: grid; place-items: center; width: 24px; height: 30px;
     color: #adadad; cursor: pointer; border-radius: 4px;
   }
-  .sign-in__controls button:last-child { margin-left: 8px; }
-  .sign-in__controls button::before { transition: background .2s; }
-  .sign-in__controls button[aria-pressed]::before {
-    content: ""; width: 18px; height: 3px; border-radius: 4px; background: #484848;
-  }
-  .sign-in__controls button:hover::before { background: #999; }
-  .sign-in__controls button[aria-pressed=true]::before { background: #e7e7e7; }
   .sign-in__controls button:hover { color: white; }
   .sign-in__controls button:focus-visible { outline: 1px solid white; }
 
