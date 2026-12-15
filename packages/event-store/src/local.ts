@@ -113,6 +113,7 @@ type EventRow = {
 export class LocalPersistence {
   readonly events: EventStore & { listAll(threadId?: PlatformEvent["threadId"]): Promise<readonly PlatformEvent[]> };
   readonly lifecycleEvents: LifecycleEventStore;
+  private readonly appendHarnessLifecycle: (event: LifecycleEvent) => LifecycleEvent;
   readonly threadInputs: ThreadInputRepository & {
     admitSideChat(...args: Parameters<LocalThreadInputRepository["admitSideChat"]>): Promise<ReturnType<LocalThreadInputRepository["admitSideChat"]>>;
     reserveQueuedStart(input: LocalQueuedInputStart): Promise<ReturnType<LocalThreadInputRepository["reserveQueuedStart"]>>;
@@ -190,7 +191,7 @@ export class LocalPersistence {
   }
 
   createHarnessObservationCommitPort(selection:StoredHarnessSelection) {
-    const port=new LocalHarnessObservationCommitPort(this.database,event=>this.appendLifecycleWithin(event),selection);
+    const port=new LocalHarnessObservationCommitPort(this.database,this.appendHarnessLifecycle,selection);
     return {
       recover:(session:Parameters<typeof port.recover>[0])=>this.guardHarnessStorage(()=>port.recover(session)),
       claimReply:(origin:Parameters<typeof port.claimReply>[0])=>this.guardHarnessStorage(()=>port.claimReply(origin)),
@@ -307,7 +308,21 @@ export class LocalPersistence {
       throw sanitizeOpenError(error);
     }
 
-    const harnessBindings = new LocalHarnessBindingRepository(this.database, (event) => this.appendLifecycleWithin(event), this.admissions);
+    const live = withLiveLifecycleReads({
+      append: async (event) => this.appendLifecycle(event),
+      appendBatch: async (events) => this.appendLifecycleBatch(events),
+      replay: async (input) => this.replayLifecycle(input),
+    });
+    this.lifecycleEvents = live;
+    this.appendHarnessLifecycle = event => {
+      const saved = this.appendLifecycleWithin(event);
+      // Harness observations own their synchronous SQLite transaction.
+      // Resume readers only after it unwinds. A rollback can at most
+      // trigger an empty read, never publish an uncommitted event.
+      queueMicrotask(() => live.invalidate(saved));
+      return saved;
+    };
+    const harnessBindings = new LocalHarnessBindingRepository(this.database, this.appendHarnessLifecycle, this.admissions);
     this.readAttachmentRetirement = (scope) => this.guardHarnessStorage(() => harnessBindings.readAttachmentRetirement(scope));
     this.retireHarnessAttachment = (input) => this.guardHarnessStorage(() => harnessBindings.retireHarnessAttachment(input));
     this.harnessBindings = {
@@ -330,11 +345,6 @@ export class LocalPersistence {
       replay: async (input) => this.replayPlatform(input),
       listAll: async (threadId) => this.listAllPlatform(threadId),
     };
-    this.lifecycleEvents = withLiveLifecycleReads({
-      append: async (event) => this.appendLifecycle(event),
-      appendBatch: async (events) => this.appendLifecycleBatch(events),
-      replay: async (input) => this.replayLifecycle(input),
-    });
     this.workspaceGrants = {
       read: async (workspaceId) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).read(workspaceId)),
       list: async () => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).list()),

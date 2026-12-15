@@ -2,12 +2,16 @@ import type { TurnId } from "@repo/platform-protocol";
 import type { LifecycleEvent } from "@repo/platform-protocol/lifecycle";
 import type { LifecycleEventStore, ReplayLifecycleEventsInput } from "./lifecycle-types.js";
 
-const MAX_WAIT_MS = 450;
+// Cover the SDK's entire idle interval so slow model responses do
+// not fall into a gap between the server timeout and the next read.
+const MAX_WAIT_MS = 500;
 const MAX_READERS = 128;
 
 /** A wakeup carries no data. Only a fresh read of committed events advances
  * the caller's cursor. A timeout lets readers discover writes by other owners. */
-export function withLiveLifecycleReads(store: LifecycleEventStore): LifecycleEventStore {
+export function withLiveLifecycleReads(store: LifecycleEventStore): LifecycleEventStore & {
+  invalidate(event: LifecycleEvent): void;
+} {
   type Wake = (sequence: number) => void;
   const readers = new Map<TurnId, Set<Wake>>();
   let count = 0;
@@ -52,6 +56,7 @@ export function withLiveLifecycleReads(store: LifecycleEventStore): LifecycleEve
 
   return {
     replay,
+    invalidate: notify,
     async append(event) {
       const saved = await store.append(event);
       notify(saved);
