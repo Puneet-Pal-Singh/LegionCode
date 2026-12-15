@@ -4,6 +4,9 @@ import { ArrowUpRight, BookOpen, ChevronRight, ChevronUp, LifeBuoy, LogOut, Mess
 import { useAppAccount } from "./AccountProvider.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 
+const menuWidth = 224;
+const supportWidth = 192;
+
 export function AccountMenu({ openSettings }: { openSettings(section: SettingsSection): void }) {
   const account = useAppAccount();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -11,7 +14,7 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
   const help = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [support, setSupport] = useState(false);
-  const [position, setPosition] = useState({ left: 0, bottom: 0, width: 280 });
+  const [position, setPosition] = useState({ left: 0, bottom: 0, width: menuWidth });
   function dismiss() {
     setOpen(false);
     setSupport(false);
@@ -20,9 +23,9 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
   useLayoutEffect(() => {
     if (!open || !trigger.current) return;
     const rect = trigger.current.getBoundingClientRect();
-    const width = Math.min(Math.max(rect.width, 244), 332, window.innerWidth - 24);
+    const width = Math.min(menuWidth, window.innerWidth - 24);
     setPosition({ width, left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
-      bottom: Math.max(12, Math.min(window.innerHeight - rect.top + 8, window.innerHeight - 240)) });
+      bottom: Math.max(12, Math.min(window.innerHeight - rect.top + 14, window.innerHeight - 240)) });
     panel.current?.querySelector("button")?.focus();
   }, [open]);
   useEffect(() => {
@@ -48,11 +51,11 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
   const initials = name.split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
   const avatar = <span aria-hidden="true" className="lc-account-avatar">{initials}</span>;
   const choose = (section: SettingsSection) => { dismiss(); openSettings(section); };
-  const inline = position.left + position.width + 274 > window.innerWidth || window.innerHeight <= 460;
+  const inline = position.left + position.width + supportWidth + 12 > window.innerWidth || window.innerHeight <= 460;
   return <>
     <button ref={trigger} type="button" className="lc-account-trigger" aria-expanded={open} aria-haspopup="menu"
       onClick={() => open ? dismiss() : setOpen(true)}>
-      {avatar}<span>{name}{offline && <small>Offline · Local only</small>}</span><ChevronUp size={15} />
+      {avatar}<span>{name}{offline && <small>Offline · Local only</small>}</span><ChevronUp size={13} />
     </button>
     {open && createPortal(<div ref={panel} className="lc-account-menu" role="menu" aria-label="Account menu"
       style={position} onKeyDown={event => {
@@ -80,7 +83,8 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
       <button ref={help} role="menuitem" aria-expanded={support} aria-haspopup="menu"
         onPointerEnter={event => { if (event.pointerType === "mouse") setSupport(true); }}
         onClick={() => setSupport(true)}><LifeBuoy />Support<ChevronRight /></button>
-      {support && <div className={"lc-account-support" + (inline ? " inline-panel" : "")} role="menu" aria-label="Support">
+      {support && <div className={"lc-account-support" + (inline ? " inline-panel" : "")} role="menu" aria-label="Support"
+        style={inline ? undefined : { width: supportWidth }}>
         <a role="menuitem" target="_blank" rel="noreferrer" href="https://github.com/Puneet-Pal-Singh/LegionCode/releases">
           <ArrowUpRight />What’s new</a>
         <a role="menuitem" target="_blank" rel="noreferrer" href="https://legioncode.dev/docs/"><BookOpen />Documentation</a>
