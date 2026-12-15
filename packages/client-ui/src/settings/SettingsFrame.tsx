@@ -27,6 +27,9 @@ function findSettings(query: string, available: FrameProps["available"]) {
         ? available("skills") ? "gateway installed discover activity import stdio environment variables headers /mcp /prompts /webmcp" : "browser streamable https cors"
         : section === "shortcuts" && available("skills") ? "slash commands /skill: $ /mcp /prompts /webmcp" : "";
       if (matches([title, terms, hostTerms].join(" "))) results.push({ section, label: title });
+      if (section === "account" && matches("Delete account permanently advanced settings")) {
+        results.push({ section, label: "Delete account", id: "delete-account" });
+      }
       for (const group of groups.filter((item) => item.section === section)) {
         for (const row of group.rows) {
           if (!availablePreference(row, available("browser"))) continue;
@@ -75,6 +78,8 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
     if (!searching && !id && !body.current?.contains(document.activeElement)) return;
     window.requestAnimationFrame(() => {
       const row = id ? body.current?.querySelector<HTMLElement>(`[data-setting="${id}"]`) : null;
+      const disclosure = row?.closest("details");
+      if (disclosure) disclosure.open = true;
       row?.scrollIntoView({ block: "center" });
       const control = row?.querySelector<HTMLElement>('button[aria-pressed="true"], select, button:not([aria-pressed])');
       (control ?? body.current)?.focus({ preventScroll: true });

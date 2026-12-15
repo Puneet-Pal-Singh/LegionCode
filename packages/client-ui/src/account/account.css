@@ -78,6 +78,34 @@
 .lc-account-method, div.lc-account-value { display: flex; align-items: center; gap: 10px; }
 .lc-account-method svg { flex: none; }
 .lc-account-value .lc-account-avatar { width: 28px; height: 28px; font-size: 11px; }
+.lc-account-advanced > summary { cursor: pointer; list-style: none; font-weight: 500; }
+.lc-account-advanced > summary::-webkit-details-marker { display: none; }
+.lc-account-advanced > summary:hover { background: var(--hover); }
+.lc-account-advanced > summary:focus-visible { outline: 2px solid var(--active); outline-offset: -2px; }
+.lc-account-advanced > summary svg { color: var(--muted); }
+.lc-account-advanced[open] > summary svg { transform: rotate(90deg); }
+.lc-key-action.lc-account-delete {
+  color: #ff8585;
+  background: rgb(239 68 68 / 8%);
+  border-color: rgb(239 68 68 / 14%);
+}
+.lc-key-action.lc-account-delete:enabled:hover { background: rgb(239 68 68 / 16%); }
+.lc-restore-dialog.lc-account-confirm { width: min(428px, 92vw); overflow-wrap: anywhere; }
+.lc-account-confirm p + p, .lc-account-confirm label { display: block; margin-top: 12px; }
+.lc-account-confirm strong { color: var(--lc-color-text-primary); font-weight: 550; }
+.lc-account-confirm input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 10px;
+  background: var(--pane);
+  border: 1px solid var(--stroke);
+  border-radius: 7px;
+}
+.lc-account-confirm [role="alert"] { margin-top: 12px; color: #ff8585; }
+.lc-account-confirm.lc-restore-dialog button:last-child { background: #b73232; color: white; }
+.lc-account-confirm button:disabled { opacity: .5; }
+.lc-account-confirm button:enabled:hover { filter: brightness(1.15); }
 .lc-signout {
   background: var(--lc-color-background);
   border: 1px solid #303033;

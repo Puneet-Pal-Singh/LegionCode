@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { SettingsFrame } from "../settings/SettingsFrame.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { AccountAvatar, profileName } from "./AccountIdentity.js";
+import { DeleteAccount } from "./DeleteAccount.js";
 import { AccountMenu } from "./AccountMenu.js";
 import { useAppAccount } from "./AccountProvider.js";
 
@@ -110,6 +111,7 @@ export function AccountPanel({ section }: { section: SettingsSection }) {
           {action("Log out", account.requestLogout, false)}
         </div>
       </div>
+      <DeleteAccount key={user.id} disabled={disabled} />
     </>}
     {section === "privacy" && <Privacy id={user.id} />}
     {section === "git" && <>
