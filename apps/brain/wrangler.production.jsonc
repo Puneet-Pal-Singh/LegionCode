@@ -12,6 +12,10 @@
       "pattern": "brain.legioncode.dev",
       "custom_domain": true,
     },
+    {
+      "pattern": "app.legioncode.dev",
+      "custom_domain": true,
+    },
   ],
   "observability": {
     "enabled": true,
@@ -72,6 +76,7 @@
     },
   ],
   "vars": {
+    "DESKTOP_APP_ORIGIN": "https://app.legioncode.dev",
     "FRONTEND_URL": "https://legioncode.dev/agents",
     "PRIVATE_ALPHA_ACCESS_MODE": "allowlist",
     "PRIVATE_ALPHA_GITHUB_LOGINS": "Puneet-Pal-Singh",

@@ -22,6 +22,12 @@ export interface OAuthLoginState {
   desktopRequestId?: string;
 }
 
+export function isOAuthConfigured(env: Env, provider: IdentityProvider): boolean {
+  return provider === "google"
+    ? Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_REDIRECT_URI)
+    : Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && env.GITHUB_REDIRECT_URI);
+}
+
 export async function beginOAuth(
   request: Request,
   env: Env,
@@ -30,8 +36,7 @@ export async function beginOAuth(
   try {
     const { provider = "github", intent = "login", owner } = options;
     const google = provider === "google";
-    if (google ? (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REDIRECT_URI)
-      : (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET || !env.GITHUB_REDIRECT_URI)) {
+    if (!isOAuthConfigured(env, provider)) {
       if (options.desktopRequestId) throw new Error("Provider unavailable");
       return errorResponse(request, env, "This sign-in method is unavailable. Go back and try again.", 503);
     }

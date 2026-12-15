@@ -1,4 +1,5 @@
 // apps/brain/src/index.ts
+import { handleDesktopApp } from "./controllers/DesktopApp";
 import { ChatController } from "./controllers/ChatController";
 import { AuthController } from "./controllers/AuthController";
 import { DesktopBrowserController } from "./controllers/DesktopBrowserController";
@@ -147,6 +148,9 @@ export default {
   ): Promise<Response> {
     const correlationId = getOrCreateCorrelationId(request);
     const correlatedRequest = withCorrelationId(request, correlationId);
+    if (new URL(request.url).origin === env.DESKTOP_APP_ORIGIN) {
+      return withObservabilityHeaders(handleDesktopApp(request, env), correlationId);
+    }
     const optionsResponse = handleOptions(correlatedRequest, env);
     if (optionsResponse) return optionsResponse;
 
