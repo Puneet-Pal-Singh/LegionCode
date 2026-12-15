@@ -2,6 +2,7 @@ import {
   LifecycleEventSchema, RunSchema, TurnSchema,
   type LifecycleEvent, type Run as ProtocolRun, type RunAttemptId, type Turn,
 } from "@repo/platform-protocol";
+import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
 import { PlanSchema, type Plan } from "../planner/index.js";
 import { Run } from "../run/index.js";
@@ -38,10 +39,13 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
   const protocolRun = RunSchema.parse(input.run);
   const turn = TurnSchema.parse(input.turn);
   if (run.metadata.manifest?.mode !== "plan" || protocolRun.mode !== "plan" ||
-    protocolRun.executionCapability !== "repository" || protocolRun.id !== run.id || turn.runId !== run.id ||
+    (protocolRun.executionCapability !== "repository" && protocolRun.executionCapability !== "conversation") || protocolRun.id !== run.id || turn.runId !== run.id ||
     turn.threadId !== protocolRun.threadId) throw invalid();
 
   const events: LifecycleEvent[] = [];
+  const calls = new Map<string, { itemId: string; name: string }>();
+  const inspectionItems = new Set<string>();
+  const compactions = new Set<string>();
   let afterSequence = 0;
   while (true) {
     const page = await input.lifecycleEvents.replay({ turnId: turn.id, afterSequence, limit: 100 });
@@ -51,7 +55,19 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
       if (event.turnId !== turn.id || event.threadId !== protocolRun.threadId ||
         event.runAttemptId !== input.runAttemptId || event.sequence !== events.length + 1 ||
         event.producer.kind !== "runtime_kernel" || event.producer.id !== "runtime-kernel-native") throw invalid();
-      if (event.type.startsWith("tool_call.") || event.type.startsWith("approval.") ||
+      if (event.type === "item.started" && event.payload.kind === "context_compaction") compactions.add(event.itemId);
+      if (event.type === "tool_call.started") {
+        const name = event.payload.toolName;
+        if (protocolRun.executionCapability !== "repository" || !name || !isPlanInspectionTool(name) ||
+          calls.has(event.toolCallId) || inspectionItems.has(event.itemId)) throw invalid();
+        calls.set(event.toolCallId, { itemId: event.itemId, name });
+        inspectionItems.add(event.itemId);
+      } else if ("toolCallId" in event && event.type.startsWith("tool_call.")) {
+        const call = calls.get(event.toolCallId);
+        if (!call || call.itemId !== event.itemId ||
+          ("toolName" in event.payload && event.payload.toolName && event.payload.toolName !== call.name)) throw invalid();
+      }
+      if (event.type.startsWith("approval.") ||
         event.type.startsWith("hook.") || event.type.startsWith("workspace.") || event.type === "artifact.created") throw invalid();
       events.push(event);
     }
@@ -82,8 +98,15 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
     const expected = persistPlanArtifact(copy, plan);
     expected.createdAt = artifact.createdAt;
     if (JSON.stringify(expected) !== captured.artifact || buildPlanModeResponse(artifact) !== captured.output || output !== captured.output) throw invalid();
-    const started = events.filter((event): event is LifecycleEvent & { type: "item.started" } => event.type === "item.started");
-    const completed = events.filter((event) => event.type === "item.completed");
+    const planEvents = events.filter(event => {
+      if (!("itemId" in event) || !event.itemId) return true;
+      if (compactions.has(event.itemId) && event.itemId !== itemId) return false;
+      if (!inspectionItems.has(event.itemId)) return true;
+      if (event.itemId === itemId || (event.type === "item.started" && event.payload.kind !== "tool_call")) throw invalid();
+      return false;
+    });
+    const started = planEvents.filter((event): event is LifecycleEvent & { type: "item.started" } => event.type === "item.started");
+    const completed = planEvents.filter((event) => event.type === "item.completed");
     if (started.length !== 1 || started[0]?.itemId !== itemId || started[0]?.payload.kind !== "assistant_message" ||
       completed.length !== 1 || completed[0]?.itemId !== itemId || completed[0]?.payload.result.output !== output ||
       events.at(-2)?.type !== "run_attempt.succeeded") throw invalid();
