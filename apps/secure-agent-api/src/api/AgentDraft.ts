@@ -1,4 +1,3 @@
-import { getSandbox } from "@cloudflare/sandbox";
 import { AgentDraftRequestSchema, AgentDraftResultSchema } from "@repo/shared-types";
 import { runSafeCommand } from "../plugins/security/SafeCommand";
 import type { Env } from "../index";
@@ -11,7 +10,7 @@ export async function handleAgentDraft(request: Request, env: Env): Promise<Resp
   if (!parsed.success) return new Response(null, { status: 400 });
   const input = parsed.data;
   const runId = "draft-" + crypto.randomUUID();
-  const sandbox = getSandbox(env.Sandbox, runId, { sleepAfter: "5m" });
+  const sandbox = env.Sandbox.getByName(runId);
   let cleanup: Promise<unknown> | undefined;
   const destroy = () => { cleanup ??= sandbox.destroy().catch(() => false); };
   request.signal.addEventListener("abort", destroy, { once: true });
