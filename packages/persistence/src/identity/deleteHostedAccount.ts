@@ -37,7 +37,16 @@ export async function deleteHostedAccount(tx: SqlClient, owner: string, sessionH
       RETURNING artifact_id, payload_object_key
     ), removed_events AS (
       DELETE FROM canonical_lifecycle_events WHERE thread_id IN (SELECT thread_id FROM threads)
-      RETURNING turn_id
+      RETURNING turn_id, CASE event_type
+        WHEN 'workspace.snapshot_captured' THEN event_json #> '{payload,snapshot,artifact}'
+        WHEN 'artifact.created' THEN event_json #> '{payload,artifact}'
+      END AS artifact
+    ), runtime_objects AS (
+      SELECT artifact_id, payload_object_key FROM removed_artifacts
+      UNION SELECT artifact->>'artifactId', artifact #>> '{payloadRef,objectKey}' FROM removed_events
+    ), removed_inbox AS (
+      DELETE FROM runtime_event_inbox WHERE payload_json->>'runId' IN (SELECT id FROM owned_runs)
+        OR payload_json->>'sessionId' IN (SELECT id::text FROM sessions WHERE user_id = $1::uuid)
     ), removed_projections AS (
       DELETE FROM canonical_lifecycle_projections WHERE turn_id IN (SELECT turn_id FROM removed_events)
     ), removed_history AS (
@@ -53,8 +62,9 @@ export async function deleteHostedAccount(tx: SqlClient, owner: string, sessionH
     )
     INSERT INTO account_artifact_cleanup (owner_id, artifact_id)
       SELECT $1::uuid, '' UNION ALL
-      SELECT $1::uuid, artifact_id FROM removed_artifacts
-        WHERE payload_object_key = 'edit-artifacts/runtime-turn/v1/' || artifact_id || '.json'`);
+      SELECT $1::uuid, artifact_id FROM runtime_objects
+        WHERE artifact_id ~ '^art_[0-9a-f]{64}$'
+          AND payload_object_key = 'edit-artifacts/runtime-turn/v1/' || artifact_id || '.json'`);
 
   await owned("DELETE FROM canonical_thread_projections WHERE user_id = $1::uuid::text");
   await owned("DELETE FROM canonical_run_projections WHERE user_id = $1::uuid::text");
@@ -63,8 +73,8 @@ export async function deleteHostedAccount(tx: SqlClient, owner: string, sessionH
   await owned("DELETE FROM legacy_history_import_receipts WHERE user_id = $1");
   await owned("DELETE FROM provider_audit_events WHERE user_id = $1");
   await owned(`UPDATE cloud_invitations SET user_id = NULL,
-    login = encode(digest(login, 'sha256'), 'hex'),
-    github_subject = encode(digest(github_subject, 'sha256'), 'hex') WHERE user_id = $1`);
+    login = encode(sha256(login::bytea), 'hex'),
+    github_subject = encode(sha256(github_subject::bytea), 'hex') WHERE user_id = $1`);
 
   // Cascades include every login, OAuth grant, session, credential, workspace
   // and transcript belonging to this user. Shared repository records stay.

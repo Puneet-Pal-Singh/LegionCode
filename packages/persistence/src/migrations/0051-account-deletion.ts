@@ -10,7 +10,7 @@ export const accountDeletionMigration: SqlMigration = {
     ...["login", "github_subject"].map(column =>
       `CREATE UNIQUE INDEX cloud_invitations_${column}_reservation
        ON cloud_invitations ((CASE WHEN user_id IS NULL THEN ${column}
-         ELSE encode(digest(${column}, 'sha256'), 'hex') END))`),
+         ELSE encode(sha256(${column}::bytea), 'hex') END))`),
     `CREATE TABLE account_artifact_cleanup (
        owner_id UUID NOT NULL,
        artifact_id TEXT NOT NULL DEFAULT '',
