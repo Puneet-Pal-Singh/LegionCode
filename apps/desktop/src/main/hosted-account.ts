@@ -1,3 +1,4 @@
+import { deleteHostedAccount } from "@legioncode/sdk";
 import { forgetOfflineAccount, offlineAccount, rememberOfflineAccount } from "./account-profile";
 import { signInThroughBrowser } from "./hosted-browser-sign-in";
 import { type BrowserWindow, session, type Session } from "electron";
@@ -7,6 +8,7 @@ import { HostedRequestScopeSchema, type HostedRequestScope } from "../shared/hos
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 const { brainOrigin: BRAIN, partition, target } = DESKTOP_HOSTED_TARGET;
+type DeleteCommand = Extract<HostedAccountCommand, { operation: "delete-account" }>;
 const MAX_SESSION_BYTES = 64 * 1024;
 
 /** The Web cookie-session owner authenticates this isolated, persistent jar. */
@@ -190,16 +192,27 @@ export class DesktopHostedAccount {
     }
   }
 
-  disconnect(): Promise<HostedAccountSnapshot> {
+  disconnect(deletion?: DeleteCommand): Promise<HostedAccountSnapshot> {
     if (this.closing) return Promise.reject(new Error("Desktop is closing"));
     if (this.disconnection) return this.disconnection;
-    const operation = this.revoke();
+    if (deletion && (this.snapshot.state !== "signed_in" || this.snapshot.account?.id !== deletion.owner ||
+        this.connection || this.statusRead)) {
+      return Promise.reject(new Error("Check your account before deleting"));
+    }
+    const operation = this.revoke(deletion);
     this.disconnection = operation;
     void operation.finally(() => { if (this.disconnection === operation) this.disconnection = null; }).catch(() => undefined);
     return operation;
   }
 
-  private async revoke(): Promise<HostedAccountSnapshot> {
+  private async revoke(deletion?: DeleteCommand): Promise<HostedAccountSnapshot> {
+    if (deletion) {
+      await Promise.allSettled([...this.pending]);
+      if (this.closing) throw new Error("Desktop is closing");
+      const result = await deleteHostedAccount(BRAIN, (url, init) => this.session.fetch(url, init),
+        deletion.owner, deletion.confirmation);
+      if (result !== "deleted") return { ...this.snapshot, deletionBlocked: result };
+    }
     const generation = ++this.generation;
     const account = this.snapshot.account;
     const offline = this.snapshot.state === "offline";
@@ -209,12 +222,12 @@ export class DesktopHostedAccount {
     await Promise.allSettled([...this.pending]);
     // Revoke before erasing the jar. Failed revocation remains visible and retryable.
     try {
-      if (!offline) {
-      const response = await this.session.fetch(`${BRAIN}/auth/logout`, {
-        method: "POST", credentials: "include", redirect: "error", signal: AbortSignal.timeout(15_000),
-      });
-      await response.body?.cancel();
-      if (!response.ok) throw new Error("Hosted sign-out failed");
+      if (!offline && !deletion) {
+        const response = await this.session.fetch(`${BRAIN}/auth/logout`, {
+          method: "POST", credentials: "include", redirect: "error", signal: AbortSignal.timeout(15_000),
+        });
+        await response.body?.cancel();
+        if (!response.ok) throw new Error("Hosted sign-out failed");
       }
       await this.session.clearStorageData();
       await this.session.cookies.flushStore();

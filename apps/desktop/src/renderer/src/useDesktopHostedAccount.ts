@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HostedAccountCommand, HostedAccountSnapshot } from "../../shared/hosted-account";
 
+type AccountOperation = Exclude<HostedAccountCommand["operation"], "delete-account">
+  | Extract<HostedAccountCommand, { operation: "delete-account" }>;
+
 export interface DesktopHostedAccountControls {
   snapshot: HostedAccountSnapshot | null;
   busy: boolean;
   error: string | null;
   refresh(): Promise<HostedAccountSnapshot | null>;
-  perform(operation: HostedAccountCommand["operation"]): Promise<HostedAccountSnapshot | null>;
+  perform(operation: AccountOperation): Promise<HostedAccountSnapshot | null>;
 }
 
 /** Safe account metadata only. Main retains the private cookie jar and request custody. */
@@ -16,13 +19,13 @@ export function useDesktopHostedAccount(): DesktopHostedAccountControls {
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
   const revision = useRef(0);
-  const command = useRef<{ operation: HostedAccountCommand["operation"]; promise: Promise<HostedAccountSnapshot | null> } | null>(null);
+  const command = useRef<{ operation: AccountOperation; promise: Promise<HostedAccountSnapshot | null> } | null>(null);
 
-  const invoke = useCallback((operation: HostedAccountCommand["operation"]): Promise<HostedAccountSnapshot | null> => {
+  const invoke = useCallback((operation: AccountOperation): Promise<HostedAccountSnapshot | null> => {
     const captured = ++revision.current;
     setBusy(true);
     setError(null);
-    return window.desktop.hostedAccount({ operation }).then((next) => {
+    return window.desktop.hostedAccount(typeof operation === "string" ? { operation } : operation).then((next) => {
       if (!mounted.current || captured !== revision.current) return null;
       setSnapshot(next);
       return next;
@@ -36,7 +39,7 @@ export function useDesktopHostedAccount(): DesktopHostedAccountControls {
     });
   }, []);
   const refresh = useCallback(() => invoke("status"), [invoke]);
-  const perform = useCallback((operation: HostedAccountCommand["operation"]) => {
+  const perform = useCallback((operation: AccountOperation) => {
     if (command.current) {
       if (command.current.operation === operation) return command.current.promise;
       setError("Another account operation is still pending.");

@@ -69,6 +69,12 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     remove: method => account.perform(method === "repositories" ? "remove-repositories" :
       method === "github" ? "unlink-github" : "unlink-google"),
     connectGit: () => account.perform("reauthorize"),
+    deleteAccount: async confirmation => {
+      const result = await account.perform({ operation: "delete-account", owner: profile.id, confirmation });
+      if (result?.deletionBlocked) return result.deletionBlocked;
+      if (result?.state !== "signed_out") throw new Error("Deletion could not be confirmed");
+      return "deleted";
+    },
     logout: async () => {
       const result = await account.perform("disconnect");
       if (result?.state !== "signed_out") throw new Error("Logout failed");

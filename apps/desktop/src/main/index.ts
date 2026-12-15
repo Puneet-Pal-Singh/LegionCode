@@ -295,10 +295,12 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
   if (command.operation === "cancel-login" || command.operation === "reopen-login") {
     return hostedAccount.browserAction(command.operation);
   }
+  if (openingProfile && command.operation === "delete-account") throw new Error("Account operation in progress");
   if (openingProfile) return openingProfile;
   const controller = hostedAccount;
   const operation = async (): Promise<HostedAccountSnapshot> => {
     const result = command.operation === "status" ? await controller.status()
+      : command.operation === "delete-account" ? await controller.disconnect(command)
       : command.operation === "disconnect" ? await controller.disconnect()
       : await controller.connect(parent, command.operation);
     const account = result.state === "signed_in" || result.state === "offline" ? result.account : undefined;
