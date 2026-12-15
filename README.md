@@ -12,7 +12,7 @@ Use models from frontier labs or open-weight models such as DeepSeek, GLM, Kimi,
 
 We’re building LegionCode because we want working with coding agents to feel straightforward: bring your repository, pick a model, and stay close to the code as it changes. Conductor, OpenCode, and Codex inspired us to build a workspace of our own, with cloud execution and a choice of model providers.
 
-LegionCode is open source so you can inspect how it works, run it yourself, and shape it around your own workflow. Local execution is also in development, so you’ll be able to choose where your agents run as well as which models they use.
+LegionCode is open source so you can inspect how it works, run it yourself, and shape it around your own workflow. Desktop can run agents locally and gives you a choice of where your work runs.
 
 ## Demo
 
@@ -22,13 +22,23 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 
 ## Getting started
 
+### Sign in
+
+Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser. Once you finish there, return to the app. Sign in online the first time. Desktop can reopen your local profile offline when your operating system supports protected storage.
+
+Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
+
 ### Cloud
 
-Try LegionCode Cloud (currently in private alpha) by [requesting access](https://legioncode.dev/cloud/) with the email associated with your GitHub account.
+[Request access](https://legioncode.dev/cloud/) to the private alpha. If your invitation is tied to GitHub and you signed in with Google, link the invited GitHub account in **Settings → Account**. Use **Cloud & usage → Refresh status** to check your invitation.
 
 Once approved, follow [Your first task](https://legioncode.dev/docs/quickstart/) to connect a repository and provider, make a small edit, and review it.
 
 ### Settings
+
+Select your name at the bottom left of the welcome screen or workspace. Choose **Settings** to manage your account, **Support** for help, or **Log out** to end access on this device. When cloud tasks are running, you can keep them running or stop them before logging out. Tasks left running may continue to use machine time.
+
+In **Account**, link another sign-in method before removing your last one. In **Privacy**, optional analytics are off by default.
 
 Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. In a cloud workspace, select a saved account and choose **Connect to workspace**.
 
@@ -41,7 +51,7 @@ On Desktop, open **Coding agents**. If a CLI is missing, follow its installation
 
 Desktop saves provider keys in an unencrypted local database protected by OS file permissions. Confirm the executable before linking a key. New sessions and tools run by the CLI can use it. OpenCode also uses linked keys to discover models. If a key or executable changes, unlink and reconnect it. Unlinking leaves the key in **Providers** and does not end running sessions. Cloud key storage requires separate consent.
 
-Use **Cloud account** for GitHub access. In **Settings → Cloud**, check the connection, edit the project name and starting branch for future tasks, or copy a project command. Repository picker and cloud draft preferences apply on this device. **Git & worktrees** includes draft defaults and, on Desktop, controls for switching between linked worktrees.
+Use **Git & worktrees** to connect or disconnect GitHub repository access separately from sign-in. In **Settings → Cloud & usage**, check the connection, edit the project name and starting branch for future tasks, or copy a project command. Repository picker and cloud draft preferences apply on this device. **Git & worktrees** includes draft defaults and, on Desktop, controls for switching between linked worktrees.
 
 ### Run from source
 
