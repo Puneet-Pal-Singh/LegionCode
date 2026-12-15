@@ -100,8 +100,12 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       if (typeof result !== "string") throw new Error("Expected file");
       return result;
     };
-    if (definition.id === "grep" || definition.id === "glob")
-      return searchLocalWorkspace(definition.id, payload, list, read);
+    if (definition.id === "grep" || definition.id === "glob") {
+      const result = await searchLocalWorkspace(definition.id, payload, list, read);
+      await binding.assertCurrent();
+      assertActive();
+      return result;
+    }
     const path =
       typeof parsed.path === "string" && parsed.path ? parsed.path : ".";
     if (definition.id === "list_files")

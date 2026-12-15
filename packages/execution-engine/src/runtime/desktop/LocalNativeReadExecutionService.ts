@@ -115,8 +115,13 @@ export function createNativeReadExecutionService(options: {
         }
         return result.content;
       };
-      if (route.id === "glob" || route.id === "grep")
-        return searchLocalWorkspace(route.id, payload, list, read);
+      if (route.id === "glob" || route.id === "grep") {
+        const result = await searchLocalWorkspace(route.id, payload, list, read);
+        // Even a partial search must finish under the original grant.
+        await binding.assertCurrent();
+        signal.throwIfAborted();
+        return result;
+      }
       if (route.id === "list_files")
         return formatLocalDirectory(
           await list(LIST_FILES_TOOL_INPUT_SCHEMA.parse(payload).path || "."),
