@@ -1,7 +1,9 @@
 import { readPreExecutionRejection } from "../tools/PreExecutionRejection.js";
 import { searchWithExa } from "../mcp/ExaWebSearch.js";
+import { selectHostedBuildTools, type HostedBuildTools } from "../tools/HostedBuildTools.js";
+import { discoveryDefinition } from "../tools/ToolDiscovery.js";
 import { webSearchDefinition } from "../tools/WebSearchTool.js";
-import type { CoreMessage, CoreTool } from "ai";
+import type { CoreMessage } from "ai";
 import { createNativeContextPorts } from "./NativeRuntimeContext.js";
 import {
   JsonRecordSchema,
@@ -43,8 +45,6 @@ import {
 } from "@repo/shared-types";
 import { BaseAgent } from "../agents/BaseAgent.js";
 import {
-  enforceCodingToolFloor,
-  getCodingCoreToolRegistry,
   isCodingToolId,
 } from "../tools/CodingToolRegistry.js";
 import type {
@@ -146,7 +146,8 @@ type KernelWorkspaceManifest = NonNullable<
 export interface RuntimeKernelNativeRunnerInput {
   input: RunInput;
   messages: CoreMessage[];
-  tools: Record<string, CoreTool>;
+  /** Only names constrain selection. Definitions always come from the registry. */
+  tools?: Readonly<Record<string, unknown>>;
   lifecycleEvents: RuntimeLifecycleEventStore;
   hookOrchestration?: RuntimeHookOrchestrationPort;
   turnId: Turn["id"];
@@ -319,11 +320,12 @@ export class RuntimeKernelNativeRunner {
     } else {
       await this.activatePlanRun(run);
     }
-    const runtimeTools = input.workspace && planMode ? planTools() : input.workspace ? enforceCodingToolFloor(
-      { ...getCodingCoreToolRegistry(webSearchDefinition.requiredBackendCapabilities), ...input.tools },
-      input.input.metadata,
-      webSearchDefinition.requiredBackendCapabilities,
-    ) : {};
+    const requested = input.tools && Object.keys(input.tools);
+    const buildTools = input.workspace && !planMode
+      ? selectHostedBuildTools(input.input.metadata, requested)
+      : undefined;
+    const runtimeTools = repositoryPlan ? planTools() : buildTools?.tools ?? {};
+    const availableToolIds = buildTools?.available ?? new Set(Object.keys(runtimeTools));
     recordTurnModeDecision(run, {
       mode: input.workspace && !planMode ? "action" : "chat",
       source: "runtime-kernel",
@@ -339,7 +341,7 @@ export class RuntimeKernelNativeRunner {
           runId: this.options.runId,
           sessionId: this.options.sessionId,
           promptChars: input.input.prompt.length,
-          inputToolCount: Object.keys(input.tools).length,
+          inputToolCount: requested?.length ?? 0,
           runtimeToolCount: Object.keys(runtimeTools).length,
         },
       ),
@@ -393,7 +395,7 @@ export class RuntimeKernelNativeRunner {
         })
       : agenticProvider;
     const repositoryWorker = protocol.manifest
-      ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, agenticProvider, runtimeTools, input.input)
+      ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, agenticProvider, buildTools?.manifestIds ?? [...availableToolIds], input.input, buildTools)
       : null;
     const worker: WorkerProtocolPort = planMode
       ? {
@@ -430,7 +432,7 @@ export class RuntimeKernelNativeRunner {
         this.options.userId
           ? toProtocolId("usr", this.options.userId)
           : undefined,
-        new Set(Object.keys(runtimeTools)),
+        availableToolIds,
       ),
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,
@@ -892,16 +894,16 @@ export class RuntimeKernelNativeRunner {
     return current?.status === "CANCELLED";
   }
 
-  private createRepositoryWorker(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, provider: KernelAgenticProvider, runtimeTools: Record<string, CoreTool>, input: RunInput): KernelToolWorker {
+  private createRepositoryWorker(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, provider: KernelAgenticProvider, availableToolIds: readonly string[], input: RunInput, buildTools?: HostedBuildTools): KernelToolWorker {
     const capabilityManifest = createCloudSandboxRunCapabilityManifest({
       runId: manifest.runId, workspaceRoot: manifest.filesystemRoot,
-      artifactRoot: `${manifest.filesystemRoot}/artifacts`, availableToolIds: Object.keys(runtimeTools),
+      artifactRoot: `${manifest.filesystemRoot}/artifacts`, availableToolIds,
       providerId: input.providerId, modelId: input.runtimeModelId ?? input.modelId,
     });
     return new KernelToolWorker({
       runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
       toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
-        webSearch: searchWithExa,
+        webSearch: buildTools ? searchWithExa : undefined, buildTools,
         scope: new RuntimeWorkspaceScope({ runId: manifest.runId, threadId: turn.threadId, turnId: turn.id,
           runAttemptId, workspaceId: manifest.workspaceId, root: manifest.filesystemRoot }),
       }),
@@ -1052,7 +1054,7 @@ class KernelToolWorker implements WorkerProtocolPort {
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,
-          toolInput: toolName === webSearchDefinition.id ? input.toolCall.input : {
+          toolInput: toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },

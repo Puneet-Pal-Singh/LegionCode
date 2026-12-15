@@ -1,3 +1,4 @@
+import { McpTargetSchema } from "../tools/McpCallTool.js";
 import { presentRunExecutable } from "./RunExecutablePresentation.js";
 import {
   isCodingToolId,
@@ -141,8 +142,11 @@ const TOOL_PRESENTERS: Record<
     };
   },
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
+  tool_discover: () => presentDefaultTool("tool_discover"),
   mcp_call: (input) => {
-    const { server, tool } = validateToolPresentationInput("mcp_call", input);
+    // Historical activity needs only the target. Live execution separately
+    // requires the revision and exact approved arguments.
+    const { server, tool } = McpTargetSchema.parse(input);
     const target = `${server} / ${tool}`;
     return { description: `Call ${target}`, displayText: `Calling ${target}`, summary: `MCP · ${target}` };
   },

@@ -1,4 +1,4 @@
-import { LocalMcpWorker, localMcpScope, scopeMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import { LocalMcpWorker, loadLocalMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { LocalWebSearchWorker } from "@legioncode/execution-engine/runtime/desktop/LocalWebSearchWorker";
 import type { WebSearchPort } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
@@ -132,6 +132,9 @@ export function createLocalCapturedExecutionCapability(
           reserved.lease.rootDirectory !== binding.rootDirectory || reserved.lease.filesystemRoot !== binding.filesystemRoot ||
           Object.keys(attempt).some((key) => reserved.lease.attempt[key as keyof LocalTurnAttemptIdentity] !== attempt[key as keyof LocalTurnAttemptIdentity])))
         throw new Error("Reserved captured lease belongs to a different exact admission or binding");
+      const selection = admission.userMessage.type === "user_message"
+        ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools
+        : [];
       const throwIfStopped = (lease?: LocalWorkspaceWriterLease) => {
         if (!signal.aborted) return;
         if (!lease) signal.throwIfAborted();
@@ -163,17 +166,21 @@ export function createLocalCapturedExecutionCapability(
           }
           throw error;
         });
+      // Read metadata before exposing the lease to any physical worker so
+      // cancellation during catalog IPC can prove this preparation unused.
+      const activeSignal = AbortSignal.any([signal, binding.signal, lease.signal]);
+      const lookup = await loadLocalMcpCatalog(options.mcp, admission.run, activeSignal, selection)
+        .catch((error: unknown) => {
+          throw new LocalTurnPreparationFailure({
+            attempt, awaitQuiescence: () => lease.proveUnusedPreparation(),
+          }, error);
+        });
       // Construction below may hand authority to native owners. Only a Stop
       // observed before entering it can use the unused-preparation proof.
       throwIfStopped(lease);
       try {
         const scope = { userId: admission.run.userId, ...attempt };
         const artifacts = options.persistence.turnArtifacts.forAttempt(scope);
-        const activeSignal = AbortSignal.any([
-          signal,
-          binding.signal,
-          lease.signal,
-        ]);
         const assertActive = async () => {
           activeSignal.throwIfAborted();
           binding.assertCurrent();
@@ -292,26 +299,22 @@ export function createLocalCapturedExecutionCapability(
         const git = await options.createCaptureGitService(lease, binding, activeSignal);
         await assertActive();
         const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
-        const selection = admission.userMessage.type === "user_message"
-          ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools
-          : [];
-        const catalog = options.mcp && selection?.length !== 0
-          ? scopeMcpCatalog(await options.mcp.catalog(localMcpScope(admission.run), activeSignal, selection).catch(() => []), selection)
-          : [];
-        await assertActive();
-        const mcp = options.mcp && catalog.length ? new LocalMcpWorker(
-          options.mcp, catalog, { admission, lifecycleEvents: options.persistence.lifecycleEvents },
-          () => assertMutationReady(attempt), activeSignal,
+        const mcp = options.mcp && lookup.kind === "ready" ? new LocalMcpWorker(
+          options.mcp, lookup.catalog, { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          () => assertMutationReady(attempt), activeSignal, selection,
         ) : undefined;
+        const discovery = lookup.kind !== "empty";
         const search = options.webSearch ? new LocalWebSearchWorker(
           { admission, lifecycleEvents: options.persistence.lifecycleEvents },
           () => assertMutationReady(attempt), activeSignal, options.webSearch,
         ) : undefined;
         const availableToolIds = [
-          ...builtins, ...(mcp ? ["mcp_call"] as const : []), ...(search ? ["web_search"] as const : []),
+          ...builtins, ...(mcp ? ["mcp_call"] as const : []),
+          ...(discovery ? ["tool_discover"] as const : []), ...(search ? ["web_search"] as const : []),
         ] as const;
         const backendCapabilities = [
-          ...capabilities, ...(mcp ? ["mcp"] as const : []), ...(search ? ["web_search", "network"] as const : []),
+          ...capabilities, ...(mcp ? ["mcp"] as const : []),
+          ...(discovery ? ["tool_discovery"] as const : []), ...(search ? ["web_search", "network"] as const : []),
         ] as const;
         const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : []), ...(search ? [search] : [])];
         const worker: LocalQuiescentWorker = {
@@ -330,6 +333,15 @@ export function createLocalCapturedExecutionCapability(
               case "write_file":
               case "edit_file":
                 return files.executeTool(tool);
+              case "tool_discover":
+                if (lookup.kind === "failed") {
+                  const cancelled = activeSignal.aborted || tool.signal?.aborted;
+                  return Promise.resolve(cancelled
+                    ? { kind: "cancelled", reason: "MCP discovery interrupted" } as const
+                    : { kind: "failed", disposition: "recoverable", failure: lookup.failure } as const);
+                }
+                if (!mcp) return Promise.reject(new Error("MCP discovery is unavailable"));
+                return mcp.executeTool(tool);
               case "mcp_call":
                 if (!mcp) return Promise.reject(new Error("MCP is unavailable"));
                 return mcp.executeTool(tool);
@@ -373,9 +385,6 @@ export function createLocalCapturedExecutionCapability(
               throw new Error(
                 "Canonical captured tool definition is unavailable",
               );
-            if (id === "mcp_call" && mcp) {
-              return [id, { ...tool, description: ("description" in tool ? tool.description : "") + "\n" + mcp.describe() }];
-            }
             return [id, tool];
           }),
         );
@@ -405,6 +414,7 @@ export function createLocalCapturedExecutionCapability(
           gitSnapshots,
           turnArtifacts: artifacts,
           mutationLease: lease,
+          ...(lookup.kind === "failed" ? { mcpCatalogFailure: lookup.failure } : {}),
           availableToolIds,
           backendCapabilities,
           tools,
