@@ -1,5 +1,6 @@
 import type { CoreMessage, CoreTool } from "ai";
 import {
+  toPublicProtocolError,
   ItemIdSchema,
   ToolCallBatchIdSchema,
   ToolCallItemContentSchema,
@@ -8,6 +9,7 @@ import {
   type UsageCostSnapshot,
   projectVisibleTranscriptText,
 } from "@repo/platform-protocol";
+import { RuntimeKernelError } from "@repo/runtime-kernel";
 import type {
   ProviderCallInput,
   ProviderPort,
@@ -25,7 +27,11 @@ import type {
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
 import { type ILLMGateway, type LLMTextResponse } from "../llm/index.js";
-import { type IBudgetManager } from "../cost/index.js";
+import {
+  BudgetExceededError,
+  SessionBudgetExceededError,
+  type IBudgetManager,
+} from "../cost/index.js";
 import {
   buildAgenticLoopSystemPrompt,
   buildAssistantMessage,
@@ -36,10 +42,7 @@ import {
 } from "./AgenticLoop.js";
 import { shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
 import { buildNativeProviderMessages } from "./NativeProviderFinalRecoveryMessages.js";
-import {
-  generateNativeProviderFinalRecovery,
-  initialNativeFinalRecoveryAttempts,
-} from "./NativeProviderFinalRecovery.js";
+import { generateNativeProviderFinalRecovery } from "./NativeProviderFinalRecovery.js";
 import { buildAgenticLoopWorkspaceContext } from "./RunContinuationContext.js";
 import { formatRuntimeDiagnosticLogLine } from "../lib/RuntimeDiagnosticLog.js";
 import { RuntimeKernelProviderTranscript } from "./RuntimeKernelProviderTranscript.js";
@@ -138,6 +141,8 @@ export class KernelAgenticProvider implements ProviderPort {
   >();
   private consumedToolResults = 0;
   private stepsExecuted = 0;
+  private batches = 0;
+  private limit?: RuntimeKernelError;
   private toolExecutionCount = 0;
   private failedToolCount = 0;
   private completedMutatingToolCount = 0;
@@ -169,7 +174,8 @@ export class KernelAgenticProvider implements ProviderPort {
       messages: CoreMessage[];
       tools: Record<string, CoreTool>;
       llmGateway: Pick<ILLMGateway, "generateText">;
-      budget?: Pick<IBudgetManager, "isOverBudget">;
+      budget?: Pick<IBudgetManager, "isOverBudget"> &
+        Partial<Pick<IBudgetManager, "isOverSessionBudget">>;
       legacyObserver?: Pick<
         RunEventRecorder,
         "recordRunProgress" | "recordMessageEmitted" | "recordToolRequested"
@@ -180,6 +186,7 @@ export class KernelAgenticProvider implements ProviderPort {
       };
       isRunCancelled: () => Promise<boolean>;
       maxSteps: number;
+      maxToolCalls: number;
       rootPromptId?: string;
     },
   ) {
@@ -237,10 +244,39 @@ export class KernelAgenticProvider implements ProviderPort {
     );
   }
 
+  private stopAtLimit(
+    code:
+      | "model_step_limit_exceeded"
+      | "tool_loop_limit_exceeded"
+      | "cost_limit_exceeded",
+  ): never {
+    this.stopReason =
+      code === "model_step_limit_exceeded"
+        ? "max_steps_reached"
+        : "budget_exceeded";
+    this.limit = new RuntimeKernelError(
+      code,
+      toPublicProtocolError({ code }).message,
+    );
+    throw this.limit;
+  }
+
+  private async checkCost(): Promise<void> {
+    const { budget, runId, conversationId } = this.options;
+    if (
+      (await budget?.isOverBudget(runId)) ||
+      (await budget?.isOverSessionBudget?.(conversationId))
+    ) {
+      this.stopAtLimit("cost_limit_exceeded");
+    }
+  }
+
   async generateNext(input: ProviderCallInput): Promise<ProviderStep> {
     assertSignalNotAborted(input.signal);
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
+    if (this.limit) throw this.limit;
     await this.collectNewToolResults(input.toolResults);
+    await this.checkCost();
     const queued = this.shiftQueuedToolCall();
     if (queued) return queued;
     const stagedInputs = await this.flushThreadInputs();
@@ -248,20 +284,7 @@ export class KernelAgenticProvider implements ProviderPort {
       ? ((await input.refreshContext?.()) ?? input.context)
       : input.context;
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
-    if (await this.options.budget?.isOverBudget(this.options.runId)) {
-      this.stopReason = "budget_exceeded";
-      return {
-        kind: "complete",
-        itemId: ItemIdSchema.parse(
-          toProtocolId("itm", `${input.run.id}-budget`),
-        ),
-        output: "The run stopped because its configured budget was exceeded.",
-      };
-    }
-    let finalOnlyRecoveryAttempts = initialNativeFinalRecoveryAttempts(
-      this.stepsExecuted,
-      this.options.maxSteps,
-    );
+    let finalOnlyRecoveryAttempts = 0;
     let responseParts: LLMTextResponse["parts"];
     let responseUsage: LLMTextResponse["usage"] | null = null;
     let responseReasoningSummary: LLMTextResponse["reasoningSummary"];
@@ -269,6 +292,10 @@ export class KernelAgenticProvider implements ProviderPort {
     let visibleText: string;
 
     do {
+      if (this.stepsExecuted >= this.options.maxSteps) {
+        this.stopAtLimit("model_step_limit_exceeded");
+      }
+      if (finalOnlyRecoveryAttempts) await this.checkCost();
       await this.recordModelStepStarted(input);
       const finalRecovery = finalOnlyRecoveryAttempts > 0;
       const context = {
@@ -356,7 +383,10 @@ export class KernelAgenticProvider implements ProviderPort {
                 encounteredCiLogsAuthorizationBoundary: false,
                 attemptedCiLogsCliFallback: false,
               }),
-              tools: this.options.tools,
+              tools:
+                this.options.maxToolCalls === 0
+                  ? undefined
+                  : this.options.tools,
               model: this.options.input.modelId,
               providerId: this.options.input.providerId,
               runtimeModelId: this.options.input.runtimeModelId,
@@ -391,6 +421,7 @@ export class KernelAgenticProvider implements ProviderPort {
           responseParts,
         })
       ) {
+        if (responseUsage) this.addUsage(responseUsage);
         finalOnlyRecoveryAttempts += 1;
         continue;
       }
@@ -429,6 +460,14 @@ export class KernelAgenticProvider implements ProviderPort {
         ),
       };
     }
+    // Admit the entire batch before exposing any call to observers or workers.
+    if (
+      input.toolResults.length + toolCalls.length >
+      this.options.maxToolCalls
+    ) {
+      this.stopAtLimit("tool_loop_limit_exceeded");
+    }
+    this.batches += 1;
     const commentary = resolveModelCommentary(visibleText);
     if (commentary) {
       await this.options.legacyObserver?.recordMessageEmitted(
@@ -509,6 +548,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   recordTerminalError(error: unknown): void {
+    if (this.limit) return;
     this.failedToolCount += 1;
     this.stopReason = "tool_error";
     const detail =
@@ -580,6 +620,10 @@ export class KernelAgenticProvider implements ProviderPort {
           runId: this.options.runId,
           sessionId: this.options.conversationId,
           step: this.stepsExecuted,
+          maxSteps: this.options.maxSteps,
+          maxToolCalls: this.options.maxToolCalls,
+          toolBatches: this.batches,
+          toolCalls: input.toolResults.length,
         },
       ),
     );
@@ -592,8 +636,9 @@ export class KernelAgenticProvider implements ProviderPort {
   ): Promise<T> {
     try {
       const result = await runWithProviderRequestRecovery(
-        (retryCount) =>
-          runWithNativeCancellationPolling(
+        async (retryCount) => {
+          if (retryCount) await this.checkCost();
+          return runWithNativeCancellationPolling(
             operation({
               ...context,
               idempotencyKey: buildProviderRecoveryIdempotencyKey(
@@ -602,7 +647,8 @@ export class KernelAgenticProvider implements ProviderPort {
               ),
             }),
             this.options.isRunCancelled,
-          ),
+          );
+        },
         {
           signal: input.signal,
           onRetry: async (delayMs, retryCount, reason) => {
@@ -647,6 +693,12 @@ export class KernelAgenticProvider implements ProviderPort {
       return result.value;
     } catch (error) {
       assertSignalNotAborted(input.signal);
+      if (
+        error instanceof BudgetExceededError ||
+        error instanceof SessionBudgetExceededError
+      ) {
+        this.stopAtLimit("cost_limit_exceeded");
+      }
       throw error;
     }
   }

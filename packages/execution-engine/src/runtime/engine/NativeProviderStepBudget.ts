@@ -53,10 +53,3 @@ export function resolveExecutionBudget(
         ),
   };
 }
-
-export function shouldForceNativeFinalSynthesis(
-  stepsExecuted: number,
-  maxSteps: number,
-): boolean {
-  return stepsExecuted >= Math.max(0, maxSteps - 1);
-}

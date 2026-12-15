@@ -698,8 +698,11 @@ export class RuntimeKernelNativeRunner {
       if (!provider) return createStreamResponse("");
       provider?.recordTerminalError(error);
       if (provider) recordAgenticLoopMetadata(run, provider.buildResult());
-      const terminalState = resolveNativeKernelTerminalState(error);
-      const message = buildNativeKernelTerminalMessage(error, terminalState);
+      const limit = error instanceof RuntimeKernelError &&
+        (error.code === "cost_limit_exceeded" || error.code === "model_step_limit_exceeded" ||
+          error.code === "tool_loop_limit_exceeded") ? error : undefined;
+      const terminalState = limit ? RUN_TERMINAL_STATES.FAILED_RUNTIME : resolveNativeKernelTerminalState(error);
+      const message = limit?.message ?? buildNativeKernelTerminalMessage(error, terminalState);
       console.error(
         formatRuntimeDiagnosticLogLine("runtime-kernel/native", "turn-failed", {
           runId: run.id,
@@ -713,7 +716,7 @@ export class RuntimeKernelNativeRunner {
       await finalizeRunWithAssistantMessage({
         run,
         runtimeFinal: createRuntimeFinalText(message),
-        metadata: { terminalState },
+        metadata: { terminalState, ...(limit ? { code: limit.code, retryable: false } : {}) },
         deps: this.getRunCompletionDependencies(),
       });
       // The lifecycle terminal is the canonical failed-turn renderer. Do not
