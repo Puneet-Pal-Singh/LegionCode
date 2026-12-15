@@ -148,6 +148,8 @@ export class KernelAgenticProvider implements ProviderPort {
   >();
   private consumedToolResults = 0;
   private stepsExecuted = 0;
+  // A smaller-context retry re-enters generateNext for the same model step.
+  private recoveryAttempt = 0;
   private readonly execution: ExecutionBudgetTracker;
   private limit?: RuntimeKernelError;
   private toolExecutionCount = 0;
@@ -311,7 +313,6 @@ export class KernelAgenticProvider implements ProviderPort {
       ? ((await input.refreshContext?.()) ?? input.context)
       : input.context;
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
-    let finalOnlyRecoveryAttempts = 0;
     let finishReason: LLMTextResponse["finishReason"];
     let responseParts: LLMTextResponse["parts"];
     let responseUsage: LLMTextResponse["usage"] | null = null;
@@ -323,16 +324,16 @@ export class KernelAgenticProvider implements ProviderPort {
       if (!this.execution.canRequestModel(this.stepsExecuted)) {
         this.stopAtLimit("model_step_limit_exceeded");
       }
-      if (finalOnlyRecoveryAttempts) await this.checkCost();
+      if (this.recoveryAttempt) await this.checkCost();
       await this.recordModelStepStarted(input);
-      const finalRecovery = finalOnlyRecoveryAttempts > 0;
+      const finalRecovery = this.recoveryAttempt > 0;
       const context = {
         runId: this.options.runId,
         turnId: input.turn.id,
         sessionId: this.options.conversationId,
         agentType: this.options.agentType,
         phase: finalRecovery ? ("synthesis" as const) : ("task" as const),
-        idempotencyKey: `runtime-kernel-native:${this.options.runId}:turn:${input.turn.id}:step:${this.stepsExecuted + 1}:${finalRecovery ? `final-${finalOnlyRecoveryAttempts}` : "task"}`,
+        idempotencyKey: `runtime-kernel-native:${this.options.runId}:turn:${input.turn.id}:step:${this.stepsExecuted + 1}:${finalRecovery ? `final-${this.recoveryAttempt}` : "task"}`,
       };
       const contextMessages = buildProviderContextMessages({
         messages: this.messages,
@@ -344,7 +345,7 @@ export class KernelAgenticProvider implements ProviderPort {
       });
       const messages = buildNativeProviderMessages(
         contextMessages,
-        finalOnlyRecoveryAttempts,
+        this.recoveryAttempt,
       );
 
       if (finalRecovery) {
@@ -377,7 +378,7 @@ export class KernelAgenticProvider implements ProviderPort {
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         responseParts = response.parts ?? [];
-        toolCalls = [];
+        toolCalls = response.toolCalls ?? [];
       } else {
         const tools = this.requestTools;
         const response = await this.requestWithProviderRecovery(
@@ -433,17 +434,23 @@ export class KernelAgenticProvider implements ProviderPort {
       if (reachedModelOutputLimit(finishReason)) {
         this.stopAtLimit("model_output_limit_exceeded");
       }
+      if (finalRecovery && toolCalls.length) {
+        throw new RuntimeKernelError(
+          "model_final_missing",
+          "The model requested tools during tool-free final recovery.",
+        );
+      }
       visibleText = projectVisibleTranscriptText(responseParts);
 
       if (
         shouldRetryNativeFinalOnlyResponse({
-          recoveryAttemptCount: finalOnlyRecoveryAttempts,
+          recoveryAttemptCount: this.recoveryAttempt,
           toolCallCount: toolCalls.length,
           responseParts,
         })
       ) {
         if (responseUsage) this.addUsage(responseUsage);
-        finalOnlyRecoveryAttempts += 1;
+        this.recoveryAttempt += 1;
         continue;
       }
 
@@ -454,6 +461,8 @@ export class KernelAgenticProvider implements ProviderPort {
         );
       }
 
+      // A new request after successful recovery can apply queued user input.
+      this.recoveryAttempt = 0;
       break;
     } while (true);
 
