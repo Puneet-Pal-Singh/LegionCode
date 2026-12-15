@@ -47,31 +47,7 @@ export function Welcome({ desktop, busy, error, retry, login }: {
             {!busy && error && <p className="sign-in__help" role="alert">
               {error} <button className="sign-in__policy" onClick={retry}>Retry</button>
             </p>}
-            {desktop && <p className="sign-in__help">
-              Sign in once on this device. Local development is free, with no card or cloud invitation required.
-              Your code and chats stay local until you choose Cloud.
-            </p>}
-            <p className="sign-in__consent">
-              By continuing, you agree to our
-              <br />
-              <a
-                className="sign-in__policy"
-                href="https://legioncode.dev/terms/"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Terms of Service
-              </a>{" "}
-              and{" "}
-              <a
-                className="sign-in__policy"
-                href="https://legioncode.dev/privacy/"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Privacy Policy
-              </a>
-            </p>
+            <Consent />
           </section>
         </div>
 
@@ -103,5 +79,47 @@ export function CloudPending({ local, offline, refresh, children, waitlistUrl }:
       </div>
       {children}
     </section>
+  </main>;
+}
+
+
+function Consent() {
+  return (
+            <p className="sign-in__consent">
+              By continuing, you agree to our
+              {" "}
+              <a
+                className="sign-in__policy"
+                href="https://legioncode.dev/terms/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Terms of Service
+              </a>{" "}
+              and{" "}
+              <a
+                className="sign-in__policy"
+                href="https://legioncode.dev/privacy/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Privacy Policy
+              </a>
+            </p>
+  );
+}
+
+export function BrowserSignIn({ provider, reopen, back }: {
+  provider: SignInProvider; reopen(): void; back(): void;
+}) {
+  return <main className="sign-in sign-in__waiting">
+    <section>
+      <div className="sign-in__wordmark">Legion<span className="sign-in__wordmark-muted">Code</span></div>
+      <h1>Continue in your browser</h1>
+      <p>Sign in with {provider === "github" ? "GitHub" : "Google"}, then come back here.</p>
+      <button className="sign-in__reopen" onClick={reopen}>Open browser again</button>
+      <button onClick={back}>Back</button>
+    </section>
+    <Consent />
   </main>;
 }

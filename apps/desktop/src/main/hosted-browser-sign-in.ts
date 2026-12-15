@@ -1,4 +1,4 @@
-import { dialog, shell, type BrowserWindow, type Session } from "electron";
+import { app, dialog, shell, type BrowserWindow, type Session } from "electron";
 import { createHash, randomBytes } from "node:crypto";
 import { listenForHostedAuth } from "./hosted-auth-loopback";
 
@@ -14,6 +14,8 @@ interface SignInOptions {
   intent: HostedSignInIntent;
   provider: "github" | "google";
   owner?: string;
+  signal: AbortSignal;
+  onReady(reopen: (() => Promise<void>) | null): void;
   window: BrowserWindow;
 }
 
@@ -21,7 +23,14 @@ export async function signInThroughBrowser(options: SignInOptions): Promise<bool
   const { window } = options;
   while (!window.isDestroyed()) {
     const result = await waitForBrowser(options);
-    if (result === "signed-in") return true;
+    if (result === "signed-in") {
+      if (!window.isDestroyed()) {
+        app.focus({ steal: true });
+        window.show();
+        window.focus();
+      }
+      return true;
+    }
     if (result === "cancelled" || window.isDestroyed()) return false;
     const { response } = await dialog.showMessageBox(window, {
       type: "warning",
@@ -42,7 +51,7 @@ async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "ca
   const cancelled = new AbortController();
   const closeDialog = new AbortController();
   const timeout = AbortSignal.timeout(SIGN_IN_TIMEOUT);
-  const signal = AbortSignal.any([cancelled.signal, timeout]);
+  const signal = AbortSignal.any([cancelled.signal, timeout, options.signal]);
   const cancel = () => cancelled.abort();
   window.once("closed", cancel);
   let closeListener: (() => void) | undefined;
@@ -59,7 +68,7 @@ async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "ca
     const startUrl = new URL("/auth/desktop/start", brainOrigin);
     startUrl.search = new URLSearchParams({ callback: listener.callbackUrl, state, challenge, intent, provider: options.provider, ...(options.owner ? { owner: options.owner } : {}) }).toString();
     signal.throwIfAborted();
-    void dialog.showMessageBox(window, {
+    if (intent !== "login") void dialog.showMessageBox(window, {
       type: "info",
       message: "Waiting for browser sign-in",
       detail: "Finish signing in in your default browser. LegionCode will bring this window back when you're done.",
@@ -70,13 +79,16 @@ async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "ca
       () => { if (!closeDialog.signal.aborted) cancel(); },
       cancel,
     );
-    await shell.openExternal(startUrl.href);
+    const reopen = () => shell.openExternal(startUrl.href);
+    options.onReady(reopen);
+    await reopen();
     const result = await listener.result;
     return timeout.aborted ? "failed" : result;
   } catch {
-    return cancelled.signal.aborted ? "cancelled" : "failed";
+    return cancelled.signal.aborted || options.signal.aborted ? "cancelled" : "failed";
   } finally {
     closeDialog.abort();
+    options.onReady(null);
     closeListener?.();
     window.off("closed", cancel);
   }

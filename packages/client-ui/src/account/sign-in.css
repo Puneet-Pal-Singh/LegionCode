@@ -186,3 +186,27 @@
 .sign-in__provider:disabled { opacity: .55; cursor: wait; }
 .sign-in__help[role="alert"] { color: #ffaba2; }
 .sign-in__help button { cursor: pointer; }
+
+.sign-in__waiting {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  text-align: center;
+  align-items: center;
+  justify-items: center;
+  padding: 24px;
+  overflow: auto;
+}
+.sign-in__waiting section { font-size: 14px; color: #a1a1aa; }
+.sign-in__waiting .sign-in__wordmark { margin: 0 auto 14px; color: #d4d4d8; font-size: 24px; }
+.sign-in__waiting h1 { font-weight: 550; color: #fafafa; margin: 0 0 6px; }
+.sign-in__waiting button { display: block; width: 100%; padding: 8px; border-radius: 8px; cursor: pointer; }
+.sign-in__waiting .sign-in__reopen {
+  margin: 24px auto 8px;
+  min-width: 280px;
+  color: #fafafa;
+  font-weight: 500;
+  border: 1px solid #333;
+  background: #1c1c1c;
+}
+.sign-in__waiting button:hover { background: #282828; color: #fff; }
+.sign-in__waiting .sign-in__consent { margin: 0; }

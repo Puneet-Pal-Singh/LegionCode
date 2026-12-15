@@ -223,4 +223,4 @@ export { harnessLabels, useCloudHarnessConnectionLoader } from "./harness/Harnes
 
 export { ControlledReasoningEffortPicker } from "./provider/ControlledReasoningEffortPicker.js";
 
-export { Welcome, CloudPending } from "./account/Welcome.js";
+export { Welcome, CloudPending, BrowserSignIn } from "./account/Welcome.js";
