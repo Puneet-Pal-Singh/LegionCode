@@ -5,10 +5,6 @@ import {
   projectTaskContext,
 } from "./TaskContextProjection.js";
 
-// A preflight allowance, not provider-measured usage. Encoding length is not
-// visual token cost; measured provider usage replaces this estimate later.
-const IMAGE_TOKEN_ALLOWANCE = 4_096;
-
 interface ProviderTranscript {
   messages: readonly CoreMessage[];
   activeTaskStartIndex?: number;
@@ -103,34 +99,6 @@ function excerptResult(result: unknown, limit: number): unknown {
   return fields;
 }
 
-export function estimateConversationTokens(
-  messages: readonly CoreMessage[],
-): number {
-  return Math.max(
-    1,
-    Math.ceil(
-      messages.reduce(
-        (total, message) => total + 16 + readMessageText(message).length,
-        0,
-      ) / 4,
-    ),
-  );
-}
-
-export function estimateAttachmentTokens(
-  messages: readonly CoreMessage[],
-): number {
-  return messages.reduce(
-    (total, message) =>
-      total +
-      (Array.isArray(message.content)
-        ? message.content.filter((part) => part.type === "image").length *
-          IMAGE_TOKEN_ALLOWANCE
-        : 0),
-    0,
-  );
-}
-
 export function summarizeConversationForCompaction(
   messages: readonly CoreMessage[],
   prompt: string,
@@ -163,28 +131,6 @@ export function summarizeConversationForCompaction(
     `${header} Active request: ${prompt} (active messages: ${projection.activeTask.length})`,
     CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
   );
-}
-
-function readMessageText(message: CoreMessage): string {
-  if (typeof message.content === "string") return message.content;
-  return message.content
-    .map((part) => {
-      switch (part.type) {
-        case "text":
-          return part.text;
-        case "image":
-          return `[Image attached${part.mimeType ? `: ${part.mimeType}` : ""}]`;
-        case "file":
-          return `[File attached: ${part.mimeType}]`;
-        case "tool-call":
-          return `Tool call ${part.toolCallId} ${part.toolName}: ${JSON.stringify(part.args)}`;
-        case "tool-result":
-          return `Tool result ${part.toolCallId} ${part.toolName}: ${JSON.stringify(part.result)}`;
-        default:
-          return "";
-      }
-    })
-    .join("\n");
 }
 
 function boundText(text: string, limit: number): string {

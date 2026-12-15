@@ -11,10 +11,7 @@ import {
   type KernelAgenticProviderOptions,
   type NativeProviderToolTracker,
 } from "../engine/KernelAgenticProvider.js";
-import {
-  createNativeContextAssembly,
-  createNativeContextCompaction,
-} from "../engine/NativeRuntimeContext.js";
+import { createNativeContextPorts } from "../engine/NativeRuntimeContext.js";
 import { getAgenticLoopMaxSteps } from "../engine/RunAgenticLoopPolicy.js";
 import { getCodingCoreToolRegistry } from "../tools/CodingToolRegistry.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
@@ -84,6 +81,7 @@ export function createLocalNativeProviderPorts(options: {
   const gateway: Pick<ILLMGateway, "generateText"> = skills ? {
     generateText: request => options.gateway.generateText({
       ...request,
+      skillPrefix: true,
       messages: [{ role: "user", content: skills }, ...request.messages],
     }),
   } : options.gateway;
@@ -102,17 +100,7 @@ export function createLocalNativeProviderPorts(options: {
   return {
     provider,
     toolTracker: provider,
-    contextAssembly: createNativeContextAssembly(
-      input,
-      provider.readContextMessages.bind(provider),
-      tools,
-      skills ? Math.ceil((skills.length + 16) / 4) : 0,
-    ),
-    contextCompaction: createNativeContextCompaction(
-      input,
-      provider.readContextMessages.bind(provider),
-      provider.readTaskContextProjection.bind(provider),
-    ),
+    ...createNativeContextPorts(input, provider, tools, { skills }),
   };
 }
 
