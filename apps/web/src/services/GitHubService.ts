@@ -7,7 +7,7 @@
 import { getBrainHttpBase } from "../lib/platform-endpoints.js";
 import {
   GitHubSessionResponseSchema,
-  type GitHubSessionResponse,
+  type GitHubSessionResponse, type SignInProvider,
 } from "@repo/shared-types";
 import type {
   RepositoryContentsResponse,
@@ -43,7 +43,7 @@ function getFetchOptions(options: RequestInit = {}): RequestInit {
 export async function getSession(): Promise<GitHubSessionResponse> {
   const response = await fetch(
     `${BRAIN_API_URL}/auth/session`,
-    getFetchOptions(),
+    getFetchOptions({ cache: "no-store", signal: AbortSignal.timeout(15000) }),
   );
 
   if (!response.ok) {
@@ -68,8 +68,15 @@ export async function getSession(): Promise<GitHubSessionResponse> {
 /**
  * Initiate GitHub OAuth flow
  */
-export function initiateGitHubLogin(): void {
-  window.location.href = `${BRAIN_API_URL}/auth/github/login`;
+export function beginSignIn(provider: SignInProvider, intent: "login" | "link" = "login"): void {
+  window.location.assign(`${BRAIN_API_URL}/auth/${provider}/${intent}`);
+}
+
+export async function removeConnection(owner: string, method: SignInProvider | "repositories") {
+  const response = await fetch(BRAIN_API_URL + "/auth/remove", getFetchOptions({
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ owner, method }),
+  }));
+  if (!response.ok) throw new Error("Could not remove connection. Refresh your account and try again.");
 }
 
 /**

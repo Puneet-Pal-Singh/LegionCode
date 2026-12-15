@@ -1,10 +1,11 @@
-import { BrowserWindow, session, type Session } from "electron";
+import { signInThroughBrowser } from "./hosted-browser-sign-in";
+import { type BrowserWindow, session, type Session } from "electron";
 import { GitHubSessionResponseSchema } from "@repo/shared-types";
-import type { HostedAccountSnapshot } from "../shared/hosted-account";
+import type { HostedAccountCommand, HostedAccountSnapshot } from "../shared/hosted-account";
 import { HostedRequestScopeSchema, type HostedRequestScope } from "../shared/hosted-request";
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
-const { brainOrigin: BRAIN, frontendOrigin: FRONTEND, partition, target } = DESKTOP_HOSTED_TARGET;
+const { brainOrigin: BRAIN, partition, target } = DESKTOP_HOSTED_TARGET;
 const MAX_SESSION_BYTES = 64 * 1024;
 
 /** The Web cookie-session owner authenticates this isolated, persistent jar. */
@@ -15,7 +16,6 @@ export class DesktopHostedAccount {
   private connection: Promise<HostedAccountSnapshot> | null = null;
   private statusRead: { generation: number; promise: Promise<HostedAccountSnapshot> } | null = null;
   private disconnection: Promise<HostedAccountSnapshot> | null = null;
-  private window: BrowserWindow | null = null;
   private readonly pending = new Set<Promise<unknown>>();
   private closing = false;
 
@@ -39,7 +39,7 @@ export class DesktopHostedAccount {
 
   currentScope(): HostedRequestScope | null {
     const { state, account, generation } = this.snapshot;
-    if (this.closing || this.disconnection || state !== "signed_in" || !account) return null;
+    if (this.closing || this.disconnection || state !== "signed_in" || !account?.cloudAccess) return null;
     return { target, accountId: account.id, generation };
   }
 
@@ -55,7 +55,7 @@ export class DesktopHostedAccount {
     const captured = Object.freeze(HostedRequestScopeSchema.parse(scope));
     const assertCurrent = () => {
       if (captured.target !== target || this.closing || this.disconnection || this.snapshot.state !== "signed_in" ||
-          captured.generation !== this.generation || captured.accountId !== this.snapshot.account?.id) {
+          captured.generation !== this.generation || !this.snapshot.account?.cloudAccess || captured.accountId !== this.snapshot.account.id) {
         throw new Error("Hosted account changed");
       }
     };
@@ -100,7 +100,7 @@ export class DesktopHostedAccount {
       const parsed = GitHubSessionResponseSchema.parse(JSON.parse(new TextDecoder().decode(body)));
       if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
       return parsed.authenticated
-        ? this.publish("signed_in", { id: parsed.user.id, login: parsed.user.login })
+        ? this.publish("signed_in", parsed.user)
         : this.publish("signed_out");
     })());
   }
@@ -124,62 +124,41 @@ export class DesktopHostedAccount {
     return promise;
   }
 
-  connect(parent: BrowserWindow, reauthorize = false): Promise<HostedAccountSnapshot> {
+  connect(parent: BrowserWindow, operationName: HostedAccountCommand["operation"]): Promise<HostedAccountSnapshot> {
     if (this.closing) return Promise.reject(new Error("Desktop is closing"));
     if (this.disconnection) return Promise.reject(new Error("Hosted sign-out is pending"));
     if (this.snapshot.state === "sign_out_failed") return Promise.reject(new Error("Retry hosted sign-out first"));
     if (this.connection) return this.connection;
     const generation = ++this.generation;
+    const owner = this.snapshot.account?.id;
     this.publish("connecting");
-    const operation = this.authorize(parent, generation, reauthorize);
+    const operation = this.authorize(parent, generation, operationName, owner);
     this.connection = operation;
     void operation.finally(() => { if (this.connection === operation) this.connection = null; }).catch(() => undefined);
     return operation;
   }
 
-  private async authorize(parent: BrowserWindow, generation: number, reauthorize: boolean): Promise<HostedAccountSnapshot> {
+  private async authorize(parent: BrowserWindow, generation: number,
+    action: HostedAccountCommand["operation"], owner?: string): Promise<HostedAccountSnapshot> {
+    const provider = action.endsWith("google") ? "google" : "github";
+    const intent = action === "reauthorize" ? "reauthorize" : action.startsWith("link-") ? "link" : "login";
     try {
-      const existing = await this.readSession(generation);
-      if (existing.state === "signed_in" && !reauthorize) return existing;
-      this.publish("connecting");
-      await new Promise<void>((resolve, reject) => {
-        const window = new BrowserWindow({
-          parent, width: 640, height: 760, show: true, title: "Sign in to LegionCode",
-          webPreferences: { session: this.session, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
+      if (action.startsWith("unlink-") || action === "remove-repositories") {
+        const response = await this.session.fetch(BRAIN + "/auth/remove", {
+          credentials: "include", method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ owner, method: action === "remove-repositories" ? "repositories" : provider }),
         });
-        this.window = window;
-        let settled = false;
-        const finish = (error?: Error) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (this.window === window) this.window = null;
-          if (!window.isDestroyed()) window.close();
-          error ? reject(error) : resolve();
-        };
-        const timer = setTimeout(() => finish(new Error("Hosted sign-in expired")), 10 * 60_000);
-        const navigate = (event: Electron.Event, raw: string) => {
-          let url: URL;
-          try { url = new URL(raw); } catch { event.preventDefault(); return; }
-          if (url.protocol !== "https:" || url.username || url.password) { event.preventDefault(); return; }
-          if (url.origin === FRONTEND && ["/", "/agents", "/agents/"].includes(url.pathname)) {
-            event.preventDefault();
-            finish();
-            return;
-          }
-          if (![BRAIN, "https://github.com"].includes(url.origin)) event.preventDefault();
-        };
-        window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-        window.webContents.on("will-navigate", navigate);
-        window.webContents.on("will-redirect", navigate);
-        window.on("closed", () => finish(new Error("Hosted sign-in was cancelled")));
-        void window.loadURL(`${BRAIN}/auth/github/login`).catch(() => finish(new Error("Hosted sign-in could not open")));
-      });
-      // A redirect is not proof of authentication. Read the same server-owned session.
+        if (!response.ok) throw new Error("Could not remove connection");
+      } else {
+        await signInThroughBrowser({ window: parent, brainOrigin: BRAIN, hostedSession: this.session, intent, provider, owner });
+      }
       return await this.readSession(generation);
     } catch {
       if (generation !== this.generation || this.closing) return this.snapshot;
-      return this.publish("signed_out");
+      const result = await this.readSession(generation).catch(() => this.publish("unavailable"));
+      if (result.state === "signed_in") throw new Error("Account update failed");
+      return result;
     }
   }
 
@@ -196,7 +175,6 @@ export class DesktopHostedAccount {
     const generation = ++this.generation;
     const account = this.snapshot.account;
     this.publish("unavailable");
-    this.window?.close();
     await this.connection;
     await Promise.allSettled([...this.pending]);
     // Revoke before erasing the jar. Failed revocation remains visible and retryable.
@@ -219,7 +197,6 @@ export class DesktopHostedAccount {
   async close(): Promise<void> {
     this.closing = true;
     ++this.generation;
-    this.window?.close();
     await this.connection;
     await this.disconnection;
     await Promise.allSettled([...this.pending]);

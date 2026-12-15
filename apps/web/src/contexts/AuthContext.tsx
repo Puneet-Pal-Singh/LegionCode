@@ -86,7 +86,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       GitHubService.initiateGitHubReauthorization();
       return;
     }
-    GitHubService.initiateGitHubLogin();
+    GitHubService.beginSignIn("github");
   }, []);
 
   const logout = useCallback(async () => {
