@@ -136,7 +136,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
                 <Icon size={16} aria-hidden /><span>{label}{id && <small>{titleOf(section)}</small>}</span>
               </button>;
             })}
-          </div> : navigation.map(({ title, items }) => <div key={title}>
+          </div> : navigation.filter(group => group.items.some(available)).map(({ title, items }) => <div key={title}>
             <p>{title}</p>
             {items.filter(available).map((section) => {
               const Icon = sections[section].icon;
@@ -153,7 +153,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
           <h2 id="settings-dialog-title"><span>Settings</span><span aria-hidden>/</span>{titleOf(active)}</h2>
           <div className="lc-settings-mobile">
             <select aria-label="Settings section" value={active} onChange={(event) => navigate(event.currentTarget.value as SettingsSection)}>
-              {navigation.map(({ title, items }) => <optgroup key={title} label={title}>
+              {navigation.filter(group => group.items.some(available)).map(({ title, items }) => <optgroup key={title} label={title}>
                 {items.filter(available).map((key) => <option key={key} value={key}>{titleOf(key)}</option>)}
               </optgroup>)}
             </select><ChevronDown size={14} />

@@ -12,7 +12,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
-import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import { DesktopHostedComposer, type DesktopHostedComposerDraft } from "./DesktopHostedComposer";
 import { DesktopHostedConversation, type DesktopHostedReviewTurn } from "./DesktopHostedConversation";
 import { DesktopHostedRightPanel } from "./DesktopHostedRightPanel";
@@ -220,6 +219,10 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   });
   const openPicker = () => {
     if (!binding || sessions.pendingCreation || sessions.mutating) return;
+    if (!snapshot?.account?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo")) {
+      setSettings("git");
+      return;
+    }
     setPickerOpen(true);
   };
   const renderWorkspaceBar = () => <ComposerWorkspaceBar scopeKey={viewKey}
@@ -279,7 +282,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           threadMutationUnavailableReason={() => !binding ? "Connect your hosted account first."
             : sessions.mutating ? "Wait for the current task change to finish." : undefined}
           pullRequestUnavailableReason="Open the task to see its pull requests."
-          onOpenSettings={() => { closeCompactSidebar(); setSettings("general"); }}
+          onOpenSettings={(section = "general") => { closeCompactSidebar(); setSettings(section); }}
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
           {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
@@ -349,7 +352,6 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                   }} />
               </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
               <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openPicker}>
-                {!binding ? <DesktopHostedAccount controls={account} /> : null}
                 <DesktopHostedComposer draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
                   configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}

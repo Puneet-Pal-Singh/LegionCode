@@ -161,7 +161,8 @@ export { readComposerPreferences, updateComposerPreferences, useComposerPreferen
 export type { ProviderSettingsPort, ProviderSettingsCredential, ProviderSettingsModel } from "./provider/ProviderSettingsPort.js";
 export { ConnectionGroup, ConnectionTabs, ConnectionSearch, connectionAction } from "./settings/ConnectionSettings.js";
 export { pullRequestDefaults } from "./settings/pullRequestDefaults.js";
-export { CloudAccount } from "./settings/CloudAccount.js";
+export { AccountProvider } from "./account/AccountProvider.js";
+export { PendingMenu } from "./account/AccountPanels.js";
 export { SettingsSwitch } from "./settings/Switch.js";
 
 export { ManageModelsDialog, type ManageModelsDialogProps } from "./provider/ManageModelsDialog.js";

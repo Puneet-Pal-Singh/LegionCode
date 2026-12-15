@@ -28,7 +28,6 @@ import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
 import { desktopWorkspaceAvailability } from "./desktop-workspace-availability";
 import { DesktopSettingsDialog } from "./DesktopSettingsDialog";
-import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { DesktopRightPanel, type OpenLocalAgent } from "./DesktopRightPanel";
 import { DesktopWorkspaceFilesMount } from "./DesktopWorkspaceFilesMount";
 import { DesktopConversation } from "./DesktopConversation";
@@ -72,10 +71,9 @@ function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: st
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
 
-export function DesktopLocalWorkspace({ active = true, onPlacementChange, hostedAccount, nativeOpenRequestId = 0 }: {
+export function DesktopLocalWorkspace({ active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
-  hostedAccount?: DesktopHostedAccountControls;
   nativeOpenRequestId?: number;
 }): React.JSX.Element {
   const lastNativeOpenRequest = useRef(0);
@@ -939,9 +937,9 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               threadError={threadError ?? (projects.status === "error" ? "The local project list could not be loaded." : null) ?? (!workspacePickerOpen ? workspaceError ?? (workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null) : null)}
               canManageWorkspace={(id) => sdkReady && !workspaceBusy && Boolean(projects.navigation?.projects.some((project) => project.workspaceId === id))}
               onRemoveWorkspace={removeProject}
-              onOpenSettings={() => {
+              onOpenSettings={(section = "general") => {
                 closeCompactSidebar();
-                setSettingsTarget("general");
+                setSettingsTarget(section);
               }}
               visible={active && sidebarOpen}
               onSelect={(threadId) => {
@@ -1241,7 +1239,6 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           open: launchAgent,
         } : undefined}
         open={active && settingsTarget !== null}
-        hostedAccount={hostedAccount}
         onBrowseWorktrees={canBrowseWorktrees && workspace && !projectChangeUnavailableReason && !projects.currentIntent.current
           ? () => {
             if (!workspaceCommand.current && !workspacePickerActive.current && !projects.currentIntent.current &&
