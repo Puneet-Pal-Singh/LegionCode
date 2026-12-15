@@ -1,3 +1,4 @@
+import { estimateRequest, reconcileUsage } from "../llm/RequestAccounting.js";
 import { RunIdSchema, TurnIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { ILLMGateway } from "../llm/types.js";
@@ -57,6 +58,11 @@ export function createProtectedProviderGateway(
           },
         );
       }
+      const estimate = estimateRequest({
+        ...request,
+        providerId: adapter.provider,
+        providerTransport: options.model.runtimeRoute?.transport ?? request.providerTransport,
+      });
       const result = await adapter.generate({
         messages: request.messages,
         system: request.system,
@@ -69,7 +75,7 @@ export function createProtectedProviderGateway(
       return normalizeProviderTextResponse({
         result: {
           text: result.content,
-          usage: result.usage,
+          usage: reconcileUsage(result.usage, estimate),
           finishReason: result.finishReason,
           toolCalls: result.toolCalls,
           transcriptParts: result.transcriptParts,
