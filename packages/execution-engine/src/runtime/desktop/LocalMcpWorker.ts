@@ -1,4 +1,4 @@
-import type { LocalTurnConfiguration } from "@repo/platform-protocol";
+import { toPublicProtocolError, type LocalTurnConfiguration, type ProtocolError } from "@repo/platform-protocol";
 import type { WorkerProtocolPort, WorkerToolResult } from "@repo/runtime-kernel";
 import { DiscoveryError, discoveryResult, discoverySchema, searchTools } from "../tools/ToolDiscovery.js";
 import { McpCallSchema, type McpCall } from "../tools/McpCallTool.js";
@@ -28,7 +28,7 @@ export function scopeMcpCatalog(catalog: McpCatalog, selection: LocalTurnConfigu
   const names = new Set<string>();
   for (const server of catalog) {
     if (names.has(server.name) || new Set(server.tools.map(t => t.name)).size !== server.tools.length)
-      return [];
+      throw new DiscoveryError("Ambiguous MCP catalog.");
     names.add(server.name);
   }
   if (!selection) return catalog;
@@ -40,6 +40,44 @@ export function scopeMcpCatalog(catalog: McpCatalog, selection: LocalTurnConfigu
   // A stale selection must never expand the catalog or resolve to another server.
   return scoped.reduce((count, server) => count + server.tools.length, 0) === selection.length ? scoped : [];
 }
+
+export function mcpCatalogFailure(reason: "mcp_catalog_unavailable" | "mcp_selection_stale") {
+  const unavailable = reason === "mcp_catalog_unavailable";
+  return toPublicProtocolError({
+    code: unavailable ? "worker_unavailable" : "policy_denied",
+    retryable: unavailable,
+    details: { reason },
+  });
+}
+
+type CatalogResult =
+  | { kind: "empty" }
+  | { kind: "failed"; failure: ProtocolError }
+  | { kind: "ready"; catalog: McpCatalog };
+
+export async function loadLocalMcpCatalog(
+  port: LocalMcpPort | undefined, run: Approval["admission"]["run"],
+  signal: AbortSignal, selection: LocalTurnConfiguration["mcpTools"],
+): Promise<CatalogResult> {
+  signal.throwIfAborted();
+  if (selection?.length === 0 || (!port && !selection)) return { kind: "empty" };
+  if (!port) return { kind: "failed", failure: mcpCatalogFailure("mcp_catalog_unavailable") };
+  const scope = localMcpScope(run);
+  try {
+    const entries = await port.catalog(scope, signal, selection);
+    signal.throwIfAborted();
+    const catalog = scopeMcpCatalog(entries, selection).filter(server => server.tools.length);
+    if (catalog.length) return { kind: "ready", catalog };
+    return selection
+      ? { kind: "failed", failure: mcpCatalogFailure("mcp_selection_stale") }
+      : { kind: "empty" };
+  } catch {
+    signal.throwIfAborted();
+    return { kind: "failed", failure: mcpCatalogFailure("mcp_catalog_unavailable") };
+  }
+}
+
+class StaleMcpSelection extends DiscoveryError {}
 
 type Approval = Parameters<typeof assertLocalToolApproved>[0];
 export class LocalMcpWorker {
@@ -60,7 +98,7 @@ export class LocalMcpWorker {
     if (!parsed.success) throw new DiscoveryError("Invalid MCP discovery request.");
     const request = parsed.data;
     const scope = localMcpScope(this.approval.admission.run);
-    const stale = new DiscoveryError("MCP tool unavailable, revoked or stale. Refresh the selection and start a new turn.");
+    const stale = new StaleMcpSelection();
     if (request.tool) {
       const { server, revision, tool } = request;
       if (!server || !revision) throw new DiscoveryError("Provide server, revision and tool from MCP search.");
@@ -123,7 +161,7 @@ export class LocalMcpWorker {
       const call = McpCallSchema.parse(input.toolCall.input);
       const server = this.catalog.find(s => s.name === call.server && s.revision === call.revision);
       if (input.toolCall.toolName !== "mcp_call" || !server?.tools.some(t => t.name === call.tool))
-        throw new DiscoveryError("MCP tool outside this turn’s selection or stale revision.");
+        throw new StaleMcpSelection();
       await assertLocalToolApproved({ ...this.approval, input, schema: McpCallSchema });
       signal.throwIfAborted();
       this.dispatched.add(id);
@@ -132,10 +170,15 @@ export class LocalMcpWorker {
       return { kind: "completed", output: { content: text } };
     } catch (error) {
       if (signal.aborted) return { kind: "cancelled", reason: "MCP call interrupted" };
+      if (error instanceof StaleMcpSelection ||
+          (input.toolCall.toolName === "tool_discover" && !(error instanceof DiscoveryError))) {
+        return {
+          kind: "failed", disposition: "recoverable",
+          failure: mcpCatalogFailure(error instanceof StaleMcpSelection ? "mcp_selection_stale" : "mcp_catalog_unavailable"),
+        };
+      }
       const message = error instanceof DiscoveryError ? error.message
-        : input.toolCall.toolName === "tool_discover"
-          ? "MCP discovery failed. Check the current server permissions and refresh the selection."
-          : "MCP call unavailable or failed. Check the approved tool and refresh the server in Settings before retrying.";
+        : "MCP call unavailable or failed. Check the approved tool and refresh the server in Settings before retrying.";
       return {
         kind: "failed", disposition: "recoverable",
         failure: { code: "command_failed", message,

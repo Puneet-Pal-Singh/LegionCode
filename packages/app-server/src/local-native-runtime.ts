@@ -1,3 +1,4 @@
+import { mcpCatalogFailure } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { contextAction, contextAdmissions } from "./local-context-history.js";
 import type { LocalSkills } from "./skills/service.js";
 import { skillContext } from "./skills/activation.js";
@@ -312,8 +313,8 @@ export function createLocalNativeRuntime(
           // A server can be disabled or a tab can navigate after the composer
           // checks its references. Never silently run a different task.
           if (configuration.mcpTools?.length && !execution?.tools["mcp_call"]) {
-            throw new RuntimeKernelError("tool_policy_denied",
-              "An attached MCP tool is unavailable. Remove it or attach it again before retrying.");
+            const failure = execution?.mcpCatalogFailure ?? mcpCatalogFailure("mcp_selection_stale");
+            throw new RuntimeKernelError("worker_failed", failure.message, failure);
           }
           const credentialReference = await readLocalNativeCredentialReference(options.persistence.turnAdmissions, admission);
           signal.throwIfAborted();
