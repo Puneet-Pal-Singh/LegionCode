@@ -130,7 +130,7 @@ function App() {
  * Separated to allow useAuth hook access within AuthProvider
  */
 function AccountGate() {
-  const { user, isLoading, sessionCheckError, refreshSession, logout } = useAuth();
+  const { user, isLoading, sessionCheckError, refreshSession, logout, deleteAccount } = useAuth();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(() => new URLSearchParams(window.location.search).get("accountError"));
   function dismissError() {
@@ -153,7 +153,7 @@ function AccountGate() {
     retry={() => { dismissError(); void refreshSession(); }}
     login={provider => { setBusy(true); beginSignIn(provider); }} />;
   return <AccountProvider key={user.id} actions={{
-    user, refresh: refreshSession, logout,
+    user, refresh: refreshSession, logout, deleteAccount,
     link: provider => beginSignIn(provider, "link"),
     remove: async method => { await removeConnection(user.id, method); await refreshSession(); },
     connectGit: initiateGitHubReauthorization,

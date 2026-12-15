@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import type { AppAccount, SignInProvider } from "@repo/shared-types";
-import type { AppServerClient } from "@legioncode/sdk";
+import type { AccountDeletionResult, AppServerClient } from "@legioncode/sdk";
 import { SignOutDialog } from "./SignOutDialog.js";
 
 export interface AccountActions {
@@ -12,6 +12,7 @@ export interface AccountActions {
   link(provider: SignInProvider): Promise<unknown> | void;
   remove(method: SignInProvider | "repositories"): Promise<unknown>;
   connectGit(): Promise<unknown> | void;
+  deleteAccount?(confirmation: "DELETE"): Promise<AccountDeletionResult>;
   logout(): Promise<unknown>;
   cloudClient(): AppServerClient;
 }

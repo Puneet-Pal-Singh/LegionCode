@@ -1,3 +1,5 @@
+import { deleteHostedAccount, type AccountDeletionResult } from "@legioncode/sdk";
+import { getBrainHttpBase } from "../lib/platform-endpoints.js";
 import { ProviderStore } from "../services/provider/ProviderStore";
 import { bindHostedAccount } from "../services/api/appServerClient";
 import React, {
@@ -19,6 +21,7 @@ interface AuthContextType {
   sessionCheckError: string | null;
   login: (reauthorize?: boolean) => void;
   logout: () => Promise<void>;
+  deleteAccount: (confirmation: "DELETE") => Promise<AccountDeletionResult>;
   refreshSession: () => Promise<void>;
 }
 
@@ -117,11 +120,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     GitHubService.beginSignIn("github");
   }, []);
 
-  const logout = useCallback(async () => {
-    await GitHubService.logout();
+  const endSession = useCallback(() => {
     channel.current?.postMessage("revalidate");
     clearAccount();
   }, [clearAccount]);
+
+  const logout = useCallback(async () => {
+    await GitHubService.logout();
+    endSession();
+  }, [endSession]);
+
+  const deleteAccount = useCallback(async (confirmation: "DELETE") => {
+    if (!user || identity.current !== user.id) return "changed" as const;
+    const result = await deleteHostedAccount(getBrainHttpBase(), fetch, user.id, confirmation);
+    if (result === "deleted") endSession();
+    return result;
+  }, [user, endSession]);
 
   const refreshSession = useCallback(async () => {
     await checkSession();
@@ -137,6 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         sessionCheckError,
         login,
         logout,
+        deleteAccount,
         refreshSession,
       }}
     >
