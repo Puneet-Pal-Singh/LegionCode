@@ -3,7 +3,7 @@ import { searchWithExa } from "../mcp/ExaWebSearch.js";
 import { selectHostedBuildTools, type HostedBuildTools } from "../tools/HostedBuildTools.js";
 import { discoveryDefinition } from "../tools/ToolDiscovery.js";
 import { webSearchDefinition } from "../tools/WebSearchTool.js";
-import type { CoreMessage, CoreTool } from "ai";
+import type { CoreMessage } from "ai";
 import {
   createNativeContextAssembly,
   createNativeContextCompaction,
@@ -147,7 +147,8 @@ type KernelWorkspaceManifest = NonNullable<
 export interface RuntimeKernelNativeRunnerInput {
   input: RunInput;
   messages: CoreMessage[];
-  tools: Record<string, CoreTool>;
+  /** Only names constrain selection. Definitions always come from the registry. */
+  tools?: Readonly<Record<string, unknown>>;
   lifecycleEvents: RuntimeLifecycleEventStore;
   hookOrchestration?: RuntimeHookOrchestrationPort;
   turnId: Turn["id"];
@@ -317,7 +318,10 @@ export class RuntimeKernelNativeRunner {
       await this.prepareMutationCapture?.();
       await this.activateBuildRun(run);
     }
-    const buildTools = input.workspace && !planMode ? selectHostedBuildTools(input.input.metadata) : undefined;
+    const requested = input.tools && Object.keys(input.tools);
+    const buildTools = input.workspace && !planMode
+      ? selectHostedBuildTools(input.input.metadata, requested)
+      : undefined;
     const runtimeTools = buildTools?.tools ?? {};
     recordTurnModeDecision(run, {
       mode: input.workspace && !planMode ? "action" : "chat",
@@ -334,7 +338,7 @@ export class RuntimeKernelNativeRunner {
           runId: this.options.runId,
           sessionId: this.options.sessionId,
           promptChars: input.input.prompt.length,
-          inputToolCount: Object.keys(input.tools).length,
+          inputToolCount: requested?.length ?? 0,
           runtimeToolCount: Object.keys(runtimeTools).length,
         },
       ),

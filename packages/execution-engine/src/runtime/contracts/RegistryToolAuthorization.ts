@@ -62,8 +62,8 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     // Check before creating any approval or consulting stored grants.
     const internal = resolved.definition.route.plugin === "internal";
     const singleUse = internal && resolved.definition.id !== "tool_discover";
-    if (this.availableToolIds.has("tool_discover") && !this.availableToolIds.has(resolved.definition.id))
-      return reject("tool_policy_denied", "Tool unavailable for this turn. Discover the requested integration first.");
+    if (input.run.mode === "auto_edit" && this.availableToolIds.size > 0 && !this.availableToolIds.has(resolved.definition.id))
+      return reject("tool_policy_denied", "Tool unavailable for this turn or not selected.");
     if (internal && (
       input.run.mode !== "auto_edit" ||
       input.run.executionCapability !== "repository" ||

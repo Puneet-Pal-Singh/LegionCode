@@ -5,7 +5,7 @@ import { webSearchDefinition } from "./WebSearchTool.js";
 
 // Per-turn only. Keep the provider and authorization views in sync while the
 // capability manifest retains the fixed upper bound for this Build.
-export function selectHostedBuildTools(metadata?: Record<string, unknown>) {
+export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[]) {
   const capabilities = [
     ...webSearchDefinition.requiredBackendCapabilities,
     ...discoveryDefinition.requiredBackendCapabilities,
@@ -18,11 +18,12 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>) {
     if (!definition || definition.permission.mode === "deny") continue;
     if (definition.sandboxClass === "network" ||
         (definition.sandboxClass === "git" && definition.permission.mode === "approval_required")) {
-      deferred.set(id, tool);
+      if (!requested || requested.includes(id)) deferred.set(id, tool);
     } else {
       tools[id] = tool;
     }
   }
+  if (!deferred.size) delete tools[discoveryDefinition.id];
   const available = new Set(Object.keys(tools));
   let selected: string | undefined;
   return {
