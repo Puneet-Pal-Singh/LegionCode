@@ -51,6 +51,30 @@ closed. Production uses `legioncode-artifacts`, production KV/Hyperdrive, and
 its existing container identity until a separately verified production
 container cutover. Dev has no scheduled cron trigger.
 
+<Callout variant="warning" title="The Sandbox SDK 1.0 cutover is one-way">
+  Deploying the secure runner switches the existing Sandbox class to Durable
+  Object scheduling. Rolling the Worker back cannot restore 0.x scheduling.
+  Old commands stop and files in running containers do not move. Follow
+  [Cloudflare’s migration guide](https://developers.cloudflare.com/sandbox/sdk/migrate/),
+  including the 0.12.14 prerequisite. Rehearse in dev, pause new runs, finish
+  active tasks and save required changes before switching production. Use a
+  full deployment and keep a working 1.x build available for recovery.
+</Callout>
+
+Run the secure runner’s Wrangler commands with Node.js 22.19 or newer and
+Docker running. Keep the SDK and Dockerfile shim versions identical. Local
+overrides need the tracked sandbox image, Durable Object bindings, migrations
+and `SANDBOX_MAX_INSTANCES` value. The secure runner limits active containers
+to three in dev and six in production. Check `pnpm gate:cloudflare-capacity`
+and `pnpm gate:cloudflare-dev-isolation` before promoting a build.
+
+Run `pnpm gate:secure-container-image` to build and check the Linux image.
+The image includes the pinned Rust packages in compressed form. The first
+Rust compilation or `rustdoc` invocation unpacks them locally under
+`/opt/legioncode/rust`. Reserve at least 360 MiB of writable space for that
+step. Later commands reuse the compiler offline. A `rustc --version` check
+returns the version recorded during the image build without unpacking Rust.
+
 From the repository root, the deploy entrypoints are:
 
 ```bash

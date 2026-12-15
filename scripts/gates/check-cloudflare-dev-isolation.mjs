@@ -1,4 +1,7 @@
-import { readJsonc } from "../local-dev/local-wrangler-config.mjs";
+import {
+  readJsonc,
+  sandboxCapacity,
+} from "../local-dev/local-wrangler-config.mjs";
 
 const root = new URL("../../", import.meta.url);
 const paths = {
@@ -126,7 +129,7 @@ export function validateCloudflareDevIsolation() {
   const devAdmission = Number(
     devBrain.vars?.CLOUDFLARE_SANDBOX_MAX_CONCURRENT_RUNS,
   );
-  const devCapacity = Number(devApi.containers?.[0]?.max_instances);
+  const devCapacity = sandboxCapacity(devApi);
   if (!Number.isInteger(devAdmission) || devAdmission <= 0) {
     errors.push("dev sandbox admission must be a positive integer");
   }
