@@ -1,5 +1,5 @@
 import type { LocalPersistence } from "@repo/event-store/local";
-import { buildThreadTitlePreview, projectThreadEvents } from "@repo/persistence";
+import { buildThreadTitlePreview, projectThreadEvents } from "@repo/persistence/local";
 import { LocalThreadPinService } from "./local-thread-pins.js";
 import { LocalThreadActivityConflictError } from "./local-thread-activity-error.js";
 import { LocalThreadGeneratedTitleMetadata } from "./local-thread-generated-titles.js";
