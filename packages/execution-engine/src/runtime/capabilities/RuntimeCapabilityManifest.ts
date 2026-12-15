@@ -1,3 +1,4 @@
+import { discoveryDefinition } from "../tools/ToolDiscovery.js";
 import { z } from "zod";
 import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import {
@@ -257,9 +258,10 @@ function buildToolCapabilities(
   const allowedIds = input.availableToolIds
     ? new Set(input.availableToolIds)
     : null;
-  const definitions = getCodingToolDefinitions(
-    allowedIds?.has(webSearchDefinition.id) ? webSearchDefinition.requiredBackendCapabilities : [],
-  );
+  const definitions = getCodingToolDefinitions([
+    ...(allowedIds?.has(webSearchDefinition.id) ? webSearchDefinition.requiredBackendCapabilities : []),
+    ...(allowedIds?.has(discoveryDefinition.id) ? discoveryDefinition.requiredBackendCapabilities : []),
+  ]);
   return definitions
     .filter((definition) => !allowedIds || allowedIds.has(definition.id))
     .map(buildToolCapability);

@@ -1,5 +1,7 @@
 import { readPreExecutionRejection } from "../tools/PreExecutionRejection.js";
 import { searchWithExa } from "../mcp/ExaWebSearch.js";
+import { selectHostedBuildTools, type HostedBuildTools } from "../tools/HostedBuildTools.js";
+import { discoveryDefinition } from "../tools/ToolDiscovery.js";
 import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
@@ -46,8 +48,6 @@ import {
 } from "@repo/shared-types";
 import { BaseAgent } from "../agents/BaseAgent.js";
 import {
-  enforceCodingToolFloor,
-  getCodingCoreToolRegistry,
   isCodingToolId,
 } from "../tools/CodingToolRegistry.js";
 import type {
@@ -317,11 +317,8 @@ export class RuntimeKernelNativeRunner {
       await this.prepareMutationCapture?.();
       await this.activateBuildRun(run);
     }
-    const runtimeTools = input.workspace && !planMode ? enforceCodingToolFloor(
-      { ...getCodingCoreToolRegistry(webSearchDefinition.requiredBackendCapabilities), ...input.tools },
-      input.input.metadata,
-      webSearchDefinition.requiredBackendCapabilities,
-    ) : {};
+    const buildTools = input.workspace && !planMode ? selectHostedBuildTools(input.input.metadata) : undefined;
+    const runtimeTools = buildTools?.tools ?? {};
     recordTurnModeDecision(run, {
       mode: input.workspace && !planMode ? "action" : "chat",
       source: "runtime-kernel",
@@ -391,8 +388,8 @@ export class RuntimeKernelNativeRunner {
     const worker: WorkerProtocolPort = planMode
       ? { executionCapability: "read_only", awaitQuiescence: async () => true,
           executeTool: async () => failed("policy_denied", "Plan mode does not execute repository tools.", false, "terminal") }
-      : protocol.manifest && agenticProvider
-      ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, agenticProvider, runtimeTools, input.input)
+      : protocol.manifest && agenticProvider && buildTools
+      ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, agenticProvider, buildTools, input.input)
       : { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", "Select a project before using repository tools.", false, "terminal"), awaitQuiescence: async () => true };
     const kernel = new RuntimeKernel({
       lifecycleEvents: input.lifecycleEvents,
@@ -432,7 +429,7 @@ export class RuntimeKernelNativeRunner {
         this.options.userId
           ? toProtocolId("usr", this.options.userId)
           : undefined,
-        new Set(Object.keys(runtimeTools)),
+        buildTools?.available,
       ),
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,
@@ -882,16 +879,16 @@ export class RuntimeKernelNativeRunner {
     return current?.status === "CANCELLED";
   }
 
-  private createRepositoryWorker(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, provider: KernelAgenticProvider, runtimeTools: Record<string, CoreTool>, input: RunInput): KernelToolWorker {
+  private createRepositoryWorker(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, provider: KernelAgenticProvider, buildTools: HostedBuildTools, input: RunInput): KernelToolWorker {
     const capabilityManifest = createCloudSandboxRunCapabilityManifest({
       runId: manifest.runId, workspaceRoot: manifest.filesystemRoot,
-      artifactRoot: `${manifest.filesystemRoot}/artifacts`, availableToolIds: Object.keys(runtimeTools),
+      artifactRoot: `${manifest.filesystemRoot}/artifacts`, availableToolIds: buildTools.manifestIds,
       providerId: input.providerId, modelId: input.runtimeModelId ?? input.modelId,
     });
     return new KernelToolWorker({
       runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
       toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
-        webSearch: searchWithExa,
+        webSearch: searchWithExa, buildTools,
         scope: new RuntimeWorkspaceScope({ runId: manifest.runId, threadId: turn.threadId, turnId: turn.id,
           runAttemptId, workspaceId: manifest.workspaceId, root: manifest.filesystemRoot }),
       }),
@@ -1042,7 +1039,7 @@ class KernelToolWorker implements WorkerProtocolPort {
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,
-          toolInput: toolName === webSearchDefinition.id ? input.toolCall.input : {
+          toolInput: toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },
