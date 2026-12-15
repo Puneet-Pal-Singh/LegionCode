@@ -107,7 +107,7 @@ function createRouter(): Router {
   router.add(/^\/auth\/logout$/, AuthController.handleLogout, "POST");
   router.add(/^\/auth\/desktop\/start$/, DesktopBrowserController.start);
   router.add(/^\/auth\/desktop\/confirm$/, DesktopBrowserController.confirm);
-  router.add(/^\/auth\/desktop\/github$/, DesktopBrowserController.switchAccount, "POST");
+  router.add(/^\/auth\/desktop\/cancel$/, DesktopBrowserController.cancel, "POST");
   router.add(/^\/auth\/desktop\/approve$/, DesktopBrowserController.approve, "POST");
   router.add(/^\/auth\/desktop\/redeem$/, DesktopBrowserController.redeem, "POST");
 

@@ -6,7 +6,6 @@ import {
   changeIdentity, createExpiredSessionCookie, createSessionCookie, getAuthenticatedUserSession,
   isSessionStoreUnavailableError, revokeAuthenticatedSession, signIn,
 } from "../services/AuthService";
-import { readCommitIdentityStateForUser } from "../services/git/GitCommitIdentityService";
 import { errorResponse, jsonResponse } from "../http/response";
 import { getCorsHeaders } from "../lib/cors";
 import { getPrivateAlphaWaitlistUrl } from "../services/auth/PrivateAlphaAccessPolicy";
@@ -208,10 +207,6 @@ export class AuthController {
         return jsonResponse(request, env, { authenticated: false });
       }
 
-      const commitIdentity = authenticatedSession.session.encryptedToken && await readCommitIdentityStateForUser(
-        env,
-        authenticatedSession,
-      );
       const { session } = authenticatedSession;
 
       return jsonResponse(request, env, {
@@ -226,7 +221,6 @@ export class AuthController {
           email: session.email,
           name: session.name ?? null,
           githubScopes: session.githubScopes ?? [],
-          commitIdentity,
         },
       }, { customHeaders: { "Cache-Control": "no-store" } });
     } catch (error) {
