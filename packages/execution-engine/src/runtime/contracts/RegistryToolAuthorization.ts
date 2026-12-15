@@ -25,6 +25,7 @@ import {
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
+import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import { MCP_CALL_SIZE_HINT } from "../tools/McpCallTool.js";
 import type { RiskyActionCategory } from "@repo/shared-types";
 import { WEB_SEARCH_ENDPOINT } from "../tools/WebSearchTool.js";
@@ -57,6 +58,13 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     const resolved = resolveRegisteredToolCall(input.toolCall);
     if (resolved.status === "rejected") {
       return resolved;
+    }
+    if (input.run.mode === "plan" && (
+      !isPlanInspectionTool(resolved.definition.id) ||
+      resolved.definition.sandboxClass !== "read" ||
+      !this.availableToolIds.has(resolved.definition.id)
+    )) {
+      return reject("tool_policy_denied", "Plan can only inspect the selected workspace.");
     }
     // Registration alone does not mean this turn has the integration.
     // Check before creating any approval or consulting stored grants.

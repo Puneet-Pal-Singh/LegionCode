@@ -41,6 +41,7 @@ export function createLocalNativeProviderPorts(options: {
   RuntimeKernelDependencies,
   "provider" | "contextAssembly" | "contextCompaction"
 > & {
+  readonly availableToolIds: readonly string[];
   readonly toolTracker: NativeProviderToolTracker;
 } {
   const { admission } = options;
@@ -101,6 +102,7 @@ export function createLocalNativeProviderPorts(options: {
   });
   return {
     provider,
+    availableToolIds: Object.keys(tools),
     toolTracker: provider,
     contextAssembly: createNativeContextAssembly(
       input,

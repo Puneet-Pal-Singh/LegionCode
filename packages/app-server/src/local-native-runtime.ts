@@ -379,7 +379,7 @@ export function createLocalNativeRuntime(
             execution,
           });
           // The provider has verified these tools against the captured backend.
-          for (const id of Object.keys(execution?.tools ?? {})) availableToolIds.add(id);
+          for (const id of execution ? Object.keys(execution.tools) : provider.availableToolIds) availableToolIds.add(id);
           let hooks: ReturnType<typeof createLocalBuildHooks> | undefined;
           if (execution && admission.run.mode === "auto_edit" && !("folderAnchor" in bound)) {
             hookTarget = await options.connectBuildHooks?.(bound) ?? null;
