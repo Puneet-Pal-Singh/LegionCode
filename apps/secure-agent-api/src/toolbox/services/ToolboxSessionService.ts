@@ -35,9 +35,9 @@ export class ToolboxSessionService {
 
     const startedAt = Date.now();
     try {
-      const command = buildShellCommand(request);
       const result = await runWithTimeout(
-        this.adapter.execute(command, {
+        this.adapter.execute([request.command, ...(request.args ?? [])], {
+          timeoutMs: request.timeoutMs,
           cwd: request.cwd,
           env: request.env,
           borrowedLease: request.borrowedLease,
@@ -118,16 +118,6 @@ export class ToolboxSessionService {
 
 function createSessionId(request: ToolboxSessionRequest): string {
   return `${request.runId}:${request.callId}:${request.toolName}:${crypto.randomUUID()}`;
-}
-
-function buildShellCommand(request: ToolboxSessionRequest): string {
-  const escapedCommand = escapeShellArg(request.command);
-  const escapedArgs = (request.args ?? []).map((arg) => escapeShellArg(arg));
-  return [escapedCommand, ...escapedArgs].join(" ");
-}
-
-function escapeShellArg(value: string): string {
-  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
 }
 
 async function runWithTimeout<T>(
