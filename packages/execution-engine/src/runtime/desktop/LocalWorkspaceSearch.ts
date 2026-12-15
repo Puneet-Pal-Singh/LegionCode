@@ -7,6 +7,7 @@ import {
   isReservedNativeWorkspacePath,
   NativeFilesystemError,
 } from "./NativeFilesystemBridge.js";
+import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { formatLocalDirectory } from "./LocalDirectoryOutput.js";
 
 type Directory = Parameters<typeof formatLocalDirectory>[0];
@@ -114,7 +115,7 @@ export async function searchLocalWorkspace(
         if (pending.length < 256) pending.push(entry.path);
         else truncated = true;
       }
-      if (entry.kind !== "file" || /\.(pem|key|p12|pfx)$/i.test(entry.name))
+      if (entry.kind !== "file" || isPrivatePlanPath(entry.name))
         continue;
       const relative =
         root === "." ? entry.path : entry.path.slice(root.length + 1);

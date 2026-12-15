@@ -25,6 +25,7 @@ import {
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
+import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import { MCP_CALL_SIZE_HINT } from "../tools/McpCallTool.js";
 import type { RiskyActionCategory } from "@repo/shared-types";
@@ -61,6 +62,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     }
     if (input.run.mode === "plan" && (
       !isPlanInspectionTool(resolved.definition.id) ||
+      isPrivatePlanPath(resolved.toolCall.input.path) ||
       resolved.definition.sandboxClass !== "read" ||
       !this.availableToolIds.has(resolved.definition.id)
     )) {
