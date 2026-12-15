@@ -14,7 +14,8 @@ export async function deleteHostedAccount(
   });
   if (response.status === 409) return "active";
   if (response.status === 401) return "changed";
-  if (!response.ok || (await response.json())?.deleted !== true) {
+  const payload: unknown = response.ok ? await response.json() : null;
+  if (!payload || typeof payload !== "object" || !("deleted" in payload) || payload.deleted !== true) {
     throw new Error("Account deletion was not confirmed");
   }
   return "deleted";
