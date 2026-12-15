@@ -125,6 +125,9 @@ export class RuntimeKernel {
   constructor(private readonly dependencies: RuntimeKernelDependencies) {
     this.workspaces = dependencies.workspaceManifests ? new WorkspaceCoordinator(dependencies.workspaceManifests) : null;
     this.maxToolCalls = dependencies.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS;
+    if (!Number.isSafeInteger(this.maxToolCalls) || this.maxToolCalls < 0) {
+      throw new RangeError("maxToolCalls must be a non-negative safe integer");
+    }
     this.clock = dependencies.clock ?? systemClock;
     if (dependencies.signal) {
       if (dependencies.signal.aborted) {
@@ -662,6 +665,7 @@ export class RuntimeKernel {
   ): Promise<
     Omit<StartTurnResult, "workspace"> & { finalItemId: ProviderStepItemId }
   > {
+    const dispatched = new Set<string>();
     const toolResults: ToolResult[] = [];
     for (
       let toolCallCount = 0;
@@ -795,6 +799,10 @@ export class RuntimeKernel {
           `Turn ${turn.id} exceeded ${this.maxToolCalls} tool calls`,
         );
       }
+      if (dispatched.has(step.content.toolCallId)) {
+        throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
+      }
+      dispatched.add(step.content.toolCallId);
       if (step.commentary) {
         const lifecycle = this.lifecycles.get(turn.id);
         if (!lifecycle) {
