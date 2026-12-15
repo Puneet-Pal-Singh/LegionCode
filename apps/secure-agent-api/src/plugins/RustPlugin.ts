@@ -1,4 +1,4 @@
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, PluginExecutionContext, PluginResult, LogCallback } from "../interfaces/types";
 import { RustTool } from "../schemas/rust";
 import { runSafeCommand } from "./security/SafeCommand";
