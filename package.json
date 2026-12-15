@@ -39,7 +39,6 @@
   },
   "pnpm": {
     "patchedDependencies": {
-      "@cloudflare/sandbox@0.12.3": "patches/@cloudflare__sandbox@0.12.3.patch",
       "@pierre/trees@1.1.1": "patches/@pierre__trees@1.1.1.patch"
     }
   }
