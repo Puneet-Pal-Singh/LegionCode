@@ -10,7 +10,8 @@ export const HostedAccountCommandSchema = z.object({
 }).strict();
 export const HostedAccountSnapshotSchema = z.object({
   target: HostedTargetSchema,
-  state: z.enum(["signed_out", "connecting", "signed_in", "unavailable", "sign_out_failed"]),
+  pendingOpen: z.boolean().optional(),
+  state: z.enum(["signed_out", "connecting", "signed_in", "offline", "unavailable", "sign_out_failed"]),
   generation: z.number().int().nonnegative(),
   account: GitHubUserSchema.optional(),
 }).strict();

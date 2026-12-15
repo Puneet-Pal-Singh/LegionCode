@@ -1,3 +1,5 @@
+import { profileDirectory, selectProfile, type LocalProfile } from "./account-profile";
+import type { HostedAccountSnapshot } from "../shared/hosted-account";
 import { ServerStore } from "./mcp/store";
 import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
@@ -82,6 +84,11 @@ if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
 const codexSignInReads = new Map<string, ReturnType<typeof readLocalCodexSignIn>>();
 let workspaceGrantTail = Promise.resolve();
+let activeProfile: LocalProfile | undefined;
+let activeRenderer: number | undefined;
+let openingProfile: Promise<HostedAccountSnapshot> | undefined;
+let pendingFolder: string | undefined;
+let pendingOpen = false;
 let hostedAccount: DesktopHostedAccount | null = null;
 let hostedAppServer: DesktopHostedAppServer | null = null;
 const mcp = new ServerStore();
@@ -147,7 +154,20 @@ async function refreshLocalRuntimeAfterStop(): Promise<void> {
   });
 }
 
-app.on("second-instance", () => {
+function requestFolder(path?: string) {
+  pendingOpen = true;
+  pendingFolder = path;
+  const owner = BrowserWindow.getAllWindows().find(win => win.webContents.id === activeRenderer);
+  owner?.webContents.send(WORKSPACE_OPEN_REQUESTED_CHANNEL);
+}
+
+app.on("open-file", (event, path) => {
+  event.preventDefault();
+  requestFolder(path);
+});
+app.on("second-instance", (_event, argv) => {
+  const path = argv.slice(app.isPackaged ? 1 : 2).find(value => value.startsWith("/"));
+  if (path) requestFolder(path);
   if (!isPrimaryInstance || isQuitting || shutdownPromise) return;
   const window = BrowserWindow.getAllWindows().find(
     (candidate) => !candidate.isDestroyed() && !candidate.webContents.isDestroyed(),
@@ -198,6 +218,9 @@ function handleNativeInvoke<T>(
 ): void {
   ipcMain.handle(channel, (event, ...args: unknown[]) => {
     assertTrustedDesktopFrame(event);
+    if (channel !== HOSTED_ACCOUNT_CHANNEL && channel !== BUILD_INFO_CHANNEL && event.sender.id !== activeRenderer) {
+      throw new Error("Sign in before opening a workspace");
+    }
     return handler(event, ...args);
   });
 }
@@ -257,11 +280,37 @@ handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
 handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
   const command = HostedAccountCommandSchema.parse(value);
   if (!hostedAccount || isQuitting || shutdownPromise) throw new Error("Hosted account is unavailable");
-  if (command.operation === "status") return hostedAccount.status();
-  if (command.operation === "disconnect") return hostedAccount.disconnect();
   const parent = BrowserWindow.fromWebContents(event.sender);
   if (!parent) throw new Error("Desktop window is unavailable");
-  return hostedAccount.connect(parent, command.operation);
+  if (openingProfile) return openingProfile;
+  const controller = hostedAccount;
+  const operation = async (): Promise<HostedAccountSnapshot> => {
+    const result = command.operation === "status" ? await controller.status()
+      : command.operation === "disconnect" ? await controller.disconnect()
+      : await controller.connect(parent, command.operation);
+    const account = result.state === "signed_in" || result.state === "offline" ? result.account : undefined;
+    if (result.state === "sign_out_failed") return result;
+    if (activeProfile && account?.id !== activeProfile.owner) {
+      // Terminate all old native handles and renderer state before another account can enter.
+      activeRenderer = undefined;
+      parent.hide();
+      app.relaunch();
+      app.quit();
+      return { target: result.target, generation: result.generation, state: "signed_out" };
+    }
+    if (!account || activeProfile) return { ...result, pendingOpen };
+    const profile = await selectProfile(parent, account);
+    if (!profile) return controller.disconnect();
+    if (parent.isDestroyed() || isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+    await startLocalProfile(controller);
+    activeProfile = profile;
+    installMenu();
+    createWindow(profile);
+    parent.destroy();
+    return { target: result.target, generation: result.generation, state: "connecting" };
+  };
+  openingProfile = operation().finally(() => { openingProfile = undefined; });
+  return openingProfile;
 });
 handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
   if (nativeHostSetup?.running) throw new Error("Local execution setup is still running");
@@ -278,7 +327,14 @@ handleNativeInvoke(WORKSPACE_OPEN_FILE_CHANNEL, async (event, value) => {
 });
 handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
   const requestGeneration = environmentGeneration;
-  const result = await dialog.showOpenDialog({
+  const requested = pendingFolder;
+  pendingFolder = undefined;
+  pendingOpen = false;
+  const result = requested && statSync(requested).isDirectory()
+    ? { canceled: (await dialog.showMessageBox({
+        message: "Open this folder in LegionCode?", detail: requested, buttons: ["Open", "Cancel"], cancelId: 1,
+      })).response !== 0, filePaths: [requested] }
+    : await dialog.showOpenDialog({
     properties: ["openDirectory"],
     title: "Choose a local Git workspace",
   });
@@ -332,7 +388,7 @@ function readVerifiedCodexSignIn() {
   const key = JSON.stringify([binary, profileHome]);
   const pending = codexSignInReads.get(key);
   if (pending) return pending;
-  const read = readLocalCodexSignIn(app.getPath("home"), app.getPath("userData"), binary, profileHome)
+  const read = readLocalCodexSignIn(app.getPath("home"), profileDirectory(), binary, profileHome)
     .finally(() => codexSignInReads.delete(key));
   codexSignInReads.set(key, read);
   return read;
@@ -404,7 +460,7 @@ handleNativeInvoke(CODEX_RUNTIME_PREPARE_CHANNEL, async (event) => {
   if (!codexPreparation) {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]);
-    const result = prepareLocalCodexRuntime(app.getPath("userData"), signal)
+    const result = prepareLocalCodexRuntime(profileDirectory(), signal)
       .finally(() => { codexPreparation = null; });
     codexPreparation = { controller, result };
   }
@@ -488,8 +544,11 @@ handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
   }
 });
 
-function createWindow(): void {
-  const window = new BrowserWindow(createWindowOptions(preloadPath));
+function createWindow(profile?: LocalProfile): void {
+  const options = createWindowOptions(preloadPath);
+  const partition = profile ? profile.partition : "welcome";
+  const window = new BrowserWindow({ ...options, webPreferences: { ...options.webPreferences, partition } });
+  if (profile) activeRenderer = window.webContents.id;
   const webContents = window.webContents;
   const developmentUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
   let rendererUrl: string;
@@ -511,6 +570,14 @@ function createWindow(): void {
 
   expectedRendererUrls.set(webContents.id, rendererUrl);
   webContents.setWindowOpenHandler(({ url, postBody }) => {
+    if (!postBody && webContents.getURL() === rendererUrl && [
+      "https://legioncode.dev/terms/", "https://legioncode.dev/privacy/", "https://legioncode.dev/docs/",
+      "https://legioncode.dev/cloud/?access=pending", "https://github.com/Puneet-Pal-Singh/LegionCode/issues",
+      "https://github.com/Puneet-Pal-Singh/LegionCode/releases",
+    ].includes(url)) {
+      void shell.openExternal(url);
+      return { action: "deny" };
+    }
     const scope = verifiedPullRequestLinks.get(webContents.id)?.get(url);
     const account = hostedAccount;
     if (scope && account && !postBody && !isQuitting && !shutdownPromise &&
@@ -564,14 +631,26 @@ handleNativeInvoke(BUILD_INFO_CHANNEL, async () => ({
   machineName: await machineName,
 }));
 
-desktopStartup = app.whenReady().then(async () => {
-  if (!isPrimaryInstance) return;
-  hostedAccount = new DesktopHostedAccount();
-  hostedAppServer = new DesktopHostedAppServer(hostedAccount);
+function installMenu() {
+  installDesktopApplicationMenu(() => {
+    const window = BrowserWindow.getFocusedWindow();
+    if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
+    const expectedRendererUrl = expectedRendererUrls.get(window.webContents.id);
+    if (!expectedRendererUrl || window.webContents.getURL() !== expectedRendererUrl) return;
+    requestFolder();
+  }, nativeHostSetup ? () => {
+    void nativeHostSetup?.run().catch((error: unknown) => {
+      if (!isQuitting && !shutdownPromise) dialog.showErrorBox("Local execution setup incomplete",
+        error instanceof Error ? error.message : "Local execution setup could not complete.");
+    });
+  } : undefined);
+}
+
+async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
   localPublication = new LocalPublicationController(
-    app.getPath("userData"), localAppServer, new LocalPublicationCredentials(hostedAccount),
+    profileDirectory(), localAppServer, new LocalPublicationCredentials(hostedAccount),
   );
-  providerCredentialStore = new DesktopProviderCredentialStore(app.getPath("userData"));
+  providerCredentialStore = new DesktopProviderCredentialStore(profileDirectory());
   const appData = realpathSync(app.getPath("appData"));
   let nativeWriterFenceDirectory: string | undefined;
   if (process.platform === "darwin") {
@@ -625,22 +704,19 @@ desktopStartup = app.whenReady().then(async () => {
       refreshLocalRuntime: restartLocalRuntime,
     });
   }
-  createWindow();
-  installDesktopApplicationMenu(() => {
-    const window = BrowserWindow.getFocusedWindow();
-    if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
-    const expectedRendererUrl = expectedRendererUrls.get(window.webContents.id);
-    if (!expectedRendererUrl || window.webContents.getURL() !== expectedRendererUrl) return;
-    window.webContents.send(WORKSPACE_OPEN_REQUESTED_CHANNEL);
-  }, nativeHostSetup ? () => {
-    void nativeHostSetup?.run().catch((error: unknown) => {
-      if (!isQuitting && !shutdownPromise) dialog.showErrorBox("Local execution setup incomplete",
-        error instanceof Error ? error.message : "Local execution setup could not complete.");
-    });
-  } : undefined);
   const hostConfiguration = await resolveLocalHostConfiguration();
   if (isQuitting || shutdownPromise) return;
-  await localAppServer.start(app.getVersion(), app.getPath("userData"), hostConfiguration);
+  await localAppServer.start(app.getVersion(), profileDirectory(), hostConfiguration);
+}
+
+desktopStartup = app.whenReady().then(async () => {
+  if (!isPrimaryInstance) return;
+  hostedAccount = new DesktopHostedAccount();
+  hostedAppServer = new DesktopHostedAppServer(hostedAccount);
+  const folder = process.argv.slice(app.isPackaged ? 1 : 2).find(value => value.startsWith("/"));
+  if (folder && !pendingOpen) requestFolder(folder);
+  createWindow();
+  installMenu();
   // Older installs can exceed the new budget. Trim only disposable Chromium
   // caches, off the launch path. Cookies and browser storage stay intact.
   const rendererSession = session.defaultSession;

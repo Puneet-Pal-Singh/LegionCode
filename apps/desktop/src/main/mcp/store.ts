@@ -1,4 +1,5 @@
-import { app, safeStorage } from "electron";
+import { profileDirectory } from "../account-profile";
+import { safeStorage } from "electron";
 import { readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { getDesktopProtectedProfilePath, prepareDesktopPrivateDirectory } from "../desktop-private-profile";
@@ -55,7 +56,7 @@ export class ServerStore {
   private entries?: Server[];
   private readonly active = new Map<string,AbortController>();
   private get file() {
-    return join(getDesktopProtectedProfilePath(app.getPath("userData")), "mcp.enc");
+    return join(getDesktopProtectedProfilePath(profileDirectory()), "mcp.enc");
   }
   private get list() {
     if (!this.entries) {
@@ -77,7 +78,7 @@ export class ServerStore {
     if (JSON.stringify(catalog).length > 96000)
       throw new McpProblem("The enabled catalog is too large. Select fewer tools or disable another server.");
     const encrypted = safeStorage.encryptString(JSON.stringify(checked));
-    prepareDesktopPrivateDirectory(getDesktopProtectedProfilePath(app.getPath("userData")));
+    prepareDesktopPrivateDirectory(getDesktopProtectedProfilePath(profileDirectory()));
     const temporary = this.file + "." + crypto.randomUUID();
     writeFileSync(temporary, encrypted, { mode: 0o600, flag: "wx" });
     renameSync(temporary, this.file);

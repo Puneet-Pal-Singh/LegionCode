@@ -52,7 +52,17 @@ export function useDesktopHostedAccount(): DesktopHostedAccountControls {
   useEffect(() => {
     mounted.current = true;
     void refresh();
-    return () => { mounted.current = false; revision.current += 1; };
+    const revalidate = () => { if (!command.current) void refresh(); };
+    window.addEventListener("online", revalidate);
+    window.addEventListener("offline", revalidate);
+    const timer = window.setInterval(revalidate, 120000);
+    return () => {
+      mounted.current = false;
+      revision.current += 1;
+      window.removeEventListener("online", revalidate);
+      window.removeEventListener("offline", revalidate);
+      window.clearInterval(timer);
+    };
   }, [refresh]);
   return { snapshot, busy, error, refresh, perform };
 }
