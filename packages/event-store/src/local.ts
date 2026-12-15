@@ -44,6 +44,7 @@ import {
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
+import { withLiveLifecycleReads } from "./live-lifecycle-store.js";
 import { LifecycleReplayPage } from "./lifecycle-replay-page.js";
 import { createLocalTurnArtifactStore, validateLocalTurnArtifacts } from "./local-turn-artifacts.js";
 import type {
@@ -329,11 +330,11 @@ export class LocalPersistence {
       replay: async (input) => this.replayPlatform(input),
       listAll: async (threadId) => this.listAllPlatform(threadId),
     };
-    this.lifecycleEvents = {
+    this.lifecycleEvents = withLiveLifecycleReads({
       append: async (event) => this.appendLifecycle(event),
       appendBatch: async (events) => this.appendLifecycleBatch(events),
       replay: async (input) => this.replayLifecycle(input),
-    };
+    });
     this.workspaceGrants = {
       read: async (workspaceId) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).read(workspaceId)),
       list: async () => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).list()),
