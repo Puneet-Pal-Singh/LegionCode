@@ -6,7 +6,6 @@ import type { OpenLocalAgent } from "./DesktopRightPanel";
 import { TerminalHandoff } from "./TerminalHandoff";
 import type { LocalAgentTab } from "./useDesktopSidebarTabs";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
-import "@xterm/xterm/css/xterm.css";
 import { TERMINAL_CHUNK_SIZE } from "../../shared/desktop-terminal";
 
 type TerminalWorkspace = Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">;
