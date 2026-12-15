@@ -4,10 +4,13 @@ import { z } from "zod";
 export const MCP_CALL_LIMIT = 1600;
 export const MCP_CALL_SIZE_HINT = `Keep the entire MCP call (server, revision, tool and arguments) within ${MCP_CALL_LIMIT} JSON characters. Shorten the input before retrying.`;
 
-export const McpCallSchema = z.object({
+export const McpTargetSchema = z.object({
   server: z.string().regex(/^[\w.-]{1,80}$/),
-  revision: z.string().uuid(),
   tool: z.string().regex(/^[\w.-]{1,128}$/),
+});
+
+export const McpCallSchema = McpTargetSchema.extend({
+  revision: z.string().uuid(),
   arguments: z.record(z.unknown()),
 }).strict().refine(input => JSON.stringify(input).length <= MCP_CALL_LIMIT, MCP_CALL_SIZE_HINT);
 export type McpCall = z.infer<typeof McpCallSchema>;

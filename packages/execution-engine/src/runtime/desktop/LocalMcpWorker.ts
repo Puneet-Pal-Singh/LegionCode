@@ -56,7 +56,9 @@ export class LocalMcpWorker {
   ) {}
 
   private async discover(input: unknown, signal: AbortSignal) {
-    const request = discoverySchema.parse(input);
+    const parsed = discoverySchema.safeParse(input);
+    if (!parsed.success) throw new DiscoveryError("Invalid MCP discovery request.");
+    const request = parsed.data;
     const scope = localMcpScope(this.approval.admission.run);
     const stale = new DiscoveryError("MCP tool unavailable, revoked or stale. Refresh the selection and start a new turn.");
     if (request.tool) {
@@ -130,9 +132,13 @@ export class LocalMcpWorker {
       return { kind: "completed", output: { content: text } };
     } catch (error) {
       if (signal.aborted) return { kind: "cancelled", reason: "MCP call interrupted" };
+      const message = error instanceof DiscoveryError ? error.message
+        : input.toolCall.toolName === "tool_discover"
+          ? "MCP discovery failed. Check the current server permissions and refresh the selection."
+          : "MCP call unavailable or failed. Check the approved tool and refresh the server in Settings before retrying.";
       return {
         kind: "failed", disposition: "recoverable",
-        failure: { code: "command_failed", message: error instanceof DiscoveryError ? error.message : "MCP call unavailable or failed. Check the approved tool and refresh the server in Settings before retrying.",
+        failure: { code: "command_failed", message,
           retryable: false, correlationId: null, details: null },
       };
     } finally {
