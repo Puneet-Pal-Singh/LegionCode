@@ -39,8 +39,13 @@ the smoke pass before promoting it.
 | Environment | Brain                  | Secure API           | Web                  | API endpoints                                         |
 | ----------- | ---------------------- | -------------------- | -------------------- | ----------------------------------------------------- |
 | Local       | local Wrangler         | local Wrangler       | Vite                 | `localhost:8788` / `localhost:8787`                   |
-| Dev         | `legioncode-brain-dev` | `legioncode-api-dev` | `legioncode-web-dev.pages.dev` | `brain-dev.legioncode.dev` / `api-dev.legioncode.dev` |
+| Dev         | `legioncode-brain-dev` | `legioncode-api-dev` | `app-dev.legioncode.dev/agents` | `brain-dev.legioncode.dev` / `api-dev.legioncode.dev` |
 | Prod        | `legioncode-brain`     | `legioncode-api`     | `legioncode-web`     | `brain.legioncode.dev` / `api.legioncode.dev`         |
+
+The dev app Worker serves `/agents` from the `legioncode-web-dev.pages.dev`
+static origin. Both Workers allow the public dev app origin for browser
+requests. Verify a JavaScript asset through `/agents/assets/` and check
+that the signed-in workspace survives a reload on the app domain.
 
 Cloud dev uses `legioncode-artifacts-dev`, a dedicated KV namespace, isolated
 Durable Object namespaces, and the `legioncode-api-sandbox-dev` container.

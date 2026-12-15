@@ -99,6 +99,7 @@ export interface Env {
   BYOK_VALIDATE_RATE_LIMIT_WINDOW_SECONDS?: string;
   SESSION_SECRET: string;
   DESKTOP_APP_ORIGIN?: string;
+  AGENTS_ORIGIN?: string;
   FRONTEND_URL: string;
   PRIVATE_ALPHA_ACCESS_MODE?: "open" | "allowlist";
   PRIVATE_ALPHA_GITHUB_LOGINS?: string;

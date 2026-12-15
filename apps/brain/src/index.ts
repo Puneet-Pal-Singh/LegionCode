@@ -149,7 +149,7 @@ export default {
     const correlationId = getOrCreateCorrelationId(request);
     const correlatedRequest = withCorrelationId(request, correlationId);
     if (new URL(request.url).origin === env.DESKTOP_APP_ORIGIN) {
-      return withObservabilityHeaders(handleDesktopApp(request, env), correlationId);
+      return withObservabilityHeaders(await handleDesktopApp(request, env), correlationId);
     }
     const optionsResponse = handleOptions(correlatedRequest, env);
     if (optionsResponse) return optionsResponse;

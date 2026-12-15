@@ -15,7 +15,7 @@ export const DESKTOP_HOSTED_TARGETS = Object.freeze({
     target: "development" as const,
     appOrigin: "https://app-dev.legioncode.dev",
     brainOrigin: "https://brain-dev.legioncode.dev",
-    frontendOrigin: "https://legioncode-web-dev.pages.dev",
+    frontendOrigin: "https://app-dev.legioncode.dev",
     partition: "persist:legioncode-hosted-development-v1",
   }),
 });

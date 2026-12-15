@@ -9,8 +9,11 @@ import {
 import type { Env } from "../types/ai";
 
 // The app domain only serves browser pages. OAuth and session cookies stay on the API host.
-export function handleDesktopApp(request: Request, env: Env): Response {
+export async function handleDesktopApp(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
+  if (env.AGENTS_ORIGIN && (url.pathname === "/agents" || url.pathname.startsWith("/agents/"))) {
+    return serveAgents(request.method, url.pathname, env.AGENTS_ORIGIN);
+  }
   if (request.method === "GET" && url.pathname === "/desktop-auth") {
     return renderDesktopDestinations(env.FRONTEND_URL);
   }
@@ -37,4 +40,30 @@ export function handleDesktopApp(request: Request, env: Env): Response {
     if (values[0] !== undefined) start.searchParams.set(key, values[0]);
   }
   return desktopBrowserRedirect(start.href);
+}
+
+// Dev has no landing-site proxy. Only fetch static content from its configured
+// Pages origin, without forwarding browser cookies, query params or redirects.
+async function serveAgents(method: string, pathname: string, origin: string): Promise<Response> {
+  if (method !== "GET" && method !== "HEAD") return new Response(null, { status: 405 });
+  const path = pathname.slice("/agents".length);
+  const asset = path.startsWith("/assets/") || path.startsWith("/licenses/") || path === "/manifest.webmanifest";
+  const target = new URL(origin);
+  target.pathname = asset ? path : "/";
+  try {
+    const response = await fetch(target, { method, redirect: "error" });
+    const type = response.headers.get("Content-Type") ?? "";
+    if (asset && type.startsWith("text/html")) return new Response(null, { status: 404 });
+    if (!response.ok) return new Response(null, { status: response.status });
+    return new Response(response.body, {
+      headers: {
+        "Content-Type": type,
+        "Cache-Control": asset ? response.headers.get("Cache-Control") ?? "no-cache" : "no-cache",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "same-origin",
+      },
+    });
+  } catch {
+    return new Response("Web Agents is temporarily unavailable. Please try again.", { status: 502 });
+  }
 }
