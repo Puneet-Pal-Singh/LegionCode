@@ -4,7 +4,6 @@ import { ArrowUpRight, BookOpen, ChevronRight, ChevronUp, LifeBuoy, LogOut, Mess
 import { useAppAccount } from "./AccountProvider.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 
-const menuWidth = 224;
 const supportWidth = 192;
 
 export function AccountMenu({ openSettings }: { openSettings(section: SettingsSection): void }) {
@@ -14,7 +13,7 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
   const help = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [support, setSupport] = useState(false);
-  const [position, setPosition] = useState({ left: 0, bottom: 0, width: menuWidth });
+  const [position, setPosition] = useState({ left: 0, bottom: 0, width: 0 });
   function dismiss() {
     setOpen(false);
     setSupport(false);
@@ -23,7 +22,7 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
   useLayoutEffect(() => {
     if (!open || !trigger.current) return;
     const rect = trigger.current.getBoundingClientRect();
-    const width = Math.min(menuWidth, window.innerWidth - 24);
+    const width = Math.min(rect.width, window.innerWidth - 24);
     setPosition({ width, left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
       bottom: Math.max(12, Math.min(window.innerHeight - rect.top + 14, window.innerHeight - 240)) });
     panel.current?.querySelector("button")?.focus();
@@ -47,7 +46,8 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
 
   if (!account) return null;
   const { user, offline } = account;
-  const name = user.name?.trim() || user.login;
+  // Google can supply an email as the login when the profile has no name.
+  const name = [user.name?.trim(), user.login.trim()].find(value => value && !value.includes("@")) || "Account";
   const initials = name.split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
   const avatar = <span aria-hidden="true" className="lc-account-avatar">{initials}</span>;
   const choose = (section: SettingsSection) => { dismiss(); openSettings(section); };
@@ -74,7 +74,7 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
         }
       }}>
       <button role="menuitem" className="lc-account-profile" onPointerEnter={() => setSupport(false)} onClick={() => choose("account")}>
-        {avatar}<span>{name}<small>{user.email || "Personal account"}</small></span><ChevronRight />
+        {avatar}<span>{name}<small>Personal account</small></span><ChevronRight />
       </button>
       <hr />
       <button role="menuitem" onPointerEnter={() => setSupport(false)} onClick={() => choose("general")}>

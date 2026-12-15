@@ -13,6 +13,7 @@
     ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
   --lc-color-background: #000000;
+  --lc-composer-rgb: 14 14 15;
   --lc-color-surface: #0c0c0e;
   --lc-color-surface-elevated: #171717;
   --lc-color-border: #1a1a1a;
@@ -439,7 +440,7 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   }
 
   .composer-surface {
-    background: #0e0e0f;
+    background: rgb(var(--lc-composer-rgb));
     border: 1px solid rgb(255 255 255 / 7%);
     padding: 0.85rem 0.9rem 0.7rem;
     border-radius: 1rem;
