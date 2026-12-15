@@ -44,7 +44,11 @@ the smoke pass before promoting it.
 
 Cloud dev uses `legioncode-artifacts-dev`, a dedicated KV namespace, isolated
 Durable Object namespaces, and the `legioncode-api-sandbox-dev` container.
-Never bind it to production Hyperdrive/Postgres. When no separate dev Postgres
+The `legioncode-dev-postgres` Hyperdrive connection points to the separate
+`legioncode-dev` Supabase project. Run the scheduled migration procedure below
+with `--env dev` on the Wrangler command and check that the preview shows the
+dev Hyperdrive ID before triggering it. Omitting `--env dev` selects production.
+Never bind dev to production Hyperdrive/Postgres. When no separate dev Postgres
 is provisioned, omit Hyperdrive: the Worker remains deployable for control-plane
 and runtime checks, while database-backed authentication and persistence fail
 closed. Production uses `legioncode-artifacts`, production KV/Hyperdrive, and
@@ -105,7 +109,7 @@ Set secrets with Wrangler rather than committing them:
 
 The landing Pages project requires a D1 binding named `WAITLIST_DB` for Cloud access requests. Apply `apps/landing/migrations/0001_waitlist.sql` before enabling the waitlist form.
 
-Before enabling account sign-in, apply persistence migrations through `0050_account_providers`, including `0049_cloud_invitations`. Configure the following bindings for each environment. Register each redirect URI with its provider using the public API origin.
+Before enabling account sign-in, apply persistence migrations through `0051_account_deletion`, including `0049_cloud_invitations` and `0050_account_providers`. Configure the following bindings for each environment. Register each redirect URI with its provider using the public API origin.
 
 | Provider | Client ID | Secret | Redirect URI binding | Callback path |
 | --- | --- | --- | --- | --- |

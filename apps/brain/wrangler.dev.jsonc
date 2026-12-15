@@ -31,6 +31,12 @@
       "service": "legioncode-api-dev",
     },
   ],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "5cc24d4e14924973846d8c8768ec0235",
+    },
+  ],
   "durable_objects": {
     "bindings": [
       {
