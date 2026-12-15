@@ -18,7 +18,8 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
     if (!definition || definition.permission.mode === "deny") continue;
     if (definition.sandboxClass === "network" ||
         (definition.sandboxClass === "git" && definition.permission.mode === "approval_required")) {
-      if (!requested || requested.includes(id)) deferred.set(id, tool);
+      // Hosted runs may start with an empty provider record before tool selection.
+      if (!requested?.length || requested.includes(id)) deferred.set(id, tool);
     } else {
       tools[id] = tool;
     }
