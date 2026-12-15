@@ -186,4 +186,3 @@
 .sign-in__provider:disabled { opacity: .55; cursor: wait; }
 .sign-in__help[role="alert"] { color: #ffaba2; }
 .sign-in__help button { cursor: pointer; }
-.sign-in__help a { display: inline-flex; align-items: center; gap: 2px; vertical-align: bottom; }

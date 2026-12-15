@@ -47,10 +47,10 @@ export function Welcome({ desktop, busy, error, retry, login }: {
             {!busy && error && <p className="sign-in__help" role="alert">
               {error} <button className="sign-in__policy" onClick={retry}>Retry</button>
             </p>}
-            <p className="sign-in__help">
-              {desktop ? "Sign in once on this device. Local development is free, with no card or cloud invitation required. Your code and chats stay local until you choose Cloud."
-                : <>Cloud access is by invitation.<br /><Download /> to work locally for free.</>}
-            </p>
+            {desktop && <p className="sign-in__help">
+              Sign in once on this device. Local development is free, with no card or cloud invitation required.
+              Your code and chats stay local until you choose Cloud.
+            </p>}
             <p className="sign-in__consent">
               By continuing, you agree to our
               <br />
