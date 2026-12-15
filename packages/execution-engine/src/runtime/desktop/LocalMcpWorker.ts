@@ -1,12 +1,13 @@
 import type { LocalTurnConfiguration } from "@repo/platform-protocol";
 import type { WorkerProtocolPort, WorkerToolResult } from "@repo/runtime-kernel";
+import { DiscoveryError, discoveryResult, discoverySchema, searchTools } from "../tools/ToolDiscovery.js";
 import { McpCallSchema, type McpCall } from "../tools/McpCallTool.js";
 import { assertLocalToolApproved } from "./LocalToolApproval.js";
 
 export type McpCatalog = Array<{
   name: string;
   revision: string;
-  tools: Array<{ name: string; description: string; schema: string }>;
+  tools: Array<{ name: string; description: string; schema?: string }>;
 }>;
 
 // Only captured native Build turns can create this identity. Never take it
@@ -19,11 +20,17 @@ export function localMcpScope(run: Approval["admission"]["run"]) {
 
 export type LocalMcpScope = ReturnType<typeof localMcpScope>;
 export interface LocalMcpPort {
-  catalog(scope: LocalMcpScope, signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"]): Promise<McpCatalog>;
+  catalog(scope: LocalMcpScope, signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"], includeSchema?: boolean): Promise<McpCatalog>;
   call(scope: LocalMcpScope, input: McpCall, revision: string, signal: AbortSignal): Promise<string>;
 }
 
 export function scopeMcpCatalog(catalog: McpCatalog, selection: LocalTurnConfiguration["mcpTools"]) {
+  const names = new Set<string>();
+  for (const server of catalog) {
+    if (names.has(server.name) || new Set(server.tools.map(t => t.name)).size !== server.tools.length)
+      return [];
+    names.add(server.name);
+  }
   if (!selection) return catalog;
   const scoped = catalog.map(server => ({
     ...server,
@@ -45,12 +52,42 @@ export class LocalMcpWorker {
     private readonly approval: Pick<Approval, "admission" | "lifecycleEvents">,
     private readonly assertReady: () => Promise<void>,
     private readonly active: AbortSignal,
+    private readonly selection: LocalTurnConfiguration["mcpTools"],
   ) {}
 
-  describe() {
-    return JSON.stringify(this.catalog.map(({name, tools}) => ({
-      server: name, tools: tools.map(t => ({ ...t, schema: JSON.parse(t.schema) })),
-    })));
+  private async discover(input: unknown, signal: AbortSignal) {
+    const request = discoverySchema.parse(input);
+    const scope = localMcpScope(this.approval.admission.run);
+    const stale = new DiscoveryError("MCP tool unavailable, revoked or stale. Refresh the selection and start a new turn.");
+    if (request.tool) {
+      const { server, revision, tool } = request;
+      if (!server || !revision) throw new DiscoveryError("Provide server, revision and tool from MCP search.");
+      const selection = [{ server, revision, tool }];
+      if (!scopeMcpCatalog(this.catalog, selection).length) throw stale;
+      const live = await this.port.catalog(scope, signal, selection, true);
+      const entry = scopeMcpCatalog(live, selection)[0]?.tools[0];
+      if (!entry) throw stale;
+      let schema: unknown;
+      try {
+        schema = JSON.parse(entry.schema ?? "");
+      } catch {
+        throw new DiscoveryError("Invalid MCP input schema.");
+      }
+      if (!schema || typeof schema !== "object" || Array.isArray(schema))
+        throw new DiscoveryError("Invalid MCP input schema.");
+      return discoveryResult({ server, revision, tool, description: entry.description, schema });
+    }
+    // Re-read host policy, including attached browser documents, without admitting
+    // newly enabled tools into an already running turn.
+    const live = scopeMcpCatalog(await this.port.catalog(scope, signal, this.selection), this.selection);
+    const entries = this.catalog.flatMap(({ name: server, revision, tools }) => {
+      const current = live.find(s => s.name === server && s.revision === revision);
+      return tools.map(({ name: tool, description }) => {
+        if (!current?.tools.some(t => t.name === tool)) throw stale;
+        return { server, revision, tool, description };
+      });
+    });
+    return searchTools(entries, request);
   }
 
   async awaitQuiescence({ timeoutMs }: { timeoutMs: number }) {
@@ -73,22 +110,29 @@ export class LocalMcpWorker {
     let complete!: () => void;
     this.pending = new Promise<void>(resolve => { complete = resolve; });
     try {
-      const call = McpCallSchema.parse(input.toolCall.input);
-      const server = this.catalog.find(s => s.name === call.server);
-      if (input.toolCall.toolName !== "mcp_call" || !server?.tools.some(t => t.name === call.tool))
-        throw new Error("Tool outside confirmed catalog");
+      signal.throwIfAborted();
       await this.assertReady();
+      if (input.toolCall.toolName === "tool_discover") {
+        this.dispatched.add(id);
+        const content = await this.discover(input.toolCall.input, signal);
+        signal.throwIfAborted();
+        return { kind: "completed", output: { content } };
+      }
+      const call = McpCallSchema.parse(input.toolCall.input);
+      const server = this.catalog.find(s => s.name === call.server && s.revision === call.revision);
+      if (input.toolCall.toolName !== "mcp_call" || !server?.tools.some(t => t.name === call.tool))
+        throw new DiscoveryError("MCP tool outside this turn’s selection or stale revision.");
       await assertLocalToolApproved({ ...this.approval, input, schema: McpCallSchema });
       signal.throwIfAborted();
       this.dispatched.add(id);
       const text = await this.port.call(localMcpScope(this.approval.admission.run), call, server.revision, signal);
       signal.throwIfAborted();
       return { kind: "completed", output: { content: text } };
-    } catch {
+    } catch (error) {
       if (signal.aborted) return { kind: "cancelled", reason: "MCP call interrupted" };
       return {
         kind: "failed", disposition: "recoverable",
-        failure: { code: "command_failed", message: "MCP call unavailable or failed. Check the approved tool and refresh the server in Settings before retrying.",
+        failure: { code: "command_failed", message: error instanceof DiscoveryError ? error.message : "MCP call unavailable or failed. Check the approved tool and refresh the server in Settings before retrying.",
           retryable: false, correlationId: null, details: null },
       };
     } finally {

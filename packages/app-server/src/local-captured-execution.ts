@@ -301,17 +301,17 @@ export function createLocalCapturedExecutionCapability(
         await assertActive();
         const mcp = options.mcp && catalog.length ? new LocalMcpWorker(
           options.mcp, catalog, { admission, lifecycleEvents: options.persistence.lifecycleEvents },
-          () => assertMutationReady(attempt), activeSignal,
+          () => assertMutationReady(attempt), activeSignal, selection,
         ) : undefined;
         const search = options.webSearch ? new LocalWebSearchWorker(
           { admission, lifecycleEvents: options.persistence.lifecycleEvents },
           () => assertMutationReady(attempt), activeSignal, options.webSearch,
         ) : undefined;
         const availableToolIds = [
-          ...builtins, ...(mcp ? ["mcp_call"] as const : []), ...(search ? ["web_search"] as const : []),
+          ...builtins, ...(mcp ? ["mcp_call", "tool_discover"] as const : []), ...(search ? ["web_search"] as const : []),
         ] as const;
         const backendCapabilities = [
-          ...capabilities, ...(mcp ? ["mcp"] as const : []), ...(search ? ["web_search", "network"] as const : []),
+          ...capabilities, ...(mcp ? ["mcp", "tool_discovery"] as const : []), ...(search ? ["web_search", "network"] as const : []),
         ] as const;
         const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : []), ...(search ? [search] : [])];
         const worker: LocalQuiescentWorker = {
@@ -330,6 +330,7 @@ export function createLocalCapturedExecutionCapability(
               case "write_file":
               case "edit_file":
                 return files.executeTool(tool);
+              case "tool_discover":
               case "mcp_call":
                 if (!mcp) return Promise.reject(new Error("MCP is unavailable"));
                 return mcp.executeTool(tool);
@@ -373,9 +374,6 @@ export function createLocalCapturedExecutionCapability(
               throw new Error(
                 "Canonical captured tool definition is unavailable",
               );
-            if (id === "mcp_call" && mcp) {
-              return [id, { ...tool, description: ("description" in tool ? tool.description : "") + "\n" + mcp.describe() }];
-            }
             return [id, tool];
           }),
         );
