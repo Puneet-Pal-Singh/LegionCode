@@ -11,12 +11,9 @@ import {
   type KernelAgenticProviderOptions,
   type NativeProviderToolTracker,
 } from "../engine/KernelAgenticProvider.js";
-import {
-  createNativeContextAssembly,
-  createNativeContextCompaction,
-} from "../engine/NativeRuntimeContext.js";
+import { createNativeContextPorts } from "../engine/NativeRuntimeContext.js";
 import { getAgenticLoopMaxSteps } from "../engine/RunAgenticLoopPolicy.js";
-import { getCodingCoreToolRegistry } from "../tools/CodingToolRegistry.js";
+import { planTools } from "../planner/PlanInspection.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
 /** Adapts trusted local admission/history to the same provider/context owner used by the native runner. */
@@ -41,6 +38,7 @@ export function createLocalNativeProviderPorts(options: {
   RuntimeKernelDependencies,
   "provider" | "contextAssembly" | "contextCompaction"
 > & {
+  readonly availableToolIds: readonly string[];
   readonly toolTracker: NativeProviderToolTracker;
 } {
   const { admission } = options;
@@ -71,11 +69,15 @@ export function createLocalNativeProviderPorts(options: {
     ? { ...selectLocalCapturedTools(options.execution) }
     : {};
   if (!options.execution) {
-    const registry = getCodingCoreToolRegistry();
+    const registry = planTools();
     for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
       const tool = registry[id];
-      if (!tool) throw new Error("Registered local read tool is unavailable");
-      tools[id] = tool;
+      if (!tool || tool.type === "provider-defined") throw new Error("Registered local read tool is unavailable");
+      tools[id] = id === "grep"
+        ? { ...tool, description: "Search for literal text in workspace files. Optional glob supports *, ? and ** segments." }
+        : id === "glob"
+          ? { ...tool, description: "Find workspace files using *, ? and ** path segments." }
+          : tool;
     }
   }
   // Only the original user input is eligible for history and compaction.
@@ -84,6 +86,7 @@ export function createLocalNativeProviderPorts(options: {
   const gateway: Pick<ILLMGateway, "generateText"> = skills ? {
     generateText: request => options.gateway.generateText({
       ...request,
+      skillPrefix: true,
       messages: [{ role: "user", content: skills }, ...request.messages],
     }),
   } : options.gateway;
@@ -101,18 +104,9 @@ export function createLocalNativeProviderPorts(options: {
   });
   return {
     provider,
+    availableToolIds: Object.keys(tools),
     toolTracker: provider,
-    contextAssembly: createNativeContextAssembly(
-      input,
-      provider.readContextMessages.bind(provider),
-      tools,
-      skills ? Math.ceil((skills.length + 16) / 4) : 0,
-    ),
-    contextCompaction: createNativeContextCompaction(
-      input,
-      provider.readContextMessages.bind(provider),
-      provider.readTaskContextProjection.bind(provider),
-    ),
+    ...createNativeContextPorts(input, provider, tools, { skills }),
   };
 }
 

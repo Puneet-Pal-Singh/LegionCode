@@ -628,7 +628,6 @@ export class RunEngine implements IRunEngine {
           prompt: input.prompt,
           continuation: run.metadata.continuation,
           workspaceBootstrap: run.metadata.workspaceBootstrap,
-          gitTaskStrategy: run.metadata.gitTaskStrategy,
         }),
         isRunCancelled: async () => {
           const currentRun = await this.runRepo.getById(run.id);
