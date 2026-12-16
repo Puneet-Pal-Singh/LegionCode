@@ -1,4 +1,5 @@
 .lc-sidebar-panel {
+  flex: 1;
   --lc-workspace-view-bg: var(--lc-color-surface);
   --lc-code-font-size: var(--lc-preferred-code-size, 13px);
   --lc-code-line-height: calc(var(--lc-code-font-size) + 7px);
@@ -190,7 +191,7 @@
 }
 
 .lc-workspace-frame > .lc-workspace-main:has(
-  > .lc-workspace-body-with-panel > .lc-workspace-right-panel > .lc-sidebar-panel[data-expanded="true"]
+  > .lc-workspace-body-with-panel > .lc-workspace-right-panel .lc-sidebar-panel[data-expanded="true"]
 ) {
   display: grid;
   grid-template: 3rem minmax(0, 1fr) / minmax(0, 1fr);
@@ -220,3 +221,8 @@
 }
 
 .lc-sidebar-panel :is(button, input):focus-visible { outline: 1px solid var(--lc-color-focus); outline-offset: -2px; }
+
+.lc-sidebar-panel.web-sidebar-panel .lc-sidebar-tab-panel aside {
+  min-width: min(136px, 45%);
+  max-width: 53%;
+}

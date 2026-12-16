@@ -18,7 +18,6 @@ import {
   SessionConversationSurface,
   type SessionSummaryContext,
 } from "./components/layout/SessionConversationSurface";
-import { TabType } from "./components/layout/workspace/useWorkspaceState";
 import { AgentSetup } from "./components/agent/AgentSetup";
 import {
   copySetupDraft,
@@ -337,22 +336,12 @@ function AppContent() {
   const [gitReviewSessionId, setGitReviewSessionId] = useState<string | null>(
     null,
   );
-  const [reviewSidebarFocusRequest, setReviewSidebarFocusRequest] = useState(0);
+  const [panelTarget, setPanelTarget] = useState<HTMLDivElement | null>(null);
   const [summaryActionRequest, setSummaryActionRequest] = useState<{
+    sessionId: string;
     id: number;
     action: "changes" | "commit" | "sources";
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<TabType>(() => {
-    try {
-      const stored = localStorage.getItem("legioncode_active_tab");
-      if (stored === "review" || stored === "changes" || stored === "files") {
-        return stored as TabType;
-      }
-    } catch (error) {
-      console.warn("[App] Failed to read active tab state:", error);
-    }
-    return "files";
-  });
   // Retain in-flight harness setup after the first visit.
   const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState<boolean>();
   const [settingsInitialSection, setSettingsInitialSection] =
@@ -559,8 +548,8 @@ function AppContent() {
   }, [isCompact]);
 
   useEffect(() => {
-    localStorage.setItem("legioncode_active_tab", activeTab);
-  }, [activeTab]);
+    setSummaryActionRequest(null);
+  }, [activeSessionId]);
 
   const hasProviderConnection = isAuthenticated && credentials.length > 0;
   const hasRealSession = sessions.length > 0;
@@ -811,6 +800,7 @@ function AppContent() {
             activeSavedSources.status !== "ready")
             ? () =>
                 setSummaryActionRequest({
+                  sessionId: activeSession.id,
                   id: Date.now(),
                   action: "sources",
                 })
@@ -825,16 +815,11 @@ function AppContent() {
       }
     : undefined;
 
-  const focusReviewSidebar = () => {
-    setReviewSidebarFocusRequest((previous) => previous + 1);
-  };
-
   const handleOpenReviewSidebar = () => {
     setIsGitReviewOpen(false);
     setGitReviewSessionId(null);
     setIsRightSidebarOpen(true);
-    focusReviewSidebar();
-    setSummaryActionRequest({ id: Date.now(), action: "changes" });
+    if (activeSession) setSummaryActionRequest({ sessionId: activeSession.id, id: Date.now(), action: "changes" });
   };
 
   const handleToggleRightSidebar = () => {
@@ -917,6 +902,12 @@ function AppContent() {
     return <ClientShellLoading label="Checking session" />;
   }
 
+  const panel = {
+    target: panelTarget,
+    visible: isRightSidebarOpen && Boolean(activeSession || (showShellSetupSurface && setupSession)),
+    onResize: setRightSidebarWidth,
+    onClose: () => setIsRightSidebarOpen(false),
+  };
   return (
     <CloudAgentProvider
       sessionId={activeSessionId}
@@ -927,6 +918,10 @@ function AppContent() {
       environment={environment.status === "ready" ? undefined : environment}
     >
       <WorkspaceFrame
+        rightPanel={<div ref={setPanelTarget} className="flex min-h-0" />}
+        rightPanelVisible={panel.visible}
+        rightPanelWidth={rightSidebarWidth}
+        rightPanelLabel="Right sidebar"
         sidebar={
           <div className="flex h-full">
             <AgentSidebar
@@ -1011,7 +1006,7 @@ function AppContent() {
               </div>
             ) : null}
             <TopNavBar
-              isRightSidebarOpen={Boolean(activeSession) && isRightSidebarOpen}
+              isRightSidebarOpen={panel.visible}
               onToggleRightSidebar={handleToggleRightSidebar}
               threadTitle={threadTitle}
               taskTitle={taskTitle}
@@ -1133,11 +1128,8 @@ function AppContent() {
                         onHookSettingsContextChange={
                           handleHookSettingsContextChange
                         }
-                        isRightSidebarOpen={isRightSidebarOpen}
+                        panel={panel}
                         setIsRightSidebarOpen={setIsRightSidebarOpen}
-                        rightSidebarWidth={rightSidebarWidth}
-                        setRightSidebarWidth={setRightSidebarWidth}
-                        reviewSidebarFocusRequest={reviewSidebarFocusRequest}
                         isGitReviewOpen={
                           isGitReviewOpen &&
                           gitReviewSessionId === activeSessionId
@@ -1146,8 +1138,7 @@ function AppContent() {
                           setIsGitReviewOpen(open);
                           setGitReviewSessionId(open ? activeSessionId : null);
                         }}
-                        onTabChange={setActiveTab}
-                        summaryActionRequest={summaryActionRequest}
+                        summaryActionRequest={summaryActionRequest?.sessionId === activeSessionId ? summaryActionRequest : null}
                         savedSources={savedSources}
                         onOpenRepositoryPicker={handleOpenRepositoryPicker}
                       />
@@ -1171,13 +1162,7 @@ function AppContent() {
                           onModeChange={(mode) =>
                             setSessionMode(activeSessionId, mode)
                           }
-                          isRightSidebarOpen={isRightSidebarOpen}
-                          rightSidebarWidth={rightSidebarWidth}
-                          setRightSidebarWidth={setRightSidebarWidth}
-                          onCloseRightSidebar={() =>
-                            setIsRightSidebarOpen(false)
-                          }
-                          reviewSidebarFocusRequest={reviewSidebarFocusRequest}
+                          panel={panel}
                           onRepoClick={handleOpenRepositoryPicker}
                           projects={visibleRepositories}
                           onProjectSelect={handleChooseExistingProject}
@@ -1228,11 +1213,7 @@ function AppContent() {
                     sessionId={setupSession.id}
                     productMode={setupProductMode}
                     onProductModeChange={setSetupProductMode}
-                    isRightSidebarOpen={isRightSidebarOpen}
-                    rightSidebarWidth={rightSidebarWidth}
-                    setRightSidebarWidth={setRightSidebarWidth}
-                    onCloseRightSidebar={() => setIsRightSidebarOpen(false)}
-                    reviewSidebarFocusRequest={reviewSidebarFocusRequest}
+                    panel={panel}
                     onRepoClick={handleOpenRepositoryPicker}
                     projects={visibleRepositories}
                     onProjectSelect={handleChooseExistingProject}
