@@ -60,7 +60,8 @@ async function serveAgents(method: string, pathname: string, origin: string): Pr
         "Content-Type": type,
         "Cache-Control": asset ? response.headers.get("Cache-Control") ?? "no-cache" : "no-cache",
         "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "same-origin",
+        // Cross-origin form posts to the API need the app origin, never the page URL.
+        "Referrer-Policy": "strict-origin",
       },
     });
   } catch {
