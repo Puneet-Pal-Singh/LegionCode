@@ -32,7 +32,6 @@ import {
   GitHubContextProvider,
   useGitHub,
 } from "./components/github/GitHubContextProvider";
-import { RepositoryAccessReview } from "./components/github/RepositoryAccessReview";
 import { RepositoryPickerModal } from "./components/github/RepositoryPickerModal";
 import type { Repository } from "./services/GitHubService";
 import * as WorkspaceSelection from "./services/api/workspaceSelection";
@@ -50,7 +49,7 @@ import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
-import { beginSignIn, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
+import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
@@ -146,6 +145,9 @@ function AccountGate() {
     return () => window.removeEventListener("pageshow", reset);
   }, []);
   const message = failure === "cancelled" ? "Sign-in was cancelled." :
+    failure === "github-mismatch" ? "Choose the GitHub account linked to your LegionCode sign-in." :
+    failure === "repository-denied" ? "GitHub repository access was cancelled." :
+    failure === "repository-failed" ? "Couldn’t connect your GitHub repositories. Try again from Settings → Git." :
     failure === "conflict" ? "That login belongs to another account. Use your original sign-in or contact support." :
     failure ? "Sign-in could not be completed. Please try again." : null;
   if (isLoading) return <ClientShellLoading label="Checking account" />;
@@ -153,9 +155,6 @@ function AccountGate() {
     ? "Connect to the internet to verify your account." : message}
     retry={() => { dismissError(); void refreshSession(); }}
     login={provider => { setBusy(true); beginSignIn(provider); }} />;
-  if (!failure && new URLSearchParams(location.search).get("repositoryAccess") === "review") {
-    return <RepositoryAccessReview key={user.id} owner={user.id} account={user.email || user.login} />;
-  }
   return <AccountProvider key={user.id} actions={{
     user, refresh: refreshSession, logout, deleteAccount,
     link: provider => beginSignIn(provider, "link"),
@@ -163,7 +162,11 @@ function AccountGate() {
     connectGit: initiateGitHubReauthorization,
     cloudClient: () => createHostedAppServerClient(),
   }}>
-    {message && <div className="lc-account-alert" role="alert">{message}<button onClick={dismissError}>Dismiss</button></div>}
+    {message && <div className="lc-account-alert" role="alert">
+      {message}
+      {failure === "github-mismatch" && <button onClick={chooseGitHubAccount}>Switch GitHub account</button>}
+      <button onClick={dismissError}>Dismiss</button>
+    </div>}
     {user.cloudAccess ? <GitHubContextProvider><AppContent /></GitHubContextProvider>
       : <CloudPending waitlistUrl={user.waitlistUrl} refresh={() => void refreshSession()}><PendingMenu /></CloudPending>}
   </AccountProvider>;

@@ -14,6 +14,11 @@ export function bindHostedAccount(id: string) {
   owner = id;
 }
 
+export function getHostedAccountId() {
+  if (!owner) throw new Error("Sign in before connecting GitHub repositories.");
+  return owner;
+}
+
 export function isGitMutationError(error: unknown): error is GitMutationError {
   return error instanceof GitMutationError;
 }

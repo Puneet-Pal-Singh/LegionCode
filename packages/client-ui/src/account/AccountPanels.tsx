@@ -117,9 +117,9 @@ export function AccountPanel({ section }: { section: SettingsSection }) {
     {section === "git" && <>
       <Row title="GitHub repositories" detail={connected
         ? "Choose an authorized repository when you add a Cloud project. Local Git uses your existing setup."
-        : hasGitHub ? "GitHub is linked for sign-in. To add a Cloud project, grant LegionCode access to your repositories."
+        : hasGitHub ? "GitHub is linked for sign-in. To add a Cloud project, allow LegionCode to read and write public and private repositories."
         : "Link GitHub first. You can grant repository access separately."}>
-        {hasGitHub ? action(connected ? "Reauthorize" : "Review repository access", account.connectGit)
+        {hasGitHub ? action(connected ? "Reauthorize" : "Authorize on GitHub", account.connectGit)
           : action("Link GitHub", () => account.link("github"))}
       </Row>
       {connected && <Row title="Disconnect repositories" detail="Keep GitHub sign-in and agent connections.">

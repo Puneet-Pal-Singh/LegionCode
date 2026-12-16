@@ -24,7 +24,7 @@ function frontendUrl(env: Env) {
   return new URL(env.FRONTEND_URL || "http://localhost:5174/agents/");
 }
 
-function frontend(env: Env, error?: string, access?: "review" | "connected") {
+function frontend(env: Env, error?: string, access?: "connected") {
   const url = frontendUrl(env);
   if (access) url.searchParams.set("repositoryAccess", access);
   if (error) url.searchParams.set("accountError", error);
@@ -35,12 +35,28 @@ export class AuthController {
   static async handleLogin(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const provider = url.pathname.includes("/google/") ? "google" : "github";
-    const intent = url.pathname.endsWith("/reauthorize") ? "reauthorize" :
-      url.pathname.endsWith("/link") ? "link" : "login";
+    const intent = url.pathname.endsWith("/link") ? "link" : "login";
     const auth = intent === "login" ? null : await getAuthenticatedUserSession(request, env);
     if (intent !== "login" && !auth) return frontend(env, "expired");
     const response = await beginOAuth(request, env, { provider, intent, owner: auth?.userId, selectAccount: true });
     return response.ok || response.status === 302 ? response : frontend(env, "unavailable");
+  }
+
+  static async startRepositoryAccess(request: Request, env: Env) {
+    if (request.headers.get("Origin") !== frontendUrl(env).origin ||
+        request.headers.get("Content-Type")?.split(";")[0] !== "application/x-www-form-urlencoded") {
+      return errorResponse(request, env, "Invalid request", 403);
+    }
+    const data = await request.formData();
+    const auth = await getAuthenticatedUserSession(request, env);
+    if (!auth || auth.userId !== data.get("owner") || !auth.session.providers?.includes("github")) {
+      return frontend(env, "expired");
+    }
+    const response = await beginOAuth(request, env, {
+      provider: "github", intent: "web-repositories", owner: auth.userId,
+      selectAccount: data.get("selectAccount") === "true",
+    });
+    return response.status === 303 ? response : frontend(env, "unavailable");
   }
 
   static async handleCallback(request: Request, env: Env): Promise<Response> {
@@ -82,7 +98,9 @@ export class AuthController {
 
       if (
         !session || session.provider !== (url.pathname.includes("/google/") ? "google" : "github") ||
-        !["login", "link", "reauthorize"].includes(session.intent) ||
+        !["login", "link", "reauthorize", "web-repositories"].includes(session.intent) ||
+        (session.intent === "web-repositories" && (session.provider !== "github" || session.desktopRequestId !== undefined)) ||
+        (session.intent === "reauthorize" && !session.desktopRequestId) ||
         typeof session.state !== "string" ||
         typeof session.codeChallenge !== "string" ||
         !Number.isFinite(session.createdAt) ||
@@ -118,7 +136,8 @@ export class AuthController {
           : null;
         const response = callback
           ? desktopBrowserRedirect(callback.toString())
-          : frontend(env, oauthError === "access_denied" ? "cancelled" : "failed");
+          : frontend(env, session.intent === "web-repositories" ? "repository-denied" :
+            oauthError === "access_denied" ? "cancelled" : "failed");
         response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
         return response;
       }
@@ -126,13 +145,22 @@ export class AuthController {
       const identity = await proveIdentity(env, session, code, verifier).catch(() => null);
       if (!identity) {
         const callback = desktopRequestId && binding && await desktopBrowserFailureCallback(env, desktopRequestId, binding, "sign_in_failed");
-        return callback ? desktopBrowserRedirect(callback.href) : frontend(env, "failed");
+        if (callback) return desktopBrowserRedirect(callback.href);
+        const response = frontend(env, session.intent === "web-repositories" ? "repository-failed" : "failed");
+        response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
+        return response;
       }
       if (session.intent !== "login") {
         const auth = await getAuthenticatedUserSession(request, env);
         if (!auth || auth.userId !== session.owner) return frontend(env, "expired");
-        const { key, review } = await savePendingLink(env, session, identity);
-        if (review) return frontend(env, undefined, "review");
+        if (session.intent === "web-repositories") {
+          const connected = identity.provider === "github" && identity.grant &&
+            auth.session.providers?.includes("github") && await changeIdentity(env, auth.userId, identity);
+          const response = connected ? frontend(env, undefined, "connected") : frontend(env, "github-mismatch");
+          response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
+          return response;
+        }
+        const key = await savePendingLink(env, session, identity);
         const label = session.intent === "reauthorize" ? "Connect GitHub repositories" : "Link sign-in method";
         return renderPage(label, `
           <p>Use ${escapeHtml(identity.login)} (${identity.provider}) with the LegionCode account
@@ -153,28 +181,13 @@ export class AuthController {
     }
   }
 
-  static async repositoryReview(request: Request, env: Env) {
-    if (request.headers.get("Origin") !== frontendUrl(env).origin) {
-      return errorResponse(request, env, "Invalid origin", 403);
-    }
-    const pending = await readPendingLink(request, env);
-    if (!pending) return errorResponse(request, env, "Repository request expired", 410);
-    return jsonResponse(request, env, {
-      key: pending.key, owner: pending.auth.userId, login: pending.identity.login,
-      privateAccess: pending.identity.grant?.scopes.includes("repo") ?? false,
-    }, { customHeaders: { "Cache-Control": "no-store" } });
-  }
-
   static async confirmLink(request: Request, env: Env) {
-    const url = new URL(request.url);
-    const review = url.pathname === "/auth/github/review";
-    const origin = review ? frontendUrl(env).origin : url.origin;
-    if (request.headers.get("Origin") !== origin) return errorResponse(request, env, "Invalid origin", 403);
+    if (request.headers.get("Origin") !== new URL(request.url).origin) return errorResponse(request, env, "Invalid origin", 403);
     const data = await request.formData();
     const key = z.string().uuid().safeParse(data.get("key"));
     if (!key.success) return frontend(env, "expired");
-    const pending = await readPendingLink(request, env, review ? undefined : key.data);
-    if (!pending || pending.key !== key.data) return frontend(env, "expired");
+    const pending = await readPendingLink(request, env, key.data);
+    if (!pending) return frontend(env, "expired");
     const { session, identity, auth } = pending;
     await env.SESSIONS.delete(pending.id);
     const cancelled = data.get("choice") !== "confirm";
@@ -186,14 +199,8 @@ export class AuthController {
       const url = await desktopBrowserFailureCallback(env, id, binding, cancelled ? "access_denied" : "sign_in_failed");
       if (url) return desktopBrowserRedirect(url.href);
     }
-    let response: Response;
-    if (linked && id) {
-      response = desktopBrowserRedirect(desktopBrowserConfirmationUrl(id, env.DESKTOP_APP_ORIGIN));
-    } else if (review) {
-      response = frontend(env, cancelled || linked ? undefined : "conflict", linked ? "connected" : undefined);
-    } else {
-      response = frontend(env, linked ? undefined : cancelled ? "cancelled" : "conflict");
-    }
+    const response = linked && id ? desktopBrowserRedirect(desktopBrowserConfirmationUrl(id, env.DESKTOP_APP_ORIGIN)) :
+      frontend(env, linked ? undefined : cancelled ? "cancelled" : "conflict");
     response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
     return response;
   }

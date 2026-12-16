@@ -14,12 +14,16 @@ import {
 
 export interface OAuthLoginState {
   provider: IdentityProvider;
-  intent: "login" | "link" | "reauthorize";
+  intent: "login" | "link" | "reauthorize" | "web-repositories";
   owner?: string;
   state: string;
   createdAt: number;
   codeChallenge: string;
   desktopRequestId?: string;
+}
+
+function requestsRepositories(intent: OAuthLoginState["intent"]) {
+  return intent === "web-repositories" || intent === "reauthorize";
 }
 
 export function isOAuthConfigured(env: Env, provider: IdentityProvider): boolean {
@@ -56,7 +60,7 @@ export async function beginOAuth(
     });
 
     const authUrl = google ? new URL("https://accounts.google.com/o/oauth2/v2/auth") : new URL(generateAuthUrl({
-      scopes: intent === "reauthorize" ? ["read:user", "user:email", "repo"] : ["read:user", "user:email"],
+      scopes: requestsRepositories(intent) ? ["read:user", "user:email", "repo"] : ["read:user", "user:email"],
       clientId: env.GITHUB_CLIENT_ID,
       clientSecret: env.GITHUB_CLIENT_SECRET,
       redirectUri: env.GITHUB_REDIRECT_URI,
@@ -71,7 +75,7 @@ export async function beginOAuth(
     if (options.selectAccount) authUrl.searchParams.set("prompt", "select_account");
 
     return new Response(null, {
-      status: options.desktopRequestId ? 303 : 302,
+      status: options.desktopRequestId || request.method === "POST" ? 303 : 302,
       headers: {
         ...getCorsHeaders(request, env),
         "Cache-Control": "no-store",
@@ -126,7 +130,7 @@ export async function proveIdentity(
     provider: "github", providerAccountId: String(user.id), login: user.login,
     avatarUrl: user.avatar_url, email, displayName: user.name,
   };
-  if (session.intent === "reauthorize") {
+  if (requestsRepositories(session.intent)) {
     if (!scopes.some(scope => scope === "repo" || scope === "public_repo")) throw new Error("Repository permission declined");
     identity.grant = {
       encryptedAccessToken: await encryptToken(token.access_token, env.GITHUB_TOKEN_ENCRYPTION_KEY),

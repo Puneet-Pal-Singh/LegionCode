@@ -4,7 +4,6 @@
  * Handles authentication state, repository listing, and GitHub API calls
  */
 
-import { z } from "zod";
 import { getBrainHttpBase } from "../lib/platform-endpoints.js";
 import {
   GitHubSessionResponseSchema,
@@ -21,7 +20,7 @@ import {
   getRepositoryTree as getCachedRepositoryTree,
   listRepositoryBranches as listCachedRepositoryBranches,
 } from "@legioncode/sdk/platform/repository-read-cache";
-import { createHostedAppServerClient } from "./api/appServerClient";
+import { createHostedAppServerClient, getHostedAccountId } from "./api/appServerClient";
 
 export type { GitHubUser, GitHubSessionResponse } from "@repo/shared-types";
 
@@ -86,32 +85,30 @@ export async function removeConnection(owner: string, method: SignInProvider | "
   if (!response.ok) throw new Error("Could not remove connection. Refresh your account and try again.");
 }
 
-/**
- * Reauthorize GitHub after a revoked or insufficient OAuth grant.
- * The callback replaces the persisted encrypted session through the normal
- * control-plane OAuth flow; no token is kept in the browser URL or logs.
- */
-export function initiateGitHubReauthorization(): void {
-  window.location.href = `${BRAIN_API_URL}/auth/github/reauthorize`;
+// A top-level form POST binds this action to the signed-in app and lets
+// the browser follow the OAuth redirect without exposing credentials to JS.
+function requestRepositoryAccess(selectAccount: boolean) {
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = BRAIN_API_URL + "/auth/github/reauthorize";
+  for (const [name, value] of Object.entries({ owner: getHostedAccountId(), selectAccount: String(selectAccount) })) {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = name;
+    input.value = value;
+    form.append(input);
+  }
+  document.body.append(form);
+  form.submit();
+  form.remove();
 }
 
-export const repositoryReviewUrl = BRAIN_API_URL + "/auth/github/review";
+export function initiateGitHubReauthorization() {
+  requestRepositoryAccess(false);
+}
 
-const repositoryReviewSchema = z.object({
-  key: z.string().uuid(),
-  owner: z.string().min(1),
-  login: z.string().min(1),
-  privateAccess: z.boolean(),
-});
-
-export async function getRepositoryReview(owner: string, signal: AbortSignal) {
-  const response = await fetch(repositoryReviewUrl, getFetchOptions({
-    cache: "no-store", redirect: "error", signal,
-  }));
-  if (response.status === 410) return null;
-  if (!response.ok) throw new Error("Could not load repository access");
-  const review = repositoryReviewSchema.parse(await response.json());
-  return review.owner === owner ? review : null;
+export function chooseGitHubAccount() {
+  requestRepositoryAccess(true);
 }
 
 /**
