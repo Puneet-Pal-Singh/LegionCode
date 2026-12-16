@@ -54,8 +54,7 @@ const IDLE_SWITCH_WARNING =
   "Changing models mid-conversation will degrade performance.";
 const ACTIVE_RUN_SWITCH_WARNING = "Stop the current run before changing mode.";
 const WARNING_AUTO_DISMISS_MS = 4000;
-const BUILD_PLACEHOLDER =
-  "Ask LegionCode anything, @ to add files, / for commands";
+const BUILD_PLACEHOLDER = "Ask LegionCode anything, @ for files";
 const PLAN_PLACEHOLDER =
   "Inspect the codebase and outline a safe plan without executing changes";
 
@@ -96,7 +95,6 @@ export interface ChatInputBarProps {
   onStop?: () => void;
   canStop?: boolean;
   isLoading?: boolean;
-  placeholder?: string;
   sessionId: string;
   mode?: RunMode;
   availableModes?: readonly RunMode[];
@@ -165,7 +163,6 @@ function ChatInputBarView({
   onStop,
   canStop = false,
   isLoading = false,
-  placeholder,
   sessionId,
   mode = DEFAULT_RUN_MODE,
   onModeChange,
@@ -257,8 +254,6 @@ function ChatInputBarView({
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
   const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
-  const effectivePlaceholder =
-    placeholder ?? (isPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
   const resolvedCursorPosition =
     cursorPosition > 0 ? cursorPosition : input.length;
   const activeMention = useMemo(
@@ -293,6 +288,10 @@ function ChatInputBarView({
     Boolean(onCompact) && !hasImageAttachments && !imageDraft.isReading &&
     contextBudget !== null &&
     contextBudget.utilizationPercent >= contextBudget.warningThresholdPercent;
+  const effectivePlaceholder = isPlanMode ? PLAN_PLACEHOLDER
+    : loadSkills ? `${BUILD_PLACEHOLDER}, $ for skills`
+    : canCompactContext ? `${BUILD_PLACEHOLDER}, / for commands`
+    : BUILD_PLACEHOLDER;
   const shouldShowCompactCommand =
     canCompactContext &&
     !shouldShowFilePicker &&
