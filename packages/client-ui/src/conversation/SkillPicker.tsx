@@ -42,17 +42,16 @@ export function useSkillPicker(
   const [navigation, navigate] = useState({ key: "", row: "" });
   const token = focused ? findCompletion(input, caret) : undefined;
   const key = token ? JSON.stringify([session, token]) : "";
-  const toolsEnabled = loadMcpTools && onAttachMcpTool;
   const needsWorkspace = !loadSkills && composerCommands.some(command => command.name === "skills");
   const open = Boolean(key && key !== dismissed &&
-    (loadSkills || needsWorkspace || toolsEnabled || (token?.slash && composerCommands.length)));
+    (loadSkills || needsWorkspace || loadMcpTools || (token?.slash && composerCommands.length)));
 
   if (key !== dismissed && dismissed) dismiss("");
   if (key !== navigation.key && navigation.key) navigate({ key: "", row: "" });
 
   const namespace = token && completionNamespace(token);
   const skills = useCatalog(open && namespace !== "mcp" ? loadSkills : undefined, session);
-  const tools = useCatalog(open && toolsEnabled && namespace !== "skill" ? loadMcpTools : undefined, session);
+  const tools = useCatalog(open && namespace !== "skill" ? loadMcpTools : undefined, session);
   const rows = open && token
     ? completionRows(token, composerCommands, skills.items, tools.items, onAttachMcpTool) : [];
   const loading = skills.loading || tools.loading;

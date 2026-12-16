@@ -39,7 +39,7 @@ export function DesktopMcpSettings() {
   return (
     <div className="space-y-5 text-sm text-zinc-100">
       <p className="max-w-2xl leading-6 text-zinc-400">
-        Share tools across local Build chats on this device. Each call needs
+        Share tools across local Build chats on this device. Type <code>$</code> in the composer to mention an enabled tool. Each call needs
         your approval. Checking a connection starts the command with your user
         permissions or contacts the endpoint. Only check servers you trust.
       </p>

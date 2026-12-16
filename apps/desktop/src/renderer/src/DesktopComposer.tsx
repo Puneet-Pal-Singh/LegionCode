@@ -39,6 +39,18 @@ import {
   type DesktopComposerDraftBinding,
 } from "./useDesktopComposerDraft";
 
+// Read only the last checked catalog. Typing must never connect to an MCP server.
+async function loadEnabledTools() {
+  const result = await window.desktop.manageMcp({ action: "list" });
+  if ("error" in result) throw new Error(result.error);
+  return result.servers.flatMap(({ enabled, selected, tools, name, revision }) => {
+    if (!enabled) return [];
+    return tools.filter(tool => !selected || selected.includes(tool.name)).map(tool => ({
+      server: name, tool: tool.name, revision, description: tool.description,
+    }));
+  });
+}
+
 export interface DesktopComposerProps {
   client: (DesktopModelPickerClient & DesktopFileMentionsClient & Pick<AppServerClient, "workspaceSkills">) | null;
   workspaceId: WorkspaceId | null;
@@ -330,6 +342,7 @@ function ThreadComposer({
         composerCommands={showNativeRoute && !configurationLocked && !submitting ? [
           { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
         ] : []}
+        loadMcpTools={!localChoice && showNativeRoute && configuration.mode === "build" ? loadEnabledTools : undefined}
         onOpenToolSettings={localChoice ? undefined : onOpenToolSettings}
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}

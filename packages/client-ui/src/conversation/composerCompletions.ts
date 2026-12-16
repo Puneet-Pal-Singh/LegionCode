@@ -110,15 +110,16 @@ export function completionRows(
       description: skill.description, badge: skillBadge(skill), displayName: skill.displayName ?? skill.name,
     }, skill.name, [skill.displayName, skill.source].join(" "));
   }
-  if (attach) {
-    for (const { server, tool, revision, description, origin } of tools) {
-      add({
-        id: JSON.stringify([server, tool, revision]),
-        label: (slash ? "/mcp:" : "$") + server + (tool === "*" ? "" : ":" + tool),
-        description, badge: origin ? "WebMCP" : "MCP",
-        run: () => attach({ server, tool, revision }),
-      }, tool);
-    }
+  for (const { server, tool, revision, description, origin } of tools) {
+    const name = server + (tool === "*" ? "" : ":" + tool);
+    add({
+      id: JSON.stringify([server, tool, revision]),
+      label: (slash ? "/mcp:" : "$") + name,
+      description, badge: origin ? "WebMCP" : "MCP",
+      // A mention names the tool in the draft. Only the host can attach or run one.
+      insertion: "MCP " + name,
+      run: attach ? () => attach({ server, tool, revision }) : undefined,
+    }, tool);
   }
   return matches.sort((a, b) => a.score - b.score).map(match => match.row);
 }
