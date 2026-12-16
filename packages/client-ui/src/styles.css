@@ -1,3 +1,4 @@
+@import "./workspace/tools.css";
 @import "./account/sign-in.css";
 @import "./account/account.css";
 @import "./settings/appearance.css";
@@ -141,15 +142,6 @@ body {
   color: #d4d4d8;
   font-size: 0.875rem;
   font-weight: 500;
-}
-
-.lc-client-spinner {
-  width: 20px;
-  height: 20px;
-  border: 2px solid #3f3f46;
-  border-top-color: #e4e4e7;
-  border-radius: 999px;
-  animation: lc-client-spin 0.8s linear infinite;
 }
 
 .lc-client-error {
@@ -357,17 +349,6 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   .lc-workspace-sidebar-backdrop { display: none; }
 }
 
-@keyframes lc-client-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .lc-client-spinner {
-    animation: none;
-  }
-}
-
 @layer utilities {
 
   .ui-sidebar-surface {
@@ -560,4 +541,51 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 button.lc-composer-model-trigger:focus-visible {
   outline: 1px solid var(--lc-color-focus);
   outline-offset: -2px;
+}
+
+.lc-composer-suggestions {
+  position: fixed;
+  z-index: 50;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  height: fit-content;
+  padding: 6px;
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-radius: 15px 15px 0 0;
+  background: linear-gradient(#151515f7, #0e0e0ff7);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 -8px 32px rgb(0 0 0 / 18%);
+  scrollbar-width: thin;
+  scrollbar-color: #333 transparent;
+  container-type: inline-size;
+}
+.lc-composer-suggestions[data-below="true"] { border-radius: 0 0 15px 15px; }
+.lc-composer-suggestions [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 29px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: #efeff0;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+}
+.lc-composer-suggestions [aria-selected="true"] { background: rgb(255 255 255 / 6%); }
+.lc-composer-suggestions [role="option"]:hover { background: rgb(255 255 255 / 8%); }
+.lc-composer-suggestion-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 1px 5px;
+  font-size: 12px;
+  line-height: 1.45;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 4%);
+}
+@container (max-width: 380px) {
+  .lc-composer-suggestion-badge span { display: none; }
 }
