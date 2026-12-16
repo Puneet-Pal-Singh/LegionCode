@@ -54,6 +54,7 @@ export function DesktopHostedComposer({
   unavailableReason, onSubmit, onFollowUpSubmit,
 }: DesktopHostedComposerProps) {
   const preferences = useComposerPreferences();
+  const [openRequest, requestModel] = useState(0);
   const inputDomId = useId();
   const lifetime = useRef(0);
   const submitting = useRef<symbol | null>(null);
@@ -139,6 +140,9 @@ export function DesktopHostedComposer({
         : "Check the task status before retrying. Your existing draft has been kept."}
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
     <ChatInputBar
+      composerCommands={!locked && controls.provider.status === "ready" ? [
+        { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
+      ] : []}
       imageDraft={imageDraft}
       attachmentsAvailable={!selection || acceptsImages}
       attachmentsUnavailableReason="Choose a cloud model with confirmed image support or remove the attachments."
@@ -169,6 +173,7 @@ export function DesktopHostedComposer({
       showSubmissionUnavailableNotice={false}
       renderModelPicker={hidden ? undefined : (onModelSwitchWarning) => (
         <DesktopHostedModelPicker
+          openRequest={openRequest}
           controls={{ ...controls, selectModel: async (providerId, modelId) => {
             const capturedLifetime = lifetime.current;
             const changed = controls.provider.selectedProviderId !== providerId || controls.provider.selectedModelId !== modelId;

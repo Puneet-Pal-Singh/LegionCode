@@ -60,6 +60,7 @@ export interface PickerHarnessChoice { harnessId: string; modelId: string; effor
 
 
 export interface ModelPickerPopoverProps {
+  openRequest?: number;
   policy: ProviderProductPolicy;
   catalog: ProviderRegistryEntry[];
   credentials: ReadonlyArray<Pick<ProviderCredential, "providerId">>;
@@ -241,6 +242,7 @@ function buildConnectedProviderIds(
 }
 
 export function ModelPickerPopover({
+  openRequest,
   policy,
   catalog,
   credentials,
@@ -436,6 +438,13 @@ export function ModelPickerPopover({
     setSearchQuery("");
     setSelectionError(null);
   }
+
+  const previousOpenRequest = useRef(openRequest);
+  useEffect(() => {
+    if (previousOpenRequest.current === openRequest) return;
+    previousOpenRequest.current = openRequest;
+    if (!disabled && !isOpen) triggerButtonRef.current?.click();
+  }, [openRequest, disabled, isOpen]);
 
   function focusReasoning() {
     const panel = reasoningRef.current;

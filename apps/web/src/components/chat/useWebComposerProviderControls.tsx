@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ProviderId } from "@repo/shared-types";
 import {
   AXIS_PROVIDER_ID,
@@ -31,6 +31,7 @@ export function useWebComposerProviderControls({
   isComposerActiveRun: boolean;
   isComposerAvailable?: boolean;
 }) {
+  const [openRequest, requestPicker] = useState(0);
   const {
     catalog,
     credentials: savedKeys,
@@ -108,9 +109,13 @@ export function useWebComposerProviderControls({
 
   return {
     hasProviderConnection: credentials.length > 0,
+    composerCommands: isComposerAvailable && !isComposerActiveRun ? [
+      { name: "model", description: "Choose a model for this chat", run: () => requestPicker(n => n + 1) },
+    ] : [],
     renderModelPicker: (onModelSwitchWarning: () => void) =>
       isComposerAvailable ? (
         <ModelPickerPopover
+          openRequest={openRequest}
           catalog={catalog}
           credentials={credentials}
           providerModels={providerModels}

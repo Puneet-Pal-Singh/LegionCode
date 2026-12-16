@@ -135,6 +135,7 @@ function ThreadComposer({
   usage = null,
 }: DesktopComposerProps & { draft: DesktopComposerDraftBinding }) {
   const preferences = useComposerPreferences();
+  const [openRequest, requestModel] = useState(0);
   const scopeReady = Boolean(client && providerReady && workspaceId && grantedAt && threadId);
   const updateDraft = draft.update;
   const removeImage = imageDraft?.remove;
@@ -326,6 +327,9 @@ function ThreadComposer({
         />
       ) : null}
       <ChatInputBar
+        composerCommands={showNativeRoute && !configurationLocked && !submitting ? [
+          { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
+        ] : []}
         onOpenToolSettings={localChoice ? undefined : onOpenToolSettings}
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
@@ -398,6 +402,7 @@ function ThreadComposer({
             ? undefined
             : (onModelSwitchWarning) => (
               <DesktopModelPicker
+                openRequest={openRequest}
                 controls={modelPicker}
                 selectionOverride={pendingSelection ?? undefined}
                 disabled={configurationLocked}
