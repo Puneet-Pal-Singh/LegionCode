@@ -1,5 +1,4 @@
 import { useId } from "react";
-import { LoaderCircle } from "lucide-react";
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import { WorkspaceBranchField } from "./WorkspaceBranchField.js";
 import { WorkspaceDialogFrame } from "./WorkspaceDialogFrame.js";
@@ -45,7 +44,7 @@ export function HostedWorkspaceConfigurationForm({ editor, onClose }: {
         </div>
         {editor.status === "loading" ? (
           <p role="status" className="flex min-h-32 items-center gap-2 text-sm text-[#969daa]">
-            <LoaderCircle className="animate-spin" size={17} /> Loading project settings…
+            Loading project settings…
           </p>
         ) : null}
         {visible ? (
@@ -71,7 +70,6 @@ export function HostedWorkspaceConfigurationForm({ editor, onClose }: {
               <button type="button" onClick={close} disabled={editor.status === "saving"} className="rounded-md px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800">{editor.notice ? "Done" : "Cancel"}</button>
               <button type="submit" disabled={!editor.canSave}
                 className="flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[#f2f4f7] px-5 text-sm font-semibold text-[#090a0c] hover:bg-white disabled:cursor-not-allowed disabled:opacity-40">
-                {editor.status === "saving" ? <LoaderCircle className="animate-spin" size={15} /> : null}
                 {editor.status === "saving" ? "Saving…" : "Save changes"}
               </button>
             </div>

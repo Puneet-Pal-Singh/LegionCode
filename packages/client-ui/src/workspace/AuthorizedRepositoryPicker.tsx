@@ -6,7 +6,6 @@ import {
   GitBranch,
   ExternalLink,
   Github,
-  LoaderCircle,
   Lock,
   Search,
 } from "lucide-react";
@@ -219,7 +218,6 @@ export function AuthorizedRepositoryPicker({
         <div className="lc-repository-list">
           {visibleRepoState === "loading" ? (
             <StatusRow
-              icon={<LoaderCircle className="animate-spin" size={17} />}
               label="Loading authorized repositories…"
             />
           ) : visibleRepoState === "error" ? (
@@ -300,9 +298,6 @@ export function AuthorizedRepositoryPicker({
                 }
                 className="flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-zinc-100 px-4 text-base font-medium text-zinc-950 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {isOpening ? (
-                  <LoaderCircle className="animate-spin" size={15} />
-                ) : null}{" "}
                 {isOpening ? "Adding project…" : "Add project"}
               </button>
             </div>
@@ -347,7 +342,7 @@ function StatusRow({
   action,
   onAction,
 }: {
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
   label: string;
   action?: string;
   onAction?: () => void;
