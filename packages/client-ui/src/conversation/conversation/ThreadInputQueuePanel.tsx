@@ -134,7 +134,7 @@ export function ThreadInputQueuePanel(props: ThreadInputQueuePanelProps) {
   }
 
   return (
-    <div className="lc-queue relative mx-auto w-full max-w-4xl">
+    <div className="lc-queue relative mx-auto w-full lc-chat-width">
       <section className="lc-queue-strip" title={props.mutationUnavailableReason}
         aria-busy={Boolean(pending)}
         aria-label={`Queued follow-ups${queuedCount ? ` (${queuedCount})` : ""}`}>
