@@ -12,7 +12,7 @@ import {
   type NativeProviderToolTracker,
 } from "../engine/KernelAgenticProvider.js";
 import { createNativeContextPorts } from "../engine/NativeRuntimeContext.js";
-import { getAgenticLoopMaxSteps } from "../engine/RunAgenticLoopPolicy.js";
+import { resolveExecutionBudget } from "../engine/NativeProviderStepBudget.js";
 import { planTools } from "../planner/PlanInspection.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
@@ -20,6 +20,7 @@ import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 export function createLocalNativeProviderPorts(options: {
   readonly admission: TurnAdmission;
   readonly messages: CoreMessage[];
+  readonly settledCallIds?: readonly string[];
   readonly skillContext?: string;
   readonly gateway: Pick<ILLMGateway, "generateText">;
   readonly signal: AbortSignal;
@@ -36,7 +37,7 @@ export function createLocalNativeProviderPorts(options: {
   >;
 }): Pick<
   RuntimeKernelDependencies,
-  "provider" | "contextAssembly" | "contextCompaction"
+  "provider" | "maxToolCalls" | "contextAssembly" | "contextCompaction"
 > & {
   readonly availableToolIds: readonly string[];
   readonly toolTracker: NativeProviderToolTracker;
@@ -90,23 +91,29 @@ export function createLocalNativeProviderPorts(options: {
       messages: [{ role: "user", content: skills }, ...request.messages],
     }),
   } : options.gateway;
+  const executionBudget = resolveExecutionBudget(
+    options.metadata,
+    options.execution ? "build" : "inspect",
+  );
   const provider = new KernelAgenticProvider({
     runId: admission.run.id,
     conversationId: admission.run.threadId,
     agentType: input.agentType,
     input,
     messages: options.messages,
+    settledCallIds: options.settledCallIds,
     tools,
     llmGateway: gateway,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
-    maxSteps: getAgenticLoopMaxSteps(options.metadata),
+    ...executionBudget,
   });
   return {
     provider,
-    availableToolIds: Object.keys(tools),
+    maxToolCalls: executionBudget.maxToolCalls,
+    availableToolIds: Object.keys(provider.requestTools),
     toolTracker: provider,
-    ...createNativeContextPorts(input, provider, tools, { skills }),
+    ...createNativeContextPorts(input, provider, provider.requestTools, { skills }),
   };
 }
 
