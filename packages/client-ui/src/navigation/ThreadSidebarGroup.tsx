@@ -11,7 +11,7 @@ import {
   FolderOpen,
   GitMerge,
   GitPullRequest,
-  LoaderCircle,
+  Activity,
   MoreHorizontal,
   Pencil,
   Pause,
@@ -83,13 +83,12 @@ interface StatusVisual {
   label: string;
   icon: LucideIcon;
   className: string;
-  kind?: "icon" | "spinner";
 }
 
 type RowStatus = ThreadSidebarDisplayStatus | "needs_input" | "stopped";
 
 const STATUS_VISUALS: Partial<Record<RowStatus, StatusVisual>> = {
-  running: { label: "Working", icon: LoaderCircle, className: "text-sky-300", kind: "spinner" },
+  running: { label: "Working", icon: Activity, className: "text-sky-300" },
   waiting_for_approval: { label: "Needs you", icon: AlertCircle, className: "text-amber-300" },
   needs_input: { label: "Needs you", icon: AlertCircle, className: "text-amber-300" },
   paused: { label: "Paused", icon: Pause, className: "text-zinc-400" },
@@ -121,8 +120,8 @@ function StatusIndicator({ status, activity }: { status: RowStatus; activity: bo
     >
       <StatusIcon
         data-testid={`task-status-${status}`}
-        data-status-kind={visual.kind ?? "icon"}
-        className={`size-3 ${visual.kind === "spinner" ? "motion-safe:animate-spin" : ""}`}
+        data-status-kind="icon"
+        className="size-3"
         aria-hidden="true"
       />
       {status === "waiting_for_approval" && !activity ? "Awaiting approval" : visual.label}
@@ -594,7 +593,7 @@ function ThreadSidebarRow({
   const pinAction = item.isPinned ? onUnpin : onPin;
   const PinActionIcon = item.isPinned ? PinOff : Pin;
   const activityAction = item.activityRun?.id ? onSettle ?? onRestore : undefined;
-  const ActivityActionIcon = activityReviewPending ? LoaderCircle : onSettle ? Check : RotateCcw;
+  const ActivityActionIcon = onSettle ? Check : RotateCcw;
   const activityActionLabel = onSettle ? "Settle" : "Move to Done";
   const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(onArchive));
   const compact = compactRows || activitySection === "settled";
@@ -756,7 +755,7 @@ function ThreadSidebarRow({
           onClick={() => activityAction(item)}
           className={`absolute right-1 ${overlayPosition} grid size-6 place-items-center rounded text-zinc-400 transition hover:bg-zinc-700/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:opacity-50`}
         >
-          <ActivityActionIcon size={14} className={activityReviewPending ? "motion-safe:animate-spin" : undefined} aria-hidden="true" />
+          <ActivityActionIcon size={14} aria-hidden="true" />
         </button>
       ) : null}
 

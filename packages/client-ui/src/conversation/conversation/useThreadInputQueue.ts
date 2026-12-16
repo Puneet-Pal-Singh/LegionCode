@@ -61,7 +61,7 @@ export function useThreadInputQueue(
   const bindingRef = useRef<QueueBinding | null>(binding);
   const allowedRef = useRef(isMutationAllowed);
   useLayoutEffect(() => { allowedRef.current = isMutationAllowed; }, [isMutationAllowed]);
-  const requestVersionRef = useRef(0);
+  const pendingRead = useRef<AbortController | null>(null);
   const snapshotRef = useRef<{
     binding: QueueBinding;
     value: ThreadInputQueueSnapshot;
@@ -83,19 +83,22 @@ export function useThreadInputQueue(
 
   useLayoutEffect(() => {
     bindingRef.current = binding;
-    requestVersionRef.current += 1;
     snapshotRef.current = null;
     return () => {
       if (bindingRef.current !== binding) return;
       bindingRef.current = null;
-      requestVersionRef.current += 1;
+      pendingRead.current?.abort();
+      pendingRead.current = null;
     };
   }, [binding]);
 
   const refresh = useCallback(async () => {
     if (!threadId || !workspaceId || bindingRef.current !== binding) return null;
     const capturedBinding = binding;
-    const requestVersion = ++requestVersionRef.current;
+    // Only the list read is replaceable. Mutations keep their own lifetime.
+    pendingRead.current?.abort();
+    const controller = new AbortController();
+    pendingRead.current = controller;
     try {
       const next = await client.listThreadInputs({
         operation: "thread.input.list",
@@ -104,10 +107,10 @@ export function useThreadInputQueue(
         ...(snapshotRef.current?.binding === capturedBinding
           ? { knownRevision: snapshotRef.current.value.revision }
           : {}),
-      });
+      }, { signal: controller.signal });
       if (
         bindingRef.current !== capturedBinding ||
-        requestVersionRef.current !== requestVersion
+        controller.signal.aborted
       ) {
         return null;
       }
@@ -130,7 +133,7 @@ export function useThreadInputQueue(
       setErrorState(null);
       return next;
     } catch (requestError) {
-      if (bindingRef.current === capturedBinding && requestVersionRef.current === requestVersion) {
+      if (bindingRef.current === capturedBinding && !controller.signal.aborted) {
         setErrorState({
           binding: capturedBinding,
           value:
@@ -140,6 +143,8 @@ export function useThreadInputQueue(
         });
       }
       return null;
+    } finally {
+      if (pendingRead.current === controller) pendingRead.current = null;
     }
   }, [binding, client, threadId, workspaceId]);
 
@@ -153,17 +158,20 @@ export function useThreadInputQueue(
   const shouldPoll = scopeKey !== null && Boolean(activeTarget || hasPendingItems);
   useEffect(() => {
     if (!shouldPoll) return;
-    const refreshOnFocus = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
     // Avoid overlapping reads on slow connections while a turn releases its workspace.
     let stopped = false;
-    let timer: number;
-    const poll = async () => {
-      if (document.visibilityState === "visible") await refresh();
-      if (!stopped) timer = window.setTimeout(poll, waitingForStart ? 1000 : 5000);
+    let timer: number | undefined;
+    const schedule = (delay: number) => {
+      window.clearTimeout(timer);
+      if (!stopped && !document.hidden) timer = window.setTimeout(poll, delay);
     };
-    timer = window.setTimeout(poll, waitingForStart ? 500 : 5000);
+    const poll = async () => {
+      if (stopped || document.hidden) return;
+      if (!pendingRead.current) await refresh();
+      schedule(waitingForStart ? 1000 : 5000);
+    };
+    const refreshOnFocus = () => schedule(0);
+    schedule(waitingForStart ? 500 : 5000);
     window.addEventListener("focus", refreshOnFocus);
     window.addEventListener("online", refreshOnFocus);
     document.addEventListener("visibilitychange", refreshOnFocus);
