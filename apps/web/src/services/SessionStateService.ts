@@ -170,7 +170,7 @@ export class SessionStateService {
     mode: RunMode = DEFAULT_RUN_MODE,
   ): AgentSession {
     const sessionId = crypto.randomUUID();
-    const runId = createRunId();
+    const runId = repository === null ? null : createRunId();
     const timestamp = new Date().toISOString();
 
     return {
@@ -179,7 +179,7 @@ export class SessionStateService {
       titleSource: "preview",
       repository,
       activeRunId: runId,
-      runIds: [runId],
+      runIds: runId ? [runId] : [],
       status,
       pinnedAt: null,
       archivedAt: null,

@@ -260,13 +260,6 @@ export class ProviderStore {
 
   setActiveWorkspaceId(workspaceId: string | null): boolean {
     if (this.activeWorkspaceId === workspaceId) {
-      if (!workspaceId && this.state.status === "idle") {
-        this.setState({
-          status: "error",
-          error:
-            "Provider setup is unavailable until an owned workspace is selected.",
-        });
-      }
       return workspaceId !== null && this.state.status === "idle";
     }
 
@@ -279,15 +272,8 @@ export class ProviderStore {
     this.activeRunId = null;
     this.activeSessionId = null;
     this.hasExplicitSessionSelection = false;
+    // A first visit without a project is idle. Only a failed request is an error.
     this.state = createInitialStoreState();
-    if (!workspaceId) {
-      this.state = {
-        ...this.state,
-        status: "error",
-        error:
-          "Provider setup is unavailable until an owned workspace is selected.",
-      };
-    }
     this.emit();
     return workspaceId !== null;
   }
