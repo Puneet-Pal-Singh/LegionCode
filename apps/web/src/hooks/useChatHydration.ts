@@ -58,7 +58,7 @@ export function useChatHydration(
   }
   const [manualRetryRevision, setManualRetryRevision] = useState(0);
   const [viewState, setViewState] = useState<HydrationViewState | null>(null);
-  const serviceRef = useRef(new ChatHydrationService());
+  const [service] = useState(() => new ChatHydrationService());
   const activeRequestIdentityRef = useRef<string | null>(null);
   const settledRequestIdentityRef = useRef<string | null>(null);
   const messagesRef = useRef(messages);
@@ -119,8 +119,14 @@ export function useChatHydration(
       !controller.signal.aborted &&
       activeRequestIdentityRef.current === currentRequestIdentity;
 
-    void serviceRef.current
-      .hydrateMessages(normalizedSessionId, controller.signal)
+    void service
+      .hydrateMessages(
+        normalizedSessionId,
+        controller.signal,
+        requestStartMessages.length === 0 ? (prefix) => {
+          if (isCurrent() && prefix.length > 0) publishSnapshot(prefix);
+        } : undefined,
+      )
       .then((result) => {
         if (!isCurrent()) return;
         if (result.status === "readable" || result.status === "empty") {
@@ -199,6 +205,7 @@ export function useChatHydration(
     scheduleRetry,
     resetRetry,
     publishSnapshot,
+    service,
   ]);
 
   const currentView =
