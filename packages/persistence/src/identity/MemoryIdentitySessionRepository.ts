@@ -43,6 +43,7 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
   async link(userId: string, identity: ProviderIdentity) {
     const providers = this.users.get(userId);
     const owner = this.owner(identity);
+    if (identity.grant && (identity.provider !== "github" || owner !== userId)) return false;
     if (!providers || (owner && owner !== userId) || (!owner && providers.has(identity.provider))) return false;
     const grant = identity.grant ?? providers.get(identity.provider)?.grant;
     providers.set(identity.provider, { ...identity, grant });

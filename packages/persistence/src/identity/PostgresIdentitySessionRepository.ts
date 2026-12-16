@@ -65,11 +65,15 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
     return this.client.transaction(async (tx) => {
       await tx.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
       const params = [userId, identity.provider, identity.providerAccountId];
-      await tx.query(
-        `INSERT INTO accounts (user_id, provider, provider_account_id, provider_login, provider_email, avatar_url)
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
-        [...params, identity.login, identity.email, identity.avatarUrl],
-      );
+      // Repository authorization may refresh only an already linked GitHub account.
+      if (identity.grant && identity.provider !== "github") return false;
+      if (!identity.grant) {
+        await tx.query(
+          `INSERT INTO accounts (user_id, provider, provider_account_id, provider_login, provider_email, avatar_url)
+           VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+          [...params, identity.login, identity.email, identity.avatarUrl],
+        );
+      }
       const result = await tx.query<IdRow>(
         "SELECT id FROM accounts WHERE user_id = $1 AND provider = $2 AND provider_account_id = $3",
         params,
