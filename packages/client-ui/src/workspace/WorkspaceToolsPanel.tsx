@@ -89,7 +89,10 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
       }}>
       {!expanded && onResize ? (
         <Resizer side="right" onResize={(delta) => {
-          if (panel.current) onResize(panel.current.offsetWidth + delta);
+          // The frame width includes its divider. Measuring the inner panel loses
+          // a pixel on every mousemove and can cancel a slow drag entirely.
+          const rail = panel.current?.closest<HTMLElement>(".lc-workspace-right-panel");
+          if (rail) onResize(rail.offsetWidth + delta);
         }} />
       ) : null}
       <header className="lc-sidebar-tab-bar">
