@@ -282,7 +282,7 @@ function ChatInputBarView({
     return { entries, paths, search: createFileMentionSearch(paths) };
   }, [repoTree, searching]);
   const suggestedFiles = useMemo(
-    () => suggestions?.search(activeMention?.query ?? "") ?? [],
+    () => suggestions?.search(activeMention?.query ?? "", 40) ?? [],
     [suggestions, activeMention?.query],
   );
   const suggestedEntries = suggestions
@@ -808,6 +808,9 @@ function ChatInputBarView({
             ref={textareaRef}
             value={input}
             onChange={(e) => {
+              // A native dialog can restore focus during React cleanup without delivering onFocus.
+              setIsFocused(e.currentTarget === document.activeElement);
+              setHasSelection(e.currentTarget.selectionStart !== e.currentTarget.selectionEnd);
               onChange(e.target.value);
               setCursorPosition(
                 e.target.selectionStart ?? e.target.value.length,

@@ -25,6 +25,8 @@ export function WebChatInputBar({
   runId,
   hasMessages,
   onModelSelect,
+  repoTree,
+  repoTreeError,
   ...props
 }: WebChatInputBarProps) {
   const account = useContext(McpAccount);
@@ -43,7 +45,6 @@ export function WebChatInputBar({
   if (mcp && (props.isHidden || props.viewActive === false || mcp.session !== props.sessionId)) {
     openMcp(null);
   }
-  const { repoTree, repoTreeError } = props;
   // Hosted chats can reference a checked-out skill file. Personal Desktop skills stay local.
   const repositorySkills = useCallback(async () => {
     if (repoTreeError) throw new Error("Repository tree unavailable");
@@ -68,6 +69,8 @@ export function WebChatInputBar({
     <ChatInputBar
       {...props}
       {...providerControls}
+      repoTree={repoTree}
+      repoTreeError={repoTreeError}
       loadSkills={props.loadSkills ?? (repoTree?.length || repoTreeError ? repositorySkills : undefined)}
       onOpenMcp={() => openMcp({ session: props.sessionId })}
       loadMcpTools={servers?.some(s => s.enabled) ? listServers : undefined}
