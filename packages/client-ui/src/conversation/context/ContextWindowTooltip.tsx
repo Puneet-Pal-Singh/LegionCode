@@ -2,7 +2,8 @@ import { formatCompactTokenCount, formatCost } from "./context-format.js";
 
 interface ContextWindowTooltipBudget {
   tokensUsed: number;
-  contextWindowLimit: number;
+  effectiveInputBudget: number;
+  attachmentTokens: number | null;
 }
 
 interface ContextWindowTooltipUsage {
@@ -36,13 +37,19 @@ export function ContextWindowTooltip({
       {budget ? (
         <div className="mt-2 text-sm font-medium text-zinc-100">
           {formatCompactTokenCount(budget.tokensUsed)} /{" "}
-          {formatCompactTokenCount(budget.contextWindowLimit)} tokens used
+          {formatCompactTokenCount(budget.effectiveInputBudget)} input tokens
         </div>
       ) : (
         <div className="mt-2 text-xs text-zinc-500">
           Waiting for runtime-reported model context.
         </div>
       )}
+      {budget?.attachmentTokens ? (
+        <div className="mt-2 text-xs text-zinc-400">
+          Images use about {formatCompactTokenCount(budget.attachmentTokens)} tokens.
+          {" "}Compaction keeps the images.
+        </div>
+      ) : null}
       {usage?.cumulativeThreadCost != null ? (
         <div className="mt-1 text-xs text-zinc-500">
           {formatCost(usage.cumulativeThreadCost, usage.currency)} spent
