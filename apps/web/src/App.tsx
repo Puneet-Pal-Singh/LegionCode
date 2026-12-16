@@ -582,7 +582,7 @@ function AppContent() {
     !activeSession &&
     (shellStartupState === "shell_authenticated_setup" ||
       shellStartupState === "shell_authenticated_repo_missing");
-  const isPreparingSetupShell = showShellSetupSurface && setupSession === null;
+  const isPreparingSetupShell = showShellSetupSurface && !hasRealSession && workspaceSelectionIsLoading;
 
   // Get active session name for the header
   const taskTitle = activeSession?.name;

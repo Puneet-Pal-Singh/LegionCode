@@ -190,12 +190,13 @@ export class SessionStateService {
   }
 
   /** Create a local preference scope before a repo-backed session exists. */
-  static createSetupSession(scope?: { userId: string; workspaceId: string }): SetupSessionState {
+  static createSetupSession(scope?: { userId: string; workspaceId: string | null }): SetupSessionState {
     const timestamp = new Date().toISOString();
 
+    const workspaceSuffix = scope?.workspaceId ? `:${encodeURIComponent(scope.workspaceId)}` : "";
     return {
       id: scope
-        ? `setup-preferences:${encodeURIComponent(scope.userId)}:${encodeURIComponent(scope.workspaceId)}`
+        ? `setup-preferences:${encodeURIComponent(scope.userId)}${workspaceSuffix}`
         : crypto.randomUUID(),
       kind: "setup",
       createdAt: timestamp,

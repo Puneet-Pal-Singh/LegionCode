@@ -8,7 +8,11 @@ export function useSetupPreferenceScope(
   sessionCount: number,
 ) {
   return useMemo(() => {
-    if (!userId || !workspaceId || sessionCount > 0) return null;
+    // undefined means the selection is pending. null is a valid first visit.
+    if (!userId || workspaceId === undefined || sessionCount > 0) return null;
+    if (workspaceId === null) {
+      return SessionStateService.createSetupSession({ userId, workspaceId });
+    }
     return SessionStateService.loadOrCreateSetupSession({ userId, workspaceId });
   }, [userId, workspaceId, sessionCount]);
 }

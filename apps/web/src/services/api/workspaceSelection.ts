@@ -16,7 +16,7 @@ function client() {
 }
 
 export function listWorkspaces(signal?: AbortSignal): Promise<WorkspaceListResponse> {
-  return createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null }).listHostedWorkspaces();
+  return createHostedAppServerClient({ signal, maxResponseBytes: null }).listHostedWorkspaces();
 }
 
 export function selectWorkspace(repository: { owner: Pick<Repository["owner"], "login">; name: string }, selectedBranch: string): Promise<WorkspaceSelection> {
