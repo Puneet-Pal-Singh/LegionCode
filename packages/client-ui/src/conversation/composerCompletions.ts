@@ -3,9 +3,12 @@ export type ToolRef = { server: string; tool: string; revision: string };
 type Tool = ToolRef & { description: string; origin?: string };
 export type ComposerCommand = { name: string; description: string; run: () => void };
 
+// A source may have usable results even when one of its catalogs is offline.
+export type CatalogItems<T> = T[] | { items: T[]; warning: string };
+
 export interface ComposerSources {
   loadSkills?: () => Promise<Skill[]>;
-  loadMcpTools?: () => Promise<Tool[]>;
+  loadMcpTools?: () => Promise<CatalogItems<Tool>>;
   onAttachMcpTool?: (ref: ToolRef) => void;
   composerCommands?: ReadonlyArray<ComposerCommand>;
 }

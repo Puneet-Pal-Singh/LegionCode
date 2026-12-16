@@ -3,23 +3,34 @@ import { useEffect, useId, useState, type RefObject, type KeyboardEvent } from "
 import { Blocks, BookOpen, Globe, Folder, Settings, User, type LucideIcon } from "lucide-react";
 import {
   completionNamespace, completionRows, findCompletion, replaceCompletion,
-  type Completion, type ComposerSources,
+  type CatalogItems, type Completion, type ComposerSources,
 } from "./composerCompletions.js";
 
-function useCatalog<T>(load: (() => Promise<T[]>) | undefined, session: string) {
-  const [result, setResult] = useState<{ load: () => Promise<T[]>; session: string; items?: T[] }>();
+function useCatalog<T>(load: (() => Promise<CatalogItems<T>>) | undefined, session: string) {
+  const [result, setResult] = useState<{
+    load: NonNullable<typeof load>; session: string; items?: T[]; warning?: string;
+  }>();
   const current = result && result.load === load && result.session === session ? result : undefined;
   if (result && !current) setResult(undefined);
   useEffect(() => {
     if (!load) return;
     let active = true;
     void Promise.resolve().then(load).then(
-      items => { if (active) setResult({ load, session, items }); },
+      catalog => {
+        if (!active) return;
+        const loaded = Array.isArray(catalog) ? { items: catalog } : catalog;
+        setResult({ ...loaded, load, session });
+      },
       () => { if (active) setResult({ load, session }); },
     );
     return () => { active = false; };
   }, [load, session]);
-  return { items: current?.items ?? [], loading: Boolean(load && !current), failed: Boolean(current && !current.items) };
+  return {
+    items: current?.items ?? [],
+    warning: current?.warning,
+    loading: Boolean(load && !current),
+    failed: Boolean(current && !current.items),
+  };
 }
 
 function badgeIcon(badge: string): LucideIcon {
@@ -90,6 +101,7 @@ export function useSkillPicker(
   const showWorkspaceHint = needsWorkspace && !rows.length && (!token?.slash || namespace === "skill");
   const showMcpHint = namespace === "mcp" && !rows.length && composerCommands.some(command => command.name === "mcp");
   const unavailable = [skills.failed && "Skills", tools.failed && "MCP tools"].filter(Boolean).join(" and ");
+  const warning = [unavailable && unavailable + " unavailable.", tools.warning].filter(Boolean).join(" ");
   return {
     handle, activeId, listId: open ? id : undefined,
     popup: open && (
@@ -112,8 +124,8 @@ export function useSkillPicker(
               </button>
             );
           })}
-        {(unavailable || showWorkspaceHint || loading || !rows.length) && <div role="status" className="px-2.5 py-2 text-xs text-zinc-400">
-          {unavailable ? unavailable + " unavailable" : loading ? "Loading suggestions…"
+        {(warning || showWorkspaceHint || loading || !rows.length) && <div role="status" className="px-2.5 py-2 text-xs text-zinc-400">
+          {warning ? warning : loading ? "Loading suggestions…"
             : showWorkspaceHint ? "Choose a project to browse skills."
             : showMcpHint ? "No matching tools. Use /mcp to browse servers." : "No matching suggestions"}
         </div>}

@@ -30,16 +30,18 @@ async function sources(scope: Scope, discover = false, preview = false) {
 }
 
 export async function loadMcpTools(scope: Scope) {
-  const { servers } = await sources(scope);
-  return servers.flatMap(({ name, origin, tools, revision }) => tools.map(tool => ({
+  const { servers, error } = await sources(scope);
+  const items = servers.flatMap(({ name, origin, tools, revision }) => tools.map(tool => ({
     server: name, revision, origin, tool: tool.name, description: tool.description,
   })));
+  return error ? { items, warning: error } : items;
 }
 
 export async function validateAttachments(selection: Selection, scope: Scope) {
   if (!selection?.length) return;
-  const { servers } = await sources(scope);
+  const { servers, error } = await sources(scope);
   const stale = selection.find(ref => !matches(servers, ref));
+  if (stale && error) throw new Error(error + " Could not verify " + stale.server + " / " + stale.tool + ". Retry or remove it before sending.");
   if (stale) throw new Error(stale.server + " / " + stale.tool + " changed or disconnected. Reattach it or remove it before sending.");
 }
 
