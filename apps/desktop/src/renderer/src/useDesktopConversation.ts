@@ -6,17 +6,21 @@ import {
   type LocalTurnConfiguration,
   mergeLifecycleProjections,
   replayConversationLifecycleProjection,
+  settledTurnCache,
   type AppServerClient,
   type LifecycleProjection,
   type LocalTurnStartParams,
   type LocalThreadHistoryMessagesContinuation,
 } from "@legioncode/sdk";
-import { useConversationTurnLifecycle } from "@legioncode/client-ui";
-import type { EventCursor, Thread, TurnAdmission } from "@repo/platform-protocol";
+import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/client-ui";
+import { ChatImageAttachmentRefSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { readDesktopHistoryWindow, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
 const REPLAY_CONCURRENCY = 2;
+// IPC sends outlive their view. A rapid return to the same chat should
+// read history after its start settles, without delaying any other chat.
+const localStarts = new WeakMap<AppServerClient, Map<Thread["id"], Promise<void>>>();
 
 /** Scoped SDK reads and command delivery; lifecycle truth stays in SDK replay. */
 export function useDesktopConversation(
@@ -29,7 +33,11 @@ export function useDesktopConversation(
   const admissionConfirmed = useRef(onAdmissionConfirmed);
   admissionConfirmed.current = onAdmissionConfirmed;
   const lifecycleClient = useMemo(() => createAppServerLifecycleClient(client), [client]);
+  const completed = useMemo(() => settledTurnCache(client,
+    JSON.stringify([thread.userId, thread.workspaceId, thread.id])),
+    [client, thread.userId, thread.workspaceId, thread.id]);
   const [admissions, setAdmissions] = useState<TurnAdmission[]>([]);
+  const [admittedTurnId, setAdmittedTurnId] = useState<TurnAdmission["turn"]["id"] | null>(null);
   const [body, setBody] = useState<Pick<DesktopHistoryWindow, "messages" | "window">>({ messages: [], window: null });
   const [messagesContinuation, setMessagesContinuation] = useState<LocalThreadHistoryMessagesContinuation | null>(null);
   const [navigation, setNavigation] = useState({ key: 0, intent: "latest" as "earlier" | "newer" | "latest" });
@@ -47,13 +55,21 @@ export function useDesktopConversation(
   const [hasEarlier, setHasEarlier] = useState(false);
   const [nextCursor, setNextCursor] = useState<EventCursor | null>(null);
   const [delivering, setDelivering] = useState(false);
+  // Presentation only. Never add an unconfirmed prompt to saved history,
+  // command inputs, or agent handoffs.
+  const [outgoing, setOutgoing] = useState<string | null>(null);
   const [interrupting, setInterrupting] = useState(false);
   const stopCommand = useRef<Promise<void> | null>(null);
   const scope = useRef<AbortController | null>(null);
   const loadedScope = useRef({ client, workspaceId: thread.workspaceId, threadId: thread.id });
   const scopeMatches = loadedScope.current.client === client && loadedScope.current.workspaceId === thread.workspaceId && loadedScope.current.threadId === thread.id;
   const pendingRequest = useRef<LocalTurnStartParams | null>(null);
-  const [recoveredPrompt, setRecoveredPrompt] = useState<Pick<LocalTurnStartParams, "clientRequestId" | "prompt"> | null>(null);
+  // Draft IDs stay local. A history receipt can arrive after an unconfirmed
+  // send restored its attachments alongside new files in the same composer.
+  const pendingImageIds = useRef<readonly string[]>([]);
+  const [recoveredPrompt, setRecoveredPrompt] = useState<{
+    clientRequestId: string; prompt: string; imageIds: readonly string[];
+  } | null>(null);
   const commandPending = useRef(false);
   const admittedDelivery = useRef<{
     client: AppServerClient;
@@ -78,6 +94,10 @@ export function useDesktopConversation(
     setLoading(enabled);
     setHistoryError(null);
     setReplayError(null);
+    if (!scopeMatches || !enabled) {
+      setAdmittedTurnId(null);
+      setOutgoing(null);
+    }
     if (!scopeMatches) {
       setInitialReadSettled(false);
       setError(null);
@@ -104,6 +124,11 @@ export function useDesktopConversation(
       return () => { controller.abort(); };
     }
     void (async () => {
+      const starting = localStarts.get(client)?.get(thread.id);
+      if (starting) {
+        await starting;
+        if (controller.signal.aborted || scope.current !== controller) return;
+      }
       const page = await readDesktopHistoryWindow(client, thread, {
         workspaceId: thread.workspaceId, threadId: thread.id,
         ...(messagesContinuation ? { messagesContinuation, messageLimit: 100 } : {
@@ -126,73 +151,109 @@ export function useDesktopConversation(
           catch { console.warn("Side chat queue refresh could not be started"); }
         }
         pendingRequest.current = null;
-        setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt });
+        setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt, imageIds: pendingImageIds.current });
         setError(null);
       }
-      const visibleTurnIds = new Set<string>(history.map((item) => item.turn.id));
-      // Retain valid snapshots for this page only. The shared live adapter adds
-      // its exact currently selected turn separately, without retaining pages.
-      setProjections((current) => Object.fromEntries(
-        Object.entries(current).filter(([turnId]) => visibleTurnIds.has(turnId)),
-      ));
+      // The fresh page has authorized these exact attempts. Never reuse an
+      // admission, a prompt, or a cursor from the previously selected chat.
+      const snapshots: Record<string, LifecycleProjection> = {};
+      for (const item of history) {
+        const saved = completed.read(item.turn.id, { threadId: thread.id, runAttemptId: item.runAttemptId });
+        if (saved) snapshots[item.turn.id] = saved;
+      }
+      setProjections((current) => {
+        const visible = { ...snapshots };
+        for (const item of history) {
+          const prior = current[item.turn.id];
+          if (!visible[item.turn.id] && prior?.runtimeAttempt?.threadId === thread.id &&
+              prior.runtimeAttempt.runAttemptId === item.runAttemptId) visible[item.turn.id] = prior;
+        }
+        return visible;
+      });
       setAdmissions(history);
+      setOutgoing(null);
+      setAdmittedTurnId(null);
       setHistoryReady(true);
       setInitialReadSettled(true);
       setLoading(false);
     })().catch((error: unknown) => {
       if (controller.signal.aborted) return;
+      setOutgoing(null);
+      setAdmittedTurnId(null);
       setHistoryError(error instanceof Error ? error.message : "Saved local conversation could not be loaded.");
       setInitialReadSettled(true);
       setLoading(false);
     });
     return () => { controller.abort(); };
-  }, [client, lifecycleClient, thread.id, thread.workspaceId, reload, afterCursor, latestPage, messagesContinuation, navigation.key, enabled]);
+  }, [client, lifecycleClient, completed, thread.id, thread.workspaceId, reload, afterCursor, latestPage, messagesContinuation, navigation.key, enabled]);
 
   const latest = enabled && scopeMatches ? admissions.at(-1) ?? null : null;
   const followsLatest = Boolean(enabled && scopeMatches && latestPage && nextCursor === null && !body.window?.hasLater);
-  const active = useConversationTurnLifecycle(latest?.turn.id, followsLatest, lifecycleClient);
-  const activeProjection = followsLatest && active.isReplayReady ? active.projection : null;
+  // Follow the confirmed turn while the saved page reloads. Render its events
+  // only when the page independently confirms the same latest turn.
+  const savedLatest = followsLatest && !admittedTurnId && latest && thread.lastTerminalTurnId === latest.turn.id
+    ? replayedProjections[latest.turn.id] : null;
+  const settled = savedLatest?.terminal && !savedLatest.recovery && !savedLatest.pendingApproval &&
+    savedLatest.runtimeAttempt?.threadId === thread.id && savedLatest.runtimeAttempt.runAttemptId === latest?.runAttemptId
+    ? savedLatest : null;
+  const active = useConversationTurnLifecycle(admittedTurnId ?? latest?.turn.id, followsLatest && !settled, lifecycleClient);
+  const activeProjection = settled ?? (followsLatest && active.isReplayReady && active.projection?.turnId === latest?.turn.id
+    ? active.projection : null);
   const projections = useMemo(
     () => mergeLifecycleProjections(replayedProjections, {}, activeProjection),
     [replayedProjections, activeProjection],
   );
   const executionActive = Boolean(activeProjection && activeProjection.lastSequence > 0 && !activeProjection.terminal);
-  const awaitingActiveReplay = Boolean(followsLatest && latest && !active.isReplayReady);
+  const awaitingActiveReplay = Boolean(followsLatest && latest && !settled && !active.isReplayReady);
 
   // Historical projections are independent reads: an old failure cannot prevent
   // the selected attempt's SDK replay/live continuation from rendering.
   useEffect(() => {
     if (!enabled || !scopeMatches) return;
     const controller = new AbortController();
-    const history = admissions.filter((item) => !followsLatest || item.turn.id !== latest?.turn.id);
+    const history = admissions.filter((item) => {
+      if (followsLatest && item.turn.id === latest?.turn.id) return false;
+      const saved = replayedProjections[item.turn.id];
+      return !saved?.terminal || saved.runtimeAttempt?.runAttemptId !== item.runAttemptId ||
+        saved.runtimeAttempt?.threadId !== item.turn.threadId;
+    }).reverse();
     setReplayError(null);
     void (async () => {
       for (let offset = 0; offset < history.length; offset += REPLAY_CONCURRENCY) {
         if (controller.signal.aborted) return;
+        const batch: Record<string, LifecycleProjection> = {};
         await Promise.all(history.slice(offset, offset + REPLAY_CONCURRENCY).map(async (admission) => {
           try {
             const projection = await replayConversationLifecycleProjection({
               turnId: admission.turn.id, lifecycleClient, signal: controller.signal,
             });
             if (controller.signal.aborted || !projection) return;
-            setProjections((current) => mergeLifecycleProjections(current, {}, projection));
+            completed.remember(projection);
+            batch[admission.turn.id] = projection;
           } catch (error: unknown) {
             if (controller.signal.aborted) return;
             setReplayError(error instanceof Error ? error.message : "An earlier turn's lifecycle could not be loaded.");
           }
         }));
+        if (!controller.signal.aborted && Object.keys(batch).length) {
+          setProjections((current) => mergeLifecycleProjections(current, batch, null));
+        }
       }
     })();
     return () => controller.abort();
-  }, [admissions, enabled, scopeMatches, followsLatest, latest?.turn.id, lifecycleClient]);
+  }, [admissions, enabled, scopeMatches, followsLatest, latest?.turn.id, lifecycleClient, completed]);
 
   useEffect(() => {
-    if (!activeProjection) return;
-    setProjections((current) => mergeLifecycleProjections(current, {}, activeProjection));
+    // The live hook already publishes each delta. Retain only snapshots
+    // needed across a handoff to history or an ownership recovery.
+    if (!activeProjection?.terminal && !activeProjection?.recovery) return;
+    completed.remember(activeProjection);
+    setProjections((current) => current[activeProjection.turnId] === activeProjection
+      ? current : mergeLifecycleProjections(current, {}, activeProjection));
     if (!activeProjection.terminal) return;
     stopCommand.current = null;
     setInterrupting(false);
-  }, [activeProjection]);
+  }, [activeProjection, completed]);
 
   useEffect(() => {
     if (!activeProjection?.inputSequence || !followsLatest || loading || delivering || interrupting || !historyReady) return;
@@ -226,7 +287,9 @@ export function useDesktopConversation(
     harnessSelection: NonNullable<LocalTurnStartParams["harnessSelection"]>,
     images?: LocalTurnStartParams["images"],
     queuedSource?: LocalTurnStartParams["queuedSource"],
+    draftImageIds: readonly string[] = [],
   ): Promise<boolean> {
+    const recordTurn = beginReplyTiming("desktop");
     const controller = scope.current;
     if (
       !enabled ||
@@ -239,6 +302,7 @@ export function useDesktopConversation(
       loadedScope.current.workspaceId !== thread.workspaceId ||
       loadedScope.current.threadId !== thread.id ||
       commandPending.current ||
+      localStarts.get(client)?.has(thread.id) ||
       !historyReady ||
       loading ||
       nextCursor !== null ||
@@ -281,21 +345,37 @@ export function useDesktopConversation(
       );
       return false;
     }
+    if (commandPending.current || localStarts.get(client)?.has(thread.id)) return false;
     const request = pendingRequest.current ?? params.data;
+    if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
     pendingRequest.current = request;
     commandPending.current = true;
+    setOutgoing(request.prompt);
     setDelivering(true);
     setError(null);
+    const notify = admissionConfirmed.current;
+    const starts = localStarts.get(client) ?? new Map<Thread["id"], Promise<void>>();
+    localStarts.set(client, starts);
     try {
-      const admission = await client.startTurn(request);
-      if (controller.signal.aborted || scope.current !== controller)
-        return false;
+      const starting = client.startTurn(request);
+      starts.set(thread.id, starting.then(() => undefined, () => undefined));
+      const admission = await starting;
       assertScope(admission, thread);
       assertReceiptMatchesPrompt(admission, request);
+      try {
+        notify?.(admission);
+      } catch {
+        console.warn("Confirmed Thread metadata refresh could not be started");
+      }
+      // Let the original composer settle its submitted attachments. Never
+      // project the receipt into a different thread or initiate another send.
+      if (controller.signal.aborted || scope.current !== controller) return true;
       admittedDelivery.current = {
         client, workspaceId: thread.workspaceId, threadId: thread.id,
         turnId: admission.turn.id,
       };
+      recordTurn(admission.turn.id);
+      setAdmittedTurnId(admission.turn.id);
       setHistoryReady(false);
       setMessagesContinuation(null);
       setLatestPage(true);
@@ -303,16 +383,10 @@ export function useDesktopConversation(
       setNavigation((value) => ({ key: value.key + 1, intent: "latest" }));
       setReload((value) => value + 1);
       pendingRequest.current = null;
-      try {
-        admissionConfirmed.current?.(admission);
-      } catch {
-        // A metadata refresh is read-only follow-up to an already-confirmed
-        // admission. It must never retain/resend this successfully sent draft.
-        console.warn("Confirmed Thread metadata refresh could not be started");
-      }
       return true;
     } catch (error) {
       if (!controller.signal.aborted && scope.current === controller) {
+        setOutgoing(null);
         // This boundary rejection proves only the current attempt was not dispatched.
         // An earlier uncertain attempt can still have admitted the same identity.
         const operationCode =
@@ -371,12 +445,18 @@ export function useDesktopConversation(
           if (operationCode === "local_credential_binding_unavailable") {
             throw new Error("Open provider setup to unlock or reconnect the selected provider, then retry your draft.");
           }
+          if (operationCode === "local_image_model_unsupported") {
+            throw new Error("This conversation includes images. Choose a model that accepts images and retry.");
+          }
+          if (operationCode === "local_image_unavailable") {
+            throw new Error("An image in this conversation could not be loaded. Check project access and retry.");
+          }
           throw new Error(
             operationCode === "local_provider_selection_changed"
               ? "The selected model changed before delivery. Select your model again and retry your kept draft."
               : operationCode === "local_model_unavailable" || operationCode === "local_provider_discovery_unavailable"
               ? "The selected model is unavailable. Open provider setup, choose an available model, then retry your kept draft."
-              : "The runtime could not accept these images. Check the attachments and selected model, then retry your kept draft.",
+              : "An image could not be processed. Remove it or export it again and retry.",
           );
         }
         if (
@@ -400,6 +480,7 @@ export function useDesktopConversation(
       }
       return false;
     } finally {
+      starts.delete(thread.id);
       if (scope.current === controller) {
         commandPending.current = false;
         setDelivering(false);
@@ -473,6 +554,7 @@ export function useDesktopConversation(
     activeProjection: scopeReadable ? activeProjection : null,
     awaitingActiveReplay: scopeReadable && awaitingActiveReplay && active.continuationStatus !== "stopped",
     deliveryPending: scopeReadable && delivering,
+    outgoing: scopeReadable && (delivering || admittedTurnId) ? outgoing : null,
     executionActive: scopeReadable && executionActive,
     submissionUnavailableReason,
     nextPage: enabled && historyReady && !loading && (body.window?.hasLater || nextCursor) ? () => {
@@ -525,4 +607,10 @@ function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurn
       admission.run.modelId !== request.expectedSelection?.modelId) {
     throw new Error("Saved admission does not match the submitted prompt and route");
   }
+  const sent = request.images ?? [];
+  const images = ChatImageAttachmentRefSchema.array().safeParse(admission.userMessage.content.images ?? []);
+  if (!images.success || images.data.length !== sent.length || images.data.some((image, index) => {
+    const original = sent[index]!;
+    return image.name !== original.name || image.mediaType !== original.mediaType;
+  })) throw new Error("Saved images do not match the submitted attachments");
 }

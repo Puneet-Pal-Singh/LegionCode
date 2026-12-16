@@ -137,9 +137,10 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
 
 function useQueuedPreviews(client: AppServerClient, turnId: TurnId | undefined, snapshot: ThreadInputQueueSnapshot | null) {
   const sources = useMemo(() => !turnId ? [] : (snapshot?.items ?? []).flatMap((item) => {
-    const reference = item.mediaRefs[0];
-    if (!reference || item.delivery !== "queue" || item.state !== "pending") return [];
-    return [{ token: `queued:${item.itemId}:${reference.attachmentId}`, turnId, queuedItemId: item.itemId, reference }];
+    if (item.delivery !== "queue" || item.state !== "pending") return [];
+    return item.mediaRefs.map((reference) => ({
+      token: `queued:${item.itemId}:${reference.attachmentId}`, turnId, queuedItemId: item.itemId, reference,
+    }));
   }), [turnId, snapshot]);
   const readOriginal = useCallback((source: typeof sources[number], options: { signal: AbortSignal }) =>
     readChatImage(client, { turnId: source.turnId, queuedItemId: source.queuedItemId, reference: source.reference }, options), [client]);
