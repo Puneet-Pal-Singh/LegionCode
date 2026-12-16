@@ -1,17 +1,22 @@
-import { dialog, shell, type BrowserWindow, type Session } from "electron";
+import { app, dialog, shell, type BrowserWindow, type Session } from "electron";
 import { createHash, randomBytes } from "node:crypto";
 import { listenForHostedAuth } from "./hosted-auth-loopback";
+import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 const SIGN_IN_TIMEOUT = 5 * 60_000;
 const SESSION_CONFIRMATION_TIMEOUT = 20_000;
 const SESSION_COOKIE = "legioncode_session";
 
-export type HostedSignInIntent = "login" | "reauthorize";
+export type HostedSignInIntent = "login" | "reauthorize" | "link";
 
 interface SignInOptions {
   brainOrigin: string;
   hostedSession: Session;
   intent: HostedSignInIntent;
+  provider: "github" | "google";
+  owner?: string;
+  signal: AbortSignal;
+  onReady(reopen: (() => Promise<void>) | null): void;
   window: BrowserWindow;
 }
 
@@ -19,12 +24,22 @@ export async function signInThroughBrowser(options: SignInOptions): Promise<bool
   const { window } = options;
   while (!window.isDestroyed()) {
     const result = await waitForBrowser(options);
-    if (result === "signed-in") return true;
+    if (result === "signed-in") {
+      if (!window.isDestroyed()) {
+        app.focus({ steal: true });
+        window.show();
+        window.focus();
+      }
+      return true;
+    }
     if (result === "cancelled" || window.isDestroyed()) return false;
+    const providerName = options.provider === "github" ? "GitHub" : "Google";
     const { response } = await dialog.showMessageBox(window, {
       type: "warning",
-      message: "Cloud sign-in could not be completed",
-      detail: "Try signing in again in your default browser.",
+      message: result === "unavailable" ? providerName + " sign-in is unavailable" : "Account access could not be confirmed",
+      detail: result === "unavailable" ? "Check your connection or try again later." :
+        options.intent === "login" ? "Try signing in again in your default browser." :
+        "Sign in to the same LegionCode account on the web first. If this identity belongs to another account, use your original sign-in or contact support.",
       buttons: ["Try Again", "Cancel"],
       defaultId: 0,
       cancelId: 1,
@@ -34,16 +49,27 @@ export async function signInThroughBrowser(options: SignInOptions): Promise<bool
   return false;
 }
 
-async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "cancelled" | "failed"> {
+async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "cancelled" | "failed" | "unavailable"> {
   const { brainOrigin, hostedSession, intent, window } = options;
   const cancelled = new AbortController();
   const closeDialog = new AbortController();
   const timeout = AbortSignal.timeout(SIGN_IN_TIMEOUT);
-  const signal = AbortSignal.any([cancelled.signal, timeout]);
+  const signal = AbortSignal.any([cancelled.signal, timeout, options.signal]);
   const cancel = () => cancelled.abort();
   window.once("closed", cancel);
   let closeListener: (() => void) | undefined;
   try {
+    // Check the selected provider without sending any handoff parameters or cookies.
+    const startUrl = new URL("/login", DESKTOP_HOSTED_TARGET.appOrigin);
+    startUrl.searchParams.set("provider", options.provider);
+    const availability = await hostedSession.fetch(startUrl.href, {
+      method: "HEAD", cache: "no-store", credentials: "omit", redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+    }).catch(() => null);
+    signal.throwIfAborted();
+    if (availability?.status !== 204 || availability.headers.get("X-LegionCode-Desktop-Login") !== "ready") {
+      return "unavailable";
+    }
     const state = randomBytes(32).toString("base64url");
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
@@ -53,10 +79,9 @@ async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "ca
       await redeemHostedSignIn(hostedSession, brainOrigin, code, verifier, confirmationSignal);
     });
     closeListener = listener.close;
-    const startUrl = new URL("/auth/desktop/start", brainOrigin);
-    startUrl.search = new URLSearchParams({ callback: listener.callbackUrl, state, challenge, intent }).toString();
+    startUrl.search = new URLSearchParams({ callback: listener.callbackUrl, state, challenge, intent, provider: options.provider, ...(options.owner ? { owner: options.owner } : {}) }).toString();
     signal.throwIfAborted();
-    void dialog.showMessageBox(window, {
+    if (intent !== "login") void dialog.showMessageBox(window, {
       type: "info",
       message: "Waiting for browser sign-in",
       detail: "Finish signing in in your default browser. LegionCode will bring this window back when you're done.",
@@ -67,13 +92,16 @@ async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "ca
       () => { if (!closeDialog.signal.aborted) cancel(); },
       cancel,
     );
-    await shell.openExternal(startUrl.href);
+    const reopen = () => shell.openExternal(startUrl.href);
+    options.onReady(reopen);
+    await reopen();
     const result = await listener.result;
     return timeout.aborted ? "failed" : result;
   } catch {
-    return cancelled.signal.aborted ? "cancelled" : "failed";
+    return cancelled.signal.aborted || options.signal.aborted ? "cancelled" : "failed";
   } finally {
     closeDialog.abort();
+    options.onReady(null);
     closeListener?.();
     window.off("closed", cancel);
   }

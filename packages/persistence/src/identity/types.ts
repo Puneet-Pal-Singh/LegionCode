@@ -4,12 +4,29 @@ export interface EncryptedOAuthToken {
   tag: string;
 }
 
-export interface GitHubIdentitySessionInput {
+export type IdentityProvider = "github" | "google";
+export interface ProviderIdentity {
+  provider: IdentityProvider;
   providerAccountId: string;
   login: string;
   avatarUrl: string;
   email: string | null;
   displayName: string | null;
+  grant?: {
+    encryptedAccessToken: EncryptedOAuthToken;
+    tokenFingerprint: string;
+    scopes: string[];
+    tokenExpiresAt?: string | null;
+  };
+}
+
+export interface AccountSignIn extends ProviderIdentity {
+  sessionHash: string;
+  sessionExpiresAt: string;
+  now: string;
+}
+
+export interface GitHubIdentitySessionInput extends Omit<ProviderIdentity, "provider" | "grant"> {
   encryptedAccessToken: EncryptedOAuthToken;
   tokenFingerprint: string;
   scopes: string[];
@@ -27,7 +44,8 @@ export interface IdentitySessionRecord {
   email: string | null;
   name: string | null;
   githubScopes: string[];
-  encryptedToken: EncryptedOAuthToken;
+  encryptedToken?: EncryptedOAuthToken;
+  providers?: IdentityProvider[];
   createdAt: number;
   expiresAt: string;
   workspaceId?: string;
@@ -36,6 +54,12 @@ export interface IdentitySessionRecord {
 }
 
 export interface IdentitySessionRepository {
+  deleteAccount?(userId: string, sessionHash: string): Promise<"deleted" | "active" | "changed">;
+  pendingArtifactCleanup?(owner?: string): Promise<{ owner: string; artifactId: string }[]>;
+  finishArtifactCleanup?(owner: string, artifactId: string): Promise<void>;
+  signIn?(input: AccountSignIn): Promise<IdentitySessionRecord>;
+  link?(userId: string, identity: ProviderIdentity): Promise<boolean>;
+  remove?(userId: string, method: IdentityProvider | "repositories"): Promise<boolean>;
   createGitHubSession(
     input: GitHubIdentitySessionInput,
   ): Promise<IdentitySessionRecord>;
@@ -47,5 +71,6 @@ export interface IdentitySessionRepository {
     userId: string,
     now: string,
   ): Promise<IdentitySessionRecord | null>;
+  hasCloudInvitation?(userId: string, logins: string[]): Promise<boolean>;
   revokeSession(sessionHash: string, now: string): Promise<void>;
 }

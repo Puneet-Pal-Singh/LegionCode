@@ -17,7 +17,6 @@ import {
   type SettingsSection,
 } from "@legioncode/client-ui";
 import type { AppServerClient, HostedSession } from "@legioncode/sdk";
-import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 
 type ArchivedClient = Pick<AppServerClient, "listArchivedSessions" | "unarchiveSession" | "deleteArchivedSession">;
@@ -126,7 +125,6 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     environment={{ kind: "cloud", chooseProject: onAddProject,
       project: target ? { client: target.client, workspaceId: target.workspaceId,
         scopeKey: target.accountKey, onSaved: onSessionsChanged } : undefined }}
-    accountContent={<DesktopHostedAccount controls={hostedAccount} />}
     browserContent={<DesktopBrowserSettings />}
     onRestoreBrowser={restoreBrowserPreferences}
     composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}

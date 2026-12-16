@@ -499,10 +499,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
     sessionHydrationStatus,
   ]);
 
-  /**
-   * Create a new session with v2 schema
-   * Generates initial active run ID
-   */
+  /** Persist the conversation before exposing it. Projectless drafts have no run. */
   const createSession = useCallback(
     async (
       name?: string,

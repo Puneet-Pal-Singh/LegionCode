@@ -1,4 +1,5 @@
 // apps/brain/src/index.ts
+import { handleDesktopApp } from "./controllers/DesktopApp";
 import { ChatController } from "./controllers/ChatController";
 import { AuthController } from "./controllers/AuthController";
 import { DesktopBrowserController } from "./controllers/DesktopBrowserController";
@@ -13,6 +14,7 @@ import { Env } from "./types/ai";
 import { RunEngineRuntime } from "./runtime/RunEngineRuntime";
 import { RunAdmissionLimiter } from "./runtime/RunAdmissionLimiter";
 import { getBrainRuntimeHeaders } from "./core/observability/runtime";
+import { cleanDeletedAccounts } from "./services/edit-artifacts/AccountArtifactCleanup";
 import { EditArtifactRetentionService } from "./services/edit-artifacts/EditArtifactRetentionService";
 import {
   getOrCreateCorrelationId,
@@ -97,15 +99,18 @@ function createRouter(): Router {
     "POST",
   );
 
-  // Auth routes - OAuth flow
-  router.add(/\/auth\/github\/login/, AuthController.handleLogin);
-  router.add(/\/auth\/github\/reauthorize/, AuthController.handleLogin);
-  router.add(/\/auth\/github\/callback/, AuthController.handleCallback);
-  router.add(/\/auth\/session/, AuthController.handleGetSession);
-  router.add(/\/auth\/logout/, AuthController.handleLogout, "POST");
+  // Account and browser handoff routes remain reachable without a cloud grant.
+  router.add(/^\/auth\/(github|google)\/(login|link)$/, AuthController.handleLogin);
+  router.add(/^\/auth\/github\/reauthorize$/, AuthController.startRepositoryAccess, "POST");
+  router.add(/^\/auth\/(github|google)\/callback$/, AuthController.handleCallback);
+  router.add(/^\/auth\/confirm-link$/, AuthController.confirmLink, "POST");
+  router.add(/^\/auth\/delete-account$/, AuthController.deleteAccount, "POST");
+  router.add(/^\/auth\/remove$/, AuthController.remove, "POST");
+  router.add(/^\/auth\/session$/, AuthController.handleGetSession);
+  router.add(/^\/auth\/logout$/, AuthController.handleLogout, "POST");
   router.add(/^\/auth\/desktop\/start$/, DesktopBrowserController.start);
   router.add(/^\/auth\/desktop\/confirm$/, DesktopBrowserController.confirm);
-  router.add(/^\/auth\/desktop\/github$/, DesktopBrowserController.switchAccount, "POST");
+  router.add(/^\/auth\/desktop\/cancel$/, DesktopBrowserController.cancel, "POST");
   router.add(/^\/auth\/desktop\/approve$/, DesktopBrowserController.approve, "POST");
   router.add(/^\/auth\/desktop\/redeem$/, DesktopBrowserController.redeem, "POST");
 
@@ -143,6 +148,9 @@ export default {
   ): Promise<Response> {
     const correlationId = getOrCreateCorrelationId(request);
     const correlatedRequest = withCorrelationId(request, correlationId);
+    if (new URL(request.url).origin === env.DESKTOP_APP_ORIGIN) {
+      return withObservabilityHeaders(await handleDesktopApp(request, env), correlationId);
+    }
     const optionsResponse = handleOptions(correlatedRequest, env);
     if (optionsResponse) return optionsResponse;
 
@@ -205,6 +213,7 @@ export default {
     env: Env,
     _ctx: ExecutionContext,
   ): Promise<void> {
+    _ctx.waitUntil(cleanDeletedAccounts(env));
     const result = await new EditArtifactRetentionService(
       env,
     ).expireArtifacts();

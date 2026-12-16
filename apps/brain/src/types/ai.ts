@@ -80,6 +80,9 @@ export interface Env {
   MAX_SESSION_BUDGET?: string;
 
   // ✅ GitHub OAuth & Session Management
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_REDIRECT_URI?: string;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   GITHUB_REDIRECT_URI: string;
@@ -95,6 +98,8 @@ export interface Env {
   BYOK_VALIDATE_RATE_LIMIT_MAX?: string;
   BYOK_VALIDATE_RATE_LIMIT_WINDOW_SECONDS?: string;
   SESSION_SECRET: string;
+  DESKTOP_APP_ORIGIN?: string;
+  AGENTS_ORIGIN?: string;
   FRONTEND_URL: string;
   PRIVATE_ALPHA_ACCESS_MODE?: "open" | "allowlist";
   PRIVATE_ALPHA_GITHUB_LOGINS?: string;

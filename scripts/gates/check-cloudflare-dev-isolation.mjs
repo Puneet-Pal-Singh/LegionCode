@@ -76,19 +76,19 @@ export function validateCloudflareDevIsolation() {
   if (route(devApi) !== "api-dev.legioncode.dev") {
     errors.push("dev API route must be api-dev.legioncode.dev");
   }
+  const devApp = "https://app-dev.legioncode.dev";
   if (
-    devBrain.vars?.FRONTEND_URL !==
-    "https://legioncode-web-dev.pages.dev/agents"
+    devBrain.vars?.DESKTOP_APP_ORIGIN !== devApp ||
+    devBrain.vars?.FRONTEND_URL !== devApp + "/agents" ||
+    devBrain.vars?.AGENTS_ORIGIN !== "https://legioncode-web-dev.pages.dev"
   ) {
-    errors.push("dev Brain frontend URL must use legioncode-web-dev.pages.dev");
+    errors.push("dev Web Agents must serve the dev Pages project on app-dev");
   }
   if (
-    devBrain.vars?.CORS_ALLOWED_ORIGINS !==
-      "https://legioncode-web-dev.pages.dev" ||
-    devApi.vars?.CORS_ALLOWED_ORIGINS !==
-      "https://legioncode-web-dev.pages.dev"
+    devBrain.vars?.CORS_ALLOWED_ORIGINS !== devApp ||
+    devApi.vars?.CORS_ALLOWED_ORIGINS !== devApp
   ) {
-    errors.push("dev Workers must allow the deployed dev Pages origin");
+    errors.push("dev Workers must allow the dev app origin");
   }
   if (service(devBrain, "SECURE_API") !== "legioncode-api-dev") {
     errors.push("dev Brain must bind SECURE_API to legioncode-api-dev");

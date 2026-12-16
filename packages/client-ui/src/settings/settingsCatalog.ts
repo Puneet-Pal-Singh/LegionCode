@@ -1,5 +1,5 @@
 import {
-  Anchor, Archive, ArrowRightLeft, Bell, BookOpenText, Bot, CircleUserRound, Cloud, Cpu,
+  ShieldCheck, Anchor, Archive, ArrowRightLeft, Bell, BookOpenText, Bot, CircleUserRound, Cloud, Cpu,
   Server, Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
@@ -29,15 +29,16 @@ export const sections = {
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections executable binary path config.toml sign in CODEX_HOME environment variables launch arguments" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
-  cloud: { title: "Cloud", icon: Cloud, terms: "cloud environments workspace project name configuration sandbox repository starting branch startup agents server connection status available capabilities protocol github package.json scripts project commands" },
-  account: { title: "Cloud account", icon: CircleUserRound, terms: "cloud sign in sign out github reconnect reauthorize environment connections" },
+  cloud: { title: "Cloud & usage", icon: Cloud, terms: "cloud environments workspace project name configuration sandbox repository starting branch startup agents server connection status available capabilities protocol github package.json scripts project commands" },
+  account: { title: "Account", icon: CircleUserRound, terms: "profile name email avatar link unlink sign-in methods sign in sign out log out logout github google" },
+  privacy: { title: "Privacy", icon: ShieldCheck, terms: "telemetry analytics data sharing" },
 };
 
 export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
-  { title: "Preferences", items: ["general", "appearance", "chat", "notifications", "shortcuts"] },
+  { title: "Preferences", items: ["general", "account", "privacy", "appearance", "chat", "notifications", "shortcuts"] },
   { title: "Workspace", items: ["environment", "cloud", "files", "git", "terminal", "browser", "archived"] },
-  { title: "Connections", items: ["connect", "models", "agents", "handoffs", "mcp", "skills", "hooks", "account"] },
+  { title: "Connections", items: ["connect", "models", "agents", "handoffs", "mcp", "skills", "hooks"] },
 ];
 
 export type PreferenceValues = DevicePreferences & ComposerPreferences & { sidebarView: SidebarView };

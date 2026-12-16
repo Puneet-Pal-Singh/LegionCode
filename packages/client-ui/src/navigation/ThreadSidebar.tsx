@@ -1,3 +1,6 @@
+import { useAppAccount } from "../account/AccountProvider.js";
+import { AccountMenu } from "../account/AccountMenu.js";
+import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, ChevronDown, FolderPlus, MoreHorizontal, Pin, Search, Settings, SquarePen, X } from "lucide-react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
@@ -64,7 +67,7 @@ export interface ThreadSidebarProps {
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
   onPreviewSelectionChange?: (selectionId: string | null) => void;
   onClose?: () => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: SettingsSection) => void;
   mutationError?: string | null;
   brand?: ReactNode;
   footer?: ReactNode;
@@ -652,12 +655,14 @@ export function ThreadSidebar({
 }
 
 export function SidebarSettingsButton({ onOpenSettings }: {
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: SettingsSection) => void;
 }): React.ReactElement {
+  const account = useAppAccount();
+  if (account) return <AccountMenu openSettings={onOpenSettings} />;
   return (
     <button
       type="button"
-      onClick={onOpenSettings}
+      onClick={() => onOpenSettings()}
       className="inline-flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-zinc-100"
     >
       <Settings size={15} className="text-zinc-400" aria-hidden="true" />

@@ -2,7 +2,6 @@ import { WebMcpSettings } from "../mcp/WebMcpSettings";
 import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  CloudAccount,
   HarnessConnectionSettings,
   OpenCodeGoAllowance,
   SharedSettingsDialog,
@@ -10,7 +9,6 @@ import {
   useCloudHarnessConnectionLoader,
   type HarnessConnectionSettingsProps,
 } from "@legioncode/client-ui";
-import { useAuth } from "../../contexts/AuthContext";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import type { SettingsSection } from "../../lib/settings-dialog-events.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
@@ -93,7 +91,6 @@ export function SettingsDialog({
         initialSection={initialSection}
         environment={environment}
         mcpContent={<WebMcpSettings />}
-        accountContent={<WebCloudAccount />}
         gitAvailable
         provider={provider}
         isProviderVisible={isProviderVisible}
@@ -116,30 +113,4 @@ export function SettingsDialog({
       />
     </>
   );
-}
-
-function WebCloudAccount() {
-  const { user, isAuthenticated, isLoading, sessionCheckError, refreshSession, login, logout } = useAuth();
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
-  const busy = pending || isLoading;
-  const signedIn = isAuthenticated && Boolean(user);
-  const run = async (action: () => Promise<void>) => {
-    if (busy) return;
-    setPending(true);
-    setError(undefined);
-    try {
-      await action();
-    } catch {
-      setError("The account change could not be confirmed. Refresh your sign-in status and try again.");
-    } finally {
-      setPending(false);
-    }
-  };
-  const status = busy ? "Checking account…" : sessionCheckError ? "Unable to verify account. Refresh to retry."
-    : signedIn ? "Signed in as " + user?.login : "Sign in with GitHub to access cloud workspaces.";
-  return <CloudAccount status={status} signedIn={signedIn} busy={busy} checking={busy} error={error}
-    description="Your GitHub account determines which repositories are available in the cloud."
-    refresh={() => void run(refreshSession)} toggle={() => signedIn ? void run(logout) : login()}
-    reauthorize={() => login(true)} />;
 }

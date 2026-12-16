@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
+import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 const LOOPBACK_HOST = "127.0.0.1";
 const CALLBACK_PATH = "/legioncode-auth";
@@ -51,7 +52,12 @@ export async function listenForHostedAuth(
     }
     void redeem(code).then(
       () => {
-        send(response, 200, "Signed in. You can return to LegionCode.");
+        response.writeHead(303, {
+          Location: new URL("/desktop-auth", DESKTOP_HOSTED_TARGET.appOrigin).href,
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+        });
+        response.end();
         settle("signed-in");
       },
       () => {

@@ -13,6 +13,7 @@ import {
   readWorkerDatabaseConfig,
   withPostgresSqlClient,
   type DatabaseMigrationsMode,
+  type IdentityProvider, type ProviderIdentity,
   type IdentitySessionRecord,
   type IdentitySessionRepository,
   type SqlClient,
@@ -26,6 +27,7 @@ import {
 } from "@legioncode/github-bridge";
 import type { GitCommitIdentityState } from "@repo/shared-types";
 import { DependencyError } from "../domain/errors";
+import { hasCloudAccess } from "./auth/PrivateAlphaAccessPolicy";
 import type { Env } from "../types/ai";
 import { withWorkspaceRepository } from "./workspaces/WorkspacePersistenceFactory";
 
@@ -41,30 +43,13 @@ export interface UserSessionRecord {
   email: string | null;
   name?: string | null;
   githubScopes?: string[];
-  encryptedToken: EncryptedToken;
+  encryptedToken?: EncryptedToken;
+  providers?: IdentityProvider[];
   createdAt: number;
   commitIdentity?: GitCommitIdentityState;
   workspaceId?: string;
   defaultWorkspaceId?: string;
   workspaceIds?: string[];
-}
-
-export interface CreateGitHubOAuthSessionInput {
-  providerAccountId: string;
-  login: string;
-  avatarUrl: string;
-  email: string | null;
-  displayName: string | null;
-  accessToken: string;
-  encryptedToken: EncryptedToken;
-  scopes: string[];
-  tokenExpiresInSeconds?: number | null;
-}
-
-export interface CreatedGitHubOAuthSession {
-  sessionToken: string;
-  session: UserSessionRecord;
-  expiresAt: string;
 }
 
 export interface AuthResult {
@@ -112,40 +97,21 @@ export function extractSessionToken(request: Request): string | null {
   }
 }
 
-export async function createGitHubOAuthSession(
-  env: Env,
-  input: CreateGitHubOAuthSessionInput,
-): Promise<CreatedGitHubOAuthSession> {
+export async function signIn(env: Env, identity: ProviderIdentity) {
   const now = new Date();
   const { token, sessionHash, expiresAt } = await createOpaqueSessionCredentials(now);
-  const tokenFingerprint = await hashSecret(input.accessToken);
-  const tokenExpiresAt = resolveTokenExpiresAt(
-    input.tokenExpiresInSeconds,
-    now,
-  );
+  await withIdentitySessionRepository(env, (repository) => {
+    if (!repository.signIn) throw new SessionStoreUnavailableError();
+    return repository.signIn({ ...identity, sessionHash, sessionExpiresAt: expiresAt, now: now.toISOString() });
+  });
+  return token;
+}
 
-  const record = await withIdentitySessionRepository(env, (repository) =>
-    repository.createGitHubSession({
-      providerAccountId: input.providerAccountId,
-      login: input.login,
-      avatarUrl: input.avatarUrl,
-      email: input.email,
-      displayName: input.displayName,
-      encryptedAccessToken: input.encryptedToken,
-      tokenFingerprint,
-      scopes: input.scopes,
-      tokenExpiresAt: tokenExpiresAt?.toISOString() ?? null,
-      sessionHash,
-      sessionExpiresAt: expiresAt,
-      now: now.toISOString(),
-    }),
-  );
-
-  return {
-    sessionToken: token,
-    session: await mapIdentitySession(env, record),
-    expiresAt: record.expiresAt,
-  };
+export function changeIdentity(env: Env, userId: string, action: ProviderIdentity | IdentityProvider | "repositories") {
+  return withIdentitySessionRepository(env, (repository) => {
+    if (!repository.link || !repository.remove) throw new SessionStoreUnavailableError();
+    return typeof action === "string" ? repository.remove(userId, action) : repository.link(userId, action);
+  });
 }
 
 export async function verifySessionToken(
@@ -161,13 +127,13 @@ export async function getGitHubClient(
   env: Env,
 ): Promise<AuthResult | null> {
   const authenticatedSession = await getAuthenticatedUserSession(request, env);
-  if (!authenticatedSession) {
+  if (!authenticatedSession?.session.encryptedToken) {
     return null;
   }
 
   const { userId, session } = authenticatedSession;
   const accessToken = await decryptToken(
-    session.encryptedToken,
+    authenticatedSession.session.encryptedToken,
     env.GITHUB_TOKEN_ENCRYPTION_KEY,
   );
 
@@ -182,7 +148,7 @@ export async function getAuthenticatedUserSession(
   request: Request,
   env: Env,
   options: { warnOnMissingCookie?: boolean } = {},
-): Promise<{ userId: string; session: UserSessionRecord } | null> {
+): Promise<{ userId: string; session: UserSessionRecord; cloudAccess: boolean } | null> {
   const sessionToken = extractSessionToken(request);
   if (!sessionToken) {
     if (options.warnOnMissingCookie ?? true) {
@@ -197,7 +163,12 @@ export async function getAuthenticatedUserSession(
     return null;
   }
 
-  return { userId: session.userId, session };
+  const cloudAccess = await hasCloudAccess(request, env, (logins) =>
+    withIdentitySessionRepository(env, async (repository) =>
+      await repository.hasCloudInvitation?.(session.userId, logins) ?? false,
+    ),
+  );
+  return { userId: session.userId, session, cloudAccess };
 }
 
 export async function getUserSessionByUserId(
@@ -207,6 +178,16 @@ export async function getUserSessionByUserId(
   return await readSessionRecord(env, (repository, now) =>
     repository.findLatestGitHubSessionByUserId(userId, now),
   );
+}
+
+export async function deleteAuthenticatedAccount(request: Request, env: Env, owner: string) {
+  const token = extractSessionToken(request);
+  if (!token) return "changed" as const;
+  const hash = await hashSessionToken(token);
+  return withIdentitySessionRepository(env, repository => {
+    if (!repository.deleteAccount) throw new SessionStoreUnavailableError();
+    return repository.deleteAccount(owner, hash);
+  });
 }
 
 export async function revokeAuthenticatedSession(
@@ -277,7 +258,7 @@ async function readSessionRecord(
   }
 }
 
-async function withIdentitySessionRepository<T>(
+export async function withIdentitySessionRepository<T>(
   env: Env,
   callback: (repository: IdentitySessionRepository) => Promise<T>,
 ): Promise<T> {
@@ -362,17 +343,6 @@ function bytesToHex(bytes: Uint8Array): string {
     .join("");
 }
 
-function resolveTokenExpiresAt(
-  expiresInSeconds: number | null | undefined,
-  now: Date,
-): Date | null {
-  if (!expiresInSeconds || expiresInSeconds <= 0) {
-    return null;
-  }
-
-  return new Date(now.getTime() + expiresInSeconds * 1000);
-}
-
 async function mapIdentitySession(
   env: Env,
   record: IdentitySessionRecord,
@@ -384,6 +354,7 @@ async function mapIdentitySession(
     avatar: record.avatar,
     email: record.email,
     name: record.name,
+    providers: record.providers,
     githubScopes: record.githubScopes,
     encryptedToken: record.encryptedToken,
     createdAt: record.createdAt,

@@ -27,6 +27,9 @@ function findSettings(query: string, available: FrameProps["available"]) {
         ? available("skills") ? "gateway installed discover activity import stdio environment variables headers /mcp /prompts /webmcp" : "browser streamable https cors"
         : section === "shortcuts" && available("skills") ? "slash commands /skill: $ /mcp /prompts /webmcp" : "";
       if (matches([title, terms, hostTerms].join(" "))) results.push({ section, label: title });
+      if (section === "account" && matches("Delete account permanently advanced settings")) {
+        results.push({ section, label: "Delete account", id: "delete-account" });
+      }
       for (const group of groups.filter((item) => item.section === section)) {
         for (const row of group.rows) {
           if (!availablePreference(row, available("browser"))) continue;
@@ -75,6 +78,8 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
     if (!searching && !id && !body.current?.contains(document.activeElement)) return;
     window.requestAnimationFrame(() => {
       const row = id ? body.current?.querySelector<HTMLElement>(`[data-setting="${id}"]`) : null;
+      const disclosure = row?.closest("details");
+      if (disclosure) disclosure.open = true;
       row?.scrollIntoView({ block: "center" });
       const control = row?.querySelector<HTMLElement>('button[aria-pressed="true"], select, button:not([aria-pressed])');
       (control ?? body.current)?.focus({ preventScroll: true });
@@ -140,7 +145,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
                 <Icon size={16} aria-hidden /><span>{label}{id && <small>{titleOf(section)}</small>}</span>
               </button>;
             })}
-          </div> : navigation.map(({ title, items }) => <div key={title}>
+          </div> : navigation.filter(group => group.items.some(available)).map(({ title, items }) => <div key={title}>
             <p>{title}</p>
             {items.filter(available).map((section) => {
               const Icon = sections[section].icon;
@@ -157,13 +162,13 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
           <h2 id="settings-dialog-title"><span>Settings</span><span aria-hidden>/</span>{titleOf(active)}</h2>
           <div className="lc-settings-mobile">
             <select aria-label="Settings section" value={active} onChange={(event) => navigate(event.currentTarget.value as SettingsSection)}>
-              {navigation.map(({ title, items }) => <optgroup key={title} label={title}>
+              {navigation.filter(group => group.items.some(available)).map(({ title, items }) => <optgroup key={title} label={title}>
                 {items.filter(available).map((key) => <option key={key} value={key}>{titleOf(key)}</option>)}
               </optgroup>)}
             </select><ChevronDown size={14} />
           </div>
-          <button type="button" aria-label="Restore device defaults" title="Restore device defaults"
-            onClick={() => reset.current?.showModal()}><RotateCcw size={14} /><span>Restore device defaults</span></button>
+          {active !== "account" && <button type="button" aria-label="Restore device defaults" title="Restore device defaults"
+            onClick={() => reset.current?.showModal()}><RotateCcw size={14} /><span>Restore device defaults</span></button>}
           <button type="button" aria-label="Close settings" title="Close settings (Esc)" onClick={onClose}><X size={18} /></button>
         </header>
         <section className="lc-settings-scroll" ref={body} tabIndex={-1} aria-label={titleOf(active)}>

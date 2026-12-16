@@ -1,3 +1,4 @@
+import { profileDirectory } from "./account-profile";
 import { discoveryArguments, prepareShadowHome } from "./codex-profile-options";
 import { DatabaseSync } from "node:sqlite";
 import { readCodexCatalog } from "./local-codex-catalog";
@@ -44,7 +45,7 @@ const stored = z.object({
   password: z.string(),
 });
 const home = () => app.getPath("home");
-const directory = () => app.getPath("userData");
+const directory = () => profileDirectory();
 const file = (kind: CatalogKind) =>
   join(directory(), `provider-profile-${kind}.json`);
 const expand = (path: string) =>

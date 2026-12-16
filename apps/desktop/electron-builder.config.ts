@@ -17,6 +17,7 @@ import { sealUnsignedMacApp } from "./scripts/unsigned-mac-app.mjs";
 const config: Configuration = {
   appId: "dev.legioncode.desktop",
   productName: "LegionCode Desktop",
+  protocols: [{ name: "Open LegionCode", schemes: ["legioncode"] }],
   asar: true,
   beforePack: async (context) => {
     try {
@@ -35,10 +36,13 @@ const config: Configuration = {
       throw new Error("Native helper compilation failed");
     }
   },
-  extraResources: nativeHelperSources.map(({ name }) => ({
-    from: `native-bin/${name}`,
-    to: `native/${name}`,
-  })),
+  extraResources: [
+    ...nativeHelperSources.map(({ name }) => ({
+      from: `native-bin/${name}`,
+      to: `native/${name}`,
+    })),
+    { from: "../web/public/licenses/inter-OFL.txt", to: "licenses/inter-OFL.txt" },
+  ],
   afterPack: async (context) => {
     const helperPath = join(
       context.appOutDir,
