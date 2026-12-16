@@ -103,6 +103,8 @@ function createRouter(): Router {
   router.add(/^\/auth\/(github|google)\/(login|link)$/, AuthController.handleLogin);
   router.add(/^\/auth\/github\/reauthorize$/, AuthController.handleLogin);
   router.add(/^\/auth\/(github|google)\/callback$/, AuthController.handleCallback);
+  router.add(/^\/auth\/github\/review$/, AuthController.repositoryReview);
+  router.add(/^\/auth\/github\/review$/, AuthController.confirmLink, "POST");
   router.add(/^\/auth\/confirm-link$/, AuthController.confirmLink, "POST");
   router.add(/^\/auth\/delete-account$/, AuthController.deleteAccount, "POST");
   router.add(/^\/auth\/remove$/, AuthController.remove, "POST");

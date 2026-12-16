@@ -4,6 +4,7 @@
  * Handles authentication state, repository listing, and GitHub API calls
  */
 
+import { z } from "zod";
 import { getBrainHttpBase } from "../lib/platform-endpoints.js";
 import {
   GitHubSessionResponseSchema,
@@ -92,6 +93,25 @@ export async function removeConnection(owner: string, method: SignInProvider | "
  */
 export function initiateGitHubReauthorization(): void {
   window.location.href = `${BRAIN_API_URL}/auth/github/reauthorize`;
+}
+
+export const repositoryReviewUrl = BRAIN_API_URL + "/auth/github/review";
+
+const repositoryReviewSchema = z.object({
+  key: z.string().uuid(),
+  owner: z.string().min(1),
+  login: z.string().min(1),
+  privateAccess: z.boolean(),
+});
+
+export async function getRepositoryReview(owner: string, signal: AbortSignal) {
+  const response = await fetch(repositoryReviewUrl, getFetchOptions({
+    cache: "no-store", redirect: "error", signal,
+  }));
+  if (response.status === 410) return null;
+  if (!response.ok) throw new Error("Could not load repository access");
+  const review = repositoryReviewSchema.parse(await response.json());
+  return review.owner === owner ? review : null;
 }
 
 /**

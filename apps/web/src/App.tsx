@@ -32,6 +32,7 @@ import {
   GitHubContextProvider,
   useGitHub,
 } from "./components/github/GitHubContextProvider";
+import { RepositoryAccessReview } from "./components/github/RepositoryAccessReview";
 import { RepositoryPickerModal } from "./components/github/RepositoryPickerModal";
 import type { Repository } from "./services/GitHubService";
 import * as WorkspaceSelection from "./services/api/workspaceSelection";
@@ -152,6 +153,9 @@ function AccountGate() {
     ? "Connect to the internet to verify your account." : message}
     retry={() => { dismissError(); void refreshSession(); }}
     login={provider => { setBusy(true); beginSignIn(provider); }} />;
+  if (!failure && new URLSearchParams(location.search).get("repositoryAccess") === "review") {
+    return <RepositoryAccessReview key={user.id} owner={user.id} account={user.email || user.login} />;
+  }
   return <AccountProvider key={user.id} actions={{
     user, refresh: refreshSession, logout, deleteAccount,
     link: provider => beginSignIn(provider, "link"),
@@ -312,7 +316,17 @@ function AppContent() {
     activeSessionIdRef.current = activeSessionId;
     repoFullNameRef.current = repo?.full_name ?? null;
   }, [activeSessionId, repo?.full_name]);
-  const [showRepoPicker, setShowRepoPicker] = useState(false);
+  const hasRepositoryAccess = user?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo");
+  const [showRepoPicker, setShowRepoPicker] = useState(() =>
+    Boolean(hasRepositoryAccess) && new URLSearchParams(location.search).get("repositoryAccess") === "connected",
+  );
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has("repositoryAccess")) {
+      url.searchParams.delete("repositoryAccess");
+      history.replaceState(history.state, "", url);
+    }
+  }, []);
   const [setupDrafts, setSetupDrafts] = useState<
     Record<string, AgentSetupDraft>
   >({});
@@ -625,7 +639,7 @@ function AppContent() {
       return;
     }
 
-    if (!user?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo")) {
+    if (!hasRepositoryAccess) {
       openSettingsDialog("git");
       return;
     }
