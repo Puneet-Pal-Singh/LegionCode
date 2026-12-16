@@ -1,3 +1,4 @@
+import { McpProvider } from "./components/mcp/McpProvider";
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
@@ -908,6 +909,7 @@ function AppContent() {
     onClose: () => setIsRightSidebarOpen(false),
   };
   return (
+    <McpProvider account={verifiedUserId}>
     <CloudAgentProvider
       sessionId={activeSessionId}
       client={settingsScope ? hostedContext?.client ?? null : null}
@@ -1301,6 +1303,7 @@ function AppContent() {
       </WorkspaceFrame>
     </ClientShell>
     </CloudAgentProvider>
+    </McpProvider>
   );
 }
 

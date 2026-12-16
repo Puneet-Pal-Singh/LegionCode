@@ -161,6 +161,7 @@ export type { ProviderSettingsPort, ProviderSettingsCredential, ProviderSettings
 export { pullRequestDefaults } from "./settings/pullRequestDefaults.js";
 export { AccountProvider } from "./account/AccountProvider.js";
 export { PendingMenu } from "./account/AccountPanels.js";
+export { PreferenceGroupView } from "./settings/PreferenceControls.js";
 export { SettingsSwitch } from "./settings/Switch.js";
 
 export { ManageModelsDialog, type ManageModelsDialogProps } from "./provider/ManageModelsDialog.js";
