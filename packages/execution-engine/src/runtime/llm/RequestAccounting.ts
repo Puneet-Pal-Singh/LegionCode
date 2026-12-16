@@ -62,6 +62,16 @@ function toolDefinitions(
   return functions.map((fn) => ({ type: "function", function: fn }));
 }
 
+const IMAGE_CONTEXT_RESERVE_TOKENS = 4_096;
+const ESTIMATED_IMAGE_USAGE_TOKENS = 1_105;
+
+// The context reserve protects space during compaction. Only unreported
+// usage needs the independent fallback estimate for visual input.
+export function estimateInputUsage(estimate: Estimate): number {
+  const images = estimate.attachmentTokens / IMAGE_CONTEXT_RESERVE_TOKENS;
+  return estimate.inputTokens - estimate.attachmentTokens + Math.ceil(images * ESTIMATED_IMAGE_USAGE_TOKENS);
+}
+
 /** Count framing and structured tool calls. Never stringify media bodies.
  * Media uses the same conservative image allowance as native assembly.
  */
@@ -77,7 +87,7 @@ export function estimateRequest(request: RequestComponents): Estimate {
         : undefined);
   let attachmentTokens = 0;
   const media = () => {
-    attachmentTokens += 4096;
+    attachmentTokens += IMAGE_CONTEXT_RESERVE_TOKENS;
     return { type: "media" };
   };
   function messageTokens(message: CoreMessage): number {
@@ -197,7 +207,7 @@ export function reconcileUsage(usage: LLMUsage, estimate: Estimate): LLMUsage {
   const reported = !placeholder && usage.measurementSource !== "estimate";
   const hasInput = input !== undefined && (reported || usage.reportedSide === "input");
   const hasOutput = output !== undefined && (reported || usage.reportedSide === "output");
-  const promptTokens = hasInput ? input : estimate.inputTokens;
+  const promptTokens = hasInput ? input : estimateInputUsage(estimate);
   const completionTokens = output ?? 0;
   const read = count(usage.cachedInputTokens);
   const write = count(usage.cacheWriteTokens);

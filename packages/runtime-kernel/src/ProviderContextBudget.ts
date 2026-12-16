@@ -14,7 +14,8 @@ export function reconcileProviderContextBudget(
 ): ContextBudgetSnapshot | undefined {
   if (!budget) return undefined;
   const estimate = usage.requestEstimate;
-  const tokensUsed = usage.inputTokens;
+  const reportedInput = usage.measurementSource === "provider" || usage.reportedSide === "input";
+  const tokensUsed = reportedInput ? usage.inputTokens : estimate?.inputTokens ?? usage.inputTokens;
   return ContextBudgetSnapshotSchema.parse({
     ...budget,
     ...(estimate ? {
