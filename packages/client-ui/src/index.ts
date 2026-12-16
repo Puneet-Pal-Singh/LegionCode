@@ -135,7 +135,6 @@ export { ResizableWorkspaceRail } from "./workspace/ResizableWorkspaceRail.js";
 export { WorkspaceAddMenu } from "./workspace/WorkspaceAddMenu.js";
 export { WorkspaceTabStrip, type WorkspaceContentTab } from "./workspace/WorkspaceTabStrip.js";
 export { WorkspaceSurfaceHeader } from "./workspace/WorkspaceSurfaceHeader.js";
-export { WorkspaceSidebarHeader } from "./workspace/WorkspaceSidebarHeader.js";
 
 export { useChangesPanelViewState, type DiffLayout } from "./review/useChangesPanelViewState.js";
 export { ReviewDiffToolbar } from "./review/ReviewDiffToolbar.js";
@@ -147,7 +146,6 @@ export { FileBreadcrumbs } from "./workspace/FileBreadcrumbs.js";
 export { FileOptionsMenu } from "./workspace/FileOptionsMenu.js";
 export { WorkspaceFileNavigationBar } from "./workspace/WorkspaceFileNavigationBar.js";
 export { WorkspaceContentView } from "./workspace/WorkspaceContentView.js";
-export { WorkspaceTreeDrawer } from "./workspace/WorkspaceTreeDrawer.js";
 
 export { PickerModal } from "./workspace/PickerModal.js";
 export { HeroComposer as ConversationHero } from "./conversation/chat-interface/ChatInterfaceView.js";
