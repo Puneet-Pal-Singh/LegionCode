@@ -31,7 +31,7 @@ export class ProductionHookOrchestrator extends RuntimeHookDispatcher {
       executor: createHookObserverExecutor(),
       async loadRegistry() {
         const authorized = await withWorkspaceRepository(env, async (repository) =>
-          (await repository.listWorkspaces(userId)).some((entry) => entry.workspace.id === workspaceId),
+          (await repository.listWorkspaces(userId, workspaceId)).some((entry) => entry.workspace.id === workspaceId),
         );
         if (!authorized) throw new Error("Hook runtime scope is not authorized.");
         const records = await withHookDefinitionRepository(env, async (repository) =>

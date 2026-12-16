@@ -1,6 +1,7 @@
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
 import { z } from "zod";
+import { withLiveLifecycleReads } from "@repo/persistence";
 import type {
   LifecycleEventStore,
   TurnAdmissionRecord,
@@ -201,6 +202,7 @@ function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmi
 }
 
 export class RunEngineRequestHandler {
+  private readonly lifecycleStore: LifecycleEventStore;
   private readonly turnToRunMap = new Map<string, string>();
   private readonly turnRuntimeIdentities = new Map<
     string,
@@ -222,6 +224,10 @@ export class RunEngineRequestHandler {
     _removedEventStream?: never,
     private readonly dependencies: RunEngineRequestHandlerDependencies = {},
   ) {
+    // Interleaved reads and execution in this run share commit notifications.
+    this.lifecycleStore = withLiveLifecycleReads(
+      dependencies.lifecycleEventStore ?? new BrainLifecycleEventStore(env),
+    );
     this.interruptRegistry =
       dependencies.interruptRegistry ?? new InMemoryRunInterruptRegistry();
     this.approvalResolutionRegistry =
@@ -257,7 +263,12 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, input.message, 400);
     }
 
-    const replay = await this.createLifecycleEventStore().replay(input.value);
+    const replay = await this.lifecycleStore.replay({
+      ...input.value,
+      endAtTail: true,
+      waitForChange: new URL(request.url).searchParams.get("waitForChange") === "1",
+      signal: request.signal,
+    });
     return runEngineJsonResponse(request, this.env, replay);
   }
 
@@ -274,7 +285,7 @@ export class RunEngineRequestHandler {
     try {
       const result = await readLatestTurnDiff(
         this.env,
-        this.createLifecycleEventStore(),
+        this.lifecycleStore,
         userId,
         input.value.turnId,
       );
@@ -421,7 +432,7 @@ export class RunEngineRequestHandler {
       );
     }
 
-    const store = this.createLifecycleEventStore();
+    const store = this.lifecycleStore;
     const admission = await withTurnAdmissionRepository(
       this.env,
       (repository) => repository.getByTurnId(payload.turnId),
@@ -516,7 +527,7 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, "Steering identity does not match the admitted turn", 409, "target_superseded");
     }
 
-    const history = await readAllLifecycleEvents(this.createLifecycleEventStore(), payload.turnId);
+    const history = await readAllLifecycleEvents(this.lifecycleStore, payload.turnId);
     const priorAcceptance = history.find((event) =>
       event.type === "turn.input.accepted" && event.payload.inputId === payload.inputId,
     );
@@ -614,7 +625,7 @@ export class RunEngineRequestHandler {
       );
     }
     const replayEvents = await readAllLifecycleEvents(
-      this.createLifecycleEventStore(),
+      this.lifecycleStore,
       payload.turnId,
     );
     const terminalEvent = replayEvents.find(isTerminalLifecycleEvent);
@@ -815,7 +826,7 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, "Run not found", 404);
     }
 
-    const lifecycleStore = this.createLifecycleEventStore();
+    const lifecycleStore = this.lifecycleStore;
     const lifecycleApproval = await findLifecycleApprovalEvents(
       lifecycleStore,
       payload.turnId,
@@ -1507,7 +1518,7 @@ export class RunEngineRequestHandler {
             input: effectivePayload.input,
             messages: effectivePayload.messages as CoreMessage[],
             tools: effectivePayload.tools,
-            lifecycleEvents: this.createLifecycleEventStore(),
+            lifecycleEvents: this.lifecycleStore,
             hookOrchestration,
             turnId,
             runAttemptId,
@@ -1567,7 +1578,7 @@ export class RunEngineRequestHandler {
           await editArtifactCoordinator?.waitForPendingCapture();
           artifactsSettled = true;
           const lifecycleEvents = await readAllLifecycleEvents(
-            this.createLifecycleEventStore(),
+            this.lifecycleStore,
             turnId,
           );
           const terminalLifecycleEvent = lifecycleEvents.find(
@@ -1677,7 +1688,7 @@ export class RunEngineRequestHandler {
           if (identity && payload.userId && preparationCleanup?.kind === "no_exposure") {
             await settleOwnedStartupFailure({
               disposition: preparationCleanup,
-              store: this.createLifecycleEventStore(),
+              store: this.lifecycleStore,
               claim: claimedExecution,
               identity: {
                 turnId: identity.turnId,
@@ -1781,13 +1792,6 @@ export class RunEngineRequestHandler {
     return (
       this.dependencies.canonicalEventSink ??
       new RunEngineCanonicalEventSink(this.env)
-    );
-  }
-
-  private createLifecycleEventStore(): LifecycleEventStore {
-    return (
-      this.dependencies.lifecycleEventStore ??
-      new BrainLifecycleEventStore(this.env)
     );
   }
 

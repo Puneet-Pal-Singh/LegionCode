@@ -152,7 +152,7 @@ async function readAuthorizedContext(
   }
 
   const ownsWorkspace = await withWorkspaceRepository(env, async (repository) =>
-    (await repository.listWorkspaces(auth.userId)).some(
+    (await repository.listWorkspaces(auth.userId, route.workspaceId)).some(
       (entry) => entry.workspace.id === route.workspaceId,
     ),
   );
