@@ -714,17 +714,15 @@ async function readConversation(
       admission.turn.id,
       signal,
     );
-    const assistantIds = new Set(
-      events.flatMap((event) =>
-        event.type === "item.started" &&
-        event.payload.kind === "assistant_message"
-          ? [event.itemId]
-          : [],
-      ),
-    );
-    if (events.some((event) => event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
-        event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId))
-      throw new Error("Native history lifecycle crosses canonical admission scope");
+    const assistantIds = new Set<string>();
+    let hasAppliedInput = false;
+    for (const event of events) {
+      if (event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
+          event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId)
+        throw new Error("Native history lifecycle crosses canonical admission scope");
+      if (event.type === "item.started" && event.payload.kind === "assistant_message") assistantIds.add(event.itemId);
+      if (event.type === "turn.input.applied") hasAppliedInput = true;
+    }
     // Carry only identities across consecutive limited turns, never raw tool outputs.
     const limited = events.some(event => event.type === "turn.failed" &&
       isExecutionLimitCode(event.payload.outcome.failure.code));
@@ -737,7 +735,7 @@ async function readConversation(
     }
     const nativeInputOwner = admission.run.harnessSelection?.selection == null &&
       admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
-    const inputs = nativeInputOwner ? await persistence.threadInputs?.listAcceptedForTurn({ sessionId: admission.run.threadId,
+    const inputs = nativeInputOwner && hasAppliedInput ? await persistence.threadInputs?.listAcceptedForTurn({ sessionId: admission.run.threadId,
       threadId: admission.run.threadId, workspaceId: admission.run.workspaceId, userId: admission.run.userId,
       turnId: admission.turn.id, runAttemptId: admission.runAttemptId }) : undefined;
     for (const event of events) {
