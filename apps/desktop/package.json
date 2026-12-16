@@ -7,9 +7,9 @@
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "pnpm build:native-helper && electron-vite dev",
+    "dev": "pnpm build:native-helper && node scripts/prepare-electron-sqlite.mjs && electron-vite dev",
     "build:native-helper": "node scripts/build-file-helper.mjs",
-    "build": "electron-vite build",
+    "build": "electron-vite build && node scripts/prepare-electron-sqlite.mjs --build",
     "check-types": "tsc --noEmit",
     "test": "vitest run src/main/*.test.ts",
     "package": "pnpm build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --config electron-builder.config.ts --mac --publish never",
