@@ -36,10 +36,13 @@ const config: Configuration = {
       throw new Error("Native helper compilation failed");
     }
   },
-  extraResources: nativeHelperSources.map(({ name }) => ({
-    from: `native-bin/${name}`,
-    to: `native/${name}`,
-  })),
+  extraResources: [
+    ...nativeHelperSources.map(({ name }) => ({
+      from: `native-bin/${name}`,
+      to: `native/${name}`,
+    })),
+    { from: "../web/public/licenses/inter-OFL.txt", to: "licenses/inter-OFL.txt" },
+  ],
   afterPack: async (context) => {
     const helperPath = join(
       context.appOutDir,
