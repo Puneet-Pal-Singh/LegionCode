@@ -1,5 +1,6 @@
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
 import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
+import { ComposerSuggestions } from "./ComposerSuggestions.js";
 import { useSkillPicker } from "./SkillPicker.js";
 import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
 import { ComposerSnapshot, useComposerSnapshot } from "../harness/composerHandoff.js";
@@ -187,6 +188,7 @@ function ChatInputBarView({
   onPermissionModeChange,
 }: Omit<ChatInputBarProps, "imageDraft"> & { imageDraft: ChatImageAttachmentDraftBinding }) {
   const spellcheck = useDevicePreference("spellcheck");
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pendingCaret = useRef<{ value: string; position: number } | null>(null);
@@ -334,11 +336,17 @@ function ChatInputBarView({
 
     if (picker.handle(e)) return;
     if (shouldShowFilePicker) {
+      if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey &&
+          (isLoadingRepoTree || repoTreeError || e.repeat)) {
+        e.preventDefault();
+        if (repoTreeError && !e.repeat) retryRepoTree?.();
+        return;
+      }
       if (e.key === "ArrowDown" && suggestedFiles.length > 0) {
         e.preventDefault();
         setMentionNavigationKey(activeMentionKey);
-        setHighlightedFileIndex((current) =>
-          current >= suggestedFiles.length - 1 ? 0 : current + 1,
+        setHighlightedFileIndex(
+          (highlightedSuggestionIndex + 1) % suggestedFiles.length,
         );
         return;
       }
@@ -346,8 +354,8 @@ function ChatInputBarView({
       if (e.key === "ArrowUp" && suggestedFiles.length > 0) {
         e.preventDefault();
         setMentionNavigationKey(activeMentionKey);
-        setHighlightedFileIndex((current) =>
-          current <= 0 ? suggestedFiles.length - 1 : current - 1,
+        setHighlightedFileIndex(
+          (highlightedSuggestionIndex + suggestedFiles.length - 1) % suggestedFiles.length,
         );
         return;
       }
@@ -369,6 +377,7 @@ function ChatInputBarView({
 
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         setDismissedMentionKey(activeMentionKey);
         return;
       }
@@ -523,7 +532,7 @@ function ChatInputBarView({
   ].filter(Boolean).join(", ");
   const picker = useSkillPicker(
     { loadSkills, loadMcpTools, onAttachMcpTool, composerCommands: commands },
-    sessionId, input, cursorPosition, canSuggest && !shouldShowFilePicker,
+    surfaceRef, sessionId, input, cursorPosition, canSuggest && !shouldShowFilePicker,
     (value, position) => {
       pendingCaret.current = { value, position };
       onChange(value);
@@ -624,13 +633,8 @@ function ChatInputBarView({
       >
         {picker.popup}
         {shouldShowFilePicker ? (
-          <div className="ui-surface-popover absolute inset-x-5 bottom-full z-30 mb-2 overflow-hidden">
-            <div
-              id={filePickerListId}
-              role="listbox"
-              aria-label="Repository files"
-              className="max-h-[19rem] overflow-y-auto p-2"
-            >
+          <ComposerSuggestions anchor={surfaceRef} id={filePickerListId} label="Repository files"
+            activeId={activeSuggestionId} loading={isLoadingRepoTree}>
               {repoTreeNotice && !isLoadingRepoTree && !repoTreeError ? <div role="status" className="px-3 py-2 text-[11px] text-amber-200">{repoTreeNotice}</div> : null}
               {isLoadingRepoTree ? (
                 <div className="px-3 py-4 text-[11px] text-zinc-500">
@@ -668,15 +672,9 @@ function ChatInputBarView({
                       type="button"
                       role="option"
                       aria-selected={index === highlightedSuggestionIndex}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        selectSuggestedFile(entry.path);
-                      }}
-                      className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors ${
-                        index === highlightedSuggestionIndex
-                          ? "bg-[#2b2b2d] text-white"
-                          : "text-zinc-300 hover:bg-white/[0.04]"
-                      }`}
+                      tabIndex={-1}
+                      title={entry.path}
+                      onClick={() => selectSuggestedFile(entry.path)}
                     >
                       <div className="flex h-5 w-5 shrink-0 items-center justify-center">
                         <Icon
@@ -688,24 +686,18 @@ function ChatInputBarView({
                           )}
                         />
                       </div>
-                      <div className="min-w-0 flex items-baseline gap-1 overflow-hidden">
-                        <span className="truncate text-[13px] font-medium text-zinc-100">
-                          {entry.path}
-                        </span>
-                        {directory ? (
-                          <span className="truncate text-[11px] text-zinc-600">
-                            {directory}
-                          </span>
-                        ) : null}
-                      </div>
+                      <bdi className="max-w-[70%] shrink-0 truncate font-medium">
+                        {entry.path.slice(lastSlashIndex + 1)}
+                      </bdi>
+                      {directory && <bdi className="min-w-0 truncate text-zinc-400">{directory}</bdi>}
                     </button>
                   );
                 })
               )}
-            </div>
-          </div>
+          </ComposerSuggestions>
         ) : null}
         <div
+          ref={surfaceRef}
           data-testid="chat-composer-drop-zone"
           onDragOver={(event) => {
             if (attachmentsAvailable) imageDraft.handleDragOver(event);

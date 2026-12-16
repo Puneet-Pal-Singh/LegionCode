@@ -47,7 +47,7 @@ export function replaceCompletion(input: string, token: Token, insertion: string
 function skillBadge({ scope, source }: Skill) {
   if (/^system$/i.test(source)) return "System Skill";
   if (/^app$/i.test(source)) return "App Skill";
-  return scope === "project" ? "Project Skill" : "Personal Skill";
+  return scope === "project" ? "Repo Skill" : "Personal Skill";
 }
 
 export type Completion = {
