@@ -342,6 +342,9 @@ function AppContent() {
     id: number;
     action: "changes" | "commit" | "sources";
   } | null>(null);
+  if (summaryActionRequest && summaryActionRequest.sessionId !== activeSessionId) {
+    setSummaryActionRequest(null);
+  }
   // Retain in-flight harness setup after the first visit.
   const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState<boolean>();
   const [settingsInitialSection, setSettingsInitialSection] =
@@ -546,10 +549,6 @@ function AppContent() {
     });
     return () => cancelAnimationFrame(frame);
   }, [isCompact]);
-
-  useEffect(() => {
-    setSummaryActionRequest(null);
-  }, [activeSessionId]);
 
   const hasProviderConnection = isAuthenticated && credentials.length > 0;
   const hasRealSession = sessions.length > 0;
@@ -1138,7 +1137,7 @@ function AppContent() {
                           setIsGitReviewOpen(open);
                           setGitReviewSessionId(open ? activeSessionId : null);
                         }}
-                        summaryActionRequest={summaryActionRequest?.sessionId === activeSessionId ? summaryActionRequest : null}
+                        summaryActionRequest={summaryActionRequest}
                         savedSources={savedSources}
                         onOpenRepositoryPicker={handleOpenRepositoryPicker}
                       />
