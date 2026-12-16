@@ -3,6 +3,7 @@
 @import "./settings/appearance.css";
 @import "./settings/settings.css";
 @import "./settings/connections.css";
+@import "./workspace/repository-picker.css";
 
 :root {
   font-size: var(--lc-interface-size, 13px);
