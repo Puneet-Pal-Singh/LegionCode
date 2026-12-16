@@ -21,6 +21,7 @@ export { ConversationScopeHttpError } from "./platform/conversation-scope-error.
 export { sameConversationScope, type ConversationScope } from "./platform/conversation-scope.js";
 export { createConversationInputCommands, createChatThreadInputConfiguration } from "./platform/conversation-input-commands.js";
 export { interruptAndAwaitTerminal } from "./platform/conversation-interruption.js";
+export { settledTurnCache } from "./platform/settled-turn-cache.js";
 export {
   followConversationLifecycleProjection,
   replayConversationLifecycleProjection,
@@ -36,6 +37,7 @@ export {
   retainSubmissionReservation,
   retireSessionSubmissionAttempts,
   retireSubmissionIntent,
+  watchPendingSubmission,
 } from "./platform/submission-attempt-registry.js";
 export type {
   SubmissionAttempt,
