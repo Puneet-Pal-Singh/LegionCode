@@ -15,7 +15,7 @@ import {
 } from "../services/auth/GitHubOAuthBrowserBinding";
 import { desktopBrowserFailureCallback, hasValidDesktopBrowserRequest } from "../services/auth/DesktopBrowserHandoff";
 import {
-  desktopBrowserConfirmationUrl, desktopBrowserRedirect, escapeHtml, renderPage,
+  desktopBrowserConfirmationUrl, desktopBrowserHeaders, desktopBrowserRedirect, escapeHtml, renderPage,
   readDesktopBrowserBinding, renderDesktopBrowserError,
 } from "../services/auth/DesktopBrowserPage";
 import { beginOAuth, proveIdentity, type OAuthLoginState } from "../services/auth/AccountOAuth";
@@ -162,6 +162,8 @@ export class AuthController {
         }
         const key = await savePendingLink(env, session, identity);
         const label = session.intent === "reauthorize" ? "Connect GitHub repositories" : "Link sign-in method";
+        const returns = [frontendUrl(env)];
+        if (desktopRequestId && env.DESKTOP_APP_ORIGIN) returns.push(new URL(env.DESKTOP_APP_ORIGIN));
         return renderPage(label, `
           <p>Use ${escapeHtml(identity.login)} (${identity.provider}) with the LegionCode account
             ${escapeHtml(auth.session.email || auth.session.login)}?</p>
@@ -169,7 +171,7 @@ export class AuthController {
             <input type="hidden" name="key" value="${key}">
             <button name="choice" value="confirm">${label}</button>
             <button class="secondary" name="choice" value="cancel">Cancel</button>
-          </form>`, 200);
+          </form>`, 200, desktopBrowserHeaders(returns));
       }
       const token = await signIn(env, identity);
       const response = desktopRequestId ? desktopBrowserRedirect(desktopBrowserConfirmationUrl(desktopRequestId, env.DESKTOP_APP_ORIGIN)) : frontend(env);

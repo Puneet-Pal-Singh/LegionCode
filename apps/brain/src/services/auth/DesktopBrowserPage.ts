@@ -24,10 +24,14 @@ export function desktopBrowserConfirmationUrl(requestId: string, appOrigin?: str
   return `/auth/desktop/confirm?${new URLSearchParams({ requestId })}`;
 }
 
-export function desktopBrowserHeaders(): Headers {
+export function desktopBrowserHeaders(formRedirects?: readonly URL[]): Headers {
+  // Chromium checks form-action again when a POST returns a redirect.
+  const destinations = formRedirects
+    ? [...new Set(formRedirects.map(url => url.origin))].join(" ")
+    : "https://accounts.google.com https://github.com";
   return new Headers({
     "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self' https://accounts.google.com https://github.com http://127.0.0.1:*; frame-ancestors 'none'",
+    "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self' ${destinations} http://127.0.0.1:*; frame-ancestors 'none'`,
     "Referrer-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
