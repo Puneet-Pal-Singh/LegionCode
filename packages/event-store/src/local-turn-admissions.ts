@@ -53,6 +53,10 @@ function folderDigest(value: unknown): string {
   return createHash("sha256").update(createStableEventFingerprint(value)).digest("hex");
 }
 
+const READ_LAST_TURN_EVENT = `SELECT event_json FROM events
+  WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id
+  ORDER BY sequence DESC LIMIT 1`;
+
 /** Identity and references only: all product records remain in canonical events. */
 export class LocalTurnAdmissions {
   constructor(
@@ -161,8 +165,9 @@ export class LocalTurnAdmissions {
     if (credential && (isDelegated(candidate) || credential.providerId !== candidate.run.providerId))
       throw new EventStoreError("idempotency_conflict", "Credential reference does not match the Native admission");
     const prior = this.database.prepare("SELECT * FROM turn_admissions WHERE thread_id = ?").all(candidate.run.threadId) as AdmissionRow[];
+    const readLast = this.database.prepare(READ_LAST_TURN_EVENT);
     for (const row of prior) {
-      const last = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1").get(row.turn_id) as { event_json: string } | undefined;
+      const last = readLast.get(row.turn_id) as { event_json: string } | undefined;
       const event = last ? LifecycleEventSchema.parse(JSON.parse(last.event_json)) : null;
       if (event) this.assertLifecycleIdentity(event);
       if (!event || !["turn.completed", "turn.failed", "turn.interrupted"].includes(event.type)) {
@@ -231,7 +236,7 @@ export class LocalTurnAdmissions {
   recordFolderClosure(input: TurnAdmission, anchor: LocalFolderAnchor, terminal: LifecycleEvent): void {
     this.database.transaction(() => {
       const saved = this.getByTurn(input.turn.id);
-      const row = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1")
+      const row = this.database.prepare(READ_LAST_TURN_EVENT)
         .get(input.turn.id) as { event_json: string } | undefined;
       if (!saved || saved.run.executionCapability !== "folder_read_only" ||
           folderDigest(saved) !== folderDigest(input) || folderDigest(this.readFolderAnchor(input.turn.id)) !== folderDigest(anchor) ||
@@ -455,7 +460,7 @@ export class LocalTurnAdmissions {
         || event.runId !== row.run_id || event.scopeType !== "run" || event.scopeId !== row.run_id || event.producer.kind !== "runtime_kernel")) throw corrupt("Admission references have inconsistent identities");
       const admission = TurnAdmissionSchema.parse({ clientRequestId: row.request_id, run: run.payload.run, turn: turn.payload.turn,
         runAttemptId: row.run_attempt_id, userMessage: prompt.payload.item });
-      const lifecycleRows = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ?").iterate(row.turn_id) as Iterable<{ event_json: string }>;
+      const lifecycleRows = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id").iterate(row.turn_id) as Iterable<{ event_json: string }>;
       for (const saved of lifecycleRows) this.assertLifecycleIdentity(LifecycleEventSchema.parse(JSON.parse(saved.event_json)));
       if (admission.run.id !== row.run_id || admission.turn.id !== row.turn_id || admission.userMessage.id !== row.item_id || requestFingerprint(admission) !== row.fingerprint) throw corrupt("Admission fingerprint is inconsistent");
       this.parseCredentialAcquisition(row, admission);
@@ -471,7 +476,7 @@ export class LocalTurnAdmissions {
         .get(folderKey(admission.turn.id, "receipt")) as { value: string } | undefined;
       if (receiptRow) {
         const receipt = FolderReceiptSchema.parse(JSON.parse(receiptRow.value));
-        const terminalRow = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1")
+        const terminalRow = this.database.prepare(READ_LAST_TURN_EVENT)
           .get(admission.turn.id) as { event_json: string } | undefined;
         const terminal = terminalRow && LifecycleEventSchema.parse(JSON.parse(terminalRow.event_json));
         if (!anchor || !terminal || !["turn.completed", "turn.failed", "turn.interrupted"].includes(terminal.type) ||
