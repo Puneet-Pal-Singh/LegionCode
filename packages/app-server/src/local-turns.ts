@@ -7,7 +7,7 @@ import type { LocalTurnAttemptIdentity, LocalTurnAttemptInput } from "@legioncod
 import { ThreadInputConflictError, type StoredThreadInput, type ThreadInputScope } from "@repo/event-store";
 import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.js";
 import type { InputCommand } from "./thread-inputs/ports.js";
-import type { BYOKDiscoveredProviderModel, RuntimeCredentialReference } from "@repo/shared-types";
+import { resolveImageInputSupport, type BYOKDiscoveredProviderModel, type RuntimeCredentialReference } from "@repo/shared-types";
 import {
   TurnAdmissionSchema,
   parseLocalQueuedInputConfiguration,
@@ -364,8 +364,10 @@ export class LocalTurnService {
       );
       assertLocalTurnReasoningEffort(model, configuration.reasoningEffort);
       const imageCount = queued?.item.mediaRefs.length ?? images.length;
-      const hasImages = imageCount > 0 || (configuration.contextAction !== "clear" && await this.hasImageHistory(thread));
-      if (hasImages && model.capabilities?.supportsVision !== true) {
+      // Only a model that cannot accept images needs a history preflight.
+      // Execution still resolves and validates each attachment from its owner.
+      if (resolveImageInputSupport(model) !== true &&
+          (imageCount > 0 || (configuration.contextAction !== "clear" && await this.hasImageHistory(thread)))) {
         throw new AppServerOperationError(409, "conflict", "The selected model does not support image input", "local_image_model_unsupported", false);
       }
       const mediaSignal = AbortSignal.any([binding.signal, this.resources.admissionSignal]);
@@ -439,6 +441,10 @@ export class LocalTurnService {
           : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
       published();
       if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
+      // The initial preview can only be created at version one. A title
+      // already present before this admission belongs to an earlier turn or
+      // the user, so this turn cannot claim initial title generation either.
+      if (thread.titleSource !== "none" || thread.titleVersion !== 1) return admission;
       return await this.confirmAdmission(admission, newlyAdmitted ? model : undefined);
     } catch (error) {
       // Another identical request can commit while this request prepares its
@@ -579,8 +585,8 @@ export class LocalTurnService {
         "not_found",
         "Local turn was not found",
       );
-    const thread = await this.options.threads.get(admission.run.threadId);
-    if (thread.workspaceId !== admission.run.workspaceId) {
+    const thread = await this.options.threads.authorizeRead(admission.run.threadId);
+    if (thread.workspaceId !== admission.run.workspaceId || thread.userId !== admission.run.userId) {
       throw new AppServerOperationError(
         404,
         "not_found",
