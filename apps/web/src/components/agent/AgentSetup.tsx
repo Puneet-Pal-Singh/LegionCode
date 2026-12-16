@@ -190,16 +190,14 @@ export function AgentSetup({
               repoTreeError={repoTreeError}
               retryRepoTree={retryRepoTree}
               workspaceBar={
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <WebComposerWorkspaceBar
-                    scopeKey={projectScope}
-                    projectName={repo?.name}
-                    renderProjectTrigger={renderProjectTrigger}
-                  />
-                  {hasRepositoryContext ? (
-                    <ChatBranchSelector placement="below" onBranchSelect={onBranchSelect} />
+                <WebComposerWorkspaceBar
+                  scopeKey={projectScope}
+                  projectName={repo?.name}
+                  renderProjectTrigger={renderProjectTrigger}
+                  branchControl={hasRepositoryContext ? (
+                    <ChatBranchSelector onBranchSelect={onBranchSelect} />
                   ) : null}
-                </div>
+                />
               }
             />
           </ConversationHero>

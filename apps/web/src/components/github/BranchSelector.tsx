@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { motion } from "framer-motion";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, GitBranch, Search } from "lucide-react";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss";
-import { cn } from "@legioncode/client-ui";
+import { cn, composerWorkspaceChipClass, useViewportPopoverPosition } from "@legioncode/client-ui";
 
 export interface BranchSelectorBranch {
   name: string;
@@ -31,78 +32,54 @@ export function BranchSelector({
   placement = "below",
 }: BranchSelectorProps) {
   const [isOpen, setIsOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const inside = useMemo(() => [panel], []);
   const close = useCallback(() => setIsOpen(false), []);
-  useOutsideDismiss(rootRef, isOpen, close);
+  useOutsideDismiss(trigger, isOpen, close, { additionalRefs: inside, escapeFocusRef: trigger });
+  const style = useViewportPopoverPosition(isOpen, trigger, panel, {
+    placement, align: "auto", preferredWidth: 280, minWidth: 220,
+  });
+  useEffect(() => {
+    if (isOpen && style.visibility === "visible") {
+      panel.current?.querySelector("input")?.focus({ preventScroll: true });
+    }
+  }, [isOpen, style.visibility]);
 
   return (
-    <div ref={rootRef} className={cn("relative flex items-center", className)}>
-      <BranchSelectorTrigger
-        branch={currentBranch}
-        isLoading={isLoading}
-        isOpen={isOpen}
-        onToggle={() => setIsOpen((current) => !current)}
-      />
-      <AnimatePresence>
-        {isOpen ? (
-          <BranchSelectorPanel
-            currentBranch={currentBranch}
-            branches={branches}
-            isLoading={isLoading}
-            loadError={loadError}
-            onRetry={onRetry}
-            onBranchSelect={(branch) => {
-              onBranchSelect(branch);
-              close();
-            }}
-            className={
-              placement === "below"
-                ? "left-0 top-full mt-2"
-                : "bottom-full left-0 mb-2"
-            }
-          />
-        ) : null}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-function BranchSelectorTrigger({
-  branch,
-  isLoading,
-  isOpen,
-  onToggle,
-}: {
-  branch: string;
-  isLoading: boolean;
-  isOpen: boolean;
-  onToggle: () => void;
-}) {
-  if (isLoading) {
-    return (
-      <div className="flex items-center gap-2 px-2 py-1.5 text-sm font-medium text-zinc-500">
-        Loading...
-      </div>
-    );
-  }
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-label="Select branch"
-      aria-expanded={isOpen}
-      className={cn(
-        "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-800/50 hover:text-zinc-100",
-        isOpen && "bg-zinc-800/50 text-zinc-200",
+    <>
+      <button
+        type="button"
+        ref={trigger}
+        aria-label="Select branch"
+        title={currentBranch}
+        aria-expanded={isOpen}
+        aria-haspopup="dialog"
+        onClick={() => setIsOpen((current) => !current)}
+        className={cn(composerWorkspaceChipClass, className, isOpen && "bg-white/5 text-zinc-100")}
+      >
+        <GitBranch size={14} className="shrink-0" />
+        <span className="min-w-0 max-w-40 truncate">{currentBranch || "Choose branch"}</span>
+        <ChevronDown size={13} className="shrink-0 text-zinc-500" />
+      </button>
+      {isOpen && createPortal(
+        <BranchSelectorPanel
+          panelRef={panel}
+          style={{ ...style, overflowY: "auto" }}
+          currentBranch={currentBranch}
+          branches={branches}
+          isLoading={isLoading}
+          loadError={loadError}
+          onRetry={onRetry}
+          onBranchSelect={(branch) => {
+            close();
+            trigger.current?.focus({ preventScroll: true });
+            onBranchSelect(branch);
+          }}
+        />,
+        document.body,
       )}
-    >
-      <GitBranch size={14} />
-      <span className="max-w-40 truncate">{branch}</span>
-      <ChevronDown
-        size={14}
-        className={cn("transition-transform", isOpen && "rotate-180")}
-      />
-    </button>
+    </>
   );
 }
 
