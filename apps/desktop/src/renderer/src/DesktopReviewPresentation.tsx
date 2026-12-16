@@ -95,6 +95,7 @@ export function DesktopReviewPresentation({
   useEffect(() => { if (controls.isReviewVisible) void loadDiffSurface(); }, [controls.isReviewVisible]);
   const scope = scopeControls ?? { value: "latest-turn", onChange: () => {}, availableScopes: ["latest-turn"] } satisfies DesktopReviewScopeControls;
   const visibleFiles = useMemo(() => hideTests ? files.filter((file) => !isReviewTestFile(file.path)) : files, [files, hideTests]);
+  const hasVisibleFiles = visibleFiles.length > 0;
   const visibleSelection = selectedFile && visibleFiles.some((file) => file.path === selectedFile.path) ? selectedFile : null;
   const selectFile = useCallback((file: DesktopReviewFile) => {
     lastPath.current = file.path;
@@ -185,7 +186,7 @@ export function DesktopReviewPresentation({
   };
   return (
     <div className="h-full min-h-0" onKeyDown={(event) => {
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" && visibleFiles.length) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" && hasVisibleFiles) {
         event.preventDefault();
         openFind();
       }
@@ -194,7 +195,7 @@ export function DesktopReviewPresentation({
       mode="modal"
       layout="stacked"
       canonicalTurn={canonicalTurn}
-      isChangesOpen={controls.isChangesOpen}
+      isChangesOpen={hasVisibleFiles && controls.isChangesOpen}
       changesRailPlacement="right"
       changesRailClassName="desktop-changes-review-rail"
       toolbar={
@@ -203,9 +204,9 @@ export function DesktopReviewPresentation({
             layout={viewState.diffLayout} onLayout={viewState.setDiffLayout}
             treeOpen={controls.isChangesOpen} onToggleTree={controls.onToggleChanges} onRefresh={onRefresh}
             wordWrap={viewState.wordWrap} onToggleWrap={() => viewState.setWordWrap(!viewState.wordWrap)}
-            collapsed={!visibleSelection} canToggleDiff={visibleFiles.length > 0} onToggleDiff={toggleDiff}
+            collapsed={!visibleSelection} hasVisibleFiles={hasVisibleFiles} onToggleDiff={toggleDiff}
             ignoreWhitespace={ignoreWhitespace} onToggleWhitespace={() => setIgnoreWhitespace(!ignoreWhitespace)}
-            onFind={openFind} findOpen={find.open} canFind={visibleFiles.length > 0}
+            onFind={openFind} findOpen={find.open}
             hideTests={hideTests} onToggleTests={() => {
               if (!hideTests && selectedFile && isReviewTestFile(selectedFile.path)) onSelectFile(null);
               setHideTests(!hideTests);
@@ -219,7 +220,7 @@ export function DesktopReviewPresentation({
           key={files.length > 0 ? "loaded" : "empty"}
           files={visibleFiles}
           truncated={truncated}
-          showCount={!message || visibleFiles.length > 0}
+          showCount={!message || hasVisibleFiles}
           selectedPath={visibleSelection?.path ?? null}
           onSelect={selectFile}
           emptyLabel={message ?? filteredEmptyLabel}
