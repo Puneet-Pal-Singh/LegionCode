@@ -1,4 +1,4 @@
-export type Skill = { argumentHint?: string; name: string; displayName?: string; description: string; source: string; scope: string };
+export type Skill = { reference?: string; argumentHint?: string; name: string; displayName?: string; description: string; source: string; scope: string };
 export type ToolRef = { server: string; tool: string; revision: string };
 type Tool = ToolRef & { description: string; origin?: string };
 export type ComposerCommand = { name: string; description: string; run: () => void };
@@ -53,6 +53,7 @@ function skillBadge({ scope, source }: Skill) {
 export type Completion = {
   id: string;
   label: string;
+  insertion?: string;
   displayName?: string;
   description: string;
   badge: string;
@@ -104,7 +105,8 @@ export function completionRows(
       continue;
     }
     add({
-      id: "skill:" + skill.name, label: (slash || /^\d+[km]?$/.test(skill.name) ? "/skill:" : "$") + skill.name,
+      id: "skill:" + (skill.reference ?? skill.name), insertion: skill.reference ?? "$" + skill.name,
+      label: (slash || /^\d+[km]?$/.test(skill.name) ? "/skill:" : "$") + skill.name,
       description: skill.description, badge: skillBadge(skill), displayName: skill.displayName ?? skill.name,
     }, skill.name, [skill.displayName, skill.source].join(" "));
   }

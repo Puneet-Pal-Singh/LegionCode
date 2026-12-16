@@ -60,7 +60,7 @@ export function useSkillPicker(
   const activeId = rows[index] ? id + "-" + index : undefined;
   function select(row: Completion) {
     if (!token) return;
-    const { value, position } = replaceCompletion(input, token, row.run ? "" : row.label);
+    const { value, position } = replaceCompletion(input, token, row.run ? "" : row.insertion ?? row.label);
     // Before punctuation the caret still touches the inserted mention.
     // Completing it should close the menu even if the text did not change.
     const completed = !row.run && findCompletion(value, position);
