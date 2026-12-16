@@ -225,3 +225,4 @@ export { harnessLabels, useCloudHarnessConnectionLoader } from "./harness/Harnes
 export { ControlledReasoningEffortPicker } from "./provider/ControlledReasoningEffortPicker.js";
 
 export { Welcome, CloudPending, BrowserSignIn } from "./account/Welcome.js";
+export { WorkspaceToolsPanel, type WorkspaceToolsPanelProps, type WorkspaceToolTab } from "./workspace/WorkspaceToolsPanel.js";
