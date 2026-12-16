@@ -415,16 +415,14 @@ export class RuntimeKernel {
           "turn was interrupted before successful settlement",
         );
       }
-      if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
-        await this.awaitGuardedQuiescence(turn.id);
-        prepared.executionSignal.throwIfAborted();
-      }
-      await this.settleArtifacts(turn.id, lifecycle, artifacts);
-      // Snapshot capture awaits filesystem/Git work. Stop may have been accepted
-      // during that await; revalidate before entering terminal arbitration.
-      prepared.executionSignal.throwIfAborted();
-      if (prepared.delegated) await prepared.delegated.requireQuiescence();
-      await lifecycle.complete(result.output, result.finalItemId, () => !prepared.executionSignal.aborted);
+      // Native output is fixed by reserveCompletion. Delegated output still
+      // requires the harness to quiesce before its final item can be published.
+      const publishBeforeCapture = !prepared.delegated && artifacts !== null;
+      if (!publishBeforeCapture) await this.settleWorkspace(prepared);
+      await lifecycle.complete(
+        result.output, result.finalItemId, () => !prepared.executionSignal.aborted,
+        publishBeforeCapture ? () => this.settleWorkspace(prepared) : undefined,
+      );
       return {
         status: result.status,
         output: result.output,
@@ -682,16 +680,19 @@ export class RuntimeKernel {
         await this.maybeAutomaticallyCompact(prepared, refreshed);
         return this.activeContexts.get(turn.id) ?? refreshed;
       };
-      const effectiveContext = await refreshContext();
+      let dispatchedContext = await refreshContext();
       const providerInput = {
         run,
         runAttemptId,
         turn,
         workspace,
-        context: effectiveContext,
+        context: dispatchedContext,
         toolResults,
         signal: prepared.executionSignal,
-        refreshContext,
+        refreshContext: async () => {
+          dispatchedContext = await refreshContext();
+          return dispatchedContext;
+        },
         onThreadInputsApplied: async (inputs: readonly import("./types.js").AppliedThreadInput[]) => {
           for (const input of inputs) {
             await prepared.lifecycle.applyThreadInput({
@@ -713,11 +714,12 @@ export class RuntimeKernel {
           prepared.executionSignal.throwIfAborted();
           if (!this.dependencies.contextCompaction || !isContextOverflow(error)) throw error;
           // Stay within this provider step. Never replay the tool dispatch loop.
-          const current = this.activeContexts.get(turn.id) ?? effectiveContext;
+          const current = this.activeContexts.get(turn.id) ?? dispatchedContext;
           const reduced = await this.runCompaction(prepared, current, "automatic", true);
           const smaller = this.activeContexts.get(turn.id);
           if (!reduced || !smaller) throw error;
           prepared.executionSignal.throwIfAborted();
+          dispatchedContext = smaller;
           step = await provider.generateNext({ ...providerInput, context: smaller });
         }
         prepared.executionSignal.throwIfAborted();
@@ -740,15 +742,14 @@ export class RuntimeKernel {
           );
         }
         await lifecycle.updateUsage(step.usage);
-        const latestContext =
-          this.activeContexts.get(turn.id) ?? effectiveContext;
-        const providerBudget = reconcileProviderContextBudget(
-          latestContext.budgetSnapshot,
-          step.usage,
-        );
+        // A manual compaction can replace the projection during inference.
+        // Record usage above, but only update the budget for the input actually sent.
+        const providerBudget = this.activeContexts.get(turn.id) === dispatchedContext
+          ? reconcileProviderContextBudget(dispatchedContext.budgetSnapshot, step.usage)
+          : undefined;
         if (providerBudget) {
           const measuredContext = {
-            ...latestContext,
+            ...dispatchedContext,
             budgetSnapshot: providerBudget,
           };
           this.activeContexts.set(turn.id, measuredContext);
@@ -1129,6 +1130,18 @@ export class RuntimeKernel {
       }
       throw new RuntimeLifecycleSettlementError("failed", settlementError);
     }
+  }
+
+  private async settleWorkspace(prepared: PreparedTurn): Promise<void> {
+    const { turn, lifecycle, artifacts, executionSignal, delegated } = prepared;
+    executionSignal.throwIfAborted();
+    if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
+      await this.awaitGuardedQuiescence(turn.id);
+      executionSignal.throwIfAborted();
+    }
+    await this.settleArtifacts(turn.id, lifecycle, artifacts);
+    executionSignal.throwIfAborted();
+    if (delegated) await delegated.requireQuiescence();
   }
 
   private async settleArtifacts(
