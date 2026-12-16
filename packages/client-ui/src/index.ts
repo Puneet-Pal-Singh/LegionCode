@@ -76,7 +76,6 @@ export type {
   HostedNativeDraft,
 } from "./conversation/hosted/hostedNativeConversation.js";
 export { ComposerWorkspaceBar, composerWorkspaceChipClass, type ComposerWorkspaceBarProps } from "./conversation/ComposerWorkspaceBar.js";
-export { ChatComposerPlusMenu } from "./conversation/ChatComposerPlusMenu.js";
 export { ChatImageDropOverlay } from "./conversation/ChatImageDropOverlay.js";
 export { PermissionModeControl } from "./conversation/PermissionModeControl.js";
 export { ContextUsageRing } from "./conversation/context/ContextUsageRing.js";

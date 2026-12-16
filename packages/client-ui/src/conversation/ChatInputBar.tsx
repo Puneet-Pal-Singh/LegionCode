@@ -1,11 +1,13 @@
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
-import { useSkillPicker, type LoadSkills } from "./SkillPicker.js";
+import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
+import { useSkillPicker } from "./SkillPicker.js";
 import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
 import { ComposerSnapshot, useComposerSnapshot } from "../harness/composerHandoff.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
 import { motion } from "framer-motion";
 import {
   X,
+  Paperclip,
   FileText,
   Folder,
   FileCode2,
@@ -18,7 +20,6 @@ import {
   type ProductMode,
   type RunMode,
 } from "@repo/shared-types";
-import { ChatComposerPlusMenu, type OpenToolSettings } from "./ChatComposerPlusMenu.js";
 import {
   applyFileMention,
   createFileMentionSearch,
@@ -58,7 +59,7 @@ const BUILD_PLACEHOLDER = "Ask LegionCode anything, @ for files";
 const PLAN_PLACEHOLDER =
   "Inspect the codebase and outline a safe plan without executing changes";
 
-export interface ChatInputBarProps {
+export interface ChatInputBarProps extends ComposerSources {
   /** New-chat welcome controls, rendered below the input surface. */
   workspaceBar?: ReactNode;
   /** Host-provided draft context that should be submitted with the message. */
@@ -103,9 +104,9 @@ export interface ChatInputBarProps {
   isLoadingRepoTree?: boolean;
   repoTreeError?: string | null;
   repoTreeNotice?: string | null;
-  loadSkills?: LoadSkills;
+  onOpenMcp?: () => void;
   onFileMentionQueryChange?: (query: string | null) => void;
-  onOpenToolSettings?: OpenToolSettings;
+  onOpenToolSettings?: (section: "mcp" | "skills") => void;
   retryRepoTree?: () => void;
   layout?: "docked" | "hero";
   contextBudget?: ContextBudgetSnapshot | null;
@@ -171,7 +172,7 @@ function ChatInputBarView({
   isLoadingRepoTree = false,
   repoTreeError = null,
   repoTreeNotice = null,
-  loadSkills,
+  loadSkills, loadMcpTools, onAttachMcpTool, composerCommands, onOpenMcp,
   onFileMentionQueryChange,
   retryRepoTree,
   layout = "docked",
@@ -188,6 +189,9 @@ function ChatInputBarView({
   const spellcheck = useDevicePreference("spellcheck");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const pendingCaret = useRef<{ value: string; position: number } | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [hasSelection, setHasSelection] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const followUpRequest = useRef<symbol | null>(null);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
@@ -254,18 +258,17 @@ function ChatInputBarView({
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
   const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
-  const resolvedCursorPosition =
-    cursorPosition > 0 ? cursorPosition : input.length;
+  const canSuggest = isFocused && viewActive && !isHidden && !composing && !hasSelection;
   const activeMention = useMemo(
-    () => findActiveFileMention(input, resolvedCursorPosition),
-    [input, resolvedCursorPosition],
+    () => findActiveFileMention(input, cursorPosition),
+    [input, cursorPosition],
   );
   const activeMentionKey = activeMention
     ? `${activeMention.start}:${activeMention.end}:${activeMention.query}`
     : null;
   const filePickerListId = `chat-input-file-picker-${sessionId}`;
   const shouldShowFilePicker =
-    activeMention !== null && dismissedMentionKey !== activeMentionKey;
+    canSuggest && activeMention !== null && dismissedMentionKey !== activeMentionKey;
   const searching = shouldShowFilePicker && !isHidden;
   const suggestions = useMemo(() => {
     if (!searching) return null;
@@ -288,15 +291,6 @@ function ChatInputBarView({
     Boolean(onCompact) && !hasImageAttachments && !imageDraft.isReading &&
     contextBudget !== null &&
     contextBudget.utilizationPercent >= contextBudget.warningThresholdPercent;
-  const effectivePlaceholder = isPlanMode ? PLAN_PLACEHOLDER
-    : loadSkills ? `${BUILD_PLACEHOLDER}, $ for skills`
-    : canCompactContext ? `${BUILD_PLACEHOLDER}, / for commands`
-    : BUILD_PLACEHOLDER;
-  const shouldShowCompactCommand =
-    canCompactContext &&
-    !shouldShowFilePicker &&
-    input.trimStart().startsWith("/") &&
-    "/compact".startsWith(input.trim());
   const highlightedSuggestionIndex =
     suggestedEntries.length === 0
       ? 0
@@ -325,18 +319,20 @@ function ChatInputBarView({
     }
   }, [input, cursorPosition]);
 
-  const skills = useSkillPicker(loadSkills, input, cursorPosition, isFocused && !isHidden && !shouldShowFilePicker,
-    (value, position) => {
-      onChange(value);
-      setCursorPosition(position);
-      requestAnimationFrame(() => textareaRef.current?.setSelectionRange(position, position));
-    });
+  useLayoutEffect(() => {
+    const pending = pendingCaret.current;
+    pendingCaret.current = null;
+    if (pending && textareaRef.current?.value === pending.value) {
+      textareaRef.current.setSelectionRange(pending.position, pending.position);
+    }
+  });
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+    if (composing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
       return;
     }
 
-    if (skills.handle(e)) return;
+    if (picker.handle(e)) return;
     if (shouldShowFilePicker) {
       if (e.key === "ArrowDown" && suggestedFiles.length > 0) {
         e.preventDefault();
@@ -503,6 +499,38 @@ function ChatInputBarView({
     onModeChange?.(nextMode);
   };
 
+  const commands: ComposerCommand[] = [...(composerCommands ?? [])];
+  if (canCompactContext && onCompact) {
+    commands.push({ name: "compact", description: "Compact the active conversation", run: onCompact });
+  }
+  if (onContextOpen) commands.push({ name: "usage-limits", description: "Show usage and context limits", run: onContextOpen });
+  if (onOpenMcp || onOpenToolSettings) commands.push({
+    name: "mcp", description: "Browse MCP servers and tools", run: onOpenMcp ?? (() => onOpenToolSettings?.("mcp")),
+  });
+  if (onOpenToolSettings) commands.push({
+    name: "skills", description: "Manage skills", run: () => onOpenToolSettings("skills"),
+  });
+  const nextMode = isPlanMode ? "build" : "plan";
+  if (onModeChange && !isComposerActiveRun && (!availableModes || availableModes.includes(nextMode))) {
+    commands.push({
+      name: nextMode, description: isPlanMode ? "Switch to Build mode" : "Switch to Plan mode",
+      run: () => handleModeChange(nextMode),
+    });
+  }
+  const effectivePlaceholder = isPlanMode ? PLAN_PLACEHOLDER : [
+    BUILD_PLACEHOLDER, loadSkills ? "$ for skills" : loadMcpTools ? "$ for tools" : null,
+    commands.length ? "/ for commands" : null,
+  ].filter(Boolean).join(", ");
+  const picker = useSkillPicker(
+    { loadSkills, loadMcpTools, onAttachMcpTool, composerCommands: commands },
+    sessionId, input, cursorPosition, canSuggest && !shouldShowFilePicker,
+    (value, position) => {
+      pendingCaret.current = { value, position };
+      onChange(value);
+      setCursorPosition(position);
+    },
+  );
+
   const selectSuggestedFile = (filePath: string) => {
     if (!activeMention) {
       return;
@@ -532,35 +560,10 @@ function ChatInputBarView({
     });
   };
 
-  const insertMentionTrigger = () => {
-    const textarea = textareaRef.current;
-    const selectionStart = textarea?.selectionStart ?? input.length;
-    const selectionEnd = textarea?.selectionEnd ?? selectionStart;
-    const previousCharacter = input[selectionStart - 1];
-    const mentionTrigger =
-      previousCharacter && !/\s/.test(previousCharacter) ? " @" : "@";
-    const nextValue =
-      input.slice(0, selectionStart) +
-      mentionTrigger +
-      input.slice(selectionEnd);
-
-    onChange(nextValue);
-    setDismissedMentionKey(null);
-    setMentionNavigationKey(null);
-    const nextCaret = selectionStart + mentionTrigger.length;
-    setCursorPosition(nextCaret);
-    requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) {
-        return;
-      }
-      textarea.focus();
-      textarea.setSelectionRange(nextCaret, nextCaret);
-    });
-  };
-
   const syncCursorPosition = () => {
-    setCursorPosition(textareaRef.current?.selectionStart ?? input.length);
+    const field = textareaRef.current;
+    setHasSelection(field?.selectionStart !== field?.selectionEnd);
+    setCursorPosition(field?.selectionStart ?? input.length);
   };
 
   return (
@@ -619,7 +622,7 @@ function ChatInputBarView({
             : "relative w-full lc-chat-width mx-auto px-4 pb-3"
         }
       >
-        {skills.popup}
+        {picker.popup}
         {shouldShowFilePicker ? (
           <div className="ui-surface-popover absolute inset-x-5 bottom-full z-30 mb-2 overflow-hidden">
             <div
@@ -702,25 +705,6 @@ function ChatInputBarView({
             </div>
           </div>
         ) : null}
-        {shouldShowCompactCommand ? (
-          <div className="ui-surface-popover absolute inset-x-5 bottom-full z-30 mb-2 p-2">
-            <button
-              type="button"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                onChange("/compact");
-                requestAnimationFrame(() => textareaRef.current?.focus());
-              }}
-              className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm text-zinc-200 transition hover:bg-white/[0.05]"
-            >
-              <span className="font-medium">/compact</span>
-              <span className="text-xs text-zinc-500">
-                Summarize older context
-              </span>
-            </button>
-          </div>
-        ) : null}
-
         <div
           data-testid="chat-composer-drop-zone"
           onDragOver={(event) => {
@@ -847,16 +831,18 @@ function ChatInputBarView({
               }
             }}
             onKeyDown={handleKeyDown}
-            onFocus={() => setIsFocused(true)}
-            onBlur={() => setIsFocused(false)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onFocus={() => { setIsFocused(true); syncCursorPosition(); }}
+            onBlur={() => { setIsFocused(false); setComposing(false); }}
             onClick={syncCursorPosition}
             onKeyUp={syncCursorPosition}
             onSelect={syncCursorPosition}
             aria-describedby={visibleUnavailableReason ? unavailableDescriptionId : undefined}
             aria-autocomplete="list"
-            aria-controls={shouldShowFilePicker ? filePickerListId : skills.listId}
-            aria-expanded={shouldShowFilePicker || Boolean(skills.listId)}
-            aria-activedescendant={activeSuggestionId ?? skills.activeId}
+            aria-controls={shouldShowFilePicker ? filePickerListId : picker.listId}
+            aria-expanded={shouldShowFilePicker || Boolean(picker.listId)}
+            aria-activedescendant={activeSuggestionId ?? picker.activeId}
             placeholder={effectivePlaceholder}
             rows={1}
             className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-x-hidden overflow-y-auto min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}
@@ -900,18 +886,16 @@ function ChatInputBarView({
           <ComposerSnapshot.Provider value={composerSnapshot}>{providerNotice}</ComposerSnapshot.Provider>
           <ChatComposerToolbar
             addControl={
-              <ChatComposerPlusMenu
-                mode={mode}
-                availableModes={availableModes}
-                attachmentsAvailable={attachmentsAvailable}
-                attachmentsUnavailableReason={attachmentsUnavailableReason}
-                disabled={isHidden || (isComposerActiveRun && !onFollowUpSubmit)}
-                modeLocked={isComposerActiveRun}
-                onModeChange={onModeChange ? handleModeChange : undefined}
-                onAttachImages={() => { if (attachmentsAvailable) imageInputRef.current?.click(); }}
-                onAddRepositoryContext={insertMentionTrigger}
-                onOpenToolSettings={onOpenToolSettings}
-              />
+              <button
+                type="button"
+                aria-label="Attach images"
+                title={attachmentsAvailable ? "Attach images" : attachmentsUnavailableReason ?? "Image attachments unavailable"}
+                disabled={!attachmentsAvailable || isHidden || !viewActive || (isComposerActiveRun && !onFollowUpSubmit)}
+                onClick={() => imageInputRef.current?.click()}
+                className="inline-flex size-8 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Paperclip size={16} aria-hidden="true" />
+              </button>
             }
             modelPicker={renderModelPicker && (
               <ComposerSnapshot.Provider value={composerSnapshot}>
