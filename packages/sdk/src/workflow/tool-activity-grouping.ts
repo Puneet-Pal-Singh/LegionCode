@@ -80,8 +80,22 @@ export function groupToolActivity(
         reasoning = item;
       }
     } else if (isToolItem(item)) {
+      // Navigation noise can disappear here without losing the event log,
+      // failures or approval requests. Preserve edit boundaries between checks.
+      if (item.toolName === "list_files" && item.status === "completed") continue;
       first ??= item;
-      appendTool(children, filePositions, item);
+      if (item.toolName === "git_status" || item.toolName === "git_diff") {
+        const command = item.command ?? (item.toolName === "git_status" ? "git status" : "git diff");
+        const previous = children.at(-1);
+        if (item.status === "completed" && previous?.status === "completed" &&
+            previous.toolName === item.toolName && previous.inputSummary === item.inputSummary &&
+            previous.command === command && previous.filePath === item.filePath &&
+            previous.detail === item.detail && previous.text === item.text &&
+            previous.outputSummary === item.outputSummary && previous.outputContent === item.outputContent) continue;
+        appendTool(children, filePositions, { ...item, toolFamily: "shell", command });
+      } else {
+        appendTool(children, filePositions, item);
+      }
     } else {
       flush();
       if (item.kind === "commentary" || item.kind === "reasoning" || HARD_BOUNDARY_KINDS.has(item.kind)) {
