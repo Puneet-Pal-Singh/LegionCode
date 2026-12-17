@@ -131,16 +131,22 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
   }): Promise<boolean> {
     const result = await this.client.query(
       `
-        WITH active_source AS (
-          SELECT user_id
+        WITH locked_source AS MATERIALIZED (
+          SELECT user_id, expires_at
           FROM auth_sessions
-          WHERE session_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+          WHERE session_hash = $1 AND revoked_at IS NULL
           FOR SHARE
+        ), approval AS MATERIALIZED (
+          -- A source session or its approval can expire while waiting for the lock.
+          SELECT user_id, expires_at, clock_timestamp() AS checked_at
+          FROM locked_source
         )
-        INSERT INTO auth_sessions (user_id, session_hash, expires_at, last_seen_at)
-        SELECT user_id, $2, $3, now()
-        FROM active_source
-        WHERE $4::timestamptz > clock_timestamp()
+        INSERT INTO auth_sessions (user_id, session_hash, expires_at, created_at, last_seen_at)
+        SELECT user_id, $2, LEAST($3::timestamptz, expires_at), checked_at, checked_at
+        FROM approval
+        WHERE expires_at > checked_at
+          AND $3::timestamptz > checked_at
+          AND $4::timestamptz > checked_at
         ON CONFLICT (session_hash) DO NOTHING
       `,
       [
