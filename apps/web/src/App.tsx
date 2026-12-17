@@ -13,7 +13,10 @@ import { useSessionPullRequests } from "./hooks/useSessionPullRequests";
 import type { SavedChatSourcesProjection } from "./lib/saved-chat-sources";
 import { AgentSidebar } from "./components/layout/AgentSidebar";
 import { Workspace } from "./components/layout/Workspace";
-import { SessionConversationSurface } from "./components/layout/SessionConversationSurface";
+import {
+  SessionConversationSurface,
+  type SessionSummaryContext,
+} from "./components/layout/SessionConversationSurface";
 import { TabType } from "./components/layout/workspace/useWorkspaceState";
 import { AgentSetup } from "./components/agent/AgentSetup";
 import {
@@ -212,33 +215,30 @@ function AppContent() {
   const visibleRepositories = repositories.filter(
     (repository) => !hiddenRepositoryIds.has(repository),
   );
-  const activeSourcesKey = activeSessionId
+  const activeSummaryKey = activeSessionId
     ? `${user?.id ?? "anonymous-account"}\0${activeSessionId}`
     : null;
-  const [savedSourcesSnapshot, setSavedSourcesSnapshot] = useState<{
+  const [summarySnapshot, setSummarySnapshot] = useState<{
     key: string;
-    projection: SavedChatSourcesProjection;
+    context: SessionSummaryContext;
   } | null>(null);
-  const handleSavedSourcesChange = useCallback(
-    (projection: SavedChatSourcesProjection) => {
-      if (!activeSourcesKey) return;
-      const key = activeSourcesKey;
-      setSavedSourcesSnapshot((current) =>
-        current?.key === key && current.projection === projection
+  const handleSummaryContextChange = useCallback(
+    (context: SessionSummaryContext) => {
+      if (!activeSummaryKey) return;
+      const key = activeSummaryKey;
+      setSummarySnapshot((current) =>
+        current?.key === key && current.context.savedSources === context.savedSources &&
+        current.context.hasConversationActivity === context.hasConversationActivity
           ? current
-          : { key, projection },
+          : { key, context },
       );
     },
-    [activeSourcesKey],
+    [activeSummaryKey],
   );
+  const activeSummaryContext = summarySnapshot?.key === activeSummaryKey
+    ? summarySnapshot.context : null;
   const activeSavedSources: SavedChatSourcesProjection =
-    savedSourcesSnapshot?.key === activeSourcesKey
-      ? savedSourcesSnapshot.projection
-      : {
-          images: [],
-          status: activeSessionId ? "loading" : "ready",
-          error: null,
-        };
+    activeSummaryContext?.savedSources ?? { images: [], status: "loading", error: null };
   const [visibleSessionIds, setVisibleSessionIds] = useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -729,7 +729,8 @@ function AppContent() {
     ],
   );
 
-  const environmentSummary = activeSession
+  const environmentSummary = activeSession &&
+    (activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity)
     ? {
         repo:
           !isWorkspaceContextRepairing && hasMatchingActiveWorkspaceContext
@@ -1026,7 +1027,7 @@ function AppContent() {
                 onServerProjectionAvailable={() =>
                   void refreshSessionProjection(activeSessionId)
                 }
-                onSavedSourcesChange={handleSavedSourcesChange}
+                onSummaryContextChange={handleSummaryContextChange}
                 onRunIdChange={(runId) => {
                   recordSessionRun(activeSessionId, runId);
                 }}
