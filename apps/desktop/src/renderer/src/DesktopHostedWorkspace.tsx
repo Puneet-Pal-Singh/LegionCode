@@ -154,7 +154,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const provider = useDesktopHostedProviderSettings({ client: workspaceClient,
     binding: binding && workspaceId ? { ...binding, workspaceId,
       ...(runId ? { runId } : {}), ...(session ? { sessionId: session.id } : {}) } : null,
-    enabled: Boolean(binding && workspaceId), initialSelection });
+    enabled: Boolean(binding && workspaceId), viewActive: active, initialSelection });
   const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia("(max-width: 1023px)").matches);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
