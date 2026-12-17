@@ -16,6 +16,7 @@ import {
   type AppServerEnvironmentSnapshot,
 } from "@repo/platform-protocol";
 import { LOCAL_SAVED_COMMIT_DELIVERY_MS } from "@legioncode/app-server/local-artifact-commit-composition";
+import type { LocalWorktreeSourceRequest, LocalWorktreeSourceReply } from "@legioncode/app-server/local-process";
 import {
   AppServerRequestSchema,
   assertLocalAppServerRequestBudget,
@@ -358,6 +359,71 @@ export class LocalAppServerSupervisor {
       });
     } finally {
       clearTimeout(timer);
+      port1.close();
+    }
+  }
+
+  /** Only trusted Main uses this private port. Utility retains its actual FD. */
+  worktreeSourceGeneration(): number | null {
+    return this.child && this.child === this.handshakeChild && this.transport && !this.stopping && this.hostConfig?.nativeHostBroker
+      ? this.generation : null;
+  }
+
+  async worktreeSource(request: LocalWorktreeSourceRequest, signal: AbortSignal,
+    onSourceBound?: () => void): Promise<LocalWorktreeSourceReply> {
+    const child = this.child;
+    const generation = this.generation;
+    const broker = this.hostConfig?.nativeHostBroker;
+    if (!child || child !== this.handshakeChild || !this.transport || this.stopping || !broker)
+      return { status: "unavailable", outcomeUnknown: false };
+    const { LocalWorktreeSourceRequestSchema, LocalWorktreeSourceReplySchema, LocalWorktreeSourceBoundSchema } =
+      await import("@legioncode/app-server/local-process");
+    const command = LocalWorktreeSourceRequestSchema.parse(request);
+    if (child !== this.child || generation !== this.worktreeSourceGeneration() ||
+        (command.mode === "observe" && command.brokerGeneration !== broker.generation))
+      return { status: "unavailable", outcomeUnknown: false };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    deadline.throwIfAborted();
+    const { port1, port2 } = new MessageChannelMain();
+    let onAbort: (() => void) | undefined;
+    let sourceBound = false;
+    let terminal = false;
+    try {
+      return await new Promise<LocalWorktreeSourceReply>((resolve) => {
+        const finish = (reply: LocalWorktreeSourceReply) => { terminal = true; resolve(reply); };
+        const unknown = () => finish({ status: "unavailable", outcomeUnknown: true });
+        onAbort = unknown;
+        deadline.addEventListener("abort", unknown, { once: true });
+        port1.once("close", unknown);
+        port1.on("message", ({ data }) => {
+          if (terminal) return;
+          if (deadline.aborted || child !== this.child || generation !== this.generation || this.stopping)
+            return unknown();
+          if (LocalWorktreeSourceBoundSchema.safeParse(data).success) {
+            if (sourceBound || command.mode !== "observe" || !onSourceBound) return unknown();
+            sourceBound = true;
+            try { onSourceBound(); } catch { unknown(); }
+            return;
+          }
+          const response = LocalWorktreeSourceReplySchema.safeParse(data);
+          if (!response.success) return unknown();
+          if (response.data.status === "described") {
+            const { source } = response.data;
+            if (command.mode !== "describe" || source.workspaceId !== command.workspaceId ||
+                source.grantedAt !== command.grantedAt || source.brokerGeneration !== broker.generation) return unknown();
+          } else if (response.data.status === "observed" && (command.mode !== "observe" || !sourceBound)) return unknown();
+          finish(response.data);
+        });
+        try {
+          port1.start();
+          child.postMessage(command, [port2]);
+        } catch {
+          port2.close();
+          unknown();
+        }
+      });
+    } finally {
+      if (onAbort) deadline.removeEventListener("abort", onAbort);
       port1.close();
     }
   }

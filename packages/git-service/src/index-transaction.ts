@@ -20,6 +20,27 @@ if (input.trustedAuthEnvironment) {
 }
 const environment = prepareEnvironment(process.env, provided);
 delete environment.GIT_INDEX_FILE;
+const protectedSnapshot = Boolean(input.protectedSnapshot || input.protectedSnapshotRead);
+if (protectedSnapshot && process.platform !== "linux")
+  return { exitCode: 126, stdout: "", stderr: "Protected Git snapshot requires Linux containment" };
+if (input.reviewedPack || protectedSnapshot) {
+  // Native checkout metadata is protected from the tool process. Refuse any
+  // linked storage or alternate object graph before reading it as the owner.
+  for (const name of [".git", ".git/objects", ".git/objects/info", ".git/objects/pack", ".git/info"]) {
+    try {
+      const stat = fs.lstatSync(path.join(input.cwd, name));
+      if (stat.isDirectory() && stat.uid === 0 && !(stat.mode & 0o022)) continue;
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+    return { exitCode: 1, stdout: "", stderr: "Protected Git pack storage is unavailable" };
+  }
+  for (const name of [".git/objects/info/alternates", ".git/objects/info/http-alternates", ".git/info/grafts"]) {
+    try {
+      const stat = fs.lstatSync(path.join(input.cwd, name));
+      if (!stat.isFile() || stat.uid !== 0 || stat.nlink !== 1 || (stat.mode & 0o022) || stat.size !== 0)
+        return { exitCode: 1, stdout: "", stderr: "Protected Git pack has external dependencies" };
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+}
 const deadline = Date.now() + (input.timeoutMs || 30000);
 let quiescenceProven = true;
 // No Mac pre-HEAD hook policy has been proved. Reject before any lock or staging.
@@ -48,15 +69,29 @@ const run = async (args, index, inspection = false, stdin = input.stdin) => {
   }
   if (process.platform !== "linux") return { exitCode: 126, stdout: "", stderr: "Git containment unavailable: canonical OS execution port required" };
   return await new Promise((resolve, reject) => {
-    const wire = { cwd: input.cwd, args: gitArgs, indexFile: index, timeoutMs: remaining, readOnlyProbe: input.readOnlyProbe, trustedAuthEnvironment: environment.GIT_CONFIG_COUNT === "1" };
+    const wire = {
+      cwd: input.cwd, args: gitArgs, indexFile: index, timeoutMs: remaining,
+      readOnlyProbe: input.readOnlyProbe, trustedAuthEnvironment: environment.GIT_CONFIG_COUNT === "1",
+      reviewedPack: input.reviewedPack, protectedSnapshot, protectedSnapshotRead: input.protectedSnapshotRead,
+    };
     const child = spawn("python3", ["-I", "-c", linuxSupervisor, JSON.stringify(wire)], {
       cwd: input.cwd, env: environment,
       stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", "pipe"],
     });
-    if (stdin !== undefined) child.stdin.end(stdin);
+    let inputFailed = false;
+    if (stdin !== undefined) {
+      child.stdin.once("error", () => { inputFailed = true; });
+      child.stdin.end(stdin);
+    }
     let stdout = "", stderr = "", proof = "";
+    const pack = [];
+    const snapshotOutput = [];
     child.stdio[3].on("data", data => { proof += data; });
-    child.stdout.on("data", data => { stdout += data; });
+    child.stdout.on("data", data => {
+      if (input.reviewedPack) pack.push(data);
+      else if (protectedSnapshot) snapshotOutput.push(data);
+      else stdout += data;
+    });
     child.stderr.on("data", data => { stderr += data; });
     child.once("error", reject);
     // Only the subreaper decides timeout and exits after waitpid reports ECHILD.
@@ -64,10 +99,111 @@ const run = async (args, index, inspection = false, stdin = input.stdin) => {
       if (proof !== "quiescent" && code !== 126) {
         quiescenceProven = false;
         resolve({ exitCode: code || 1, stdout, stderr: "Git descendant quiescence could not be established", indexPublication: "indeterminate" });
-      } else resolve({ exitCode: code ?? 1, stdout, stderr });
+      } else if (inputFailed && code === 0) {
+        resolve({ exitCode: 1, stdout: "", stderr: "Git input did not close cleanly" });
+      } else if (protectedSnapshot && code === 0) {
+        try {
+          stdout = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(snapshotOutput));
+          resolve({ exitCode: 0, stdout, stderr });
+        } catch {
+          resolve({ exitCode: 1, stdout: "", stderr: "Protected Git snapshot output is not UTF-8" });
+        }
+      } else resolve({ exitCode: code ?? 1, stdout: input.reviewedPack && code === 0 ? Buffer.concat(pack).toString("base64") : stdout, stderr });
     });
   });
 };
+if (protectedSnapshot) {
+  for (const name of ["config", "config.worktree"]) {
+    let stat;
+    try { stat = fs.lstatSync(path.join(input.cwd, ".git", name)); }
+    catch (error) { if (error.code === "ENOENT" && name === "config.worktree") continue; throw error; }
+    if (!stat.isFile() || stat.uid !== 0 || stat.nlink !== 1 || (stat.mode & 0o022))
+      return { exitCode: 1, stdout: "", stderr: "Protected Git snapshot configuration is unavailable" };
+  }
+  for (const name of ["commondir", "gitdir"]) {
+    try {
+      fs.lstatSync(path.join(input.cwd, ".git", name));
+      return { exitCode: 1, stdout: "", stderr: "Protected Git snapshot requires standalone metadata" };
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+  const fixed = [
+    "--no-pager", "--no-replace-objects", "--git-dir=.git",
+    "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+    "-c", "protocol.allow=never", "-c", "submodule.recurse=false",
+  ];
+  const step = (args, index) => run([...fixed, ...args], index);
+  const required = async (args, index) => {
+    const result = await step(args, index);
+    if (result.exitCode !== 0 || result.stderr !== "" || result.indexPublication || result.artifactConflict)
+      throw new Error("Protected Git snapshot step failed");
+    return result.stdout;
+  };
+  // Do not resolve configuration includes or run checkout-supplied filters.
+  const config = await step(["config", "--no-includes", "--name-only", "--get-regexp", "^(include\\.path|includeif\\..*\\.path|filter\\..*\\.(clean|process|required))$"]);
+  if (config.exitCode !== 1 || config.stdout !== "" || config.stderr !== "" || config.indexPublication) return {
+    exitCode: 1, stdout: "", stderr: "Protected Git snapshot does not support configuration includes or checkout filters",
+    ...(config.indexPublication ? { indexPublication: config.indexPublication } : {}),
+  };
+  if (input.protectedSnapshotRead) return await step(input.args);
+  const expectedHead = input.protectedSnapshot.expectedHead;
+  const matchesHead = async () => await required(["rev-parse", "--verify", "HEAD^{commit}"]) === expectedHead + "\n";
+  if (!await matchesHead()) return {
+    exitCode: 1, stdout: "", stderr: "Protected Git snapshot HEAD changed",
+  };
+  const tracked = await required(["ls-tree", "-r", "-z", expectedHead, "--"]);
+  if (tracked.split("\0").some(entry => entry.startsWith("160000 "))) return {
+    exitCode: 1, stdout: "", stderr: "Protected Git snapshot does not support submodule entries",
+  };
+  // The original Secure owner excludes concurrent workspace writers. Reject
+  // nested Git metadata before Git itself can inspect any of the worktree.
+  const pendingDirectories = [input.cwd];
+  let entries = 0;
+  while (pendingDirectories.length > 0) {
+    const parent = pendingDirectories.pop();
+    const children = fs.opendirSync(parent);
+    try {
+      for (let child = children.readSync(); child !== null; child = children.readSync()) {
+        if (++entries > 200000 || Date.now() >= deadline)
+          return { exitCode: 1, stdout: "", stderr: "Protected Git snapshot directory inspection exceeded its bound" };
+        if (child.name.toLowerCase() === ".git") {
+          if (parent === input.cwd && child.name === ".git" && child.isDirectory()) continue;
+          return { exitCode: 1, stdout: "", stderr: "Protected Git snapshot does not support nested Git metadata" };
+        }
+        if (child.isDirectory()) pendingDirectories.push(path.join(parent, child.name));
+      }
+    } finally {
+      children.closeSync();
+    }
+  }
+  const directory = fs.mkdtempSync(path.join(input.cwd, ".git", "legion-snapshot-"));
+  const identity = fs.lstatSync(directory);
+  const index = path.join(directory, "index");
+  try {
+    await required(["read-tree", expectedHead], index);
+    await required(["add", "--all", "--", "."], index);
+    const staged = await required(["ls-files", "--stage", "-z"], index);
+    if (staged.split("\0").some(entry => entry.startsWith("160000 ")))
+      throw new Error("Protected Git snapshot does not support submodule entries");
+    const tree = await required(["write-tree"], index);
+    const treeSha = tree.slice(0, -1);
+    if (!tree.endsWith("\n") || treeSha.length !== expectedHead.length || !/^[a-f0-9]+$/.test(treeSha) ||
+        !await matchesHead())
+      throw new Error("Protected Git snapshot did not settle against its original HEAD");
+    return { exitCode: 0, stdout: JSON.stringify({ headSha: expectedHead, treeSha }), stderr: "" };
+  } catch (error) {
+    return {
+      exitCode: 1, stdout: "", stderr: error.message,
+      ...(!quiescenceProven ? { indexPublication: "indeterminate" } : {}),
+    };
+  } finally {
+    if (quiescenceProven) {
+      const current = fs.lstatSync(directory);
+      if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino)
+        throw new Error("Protected Git snapshot temporary index changed identity");
+      fs.rmSync(directory, { recursive: true });
+    }
+  }
+}
 if (!input.indexTransaction) {
   let index;
   if (input.environment?.GIT_INDEX_FILE) {
@@ -259,11 +395,79 @@ export function gitCommandRunnerArgs(
     throw new Error("Git host runner stdin requires a contained host callback");
   const wire = {
     ...input,
+    reviewedPack: undefined,
     environment: environment.GIT_INDEX_FILE
       ? { GIT_INDEX_FILE: environment.GIT_INDEX_FILE }
       : undefined,
     trustedAuthEnvironment: environment.GIT_CONFIG_COUNT === "1",
   };
+  return gitRunnerArgs(wire);
+}
+
+/** Private original-checkout export, never a general stdin or binary tool. */
+export function gitReviewedPackRunnerArgs(input: {
+  cwd: string; commitSha: string; parentSha: string; timeoutMs: number;
+}): string[] {
+  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/u;
+  if (!/^\/home\/sandbox\/checkouts\/(?!\.{1,2}$)[A-Za-z0-9_.-]+(?![\s\S])/u.test(input.cwd) ||
+      !oid.test(input.commitSha) || !oid.test(input.parentSha) ||
+      input.commitSha.length !== input.parentSha.length || input.commitSha === input.parentSha ||
+      !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs <= 0 || input.timeoutMs > 30_000)
+    throw new Error("Invalid protected reviewed pack request");
+  return gitRunnerArgs({
+    cwd: input.cwd, timeoutMs: input.timeoutMs, readOnlyProbe: true, reviewedPack: true,
+    args: ["--no-replace-objects", "--git-dir=.git", "-c", "core.hooksPath=/dev/null",
+      "-c", "protocol.allow=never", "pack-objects", "--stdout", "--revs", "--threads=1", "--window=0",
+      "--no-sparse", "--no-use-bitmap-index", "--no-reuse-delta"],
+    stdin: `--shallow ${input.parentSha}\n${input.commitSha}\n^${input.parentSha}\n`,
+  });
+}
+
+/** Fixed checkout snapshot for the original qualified Linux metadata owner. */
+export function gitProtectedWorktreeSnapshotRunnerArgs(input: {
+  cwd: string;
+  expectedHead: string;
+  timeoutMs: number;
+}): string[] {
+  if (!validProtectedSnapshotLocation(input) || !snapshotObjectId.test(input.expectedHead))
+    throw new Error("Invalid protected worktree snapshot request");
+  return gitRunnerArgs({
+    cwd: input.cwd, timeoutMs: input.timeoutMs, readOnlyProbe: true,
+    protectedSnapshot: { expectedHead: input.expectedHead },
+  });
+}
+
+/** Fixed read-only commands for an already captured pair of protected trees. */
+export function gitProtectedWorktreeDiffRunnerArgs(input: {
+  cwd: string;
+  args: readonly string[];
+  timeoutMs: number;
+}): string[] {
+  const typeProbe = input.args.length === 3 && input.args[0] === "cat-file" &&
+    input.args[1] === "-t" && snapshotObjectId.test(input.args[2]!);
+  const [start, terminal, delimiter] = input.args.slice(-3);
+  const diffMode = JSON.stringify(input.args.slice(0, -3));
+  const validDiff = delimiter === "--" && start !== undefined && terminal !== undefined &&
+    snapshotObjectId.test(start) && snapshotObjectId.test(terminal) && start.length === terminal.length &&
+    [
+      ["diff", "--no-ext-diff", "--no-textconv", "--name-status", "--find-renames"],
+      ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "--find-renames"],
+      ["diff", "--no-textconv", "--no-ext-diff", "--find-renames", "--binary"],
+    ].some((mode) => diffMode === JSON.stringify(mode));
+  if (!validProtectedSnapshotLocation(input) || (!typeProbe && !validDiff))
+    throw new Error("Invalid protected worktree diff request");
+  const { cwd, args, timeoutMs } = input;
+  return gitRunnerArgs({ cwd, args, timeoutMs, readOnlyProbe: true, protectedSnapshotRead: true });
+}
+
+const snapshotObjectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/u;
+
+function validProtectedSnapshotLocation(input: { cwd: string; timeoutMs: number }): boolean {
+  return /^\/home\/sandbox\/checkouts\/(?!\.{1,2}$)[A-Za-z0-9_.-]+(?![\s\S])/u.test(input.cwd) &&
+    Number.isSafeInteger(input.timeoutMs) && input.timeoutMs > 0 && input.timeoutMs <= 30_000;
+}
+
+function gitRunnerArgs(wire: unknown): string[] {
   const script = GIT_INDEX_TRANSACTION_SCRIPT.replace(
     /^\s*\/\/.*$/gm,
     "",

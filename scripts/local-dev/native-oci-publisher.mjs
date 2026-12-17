@@ -8,6 +8,8 @@ import { finished } from "node:stream/promises";
 import { devNull } from "node:os";
 
 const origin = "https://registry.cloudflare.com";
+export const NATIVE_DEV_OCI_REPOSITORY = "legioncode-api-native-sandbox-dev";
+const uploadTimeoutMs = 15 * 60_000;
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const sha = /^[a-f0-9]{64}$/;
 const commit = /^[a-f0-9]{40}$/;
@@ -16,6 +18,7 @@ const maxArchiveBytes = 1_600_000_000;
 const files = ["SHA256SUMS", "checked-docker-config.json", "docker-inspect.json", "expected-oci-config.json", "image.oci.tar", "legioncode-command-supervisor", "sbom.spdx.json", "source-receipt.json"];
 const sourcePaths = ["apps/secure-agent-api/Dockerfile", "apps/secure-agent-api/container-native", "apps/secure-agent-api/container-tools", "apps/secure-agent-api/container-requirements.txt", "scripts/gates/check-secure-container-image.mjs", ".github/workflows/native-container-package.yml"];
 const verified = new WeakMap();
+const verifiedDev = new WeakSet();
 // Only diagnostics produced by this verifier are reportable. Never inspect an
 // arbitrary error message/cause, package path, environment or raw package data.
 const expansionDiagnostics = new WeakMap();
@@ -222,12 +225,59 @@ export async function verifyNativeOciPackage({ packageDirectory, repositoryRoot,
   } catch (error) { for (const file of held.values()) file.close(); throw error; }
 }
 
+/** Verify the independent Dev release pins, including the context filter which
+ * the first package receipt format did not hash. */
+export async function verifyNativeDevOciReleasePackage({
+  packageDirectory, repositoryRoot, expectedSourceCommit, expectedArchiveSha256, expectedSourceReceiptSha256,
+}) {
+  const reviewedSha = /^[a-f0-9]{64}(?![\s\S])/u;
+  assert(typeof expectedArchiveSha256 === "string" && reviewedSha.test(expectedArchiveSha256) &&
+    typeof expectedSourceReceiptSha256 === "string" && reviewedSha.test(expectedSourceReceiptSha256),
+    "OCI_DEV_REVIEW_PINS_REQUIRED");
+  const result = await verifyNativeOciPackage({ packageDirectory, repositoryRoot, expectedSourceCommit });
+  try {
+    assert(result.archiveSha256 === expectedArchiveSha256 && result.sourceReceiptSha256 === expectedSourceReceiptSha256,
+      "OCI_DEV_PACKAGE_MISMATCH");
+    const readFilter = (ref) => execFileSync("git", ["-C", repositoryRoot, "ls-tree", ref, "--", "apps/secure-agent-api/.dockerignore"], {
+      encoding: "utf8", maxBuffer: 4096, stdio: ["ignore", "pipe", "pipe"],
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
+    });
+    const sourceFilter = readFilter(result.sourceCommit);
+    assert(/^100644 blob [a-f0-9]{40}\t/u.test(sourceFilter) && sourceFilter === readFilter("HEAD"),
+      "OCI_DEV_BUILD_CONTEXT_FILTER_MISMATCH");
+    verifiedDev.add(result);
+    return result;
+  } catch (error) {
+    result.close();
+    throw error;
+  }
+}
+
 /** One original publication only. The caller's existing protected journal must
  * retain every pending mutation on failure; this helper never retries or adopts. */
-export async function publishNativeOciImage({ verifiedPackage, accountId, repository, tag, acquireCredential, recordIntent, readIntent }) {
-  const state = verified.get(verifiedPackage);
-  assert(state, "OCI_VERIFIED_PACKAGE_REQUIRED");
+export async function publishNativeOciImage(input) {
+  const { verifiedPackage, accountId, repository } = input;
+  assert(verified.has(verifiedPackage), "OCI_VERIFIED_PACKAGE_REQUIRED");
   assert(/^[a-f0-9]{32}$/.test(accountId) && /^legioncode-nq-[a-f0-9]{32}$/.test(repository), "OCI_TARGET_INVALID");
+  return publishOwnedOciImage(input, false);
+}
+
+/** Product Dev has a distinct fixed repository, intent, and temporary credential. */
+export async function publishNativeDevOciImage(input) {
+  const { verifiedPackage, accountId, repository, tag, readIntent } = input;
+  assert(verified.has(verifiedPackage) && verifiedDev.has(verifiedPackage), "OCI_DEV_VERIFIED_RELEASE_REQUIRED");
+  assert(/^[a-f0-9]{32}(?![\s\S])/u.test(accountId) && repository === NATIVE_DEV_OCI_REPOSITORY, "OCI_TARGET_INVALID");
+  assert(new RegExp(`^source-${verifiedPackage.sourceCommit}-[a-f0-9]{32}(?![\\s\\S])`, "u").test(tag), "OCI_TAG_INVALID");
+  const intent = readIntent();
+  assert(intent.accountId === accountId && intent.repository === repository && intent.tag === tag &&
+    intent.imageDigest === verifiedPackage.imageDigest && intent.sourceCommit === verifiedPackage.sourceCommit &&
+    intent.archiveSha256 === verifiedPackage.archiveSha256 && intent.sourceReceiptSha256 === verifiedPackage.sourceReceiptSha256,
+    "OCI_DEV_INTENT_MISMATCH");
+  return publishOwnedOciImage(input, true);
+}
+
+async function publishOwnedOciImage({ verifiedPackage, accountId, repository, tag, acquireCredential, recordIntent, readIntent }, development) {
+  const state = verified.get(verifiedPackage);
   assert(new RegExp(`^source-${verifiedPackage.sourceCommit}-[a-f0-9]{32}$`).test(tag), "OCI_TAG_INVALID");
   assert(readIntent().phase === "prepared" && readIntent().pendingAction === undefined, "OCI_ORIGINAL_RETAINED_NO_RETRY");
   state.check();
@@ -235,6 +285,7 @@ export async function publishNativeOciImage({ verifiedPackage, accountId, reposi
   const target = `${origin.slice(8)}/${accountId}/${repository}`;
   let credential;
   let authorization;
+  let credentialExpiresAt;
   const url = (path, baseUrl = origin) => {
     const value = new URL(path, baseUrl);
     assert(value.origin === origin && value.username === "" && value.password === "" && value.hash === "" && value.pathname.startsWith(`/v2/${accountId}/${repository}/`), "OCI_UPLOAD_LOCATION_OUTSIDE_TARGET");
@@ -249,12 +300,17 @@ export async function publishNativeOciImage({ verifiedPackage, accountId, reposi
     if (response.body) { const reader = response.body.getReader(); try { for (;;) { const { value, done } = await reader.read(); if (done) break; total += value.length; assert(total <= max, "OCI_RESPONSE_LIMIT"); chunks.push(value); } } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); } }
     return Buffer.concat(chunks, total);
   };
-  const request = async (method, location, payload, headers = {}, mutation) => {
+  const request = async (method, location, payload, headers = {}, mutation, previousAction) => {
     state.check();
     const destination = url(location);
-    if (mutation) { assert(readIntent().pendingAction === undefined, "OCI_ORIGINAL_RETAINED_NO_RETRY"); recordIntent({ phase: "publishing", pendingAction: mutation }); }
+    if (mutation) {
+      assert(same(readIntent().pendingAction, previousAction), "OCI_ORIGINAL_RETAINED_NO_RETRY");
+      recordIntent({ phase: "publishing", pendingAction: mutation });
+    }
+    const timeout = development ? Math.min(uploadTimeoutMs, credentialExpiresAt - Date.now()) : uploadTimeoutMs;
+    assert(timeout > 0, "OCI_TEMPORARY_CREDENTIAL_EXPIRED");
     let response;
-    try { response = await fetch(destination, { method, headers: { Authorization: authorization, ...headers }, redirect: "manual", body: payload, ...(payload && typeof payload !== "string" && !Buffer.isBuffer(payload) ? { duplex: "half" } : {}), signal: AbortSignal.timeout(15 * 60_000) }); }
+    try { response = await fetch(destination, { method, headers: { Authorization: authorization, ...headers }, redirect: "manual", body: payload, ...(payload && typeof payload !== "string" && !Buffer.isBuffer(payload) ? { duplex: "half" } : {}), signal: AbortSignal.timeout(timeout) }); }
     catch { fail("OCI_REGISTRY_ORIGINAL_UNKNOWN"); }
     // Never follow redirects, including redirects to another path on this host.
     if (response.status >= 300 && response.status < 400) { await body(response, 64 * 1024); fail("OCI_REGISTRY_REDIRECT_FORBIDDEN"); }
@@ -262,13 +318,23 @@ export async function publishNativeOciImage({ verifiedPackage, accountId, reposi
   };
   const acknowledged = () => recordIntent({ phase: "publishing", pendingAction: undefined });
   try {
-    credential = await acquireCredential();
+    const acquired = await acquireCredential();
+    credential = development ? acquired?.password : acquired;
+    const username = development ? acquired?.username : "v1";
+    credentialExpiresAt = acquired?.expiresAt;
     assert(Buffer.isBuffer(credential) && credential.length >= 1 && credential.length <= 16384 && !credential.some(byte => byte < 32 || byte > 126), "OCI_TEMPORARY_CREDENTIAL_INVALID");
-    const basicBytes = Buffer.concat([Buffer.from("v1:"), credential]);
+    if (development) {
+      assert(acquired.accountId === accountId && acquired.registryHost === new URL(origin).hostname &&
+        typeof username === "string" && /^[\x21-\x39\x3b-\x7e]{1,128}(?![\s\S])/u.test(username) &&
+        Number.isSafeInteger(credentialExpiresAt) && credentialExpiresAt > Date.now() &&
+        credentialExpiresAt <= Date.now() + uploadTimeoutMs, "OCI_TEMPORARY_CREDENTIAL_INVALID");
+    }
+    const basicBytes = Buffer.concat([Buffer.from(`${username}:`), credential]);
     try { authorization = `Basic ${basicBytes.toString("base64")}`; }
     finally { basicBytes.fill(0); }
     const tagUrl = `${base}/manifests/${tag}`;
-    const absent = await request("HEAD", tagUrl);
+    const absent = await request("HEAD", tagUrl, undefined,
+      development ? { Accept: "application/vnd.oci.image.manifest.v1+json" } : undefined);
     await body(absent, 64 * 1024);
     assert(absent.status === 404, "OCI_TARGET_TAG_NOT_PROVEN_ABSENT");
     for (const entry of state.blobs) {
@@ -276,19 +342,33 @@ export async function publishNativeOciImage({ verifiedPackage, accountId, reposi
       await body(existing, 64 * 1024);
       if (existing.status === 200) { assert(existing.headers.get("docker-content-digest") === entry.digest && Number(existing.headers.get("content-length")) === entry.size, "OCI_REMOTE_BLOB_MISMATCH"); continue; }
       assert(existing.status === 404, "OCI_REMOTE_BLOB_STATUS_UNKNOWN");
-      const started = await request("POST", `${base}/blobs/uploads/`, undefined, { "Content-Length": "0" }, { method: "POST", blobDigest: entry.digest });
+      const beginUpload = { method: "POST", blobDigest: entry.digest };
+      const started = await request("POST", `${base}/blobs/uploads/`, undefined, { "Content-Length": "0" }, beginUpload);
       await body(started, 64 * 1024);
       assert(started.status === 202, "OCI_BLOB_UPLOAD_ORIGINAL_UNKNOWN");
       const upload = url(started.headers.get("location") ?? "", `${base}/blobs/uploads/`);
-      assert(new RegExp(`^/v2/${accountId}/${repository}/blobs/uploads/[A-Za-z0-9._~-]+/?$`).test(upload.pathname) && upload.search.length <= 16384 && [...upload.searchParams.keys()].every(key => key === "_state"), "OCI_UPLOAD_LOCATION_INVALID");
-      acknowledged();
-      upload.searchParams.set("digest", entry.digest);
+      const uploadQueryKeys = [...upload.searchParams.keys()];
+      assert(new RegExp(`^/v2/${accountId}/${repository}/blobs/uploads/[A-Za-z0-9._~-]+/?$`).test(upload.pathname) &&
+        upload.search.length <= 16384 && uploadQueryKeys.every(key => key === "_state") &&
+        (!development || uploadQueryKeys.length <= 1), "OCI_UPLOAD_LOCATION_INVALID");
+      let finishLocation;
+      if (development) {
+        // The registry's upload query is opaque. Retain the original encoding.
+        const query = upload.search ? `${upload.search}&` : "?";
+        finishLocation = `${upload.origin}${upload.pathname}${query}digest=${encodeURIComponent(entry.digest)}`;
+      } else {
+        acknowledged();
+        upload.searchParams.set("digest", entry.digest);
+        finishLocation = upload.href;
+      }
+      const finishUpload = { method: "PUT", blobDigest: entry.digest,
+        ...(development ? { uploadPathSha256: hash(finishLocation) } : {}) };
       const stream = rangeStream(state.archive, entry);
       const drained = finished(stream, { cleanup: true });
       // Install a rejection handler before fetch starts consuming this stream.
       void drained.catch(() => {});
       let uploaded;
-      try { uploaded = await request("PUT", upload.href, stream, { "Content-Type": "application/octet-stream", "Content-Length": String(entry.size) }, { method: "PUT", blobDigest: entry.digest }); await body(uploaded, 64 * 1024); await drained; }
+      try { uploaded = await request("PUT", finishLocation, stream, { "Content-Type": "application/octet-stream", "Content-Length": String(entry.size) }, finishUpload, development ? beginUpload : undefined); await body(uploaded, 64 * 1024); await drained; }
       finally { stream.destroy(); }
       assert(uploaded.status === 201 && uploaded.headers.get("docker-content-digest") === entry.digest, "OCI_BLOB_UPLOAD_ORIGINAL_UNKNOWN");
       state.check();

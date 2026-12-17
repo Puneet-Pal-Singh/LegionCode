@@ -117,6 +117,7 @@ export class GoogleAdapter implements ProviderAdapter {
     let finishReason: string | undefined;
 
     for await (const chunk of streamResult.fullStream) {
+      if (chunk.type === "error") throw chunk.error;
       const state = this.handleStreamChunk(chunk, model, fullText, finalUsage);
       fullText = state.fullText;
       finalUsage = state.finalUsage;

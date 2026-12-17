@@ -327,6 +327,8 @@ export class KernelAgenticProvider implements ProviderPort {
       if (this.recoveryAttempt) await this.checkCost();
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
+      // A staged steering input isn't canonical until provider acknowledgement.
+      const onVisibleDelta = this.threadInputBuffer.hasStaged() ? undefined : input.onVisibleDelta;
       const context = {
         runId: this.options.runId,
         turnId: input.turn.id,
@@ -357,6 +359,7 @@ export class KernelAgenticProvider implements ProviderPort {
               this.options.llmGateway,
               {
                 context: attemptContext,
+                onVisibleDelta,
                 messages,
                 system: buildAgenticLoopSystemPrompt({
                   finalSynthesisOnly: true,
@@ -387,6 +390,7 @@ export class KernelAgenticProvider implements ProviderPort {
           async (attemptContext) => {
             return this.options.llmGateway.generateText({
               context: attemptContext,
+              onVisibleDelta,
               messages,
               system: buildAgenticLoopSystemPrompt({
                 workspaceContext: buildAgenticLoopWorkspaceContext({
@@ -449,6 +453,7 @@ export class KernelAgenticProvider implements ProviderPort {
           responseParts,
         })
       ) {
+        await input.discardPreview?.();
         if (responseUsage) this.addUsage(responseUsage);
         this.recoveryAttempt += 1;
         continue;
@@ -692,6 +697,7 @@ export class KernelAgenticProvider implements ProviderPort {
         {
           signal: input.signal,
           onRetry: async (delayMs, retryCount, reason) => {
+            await input.discardPreview?.();
             const progress = buildProviderRecoveryProgress({
               delayMs,
               retryCount,

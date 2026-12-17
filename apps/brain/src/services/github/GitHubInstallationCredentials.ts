@@ -34,6 +34,8 @@ const RepositoryIdentitySchema = z.object({
 });
 const UserRepositorySchema = RepositoryIdentitySchema.extend({
   default_branch: z.string().optional(),
+  full_name: z.string().optional(),
+  private: z.boolean().optional(),
   visibility: z.enum(["public", "private", "internal"]),
   permissions: z.object({ push: z.literal(true) }),
 });
@@ -113,7 +115,11 @@ export async function readAuthorizedGitHubPublicationRepository(input: {
   const target = DesktopGitHubPublicationTargetSchema.parse({
     accountId: actor.id, repositoryId: repo.id, owner: repo.owner.login, name: repo.name,
   });
-  return { target, ownerId: repo.owner.id, defaultBranch: repo.default_branch };
+  const identity = typeof repo.private === "boolean" &&
+    repo.full_name === `${target.owner}/${target.name}`
+    ? { id: repo.id, full_name: repo.full_name, private: repo.private }
+    : undefined;
+  return { target, ownerId: repo.owner.id, defaultBranch: repo.default_branch, identity };
 }
 
 /** Use only the user OAuth grant for permission reads. The App credential is
@@ -233,6 +239,22 @@ export function readGitHubPublicationJson(
   path: string, token: string, signal: AbortSignal, options?: GitHubReadOptions,
 ) {
   return githubJson(path, token, signal, undefined, options);
+}
+
+/** Dispatch a draft only inside the original repository's installation loan. */
+export async function createGitHubPublicationDraft(
+  target: Target,
+  draft: { head: string; base: string; title: string; body: string },
+  token: string,
+  signal: AbortSignal,
+): Promise<number> {
+  const repository = DesktopGitHubPublicationTargetSchema.parse(target);
+  const path = `/repos/${repository.owner}/${repository.name}/pulls`;
+  const result = await githubJson(path, token, signal, { ...draft, draft: true, maintainer_can_modify: false }, {
+    pullRequests: true,
+  });
+  if (result.status !== 201) throw new Error("GitHub draft creation is unconfirmed");
+  return z.object({ number: positiveId }).parse(result.body).number;
 }
 
 async function githubJson(

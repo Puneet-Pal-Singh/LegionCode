@@ -632,6 +632,8 @@ export {
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,
   HostedSessionReadReceiptRequestSchema,
+  HostedSessionActivityReviewRequestSchema,
+  HostedSessionActivityReviewResponseSchema,
   HostedSessionReadReceiptSchema,
   HostedSessionSchema,
   HostedTaskSchema,
@@ -646,6 +648,8 @@ export {
   type HostedSessionCreateRequest,
   type HostedSessionRenameRequest,
   type HostedSessionReadReceipt,
+  type HostedSessionActivityReviewRequest,
+  type HostedSessionActivityReviewResponse,
   type HostedSessionsResponse,
 } from "./hosted-sessions.js";
 

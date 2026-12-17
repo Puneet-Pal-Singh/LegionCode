@@ -15,6 +15,8 @@ import {
   type SandboxExecutionLease,
   type SandboxExecutionLeaseRequest,
 } from "../ports/SandboxExecutionLease";
+import { parseNativeCommandClosure, type NativeCommandClosure } from "@repo/shared-types/native-command-closure";
+import { nativeCommandScope } from "../core/OwnedNativeCommandSession";
 import { sanitizeLogText } from "../core/security/LogSanitizer";
 
 interface TaskActionMapping {
@@ -23,6 +25,7 @@ interface TaskActionMapping {
 }
 
 type TerminationReason = "cancelled" | "timeout";
+type MutationAdmission = "admitted" | "timed_out" | "cancelled";
 
 const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
 const DEFAULT_TASK_TIMEOUT_MS = 30_000;
@@ -30,6 +33,7 @@ const DEFAULT_TASK_TIMEOUT_MS = 30_000;
 interface ActiveTaskExecution {
   leaseId: string;
   taskId: string;
+  readonly lease: SandboxExecutionLease;
   abortController: AbortController;
   terminationReason?: TerminationReason;
   readonly quiescence: Promise<void>;
@@ -37,6 +41,16 @@ interface ActiveTaskExecution {
   pluginSettled: boolean;
   executionSettled: boolean;
   pluginOperation?: Promise<unknown>;
+  readonly nativeCommands?: TaskExecutionInput["nativeCommands"];
+  nativeClosure?: NativeCommandClosure;
+  nativeQuiescence?: { settled: Promise<void>; resolve(): void };
+  nativeClosureRead?: Promise<void>;
+}
+
+interface LeaseRegistration {
+  readonly lease: SandboxExecutionLease;
+  release?: Promise<LeaseReleaseResult>;
+  destruction?: Promise<void>;
 }
 
 interface ToolboxPayloadContext {
@@ -65,9 +79,9 @@ export class SandboxLeaseError extends Error {
 export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
   private readonly activeExecutions = new Map<string, ActiveTaskExecution>();
   private readonly taskTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly leases = new Map<string, SandboxExecutionLease>();
-  // Revocation is sticky on this existing owner; it is not release evidence.
-  private readonly fencedMarkedLeases = new Set<string>();
+  private readonly leases = new Map<string, LeaseRegistration>();
+  private sandboxClosing = false;
+  private readonly fencedLeases = new Set<string>();
   private readonly mutationQueues = new Map<string, Set<() => void>>();
 
   constructor(
@@ -79,11 +93,13 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
   }
 
   registerLease(lease: SandboxExecutionLease): void {
-    if (this.fencedMarkedLeases.has(lease.leaseId)) throw new SandboxLeaseError(
-      "SANDBOX_LEASE_FENCED", "The original marked lease is closed to creators", false, lease.correlationId);
+    if (lease.executionDomainDigest !== undefined && this.fencedLeases.has(lease.leaseId)) {
+      throw new SandboxLeaseError(
+        "SANDBOX_LEASE_FENCED", "The original marked lease is closed to creators", false, lease.correlationId,
+      );
+    }
     const existing = this.leases.get(lease.leaseId);
-    if (existing && (workspaceLeaseKey(existing) !== workspaceLeaseKey(lease) ||
-      ((existing.executionDomainDigest !== undefined || lease.executionDomainDigest !== undefined) && !sameSandboxExecutionLease(existing, lease)))) {
+    if (this.sandboxClosing || this.fencedLeases.has(lease.leaseId) || (existing && !sameSandboxExecutionLease(existing.lease, lease))) {
       throw new SandboxLeaseError(
         "SANDBOX_LEASE_COLLISION",
         "A lease id cannot be rebound to a different workspace run-attempt",
@@ -91,8 +107,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
         lease.correlationId,
       );
     }
-    this.leases.set(lease.leaseId, lease.executionDomainDigest !== undefined
-      ? Object.freeze({ ...lease, workspaceScope: Object.freeze({ ...lease.workspaceScope }) }) : lease);
+    if (!existing) this.leases.set(lease.leaseId, { lease: Object.freeze({ ...lease, workspaceScope: Object.freeze({ ...lease.workspaceScope }) }) });
   }
 
   async acquireLease(
@@ -108,17 +123,63 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     input: TaskExecutionInput,
     hooks?: TaskExecutionHooks,
   ): Promise<TaskExecutionResult> {
+    // Capture all caller-owned dispatch data before the queue can yield. The
+    // private server capability is deliberately retained by reference, not cloned.
+    input = snapshotTaskInput(input);
+    hooks = hooks ? Object.freeze({ onLog: hooks.onLog }) : undefined;
     if (leaseId !== input.lease.leaseId || !this.isActiveLease(input.lease)) {
       return this.leaseFailure(input);
     }
-    return input.lease.mutationMode === "serialized"
-      ? this.executeSerializedTask(input, hooks)
-      : this.executeTaskWithLease(input, hooks);
+    const marked = input.lease.executionDomainDigest !== undefined;
+    if (marked ? input.borrowedLease || !input.nativeCommands : input.nativeCommands !== undefined) {
+      return this.failure(input, "EXECUTION_DOMAIN_NOT_READY", "Marked execution requires its actual runtime owner");
+    }
+    const key = this.executionKey(leaseId, input.taskId);
+    if (this.activeExecutions.has(key)) {
+      return this.failure(input, "SANDBOX_TASK_ALREADY_OWNED", "The original task is already owned; reconcile it without redispatching.");
+    }
+    let resolveQuiescence!: () => void;
+    const quiescence = new Promise<void>(resolve => { resolveQuiescence = resolve; });
+    const active: ActiveTaskExecution = {
+      leaseId, taskId: input.taskId, lease: input.lease, abortController: new AbortController(),
+      quiescence, resolveQuiescence, pluginSettled: false, executionSettled: false,
+      nativeCommands: input.nativeCommands,
+    };
+    if (active.nativeCommands) {
+      let resolve!: () => void;
+      const settled = new Promise<void>((done) => { resolve = done; });
+      active.nativeQuiescence = { settled, resolve };
+    }
+    // Reserve queued and running originals in the same owner. A duplicate task
+    // must not overwrite a pending or active execution.
+    this.activeExecutions.set(key, active);
+    let result: TaskExecutionResult;
+    try {
+      result = await (input.lease.mutationMode === "serialized"
+        ? this.executeSerializedTask(input, active, hooks)
+        : this.executeTaskWithLease(input, active, hooks));
+    } finally {
+      // Stop the original execution timeout before any Native cleanup can yield.
+      const timeout = this.taskTimeouts.get(key);
+      if (timeout) clearTimeout(timeout);
+      this.taskTimeouts.delete(key);
+      active.executionSettled = true;
+      if (!active.pluginOperation) this.markPluginSettled(key, active);
+      if (active.nativeCommands) {
+        await this.refreshNativeClosure(active);
+        // Plugin settlement cannot certify the original Native resources.
+        if (active.nativeClosure?.state !== "settled") this.fenceLease(leaseId);
+      } else if (active.pluginSettled) {
+        this.activeExecutions.delete(key);
+      }
+    }
+    // Return the original receipt even if the next task now owns the slot.
+    return { ...result, ...(active.nativeClosure ? { nativeCommandClosure: active.nativeClosure } : {}) };
   }
 
   async cancelTask(leaseId: string, taskId: string): Promise<boolean> {
     const active = this.activeExecutions.get(this.executionKey(leaseId, taskId));
-    if (!active || active.terminationReason === "timeout") return false;
+    if (!active || active.pluginSettled || active.terminationReason === "timeout") return false;
     active.terminationReason = "cancelled";
     active.abortController.abort();
     return await waitForQuiescence(active, 2_000);
@@ -129,41 +190,107 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
   }
 
   async cleanup(leaseId: string): Promise<void> {
-    // Synchronous before all closing awaits; queued dispatch checks it again.
-    if (this.leases.get(leaseId)?.executionDomainDigest !== undefined) this.fencedMarkedLeases.add(leaseId);
+    this.fenceLease(leaseId);
+    const originals: Promise<unknown>[] = [];
     for (const [key, active] of this.activeExecutions) {
       if (active.leaseId !== leaseId) continue;
+      if (active.pluginOperation) originals.push(active.pluginOperation);
       active.terminationReason = "cancelled";
       active.abortController.abort();
       const timeout = this.taskTimeouts.get(key);
       if (timeout) clearTimeout(timeout);
       this.taskTimeouts.delete(key);
     }
+    // Only actual original plugin operations, never this wrapper, queue tail or
+    // executionSettled: self-release from a rejected plugin cannot deadlock.
+    await Promise.allSettled(originals);
   }
 
   async releaseLease(
     leaseId: string,
     options: { destroySandbox?: boolean } = {},
   ): Promise<LeaseReleaseResult> {
-    const lease = this.leases.get(leaseId);
-    if (!lease) return { released: false, sandboxReleased: false };
-    if (lease.executionDomainDigest !== undefined) {
+    const registration = this.leases.get(leaseId);
+    if (!registration) return { released: false, sandboxReleased: false };
+    if (registration.release) return registration.release;
+    // Fence admission and retain this original release before cleanup can
+    // yield. Concurrent release cannot destroy or drop the registration twice.
+    this.fenceLease(leaseId);
+    const operation = Promise.resolve().then(() =>
+      this.releaseRegisteredLease(leaseId, registration, options.destroySandbox !== false),
+    );
+    registration.release = operation;
+    try { return await operation; }
+    finally { if (registration.release === operation) registration.release = undefined; }
+  }
+
+  private async releaseRegisteredLease(
+    leaseId: string, registration: LeaseRegistration, destroy: boolean,
+  ): Promise<LeaseReleaseResult> {
+    // Creator eligibility and physical reference ownership are separate. A
+    // fenced registration still counts while its original work is closing.
+    if (registration.lease.executionDomainDigest !== undefined && ![...this.activeExecutions.values()].some(active => active.leaseId === leaseId && active.nativeCommands)) {
       await this.cleanup(leaseId);
       return { released: false, sandboxReleased: false };
     }
     await this.cleanup(leaseId);
+    const owned = [...this.activeExecutions.entries()].filter(([, active]) => active.leaseId === leaseId);
+    for (const [, active] of owned) {
+      if (active.nativeCommands) {
+        await this.refreshNativeClosure(active);
+        if (active.nativeClosure?.state !== "settled") return { released: false, sandboxReleased: false };
+      }
+    }
+    if (this.leases.get(leaseId) !== registration) return { released: false, sandboxReleased: false };
+    const sandboxReleased = this.leases.size === 1;
+    if (sandboxReleased && destroy) {
+      // Close admission synchronously before physical destruction can yield.
+      // A failed destroy retains this fenced owner for exact retry/reconciliation.
+      this.sandboxClosing = true;
+      registration.destruction ??= Promise.resolve().then(() => this.sandbox.destroy());
+      await destroySandbox(registration.destruction);
+    }
     this.leases.delete(leaseId);
-    const sandboxReleased = this.leases.size === 0;
-    if (sandboxReleased && options.destroySandbox !== false) {
-      await destroySandbox(this.sandbox);
+    for (const [key, active] of owned) {
+      if (this.activeExecutions.get(key) === active) this.activeExecutions.delete(key);
     }
     return { released: true, sandboxReleased };
   }
 
+  async getNativeCommandClosure(sessionId: string, lease: SandboxExecutionLease, taskId: string) {
+    const active = this.activeExecutions.get(this.executionKey(lease.leaseId, taskId));
+    if (!active || lease.owner !== sessionId || !sameSandboxExecutionLease(active.lease, lease)) return undefined;
+    await this.refreshNativeClosure(active);
+    return active.nativeClosure;
+  }
+
+  private async refreshNativeClosure(active: ActiveTaskExecution): Promise<void> {
+    const commands = active.nativeCommands;
+    if (!commands || !active.pluginSettled || active.nativeClosure?.state === "settled") return;
+    if (active.nativeClosureRead) return active.nativeClosureRead;
+    const observation = Promise.resolve().then(async () => {
+      try {
+        // Seal the original creator. Only its typed physical receipt can
+        // release the mutation slot, regardless of the stop boolean.
+        await commands.stop();
+        const value = await commands.closureEvidence?.();
+        const scope = nativeCommandScope(active.lease.owner, active.lease, active.taskId);
+        const receipt = scope ? parseNativeCommandClosure(value, scope) : null;
+        if (receipt?.state === "settled") {
+          active.nativeClosure = freezeDispatchData(receipt);
+          active.nativeQuiescence?.resolve();
+        }
+      } catch { /* Missing or unknown evidence remains owned. */ }
+    });
+    active.nativeClosureRead = observation;
+    try { await observation; }
+    finally { if (active.nativeClosureRead === observation) active.nativeClosureRead = undefined; }
+  }
+
   private async executeTaskWithLease(
     input: TaskExecutionInput,
+    active: ActiveTaskExecution,
     hooks?: TaskExecutionHooks,
-    retainMutationUntil?: (pluginSettlement: Promise<void>) => void,
   ): Promise<TaskExecutionResult> {
     const { lease } = input;
     // A serialized mutation can wait behind earlier work. The initial check
@@ -171,21 +298,8 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     // again after the queue wait and immediately before dispatching the plugin.
     if (!this.isActiveLease(lease)) return this.leaseFailure(input);
     const startedAt = Date.now();
-    let resolveQuiescence!: () => void;
-    const quiescence = new Promise<void>((resolve) => {
-      resolveQuiescence = resolve;
-    });
-    const active: ActiveTaskExecution = {
-      leaseId: lease.leaseId,
-      taskId: input.taskId,
-      abortController: new AbortController(),
-      quiescence,
-      resolveQuiescence,
-      pluginSettled: false,
-      executionSettled: false,
-    };
     const key = this.executionKey(lease.leaseId, input.taskId);
-    this.activeExecutions.set(key, active);
+    if (this.activeExecutions.get(key) !== active) return this.leaseFailure(input);
     const timeoutMs = input.timeout ?? DEFAULT_TASK_TIMEOUT_MS;
     this.taskTimeouts.set(
       key,
@@ -200,19 +314,25 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
       if (!mapping) return this.failure(input, "UNKNOWN_ACTION", `Unknown task action: ${input.action}`);
       const plugin = this.plugins.get(mapping.pluginName);
       if (!plugin) return this.failure(input, "PLUGIN_NOT_FOUND", `Plugin not found: ${mapping.pluginName}`);
-      const pluginOperation = this.invokePlugin(
-        plugin,
-        mapping,
-        input,
-        active.abortController.signal,
-        hooks,
-      );
+      let launch!: () => void;
+      const pluginOperation = new Promise<unknown>((resolve, reject) => {
+        launch = () => {
+          if (!this.isActiveLease(lease) || this.activeExecutions.get(key) !== active) {
+            reject(new Error("Sandbox lease was fenced before dispatch")); return;
+          }
+          if (active.abortController.signal.aborted) {
+            reject(new TaskInterruptedError(active.terminationReason ?? "cancelled")); return;
+          }
+          void this.invokePlugin(plugin, mapping, input, active.abortController.signal, hooks).then(resolve, reject);
+        };
+      });
+      // Register the original promise before invokePlugin can produce effects.
       active.pluginOperation = pluginOperation;
-      retainMutationUntil?.(active.quiescence);
       void pluginOperation.then(
         () => this.markPluginSettled(key, active),
         () => this.markPluginSettled(key, active),
       );
+      launch();
       const output = await raceWithAbort(
         pluginOperation,
         active.abortController.signal,
@@ -230,18 +350,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     } catch (error) {
       const duration = Date.now() - startedAt;
       if (error instanceof TaskInterruptedError) {
-        return {
-          taskId: input.taskId,
-          leaseId: lease.leaseId,
-          correlationId: lease.correlationId,
-          status: error.reason,
-          retryable: error.reason === "timeout",
-          error: {
-            code: error.reason === "timeout" ? "SANDBOX_TIMEOUT" : "SANDBOX_ABORTED",
-            message: error.message,
-          },
-          metrics: { duration },
-        };
+        return { ...interruptedTask(input, error), metrics: { duration } };
       }
       const normalized = normalizeError(error);
       if (isSandboxUnavailable(error, normalized)) {
@@ -271,35 +380,31 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
         error: normalized,
         metrics: { duration },
       };
-    } finally {
-      active.executionSettled = true;
-      if (!active.pluginOperation) this.markPluginSettled(key, active);
-      if (active.pluginSettled) this.activeExecutions.delete(key);
-      const timeout = this.taskTimeouts.get(key);
-      if (timeout) clearTimeout(timeout);
-      this.taskTimeouts.delete(key);
     }
   }
 
   private markPluginSettled(key: string, active: ActiveTaskExecution): void {
-    if (active.pluginSettled) return;
+    if (this.activeExecutions.get(key) !== active || active.pluginSettled) return;
     active.pluginSettled = true;
     active.resolveQuiescence();
-    if (active.executionSettled) this.activeExecutions.delete(key);
+    if (!active.executionSettled) return;
+    if (active.nativeCommands) void this.refreshNativeClosure(active);
+    else this.activeExecutions.delete(key);
+  }
+
+  private fenceLease(leaseId: string): void {
+    // Keep its registration counted until the exact original owner releases it.
+    this.fencedLeases.add(leaseId);
   }
 
   private isActiveLease(lease: SandboxExecutionLease): boolean {
-    if (this.fencedMarkedLeases.has(lease.leaseId)) return false;
     const stored = this.leases.get(lease.leaseId);
     return (
       stored !== undefined &&
-      ((stored.executionDomainDigest === undefined && lease.executionDomainDigest === undefined) || sameSandboxExecutionLease(stored, lease)) &&
-      stored.owner === lease.owner &&
-      stored.correlationId === lease.correlationId &&
-      stored.expiresAt === lease.expiresAt &&
-      stored.generation === lease.generation &&
-      workspaceLeaseKey(stored) === workspaceLeaseKey(lease) &&
-      !isLeaseExpired(stored)
+      !this.fencedLeases.has(lease.leaseId) &&
+      sameSandboxExecutionLease(stored.lease, lease) &&
+      !this.sandboxClosing &&
+      !isLeaseExpired(stored.lease)
     );
   }
 
@@ -338,41 +443,41 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
 
   private async executeSerializedTask(
     input: TaskExecutionInput,
+    active: ActiveTaskExecution,
     hooks?: TaskExecutionHooks,
   ): Promise<TaskExecutionResult> {
     const workspaceKey = workspaceLeaseKey(input.lease);
     const queued = this.mutationQueues.get(workspaceKey);
     const waiters = queued ?? new Set<() => void>();
-    const waitMs = Math.min(
-      input.timeout ?? DEFAULT_TASK_TIMEOUT_MS,
-      input.lease.expiresAt - Date.now(),
-    );
+    const signal = active.abortController.signal;
+    const waitMs = Math.min(input.timeout ?? DEFAULT_TASK_TIMEOUT_MS, input.lease.expiresAt - Date.now());
     const waitDeadline = performance.now() + waitMs;
     if (queued) {
-      if (waitMs <= 0 || !(await waitForMutationSlot(waiters, waitMs))) {
-        return this.mutationWaitFailure(input);
+      if (waitMs <= 0) return this.mutationWaitFailure(input);
+      const admission = await waitForMutationSlot(waiters, waitMs, signal);
+      if (admission !== "admitted") {
+        return admission === "cancelled" && this.isActiveLease(input.lease)
+          ? interruptedTask(input, new TaskInterruptedError("cancelled"))
+          : this.mutationWaitFailure(input);
       }
     } else {
       this.mutationQueues.set(workspaceKey, waiters);
       await Promise.resolve();
     }
-
-    let pluginSettlement = Promise.resolve();
     try {
-      if (queued && (performance.now() >= waitDeadline || !this.isActiveLease(input.lease))) {
+      if ((queued && performance.now() >= waitDeadline) || !this.isActiveLease(input.lease)) {
         return this.mutationWaitFailure(input);
       }
-      return await this.executeTaskWithLease(input, hooks, (settlement) => {
-        pluginSettlement = settlement;
-      });
+      if (signal.aborted) return interruptedTask(input, new TaskInterruptedError("cancelled"));
+      return await this.executeTaskWithLease(input, active, hooks);
     } finally {
-      // The original plugin alone controls handoff. Expired waiters only
-      // remove their own pending slot.
-      void pluginSettlement.then(() => {
+      // Returning a timeout/cancellation ends delivery. The original plugin,
+      // and for Native its exact physical receipt, still own the queue slot.
+      const settlement = active.nativeQuiescence?.settled ?? active.quiescence;
+      void settlement.then(() => {
         const next = waiters.values().next();
-        if (next.done) {
-          this.mutationQueues.delete(workspaceKey);
-        } else {
+        if (next.done) this.mutationQueues.delete(workspaceKey);
+        else {
           waiters.delete(next.value);
           next.value();
         }
@@ -382,27 +487,14 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
 
   private mutationWaitFailure(input: TaskExecutionInput): TaskExecutionResult {
     const error = isLeaseExpired(input.lease)
-      ? {
-          code: "SANDBOX_LEASE_EXPIRED",
-          message: "The sandbox lease expired before the task could start",
-        }
+      ? { code: "SANDBOX_LEASE_EXPIRED", message: "The sandbox lease expired before the task could start" }
       : this.isActiveLease(input.lease)
-        ? {
-            code: "SANDBOX_MUTATION_BUSY",
-            message: "The workspace is still busy with an earlier mutation",
-          }
-        : {
-            code: "SANDBOX_LEASE_REQUIRED",
-            message: "The sandbox lease closed before the task could start",
-          };
+        ? { code: "SANDBOX_MUTATION_BUSY", message: "The workspace is still busy with an earlier mutation" }
+        : { code: "SANDBOX_LEASE_REQUIRED", message: "The sandbox lease closed before the task could start" };
     // An unstarted task never signals that the sandbox should be replaced.
     return {
-      taskId: input.taskId,
-      leaseId: input.lease.leaseId,
-      correlationId: input.lease.correlationId,
-      status: "timeout",
-      retryable: true,
-      error,
+      taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
+      status: "timeout", retryable: true, error,
     };
   }
 
@@ -428,6 +520,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
       const pluginContext: PluginExecutionContext = {
         workspaceScope: input.lease.workspaceScope,
         ...(input.borrowedLease ? { borrowedLease: true } : {}),
+        ...(input.nativeCommands ? { nativeCommands: input.nativeCommands } : {}),
       };
       let logDrain = Promise.resolve();
       const result = await plugin.execute(
@@ -458,18 +551,34 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
   }
 }
 
-function waitForMutationSlot(waiters: Set<() => void>, waitMs: number): Promise<boolean> {
+function waitForMutationSlot(
+  waiters: Set<() => void>, waitMs: number, signal: AbortSignal,
+): Promise<MutationAdmission> {
   return new Promise((resolve) => {
-    const admit = () => {
+    function complete(result: MutationAdmission) {
       clearTimeout(timer);
-      resolve(true);
-    };
-    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
       waiters.delete(admit);
-      resolve(false);
-    }, waitMs);
+      resolve(result);
+    }
+    const admit = () => complete("admitted");
+    const cancel = () => complete("cancelled");
+    const timer = setTimeout(() => complete("timed_out"), waitMs);
     waiters.add(admit);
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
   });
+}
+
+function interruptedTask(input: TaskExecutionInput, error: TaskInterruptedError): TaskExecutionResult {
+  return {
+    taskId: input.taskId,
+    leaseId: input.lease.leaseId,
+    correlationId: input.lease.correlationId,
+    status: error.reason,
+    retryable: error.reason === "timeout",
+    error: { code: error.reason === "timeout" ? "SANDBOX_TIMEOUT" : "SANDBOX_ABORTED", message: error.message },
+  };
 }
 
 function raceWithAbort<T>(
@@ -506,11 +615,11 @@ async function waitForQuiescence(
   }
 }
 
-async function destroySandbox(sandbox: Sandbox): Promise<void> {
+async function destroySandbox(original: Promise<void>): Promise<void> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      sandbox.destroy(),
+      original,
       new Promise<never>((_, reject) => {
         timeout = setTimeout(
           () => reject(new Error("Sandbox cleanup timed out")),
@@ -567,4 +676,21 @@ function isSandboxUnavailable(error: unknown, normalized: { code: string; messag
   if (normalized.code === "SANDBOX_UNAVAILABLE" || normalized.code === "CONTAINER_EXITED") return true;
   if (error && typeof error === "object" && "exitCode" in error && error.exitCode === 137) return true;
   return /(?:exit|status|code)[ =:]*(?:137)\b/i.test(normalized.message);
+}
+
+function snapshotTaskInput(input: TaskExecutionInput): TaskExecutionInput {
+  return Object.freeze({ ...input,
+    params: freezeDispatchData(structuredClone(input.params)),
+    lease: Object.freeze({ ...input.lease, workspaceScope: Object.freeze({ ...input.lease.workspaceScope }) }),
+    nativeCommands: input.nativeCommands,
+  });
+}
+
+function freezeDispatchData<T>(value: T, seen = new WeakSet<object>()): T {
+  if (value !== null && typeof value === "object" && !seen.has(value)) {
+    seen.add(value);
+    for (const nested of Object.values(value)) freezeDispatchData(nested, seen);
+    Object.freeze(value);
+  }
+  return value;
 }

@@ -2,6 +2,8 @@ import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js"
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
+import type { HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
+import type { HostedRecoveredSavedPublicationRequest, HostedSavedCommitRecoveryRequest, HostedSavedCommitRecoveryResult } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
 import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult, LocalWorkspaceWorktreesParams, LocalWorkspaceWorktreesResult } from "./protocol.js";
@@ -24,7 +26,7 @@ import type {
   RepositoryTreeRequest,
   RepositoryTreeResponse,
 } from "@repo/platform-protocol";
-import type { HostedSession, HostedSessionCreateRequest, HostedSessionPullRequestsResponse, HostedSessionReadReceipt, HostedSessionRenameRequest, HostedSessionWorkspaceContext, HostedSessionWorkspaceContextRequest, HostedSessionsResponse, TurnId, TurnScopeBootstrap } from "@repo/platform-protocol";
+import type { HostedSession, HostedSessionActivityReviewRequest, HostedSessionActivityReviewResponse, HostedSessionCreateRequest, HostedSessionPullRequestsResponse, HostedSessionReadReceipt, HostedSessionRenameRequest, HostedSessionWorkspaceContext, HostedSessionWorkspaceContextRequest, HostedSessionsResponse, TurnId, TurnScopeBootstrap } from "@repo/platform-protocol";
 import type { ConversationHistoryRequest, ConversationHistoryResponse, AppServerError, LocalTurnConfigurationOptions } from "@repo/platform-protocol";
 import type {
   TurnAdmission,
@@ -139,9 +141,10 @@ export type AppServerComposition = {
   };
   providerConfiguration?: ProviderConfiguration;
   sessionMetadataService?: {
-    list(): Promise<HostedSessionsResponse>;
+    list(params?: { includeActivity?: boolean }): Promise<HostedSessionsResponse>;
     listArchived(): Promise<{ sessions: HostedSession[] }>;
     readReceipt(params: { sessionId: string; terminalTurnId: TurnId }): Promise<HostedSessionReadReceipt>;
+    setActivityReview(params: HostedSessionActivityReviewRequest): Promise<HostedSessionActivityReviewResponse>;
     workspaceContext(params: HostedSessionWorkspaceContextRequest): Promise<HostedSessionWorkspaceContext>;
     create(params: HostedSessionCreateRequest): Promise<{ session: HostedSession }>;
     rename(params: HostedSessionRenameRequest): Promise<{ session: HostedSession }>;
@@ -204,6 +207,14 @@ export type AppServerComposition = {
     branch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
     push(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
     pullRequest(params: Extract<AppServerRequest, { method: "git/pullRequest" }>['params']): Promise<GitPullRequestMutationResult>;
+  };
+  hostedSavedCommitService?: {
+    target(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
+    commit(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    lookup(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    publish(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
+    recover?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
+    publishRecovered?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   };
   hostedCodeArtifactReadsService?: {
     codeContent(params: Extract<AppServerRequest, { method: "artifact/codeContent" }>["params"]): Promise<{ content: string }>;
@@ -441,7 +452,7 @@ async function dispatch(
     }
     case "session/list": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.list();
+      return composition.sessionMetadataService.list(request.params);
     }
     case "session/archived": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -450,6 +461,10 @@ async function dispatch(
     case "session/readReceipt": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
       return composition.sessionMetadataService.readReceipt(request.params);
+    }
+    case "session/activityReview": {
+      if (!composition.sessionMetadataService) throw new Error("unsupported");
+      return composition.sessionMetadataService.setActivityReview(request.params);
     }
     case "session/workspaceContext": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -612,6 +627,26 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Local Turn artifact commits are unavailable", undefined, false);
       }
       return composition.localTurnArtifactCommitService.commitTurnArtifact(request.params);
+    }
+    case "git/hostedSavedCommitTarget":
+    case "git/commitHostedSavedArtifact":
+    case "git/lookupHostedSavedCommit":
+    case "git/publishHostedSavedArtifact": {
+      const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
+      if (!service) throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit is unavailable.", undefined, false);
+      if (request.method === "git/hostedSavedCommitTarget") return service.target(request.params);
+      if (request.method === "git/commitHostedSavedArtifact") return service.commit(request.params);
+      if (request.method === "git/publishHostedSavedArtifact") return service.publish(request.params);
+      return service.lookup(request.params);
+    }
+    case "git/recoverHostedSavedCommit":
+    case "git/publishRecoveredHostedSavedArtifact": {
+      const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
+      if (request.method === "git/recoverHostedSavedCommit" && service?.recover)
+        return service.recover(request.params);
+      if (request.method === "git/publishRecoveredHostedSavedArtifact" && service?.publishRecovered)
+        return service.publishRecovered(request.params);
+      throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit recovery is unavailable.", undefined, false);
     }
     case "git/readTurnArtifactCommit": {
       const commits = composition.localTurnArtifactCommitService;
