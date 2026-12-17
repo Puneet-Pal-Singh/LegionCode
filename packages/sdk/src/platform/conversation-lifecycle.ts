@@ -40,6 +40,7 @@ export async function followConversationLifecycleProjection(
   const resumedEvents: LifecycleEvent[] = [];
   const operationOptions: PlatformClientOperationOptions = {
     signal: input.signal,
+    waitForLifecycleChange: true,
     onLifecycleRecovery: recovery => {
       if (input.signal.aborted) return;
       ordering.acceptRecovery(recovery);

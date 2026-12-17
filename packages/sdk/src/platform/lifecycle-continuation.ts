@@ -177,21 +177,24 @@ async function* pollLiveEvents(
   state: ReturnType<typeof createLifecycleOrderingState>,
 ): AsyncIterable<LifecycleEvent> {
   let attempt = 0;
+  let waitForChange = input.options?.waitForLifecycleChange === true;
   input.options?.onLifecycleContinuationStatus?.("following");
 
   while (!input.options?.signal?.aborted) {
     try {
+      const started = performance.now();
       const response = await input.replay(
         {
+          ...(waitForChange ? { waitForChange: true as const } : {}),
           turnId: input.request.turnId,
           afterSequence: state.lastSequence,
           limit: input.request.replayLimit,
         },
         input.options,
       );
-      input.options?.onLifecycleContinuationStatus?.("following");
-
       const page = acceptLifecycleReplayPage(response, state);
+      if (attempt) input.options?.onLifecycleContinuationStatus?.("following");
+      attempt = 0;
       if (page.recovery) input.options?.onLifecycleRecovery?.(page.recovery);
       const hasNew = page.events.length > 0;
       for (const event of page.events) {
@@ -199,12 +202,20 @@ async function* pollLiveEvents(
         if (isTerminalLifecycleEventType(event.type)) return;
       }
 
-      if (hasNew) {
-        attempt = 0;
-      }
-      await delay(DEFAULT_POLL_INTERVAL_MS, input.options?.signal);
+      // A held read has already waited. Cap fast stream reads without
+      // imposing a second idle interval after a long provider request.
+      const interval = waitForChange && hasNew ? 100 : DEFAULT_POLL_INTERVAL_MS;
+      const pause = interval - (performance.now() - started);
+      if (pause > 0) await delay(pause, input.options?.signal);
     } catch (error) {
       if (input.options?.signal?.aborted) return;
+      // A desktop client can connect to a strict, older hosted server.
+      if (waitForChange && error instanceof PlatformClientOperationError &&
+          error.statusCode === 400 &&
+          (error.code === "UNKNOWN_OPERATION_ERROR" || error.code === "INVALID_REQUEST_CONTRACT")) {
+        waitForChange = false;
+        continue;
+      }
       if (isRetryableLifecycleTransportError(error)) {
         attempt += 1;
         input.options?.onLifecycleContinuationStatus?.("reconnecting");
