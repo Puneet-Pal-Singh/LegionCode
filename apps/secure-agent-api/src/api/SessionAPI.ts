@@ -345,10 +345,11 @@ async function fetchManifest(runtime: RuntimeStub): Promise<unknown> {
 
 function getRuntimeExecutionPort(
   runtime: RuntimeStub,
+  requireOriginalNative = false,
 ): Pick<SandboxExecutionPort, "executeTask"> &
   Partial<Pick<SandboxExecutionPort, "cancelTask" | "getNativeCommandClosure">> | null {
   const candidate = runtime as Record<string, unknown>;
-  const executionPort = candidate.executionPort;
+  const executionPort = requireOriginalNative ? undefined : candidate.executionPort;
   if (
     executionPort &&
     typeof executionPort === "object" &&
@@ -358,10 +359,11 @@ function getRuntimeExecutionPort(
       Partial<Pick<SandboxExecutionPort, "cancelTask" | "getNativeCommandClosure">>;
   }
 
-  const executeTask = candidate.executeTask;
-  if (typeof executeTask !== "function") {
+  const execute = candidate.executeTask;
+  if (typeof execute !== "function") {
     return null;
   }
+  const executeTask = requireOriginalNative ? execute.bind(runtime) : execute;
 
   return {
     getNativeCommandClosure: async (sessionId, lease, taskId) => {
@@ -1073,6 +1075,7 @@ export async function handleExecuteTask(
   request: Request,
   runtime: RuntimeStub,
   runtimeEventPublisher?: RuntimeEventPublisher,
+  authorizeNativeDispatch?: () => Response | null,
 ): Promise<Response> {
   const requestId = crypto.randomUUID();
   const startedAt = Date.now();
@@ -1134,26 +1137,30 @@ export async function handleExecuteTask(
       );
     }
 
-    if (
-      hasExecutionDomain(auth.session) &&
-      auth.session.lease.expiresAt <= Date.now()
-    ) {
+    const marked = hasExecutionDomain(auth.session);
+    if (marked && auth.session.lease.expiresAt <= Date.now()) {
       return errorResponse(
         "The original marked lease has expired",
         "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
         409,
       );
     }
-    // No marked domain may activate ordinary dispatch until its qualified owner
-    // is complete. Schema/artifact evidence cannot lift deployment restrictions.
-    if (hasExecutionDomain(auth.session)) {
-      return errorResponse(
-        "Marked execution requires its actual runtime owner",
-        "EXECUTION_DOMAIN_NOT_READY",
-        503,
-      );
+    if (marked) {
+      const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
+      if (denied !== null) return denied;
+      // The physical owner validates Ready on the original lease before dispatch.
+      // The HTTP route cannot qualify the sandbox or use the generic port instead.
+      if (borrowedLease || auth.session.cleanupInProgress || auth.session.lease.owner !== sessionId ||
+          (await validExecutionDomain(auth.session))?.domain !== "legioncode_native" ||
+          typeof runtime.getNativeCheckoutReadyEvidence !== "function" || typeof runtime.executeTask !== "function") {
+        return errorResponse(
+          "Marked execution requires its actual runtime owner",
+          "EXECUTION_DOMAIN_NOT_READY",
+          503,
+        );
+      }
     }
-    const executionPort = getRuntimeExecutionPort(runtime);
+    const executionPort = getRuntimeExecutionPort(runtime, marked);
     if (!executionPort) {
       await recordLog(
         runtime,
@@ -1216,7 +1223,7 @@ export async function handleExecuteTask(
       result: executionResult,
     });
 
-    if (executionResult.status === "sandbox_unavailable" && !borrowedLease &&
+    if (executionResult.status === "sandbox_unavailable" && !marked && !borrowedLease &&
       executionResult.error?.code !== "NATIVE_COMMAND_CLOSURE_UNKNOWN" && executionResult.nativeCommandClosure?.state !== "unknown") {
       await replaceDeadLease(runtime, sessionId, auth.session);
     }
