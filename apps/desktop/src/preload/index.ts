@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webFrame } from "electron";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema, HostedAccountSnapshotSchema } from "../shared/hosted-account";
 import {
   HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, HostedRequestSchema,
@@ -22,6 +22,7 @@ import {
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
+  WorkspacePickRequestSchema,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
@@ -47,10 +48,20 @@ const BuildInfoSchema = z
       "arm", "arm64", "ia32", "loong64", "mips", "mipsel", "ppc64", "riscv64", "s390x", "x64",
     ]),
     packaged: z.boolean(),
+    machineName: z.string().min(1).max(255),
   })
   .strict();
 
 const desktopApi: DesktopApi = {
+  getZoomFactor: () => webFrame.getZoomFactor(),
+  changeZoom: (action) => {
+    // Match the step used by Electron's View menu zoom roles.
+    switch (action) {
+      case "in": webFrame.setZoomLevel(webFrame.getZoomLevel() + 0.5); break;
+      case "out": webFrame.setZoomLevel(webFrame.getZoomLevel() - 0.5); break;
+      case "reset": webFrame.setZoomLevel(0); break;
+    }
+  },
   hostedAccount: async (command) => HostedAccountSnapshotSchema.parse(
     await ipcRenderer.invoke(HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema.parse(command)),
   ),
@@ -122,8 +133,8 @@ const desktopApi: DesktopApi = {
     ipcRenderer.on(WORKSPACE_OPEN_REQUESTED_CHANNEL, handler);
     return () => ipcRenderer.removeListener(WORKSPACE_OPEN_REQUESTED_CHANNEL, handler);
   },
-  pickWorkspace: async () => {
-    const selection: unknown = await ipcRenderer.invoke(WORKSPACE_PICK_CHANNEL);
+  pickWorkspace: async (request = "open-folder") => {
+    const selection: unknown = await ipcRenderer.invoke(WORKSPACE_PICK_CHANNEL, WorkspacePickRequestSchema.parse(request));
     return selection === null ? null : WorkspaceSelectionSchema.parse(selection);
   },
   credential: async (command) => {

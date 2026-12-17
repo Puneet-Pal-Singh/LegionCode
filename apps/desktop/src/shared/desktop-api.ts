@@ -14,6 +14,27 @@ export const ENVIRONMENT_SNAPSHOT_CHANNEL = "desktop:get-environment";
 export const ENVIRONMENT_STATUS_CHANNEL = "desktop:environment-status";
 export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
+export const WorkspaceCloneUrlSchema = z.string().trim().max(2048).url().refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && Boolean(url.hostname) && url.pathname !== "/" &&
+      !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}, "Enter an HTTPS repository URL without credentials or parameters.");
+export const WorkspaceProjectNameSchema = z.string().trim().min(1).max(96).refine(
+  (name) => /^[^\\/:*?"<>|\x00-\x1f]+$/u.test(name) && !name.endsWith("."),
+  "Enter a project name that can be used for a folder.",
+);
+export const WorkspacePickRequestSchema = z.union([
+  z.literal("open-folder"),
+  z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("new-project"), name: WorkspaceProjectNameSchema }).strict(),
+    z.object({ mode: z.literal("clone-url"), url: WorkspaceCloneUrlSchema }).strict(),
+  ]),
+]);
+export type WorkspacePickRequest = z.infer<typeof WorkspacePickRequestSchema>;
 export const WORKSPACE_OPEN_REQUESTED_CHANNEL = "desktop:open-workspace-requested";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
 export const DesktopGitHubPullRequestUrlSchema = z.string().max(512).regex(
@@ -60,6 +81,7 @@ export type DesktopBuildInfo = {
   platform: NodeJS.Platform;
   arch: NodeJS.Architecture;
   packaged: boolean;
+  machineName: string;
 };
 
 export type WorkspaceSelection = {
@@ -67,7 +89,11 @@ export type WorkspaceSelection = {
   displayName: string;
 };
 
+export type DesktopZoomAction = "in" | "out" | "reset";
+
 export type DesktopApi = {
+  getZoomFactor(): number;
+  changeZoom(action: DesktopZoomAction): void;
   request(envelope: AppServerRequest | DesktopLocalPublicationCommand): Promise<unknown>;
   getBuildInfo(): Promise<DesktopBuildInfo>;
   getEnvironment(): Promise<AppServerEnvironmentSnapshot>;
@@ -76,7 +102,7 @@ export type DesktopApi = {
   ): () => void;
   restartEnvironment(): Promise<void>;
   onOpenWorkspaceRequested(listener: () => void): () => void;
-  pickWorkspace(): Promise<WorkspaceSelection | null>;
+  pickWorkspace(request?: WorkspacePickRequest): Promise<WorkspaceSelection | null>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
   hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;
   hostedRequest(request: HostedRequest, onResponse?: (metadata: HostedResponseMetadata) => void): Promise<HostedRequestResult>;
