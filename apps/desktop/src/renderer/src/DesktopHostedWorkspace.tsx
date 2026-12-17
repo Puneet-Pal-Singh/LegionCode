@@ -13,7 +13,9 @@ import type { BYOKResolution } from "@repo/shared-types";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { DesktopHostedComposer, type DesktopHostedComposerDraft } from "./DesktopHostedComposer";
-import { DesktopHostedConversation, type DesktopHostedReviewTurn } from "./DesktopHostedConversation";
+import {
+  DesktopHostedConversation, useDesktopHostedSavedReviewCustody, type DesktopHostedReviewTurn,
+} from "./DesktopHostedConversation";
 import { DesktopHostedRightPanel } from "./DesktopHostedRightPanel";
 import { useDesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
 import { DesktopHostedSettingsDialog } from "./DesktopHostedSettingsDialog";
@@ -39,6 +41,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     ? { target, accountId, generation } : null, [target, accountId, generation]);
   const accountKey = binding ? JSON.stringify([binding.target, binding.accountId, binding.generation]) : null;
   const inputQueueCustody = useDesktopHostedInputQueueCustody(accountKey);
+  const savedReviewCustody = useDesktopHostedSavedReviewCustody(accountKey);
   // Account-wide metadata must not depend on the selected workspace or reset its own hook.
   const metadataClient = useMemo(() => binding
     ? createHostedDesktopClient(binding, { clientVersion: build.version }) : null,
@@ -121,13 +124,15 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     ? createHostedDesktopClient({ ...binding, expectedWorkspaceId: workspaceId }, { clientVersion: build.version }) : null,
   [binding, workspaceId, build.version]);
   const selectedSessionId = session?.id ?? null;
+  const pullRequestOwnerKey = active && workspaceClient && selectedSessionId && session?.workspaceId
+    ? JSON.stringify([accountKey, session.workspaceId, selectedSessionId]) : null;
   const [pullRequestRevision, setPullRequestRevision] = useState(0);
   const [pullRequestRead, setPullRequestRead] = useState<{
     key: string;
     result: HostedSessionPullRequestsResponse;
   } | null>(null);
-  const pullRequestKey = active && workspaceClient && runId && session?.workspaceId
-    ? JSON.stringify([accountKey, session.workspaceId, session.id, runId,
+  const pullRequestKey = pullRequestOwnerKey
+    ? JSON.stringify([pullRequestOwnerKey, runId,
       actualSession?.lastTerminalTurnId, actualSession?.updatedAt, pullRequestRevision])
     : null;
   const pullRequestResult = !pullRequestKey ? null
@@ -155,27 +160,37 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [settings, setSettings] = useState<SettingsSection | null>(null);
-  const [review, setReview] = useState<{ key: string; value: DesktopHostedReviewTurn } | null>(null);
+  const [review, setReview] = useState<{ view: object; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const viewKey = JSON.stringify([accountKey, workspaceId, session?.id, session?.threadId, runId]);
-  const current = useRef({ active, accountKey, viewKey });
-  current.current = { active, accountKey, viewKey };
-  const selectedReview = review?.key === viewKey ? review.value : null;
-  const latestReview = latestSavedReview?.key === viewKey ? latestSavedReview.value : null;
-  const summaryReview = selectedReview ?? latestReview;
+  const welcomeNavigation = useRef(0);
+  const renderedWelcomeNavigation = welcomeNavigation.current;
+  const project = sessions.workspaceSelection;
+  const welcomeComposerKey = JSON.stringify([viewKey, renderedWelcomeNavigation, project?.repoId,
+    project?.repository.providerRepoId, project?.selectedBranch]);
+  const reviewView = useMemo(() => ({ viewKey, active, workspaceClient }), [viewKey, active, workspaceClient]);
+  const current = useRef({ active, accountKey, reviewView, pullRequestOwnerKey, welcomeComposerKey });
+  current.current = { active, accountKey, reviewView, pullRequestOwnerKey, welcomeComposerKey };
+  const refreshPublishedPullRequests = useCallback(() => {
+    // A draft belongs to its task even if the selected review or run changed while it was publishing.
+    if (pullRequestOwnerKey && current.current.pullRequestOwnerKey === pullRequestOwnerKey)
+      setPullRequestRevision((revision) => revision + 1);
+  }, [pullRequestOwnerKey]);
+  const selectedReview = review?.view === reviewView ? review.value : null;
+  const summaryReview = selectedReview ?? (latestSavedReview?.view === reviewView ? latestSavedReview.value : null);
   const rememberLatestReview = useCallback((value: DesktopHostedReviewTurn | null) => {
-    if (current.current.viewKey === viewKey) setLatestSavedReview(value ? { key: viewKey, value } : null);
-  }, [viewKey]);
+    if (current.current.reviewView === reviewView) setLatestSavedReview(value ? { view: reviewView, value } : null);
+  }, [reviewView]);
   const openSavedReview = (value: DesktopHostedReviewTurn) => {
-    if (!current.current.active || current.current.viewKey !== viewKey) return;
-    setReview({ key: viewKey, value });
+    if (!current.current.active || current.current.reviewView !== reviewView) return;
+    setReview({ view: reviewView, value });
     setRightOpen(true);
   };
   const projectName = session
     ? sessions.workspaceContext?.repository?.name ?? session.repository?.split("/").at(-1) ?? "Cloud project"
     : sessions.workspaceSelection?.workspaceName;
-  const branch = session ? sessions.workspaceContext?.runBranch ?? sessions.workspaceContext?.selectedBranch ?? ""
+  const branch = session ? sessions.workspaceContext?.runBranch ?? captured?.draft.firstTurnRepository?.branch ?? sessions.workspaceContext?.selectedBranch ?? ""
     : sessions.workspaceSelection?.selectedBranch ?? "";
   const sidebarModel = useMemo(() => projectThreadSidebar({
     state: sessions.loading ? { status: "loading" } : { status: "ready" },
@@ -201,8 +216,12 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   }, []);
   useEffect(() => { setSettings(null); setPickerOpen(false); setActionError(null); }, [accountKey]);
   const closeCompactSidebar = () => { if (window.matchMedia("(max-width: 1023px)").matches) setSidebarOpen(false); };
-  const navigate = (operation: () => void) => {
+  const invalidateWelcomeHandoff = () => {
+    welcomeNavigation.current += 1;
     handoff.relinquishAutomaticHandoffOnNavigation();
+  };
+  const navigate = (operation: () => void) => {
+    invalidateWelcomeHandoff();
     setActionError(null);
     closeCompactSidebar();
     operation();
@@ -315,21 +334,24 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                 message="Your kept message belongs to an existing cloud task."
                 remediation="Open that task to send the unchanged message explicitly."
                 actionLabel="Open kept task" onOpen={() => sessions.selectSession(pendingWelcome.session!.id)} /> : null}
-              {captured?.error && captured.phase !== "creation-unconfirmed" ? <ChatErrorNotice message={captured.error}
-                remediation="The unchanged message is retained. Confirm delivery before sending another prompt."
-                actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
+              {captured?.phase === "repository-mismatch" ? <ChatErrorNotice message={captured.error ?? "The selected repository or branch changed."}
+                actionLabel="New task" onOpen={() => createNewChat()} /> : captured?.error && captured.phase !== "creation-unconfirmed"
+                ? <ChatErrorNotice message={captured.error} remediation="The unchanged message is retained. Confirm delivery before sending another prompt."
+                  actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
             </div>
             {binding && workspaceClient && session && runId ? <DesktopHostedConversation
               key={JSON.stringify([accountKey, session.id, workspaceId, runId])}
               canFinishSubmission={handoff.canFinishSubmission}
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
+              savedReviewCustody={savedReviewCustody}
               active={active} projectName={projectName} onControllerReady={observe}
               onAcceptedDraft={(outgoing) => {
                 if (current.current.accountKey !== accountKey) return;
                 settleAcceptedDraft(outgoing);
               }}
               onSessionRefresh={sessions.reload}
+              onPullRequestPublished={refreshPublishedPullRequests}
               onReviewTurn={openSavedReview}
               onLatestSavedReview={rememberLatestReview}
               renderComposer={({ layout, controller, approvalVisible, queuePanel, pendingDelivery, onFollowUpSubmit, canFollowUp }) => <>
@@ -345,7 +367,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                   busy={controller.isSubmitting || controller.isStopping || controller.canStop} canStop={controller.canStop} onStop={controller.stop}
                   onConnectProvider={connectProvider} onManageAgents={manageAgents} onManageModels={manageModels}
                   unavailableReason={pendingDelivery ? "Confirm the unchanged queued input before sending another."
-                    : !controller.canSubmit && !canFollowUp ? "Read the current cloud task's saved status before sending." : undefined}
+                    : captured?.phase === "repository-mismatch" ? "Start a new task for the selected repository and branch."
+                      : !controller.canSubmit && !canFollowUp ? "Read the current cloud task's saved status before sending." : undefined}
                   onFollowUpSubmit={canFollowUp ? (outgoing, selection, delivery, annotationIds) => {
                     rememberDraft(outgoing, annotationIds);
                     return onFollowUpSubmit(outgoing, selection, delivery);
@@ -366,10 +389,11 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                     : !workspaceId ? "Choose a hosted project before sending."
                       : sessions.pendingCreation ? "Confirm the pending cloud task before sending again." : undefined}
                   onSubmit={(outgoing, selection, annotationIds) => {
-                    if (!workspaceId || session) return Promise.resolve(false);
+                    if (!project || session || !current.current.active || current.current.welcomeComposerKey !== welcomeComposerKey ||
+                        welcomeNavigation.current !== renderedWelcomeNavigation) return Promise.resolve(false);
                     rememberDraft(outgoing, annotationIds);
                     setSelections((previous) => ({ ...previous, [draftKey]: selection }));
-                    return handoff.submitWelcome(outgoing, selection, workspaceId);
+                    return handoff.submitWelcome(outgoing, selection, project);
                   }} />
               </ConversationHero>
             </div>}
@@ -382,7 +406,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}
         onManageGitHubAccess={() => { setPickerOpen(false); void account.perform("reauthorize"); }}
         onClose={() => setPickerOpen(false)} onRepoSelect={async (repo, selectedBranch) => {
-          handoff.relinquishAutomaticHandoffOnNavigation();
+          invalidateWelcomeHandoff();
           await sessions.selectWorkspace({ repository: { owner: repo.owner.login, name: repo.name }, selectedBranch });
           setPickerOpen(false);
           await sessions.reload();

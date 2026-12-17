@@ -9,6 +9,7 @@ import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { DesktopHostedReviewTurn } from "./DesktopHostedConversation";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import { DesktopReviewPresentation } from "./DesktopReviewPresentation";
+import { useDesktopHostedSavedCommit } from "./useDesktopHostedSavedCommit";
 
 export interface DesktopHostedRightPanelProps {
   browserDraft: BrowserDraftBinding;
@@ -27,7 +28,7 @@ type TurnRead = {
   readonly diff: TurnDiffPayload | null;
 };
 
-/** Saved captured review only. No checkout, local grant or Git mutation authority. */
+/** Review of the selected Cloud turn's immutable saved changes. */
 export function DesktopHostedRightPanel({
   review, selectedTurn, onLatestTurn, onClose, onShow, onResize, visible, browserDraft, browserImageDraft,
 }: DesktopHostedRightPanelProps) {
@@ -38,7 +39,7 @@ export function DesktopHostedRightPanel({
     ?? null;
   const [revision, setRevision] = useState(0);
   const [searchReview, setSearchReview] = useState<DesktopHostedReviewTurn | null>(null);
-  const wantsDiff = Boolean(selectedFile || (review && searchReview === review));
+  const wantsDiff = Boolean(review?.savedCommit || selectedFile || (review && searchReview === review));
   const [read, setRead] = useState<TurnRead | null>(null);
   const current = useRef({ review, active: visible });
   current.current = { review, active: visible };
@@ -60,6 +61,7 @@ export function DesktopHostedRightPanel({
 
   const result = read?.review === review ? read : null;
   const turnDiff = result?.diff ?? null;
+  const savedCommit = useDesktopHostedSavedCommit(review?.savedCommit, visible && activeId === "changes" ? turnDiff : null);
   const selectedPath = selectedFile?.path ?? null;
   const readPatch = useMemo(() => {
     if (!turnDiff) return null;
@@ -93,6 +95,8 @@ export function DesktopHostedRightPanel({
     onToggleFiles: () => setChangesOpen((open) => !open),
   };
   const content = (
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    {savedCommit}
     <DesktopReviewPresentation
       key={review?.turnId}
       controls={controls}
@@ -116,6 +120,7 @@ export function DesktopHostedRightPanel({
         : "The saved file diff could not be loaded."}
       emptyLabel="No saved changes in this reply."
     />
+    </div>
   );
   return (
     <DesktopSidebarFrame tabs={tabs} activeId={activeId}
