@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
 import { randomBytes } from "node:crypto";
-import { basename } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ProviderIdSchema,
@@ -36,8 +37,9 @@ const preloadPath = fileURLToPath(
 const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
 let credentialVault: DesktopCredentialVault | null = null;
-const localAppServer = new LocalAppServerSupervisor((request) =>
-  providerRequestHeaders(request),
+const localAppServer = new LocalAppServerSupervisor(
+  (request) => providerRequestHeaders(request),
+  async (providerId) => credentialVault?.acquireRuntimeCredentialLease(providerId) ?? null,
 );
 const pendingWorkspaceSelections = new WorkspaceSelectionTokens();
 const expectedRendererUrls = new Map<number, string>();
@@ -214,8 +216,6 @@ handleNativeInvoke(BUILD_INFO_CHANNEL, () => ({
 
 void app.whenReady().then(() => {
   if (!isPrimaryInstance) return;
-  void localAppServer.start(app.getVersion(), app.getPath("userData"));
-  createWindow();
   credentialVault = new DesktopCredentialVault(app.getPath("userData"), {
     isEncryptionAvailable: () =>
       safeStorage.isEncryptionAvailable() &&
@@ -226,6 +226,27 @@ void app.whenReady().then(() => {
     encryptString: (value) => safeStorage.encryptString(value),
     decryptString: (value) => safeStorage.decryptString(value),
   });
+  const protectedHostRoots = [
+    app.getPath("userData"), app.getAppPath(), process.resourcesPath,
+    fileURLToPath(new URL(".", import.meta.url)),
+  ].map((path) => realpathSync(path));
+  const resolveHelper = (name: string): string | undefined => {
+    const candidate = app.isPackaged
+      ? join(process.resourcesPath, "native", name)
+      : join(app.getAppPath(), "native-bin", name);
+    try {
+      const helperPath = realpathSync(candidate);
+      if (statSync(helperPath).isFile()) return helperPath;
+    } catch { /* Missing packaged helper keeps native queries unavailable. */ }
+    return undefined;
+  };
+  const nativeFilesystemHelperPath = resolveHelper("legioncode-fs-helper");
+  const nativeProcessHelperPath = resolveHelper("legioncode-process-helper");
+  void localAppServer.start(app.getVersion(), app.getPath("userData"), {
+    protectedHostRoots: [...new Set(protectedHostRoots)],
+    nativeFilesystemHelperPath, nativeProcessHelperPath,
+  });
+  createWindow();
 });
 
 localAppServer.subscribe((snapshot) => {
