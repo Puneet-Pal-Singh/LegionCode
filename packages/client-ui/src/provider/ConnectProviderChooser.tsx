@@ -99,7 +99,6 @@ export function ConnectProviderChooser({
     initialProviderId,
   );
   const [apiSecret, setApiSecret] = useState("");
-  const [acceptCloudStorage, setAcceptCloudStorage] = useState(false);
   const [cloudflareRouteMode, setCloudflareRouteMode] =
     useState<CloudflareAIConnectionConfig["routeMode"]>("workers-ai-direct");
   const [cloudflareAccountId, setCloudflareAccountId] = useState("");
@@ -135,7 +134,6 @@ export function ConnectProviderChooser({
       setSelectedProviderId(providerId);
       setView("credentials");
       setApiSecret("");
-      setAcceptCloudStorage(false);
       resetCloudflareFields();
       if (onErrorClear) {
         onErrorClear();
@@ -147,7 +145,6 @@ export function ConnectProviderChooser({
   const handleBackToProviders = (): void => {
     setView("providers");
     setApiSecret("");
-    setAcceptCloudStorage(false);
     resetCloudflareFields();
     if (onErrorClear) {
       onErrorClear();
@@ -171,8 +168,7 @@ export function ConnectProviderChooser({
   const canSubmit =
     !isConnecting &&
     apiSecret.trim().length > 0 &&
-    isCredentialFormComplete &&
-    (!savesToCloud || acceptCloudStorage);
+    isCredentialFormComplete;
 
   const buildConnectionConfig = ():
     | CloudflareAIConnectionConfig
@@ -213,7 +209,7 @@ export function ConnectProviderChooser({
 
     try {
       const config = buildConnectionConfig();
-      if (savesToCloud && acceptCloudStorage) {
+      if (savesToCloud) {
         await onConnect(selectedProviderId, apiSecret, undefined, config, CLOUD_PROVIDER_KEY_STORAGE_CONSENT);
       } else if (config) {
         await onConnect(selectedProviderId, apiSecret, undefined, config);
@@ -225,7 +221,6 @@ export function ConnectProviderChooser({
       // Error handled by parent and displayed
     } finally {
       setApiSecret("");
-      setAcceptCloudStorage(false);
     }
   };
 
@@ -246,7 +241,7 @@ export function ConnectProviderChooser({
       ? "space-y-5 text-neutral-100"
       : "space-y-5 rounded-xl border border-neutral-700 bg-neutral-900 p-4 text-neutral-100";
   const saveLabel = credentialStorage === "device" ? "Save on this device" : "Submit";
-  const submitLabel = savesToCloud ? "Save for cloud runs" : saveLabel;
+  const submitLabel = savesToCloud ? "Save in Cloud" : saveLabel;
   const keyInputId = selectedProvider
     ? `${selectedProvider.providerId}-api-key`
     : "api-key";
@@ -477,7 +472,6 @@ export function ConnectProviderChooser({
               value={apiSecret}
               onChange={(e) => {
                 setApiSecret(e.target.value);
-                setAcceptCloudStorage(false);
                 if (onErrorClear) {
                   onErrorClear();
                 }
@@ -494,19 +488,6 @@ export function ConnectProviderChooser({
             />
           </div>
 
-          {savesToCloud && (
-            <label className="flex items-start gap-3 rounded-lg border border-neutral-700 bg-neutral-900/50 px-3 py-3 text-sm">
-              <input
-                type="checkbox"
-                checked={acceptCloudStorage}
-                onChange={(event) => setAcceptCloudStorage(event.target.checked)}
-                required
-                disabled={isConnecting}
-                className="mt-0.5 size-4 shrink-0 accent-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
-              />
-              <span>Save this key for Cloud runs in this project.</span>
-            </label>
-          )}
           {credentialStorage === "device" && (
             <p className="text-sm text-neutral-400">
               Legion saves this key in an unencrypted local database for local runs. Your OS account controls file access.
@@ -523,7 +504,7 @@ export function ConnectProviderChooser({
                 ${canSubmit ? "bg-blue-600 text-white hover:bg-blue-700" : "bg-neutral-700 text-neutral-400"}
               `}
             >
-              {isConnecting ? "Saving…" : inlineAgent ? "Save key" : submitLabel}
+              {isConnecting ? "Saving…" : inlineAgent && !savesToCloud ? "Save key" : submitLabel}
             </button>
           </div>
         </form>
