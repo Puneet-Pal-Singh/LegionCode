@@ -48,6 +48,7 @@ import {
   parseWorkspaceManifest,
 } from "@repo/workspace-core";
 import { RegistryToolAuthorization } from "@legioncode/execution-engine/runtime/contracts/RegistryToolAuthorization";
+import { supportsLocalToolAuthorization } from "@legioncode/execution-engine/runtime/desktop/LocalToolApproval";
 import { reconcileLocalNativePlanTurn } from "@legioncode/execution-engine/runtime/desktop/LocalNativePlanRecovery";
 import { createLocalTurnAdmission } from "@legioncode/execution-engine/runtime/desktop/LocalTurnAdmission";
 import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtime/desktop/LocalTurnPreparationFailure";
@@ -201,7 +202,25 @@ export function createLocalNativeRuntime(
           if (profileId !== selectedProfileId) throw new Error("Unknown native permission profile");
           return resolvePolicy();
         },
-      }, undefined, undefined, availableToolIds);
+      }, capability.artifactCapture === "required" ? {
+        workspaceGrantedAt: binding.workspace.grantedAt,
+        supportsTool: supportsLocalToolAuthorization,
+        async hasMatchingInChatGrant(query) {
+          binding.assertCurrent();
+          const { run } = preparedAdmission;
+          if (query.threadId !== run.threadId || query.workspaceId !== run.workspaceId ||
+              query.workspaceId !== binding.workspace.workspaceId || selectedProfileId !== run.permissionProfileId)
+            throw new Error("Local approval scope does not match the active admission");
+          const granted = await options.persistence.turnAdmissions.hasMatchingInChatGrant({
+            ...query,
+            userId: run.userId,
+            permissionProfileId: selectedProfileId,
+            workspaceGrantedAt: binding.workspace.grantedAt,
+          });
+          binding.assertCurrent();
+          return granted;
+        },
+      } : undefined, undefined, availableToolIds);
       const filesystem = new NativeFilesystemBridge({
         helperPath,
         rootDirectory: binding.rootDirectory,
