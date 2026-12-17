@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { LocalProviderPreferencesRecords } from "./local-provider-preferences.js";
 import { LocalTurnAdmissions } from "./local-turn-admissions.js";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
@@ -16,6 +17,7 @@ import {
   type PlatformEvent,
   type LocalWorkspaceGrant,
   type ProviderId,
+  type WorkspaceId,
 } from "@repo/platform-protocol";
 import {
   LifecycleEventSchema,
@@ -63,6 +65,12 @@ export type StoredLocalWorkspaceGrant = {
   readonly version: 1;
   readonly path: string;
   readonly grant: LocalWorkspaceGrant;
+} | {
+  readonly version: 2;
+  readonly path: string;
+  readonly grant: LocalWorkspaceGrant;
+  /** Opaque native identity; interpreted only by the canonical grant/NativeFS owner. */
+  readonly gitMetadataIdentity: string;
 };
 
 export interface LocalPersistenceOptions {
@@ -117,6 +125,11 @@ export class LocalPersistence {
     read(): Promise<{ readonly providerId: ProviderId; readonly modelId: string } | null>;
     write(value: { readonly providerId: ProviderId; readonly modelId: string }): Promise<void>;
     clear(): Promise<void>;
+  };
+
+  readonly providerPreferences: {
+    read(workspaceId: WorkspaceId): Promise<unknown | null>;
+    write(workspaceId: WorkspaceId, preferences: unknown): Promise<void>;
   };
 
   private readonly database!: Database.Database;
@@ -182,6 +195,11 @@ export class LocalPersistence {
       read: async () => this.readProviderSelection(),
       write: async (value) => this.writeProviderSelection(value),
       clear: async () => this.clearProviderSelection(),
+    };
+    const providerPreferences = new LocalProviderPreferencesRecords(this.database);
+    this.providerPreferences = {
+      read: async (workspaceId) => this.guardStorage(() => providerPreferences.read(workspaceId)),
+      write: async (workspaceId, preferences) => this.guardStorage(() => providerPreferences.write(workspaceId, preferences)),
     };
   }
 
@@ -811,7 +829,16 @@ function platformFingerprint(event: PlatformEvent): string {
 }
 
 function parseStoredGrant(value: unknown): StoredLocalWorkspaceGrant {
-  const grant = StoredGrantSchema.parse(value);
+  // Legacy records remain readable, but only explicit grant can establish identity.
+  const grant = z.union([
+    StoredGrantSchema,
+    z.object({
+      version: z.literal(2),
+      path: LocalWorkspaceGrantPathSchema,
+      grant: LocalWorkspaceGrantSchema,
+      gitMetadataIdentity: z.string().min(1).max(256),
+    }).strict(),
+  ]).parse(value);
   if (!isAbsolute(grant.path) || grant.path.includes("\0")) {
     throw new Error("Workspace grant path is invalid");
   }
