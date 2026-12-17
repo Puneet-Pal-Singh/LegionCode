@@ -5,6 +5,9 @@ import type { DiffContent, GitBranchMutationResult, GitMutationErrorCode, GitMut
 import type { BYOKCredential, BYOKCredentialConnectRequest, BYOKCredentialUpdateRequest, BYOKCredentialValidateRequest, BYOKCredentialValidateResponse } from "@repo/shared-types";
 import {
   LocalWorkspaceListFilesParamsSchema,
+  LocalChatImageReadParamsSchema,
+  type LocalChatImageReadParams,
+  type LocalChatImageReadResult,
   LocalProviderPreferenceScopeSchema,
   type LocalProviderPreferenceScope,
   LocalWorkspaceReadFileParamsSchema,
@@ -59,6 +62,10 @@ import {
   type ReplayLifecycleEventsResponse,
   type GetTurnDiffRequest,
   type GetTurnDiffResponse,
+  CommitTurnArtifactRequestSchema,
+  CommitTurnArtifactResponseSchema,
+  type CommitTurnArtifactRequest,
+  type CommitTurnArtifactResponse,
   type SubmitLifecycleApprovalRequest,
   type CompactTurnRequest,
   type CompactTurnResponse,
@@ -224,6 +231,7 @@ export type AppServerClient = {
   getGitStatus(params: Extract<AppServerRequest, { method: "git/status" }>['params']): Promise<GitStatusResponse>;
   getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params']): Promise<DiffContent>;
   stageGitFiles(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
+  commitTurnArtifact(params: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
   commitGitChanges(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
   createGitBranch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
   pushGitBranch(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
@@ -236,6 +244,7 @@ export type AppServerClient = {
   getRepositoryTree(params: RepositoryTreeRequest): Promise<RepositoryTreeResponse>;
   getRepositoryContents(params: RepositoryContentsRequest): Promise<RepositoryContentsResult>;
   listWorkspaceFiles(params: LocalWorkspaceListFilesParams): Promise<LocalWorkspaceListFilesResult>;
+  readLocalChatImageChunk(params: LocalChatImageReadParams): Promise<LocalChatImageReadResult>;
   readWorkspaceFile(params: LocalWorkspaceReadFileParams): Promise<CheckoutReadFileResult>;
   getWorkspaceGrant(): Promise<LocalWorkspaceGrant | null>;
   grantWorkspace(source: WorkspaceGrantSource): Promise<LocalWorkspaceGrant>;
@@ -268,6 +277,9 @@ export function createAppServerClient(
   options: AppServerClientOptions,
 ): AppServerClient {
   return {
+    readLocalChatImageChunk: (params) => request(options, {
+      method: "media/readImage", params: LocalChatImageReadParamsSchema.parse(params),
+    }, AppServerResultSchemas["media/readImage"]),
     listWorkspaceFiles: (params) => request(options, {
       method: "workspace/listFiles", params: LocalWorkspaceListFilesParamsSchema.parse(params),
     }, AppServerResultSchemas["workspace/listFiles"]),
@@ -451,6 +463,9 @@ export function createAppServerClient(
     stageGitFiles: (params) => requestGitMutation(options, {
       method: "git/stage", params,
     }, AppServerResultSchemas["git/stage"]),
+    commitTurnArtifact: (params) => request(options, {
+      method: "git/commitTurnArtifact", params: CommitTurnArtifactRequestSchema.parse(params),
+    }, CommitTurnArtifactResponseSchema),
     commitGitChanges: (params) => requestGitMutation(options, {
       method: "git/commit", params,
     }, AppServerResultSchemas["git/commit"]),
