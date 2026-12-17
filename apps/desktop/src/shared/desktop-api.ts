@@ -29,7 +29,10 @@ export const ENVIRONMENT_SNAPSHOT_CHANNEL = "desktop:get-environment";
 export const ENVIRONMENT_STATUS_CHANNEL = "desktop:environment-status";
 export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_OPEN_FILE_CHANNEL = "desktop:open-workspace-file";
-export const DesktopOpenWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema.extend({
+export const DesktopOpenWorkspacePathSchema = LocalWorkspaceReadFileParamsSchema.extend({
+  path: z.union([LocalWorkspaceReadFileParamsSchema.shape.path, z.literal(".")]),
+});
+export const DesktopOpenWorkspaceFileSchema = DesktopOpenWorkspacePathSchema.extend({
   target: z.enum(["vscode", "finder"]),
 });
 export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSchema>;
