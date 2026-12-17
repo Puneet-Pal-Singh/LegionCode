@@ -47,7 +47,7 @@ export function ApprovalDock({
         event.preventDefault();
         if (!event.repeat) void onResolve(decision);
       }}>
-      <header className="flex shrink-0 items-center gap-2 text-xs font-medium text-zinc-400">
+      <header className="flex shrink-0 items-center gap-2 text-[length:var(--lc-text-meta)] text-zinc-400">
         <Icon size={16} aria-hidden="true" />
         {categoryLabel}
         <button type="button" className={`${ICON_BUTTON} ml-auto`} aria-label="Stop generation"
@@ -57,14 +57,14 @@ export function ApprovalDock({
       </header>
       <div className="min-h-6 overflow-y-auto overscroll-contain [overflow-wrap:anywhere]">
         <p id={label} className="whitespace-pre-wrap leading-relaxed text-zinc-50">{question}</p>
-        {title && title !== question ? <p className="mt-1 text-sm text-zinc-400">{title}</p> : null}
+        {title && title !== question ? <p className="mt-1 text-[length:var(--lc-text-body)] text-zinc-400">{title}</p> : null}
         {command ? (
-          <pre dir="ltr" className="mt-2 whitespace-pre-wrap rounded-lg border border-white/5 bg-black/40 px-3 py-2.5 font-mono text-xs leading-relaxed text-zinc-300">
+          <pre dir="ltr" className="mt-2 whitespace-pre-wrap rounded-lg border border-white/5 bg-black/40 px-3 py-2.5 font-mono text-[length:var(--lc-text-meta)] leading-relaxed text-zinc-300">
             <code>{command}</code>
           </pre>
         ) : null}
       </div>
-      {error && <p role="alert" className="max-h-16 shrink-0 overflow-y-auto break-words text-xs text-red-300">{error}</p>}
+      {error && <p role="alert" className="max-h-16 shrink-0 overflow-y-auto break-words text-[length:var(--lc-text-meta)] text-red-300">{error}</p>}
       <ApprovalActions decisions={decisions} busyDecision={busyDecision} onResolve={onResolve}
         matchingInChatOption={matchingInChatOption} />
     </section>

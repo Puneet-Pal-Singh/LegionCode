@@ -40,7 +40,7 @@ export function WorkflowRequestRow({
         aria-label={`View details for ${label}`}
         onClick={() => setExpanded((value) => !value)}
         className={cn(
-          "flex max-w-full items-center gap-2 text-left text-zinc-500 hover:text-zinc-100",
+          "flex max-w-full items-center gap-2 text-left text-zinc-400 hover:text-zinc-100",
           className,
         )}
       >
@@ -62,7 +62,7 @@ export function WorkflowRequestRow({
         />
       </button>
       {expanded ? (
-        <div className="ml-6 space-y-2 py-1 text-sm leading-5 text-zinc-400">
+        <div className="ml-6 space-y-2 py-1 text-[length:var(--lc-text-body)] leading-5 text-zinc-400">
           {request ? <RequestDetails request={request} /> : <p>{item.text || item.detail}</p>}
           {request && !answered && request.answers.length === 0 ? (
             <p className="text-zinc-500">
@@ -79,7 +79,7 @@ export function WorkflowRequestRow({
         <div
           aria-label="Your answers"
           role="group"
-          className="ml-auto mt-3 w-fit max-w-[92%] rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-left leading-relaxed text-[var(--lc-color-text-primary)] sm:max-w-[62%]"
+          className="ml-auto mt-3 w-fit max-w-[92%] rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-left text-[length:var(--lc-text-body)] leading-relaxed text-[var(--lc-color-text-primary)] sm:max-w-[62%]"
         >
           <RequestDetails request={request} reply />
         </div>
@@ -101,7 +101,7 @@ function RequestDetails({
         const answers = request.answers.filter((answer) => answer.questionId === question.id);
         return (
           <div key={question.id}>
-            <p className={reply ? "text-sm leading-5 text-[var(--lc-color-text-secondary)]" : undefined}>
+            <p className={reply ? "text-[length:var(--lc-text-body)] leading-5 text-[var(--lc-color-text-secondary)]" : undefined}>
               {question.question}
             </p>
             {answers.map((answer, index) => (
