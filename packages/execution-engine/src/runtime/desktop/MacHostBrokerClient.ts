@@ -7,10 +7,10 @@ import type { NativeGitMetadataLayout } from "./NativeFilesystemBridge.js";
 import type { LocalTurnAttemptIdentity } from "./LocalReadOnlyTurnExecutor.js";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
 import {
-  MAC_HOST_BROKER_ABI, MAC_HOST_MAX_FRAME, MacHostBrokerError,
+  MAC_HOST_BROKER_ABI, MAC_HOST_MAX_FRAME, MAC_HOST_WORKTREE_PARENT_KEYS, MacHostBrokerError,
   decodeMacHostFrame, encodeMacHostFrame, macHostCommandDigest,
   macHostDigest, macHostNumber, macHostScopeDigest, macHostText, macHostMetadataFields, macHostMetadataDigest,
-  type MacHostFields,
+  type MacHostFields, type MacHostWorktreeParentFields,
 } from "./MacHostBrokerProtocol.js";
 
 type Reply = ReadonlyMap<string, Buffer>;
@@ -119,6 +119,15 @@ export interface MacHostCommandResource {
   onPhysicalWriterReleased(receipt: MacHostPhysicalWriterReleaseReceipt): Promise<void>;
 }
 
+type WorktreeSourceWriters = Readonly<{
+  workspaceFence: FileHandle;
+  namespaceDirectory: FileHandle;
+  commonDirectoryFd: number;
+  commonFenceFd: number;
+  metadataLayout: NativeGitMetadataLayout;
+}>;
+type WorktreeBridgePins = Readonly<{ directory: FileHandle; writers?: WorktreeSourceWriters }>;
+
 /** Original bridge lifetime. Requests are serialized and every original reply is
  * consumed. No reconnect/retry can create another command or prepared scope. */
 class Bridge {
@@ -129,9 +138,15 @@ class Bridge {
   private tail: Promise<unknown> = Promise.resolve();
   private failure: MacHostBrokerError | null = null;
   private ended = false;
-  constructor(options: MacHostBrokerOptions, root?: FileHandle, fence?: FileHandle, namespace?: FileHandle) {
+  constructor(options: MacHostBrokerOptions, root?: FileHandle, fence?: FileHandle, namespace?: FileHandle,
+    worktree?: WorktreeBridgePins) {
     const stdio: Array<"pipe" | "ignore" | number> = ["pipe", "pipe", "pipe", "ignore", "ignore"];
-    if (root && fence && namespace) stdio.push(root.fd, fence.fd, namespace.fd);
+    if (worktree && !root && !fence && !namespace) {
+      stdio.push(worktree.directory.fd);
+      if (worktree.writers) stdio.push(worktree.writers.workspaceFence.fd, worktree.writers.namespaceDirectory.fd,
+        worktree.writers.commonDirectoryFd, worktree.writers.commonFenceFd);
+    } else if (worktree) throw new MacHostBrokerError("invalid_original_authority", false);
+    else if (root && fence && namespace) stdio.push(root.fd, fence.fd, namespace.fd);
     else if (!root && !fence && namespace) stdio.push("ignore", "ignore", namespace.fd);
     else if (root || fence) throw new MacHostBrokerError("invalid_original_authority", false);
     this.process = spawn(options.bridgePath, ["--bridge", options.serviceCodeRequirement], {
@@ -192,6 +207,23 @@ class Bridge {
     /* Keep original streams/handles alive. A transport error never kills the
      * UID scope, unlocks the writer, or proves any resource closed. */
   }
+}
+
+const WORKTREE_PARENT_OBSERVATION_MS = 5_000;
+const WORKTREE_PARENT_CLOSE_MS = 1_000;
+// A timeout can release the caller's wait, never ownership of a still-live
+// original bridge. Retain its exact borrowed handle alongside that bridge.
+const unsettledWorktreeBridges = new Set<Readonly<{
+  bridge: Bridge;
+  pins: WorktreeBridgePins;
+}>>();
+
+function assertWorktreeDirectory(directory: FileHandle, fields: MacHostWorktreeParentFields, side: "source" | "parent"): void {
+  const observed = fstatSync(directory.fd, { bigint: true });
+  if (!observed.isDirectory() || observed.uid.toString() !== fields.actorUid ||
+      observed.dev.toString() !== fields[`${side}Device`] || observed.ino.toString() !== fields[`${side}Inode`] ||
+      observed.birthtimeNs.toString() !== fields[`${side}BirthtimeNs`])
+    throw new MacHostBrokerError("invalid_original_authority", false);
 }
 
 function validateOptions(options: MacHostBrokerOptions): MacHostBrokerOptions {
@@ -434,6 +466,113 @@ export class MacHostBrokerClient {
       await bridge.end();
     }
   }
+  /** One private observation per process. Only the broker joins original FDs.
+   * Trusted Main supplies the nonce. This reserves no writer, UID or ACL. */
+  async observeWorktreePair(input: {
+    readonly directory: FileHandle;
+    readonly joinNonce: string;
+    readonly fields: MacHostWorktreeParentFields;
+  } & ({ readonly side: "source"; readonly writers: WorktreeSourceWriters } | { readonly side: "parent" })): Promise<void> {
+    const { side, directory, joinNonce, fields } = input;
+    if (!/^[0-9a-f]{64}$/u.test(joinNonce) || /^0+$/u.test(joinNonce))
+      throw new MacHostBrokerError("invalid_original_authority", false);
+    assertWorktreeDirectory(directory, fields, side);
+    const { request, expected } = this.worktreeRequest(fields);
+    const joinSHA256 = createHash("sha256").update("LegionCode/observe-worktree-pair/v1\0")
+      .update(joinNonce).update("\0").update(expected).update("\0").digest("hex");
+    const exchange = { ...request, operation: "observeWorktreeWriters", side, joinNonce };
+    if (input.side === "parent") return this.observeWorktreeRequest(exchange, expected, { directory }, joinSHA256);
+    const writers = input.writers;
+    const metadata = macHostMetadataFields(writers.metadataLayout);
+    const metadataSHA256 = macHostMetadataDigest(metadata);
+    const descriptors = [writers.workspaceFence.fd, writers.namespaceDirectory.fd, writers.commonDirectoryFd, writers.commonFenceFd];
+    if (new Set([directory.fd, ...descriptors]).size !== descriptors.length + 1)
+      throw new MacHostBrokerError("invalid_original_authority", false);
+    const identity = createHash("sha256").update("LegionCode/worktree-writer-observation/v1\0")
+      .update(joinSHA256).update("\0").update(metadataSHA256).update("\0");
+    for (const [index, fd] of descriptors.entries()) {
+      const stat = fstatSync(fd, { bigint: true });
+      if ((index === 1 || index === 2 ? !stat.isDirectory() : !stat.isFile()) || stat.uid.toString() !== fields.actorUid)
+        throw new MacHostBrokerError("invalid_original_authority", false);
+      identity.update(`${stat.dev}:${stat.ino}\0`);
+    }
+    return this.observeWorktreeRequest({ ...exchange, metadataSHA256, commonDirectory: metadata.commonDirectory },
+      expected, { directory, writers }, joinSHA256, identity.digest("hex"));
+  }
+
+  private worktreeRequest(fields: MacHostWorktreeParentFields): { request: Record<string, string>; expected: string } {
+    const request: Record<string, string> = {
+      ...base("observeWorktreeParent", this.generation),
+      policy: this.options.expectedPolicySHA256, policyGeneration: this.options.expectedPolicyGeneration,
+    };
+    for (const key of MAC_HOST_WORKTREE_PARENT_KEYS) request[key] = fields[key];
+    const digest = createHash("sha256").update("LegionCode/observe-worktree-parent/v1\0");
+    for (const value of Object.values(request)) digest.update(value).update("\0");
+    return { request, expected: digest.digest("hex") };
+  }
+
+  private async observeWorktreeRequest(request: Record<string, string>, expected: string,
+    pins: WorktreeBridgePins, joinSHA256: string, writerSHA256?: string): Promise<void> {
+    const bridge = new Bridge(this.options, undefined, undefined, undefined, pins);
+    const timeout = new MacHostBrokerError("worktree_parent_observation_timeout", true);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let nativeSettled = false;
+    const original = (async () => {
+      try {
+        const reply = await bridge.request(request);
+        try {
+          if (response(reply) !== "parentIdentityObserved" || reply.size !== 7 ||
+              macHostDigest(reply, "generation") !== this.generation ||
+              macHostDigest(reply, "observationSHA256") !== expected ||
+              macHostDigest(reply, "joinSHA256") !== joinSHA256)
+            throw new MacHostBrokerError("invalid_worktree_parent_observation", true);
+          const writerIdentity = macHostDigest(reply, "writerObservationSHA256");
+          if (writerSHA256 && writerIdentity !== writerSHA256)
+            throw new MacHostBrokerError("invalid_worktree_writer_observation", true);
+          nativeSettled = true;
+        } catch (error) {
+          // An explicit signed refusal is settled. A malformed reply or lost
+          // daemon acknowledgment still leaves the duplicate loans unknown.
+          if (error instanceof MacHostBrokerError && !error.outcomeUnknown) {
+            if (reply.size !== 3 || macHostText(reply, "state", 40) !== "unavailable")
+              throw new MacHostBrokerError("invalid_worktree_parent_observation", true);
+            nativeSettled = true;
+          }
+          throw error;
+        }
+      } finally {
+        await bridge.end();
+      }
+    })();
+    try {
+      await Promise.race([original, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(timeout), WORKTREE_PARENT_OBSERVATION_MS);
+      })]);
+    } catch (error) {
+      if (error !== timeout) throw error;
+      const loan = Object.freeze({ bridge, pins });
+      unsettledWorktreeBridges.add(loan);
+      const closed = bridge.closed.then(() => {
+        unsettledWorktreeBridges.delete(loan);
+        return true;
+      });
+      // This dedicated bridge only observes directories. Closing it cannot
+      // stop a Turn, a worktree mutation, or the protected service itself.
+      try { bridge.process.kill("SIGKILL"); } catch { /* Wait for original close. */ }
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const bridgeClosed = await Promise.race([closed, new Promise<false>((resolve) => {
+          closeTimer = setTimeout(() => resolve(false), WORKTREE_PARENT_CLOSE_MS);
+        })]);
+        throw new MacHostBrokerError(timeout.reason, !bridgeClosed || !nativeSettled);
+      } finally {
+        clearTimeout(closeTimer);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Caller registers this resource with the original lease BEFORE execute(). */
   createAttempt(input: { attempt: LocalTurnAttemptIdentity; rootDirectory: FileHandle; writerLease: FileHandle; namespaceDirectory: FileHandle; metadataLayout: NativeGitMetadataLayout }): MacHostCommandAttempt {
     return new MacHostCommandAttempt(this.options, this.generation, input);
