@@ -1,5 +1,6 @@
 import type { LocalProviderPreferenceScope } from "./protocol.js";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
+import type { LocalChatImageReadParams, LocalChatImageReadResult } from "./protocol.js";
 import type { LocalTurnStartParams, LocalTurnInterruptParams, LocalThreadHistoryParams, LocalThreadHistoryResult, CheckoutListFilesResult, CheckoutReadFileResult } from "./protocol.js";
 import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOKResolveRequest } from "@repo/shared-types";
 import type { DiffContent, GitBranchMutationResult, GitPullRequestMutationResult, GitPushMutationResult, GitStatusResponse } from "@repo/shared-types";
@@ -27,6 +28,8 @@ import type {
   InterruptTurnResponse,
   GetTurnDiffRequest,
   GetTurnDiffResponse,
+  CommitTurnArtifactRequest,
+  CommitTurnArtifactResponse,
   LifecycleEvent,
   ReplayLifecycleEventsRequest,
   ReplayLifecycleEventsResponse,
@@ -59,6 +62,9 @@ export type AppServerComposition = {
   localWorkspaceFilesService?: {
     listFiles(params: LocalWorkspaceListFilesParams): Promise<LocalWorkspaceListFilesResult>;
     readFile(params: LocalWorkspaceReadFileParams): Promise<CheckoutReadFileResult>;
+  };
+  localChatMediaService?: {
+    readImage(params: LocalChatImageReadParams): Promise<LocalChatImageReadResult>;
   };
   hostedWorkspaceService?: {
     list(): Promise<HostedWorkspaceListResponse>;
@@ -154,6 +160,9 @@ export type AppServerComposition = {
   };
   localTurnArtifactReadsService?: {
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
+  };
+  localTurnArtifactCommitService?: {
+    commitTurnArtifact(request: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
   };
   hostedGitOperationsService?: {
     status(params: Extract<AppServerRequest, { method: "git/status" }>['params']): Promise<GitStatusResponse>;
@@ -478,6 +487,12 @@ async function dispatch(
       if (!composition.hostedGitOperationsService) throw new Error("unsupported");
       return composition.hostedGitOperationsService.stage(request.params);
     }
+    case "git/commitTurnArtifact": {
+      if (composition.environment !== "local" || !composition.localTurnArtifactCommitService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local Turn artifact commits are unavailable", undefined, false);
+      }
+      return composition.localTurnArtifactCommitService.commitTurnArtifact(request.params);
+    }
     case "git/commit": {
       if (!composition.hostedGitOperationsService) throw new Error("unsupported");
       return composition.hostedGitOperationsService.commit(request.params);
@@ -545,6 +560,7 @@ async function dispatch(
           localTurnExecutionAvailable: Boolean(composition.localTurnService),
           localTurnConfiguration: composition.localTurnService?.getConfigurationOptions(),
           localSavedReviewAvailable: Boolean(composition.localTurnArtifactReadsService),
+          localSavedCommitAvailable: Boolean(composition.localTurnArtifactCommitService),
         },
       );
       if (result.statusCode !== 200) throw new Error("initialize failed");
@@ -563,6 +579,12 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Grant-scoped workspace reads are unavailable");
       }
       return composition.localWorkspaceFilesService.listFiles(request.params);
+    }
+    case "media/readImage": {
+      if (composition.environment !== "local" || !composition.localChatMediaService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local conversation images are unavailable", undefined, false);
+      }
+      return composition.localChatMediaService.readImage(request.params);
     }
     case "workspace/readFile": {
       if (composition.environment !== "local" || !composition.localWorkspaceFilesService) {
