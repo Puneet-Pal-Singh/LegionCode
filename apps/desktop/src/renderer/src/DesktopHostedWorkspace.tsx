@@ -215,7 +215,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         owner: item.repository.owner, name: item.repository.name }, selectedBranch: item.workspace.lastSelectedBranch }));
     } else sessions.selectNewChat();
   });
-  const { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
+  const { pickerOwner, pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
     active, account, canOpen: Boolean(binding && !sessions.pendingCreation && !sessions.mutating), settings, setSettings,
   });
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
@@ -258,8 +258,8 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       annotationIds, browserDraft: browserDrafts.draft, moveBrowserDraft: browserDrafts.move });
   const [providerSetup, setProviderSetup] = useState<{ id: string; owner: string | null; workspace?: string }>();
   useEffect(() => {
-    if (!active || providerSetup?.owner !== accountKey) setProviderSetup(undefined);
-  }, [active, accountKey, providerSetup]);
+    if (!active || providerSetup?.owner !== pickerOwner) setProviderSetup(undefined);
+  }, [active, pickerOwner, providerSetup]);
   const connectProvider = () => setSettings("connect");
   const manageAgents = () => setSettings("agents");
   const manageModels = () => setSettings("models");
@@ -402,7 +402,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           invalidateWelcomeHandoff();
           const selected = await sessions.selectWorkspace({ repository: { owner: repo.owner.login, name: repo.name }, selectedBranch });
           closePicker();
-          if (providerSetup && providerSetup.owner === accountKey && current.current.active && current.current.accountKey === accountKey) {
+          if (providerSetup && providerSetup.owner === pickerOwner && current.current.active && current.current.accountKey === accountKey) {
             setProviderSetup({ ...providerSetup, workspace: selected.workspaceId });
             setSettings("connect");
           }
@@ -410,8 +410,8 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         }} />
     </PickerModal> : null}
     <DesktopHostedSettingsDialog open={active && settings !== null} active={active}
-      initialProviderId={providerSetup?.owner === accountKey && providerSetup?.workspace === workspaceId ? providerSetup?.id : undefined}
-      onChooseProviderProject={id => { setProviderSetup({ id, owner: accountKey }); openPicker(); }}
+      initialProviderId={providerSetup?.owner === pickerOwner && providerSetup?.workspace === workspaceId ? providerSetup?.id : undefined}
+      onChooseProviderProject={id => { setProviderSetup({ id, owner: pickerOwner }); openPicker(); }}
       onClose={() => { setProviderSetup(undefined); closeSettings(); }} provider={provider.provider} hostedAccount={account}
       client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
       initialSection={settings ?? "general"}

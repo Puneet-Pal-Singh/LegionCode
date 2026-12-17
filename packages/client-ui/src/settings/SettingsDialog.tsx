@@ -70,7 +70,7 @@ function OpenSettings({
 }: SharedSettingsDialogProps) {
   const account = useAppAccount();
   const [activeSection, setActiveSection] = useState(initialSection);
-  const [selected, setSelected] = useState<string>(initialProviderId);
+  const [selected, setSelected] = useState<string | undefined>(initialProviderId);
   const [modelSource, setModelSource] = useState<string>();
 
   function handleSectionSelect(next: SettingsSection, source?: string) {
@@ -146,6 +146,9 @@ function OpenSettings({
           ? () => { onClose(); environment.openCloud?.(); } : undefined}
         onAgents={agentSetupAvailable && agentConnections ? () => handleSectionSelect("agents") : undefined}
         onModels={id => handleSectionSelect("models", id)} />}
+      {(section === "agents" || section === "models") && provider.status === "idle" &&
+        environment?.kind === "cloud" && chooseRepository && <button type="button" className="lc-key-action"
+          onClick={() => { onClose(); chooseRepository(); }}>Choose Cloud project</button>}
       {section === "models" && <ModelSettings key={modelSource ?? "all"} provider={provider}
         initialProvider={modelSource} isVisible={isProviderVisible} scope={generalScopeDescription}
         onProviders={() => handleSectionSelect("connect")} />}
