@@ -10,6 +10,19 @@ export type ThreadSidebarDisplayStatus =
   | "paused"
   | "failed";
 
+export interface ThreadSidebarActivityRun {
+  /** The turn is the review boundary. A run ID can span multiple turns. */
+  readonly id: string;
+  readonly finishedAt?: string;
+  readonly outcome?: "completed" | "failed" | "stopped";
+  readonly needsInput?: boolean;
+}
+
+export interface ThreadSidebarActivityReview {
+  readonly turnId: string;
+  readonly settledAt: string;
+}
+
 export type ThreadSidebarWorkspaceInput = {
   readonly label: string;
   readonly placement: ThreadSidebarPlacement;
@@ -30,6 +43,8 @@ export type ThreadSidebarThreadInput = {
   readonly archivedAt: string | null;
   readonly displayStatus: ThreadSidebarDisplayStatus;
   readonly isUnread: boolean;
+  readonly activityRun?: ThreadSidebarActivityRun | undefined;
+  readonly activityReview?: ThreadSidebarActivityReview | null | undefined;
 } & (
   | {
       readonly workspaceId: WorkspaceId;
@@ -62,6 +77,8 @@ export interface ThreadSidebarItem {
   readonly pinnedAt: string | null;
   readonly archivedAt: string | null;
   readonly displayStatus: ThreadSidebarDisplayStatus;
+  readonly activityRun?: ThreadSidebarActivityRun;
+  readonly activityReview?: ThreadSidebarActivityReview | null;
   readonly isUnread: boolean;
   readonly isPinned: boolean;
   readonly isArchived: boolean;
@@ -83,6 +100,15 @@ export interface ThreadSidebarReadModel {
   readonly pinned: readonly ThreadSidebarItem[];
   readonly workspaceGroups: readonly ThreadSidebarWorkspaceGroup[];
   readonly archived: readonly ThreadSidebarItem[];
+}
+
+export function projectSidebarTerminalTurn(terminal: {
+  readonly turnId: string;
+  readonly finishedAt: string;
+  readonly outcome: NonNullable<ThreadSidebarActivityRun["outcome"]>;
+} | null | undefined): ThreadSidebarActivityRun | undefined {
+  if (!terminal) return undefined;
+  return { id: terminal.turnId, finishedAt: terminal.finishedAt, outcome: terminal.outcome };
 }
 
 /** Projects normalized Thread/workspace data for the shared client sidebar. */
@@ -122,6 +148,8 @@ export function projectThreadSidebar(
       pinnedAt: thread.pinnedAt,
       archivedAt: thread.archivedAt,
       displayStatus: thread.displayStatus,
+      ...(thread.activityRun ? { activityRun: thread.activityRun } : {}),
+      ...(thread.activityReview !== undefined ? { activityReview: thread.activityReview } : {}),
       isUnread: thread.isUnread,
       isPinned: thread.pinnedAt !== null,
       isArchived: thread.archivedAt !== null,

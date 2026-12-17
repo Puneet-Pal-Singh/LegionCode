@@ -339,8 +339,11 @@ export {
   type ToolActivitySegment,
 } from "./workflow/tool-activity-grouping.js";
 export {
+  projectSidebarTerminalTurn,
   projectThreadSidebar,
   type ProjectThreadSidebarInput,
+  type ThreadSidebarActivityReview,
+  type ThreadSidebarActivityRun,
   type ThreadSidebarDisplayStatus,
   type ThreadSidebarItem,
   type ThreadSidebarPlacement,
