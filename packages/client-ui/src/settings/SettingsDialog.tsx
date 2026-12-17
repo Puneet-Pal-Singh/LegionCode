@@ -360,10 +360,7 @@ export function SharedSettingsDialog({
               {activeSection === "archived" ? archivedContent : null}
 
               {(activeSection === "connect" || activeSection === "models") && (
-                <SavedProviderAccess
-                  access={provider.savedProviderAccess}
-                  legacyImport={provider.legacyCredentialImport}
-                />
+                <SavedProviderAccess access={provider.savedProviderAccess} />
               )}
 
               {activeSection === "connect" ? (
