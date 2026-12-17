@@ -5,6 +5,7 @@ import { isAbsolute } from "node:path";
 import {
   pinHarnessExecutable,
   type HarnessDriver,
+  type HarnessHost,
   type HarnessLiveSession,
 } from "@repo/harness-core/server";
 import {
@@ -32,36 +33,48 @@ import {
 } from "./CodexEventMapper.js";
 import { codexQuestion } from "./CodexQuestionMapper.js";
 import { codexPermission } from "./CodexPermissionMapper.js";
-import { CodexAuthentication } from "./CodexAuthentication.js";
+import {
+  CodexAuthentication,
+  type CodexSelectedApiKeyLease,
+} from "./CodexAuthentication.js";
+
+type CodexOpen = Parameters<HarnessDriver["open"]>[0];
+type CodexDriverOptions = {
+  experimentalQuestions?: boolean;
+  modelProvider?: string;
+  policy?: Readonly<{ id: string; revision: string }>;
+  accountBinding?: Readonly<{
+    instanceId: string;
+    connectionId: string;
+    authOwnerGeneration: number;
+    identityFingerprint: string;
+  }>;
+  apiKeyCustody?: Readonly<{
+    acquire(input: {
+      readonly command: CodexOpen["command"];
+      readonly processGeneration: string;
+      readonly signal: AbortSignal;
+    }): Promise<CodexSelectedApiKeyLease>;
+    /** Prove the exact native PID and private pipe/memory, isolated credentials
+     * and direct OpenAI route before this server can receive a provider key. */
+    assertProtectedServer(input: {
+      readonly command: CodexOpen["command"];
+      readonly host: HarnessHost;
+      readonly nativePid: number;
+      readonly signal: AbortSignal;
+    }): Promise<void>;
+  }>;
+};
 
 /** Concrete native loop driver; the shared host owns launch policy, delivery journal and process cleanup. */
 export class CodexDriver implements HarnessDriver {
   readonly kind = "codex" as const;
-  private readonly options: Readonly<{
-    experimentalQuestions?: boolean;
-    modelProvider?: string;
-    policy?: Readonly<{ id: string; revision: string }>;
-    accountBinding?: Readonly<{
-      instanceId: string;
-      connectionId: string;
-      authOwnerGeneration: number;
-      identityFingerprint: string;
-    }>;
-  }>;
+  private readonly options: Readonly<CodexDriverOptions>;
   constructor(
     private readonly executable: string,
-    options: {
-      experimentalQuestions?: boolean;
-      modelProvider?: string;
-      policy?: Readonly<{ id: string; revision: string }>;
-      accountBinding?: Readonly<{
-        instanceId: string;
-        connectionId: string;
-        authOwnerGeneration: number;
-        identityFingerprint: string;
-      }>;
-    } = {},
+    options: CodexDriverOptions = {},
   ) {
+    const { apiKeyCustody } = options;
     this.options = Object.freeze({
       ...options,
       ...(options.accountBinding
@@ -70,12 +83,19 @@ export class CodexDriver implements HarnessDriver {
       ...(options.policy
         ? { policy: Object.freeze({ ...options.policy }) }
         : {}),
+      ...(apiKeyCustody
+        ? {
+            apiKeyCustody: Object.freeze({
+              acquire: apiKeyCustody.acquire.bind(apiKeyCustody),
+              assertProtectedServer:
+                apiKeyCustody.assertProtectedServer.bind(apiKeyCustody),
+            }),
+          }
+        : {}),
     });
   }
 
-  async open(
-    input: Parameters<HarnessDriver["open"]>[0],
-  ): Promise<HarnessLiveSession> {
+  async open(input: CodexOpen): Promise<HarnessLiveSession> {
     const { command, host, signal, observe } = input;
     const { selection } = command;
     const settleProtectedProcess = host.settleProtectedProcess?.bind(host);
@@ -116,12 +136,34 @@ export class CodexDriver implements HarnessDriver {
       selection.billingSource !== "subscription"
     )
       throw new Error("Codex selected payer route is unsupported");
+    const apiKeyCustody =
+      selection.billingSource === "api_key" ? this.options.apiKeyCustody : null;
+    let keyLease: CodexSelectedApiKeyLease | null = null;
+    if (selection.billingSource === "api_key") {
+      if (
+        typeof apiKeyCustody?.acquire !== "function" ||
+        typeof apiKeyCustody.assertProtectedServer !== "function"
+      )
+        throw new Error("Codex selected API-key authority unavailable");
+      try {
+        keyLease = await apiKeyCustody.acquire({
+          command,
+          processGeneration: host.processGeneration,
+          signal,
+        });
+      } catch {
+        throw new Error("Codex selected API-key authority unavailable");
+      }
+    }
     const authentication = new CodexAuthentication(
       selection.billingSource,
       this.options.accountBinding.identityFingerprint,
       host.environment,
       this.options.modelProvider ?? "openai",
+      selection,
+      keyLease,
     );
+    await authentication.authorize(signal);
     let binary: Awaited<ReturnType<typeof pinHarnessExecutable>>;
     try {
       binary = await pinHarnessExecutable(
@@ -155,6 +197,7 @@ export class CodexDriver implements HarnessDriver {
     let pendingBytes = 0;
     let pendingCount = 0;
     let queue = Promise.resolve();
+    let steering = Promise.resolve();
     let resolveTurn!: (id: string) => void;
     let rejectTurn!: (error: Error) => void;
     const turnReady = new Promise<string>((resolve, reject) => {
@@ -191,6 +234,34 @@ export class CodexDriver implements HarnessDriver {
       void host
         .terminateProcesses({ graceMs: 100, killWaitMs: 1000 })
         .catch(() => undefined);
+    };
+    const authorizeEffect = async (effectSignal: AbortSignal = signal) => {
+      const combined = AbortSignal.any([signal, effectSignal, stopRequest.signal]);
+      const assertOpen = () => {
+        if (
+          stopped ||
+          stopRequest.signal.aborted ||
+          host.mutationsFenced ||
+          combined.aborted
+        )
+          throw new Error("Codex dispatch fenced");
+      };
+      assertOpen();
+      try {
+        const check = await authentication.authorize(combined);
+        return () => {
+          assertOpen();
+          try {
+            check();
+          } catch {
+            fail();
+            throw new Error("Codex selected custody unavailable");
+          }
+        };
+      } catch {
+        if (!stopRequest.signal.aborted && !host.mutationsFenced) fail();
+        throw new Error("Codex selected custody unavailable");
+      }
     };
     // Register cancellation before initialize/open RPC, not after prompt delivery.
     signal.addEventListener("abort", fail, { once: true });
@@ -586,7 +657,22 @@ export class CodexDriver implements HarnessDriver {
         throw new Error("Codex instance home mismatch");
       assertHostDispatch();
       transport.notify("initialized");
-      await authentication.establish(transport);
+      if (apiKeyCustody) {
+        const nativePid = child.nativePid;
+        if (
+          nativePid === undefined ||
+          !Number.isSafeInteger(nativePid) ||
+          nativePid <= 0
+        )
+          throw new Error("Codex protected server identity unavailable");
+        await apiKeyCustody.assertProtectedServer({
+          command,
+          host,
+          nativePid,
+          signal,
+        });
+      }
+      await authentication.establish(transport, await authorizeEffect());
       initialSubscriptionRead = selection.billingSource === "subscription";
       try {
         await verifyPayer();
@@ -612,7 +698,7 @@ export class CodexDriver implements HarnessDriver {
         approvalPolicy: "untrusted" as const,
         approvalsReviewer: "user" as const,
       };
-      assertHostDispatch();
+      (await authorizeEffect())();
       const threadId = command.resumeSession
         ? await native.resume({
             ...common,
@@ -756,9 +842,7 @@ export class CodexDriver implements HarnessDriver {
           execution.signal.addEventListener("abort", fail, { once: true });
           try {
             await verifyPayer();
-            if (stopped || execution.signal.aborted)
-              throw new Error("Codex payer binding fenced");
-            assertHostDispatch();
+            (await authorizeEffect(execution.signal))();
             startIssued = true;
             externalTurnId = await native.start({
               threadId,
@@ -846,19 +930,29 @@ export class CodexDriver implements HarnessDriver {
               if (!stopped && !terminal) await native.interrupt();
               return { accepted: true };
             }
-            assertHostDispatch();
-            if (!externalTurnId || (terminal && control.kind === "steer"))
-              throw new Error("Codex turn unavailable");
             if (control.kind === "steer") {
-              await native.steer({
-                threadId,
-                expectedTurnId: control.expectedExternalTurnId,
-                clientUserMessageId: control.accepted.inputId,
-                input: [
-                  { type: "text", text: control.text, text_elements: [] },
-                ],
+              // Custody checks may resolve out of order. Preserve the order in
+              // which steers reach this session, without putting Stop in this lane.
+              const steered = steering.then(async () => {
+                (await authorizeEffect())();
+                if (!externalTurnId || terminal)
+                  throw new Error("Codex turn unavailable");
+                await native.steer({
+                  threadId,
+                  expectedTurnId: control.expectedExternalTurnId,
+                  clientUserMessageId: control.accepted.inputId,
+                  input: [
+                    { type: "text", text: control.text, text_elements: [] },
+                  ],
+                });
               });
-            } else if (control.kind === "user_input_reply") {
+              steering = steered.catch(() => undefined);
+              await steered;
+              return { accepted: true };
+            }
+            (await authorizeEffect())();
+            if (!externalTurnId) throw new Error("Codex turn unavailable");
+            if (control.kind === "user_input_reply") {
               const handle = pendingQuestions.get(
                 control.reply.replyTo.requestId,
               );
