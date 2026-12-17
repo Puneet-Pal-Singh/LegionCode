@@ -1452,7 +1452,7 @@ export class RunEngineRequestHandler {
           throw new DOMException("Run cancelled before Native checkout reservation", "AbortError");
         };
         const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, nativeCredentials,
-          receipt => { preparationCleanup = receipt; }, assertCanStartCheckout);
+          receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal);
         const taskCheckoutLifecycle = resources.checkoutLifecycle;
         const editArtifactCoordinator = resources.artifacts;
         let titleOperation: Promise<unknown> | undefined;

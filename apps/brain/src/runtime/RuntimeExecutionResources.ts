@@ -5,7 +5,7 @@ import type {
   RuntimeKernelNativeRunnerInput,
 } from "@legioncode/execution-engine/runtime";
 import {
-  userIdFromExternalId,
+  RunIdSchema,
   workspaceIdFromExternalId,
 } from "@repo/platform-protocol";
 import type { Env } from "../types/ai";
@@ -13,10 +13,9 @@ import { parseNativeProviderBindingForAdmission } from "@repo/persistence";
 import type { NativeProviderCredentialContext } from "../services/providers/NativeProviderCredentialResolver";
 import { DomainError } from "../domain/errors";
 import { withTranscriptRepository } from "../services/sessions/TranscriptPersistenceFactory";
-import { createEditArtifactCoordinator } from "../services/edit-artifacts/EditArtifactCaptureService";
-import { SecureGitArtifactClient } from "../services/edit-artifacts/SecureGitArtifactClient";
+import type { createEditArtifactCoordinator } from "../services/edit-artifacts/EditArtifactCaptureService";
 import { CanonicalRuntimeTurnArtifactPort } from "../services/edit-artifacts/CanonicalRuntimeTurnArtifactPort";
-import { SecureRuntimeGitSnapshotPort } from "../services/edit-artifacts/SecureRuntimeGitSnapshotPort";
+import { SecureNativeRuntimeGitSnapshotPort } from "../services/edit-artifacts/SecureRuntimeGitSnapshotPort";
 import { BrainApprovalGrantReader } from "../services/lifecycle/BrainApprovalGrantReader";
 import { ProductionHookOrchestrator } from "../services/hooks/ProductionHookOrchestrator";
 import { buildRuntimeDependencies } from "./factories/ExecutionGatewayFactory";
@@ -46,12 +45,13 @@ export async function prepareRuntimeExecutionResources(
   nativeCredentials?: NativeProviderCredentialContext,
   failureCleanup?: (receipt: NativePreparationCleanupReceipt) => void,
   assertCanStartCheckout?: () => void,
+  attemptSignal?: AbortSignal,
 ): Promise<RuntimeExecutionResources> {
   let exposurePossible = false;
   try {
     return await prepareOwnedRuntimeResources(ctx, env, payload, nativeCredentials, {
       expose: () => { exposurePossible = true; }, closed: receipt => failureCleanup?.(receipt),
-    }, assertCanStartCheckout);
+    }, assertCanStartCheckout, attemptSignal);
   } catch (error) {
     if (!exposurePossible) failureCleanup?.({ kind: "no_exposure" });
     throw error;
@@ -63,6 +63,7 @@ async function prepareOwnedRuntimeResources(
   nativeCredentials: NativeProviderCredentialContext | undefined,
   ownership: { expose(): void; closed(receipt: NativePreparationCleanupReceipt): void },
   assertCanStartCheckout?: () => void,
+  attemptSignal?: AbortSignal,
 ): Promise<RuntimeExecutionResources> {
   const { identity, userId, workspaceId, sessionId, runId } = payload;
   if (!identity || !userId || !workspaceId)
@@ -103,7 +104,7 @@ async function prepareOwnedRuntimeResources(
       payload.correlationId,
     );
   }
-  const selected = payload.input.repositoryContext;
+  const selected = payload.input.repositoryContext && Object.freeze({ ...payload.input.repositoryContext });
   if (session.repository === null) {
     if (selected || payload.resumeSnapshotRef)
       throw new DomainError(
@@ -184,17 +185,15 @@ async function prepareOwnedRuntimeResources(
       });
     },
   });
+  const checkoutScope = Object.freeze({
+    workspaceId: identity.workspaceId,
+    threadId: identity.threadId,
+    turnId: identity.turnId,
+    runAttemptId: identity.runAttemptId,
+  });
   let checkout;
   try {
-    checkout = await orchestrator.claimForExecution(
-      {
-        workspaceId: identity.workspaceId,
-        threadId: identity.threadId,
-        turnId: identity.turnId,
-        runAttemptId: identity.runAttemptId,
-      },
-      payload.correlationId,
-    );
+    checkout = await orchestrator.claimForExecution(checkoutScope, payload.correlationId);
   } catch (error) {
     await issued.executionSession.release();
     // The claim response may have been lost after activation; without a
@@ -217,17 +216,6 @@ async function prepareOwnedRuntimeResources(
       issuedTaskCheckout: claimedCheckout,
       nativeProviderCredentials: nativeCredentials,
     });
-    const artifacts = createEditArtifactCoordinator({
-      env,
-      userId,
-      workspaceId,
-      identity,
-      runId,
-      sessionId,
-      repositoryContext: selected,
-      workspaceScope: issued.workspaceScope,
-      executionSession: issued.executionSession,
-    });
     const repoOwner = selected.owner.toLowerCase();
     const repoName = selected.repo.toLowerCase();
     const artifactScope = Object.freeze({
@@ -242,34 +230,66 @@ async function prepareOwnedRuntimeResources(
       repoName,
       repoUrl: `https://github.com/${repoOwner}/${repoName}`,
     });
-    const artifactBucket = env.EDIT_ARTIFACTS;
-    const gitSnapshots = new SecureRuntimeGitSnapshotPort(
-      new SecureGitArtifactClient(
-        env,
-        sessionId,
-        runId,
-        issued.workspaceScope,
-        issued.executionSession,
-      ),
-      artifactBucket
-        ? {
-            bucket: artifactBucket,
-            userId: userIdFromExternalId(userId),
-            workspaceId: workspaceIdFromExternalId(workspaceId),
-            threadId: identity.threadId,
-            sourceRunId: runId,
-            sourceTurnId: identity.turnId,
-            sourceRunAttemptId: identity.runAttemptId,
-            baseSnapshotId: issued.checkout.snapshotId,
-            baseCommitSha: issued.authorizedCommitId,
-          }
-        : undefined,
-    );
+    const buildCheckoutIntent = Object.freeze({
+      version: 1 as const,
+      checkoutId: checkout.checkoutId,
+      snapshotId: checkout.snapshotId,
+      repositoryUrl: artifactScope.repoUrl,
+      authorizedCommitId: issued.authorizedCommitId,
+      authorizedTreeId: checkout.startTreeId,
+      workingBranch: checkout.workingBranch,
+      root: checkout.filesystemRoot,
+    });
+    const gitSnapshots = new SecureNativeRuntimeGitSnapshotPort({
+      runId: RunIdSchema.parse(runId),
+      turnId: identity.turnId,
+      filesystemRoot: checkout.filesystemRoot,
+    }, async () => {
+      const executionSession = claimedCheckout.executionSession;
+      if (!executionSession.bindNativeCheckoutSnapshots)
+        throw new Error("NATIVE_SNAPSHOT_ORIGINAL_UNAVAILABLE");
+      return await executionSession.bindNativeCheckoutSnapshots(buildCheckoutIntent);
+    }, attemptSignal);
     return {
       agent: dependencies.agent,
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
         ...dependencies.runEngineDeps,
+        workspaceBootstrapper: {
+          async bootstrap({ runId: requestedRunId, repositoryContext }) {
+            if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||
+              repositoryContext.repo?.toLowerCase() !== repoName || repositoryContext.branch !== selected.branch ||
+              repositoryContext.baseUrl !== selected.baseUrl) return { status: "invalid-context" };
+            assertCanStartCheckout?.();
+            const expectedCheckout = claimedCheckout.checkout;
+            const executionSession = claimedCheckout.executionSession;
+            const unavailable = {
+              status: "sync-failed" as const,
+              message: "The original Native workspace could not be verified for this build.",
+            };
+            if (!executionSession.verifyNativeCheckoutBuildBase || expectedCheckout.status !== "active") return unavailable;
+            try {
+              const original = await executionSession.verifyNativeCheckoutBuildBase(buildCheckoutIntent);
+              const current = await orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
+              const leaseExpiry = (original.lease as { expiresAt?: unknown }).expiresAt;
+              const now = Date.now();
+              if (original.expiresAt <= now || typeof leaseExpiry !== "number" || leaseExpiry <= now ||
+                original.sessionId !== expectedCheckout.secureSessionId || original.lease.leaseId !== expectedCheckout.leaseId ||
+                original.lease.sandboxId !== expectedCheckout.sandboxId || original.lease.generation !== expectedCheckout.generation ||
+                current.checkoutId !== expectedCheckout.checkoutId || current.snapshotId !== expectedCheckout.snapshotId ||
+                current.secureSessionId !== expectedCheckout.secureSessionId || current.leaseId !== expectedCheckout.leaseId ||
+                current.sandboxId !== expectedCheckout.sandboxId || current.generation !== expectedCheckout.generation ||
+                current.filesystemRoot !== expectedCheckout.filesystemRoot || current.gitDir !== expectedCheckout.gitDir ||
+                current.indexFile !== expectedCheckout.indexFile || current.workingBranch !== expectedCheckout.workingBranch ||
+                current.startTreeId !== expectedCheckout.startTreeId) return unavailable;
+            } catch {
+              return unavailable;
+            } finally {
+              assertCanStartCheckout?.();
+            }
+            return { status: "ready" };
+          },
+        },
         approvalGrants: new BrainApprovalGrantReader(env),
         gitSnapshots,
         createTurnArtifactPort: ({ run, turnId, runAttemptId }) => {
@@ -284,11 +304,9 @@ async function prepareOwnedRuntimeResources(
           return new CanonicalRuntimeTurnArtifactPort(env, { ...artifactScope, run });
         },
         prepareMutationCapture: async () => {
-          await issued.restoreWorkspaceProgress?.();
-          await artifacts.prepare();
-        },
-        runEventListener: (event) => {
-          artifacts.handleEvent(event);
+          if (issued.restoreWorkspaceProgress)
+            throw new DomainError("RESUME_WORKSPACE_RESTORE_FAILED",
+              "Saved workspace progress cannot be restored into this Native checkout.", 503, false, payload.correlationId);
         },
       },
       workspace: {
@@ -297,7 +315,6 @@ async function prepareOwnedRuntimeResources(
         startTreeId: checkout.startTreeId,
         artifactNamespace: `task-checkouts/${checkout.checkoutId}`,
       },
-      artifacts,
       checkoutLifecycle,
       checkoutId: checkout.checkoutId,
       hooks: new ProductionHookOrchestrator(env, {
