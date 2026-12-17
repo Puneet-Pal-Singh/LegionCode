@@ -53,6 +53,7 @@ const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
   async (providerId, signal) => credentialVault?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
   {
+    listHarnessConnectionMetadata: async (signal) => credentialVault?.listHarnessConnectionMetadata(signal) ?? null,
     captureRuntimeCredentialReference: async (providerId, signal) => credentialVault?.captureRuntimeCredentialReference(providerId, signal) ?? null,
     acquireRuntimeCredential: async (reference, signal) => credentialVault?.acquireRuntimeCredentialLease(reference, signal) ?? null,
   },
