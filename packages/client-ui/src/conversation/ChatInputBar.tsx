@@ -6,7 +6,7 @@ import {
   Folder,
   FileCode2,
   Info,
-  ListTodo,
+  Paperclip,
   TerminalSquare,
 } from "lucide-react";
 import {
@@ -58,6 +58,7 @@ export interface ChatInputBarProps {
   /** New-chat welcome controls, rendered below the input surface. */
   workspaceBar?: ReactNode;
   imageDraft?: ChatImageAttachmentDraftBinding;
+  renderAttachmentError?: (message: string) => ReactNode;
   composerPreferences?: ComposerPreferences;
   isHidden?: boolean;
   /** False only when this entire host view is inactive, not while an approval is shown. */
@@ -92,7 +93,7 @@ export interface ChatInputBarProps {
   placeholder?: string;
   sessionId: string;
   mode?: RunMode;
-  compactPlanMode?: boolean;
+  attachmentControl?: "menu" | "button";
   availableModes?: readonly RunMode[];
   onModeChange?: (mode: RunMode) => void;
   repoTree?: Array<{ path: string; type: string; sha?: string }>;
@@ -135,7 +136,7 @@ function ChatInputBarView({
   providerNotice,
   providerQuota,
   providerDialog,
-  showContextWindowUsage = true,
+  showContextWindowUsage = false,
   input,
   onChange,
   onSubmit,
@@ -146,6 +147,7 @@ function ChatInputBarView({
   viewActive = true,
   submissionUnavailableReason,
   showSubmissionUnavailableNotice = true,
+  renderAttachmentError,
   attachmentsAvailable = true,
   attachmentsUnavailableReason,
   reviewComments = [],
@@ -157,7 +159,7 @@ function ChatInputBarView({
   placeholder,
   sessionId,
   mode = DEFAULT_RUN_MODE,
-  compactPlanMode = false,
+  attachmentControl = "menu",
   onModeChange,
   availableModes,
   repoTree = [],
@@ -225,9 +227,10 @@ function ChatInputBarView({
   const isPlanMode = mode === "plan";
   const canSwitchToBuild = Boolean(onModeChange) &&
     (!availableModes || availableModes.includes("build"));
-  const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
-  const effectivePlaceholder =
-    placeholder ?? (isPlanMode && !compactPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
+  const effectivePlaceholder = placeholder ?? (isPlanMode ? PLAN_PLACEHOLDER : BUILD_PLACEHOLDER);
+  const attachmentLabel = attachmentsAvailable
+    ? "Attach images"
+    : attachmentsUnavailableReason ?? "Image attachments are unavailable.";
   const suggestionEntries = useMemo(
     () =>
       repoTree.map((entry) => ({
@@ -691,6 +694,7 @@ function ChatInputBarView({
           }}
           className={`
             ui-control-surface composer-surface relative p-3
+            ${layout === "hero" ? "lc-composer-welcome-surface" : ""}
             transition-all duration-200
             ${isFocused ? "composer-surface-focused shadow-lg shadow-black/20" : ""}
             ${imageDraft.isDraggingImages ? "ring-1 ring-cyan-400/70" : ""}
@@ -703,6 +707,7 @@ function ChatInputBarView({
             multiple
             accept={CHAT_IMAGE_MIME_TYPES.join(",")}
             className="sr-only"
+            tabIndex={attachmentControl === "button" ? -1 : undefined}
             aria-label="Choose images to attach"
             onChange={(event) => {
               const files = event.currentTarget.files;
@@ -823,7 +828,7 @@ function ChatInputBarView({
             </details>
           ) : null}
 
-          {isPlanMode && !compactPlanMode ? (
+          {isPlanMode ? (
             <div className="mt-3 rounded-xl border border-cyan-900/60 bg-cyan-950/20 px-3 py-2 text-xs text-cyan-100">
               <div className="font-semibold uppercase tracking-[0.18em] text-cyan-300">
                 Plan Mode
@@ -852,7 +857,8 @@ function ChatInputBarView({
             </div>
           ) : null}
 
-          {imageDraft.error ? (
+          {imageDraft.error && renderAttachmentError ? renderAttachmentError(imageDraft.error) : null}
+          {imageDraft.error && !renderAttachmentError ? (
             <div className="ui-control-surface mt-3 px-3 py-2 text-xs text-amber-100">
               {imageDraft.error}
             </div>
@@ -865,7 +871,18 @@ function ChatInputBarView({
           ) : null}
           {providerNotice}
           <ChatComposerToolbar
-            addControl={
+            addControl={attachmentControl === "button" ? (
+              <button
+                type="button"
+                aria-label="Attach images"
+                title={attachmentLabel}
+                disabled={isComposerActiveRun || isHidden || !attachmentsAvailable}
+                onClick={() => imageInputRef.current?.click()}
+                className="grid size-8 place-items-center text-zinc-400 transition-colors hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Paperclip size={16} aria-hidden="true" />
+              </button>
+            ) : (
               <ChatComposerPlusMenu
                 mode={mode}
                 availableModes={availableModes}
@@ -875,7 +892,7 @@ function ChatInputBarView({
                 onAttachImages={() => { if (attachmentsAvailable) imageInputRef.current?.click(); }}
                 onAddRepositoryContext={insertMentionTrigger}
               />
-            }
+            )}
             modelPicker={renderModelPicker?.(() =>
               showSwitchWarning(IDLE_SWITCH_WARNING),
             )}
@@ -889,26 +906,10 @@ function ChatInputBarView({
                 disabled={isComposerActiveRun || isHidden}
               />
             }
-            planControl={isPlanMode && compactPlanMode ? (
-              <button
-                type="button"
-                disabled={planControlDisabled}
-                onClick={() => {
-                  handleModeChange("build");
-                  textareaRef.current?.focus();
-                }}
-                title={planControlDisabled ? "Plan mode" : "Switch to Build"}
-                aria-label={planControlDisabled ? "Plan mode active" : "Plan mode active. Switch to Build"}
-                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-zinc-300 transition-colors enabled:hover:bg-zinc-800/70 enabled:hover:text-zinc-100 disabled:cursor-default"
-              >
-                <ListTodo size={14} aria-hidden="true" />
-                Plan
-              </button>
-            ) : undefined}
             providerQuota={providerQuota}
             actions={
               <>
-                {showContextWindowUsage ? (
+                {layout === "docked" && showContextWindowUsage ? (
                   <ChatComposerContextControl
                     budget={contextBudget}
                     usage={usage}
@@ -937,7 +938,7 @@ function ChatInputBarView({
             }
           />
         </div>
-        {!isHidden && layout === "hero" && workspaceBar ? <div className="mt-2 min-w-0">{workspaceBar}</div> : null}
+        {!isHidden && layout === "hero" && workspaceBar ? <div className="lc-composer-workspace-row mt-2 min-w-0">{workspaceBar}</div> : null}
       </form>
       {providerDialog}
     </>
