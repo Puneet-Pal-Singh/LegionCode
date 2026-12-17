@@ -12,6 +12,7 @@ import type { DesktopCodexRuntimePreparation } from "../shared/desktop-api";
 const runFile = promisify(execFile);
 const archiveByteLimit = 256 * 1024 * 1024;
 const pin = codexRuntime.platforms["darwin-arm64"];
+const runtimeSlot = `${codexRuntime.version}-darwin-arm64`;
 const executableMembers = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"] as const;
 const requiredMembers = [...executableMembers, "codex-package.json"];
 const packageMembers = [
@@ -25,29 +26,19 @@ export async function prepareLocalCodexRuntime(
   userData: string,
   signal: AbortSignal,
 ): Promise<DesktopCodexRuntimePreparation> {
-  if (process.platform !== "darwin" || process.arch !== "arm64")
+  if (!supportsLocalCodexRuntime())
     return { state: "unsupported" };
 
   const architecturePath = pin.relativeExecutablePath.split("/").slice(0, 2).join("/");
   const archiveRoot = `package/${architecturePath}`;
   let staging: string | undefined;
   try {
-    const directory = join(await realpath(userData), "codex-runtimes");
+    const directory = await runtimeDirectory(userData);
     await mkdir(directory, { mode: 0o700, recursive: true });
-    const metadata = await lstat(directory);
-    if (!metadata.isDirectory() || metadata.uid !== process.getuid?.() || (metadata.mode & 0o077) !== 0)
-      return { state: "unavailable" };
-    const destination = join(directory, `${codexRuntime.version}-darwin-arm64`);
-    const existing = await lstat(destination).catch((error: unknown) => {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (existing) {
-      if (!existing.isDirectory() || (existing.mode & 0o077) !== 0)
-        return { state: "unavailable" };
-      await verifyRuntime(destination, signal);
+    if (await findPreparedRuntime(directory, signal)) {
       return { state: "already_present", version: codexRuntime.version };
     }
+    const destination = join(directory, runtimeSlot);
 
     staging = await mkdtemp(join(directory, ".prepare-"));
     const archive = join(staging, "runtime.tgz");
@@ -85,6 +76,40 @@ export async function prepareLocalCodexRuntime(
   } finally {
     if (staging) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+export function supportsLocalCodexRuntime(): boolean {
+  return process.platform === "darwin" && process.arch === "arm64";
+}
+
+/** The same published slot and integrity check used by preparation. */
+export async function findPreparedLocalCodexExecutable(
+  userData: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  return findPreparedRuntime(await runtimeDirectory(userData), signal);
+}
+
+async function runtimeDirectory(userData: string): Promise<string> {
+  return join(await realpath(userData), "codex-runtimes");
+}
+
+async function findPreparedRuntime(directory: string, signal: AbortSignal): Promise<string | null> {
+  const root = join(directory, runtimeSlot);
+  try {
+    await requirePrivateDirectory(directory);
+    await requirePrivateDirectory(root);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
+  }
+  return verifyRuntime(root, signal);
+}
+
+async function requirePrivateDirectory(path: string): Promise<void> {
+  const metadata = await lstat(path);
+  if (!metadata.isDirectory() || metadata.uid !== process.getuid?.() || (metadata.mode & 0o7077) !== 0)
+    throw new Error("Unexpected private Codex runtime directory");
 }
 
 async function runTar(args: string[], options: ExecFileOptionsWithStringEncoding) {
@@ -188,7 +213,7 @@ async function requireDirectory(path: string): Promise<void> {
     throw new Error("Unexpected Codex package directory");
 }
 
-async function verifyRuntime(root: string, signal: AbortSignal): Promise<void> {
+async function verifyRuntime(root: string, signal: AbortSignal): Promise<string> {
   await requireDirectory(root);
   await requireDirectory(join(root, "bin"));
   await requireDirectory(join(root, "codex-path"));
@@ -203,6 +228,8 @@ async function verifyRuntime(root: string, signal: AbortSignal): Promise<void> {
   if ((await lstat(binary)).size !== pin.binarySize || (await digest(binary, signal)) !== pin.binarySha256) {
     throw new Error("Codex executable integrity mismatch");
   }
+  signal.throwIfAborted();
+  return binary;
 }
 
 async function digest(path: string, signal: AbortSignal): Promise<string> {

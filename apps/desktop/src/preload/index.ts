@@ -18,7 +18,9 @@ import {
   HOSTED_AGENTS_OPEN_CHANNEL,
   HostedAgentsOpenResultSchema,
   CODEX_RUNTIME_PREPARE_CHANNEL,
+  CODEX_RUNTIME_STATUS_CHANNEL,
   DesktopCodexRuntimePreparationSchema,
+  DesktopCodexRuntimeStatusSchema,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
   DesktopCredentialResultSchema,
@@ -83,6 +85,9 @@ const desktopApi: DesktopApi = {
   },
   prepareCodexRuntime: async () => DesktopCodexRuntimePreparationSchema.parse(
     await ipcRenderer.invoke(CODEX_RUNTIME_PREPARE_CHANNEL),
+  ),
+  getCodexRuntimeStatus: async () => DesktopCodexRuntimeStatusSchema.parse(
+    await ipcRenderer.invoke(CODEX_RUNTIME_STATUS_CHANNEL),
   ),
   credential: async (command) => {
     const parsedCommand = DesktopCredentialCommandSchema.parse(command);

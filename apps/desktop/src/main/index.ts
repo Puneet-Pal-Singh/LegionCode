@@ -21,6 +21,7 @@ import {
   WORKSPACE_PICK_CHANNEL,
   HOSTED_AGENTS_OPEN_CHANNEL,
   CODEX_RUNTIME_PREPARE_CHANNEL,
+  CODEX_RUNTIME_STATUS_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
 } from "../shared/desktop-api";
@@ -29,7 +30,7 @@ import { HostedAgentsWindow } from "./hosted-agents-window";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
 import { prepareLocalCodexRuntime } from "./local-codex-runtime";
-import { readLocalCodexSignIn } from "./local-codex-sign-in";
+import { readLocalCodexRuntimeStatus } from "./local-codex-runtime-status";
 import {
   assertTrustedDesktopFrame as assertTrustedFrameFacts,
   resolveDesktopAppServerRequest,
@@ -42,7 +43,6 @@ const preloadPath = fileURLToPath(
 const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
-let codexSignInRead: ReturnType<typeof readLocalCodexSignIn> | null = null;
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
   async (providerId, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
@@ -62,6 +62,10 @@ let environmentGeneration = 0;
 let codexPreparation: {
   controller: AbortController;
   result: ReturnType<typeof prepareLocalCodexRuntime>;
+} | null = null;
+let codexRuntimeStatus: {
+  controller: AbortController;
+  result: ReturnType<typeof readLocalCodexRuntimeStatus>;
 } | null = null;
 
 async function providerRequestHeaders(
@@ -156,21 +160,26 @@ handleNativeInvoke(CODEX_RUNTIME_PREPARE_CHANNEL, async (event) => {
   assertTrustedDesktopFrame(event);
   return prepared;
 });
-handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
+handleNativeInvoke(CODEX_RUNTIME_STATUS_CHANNEL, async (event) => {
+  if (shutdownPromise || isQuitting) throw new Error("Desktop is closing");
+  if (!codexRuntimeStatus) {
+    const controller = new AbortController();
+    const result = readLocalCodexRuntimeStatus({
+      home: app.getPath("home"),
+      userData: app.getPath("userData"),
+      clientVersion: app.getVersion(),
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
+    }).finally(() => { codexRuntimeStatus = null; });
+    codexRuntimeStatus = { controller, result };
+  }
+  const status = await codexRuntimeStatus.result;
+  assertTrustedDesktopFrame(event);
+  return status;
+});
+handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (_event, value) => {
   const parsedCommand = DesktopCredentialCommandSchema.safeParse(value);
   if (!parsedCommand.success) throw new Error("Provider credential request was rejected");
   const command = parsedCommand.data;
-  if (command.operation === "codex-sign-in-status") {
-    if (isQuitting) throw new Error("Cannot check Codex sign-in during shutdown");
-    codexSignInRead ??= readLocalCodexSignIn(
-      app.getPath("home"), app.getPath("userData"),
-    ).finally(() => {
-      codexSignInRead = null;
-    });
-    const codexSignIn = await codexSignInRead;
-    assertTrustedDesktopFrame(event);
-    return { codexSignIn };
-  }
   if (!providerCredentialStore) throw new Error("Protected provider credentials are unavailable");
   if (command.operation === "save") {
     const request = command.request;
@@ -319,7 +328,10 @@ app.on("before-quit", (event) => {
   if (!shutdownPromise) {
     pendingWorkspaceSelections.clear();
     codexPreparation?.controller.abort();
-    shutdownPromise = Promise.all([localAppServer.stop(), codexPreparation?.result]).then(() => {
+    codexRuntimeStatus?.controller.abort();
+    shutdownPromise = Promise.all([
+      localAppServer.stop(), codexPreparation?.result, codexRuntimeStatus?.result,
+    ]).then(() => {
       isQuitting = true;
       app.quit();
     }).catch(() => {

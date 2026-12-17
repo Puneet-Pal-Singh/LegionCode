@@ -3,49 +3,46 @@ import {
   codexPinnedRuntimeVersion,
 } from "@repo/harness-codex/settings";
 import { useId, useState } from "react";
-import type { DesktopCodexRuntimePreparation, DesktopCodexSignInStatus } from "../../shared/desktop-api";
+import type { DesktopCodexRuntimePreparation, DesktopCodexRuntimeStatus } from "../../shared/desktop-api";
 
-const routes = [
-  { id: "existing", label: "Use an existing Codex login" },
-  { id: "browser", label: "Sign in with ChatGPT using the CLI" },
-] as const;
-
-type SignInCheck = DesktopCodexSignInStatus | { state: "idle" | "checking" };
-
-function signInMessage(status: SignInCheck): string {
-  switch (status.state) {
-    case "checking":
-      return "Checking Codex sign-in…";
+function runtimeMessage(status: DesktopCodexRuntimeStatus): string {
+  if (status.state === "not_prepared") return "Prepare the pinned runtime first.";
+  if (status.state === "unsupported") return "This Mac has no verified runtime for this build.";
+  if (status.state !== "observed") return "Couldn’t check the prepared runtime.";
+  switch (status.account) {
     case "chatgpt":
-      return `Codex ${status.version} is signed in with ChatGPT.`;
+      return "The prepared runtime recognizes your ChatGPT sign-in.";
     case "api_key":
-      return `Codex ${status.version} is signed in with an API key. Choose Sign in with ChatGPT to use a subscription.`;
+      return "The prepared runtime sees an API key. Use Codex CLI to sign in with ChatGPT.";
     case "signed_out":
-      return `Codex ${status.version} is signed out. Choose Sign in with ChatGPT to continue.`;
-    case "not_found":
-      return "The standalone Codex CLI wasn’t found. Install it from OpenAI, then check again.";
+      return "Codex is signed out. Run codex login in Terminal, then check again.";
     case "unavailable":
-      return "Couldn’t verify the Codex CLI. Check your OpenAI installation and try again.";
-    default:
-      return "";
+      return "The prepared runtime couldn’t identify the Codex account.";
   }
+}
+
+function modelMessage(status: DesktopCodexRuntimeStatus): string | null {
+  if (status.state !== "observed") return null;
+  if (status.models.state === "unavailable") return "The bundled Codex catalog is unavailable.";
+  const { count, defaultModel, hasMore } = status.models;
+  if (count === 0) return "The bundled Codex catalog lists no models.";
+  const models = count === 1 && !hasMore ? "model" : "models";
+  const total = hasMore ? `${count}+` : count;
+  return `The bundled Codex catalog lists ${total} ${models}.${defaultModel ? ` The default model is ${defaultModel}.` : ""}`;
 }
 
 export function DesktopCodexOnboarding({ arch }: { arch: string }) {
   const title = useId();
-  const routeGroup = useId();
-  const [route, setRoute] = useState<(typeof routes)[number]["id"]>("existing");
-  const [status, setStatus] = useState<SignInCheck>({ state: "idle" });
+  const [status, setStatus] = useState<DesktopCodexRuntimeStatus | "checking" | null>(null);
   const [preparation, setPreparation] = useState<DesktopCodexRuntimePreparation | "preparing" | null>(null);
-  const checking = status.state === "checking";
   const hasRuntimePin = codexPinnedRuntimePlatforms.some((platform) => platform === `darwin-${arch}`);
-  const versionMismatch = "version" in status && status.version !== codexPinnedRuntimeVersion;
+  const busy = status === "checking" || preparation === "preparing";
+  const inventoryMessage = status && status !== "checking" ? modelMessage(status) : null;
 
-  async function checkSignIn() {
-    setStatus({ state: "checking" });
+  async function checkRuntime() {
+    setStatus("checking");
     try {
-      const result = await window.desktop.credential({ operation: "codex-sign-in-status" });
-      setStatus("codexSignIn" in result ? result.codexSignIn : { state: "unavailable" });
+      setStatus(await window.desktop.getCodexRuntimeStatus());
     } catch {
       setStatus({ state: "unavailable" });
     }
@@ -53,8 +50,13 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
 
   async function prepareRuntime() {
     setPreparation("preparing");
+    setStatus(null);
     try {
-      setPreparation(await window.desktop.prepareCodexRuntime());
+      const result = await window.desktop.prepareCodexRuntime();
+      setPreparation(result);
+      if (result.state === "prepared" || result.state === "already_present") {
+        await checkRuntime();
+      }
     } catch {
       setPreparation({ state: "unavailable" });
     }
@@ -69,73 +71,40 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
         <h3 id={title} className="text-base font-semibold">Codex</h3>
         <span className="text-xs text-[var(--lc-color-text-secondary)]">This Mac</span>
       </header>
-      <fieldset className="grid gap-2">
-        <legend className="mb-2 font-medium">Sign-in method</legend>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {routes.map(({ id, label }) => (
-            <label
-              key={id}
-              className="flex cursor-pointer items-center gap-2 rounded-md border border-[var(--lc-color-border-subtle)] px-3 py-2 has-[:checked]:border-[var(--lc-color-accent)]"
+      {hasRuntimePin ? (
+        <>
+          <p>Use the ChatGPT account you signed in to with <code>codex login</code> in Terminal.</p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              className="rounded-md border border-[var(--lc-color-border-subtle)] px-3 py-1.5 font-medium disabled:opacity-50"
+              onClick={() => void prepareRuntime()}
             >
-              <input
-                type="radio"
-                name={routeGroup}
-                checked={route === id}
-                onChange={() => setRoute(id)}
-              />
-              {label}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      {route === "browser" ? (
-        <p>
-          Run <code className="rounded border border-[var(--lc-color-border-subtle)] px-1.5 py-0.5 font-mono">~/.local/bin/codex login</code>{" "}
-          in Terminal and finish in your browser. Return here to check sign-in.
-        </p>
+              Prepare Codex {codexPinnedRuntimeVersion}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className="rounded-md border border-[var(--lc-color-border-subtle)] px-3 py-1.5 font-medium disabled:opacity-50"
+              onClick={() => void checkRuntime()}
+            >
+              Check prepared runtime
+            </button>
+          </div>
+          <div role="status" className="grid gap-1 text-xs text-[var(--lc-color-text-secondary)]">
+            {preparation && (
+              <p>{preparation === "preparing" ? "Downloading and verifying Codex…"
+                : preparation.state === "prepared" || preparation.state === "already_present"
+                  ? `Codex ${preparation.version} is prepared.`
+                  : "The pinned Codex runtime could not be prepared."}</p>
+            )}
+            {status && <p>{status === "checking" ? "Checking the prepared runtime…" : runtimeMessage(status)}</p>}
+            {inventoryMessage && <p>{inventoryMessage}</p>}
+          </div>
+        </>
       ) : (
-        <p>Check the default account already signed in to the standalone Codex CLI on this Mac.</p>
-      )}
-      <button
-        type="button"
-        disabled={checking}
-        className="justify-self-start rounded-md border border-[var(--lc-color-border-subtle)] px-3 py-1.5 font-medium disabled:opacity-50"
-        onClick={() => void checkSignIn()}
-      >
-        Check Codex sign-in
-      </button>
-      <div role="status" aria-live="polite" className="grid gap-1">
-        <p>{signInMessage(status)}</p>
-        {hasRuntimePin ? (
-          <p className="text-xs text-[var(--lc-color-text-secondary)]">
-            {versionMismatch
-              ? `The detected CLI version differs from this build’s Codex CLI ${codexPinnedRuntimeVersion} pin.`
-              : `This build uses the Codex CLI ${codexPinnedRuntimeVersion} runtime pin.`}
-          </p>
-        ) : (
-          <p className="text-xs text-[var(--lc-color-text-secondary)]">
-            This build has no verified Codex CLI version for this app’s architecture.
-          </p>
-        )}
-      </div>
-      {hasRuntimePin && (
-        <div className="grid gap-1 border-t border-[var(--lc-color-border-subtle)] pt-3">
-          <button
-            type="button"
-            disabled={preparation === "preparing"}
-            className="justify-self-start rounded-md border border-[var(--lc-color-border-subtle)] px-3 py-1.5 font-medium disabled:opacity-50"
-            onClick={() => void prepareRuntime()}
-          >
-            Prepare Codex {codexPinnedRuntimeVersion}
-          </button>
-          <p role="status" className="text-xs text-[var(--lc-color-text-secondary)]">
-            {preparation === "preparing" ? "Downloading and verifying the Codex runtime…"
-              : preparation?.state === "prepared" ? `Codex ${preparation.version} is prepared for LegionCode.`
-              : preparation?.state === "already_present" ? `The Codex ${preparation.version} runtime is already present.`
-              : preparation ? "The pinned Codex runtime could not be prepared."
-              : "Downloads the pinned runtime to LegionCode’s storage."}
-          </p>
-        </div>
+        <p>This Mac has no verified Codex runtime for this build.</p>
       )}
       <p className="text-xs text-[var(--lc-color-text-secondary)]">
         Codex execution in LegionCode is unavailable in this build.

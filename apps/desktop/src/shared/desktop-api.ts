@@ -12,21 +12,31 @@ export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const HOSTED_AGENTS_OPEN_CHANNEL = "desktop:open-cloud-agents";
 export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
+export const CODEX_RUNTIME_STATUS_CHANNEL = "desktop:codex-runtime-status";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
 
 export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
 export const HostedAgentsOpenResultSchema = z.enum(["opened", "update-required"]);
 export type HostedAgentsOpenResult = z.infer<typeof HostedAgentsOpenResultSchema>;
 
-export const DesktopCodexSignInStatusSchema = z.union([
-  z.object({ state: z.enum(["not_found", "unavailable"]) }).strict(),
+export const DesktopCodexRuntimeStatusSchema = z.union([
+  z.object({ state: z.enum(["not_prepared", "unsupported", "unavailable"]) }).strict(),
   z.object({
-    state: z.enum(["chatgpt", "api_key", "signed_out"]),
-    version: z.string().max(48).regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u),
+    state: z.literal("observed"),
+    account: z.enum(["chatgpt", "api_key", "signed_out", "unavailable"]),
+    models: z.union([
+      z.object({ state: z.literal("unavailable") }).strict(),
+      z.object({
+        state: z.literal("available"),
+        count: z.number().int().nonnegative(),
+        defaultModel: z.string().min(1).max(128).nullable(),
+        hasMore: z.boolean(),
+      }).strict(),
+    ]),
   }).strict(),
 ]);
 
-export type DesktopCodexSignInStatus = z.infer<typeof DesktopCodexSignInStatusSchema>;
+export type DesktopCodexRuntimeStatus = z.infer<typeof DesktopCodexRuntimeStatusSchema>;
 
 export const DesktopCodexRuntimePreparationSchema = z.union([
   z.object({ state: z.enum(["unsupported", "unavailable"]) }).strict(),
@@ -46,7 +56,6 @@ export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", 
   z.object({ operation: z.literal("save"), request: BYOKConnectRequestSchema }).strict(),
   z.object({ operation: z.literal("delete"), providerId: ProviderIdSchema }).strict(),
   z.object({ operation: z.literal("list") }).strict(),
-  z.object({ operation: z.literal("codex-sign-in-status") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),
 ]);
 
@@ -54,7 +63,6 @@ export const DesktopCredentialResultSchema = z.union([
   z.object({ ok: z.literal(true) }).strict(),
   DesktopCredentialStatusSchema,
   z.array(DesktopCredentialStatusSchema),
-  z.object({ codexSignIn: DesktopCodexSignInStatusSchema }).strict(),
 ]);
 
 export type DesktopCredentialStatus = z.infer<typeof DesktopCredentialStatusSchema>;
@@ -85,6 +93,7 @@ export type DesktopApi = {
   pickWorkspace(): Promise<WorkspaceSelection | null>;
   openCloudAgents(): Promise<HostedAgentsOpenResult>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
+  getCodexRuntimeStatus(): Promise<DesktopCodexRuntimeStatus>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
 };
 
