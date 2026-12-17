@@ -249,7 +249,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
         aria-keyshortcuts={shortcutEnabled ? `${usesCommand ? "Meta" : "Control"}+Shift+B` : undefined}
         className={cn(
           "grid size-10 place-items-center rounded-full text-zinc-400 outline-none transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-1 focus-visible:ring-zinc-500",
-          visible && "bg-white/10 text-white",
+          visible && "bg-[rgb(var(--lc-composer-rgb))] text-white",
         )}
       >
         <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -342,14 +342,9 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   );
   return (
     <div className="divide-y divide-white/[0.08] [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
-      <PullRequestSection
-        key={pullRequestResult?.sessionId}
-        result={pullRequestResult}
-        onRetry={props.onRetryPullRequests}
-      />
-      <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
       {hasEnvironmentActions ? (
         <section aria-label="Repository">
+          <SectionHeading>Changes</SectionHeading>
           <BranchAction
             repo={repo}
             branch={branch}
@@ -367,6 +362,12 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
           ) : null}
         </section>
       ) : null}
+      <PullRequestSection
+        key={pullRequestResult?.sessionId}
+        result={pullRequestResult}
+        onRetry={props.onRetryPullRequests}
+      />
+      <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
       <section aria-label="Environment">
         <SectionHeading>Environment</SectionHeading>
         {hasExecutionDetails && (
@@ -396,7 +397,7 @@ function ChangesAction({
   return (
     <SummaryButton
       icon={<FileDiff size={15} />}
-      label="Changes"
+      label="Review changes"
       detail={count === undefined ? undefined : `${count}`}
       onClick={onClick}
     />
@@ -485,14 +486,26 @@ function PullRequestRows({
 }: {
   pullRequests: HostedSessionPullRequest[];
 }) {
+  const [showAll, setShowAll] = useState(false);
+  const limit = 5;
   const [showMerged, setShowMerged] = useState(false);
   const merged = pullRequests.filter((pullRequest) => pullRequest.state === "merged");
   const other = pullRequests.filter((pullRequest) => pullRequest.state !== "merged");
   return (
     <>
-      {other.map((pullRequest) => (
+      {other.slice(0, showAll ? undefined : limit).map((pullRequest) => (
         <PullRequestLink key={pullRequest.url} pullRequest={pullRequest} />
       ))}
+      {other.length > limit && (
+        <button
+          type="button"
+          aria-expanded={showAll}
+          className={cn(summaryRowClass, summaryActionClass, "text-neutral-400")}
+          onClick={() => setShowAll(open => !open)}
+        >
+          {showAll ? "Show less" : `Show ${other.length - limit} more`}
+        </button>
+      )}
       {merged.length ? (
         <button
           type="button"
