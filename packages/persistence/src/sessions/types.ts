@@ -3,6 +3,7 @@ import {
   type ChatTitleSource,
   type JsonValue,
 } from "@repo/shared-types";
+import type { TurnId } from "@repo/platform-protocol";
 
 export const TASK_STATUSES = ["active", "archived"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -81,6 +82,7 @@ export interface SessionRecord {
   mode: string;
   /** List/read projection may derive approval waiting from lifecycle events. */
   status: SessionStatus | "waiting_for_approval";
+  waitingForInputTurnId?: TurnId | null;
   pinnedAt: string | null;
   archivedAt: string | null;
   createdAt: string;
