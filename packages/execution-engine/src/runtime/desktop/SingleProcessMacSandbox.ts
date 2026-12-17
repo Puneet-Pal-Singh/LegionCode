@@ -1,4 +1,4 @@
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 
 /** Adapter failure code for runtime capability reporting; never select a fallback. */
 export class SingleProcessMacCapabilityError extends Error {
@@ -13,13 +13,14 @@ export class SingleProcessMacCapabilityError extends Error {
 export type SingleProcessMacSandbox = {
   scope: "single_executable_nofork";
   filesystemRoot: string;
+  protectedCredentialDirectory?: string;
 };
 
 /**
  * One fixed OS process policy: no subprocesses or direct signals to other PIDs.
- * The ordinary approved executable retains invoking-user filesystem/network/IPC
- * authority. A private read-only Git probe additionally denies writes, network
- * and exec of any executable other than its exact selected Git binary.
+ * The approved executable retains invoking-user authority with the Desktop
+ * credential directory excluded when provided. A private read-only Git probe
+ * additionally denies writes, network and exec beyond its exact selected Git binary.
  */
 export function buildSingleProcessMacSandbox(
   executable: string,
@@ -37,7 +38,9 @@ export function buildSingleProcessMacSandbox(
     (readOnlyProbe !== undefined && readOnlyProbe !== true) ||
     !sandbox ||
     sandbox.scope !== "single_executable_nofork" ||
-    Object.keys(sandbox).sort().join(",") !== "filesystemRoot,scope" ||
+    Object.keys(sandbox).some((key) => !["filesystemRoot", "scope", "protectedCredentialDirectory"].includes(key)) ||
+    (sandbox.protectedCredentialDirectory !== undefined &&
+      (!validPath(sandbox.protectedCredentialDirectory) || /[\u0000-\u001f\u007f]/u.test(sandbox.protectedCredentialDirectory))) ||
     !validPath(sandbox.filesystemRoot) ||
     !validPath(executable)
   ) {
@@ -53,6 +56,14 @@ export function buildSingleProcessMacSandbox(
     "(deny process-fork)",
     "(deny signal (require-not (target self)))",
   ];
+  const directory = sandbox.protectedCredentialDirectory;
+  if (directory !== undefined) {
+    rules.push(`(deny file-read* file-write* (subpath ${JSON.stringify(directory)}))`);
+    // Preserve the denied path if a process tries to rename one of its ancestors.
+    for (let ancestor = dirname(directory); ancestor !== "/"; ancestor = dirname(ancestor)) {
+      rules.push(`(deny file-write-unlink (literal ${JSON.stringify(ancestor)}))`);
+    }
+  }
   if (readOnlyProbe) {
     // SBPL uses Scheme string literals, not JSON or interpolated regexes.
     // Reject control bytes rather than relying on unsupported escape syntax.

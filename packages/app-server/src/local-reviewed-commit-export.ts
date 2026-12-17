@@ -17,6 +17,7 @@ export function createLocalReviewedCommitExport(options: {
   reads: Pick<LocalTurnArtifactReads, "getTurnDiffArtifact">;
   gitExecutable: string;
   processHelperPath: string;
+  protectedCredentialDirectory: string;
 }): LocalReviewedCommitExport {
   return async (request, signal) => {
     signal.throwIfAborted();
@@ -66,7 +67,7 @@ export function createLocalReviewedCommitExport(options: {
           args: [],
           cwd: binding.filesystemRoot,
           cwdFd: authority.cwdFd,
-          sandbox: authority.sandbox,
+          sandbox: { ...authority.sandbox, protectedCredentialDirectory: options.protectedCredentialDirectory },
           signal: authority.signal,
           processHelperPath: options.processHelperPath,
           trustedGitContext: gitContext,
