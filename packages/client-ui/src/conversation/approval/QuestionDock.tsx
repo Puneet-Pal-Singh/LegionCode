@@ -58,6 +58,7 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
   const draft = drafts[index] ?? EMPTY;
   const busy = delivery !== "idle";
   const last = index === form.questions.length - 1;
+  const summary = collapsed ? question.question : question.header;
   const multipleCustom = question.multiple && question.customMultiple;
   const answered = values(draft, question).length > 0;
   const optionKey = typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⌥" : "Alt+";
@@ -148,7 +149,7 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
       className="lc-request-panel mx-auto flex max-h-[min(60dvh,36rem)] min-w-0 flex-col overflow-y-auto overscroll-contain text-sm text-zinc-300">
       <div className="mx-[min(5%,1.25rem)] -mb-4 flex min-h-16 flex-col rounded-t-2xl border border-b-0 border-white/[0.065] bg-[rgb(var(--lc-composer-rgb))] px-[min(5%,1.4rem)] pt-1.5 pb-6">
         <header className="flex shrink-0 items-center gap-1 text-xs text-zinc-400">
-          <span className="min-w-0 flex-1 truncate">Question{question.header ? " · " + question.header : ""}</span>
+          <span className="min-w-0 flex-1 truncate">Question{summary ? " · " + summary : ""}</span>
           {form.questions.length > 1 && <span aria-live="polite" className="tabular-nums">{index + 1}/{form.questions.length}</span>}
           <button className={ICON_BUTTON} type="button" aria-expanded={!collapsed} aria-controls={label + "-body"}
             aria-label={collapsed ? "Expand question" : "Collapse question"} onClick={() => setCollapsed(!collapsed)}>
