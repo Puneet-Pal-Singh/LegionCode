@@ -42,6 +42,7 @@ export { artifactProvenanceMigration } from "./migrations/0024-artifact-provenan
 export { taskWorkspacesMigration } from "./migrations/0025-task-workspaces.js";
 export { sessionTitleVersionMigration } from "./migrations/0026-session-title-version.js";
 export { hookDefinitionsMigration } from "./migrations/0029-hook-definitions.js";
+export { hostedReviewedPublicationsMigration } from "./migrations/0047-hosted-reviewed-publications.js";
 export {
   runtimeEventInboxMigration,
   persistenceMigrations,
@@ -77,6 +78,16 @@ export type {
   ResolvedHarnessAdmissionSelection, HarnessAdmissionCredentialMetadata,
 } from "./harness/PostgresHarnessControlPlaneRepository.js";
 export { PostgresTurnAdmissionRepository, TurnAdmissionConflictError } from "./turn-admissions/PostgresTurnAdmissionRepository.js";
+export {
+  HostedReviewedPublicationLocatorSchema,
+  HostedReviewedPublicationRecordSchema,
+  HostedReviewedPublicationScopeSchema,
+  PostgresHostedReviewedPublicationRepository,
+  type HostedReviewedPublicationLocator,
+  type HostedReviewedPublicationRecord,
+  type HostedReviewedPublicationScope,
+  type HostedReviewedPublicationSessionRecord,
+} from "./hosted-publications/PostgresHostedReviewedPublicationRepository.js";
 export {
   NativeProviderBindingScopeSchema,
   NativeProviderBindingSchema,
