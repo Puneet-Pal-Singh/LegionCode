@@ -74,7 +74,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     if (failure) throw failure.error;
   }
 
-  private async ensureRunning(): Promise<void> {
+  protected async ensureRunning(instance: "basic" | "lite" = "lite"): Promise<void> {
     if (this.container.running) return;
     await this.withLifecycleLock(async () => {
       const container = this.container;
@@ -88,7 +88,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           ? DRAFT_IDLE_MS
           : WORKSPACE_IDLE_MS;
         this.ctx.storage.kv.put("sandbox:reservation", { generation, idleMs });
-        container.start({ image, instance: "lite", enableInternet: true });
+        container.start({ image, instance, enableInternet: true });
         await container.setInactivityTimeout(idleMs);
       } catch (error) {
         if (container.running) await container.destroy();

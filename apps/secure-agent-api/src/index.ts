@@ -3,9 +3,22 @@ import { Sandbox } from "./runtime/Sandbox";
 import { SandboxCapacity } from "./runtime/SandboxCapacity";
 import { AGENT_DRAFT_PATH } from "@repo/shared-types";
 import { handleAgentDraft } from "./api/AgentDraft";
+import {
+  NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
+  NATIVE_CHECKOUT_SNAPSHOT_PATH,
+} from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { NativeSandbox } from "./core/NativeSandbox";
+import { readNativeCheckoutDeployment } from "./core/NativeContainerDeploymentReader";
 import { LaunchRateLimiter } from "./runtime/LaunchRateLimiter";
 import {
   handleCreateSession,
+  handleNativeCheckoutBootstrap,
+  handleNativeCheckoutSnapshot,
+  handleNativeArtifactCommit,
+  handleNativeArtifactCommitLookup,
+  handleNativeRetainedArtifactReceipt,
+  handleNativeRetainedArtifactPack,
+  handleNativeReviewedPack,
   handleBorrowSession,
   handleResumeSession,
   handleExecuteTask,
@@ -38,7 +51,7 @@ import {
 import { InternalRuntimeEventClient } from "./services/runtime-events/InternalRuntimeEventClient";
 import { StorageService } from "./services/StorageService";
 
-export { Sandbox, SandboxCapacity, AgentRuntime, LaunchRateLimiter, composeRuntime };
+export { Sandbox, SandboxCapacity, NativeSandbox, AgentRuntime, LaunchRateLimiter, composeRuntime };
 
 /**
  * SRP: Separate Environment definition
@@ -48,6 +61,13 @@ export interface Env {
   Sandbox: DurableObjectNamespace<Sandbox>;
   SANDBOX_CAPACITY: DurableObjectNamespace<SandboxCapacity>;
   SANDBOX_MAX_INSTANCES: string;
+  NativeSandbox?: DurableObjectNamespace<NativeSandbox>;
+  CF_VERSION_METADATA?: WorkerVersionMetadata;
+  /** Server-only account-scoped Workers Containers Read credential/config. */
+  NATIVE_PLACEMENT_READ_TOKEN?: string;
+  NATIVE_PLACEMENT_ACCOUNT_ID?: string;
+  NATIVE_PLACEMENT_APPLICATION_ID?: string;
+  NATIVE_DEPLOYMENT_RECEIPT_PUBLIC_KEY?: string;
   ARTIFACTS: R2Bucket;
   CORS_ALLOWED_ORIGINS?: string;
   CORS_ALLOW_DEV_ORIGINS?: "true" | "false";
@@ -121,6 +141,11 @@ export default {
     if (preflightResponse) {
       return preflightResponse;
     }
+    if (url.pathname === NATIVE_CHECKOUT_PREFLIGHT_PATH && request.method === "GET") {
+      const result = await handleNativeCheckoutPreflight(request, env);
+      logger.info("http.request.completed", { status: result.status });
+      return result;
+    }
 
     // 2. Identify the Session (Multi-Agent Support)
     const sessionId = url.searchParams.get("session") || "default";
@@ -157,6 +182,31 @@ export default {
             response = await handleCreateSession(request, stub);
           }
         }
+      } else if (url.pathname === "/api/v1/session/native-bootstrap" && request.method === "POST") {
+        const authResponse = enforceInternalServiceBinding(request, env);
+        const safetyResponse = authResponse ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");
+        response = safetyResponse ?? await handleNativeCheckoutBootstrap(request, stub);
+      } else if (url.pathname === NATIVE_CHECKOUT_SNAPSHOT_PATH && request.method === "POST") {
+        const authResponse = enforceInternalServiceBinding(request, env);
+        response = authResponse ?? await handleNativeCheckoutSnapshot(
+          request, stub, () => enforceLaunchSafetyForRoute(request, env, "execute_task"),
+        );
+      } else if (url.pathname === "/api/v1/session/native-artifact-commit" && request.method === "POST") {
+        const authResponse = enforceInternalServiceBinding(request, env);
+        const safetyResponse = authResponse ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");
+        response = safetyResponse ?? await handleNativeArtifactCommit(request, stub);
+      } else if (url.pathname === "/api/v1/session/native-artifact-commit-result" && request.method === "POST") {
+        const authResponse = enforceInternalServiceBinding(request, env);
+        response = authResponse ?? await handleNativeArtifactCommitLookup(request, stub);
+      } else if (url.pathname === "/api/v1/session/native-reviewed-pack" && request.method === "POST") {
+        const authResponse = enforceInternalServiceBinding(request, env);
+        response = authResponse ?? await handleNativeReviewedPack(request, stub);
+      } else if (url.pathname === "/api/v1/session/native-retained-artifact-receipt" && request.method === "POST") {
+        const authResponse = enforceInternalServiceBinding(request, env);
+        response = authResponse ?? await handleNativeRetainedArtifactReceipt(request, stub);
+      } else if (url.pathname === "/api/v1/session/native-retained-artifact-pack" && request.method === "POST") {
+        const authResponse = enforceInternalServiceBinding(request, env);
+        response = authResponse ?? await handleNativeRetainedArtifactPack(request, stub);
       } else if (
         /^\/api\/v1\/session\/[^/]+\/borrow$/u.test(url.pathname) &&
         request.method === "POST"
@@ -194,6 +244,7 @@ export default {
             request,
             stub,
             createRuntimeEventClient(env),
+            () => enforceInternalServiceBinding(request, env),
           );
         }
       } else if (
@@ -332,6 +383,20 @@ export default {
     }
   },
 };
+
+async function handleNativeCheckoutPreflight(request: Request, env: Env): Promise<Response> {
+  const unauthorized = enforceInternalServiceBinding(request, env);
+  if (unauthorized) return unauthorized;
+  const headers = new Headers({ "Cache-Control": "no-store" });
+  if (getEmergencyShutoffMode(env) !== "off") return new Response(null, { status: 503, headers });
+  try {
+    await readNativeCheckoutDeployment(env);
+    headers.set(NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_VERSION);
+    return new Response(null, { status: 204, headers });
+  } catch {
+    return new Response(null, { status: 503, headers });
+  }
+}
 
 function createRuntimeEventClient(env: Env): InternalRuntimeEventClient {
   const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();

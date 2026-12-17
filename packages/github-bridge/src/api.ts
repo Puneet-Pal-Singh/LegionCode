@@ -67,6 +67,7 @@ export interface PullRequest {
   base: {
     ref: string;
     sha: string;
+    repo?: { id: number } | null;
   };
   user: {
     login: string;

@@ -32,6 +32,20 @@ import {
   type LocalTurnInterruptParams,
   type LocalThreadHistoryParams,
   type LocalThreadHistoryResult,
+  HostedSavedCommitRequestSchema,
+  HostedSavedCommitTargetRequestSchema,
+  HostedSavedPublicationRequestSchema,
+  HostedSavedCommitRecoveryRequestSchema,
+  HostedRecoveredSavedPublicationRequestSchema,
+  type HostedSavedCommitRecoveryRequest,
+  type HostedSavedCommitRecoveryResult,
+  type HostedRecoveredSavedPublicationRequest,
+  type HostedSavedPublicationRequest,
+  type HostedSavedPublicationResult,
+  type HostedSavedCommitRequest,
+  type HostedSavedCommitTargetRequest,
+  type HostedSavedCommitResult,
+  type HostedSavedCommitTarget,
   APP_SERVER_PROTOCOL_VERSION,
   AppServerRequestSchema,
   AppServerResponseSchema,
@@ -273,6 +287,12 @@ export type AppServerClient = {
   getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params'], signal?: AbortSignal): Promise<DiffContent>;
   stageGitFiles(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
   commitTurnArtifact(params: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
+  getHostedSavedCommitTarget?(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
+  commitHostedSavedArtifact?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+  lookupHostedSavedCommit?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+  publishHostedSavedArtifact?(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
+  recoverHostedSavedCommit?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
+  publishRecoveredHostedSavedArtifact?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   readTurnArtifactCommit(params: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
   commitGitChanges(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
   createGitBranch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
@@ -631,6 +651,24 @@ export function createAppServerClient(
     readTurnArtifactCommit: (params) => request(options, {
       method: "git/readTurnArtifactCommit", params: ReadTurnArtifactCommitRequestSchema.parse(params),
     }, ReadTurnArtifactCommitResponseSchema),
+    getHostedSavedCommitTarget: (params) => request(options, {
+      method: "git/hostedSavedCommitTarget", params: HostedSavedCommitTargetRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/hostedSavedCommitTarget"]),
+    commitHostedSavedArtifact: (params) => request(options, {
+      method: "git/commitHostedSavedArtifact", params: HostedSavedCommitRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/commitHostedSavedArtifact"]),
+    lookupHostedSavedCommit: (params) => request(options, {
+      method: "git/lookupHostedSavedCommit", params: HostedSavedCommitRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/lookupHostedSavedCommit"]),
+    publishHostedSavedArtifact: (params) => request(options, {
+      method: "git/publishHostedSavedArtifact", params: HostedSavedPublicationRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/publishHostedSavedArtifact"]),
+    recoverHostedSavedCommit: (params) => request(options, {
+      method: "git/recoverHostedSavedCommit", params: HostedSavedCommitRecoveryRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/recoverHostedSavedCommit"]),
+    publishRecoveredHostedSavedArtifact: (params) => request(options, {
+      method: "git/publishRecoveredHostedSavedArtifact", params: HostedRecoveredSavedPublicationRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/publishRecoveredHostedSavedArtifact"]),
     commitGitChanges: (params) => requestGitMutation(options, {
       method: "git/commit", params,
     }, AppServerResultSchemas["git/commit"]),

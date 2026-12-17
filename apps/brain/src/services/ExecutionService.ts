@@ -121,6 +121,14 @@ export class ExecutionService {
       this.executeOwned(plugin, action, payload, capturedOptions, operation));
   }
 
+  /** Private setup uses the same stored Git auth owner, before any model work.
+   * Acquisition is already complete; this cannot recursively enter create(). */
+  async bootstrapNativeCheckout(): Promise<void> {
+    if (!this.executionSession.bootstrapNativeCheckout) throw new Error("NATIVE_BOOTSTRAP_OWNER_REQUIRED");
+    const payload = await this.prepareExecutionPayload("git", "git_clone", {});
+    await this.executionSession.bootstrapNativeCheckout(typeof payload.token === "string" ? payload.token : undefined);
+  }
+
   async awaitQuiescence(input: { readonly turnId: string; readonly timeoutMs: number }): Promise<boolean> {
     if (input.turnId !== this.workspaceScope.turnId) return false;
     return await this.nativeExecutionLifetime.awaitQuiescence(input.timeoutMs);
@@ -399,6 +407,11 @@ export class ExecutionService {
   ): Promise<SecureExecutionTaskResult> {
     const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
     const executionSession = await this.getExecutionSession(scope);
+    const marked = executionSession.lease.executionDomainDigest !== undefined;
+    const internalSecret = marked ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
+    if (marked && !internalSecret) {
+      throw new Error("Internal runtime authentication is required for marked execution");
+    }
     const taskId = createExecutionTaskId(plugin, action);
     const startedAt = Date.now();
     console.log(
@@ -420,9 +433,11 @@ export class ExecutionService {
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
         {
           method: "POST",
+          ...(marked ? { redirect: "error" as const } : {}),
           headers: {
             Authorization: `Bearer ${executionSession.token}`,
             "Content-Type": "application/json",
+            ...(internalSecret ? { "X-Internal-Runtime-Secret": internalSecret } : {}),
           },
           body: JSON.stringify({
             sessionId: executionSession.sessionId,
@@ -512,7 +527,7 @@ export class ExecutionService {
           ),
         );
         if (executionResult) {
-          if (executionResult.status === "sandbox_unavailable") {
+          if (executionResult.status === "sandbox_unavailable" && !marked) {
             try {
               await this.executionSession.recoverAfterSandboxLoss();
             } catch (recoveryError) {
