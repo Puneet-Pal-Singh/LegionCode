@@ -315,7 +315,7 @@ export function ModelPickerPopover({
     </p>
     {deviceKeys.providers.map(({ providerId, displayName }) => <button key={providerId} type="button"
       aria-haspopup="dialog" aria-label={"Use " + displayName + " device key in Cloud"}
-      title={"Save an encrypted copy in " + deviceKeys.workspaceLabel}
+      title={"Save an encrypted copy in Cloud for " + deviceKeys.workspaceLabel}
       className={firstRun ? "ui-popover-item gap-3 py-3!" : "ui-popover-item w-auto! shrink-0 gap-2 @[38rem]:shrink"}
       disabled={disabled || selecting || Boolean(deviceKeys.pendingProviderId)}
       onClick={() => deviceKeys.requestCopy(providerId)}>

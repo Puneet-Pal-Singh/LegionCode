@@ -142,7 +142,7 @@ export function ProviderSettings({ provider, isVisible, onChooseProject, onAgent
       {device.map(({ providerId, displayName }) => <div className="lc-catalog-row" key={providerId}>
         <ProviderIcon providerId={providerId} />
         <div className="lc-connection-label"><strong>{displayName}</strong>
-          <small>Save an encrypted copy in <bdi>{deviceKeys.workspaceLabel}</bdi> for Cloud runs.</small>
+          <small>Cloud will store an encrypted copy of this key for this project.</small>
         </div>
         <button type="button" className="lc-key-action" disabled={pending} aria-label={"Enter another " + displayName + " key"}
           onClick={() => { reset(); onSelect(providerId); }}>Enter another key</button>

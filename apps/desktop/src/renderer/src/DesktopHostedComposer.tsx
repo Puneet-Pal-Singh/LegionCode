@@ -35,7 +35,7 @@ function CloudProviderNotice({ controls, onConnect }: {
     </> : single && keys ? <>
       <ProviderIcon providerId={single.providerId} className="size-4!" />
       <span className="min-w-40 flex-1 wrap-anywhere">
-        Save an encrypted copy of your {single.displayName} device key in <bdi>{keys.workspaceLabel}</bdi>?
+        Use your saved {single.displayName} key for this Cloud project?
       </span>
       <button type="button" className={action} aria-haspopup="dialog" disabled={Boolean(keys.pendingProviderId)}
         onClick={() => keys.requestCopy(single.providerId)}>
