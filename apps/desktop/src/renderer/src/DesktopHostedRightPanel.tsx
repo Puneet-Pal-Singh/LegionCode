@@ -14,8 +14,7 @@ import { DesktopReviewPresentation } from "./DesktopReviewPresentation";
 export interface DesktopHostedRightPanelProps {
   readonly review: DesktopHostedReviewTurn | null;
   readonly onClose: () => void;
-  readonly onResize?: (delta: number) => void;
-  readonly width?: number;
+  readonly onResize?: (width: number) => void;
   readonly active?: boolean;
 }
 type TurnRead = {
@@ -26,16 +25,9 @@ type TurnRead = {
 
 /** Saved captured review only. No checkout, local grant or Git mutation authority. */
 export function DesktopHostedRightPanel({
-  review, onClose, onResize, width, active = true,
+  review, onClose, onResize, active = true,
 }: DesktopHostedRightPanelProps) {
-  const [isCompact, setIsCompact] = useState(() => window.matchMedia("(max-width: 767px)").matches);
-  useEffect(() => {
-    const query = window.matchMedia("(max-width: 767px)");
-    const update = () => setIsCompact(query.matches);
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
+  const panel = useRef<HTMLElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [changesOpen, setChangesOpen] = useState(true);
   const [selection, setSelection] = useState<{ review: DesktopHostedReviewTurn; path: string } | null>(null);
@@ -114,14 +106,15 @@ export function DesktopHostedRightPanel({
     />
   </div>;
   return <>
-    <aside aria-label="Saved cloud turn review"
+    <aside ref={panel} aria-label="Saved cloud turn review"
       className="relative isolate z-30 flex h-full min-h-0 min-w-0 flex-col border-l border-zinc-800 bg-[#111113] text-zinc-200">
-      {onResize ? <Resizer side="right" onResize={(delta) => {
-        if (current.current.active) current.current.onResize?.(delta);
+      {onResize ? <Resizer side="right" className="desktop-review-resizer" onResize={(delta) => {
+        if (current.current.active && panel.current) {
+          current.current.onResize?.(panel.current.offsetWidth + delta);
+        }
       }} /> : null}
       <WorkspaceSidebarHeader {...header}
-        sidebarWidth={isCompact ? "100%" : width}
-        position={isCompact ? "inline" : "fixed"}
+        position="inline"
         isViewingContent={false}
         onCloseReview={close}
         onCloseSidebar={close}

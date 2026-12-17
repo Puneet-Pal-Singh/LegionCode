@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Resizer,
   ReviewDialogFrame,
@@ -29,6 +29,11 @@ export interface DesktopRightPanelReview {
   content: (controls: DesktopRightPanelControls) => ReactNode;
 }
 
+export type DesktopFileOpenRequest = Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt"> & {
+  threadId: ThreadId;
+  path: string;
+};
+
 export interface DesktopRightPanelProps {
   workspace: Pick<
     LocalWorkspaceGrant,
@@ -44,13 +49,11 @@ export interface DesktopRightPanelProps {
   };
   filesUnavailableReason: string;
   onClose?: () => void;
-  onResize?: (delta: number) => void;
-  headerWidth?: number;
+  onResize?: (width: number) => void;
   changesRequestId?: number;
+  fileOpenRequest?: DesktopFileOpenRequest | null;
+  onFileOpenRequestHandled?: (request: DesktopFileOpenRequest) => void;
 }
-
-// Match the shared frame's full-width right-panel breakpoint.
-const COMPACT_RIGHT_PANEL_QUERY = "(max-width: 767px)";
 
 /** Shared Web presentation; grant identity and all reads stay in Desktop's SDK adapters. */
 export function DesktopRightPanel({
@@ -61,19 +64,11 @@ export function DesktopRightPanel({
   filesUnavailableReason,
   onClose,
   onResize,
-  headerWidth,
   changesRequestId = 0,
+  fileOpenRequest,
+  onFileOpenRequestHandled,
 }: DesktopRightPanelProps) {
-  const [isCompact, setIsCompact] = useState(
-    () => typeof window !== "undefined" && window.matchMedia(COMPACT_RIGHT_PANEL_QUERY).matches,
-  );
-  useEffect(() => {
-    const query = window.matchMedia(COMPACT_RIGHT_PANEL_QUERY);
-    const update = (event: MediaQueryListEvent): void => setIsCompact(event.matches);
-    setIsCompact(query.matches);
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
+  const panel = useRef<HTMLElement>(null);
   const [isViewingContent, setIsViewingContent] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [hasFilesTab, setHasFilesTab] = useState(false);
@@ -126,6 +121,22 @@ export function DesktopRightPanel({
   useEffect(() => {
     if (matchingReview?.selection) setIsViewingContent(false);
   }, [matchingReview?.selection]);
+
+  const requestedFile =
+    matchingFiles &&
+    fileOpenRequest?.workspaceId === matchingFiles.workspaceId &&
+    fileOpenRequest.grantedAt === matchingFiles.grantedAt &&
+    fileOpenRequest.threadId === threadId
+      ? fileOpenRequest
+      : null;
+  useLayoutEffect(() => {
+    if (!requestedFile) return;
+    setFileSelection({ scope: fileScope, path: requestedFile.path });
+    setHasFilesTab(true);
+    setIsViewingContent(true);
+    setIsFilesOpen(false);
+    onFileOpenRequestHandled?.(requestedFile);
+  }, [requestedFile, fileScope, onFileOpenRequestHandled]);
 
   const controls: DesktopRightPanelControls = {
     isReviewVisible: !isViewingContent,
@@ -230,15 +241,19 @@ export function DesktopRightPanel({
     <>
       {/* Keep pane chrome above the topbar and below app dialogs; expanded review is a sibling. */}
       <aside
+        ref={panel}
         aria-label="Workspace files and review"
-        className="relative isolate z-30 flex h-full min-h-0 min-w-0 flex-col border-l border-zinc-800 bg-[#111113] text-zinc-200"
+        className="relative isolate z-30 flex h-full min-h-0 min-w-0 flex-col border-l border-zinc-800 bg-[var(--lc-workspace-view-bg,#111113)] text-zinc-200"
       >
-        {onResize ? <Resizer side="right" onResize={onResize} /> : null}
+        {onResize ? (
+          <Resizer side="right" className="desktop-review-resizer" onResize={(delta) => {
+            if (panel.current) onResize(panel.current.offsetWidth + delta);
+          }} />
+        ) : null}
         <WorkspaceSidebarHeader
           {...headerActions}
           isViewingContent={isViewingContent}
-          position={isCompact ? "inline" : "fixed"}
-          sidebarWidth={isCompact ? "100%" : headerWidth}
+          position="inline"
           onCloseReview={onClose}
           onCloseSidebar={onClose}
           onExpand={() => setIsExpanded(true)}
