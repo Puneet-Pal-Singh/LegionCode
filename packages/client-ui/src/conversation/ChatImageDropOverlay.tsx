@@ -1,3 +1,6 @@
+import { CHAT_MEDIA_LIMITS } from "@repo/chat-media/validation";
+import { formatAttachmentSize } from "./chatImageAttachments.js";
+
 interface ChatImageDropOverlayProps {
   testId: string;
 }
@@ -11,10 +14,10 @@ export function ChatImageDropOverlay({ testId }: ChatImageDropOverlayProps) {
     >
       <div>
         <div className="text-sm font-medium text-zinc-100">
-          Drop files to attach
+          Drop images to attach
         </div>
         <div className="mt-1 text-xs text-zinc-500">
-          PNG, JPEG, WebP, or GIF · up to 4 images
+          PNG, JPEG, WebP or GIF · {CHAT_MEDIA_LIMITS.maxImages} images · {formatAttachmentSize(CHAT_MEDIA_LIMITS.maxImageBytes)} each · {formatAttachmentSize(CHAT_MEDIA_LIMITS.maxTotalBytes)} total
         </div>
       </div>
     </div>

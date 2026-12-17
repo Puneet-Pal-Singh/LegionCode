@@ -12,7 +12,6 @@
 
 import type { Env } from "../../types/ai";
 import type {
-  BYOKConnectRequest,
   BYOKConnectResponse,
   BYOKDiscoveredProviderModel,
   BYOKDiscoveredProviderModelsQuery,
@@ -30,7 +29,11 @@ import type {
   ProviderId,
   ProviderRegistryEntry,
 } from "@repo/shared-types";
-import { ProviderIdSchema, BYOKConnectRequestSchema, BYOKDisconnectRequestSchema } from "@repo/shared-types";
+import {
+  BYOKDisconnectRequestSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+  ProviderIdSchema,
+} from "@repo/shared-types";
 import type { CredentialStore } from "./stores/CredentialStore";
 import type { PreferenceStore } from "./stores/PreferenceStore";
 import type { ProviderAuditLog } from "./stores/ProviderAuditLog";
@@ -46,7 +49,8 @@ import {
   ProviderModelDiscoveryService,
   type ProviderModelCacheStore,
 } from "@repo/provider-core/discovery";
-import { isDomainError } from "../../domain/errors";
+import { isDomainError, ValidationError } from "../../domain/errors";
+import { HostedProviderConnectRequestSchema, type HostedProviderConnectRequest } from "../../schemas/provider";
 import type { NativeProviderCredentialResolver } from "./NativeProviderCredentialResolver";
 import type { NativeAxisCredentialMaterial } from "./NativeAxisCredentialMaterial";
 
@@ -86,8 +90,8 @@ export class ProviderConfigService {
           ? preferences.defaultCredentialId
           : undefined;
       },
-      async (input) => {
-        await options.credentialStore.reconnectCredential(input, options.preferenceStore);
+      async (input, consent) => {
+        await options.credentialStore.reconnectCredential(input, options.preferenceStore, consent);
       },
     );
     this.credentialService = new ProviderCredentialService(
@@ -114,7 +118,8 @@ export class ProviderConfigService {
       return getAxisDiscoveredModels().find(model => model.id === modelId) ?? null;
     const cached = await this.options.modelCacheStore.getModelCache(selected);
     if (!cached || cached.providerId !== selected || Date.parse(cached.expiresAt) <= Date.now() || !Number.isFinite(Date.parse(cached.expiresAt))) return null;
-    return cached.models.find(model => model.id === modelId) ?? null;
+    const model = cached.models.find(model => model.id === modelId);
+    return model ? this.projectReasoningOptions(model) : null;
   }
 
   async getConnections(): Promise<ProviderConnectionsResponse> {
@@ -123,27 +128,36 @@ export class ProviderConfigService {
     return { connections };
   }
 
-  async connect(request: BYOKConnectRequest): Promise<BYOKConnectResponse> {
-    request = BYOKConnectRequestSchema.parse(request);
+  async connect(request: HostedProviderConnectRequest): Promise<BYOKConnectResponse> {
+    request = HostedProviderConnectRequestSchema.parse(request);
+    if (request.cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT) {
+      throw new ValidationError(
+        "Accept encrypted storage before saving a provider key for cloud runs.",
+        "VALIDATION_ERROR",
+      );
+    }
     await this.ensureStorageReady();
+    let response: BYOKConnectResponse;
     try {
-      const response = await this.credentialService.connect(request);
-      await this.options.auditLog.appendAuditEvent({
-        eventType: "connect",
-        status: response.status === "connected" ? "success" : "failure",
-        providerId: request.providerId,
-        message: response.errorMessage,
-      });
-      return response;
+      response = await this.credentialService.connect(request, request.cloudStorageConsent);
     } catch (error) {
+      await this.reportConnectFailure(request.providerId, toErrorCode(error));
+      throw error;
+    }
+    if (response.status === "failed") await this.reportConnectFailure(request.providerId);
+    return response;
+  }
+
+  private async reportConnectFailure(providerId: ProviderId, errorCode?: string): Promise<void> {
+    try {
       await this.options.auditLog.appendAuditEvent({
         eventType: "connect",
         status: "failure",
-        providerId: request.providerId,
-        errorCode: toErrorCode(error),
-        message: toErrorMessage(error),
+        providerId,
+        errorCode,
       });
-      throw error;
+    } catch {
+      console.warn("[provider/credential] Could not record failed Connect audit", { providerId });
     }
   }
 
@@ -262,7 +276,24 @@ export class ProviderConfigService {
     query: BYOKDiscoveredProviderModelsQuery,
   ): Promise<BYOKDiscoveredProviderModelsResponse> {
     await this.ensureStorageReady();
-    return this.getCatalogService().getDiscoveredModels(providerId, query);
+    const response = await this.getCatalogService().getDiscoveredModels(providerId, query);
+    return { ...response, models: response.models.map((model) => this.projectReasoningOptions(model)) };
+  }
+
+  private projectReasoningOptions(model: BYOKDiscoveredProviderModel): BYOKDiscoveredProviderModel {
+    const { capabilities } = model;
+    if (!capabilities?.reasoningEfforts) return model;
+
+    const transport = model.runtimeRoute?.transport;
+    const adapterFamily = transport === undefined
+      ? this.registryService.getProvider(model.providerId)?.adapterFamily
+      : undefined;
+    const supportsEffort = transport === undefined
+      ? adapterFamily !== "anthropic-native" && adapterFamily !== "google-native"
+      : transport === "openai-responses" || transport === "openai-chat-completions";
+    if (supportsEffort) return model;
+
+    return { ...model, capabilities: { ...capabilities, reasoningEfforts: undefined } };
   }
 
   async refreshDiscoveredModels(

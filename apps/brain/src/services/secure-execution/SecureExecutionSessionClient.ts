@@ -1,3 +1,10 @@
+import { parseNativeCommandClosure, type NativeCommandClosure } from "@repo/shared-types/native-command-closure";
+import {
+  ExecutionDomainDigestSchema,
+  executionDomainDigest,
+  snapshotExecutionDomain,
+  type ServerExecutionDomainBinding,
+} from "@repo/worker-protocol/private/execution-domain";
 import {
   LeaseIdSchema,
   TaskCheckoutIdSchema,
@@ -12,8 +19,6 @@ import {
   sanitizeUnknownError,
 } from "../../core/security/LogSanitizer";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
-import { parseNativeCommandClosure, type NativeCommandClosure } from "@repo/shared-types/native-command-closure";
-import { executionDomainDigest, snapshotExecutionDomain, type ServerExecutionDomainBinding } from "@repo/worker-protocol/private/execution-domain";
 
 const DEFAULT_EXECUTION_TIMEOUT_MS = 120_000;
 const LOCAL_DEV_SESSION_RETRY_ATTEMPTS = 10;
@@ -30,7 +35,7 @@ const SecureExecutionSessionResponseSchema = z
         leaseId: LeaseIdSchema,
         sandboxId: z.string().min(1),
         generation: z.number().int().nonnegative(),
-        executionDomainDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+        executionDomainDigest: ExecutionDomainDigestSchema.optional(),
       })
       .passthrough(),
   })
@@ -90,9 +95,9 @@ export interface PersistedSecureExecutionSessionReference {
 export class SecureExecutionSessionClient implements SecureExecutionSessionPort {
   private sessionPromise: Promise<SecureExecutionSessionHandle> | null = null;
   private originalPromise: Promise<SecureExecutionSessionHandle> | null = null;
+  private readonly executionDomain: ServerExecutionDomainBinding | undefined;
   private releasePromise: Promise<void> | null = null;
   private reference: PersistedSecureExecutionSessionReference | undefined;
-  private readonly executionDomain: ServerExecutionDomainBinding | undefined;
 
   constructor(
     private readonly env: Env,
@@ -102,40 +107,47 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     persistedReference?: PersistedSecureExecutionSessionReference,
     executionDomain?: ServerExecutionDomainBinding,
   ) {
-    this.reference = persistedReference ? Object.freeze({ ...persistedReference }) : undefined;
+    this.reference = persistedReference
+      ? snapshotPersistedSecureExecutionSessionReference(persistedReference)
+      : undefined;
     this.workspaceScope = Object.freeze({ ...workspaceScope });
-    this.executionDomain = executionDomain ? snapshotExecutionDomain(executionDomain) : undefined;
-    if (this.executionDomain && this.reference && !this.reference.executionDomainDigest) {
-      throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
-    }
+    this.executionDomain = executionDomain
+      ? snapshotExecutionDomain(executionDomain)
+      : undefined;
     const scope = this.executionDomain?.scope;
-    if (scope && (scope.brainSessionId !== brainSessionId || scope.runId !== runId || scope.workspaceId !== workspaceScope.workspaceId ||
-      scope.threadId !== workspaceScope.threadId || scope.turnId !== workspaceScope.turnId || scope.runAttemptId !== workspaceScope.runAttemptId)) {
+    if (
+      (this.reference &&
+        !!this.reference.executionDomainDigest !== !!this.executionDomain) ||
+      (scope &&
+        (scope.brainSessionId !== brainSessionId ||
+          scope.runId !== runId ||
+          scope.workspaceId !== workspaceScope.workspaceId ||
+          scope.threadId !== workspaceScope.threadId ||
+          scope.turnId !== workspaceScope.turnId ||
+          scope.runAttemptId !== workspaceScope.runAttemptId ||
+          workspaceScope.runId !== runId))
+    ) {
       throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
     }
   }
 
   async acquire(): Promise<SecureExecutionSessionHandle> {
     if (!this.sessionPromise) {
-      this.sessionPromise = this.create();
+      this.sessionPromise = this.createValidated();
     }
     try {
       const session = await this.sessionPromise;
-      await this.validateDomainHandle(session);
       this.reference = toPersistedReference(session);
       return session;
     } catch (error) {
-      // A bound or explicitly borrowed original cannot be recreated after an
-      // observer failure. Its original rejected operation remains retained.
-      if (!this.executionDomain && !this.originalPromise) this.sessionPromise = null;
+      if (!this.executionDomain && !this.originalPromise)
+        this.sessionPromise = null;
       throw error;
     }
   }
 
   async borrowOriginal(): Promise<SecureExecutionSessionHandle> {
     if (!this.originalPromise) this.originalPromise = this.readOriginal();
-    // Seed before awaiting so tools/cancel cannot enter replacement-capable
-    // acquisition while the exact original borrow is still in flight.
     if (!this.sessionPromise) this.sessionPromise = this.originalPromise;
     const handle = await this.originalPromise;
     this.reference = toPersistedReference(handle);
@@ -145,8 +157,11 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   private async readOriginal(): Promise<SecureExecutionSessionHandle> {
     const reference = this.reference;
     if (!reference) {
-      throw new Error("Git borrowing requires the persisted checkout lease identity");
+      throw new Error(
+        "Git borrowing requires the persisted checkout lease identity",
+      );
     }
+    await this.validateReferenceDomain();
     const response = await fetchWithTimeout(
       this.env.SECURE_API,
       `http://internal/api/v1/session/${encodeURIComponent(reference.secureSessionId)}/borrow?session=${encodeURIComponent(this.brainSessionId)}`,
@@ -158,8 +173,10 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         },
         body: JSON.stringify({
           runId: this.runId,
+          ...(this.executionDomain
+            ? { executionDomain: this.executionDomain }
+            : {}),
           workspaceScope: this.workspaceScope,
-          ...(this.executionDomain ? { executionDomain: this.executionDomain } : {}),
           lease: {
             leaseId: reference.leaseId,
             sandboxId: reference.sandboxId,
@@ -170,21 +187,33 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
       DEFAULT_EXECUTION_TIMEOUT_MS,
     );
     if (!response.ok) {
-      throw new Error("The original secure checkout session is unavailable for Git borrowing");
+      throw new Error(
+        "The original secure checkout session is unavailable for Git borrowing",
+      );
     }
     const handle = SecureExecutionSessionResponseSchema.parse(
       await parseJsonResponse(response),
     );
     await this.validateDomainHandle(handle);
-    const exactLease = handle.sessionId === reference.secureSessionId &&
+    const exactLease =
+      handle.sessionId === reference.secureSessionId &&
       handle.lease.leaseId === reference.leaseId &&
       handle.lease.sandboxId === reference.sandboxId &&
       handle.lease.generation === reference.generation;
     const leaseExpiry = (handle.lease as { expiresAt?: unknown }).expiresAt;
-    if (!exactLease || typeof leaseExpiry !== "number" || leaseExpiry <= Date.now()) {
-      throw new Error("The original secure checkout lease is unavailable for Git borrowing");
+    if (
+      !exactLease ||
+      typeof leaseExpiry !== "number" ||
+      leaseExpiry <= Date.now()
+    ) {
+      throw new Error(
+        "The original secure checkout lease is unavailable for Git borrowing",
+      );
     }
-    return handle;
+    return Object.freeze({
+      ...handle,
+      lease: Object.freeze({ ...handle.lease }),
+    });
   }
 
   async recoverAfterSandboxLoss(): Promise<SecureExecutionSessionHandle> {
@@ -269,25 +298,47 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     });
   }
 
-  private async validateDomainHandle(session: SecureExecutionSessionHandle): Promise<void> {
-    const expected = this.executionDomain ? await executionDomainDigest(this.executionDomain) : undefined;
-    if (session.lease.executionDomainDigest !== expected ||
-      (this.reference?.executionDomainDigest !== undefined && this.reference.executionDomainDigest !== expected)) {
+  private async validateReferenceDomain(): Promise<string | undefined> {
+    const expected = this.executionDomain
+      ? await executionDomainDigest(this.executionDomain)
+      : undefined;
+    if (this.reference && this.reference.executionDomainDigest !== expected) {
+      throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
+    }
+    return expected;
+  }
+
+  private async validateDomainHandle(
+    session: SecureExecutionSessionHandle,
+  ): Promise<void> {
+    if (
+      session.lease.executionDomainDigest !==
+      (await this.validateReferenceDomain())
+    ) {
       throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
     }
   }
 
+  private async createValidated(): Promise<SecureExecutionSessionHandle> {
+    const session = await this.create();
+    await this.validateDomainHandle(session);
+    return Object.freeze({
+      ...session,
+      lease: Object.freeze({ ...session.lease }),
+    });
+  }
+
   private async create(): Promise<SecureExecutionSessionHandle> {
     if (this.reference) {
-      return this.executionDomain ? await this.borrowOriginal() : await this.resume(this.reference);
+      return this.executionDomain
+        ? await this.borrowOriginal()
+        : await this.resume(this.reference);
     }
     const internalSecret = this.requireInternalSecret();
-    const maximumAttempts = this.executionDomain ? 1 : LOCAL_DEV_SESSION_RETRY_ATTEMPTS;
-    for (
-      let attempt = 1;
-      attempt <= maximumAttempts;
-      attempt += 1
-    ) {
+    const maximumAttempts = this.executionDomain
+      ? 1
+      : LOCAL_DEV_SESSION_RETRY_ATTEMPTS;
+    for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
       const response = await fetchWithTimeout(
         this.env.SECURE_API,
         `http://internal/api/v1/session?session=${encodeURIComponent(this.brainSessionId)}`,
@@ -302,7 +353,9 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
             taskId: `brain-session-${this.brainSessionId}`,
             repoPath: EXECUTION_SESSION_REPO_PATH,
             workspaceScope: this.workspaceScope,
-            ...(this.executionDomain ? { executionDomain: this.executionDomain } : {}),
+            ...(this.executionDomain
+              ? { executionDomain: this.executionDomain }
+              : {}),
           }),
         },
         DEFAULT_EXECUTION_TIMEOUT_MS,
@@ -315,10 +368,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
 
       const message =
         (await response.text()) || "Failed to create secure execution session";
-      if (
-        attempt < maximumAttempts &&
-        isLocalDevSessionProxyMiss(message)
-      ) {
+      if (attempt < maximumAttempts && isLocalDevSessionProxyMiss(message)) {
         console.log(
           formatDiagnosticLogLine("execution/tool", "session-retry", {
             runId: this.runId,
@@ -349,7 +399,6 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         },
         body: JSON.stringify({
           workspaceScope: this.workspaceScope,
-          ...(this.executionDomain ? { executionDomain: this.executionDomain } : {}),
           lease: {
             leaseId: reference.leaseId,
             sandboxId: reference.sandboxId,
@@ -361,10 +410,9 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     );
     if (!response.ok) {
       const responseText = await response.text();
-      const errorBody =
-        SecureExecutionSessionErrorResponseSchema.safeParse(
-          parseJsonText(responseText),
-        );
+      const errorBody = SecureExecutionSessionErrorResponseSchema.safeParse(
+        parseJsonText(responseText),
+      );
       if (
         errorBody.success &&
         errorBody.data.code === "SANDBOX_RECOVERY_EXHAUSTED"
@@ -468,7 +516,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   }
 }
 
-function toPersistedReference(
+export function toPersistedReference(
   session: SecureExecutionSessionHandle,
 ): PersistedSecureExecutionSessionReference {
   return {
@@ -476,7 +524,9 @@ function toPersistedReference(
     leaseId: session.lease.leaseId,
     sandboxId: session.lease.sandboxId,
     generation: session.lease.generation,
-    ...(session.lease.executionDomainDigest ? { executionDomainDigest: session.lease.executionDomainDigest } : {}),
+    ...(session.lease.executionDomainDigest
+      ? { executionDomainDigest: session.lease.executionDomainDigest }
+      : {}),
   };
 }
 
@@ -538,4 +588,21 @@ function parseJsonText(text: string): unknown {
 
 async function sleep(durationMs: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, durationMs));
+}
+
+export function snapshotPersistedSecureExecutionSessionReference(
+  value: unknown,
+): PersistedSecureExecutionSessionReference {
+  return Object.freeze(
+    z
+      .object({
+        secureSessionId: z.string().min(1),
+        leaseId: LeaseIdSchema,
+        sandboxId: z.string().min(1),
+        generation: z.number().int().nonnegative().safe(),
+        executionDomainDigest: ExecutionDomainDigestSchema.optional(),
+      })
+      .strict()
+      .parse(value),
+  );
 }

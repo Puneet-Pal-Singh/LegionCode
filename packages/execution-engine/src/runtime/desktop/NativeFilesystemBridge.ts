@@ -8,12 +8,21 @@ import {
   validatePrivateDirectoryPath,
   type NativePrivateFileTransaction,
 } from "./NativePrivateFileTransaction.js";
+import type { SingleExecutableProcessInput } from "./SingleExecutableProcess.js";
 export type { NativePrivateFileTransaction } from "./NativePrivateFileTransaction.js";
+
+type CommonGitFence = NonNullable<SingleExecutableProcessInput["commonGitFence"]> & Readonly<{
+  assertActiveAdmission(): void;
+  assertSettlementAdmission(): void;
+}>;
 
 /** Physical closure of this trusted helper, which never forks or execs. */
 export interface NativeFilesystemExecution {
   readonly closed: Promise<void>;
   readonly quiescent: boolean;
+  /** M only. Normal helper completion through its staged-edit cleanup epilogue.
+   * This does not establish whether the requested write committed. */
+  readonly mutationCleanup?: Promise<boolean>;
 }
 
 /** Opaque physical identity; persist the string, parse before trusted comparison. */
@@ -111,9 +120,10 @@ export class NativeFilesystemBridge {
       readonly rootDirectory: FileHandle;
       /** Borrowed canonical writer lease; never acquired, unlocked or closed here. */
       readonly writerLease?: { readonly fd: number };
+      /** M awaits the original writer's tracking acknowledgement, if supplied. */
       readonly observeExecution?: (
         execution: NativeFilesystemExecution,
-      ) => void;
+      ) => void | Promise<void>;
     },
   ) {}
 
@@ -136,6 +146,21 @@ export class NativeFilesystemBridge {
         return parseNativeGitMetadataIdentity(bytes.toString("ascii"));
       },
     );
+  }
+
+  async hasGitMetadataEntry(input: {
+    readonly signal: AbortSignal;
+  }): Promise<boolean> {
+    return this.withHelper("K", { path: ".", signal: input.signal }, async (reader, stdin) => {
+      stdin.end();
+      await reader.tag(75);
+      const present = (await reader.read(1))[0];
+      if (present !== 0 && present !== 1)
+        throw new NativeFilesystemError(1, "Invalid Git entry receipt");
+      await reader.end();
+      input.signal.throwIfAborted();
+      return present === 1;
+    });
   }
 
   async inspectGitMetadataLayout(input: {
@@ -431,6 +456,8 @@ export class NativeFilesystemBridge {
       readonly expectedLayout: NativeGitMetadataLayout;
       readonly signal: AbortSignal;
       readonly beforePublish: () => Promise<void>;
+      /** Exact private borrow from the common Git writer owner. */
+      readonly commonGitFence?: CommonGitFence;
     },
     operation: (transaction: NativePrivateFileTransaction) => Promise<T>,
   ): Promise<T> {
@@ -453,13 +480,19 @@ export class NativeFilesystemBridge {
     const expectedStorageIdentity = parseGitStorageIdentity(storage.identity);
     const outcome = await this.withHelper(
       "T",
-      { path: input.directory, signal: input.signal },
+      {
+        path: input.directory,
+        signal: input.signal,
+        ...(input.commonGitFence === undefined ? {} : { commonGitFence: input.commonGitFence }),
+      },
       async (reader, pipe) => {
         const transaction = await openNativePrivateFileTransaction({
           ...input,
           expectedDirectory: input.expectedLayout.gitDirectory,
           expectedCommonDirectory: input.expectedLayout.commonDirectory,
           expectedStorageIdentity,
+          assertActiveAdmission: input.commonGitFence?.assertActiveAdmission,
+          assertSettlementAdmission: input.commonGitFence?.assertSettlementAdmission,
           reader,
           pipe,
         });
@@ -482,8 +515,8 @@ export class NativeFilesystemBridge {
   }
 
   private async withHelper<T>(
-    operation: "R" | "M" | "D" | "T" | "I" | "G",
-    input: { path: string; signal: AbortSignal },
+    operation: "R" | "M" | "D" | "T" | "I" | "G" | "K",
+    input: { path: string; signal: AbortSignal; commonGitFence?: CommonGitFence },
     run: (reader: FrameReader, stdin: Writable) => Promise<T>,
   ): Promise<T> {
     if (operation === "T") validatePrivateDirectoryPath(input.path);
@@ -496,6 +529,9 @@ export class NativeFilesystemBridge {
           1,
           "Unsupported metadata identity target",
         );
+    } else if (operation === "K") {
+      if (input.path !== ".")
+        throw new NativeFilesystemError(1, "Git entry inspection requires the workspace root");
     } else validateLocalFilesystemPath(input.path, operation === "D");
     if (
       !isAbsolute(this.options.helperPath) ||
@@ -536,9 +572,36 @@ export class NativeFilesystemBridge {
         );
       }
     }
+    let commonFds: readonly [number, number] | undefined;
+    if (input.commonGitFence !== undefined) {
+      try {
+        const { directoryFd, directoryIdentity, writerLeaseFd: commonLeaseFd } = input.commonGitFence;
+        const rootFd = this.options.rootDirectory.fd;
+        const descriptors = [rootFd, leaseFd, directoryFd, commonLeaseFd];
+        if (operation !== "T" || leaseFd === undefined ||
+            !Number.isSafeInteger(directoryFd) || directoryFd < 3 ||
+            !Number.isSafeInteger(commonLeaseFd) || commonLeaseFd < 3 ||
+            new Set(descriptors).size !== descriptors.length)
+          throw new Error("Both independent Git writer-fence descriptor pairs are required");
+        const root = fstatSync(rootFd, { bigint: true });
+        const rootLease = fstatSync(leaseFd, { bigint: true });
+        const common = fstatSync(directoryFd, { bigint: true });
+        const commonLease = fstatSync(commonLeaseFd, { bigint: true });
+        if (!root.isDirectory() || !common.isDirectory() || !commonLease.isFile() ||
+            common.dev !== directoryIdentity.device || common.ino !== directoryIdentity.inode ||
+            (directoryIdentity.birthtimeNs !== undefined && common.birthtimeNs !== directoryIdentity.birthtimeNs) ||
+            (common.dev === root.dev && common.ino === root.ino) ||
+            (commonLease.dev === rootLease.dev && commonLease.ino === rootLease.ino))
+          throw new Error("The held common Git directory or fence changed");
+        commonFds = [directoryFd, commonLeaseFd];
+      } catch {
+        throw new NativeFilesystemError(5, "Private transaction requires the original common Git writer fence");
+      }
+    }
     input.signal.throwIfAborted();
+    input.commonGitFence?.assertActiveAdmission();
     const child = spawn(this.options.helperPath, [], {
-      // FD6 duplicates the SAME open description through native cleanup.
+      // The helper retains the original fence open descriptions through exit.
       stdio:
         operation === "M" || operation === "T"
           ? [
@@ -549,6 +612,7 @@ export class NativeFilesystemBridge {
               "ignore",
               "ignore",
               leaseFd!,
+              ...(commonFds ?? []),
             ]
           : ["pipe", "pipe", "pipe", this.options.rootDirectory.fd],
       env: {},
@@ -570,12 +634,21 @@ export class NativeFilesystemBridge {
         resolve({ code, signal, ...(error ? { error } : {}) });
       });
     });
+    // The native epilogue overrides either normal outcome with exit 2 if
+    // staged cleanup or descriptor closure could not be confirmed.
+    const mutationCleanup = operation === "M"
+      ? closed.then(({ code, signal, error }) =>
+          !error && signal === null && (code === 0 || code === 1),
+        )
+      : undefined;
     const execution: NativeFilesystemExecution = {
       closed: closed.then(() => undefined),
+      ...(mutationCleanup ? { mutationCleanup } : {}),
       get quiescent() {
         return physicallyClosed;
       },
     };
+    let mutationObserved: Promise<boolean> | undefined;
     const closeFailedSetup = async () => {
       // Even failed spawn/channel setup can have an owned child. Observe it
       // before accessing pipes, drain available channels, then await real close.
@@ -586,9 +659,13 @@ export class NativeFilesystemBridge {
       if (child.stdin instanceof Writable) child.stdin.end();
       child.kill("SIGTERM");
       await closed;
+      if (mutationObserved) await mutationObserved;
     };
     try {
-      this.options.observeExecution?.(execution);
+      const observation = this.options.observeExecution?.(execution);
+      if (mutationCleanup && observation) {
+        mutationObserved = observation.then(() => true, () => false);
+      }
     } catch {
       await closeFailedSetup();
       throw new NativeFilesystemError(
@@ -622,10 +699,12 @@ export class NativeFilesystemBridge {
     let completed = false;
     try {
       const path = Buffer.from(input.path, "utf8");
+      input.commonGitFence?.assertActiveAdmission();
       await send(
         stdin,
         Buffer.concat([
-          Buffer.from([76, 67, 70, 77, 1, operation.charCodeAt(0)]),
+          // A v1-only helper must refuse the optional authority before writing.
+          Buffer.from([76, 67, 70, 77, commonFds ? 2 : 1, operation.charCodeAt(0)]),
           u32(path.length),
           path,
         ]),
@@ -655,7 +734,11 @@ export class NativeFilesystemBridge {
       stdout.destroy();
       // Never fabricate quiescence while a syscall, cleanup or child remains active.
       const outcome = await closed;
+      // The original writer applies the cleanup verdict before the worker can
+      // settle this tool and the kernel can request a terminal snapshot.
+      const observed = mutationObserved ? await mutationObserved : true;
       if (
+        !observed ||
         outcome.error ||
         outcome.signal !== null ||
         (outcome.code !== 0 && outcome.code !== 1) ||
@@ -762,6 +845,11 @@ class FrameReader {
     if (value > maximum)
       throw new Error("Native filesystem frame exceeds its limit");
     return value;
+  }
+
+  async end(): Promise<void> {
+    if (this.buffered.length !== 0 || !(await this.source.next()).done)
+      throw new NativeFilesystemError(1, "Unexpected trailing native filesystem response");
   }
 
   async tag(expected: number): Promise<void> {

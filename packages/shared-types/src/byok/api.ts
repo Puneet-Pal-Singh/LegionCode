@@ -5,6 +5,7 @@ import {
   BYOKValidateRequestSchema,
   BYOKValidateResponseSchema,
   ProviderConnectionConfigSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
 } from "../provider.js";
 import {
   BYOKDiscoveredProviderModelSchema,
@@ -60,6 +61,7 @@ export const BYOKCredentialConnectRequestSchema = z
   .object({
     providerId: z.string().min(1).max(64),
     secret: z.string().min(1).max(4096),
+    cloudStorageConsent: z.literal(CLOUD_PROVIDER_KEY_STORAGE_CONSENT).optional(),
     label: z.string().min(1).max(256).optional(),
     config: ProviderConnectionConfigSchema.optional(),
   })

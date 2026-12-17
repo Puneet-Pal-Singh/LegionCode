@@ -46,16 +46,18 @@ export class LocalNativePlanRecoveryError extends Error {
  */
 export async function reconcileLocalNativePlanTurn(input: {
   readonly admission: TurnAdmission;
+  /** The exclusive Local admission owner verified the exact saved folder anchor. */
+  readonly verifiedFolderAdmission?: true;
   readonly lifecycleEvents: RecoveryStore;
   readonly workerId: WorkerId;
   readonly permissionProfileId: PermissionProfileId;
   readonly producerId: string;
   readonly clock: RuntimeKernelClock;
 }): Promise<"settled" | "already_terminal" | "unsupported"> {
-  // Delegated owners retain their opaque immutable selection, even when they
-  // share a local worker/profile. Native admission never emits either tag.
+  // An explicit null Run selection is Native. The prompt marker still
+  // identifies independently owned history, even on a shared worker/profile.
   const source = input.admission;
-  if (("harnessSelection" in source.run && source.run.harnessSelection !== undefined) ||
+  if (source.run.harnessSelection?.selection != null ||
       (source.userMessage.type === "user_message" && source.userMessage.content.harnessSelection !== undefined)) {
     return "unsupported";
   }
@@ -63,7 +65,8 @@ export async function reconcileLocalNativePlanTurn(input: {
   if (
     admission.run.workerId !== WorkerIdSchema.parse(input.workerId) ||
     admission.run.mode !== "plan" ||
-    admission.run.executionCapability !== "repository"
+    (admission.run.executionCapability !== "repository" &&
+      !(admission.run.executionCapability === "folder_read_only" && input.verifiedFolderAdmission))
   )
     return "unsupported";
   const before = await readHistory(

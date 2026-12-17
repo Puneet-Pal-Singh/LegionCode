@@ -4,6 +4,8 @@ export interface NativeExecutionOperation {
   original: Promise<unknown>;
   readonly transports: Set<Promise<unknown>>;
   dispatched: boolean;
+  receivedResult?: boolean;
+  cancelled?: boolean;
   closure: NativeCommandClosure | null;
 }
 
@@ -68,7 +70,8 @@ export class NativeExecutionLifetime {
       return false;
     }
     return [...this.operations].every(operation =>
-      !operation.dispatched || operation.closure?.state === "settled");
+      !operation.dispatched || operation.closure?.state === "settled" ||
+      (!operation.cancelled && operation.receivedResult === true));
   }
 }
 

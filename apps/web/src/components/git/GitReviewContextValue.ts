@@ -26,6 +26,9 @@ export interface GitReviewProviderProps {
   isGitWorkspaceRecovering?: boolean;
   canonicalTurnReview?: CanonicalTurnReviewSource | null;
   artifactIdentity?: EditArtifactIdentity | null;
+  /** Null means the hosted workspace has no authorized saved-review scope. */
+  hostedSavedReviewKey?: string | null;
+  isSavedReviewSidebarVisible?: boolean;
 }
 
 export interface GitReviewContextValue {

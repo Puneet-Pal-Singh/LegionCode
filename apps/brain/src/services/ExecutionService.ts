@@ -164,7 +164,10 @@ export class ExecutionService {
       );
 
       if (plugin === "git" && executionAction === "git_create_pull_request") {
-        return await this.executeGitCreatePullRequest(payload, scope);
+        this.nativeExecutionLifetime.assertDispatchAllowed(operation);
+        const result = await this.executeGitCreatePullRequest(payload, scope);
+        operation.receivedResult = true;
+        return result;
       }
 
       const secureExecution = await this.executeSecureTask(
@@ -281,7 +284,7 @@ export class ExecutionService {
   ): Promise<GitHubAuthState | null> {
     try {
       const session = await getUserSessionByUserId(this.env, userId);
-      if (!session) {
+      if (!session?.encryptedToken) {
         console.log(
           formatDiagnosticLogLine("execution/github-auth", "session-missing", {
             runId: this.runId,
@@ -441,6 +444,7 @@ export class ExecutionService {
           const closure = await this.executionSession.parseNativeClosure?.(candidate, taskId);
           this.nativeExecutionLifetime.recordClosure(operation, closure);
         });
+        if (outcome) operation.receivedResult = true;
         return { response, outcome };
       });
       this.nativeExecutionLifetime.retainTransport(operation, original);
@@ -451,6 +455,7 @@ export class ExecutionService {
         ? new Promise<never>((_, reject) => {
             const cancel = async () => {
               try {
+                operation.cancelled = true;
                 const originalCancel = this.executionSession.cancelTaskWithNativeClosure
                   ? this.executionSession.cancelTaskWithNativeClosure(taskId).then(result => {
                       this.nativeExecutionLifetime.recordClosure(operation, result.nativeCommandClosure);

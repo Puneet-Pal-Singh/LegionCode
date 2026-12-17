@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { HarnessHostError } from "./errors.js";
 
@@ -56,7 +57,12 @@ export type ProcessOutputClosure =
 
 export interface SupervisedProcess {
   readonly processGeneration: string;
-  readonly child: ChildProcessWithoutNullStreams;
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+  /** Node child required by the Claude SDK adapter. */
+  readonly child?: ChildProcessWithoutNullStreams;
+  /** PID measured from the native vendor process, when one was spawned. */
+  readonly nativePid: number | undefined;
   readonly ready: Promise<void>;
   readonly exited: Promise<ProcessExit>;
   /** Non-destructive wait for natural stdout AND stderr EOF. No resume/destroy
@@ -64,7 +70,7 @@ export interface SupervisedProcess {
   awaitOutputClosure?(input: {
     readonly timeoutMs: number;
   }): Promise<ProcessOutputClosure>;
-  /** No raw stderr is exported or logged. A caller's redactor sees only a bounded tail. */
+  /** Diagnostic consumers receive only the caller-redacted, bounded stderr tail. */
   readStderr(redact: (tail: string) => string): string;
   terminate(input: {
     readonly graceMs: number;
@@ -210,7 +216,12 @@ export class ProcessSupervisor {
     let termination: Promise<ProcessGroupSettlement> | undefined;
     const supervised: SupervisedProcess = {
       processGeneration,
+      stdin: child.stdin,
+      stdout: child.stdout,
       child,
+      get nativePid() {
+        return child.pid;
+      },
       ready,
       exited,
       awaitOutputClosure: async ({ timeoutMs }) => {

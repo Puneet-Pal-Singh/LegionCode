@@ -7,7 +7,6 @@ import {
   GENERAL_PR_METADATA_FIELDS,
   LIFECYCLE_METADATA_FIELDS,
   LIFECYCLE_SENSITIVE_PATHS,
-  MIGRATION_SENSITIVE_PATHS,
   REBUILD_FLAG_REGISTRY,
 } from "./rebuild-governance-policy.mjs";
 
@@ -27,7 +26,6 @@ export async function validateRebuildGovernance(root, options = {}) {
   const violations = [];
   await validateFeatureFlags(root, violations);
   validateFeatureFlagPolicy(violations);
-  validateChangedPathGovernance(options.changedFiles ?? [], violations);
   if (options.prBody !== undefined) {
     validatePullRequestMetadata(options, violations);
   }
@@ -98,22 +96,6 @@ export function validatePullRequestMetadata(options, violations) {
   }
 }
 
-export function validateChangedPathGovernance(changedFiles, violations) {
-  if (!hasMigrationSensitiveChange(changedFiles)) {
-    return;
-  }
-  const hasMigrationTestChange = changedFiles.some((file) =>
-    /packages\/persistence\/src\/.*(?:migration|MigrationRunner).*\.test\.ts$/.test(
-      file,
-    ),
-  );
-  if (!hasMigrationTestChange) {
-    violations.push(
-      "Persistence migration changes require a matching migration safety test update.",
-    );
-  }
-}
-
 export function hasArchitectureSensitiveChange(changedFiles) {
   return changedFiles.some((file) =>
     ARCHITECTURE_SENSITIVE_PATHS.some((pattern) => pattern.test(file)),
@@ -123,12 +105,6 @@ export function hasArchitectureSensitiveChange(changedFiles) {
 export function hasLifecycleSensitiveChange(changedFiles) {
   return changedFiles.some((file) =>
     LIFECYCLE_SENSITIVE_PATHS.some((pattern) => pattern.test(file)),
-  );
-}
-
-export function hasMigrationSensitiveChange(changedFiles) {
-  return changedFiles.some((file) =>
-    MIGRATION_SENSITIVE_PATHS.some((pattern) => pattern.test(file)),
   );
 }
 

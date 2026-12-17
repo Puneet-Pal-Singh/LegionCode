@@ -1,5 +1,5 @@
 // src/interfaces/types.ts
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import type { WorkspaceScope } from "../ports/SandboxExecutionLease";
 
 // Definition for the callback function

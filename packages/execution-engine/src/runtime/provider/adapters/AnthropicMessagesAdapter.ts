@@ -1,3 +1,4 @@
+import { anthropicMessages, withProviderMetadata } from "./ProviderUsage.js";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { generateText, streamText } from "ai";
 import type { LLMUsage } from "../../cost/types.js";
@@ -42,9 +43,8 @@ export class AnthropicMessagesAdapter implements ProviderAdapter {
   async generate(params: GenerationParams): Promise<GenerationResult> {
     const model = this.resolveModel(params.model);
     const result = await generateText({
-      model: this.client(model),
-      messages: params.messages,
-      system: params.system,
+      model: this.client(model, { cacheControl: true }),
+      messages: anthropicMessages(params),
       tools: params.tools,
       temperature: params.temperature,
       maxTokens: params.maxOutputTokens,
@@ -54,7 +54,7 @@ export class AnthropicMessagesAdapter implements ProviderAdapter {
 
     return {
       content: result.text,
-      usage: this.standardizeUsage(result.usage, model),
+      usage: withProviderMetadata(this.standardizeUsage(result.usage, model), result.experimental_providerMetadata),
       finishReason: result.finishReason,
       toolCalls: result.toolCalls?.map((toolCall) => ({
         toolCallId: readToolCallId(toolCall),
@@ -69,9 +69,8 @@ export class AnthropicMessagesAdapter implements ProviderAdapter {
   ): AsyncGenerator<StreamChunk, GenerationResult, unknown> {
     const model = this.resolveModel(params.model);
     const streamResult = streamText({
-      model: this.client(model),
-      messages: params.messages,
-      system: params.system,
+      model: this.client(model, { cacheControl: true }),
+      messages: anthropicMessages(params),
       tools: params.tools,
       temperature: params.temperature,
       maxTokens: params.maxOutputTokens,
@@ -101,7 +100,7 @@ export class AnthropicMessagesAdapter implements ProviderAdapter {
       if (chunk.type === "finish") {
         finishReason = chunk.finishReason;
         if (chunk.usage) {
-          finalUsage = this.standardizeUsage(chunk.usage, model);
+          finalUsage = withProviderMetadata(this.standardizeUsage(chunk.usage, model), chunk.experimental_providerMetadata);
           yield {
             type: "finish",
             usage: finalUsage,
@@ -120,7 +119,7 @@ export class AnthropicMessagesAdapter implements ProviderAdapter {
 
     return {
       content: fullText || text,
-      usage: finalUsage ?? this.standardizeUsage(usage, model),
+      usage: finalUsage ?? withProviderMetadata(this.standardizeUsage(usage, model), await streamResult.experimental_providerMetadata),
       finishReason: finishReason ?? resolvedFinishReason,
       toolCalls: toolCalls?.map((toolCall) => ({
         toolCallId: readToolCallId(toolCall),

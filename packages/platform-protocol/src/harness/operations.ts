@@ -1,6 +1,6 @@
-import { HarnessUsageObservationSchema } from "./usage.js";
+import { HarnessAccountQuotaSchema, HarnessUsageObservationSchema } from "./usage.js";
 import { z } from "zod";
-import { ModelIdSchema, ThreadIdSchema, WorkspaceIdSchema } from "../ids.js";
+import { ModelIdSchema, ProviderIdSchema, ThreadIdSchema, WorkspaceIdSchema } from "../ids.js";
 import { WorkspaceScopeIdSchema } from "../turn-scope-bootstrap.js";
 import { HarnessCapabilitiesSchema, HarnessKindSchema } from "./index.js";
 import { HarnessNextSelectionSchema } from "./selection.js";
@@ -17,6 +17,75 @@ export const HarnessScopeSchema = z.object({
   workspaceId: z.union([WorkspaceScopeIdSchema, WorkspaceIdSchema]),
   environmentId: Reference,
 }).strict();
+/** Saved metadata only; availability never attests credential or runtime health. */
+const InventoryReference = z.string().min(1).max(256)
+  .refine((value) => value.trim() === value, "Stored identities must not be normalized")
+  .pipe(Reference);
+const OpenCodeGoProvider = z.literal("opencode-go");
+export const HarnessConnectionsListRequestSchema = z.object({
+  environmentId: InventoryReference,
+  workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
+  harness: HarnessKindSchema.optional(),
+  providerId: OpenCodeGoProvider.optional(),
+}).strict().refine(
+  (input) => input.providerId
+    ? input.harness === "opencode" && WorkspaceScopeIdSchema.safeParse(input.workspaceId).success
+    : input.harness !== "antigravity" || WorkspaceScopeIdSchema.safeParse(input.workspaceId).success,
+  "Named account inventory requires a hosted workspace",
+);
+export const HarnessConnectionMetadataSchema = z.object({
+  connectionId: InventoryReference,
+  providerId: ProviderIdSchema,
+  credentialKind: z.literal("api_key"),
+  label: z.string().min(1).max(160),
+  status: z.enum(["saved", "unavailable"]),
+}).strict();
+export const HarnessConnectionsListResponseSchema = z.object({
+  environmentId: InventoryReference,
+  workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
+  harness: HarnessKindSchema.nullable(),
+  providerId: OpenCodeGoProvider.optional(),
+  connections: z.array(HarnessConnectionMetadataSchema).max(200),
+  availability: z.enum(["available", "unavailable"]),
+  reason: z.string().min(1).max(300).nullable(),
+  observedAt: z.string().datetime(),
+}).strict().superRefine((result, context) => {
+  if ((result.availability === "available" && result.reason !== null) ||
+      (result.availability === "unavailable" && (!result.reason || result.connections.length > 0)) ||
+      (result.providerId !== undefined && (result.harness !== "opencode" ||
+        !WorkspaceScopeIdSchema.safeParse(result.workspaceId).success ||
+        result.connections.some((entry) => entry.providerId !== result.providerId ||
+          !WorkspaceScopeIdSchema.safeParse(entry.connectionId).success))) ||
+      (result.harness === "antigravity" &&
+        (!WorkspaceScopeIdSchema.safeParse(result.workspaceId).success ||
+          result.connections.some((entry) => entry.providerId !== "google" ||
+            !WorkspaceScopeIdSchema.safeParse(entry.connectionId).success))) ||
+      new Set(result.connections.map((entry) => entry.connectionId)).size !== result.connections.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid saved connection inventory" });
+  }
+});
+export type HarnessConnectionsListRequest = z.infer<typeof HarnessConnectionsListRequestSchema>;
+export type HarnessConnectionsListResponse = z.infer<typeof HarnessConnectionsListResponseSchema>;
+export type HarnessConnectionMetadata = z.infer<typeof HarnessConnectionMetadataSchema>;
+
+/** Explicit, read-only Go entitlement check on an already saved hosted connection. */
+export const HarnessOpenCodeGoQuotaRequestSchema = z.object({
+  workspaceId: WorkspaceScopeIdSchema,
+  environmentId: InventoryReference,
+  connectionId: z.string().uuid(),
+}).strict();
+export const HarnessOpenCodeGoQuotaResponseSchema = HarnessOpenCodeGoQuotaRequestSchema.extend({
+  outcome: z.enum(["verified", "key_rejected", "no_entitlement", "unavailable"]),
+  quota: HarnessAccountQuotaSchema,
+}).strict().refine(
+  (result) => result.outcome === "verified"
+    ? result.quota.state === "fresh" && result.quota.windows.length > 0
+    : result.quota.state === "unavailable",
+  "Quota readings require verified provider evidence",
+);
+export type HarnessOpenCodeGoQuotaRequest = z.infer<typeof HarnessOpenCodeGoQuotaRequestSchema>;
+export type HarnessOpenCodeGoQuotaResponse = z.infer<typeof HarnessOpenCodeGoQuotaResponseSchema>;
+
 export const HarnessInstanceScopeSchema = HarnessScopeSchema.extend({ instanceId: Reference }).strict();
 /** Omit instanceId to create a server-issued instance. A supplied reference is
  * reconnect-only; unknown references must not silently create replacements.
@@ -30,6 +99,15 @@ export const HarnessSetupRequestSchema = HarnessScopeSchema.extend({
 }).strict();
 export const HarnessStatusRequestSchema = HarnessScopeSchema;
 export const HarnessModelsRequestSchema = HarnessInstanceScopeSchema.extend({ connectionId: Reference }).strict();
+/** Stateless text generation has no checkout, thread, or Run Attempt. */
+export const HarnessGenerateRequestSchema = HarnessModelsRequestSchema.extend({
+  modelId: ModelIdSchema,
+  prompt: z.string().trim().min(1).max(32_000),
+}).strict();
+export const HarnessGenerateResponseSchema = HarnessModelsRequestSchema.extend({
+  modelId: ModelIdSchema,
+  output: z.string().trim().min(1).max(96_000),
+}).strict();
 export const HarnessSelectionReadRequestSchema = HarnessScopeSchema.extend({
   sessionId: Reference,
   threadId: ThreadIdSchema,
@@ -83,6 +161,8 @@ export type HarnessStatusRequest = z.infer<typeof HarnessStatusRequestSchema>;
 export type HarnessStatusResponse = z.infer<typeof HarnessStatusResponseSchema>;
 export type HarnessModelsRequest = z.infer<typeof HarnessModelsRequestSchema>;
 export type HarnessModelsResponse = z.infer<typeof HarnessModelsResponseSchema>;
+export type HarnessGenerateRequest = z.infer<typeof HarnessGenerateRequestSchema>;
+export type HarnessGenerateResponse = z.infer<typeof HarnessGenerateResponseSchema>;
 export type HarnessSelectionReadRequest = z.infer<typeof HarnessSelectionReadRequestSchema>;
 export type HarnessSelectRequest = z.infer<typeof HarnessSelectRequestSchema>;
 export type HarnessSelectionResponse = z.infer<typeof HarnessSelectionResponseSchema>;

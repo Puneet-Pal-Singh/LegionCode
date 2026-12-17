@@ -1,4 +1,4 @@
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../../ports/Sandbox";
 import type { PluginResult } from "../../interfaces/types";
 import {
   type ToolboxCommandContext,

@@ -1,4 +1,5 @@
 import { applyConversationLifecycleRecovery, type LifecycleProjection } from "./conversation-lifecycle-projection.js";
+import { sameLifecycleAttempt } from "./lifecycle-attempt.js";
 
 type ProjectionMap = Readonly<Record<string, LifecycleProjection>>;
 
@@ -7,21 +8,52 @@ export function mergeLifecycleProjections(
   observed: ProjectionMap,
   active: LifecycleProjection | null,
 ): ProjectionMap {
+  // Only reconcile overlapping snapshots. History pages normally add a
+  // handful of turns to a much larger set of already settled turns.
   const merged: Record<string, LifecycleProjection> = {};
-  const turnIds = new Set([
-    ...Object.keys(observed),
-    ...Object.keys(replayed),
-    ...(active ? [active.turnId] : []),
-  ]);
+  const observedIds = Object.keys(observed);
+  for (const id of observedIds) reconcile(id);
+  for (const id of Object.keys(replayed)) {
+    if (observedIds.length && Object.hasOwn(observed, id)) continue;
+    if (id === active?.turnId) {
+      reconcile(id);
+      continue;
+    }
+    const snapshot = replayed[id]!;
+    if (snapshot.recovery && observedIds.length) {
+      reconcile(id);
+      continue;
+    }
+    merged[id] = snapshot.recovery && snapshot.activeThinking
+      ? applyConversationLifecycleRecovery(snapshot, snapshot.recovery)
+      : snapshot;
+  }
+  if (active && !Object.hasOwn(merged, active.turnId)) reconcile(active.turnId);
+  return merged;
 
-  for (const turnId of turnIds) {
-    const candidates = [
+  function reconcile(turnId: string) {
+    const activeProjection = active?.turnId === turnId ? active : undefined;
+    const only = activeProjection ?? observed[turnId];
+    if (only && !replayed[turnId] && (!activeProjection || !observed[turnId]) && !only.recovery) {
+      merged[turnId] = only;
+      return;
+    }
+    const snapshots = [
       observed[turnId],
       replayed[turnId],
-      active?.turnId === turnId ? active : undefined,
+      activeProjection,
     ].filter(
       (candidate): candidate is LifecycleProjection => candidate !== undefined,
     );
+    // Retained/live identity precedes historical replay across reader retries.
+    // Recovery pins the same tuple when canonical events have not arrived yet.
+    const attempt = observed[turnId]?.runtimeAttempt ?? observed[turnId]?.recovery ??
+      activeProjection?.runtimeAttempt ?? activeProjection?.recovery ??
+      replayed[turnId]?.runtimeAttempt ?? replayed[turnId]?.recovery;
+    const candidates = attempt ? snapshots.filter(candidate => {
+      const captured = candidate.runtimeAttempt ?? candidate.recovery;
+      return captured && sameLifecycleAttempt(captured, attempt);
+    }) : snapshots;
     const newest = candidates.reduce((current, candidate) =>
       isProjectionNewer(candidate, current) ? candidate : current,
     );
@@ -31,21 +63,18 @@ export function mergeLifecycleProjections(
     let projection = newest;
     for (const candidate of candidates) {
       const recovery = candidate.recovery;
-      if (!recovery) continue;
+      if (!recovery || (attempt && !sameLifecycleAttempt(recovery, attempt))) continue;
       const terminal = candidates.find(value => value.terminal &&
-        value.runtimeAttempt?.threadId === recovery.threadId &&
-        value.runtimeAttempt.runAttemptId === recovery.runAttemptId);
+        value.runtimeAttempt && sameLifecycleAttempt(value.runtimeAttempt, recovery));
       if (terminal) {
-        const attempt = projection.runtimeAttempt;
-        if (!attempt || (attempt.threadId === recovery.threadId && attempt.runAttemptId === recovery.runAttemptId)) projection = terminal;
+        const projectionAttempt = projection.runtimeAttempt;
+        if (!projectionAttempt || sameLifecycleAttempt(projectionAttempt, recovery)) projection = terminal;
       } else {
         projection = applyConversationLifecycleRecovery(projection, recovery);
       }
     }
     merged[turnId] = projection;
   }
-
-  return merged;
 }
 
 function isProjectionNewer(

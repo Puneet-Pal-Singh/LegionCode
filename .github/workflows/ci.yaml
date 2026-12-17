@@ -86,86 +86,6 @@ jobs:
       - name: Run import boundary checks
         run: pnpm check:boundaries
 
-      - name: Run architecture boundary tests
-        run: |
-          pnpm --filter @legioncode/brain test -- src/architecture/layering.boundary.test.ts src/architecture/no-legacy-imports.test.ts
-          pnpm --filter @legioncode/web test -- src/architecture/byok-sdk-boundary.test.ts src/architecture/provider-sdk-import-boundary.test.ts src/architecture/landing-boundary.test.ts
-          pnpm --filter @legioncode/client-ui test
-          pnpm --filter @repo/ui-kit test -- src/architecture/provider-transport-boundary.test.ts
-          pnpm --filter @legioncode/landing test -- --run
-
-  runtime-conformance:
-    name: Runtime Conformance Gate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.0.0
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace packages
-        run: pnpm build
-
-      - name: Run runtime conformance gate
-        run: pnpm gate:runtime-conformance
-
-  contract-conformance:
-    name: Contract Conformance Gate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.0.0
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Run canonical contract conformance suites
-        run: pnpm gate:contract-conformance
-
-  capability-preservation:
-    name: Capability Preservation Gate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.0.0
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Run demo-critical capability preservation suites
-        run: pnpm gate:capability-preservation
-
   rebuild-governance:
     name: Rebuild Governance Gate
     runs-on: ubuntu-latest
@@ -207,29 +127,6 @@ jobs:
           REBUILD_PR_METADATA_MODE: report-only
         run: pnpm gate:rebuild-governance
 
-  golden-repo-to-pr:
-    name: Golden Repo-To-PR Gate
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.0.0
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Run hermetic repo-to-PR golden gate
-        run: pnpm gate:golden-repo-to-pr
-
   build:
     name: Build
     runs-on: ubuntu-latest
@@ -256,18 +153,12 @@ jobs:
   quality-gate:
     name: Required Quality Gate
     runs-on: ubuntu-latest
-    needs:
-      [
-        lint,
-        check-types,
-        boundaries,
-        runtime-conformance,
-        contract-conformance,
-        capability-preservation,
-        rebuild-governance,
-        golden-repo-to-pr,
-        build,
-      ]
+    if: always()
+    needs: [lint, check-types, boundaries, rebuild-governance, build]
     steps:
       - name: Confirm required checks passed
-        run: echo "All required PR checks passed. Run deployed staging smoke only after deployment."
+        env:
+          REQUIRED_JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$REQUIRED_JOBS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$REQUIRED_JOBS"

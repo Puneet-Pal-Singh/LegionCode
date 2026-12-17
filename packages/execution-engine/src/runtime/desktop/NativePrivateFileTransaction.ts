@@ -11,6 +11,7 @@ export interface NativePrivateFileTransaction {
   readonly privateDirectory: string;
   readonly originalExists: boolean;
   readonly finalized: boolean;
+  readonly finalization: "published" | "aborted" | "quarantined" | undefined;
   filePath(name: string): string;
   verify(): Promise<void>;
   inspectExecutables(paths: readonly string[]): Promise<readonly (0 | 1 | 2)[]>;
@@ -74,8 +75,11 @@ export async function openNativePrivateFileTransaction(options: {
   readonly reader: NativePrivateTransactionChannel;
   readonly pipe: Writable;
   readonly beforePublish: () => Promise<void>;
+  readonly assertActiveAdmission?: () => void;
+  readonly assertSettlementAdmission?: () => void;
 }): Promise<NativePrivateFileTransaction> {
   leaf(options.file);
+  options.assertActiveAdmission?.();
   await send(
     options.pipe,
     Buffer.concat([
@@ -101,22 +105,25 @@ export async function openNativePrivateFileTransaction(options: {
   if (metadataDirectory !== options.expectedDirectory)
     throw new Error("Private transaction belongs to different Git metadata");
   const directory = `${metadataDirectory}/${name}`;
-  let finalized = false;
+  let finalization: NativePrivateFileTransaction["finalization"];
   const active = () => {
-    if (finalized)
+    if (finalization !== undefined)
       throw new Error("Native private file transaction is already closed");
   };
   const finish = async (tag: "A" | "Q") => {
     active();
     await send(options.pipe, Buffer.from(tag));
     await options.reader.tag(tag.charCodeAt(0));
-    finalized = true;
+    finalization = tag === "A" ? "aborted" : "quarantined";
   };
   return {
     privateDirectory: directory,
     originalExists: exists === 1,
     get finalized() {
-      return finalized;
+      return finalization !== undefined;
+    },
+    get finalization() {
+      return finalization;
     },
     filePath(name) {
       leaf(name);
@@ -175,12 +182,13 @@ export async function openNativePrivateFileTransaction(options: {
       active();
       leaf(source);
       await options.beforePublish();
+      options.assertSettlementAdmission?.();
       await send(
         options.pipe,
         Buffer.concat([Buffer.from("P"), frame(source)]),
       );
       await options.reader.tag(80);
-      finalized = true;
+      finalization = "published";
     },
     abort: () => finish("A"),
     quarantine: () => finish("Q"),

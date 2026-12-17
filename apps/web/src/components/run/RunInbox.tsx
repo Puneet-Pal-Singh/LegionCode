@@ -112,7 +112,7 @@ export function RunInbox({
   if (isLoading) {
     return (
       <div className="flex flex-col items-center justify-center p-4">
-        <div className="animate-spin w-6 h-6 border-2 border-zinc-600 border-t-white rounded-full" />
+        <span role="status" className="text-sm text-zinc-400">Loading runs…</span>
       </div>
     );
   }

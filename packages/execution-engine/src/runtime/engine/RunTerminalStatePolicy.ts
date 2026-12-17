@@ -24,14 +24,24 @@ export function resolveLoopTerminalState(input: {
   ) {
     return RUN_TERMINAL_STATES.FAILED_RUNTIME;
   }
+  if (input.loopResult.stopReason === "model_final_missing") {
+    return RUN_TERMINAL_STATES.FAILED_VALIDATION;
+  }
+  if (input.loopResult.stopReason === "provider_failed") {
+    return RUN_TERMINAL_STATES.FAILED_RUNTIME;
+  }
   if (input.loopResult.stopReason === "tool_error") {
     return RUN_TERMINAL_STATES.FAILED_TOOL;
   }
   if (
-    code === "TASK_MODEL_NO_ACTION" ||
+    input.loopResult.stopReason === "model_output_limit_exceeded" ||
     input.loopResult.stopReason === "max_steps_reached" ||
+    input.loopResult.stopReason === "tool_loop_limit_exceeded" ||
     input.loopResult.stopReason === "budget_exceeded"
   ) {
+    return RUN_TERMINAL_STATES.FAILED_RUNTIME;
+  }
+  if (code === "TASK_MODEL_NO_ACTION") {
     return RUN_TERMINAL_STATES.COMPLETED_WITH_WARNINGS;
   }
 

@@ -1,3 +1,5 @@
+import type { GitCommandExecutor } from "./executor.js";
+
 export interface GitWorkspaceContext {
   readonly runId: string;
   readonly filesystemRoot: string;
@@ -13,6 +15,7 @@ export interface GitReadFilesystemContext {
 export interface GitReadStatusInput {
   readonly runId?: string;
   readonly workspaceRoot: string;
+  readonly path?: string;
 }
 
 export interface GitFilesystemContext {
@@ -36,6 +39,7 @@ export interface GitDiffInput {
   readonly workspace: GitReadFilesystemContext;
   readonly paths: readonly string[];
   readonly staged: boolean;
+  readonly baseCommit?: string;
 }
 
 export interface GitDiffFile {
@@ -78,6 +82,73 @@ export interface GitRepoIdentityInput {
 
 export interface GitRepositoryProbeInput {
   readonly workspaceRoot: string;
+}
+
+export interface GitWorktreeListInput {
+  readonly workspaceRoot: string;
+}
+
+export interface GitWorktreeCreateInput extends GitWorktreeListInput {
+  readonly destinationRoot: string;
+  /** Full existing commit object ID, never a ref or commit-ish expression. */
+  readonly baseCommitSha: string;
+  readonly branchName: string;
+}
+
+export interface GitWorktreeRemoveInput extends GitWorktreeListInput {
+  readonly targetRoot: string;
+  readonly expectedHeadSha: string;
+  readonly expectedBranchName: string;
+}
+
+/** Private Git inventory; these paths are neither grants nor UI projections. */
+export interface GitWorktreeEntry {
+  readonly path: string;
+  readonly headSha: string | null;
+  readonly branchRef: string | null;
+  readonly detached: boolean;
+  readonly bare: boolean;
+  /** null means absent; empty string means present without a reason. */
+  readonly locked: string | null;
+  readonly prunable: string | null;
+}
+
+export type GitWorktreeOperation =
+  | ({ readonly kind: "list" } & GitWorktreeListInput)
+  | ({ readonly kind: "create" } & GitWorktreeCreateInput)
+  | ({ readonly kind: "remove" } & GitWorktreeRemoveInput);
+
+export interface GitWorktreeExecutionLoan {
+  /** Actual qualified canonical Git transport; bound retained output to 1 MiB
+   * while draining original channels. Overflow is never a closure receipt. */
+  readonly executor: GitCommandExecutor;
+  assertCurrent(): Promise<void>;
+  /** Existing canonical metadata resolver plus actual held-FD graph/alias
+   * verification, including the newly created destination when requested.
+   * Paths alone or synthetic device/inode values are not authority. */
+  verifyRepositoryMetadata(paths: GitRepositoryMetadataPaths): Promise<void>;
+  /** Required on writer loans to fence uncertain Git or filesystem mutations. */
+  retainUnknown?(): void;
+}
+
+/** Host-only dependency. Requests are intent, not authorization. Before consume,
+ * the EXISTING workspace/writer owner verifies retained grants and management
+ * intent, pins source/common metadata and destination authority, serializes
+ * shared metadata, and rejects active targets. Create needs an authorized
+ * disjoint managed parent/absent child; remove needs an exact managed target,
+ * never an arbitrary selected user folder. No caller idle/managed flag suffices.
+ *
+ * Register originals before effects and hold this same loan through actual
+ * subprocess/descendant, output and filesystem settlement, physical result
+ * verification and durable publication. Callback resolution/Git exit is not
+ * cleanup proof. Unknown remains fenced across restart with no automatic retry.
+ * This extends the existing owner, not a synthetic Turn or second lease pool.
+ */
+export interface GitWorktreeExecutionOwner {
+  withOperation<T>(
+    operation: GitWorktreeOperation,
+    consume: (loan: GitWorktreeExecutionLoan) => Promise<T>,
+  ): Promise<T>;
 }
 
 export interface GitRepositoryProbeResult {
@@ -227,6 +298,20 @@ export type GitChangedFileStatus =
   | "type_changed"
   | "unmerged"
   | "untracked";
+
+/** Resolution metadata only. A backend must verify held filesystem identities
+ * and protect the full metadata/alias graph before treating it as authority. */
+export interface GitRepositoryMetadataPaths {
+  readonly version: 1;
+  readonly workspaceRoot: string;
+  readonly gitEntry: string;
+  readonly gitDirectory: string;
+  readonly commonDirectory: string;
+  /** Linked checkout's .git target, matching the native layout contract. */
+  readonly backlinkPath: string | null;
+  /** Git-directory record whose association the physical owner must verify. */
+  readonly backlinkRecordPath: string | null;
+}
 
 export interface GitService {
   getStatus(input: GitReadStatusInput): Promise<GitStatusResult>;
