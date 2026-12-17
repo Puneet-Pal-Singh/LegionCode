@@ -400,7 +400,8 @@ static inline void lc_host_scope_tick(int state, lc_host_scope *scope) {
   if (journal == LC_HOST_ACCESS_PENDING) return;
   if (journal != LC_HOST_ACCESS_VALID) { lc_host_scope_unknown(state, scope); return; }
   if (scope->access.count) {
-    if (!lc_host_access_restore(&scope->access, scope->root)) lc_host_scope_unknown(state, scope);
+    if (!lc_host_access_restore(&scope->access, scope->root, scope->record.bootstrap_release_prepared != 0))
+      lc_host_scope_unknown(state, scope);
     /* Revalidate the closed epoch before work-owner restore or IDLE. Journal
      * cleanup time is not more target execution time; creators remain fenced. */
     return;
