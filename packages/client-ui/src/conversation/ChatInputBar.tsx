@@ -255,13 +255,6 @@ function ChatInputBarView({
   const canSwitchToBuild = Boolean(onModeChange) &&
     (!availableModes || availableModes.includes("build"));
   useSummaryComposer(viewActive && !isHidden && (!isComposerActiveRun || onFollowUpSubmit) ? {
-    createOutput() {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      // Leave any existing draft intact and never submit on the user's behalf.
-      if (!input) onChange("Create a file named ");
-      textarea.focus();
-    },
     addSource: attachmentsAvailable ? () => imageInputRef.current?.click() : undefined,
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);

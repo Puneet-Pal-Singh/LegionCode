@@ -5,7 +5,6 @@ type Conversation = Pick<ChatInterfaceViewProps,
   "chatEntries" | "resolveHydratedImageSource" | "selectCanonicalTurnReview" | "onReviewOpen"
 >;
 interface Composer {
-  createOutput: () => void;
   addSource?: () => void;
 }
 
