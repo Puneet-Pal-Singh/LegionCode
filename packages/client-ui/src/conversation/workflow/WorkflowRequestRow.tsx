@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight, Hand, ListChecks } from "lucide-react";
+import { ChevronRight, Hand, MessageCircle } from "lucide-react";
 import type { WorkflowItem, WorkflowRequest } from "@legioncode/sdk";
 import { cn } from "../../classnames.js";
 
@@ -22,11 +22,11 @@ export function WorkflowRequestRow({
 }) {
   const [expanded, setExpanded] = useState(false);
   const approval = item.kind === "approval_request";
-  const Icon = approval ? Hand : ListChecks;
+  const Icon = approval ? Hand : MessageCircle;
   const request = item.request;
   const count = request?.questions.length;
   const label = approval
-    ? "Requested permission"
+    ? request && request.state !== "pending" ? REQUEST_STATE_LABELS[request.state] + " permission request" : "Requested permission"
     : count
       ? `Asked ${count} ${count === 1 ? "question" : "questions"}`
       : "Asked questions";
@@ -45,10 +45,17 @@ export function WorkflowRequestRow({
         )}
       >
         <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-        <span>{label}</span>
+        {answered && count ? (
+          <>
+            <span className="min-w-0 truncate">{request.questions.map(q => q.question).join(" · ")}</span>
+            <span className="max-w-[40%] shrink-0 truncate text-zinc-200">
+              {request.answers.map(answer => answer.value).join(" · ") || "Skipped"}
+            </span>
+          </>
+        ) : <span>{label}</span>}
         <ChevronRight
           className={cn(
-            "h-3.5 w-3.5 transition-transform",
+            "h-3.5 w-3.5 shrink-0 transition-transform",
             expanded && "rotate-90",
           )}
           aria-hidden="true"
