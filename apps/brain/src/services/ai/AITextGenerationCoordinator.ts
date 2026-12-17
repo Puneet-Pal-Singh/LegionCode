@@ -1,3 +1,4 @@
+import { type VisibleDeltaSink } from "@legioncode/execution-engine/runtime/provider/streamingGeneration";
 import type { CoreMessage, CoreTool } from "ai";
 import type { ProviderModelTransport } from "@repo/shared-types";
 import type { ReasoningEffort } from "@repo/shared-types";
@@ -26,6 +27,7 @@ interface ProviderGenerationInput {
 }
 
 interface TextGenerationInput extends ProviderGenerationInput {
+  onVisibleDelta?: VisibleDeltaSink;
   messages: CoreMessage[];
   system?: string;
   tools?: Record<string, CoreTool>;
@@ -48,6 +50,7 @@ export async function generateTextWithSelection(
 ): Promise<GenerateTextResult> {
   const selectedAdapter = await selectProviderAdapter(input);
   const result = await generateText(selectedAdapter, {
+    onVisibleDelta: input.onVisibleDelta,
     messages: input.messages,
     system: input.system,
     tools: input.tools,
