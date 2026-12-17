@@ -37,8 +37,14 @@ export class DesktopHostedAccount {
     return operation;
   }
 
+  currentScope(): HostedRequestScope | null {
+    const { state, account, generation } = this.snapshot;
+    if (this.closing || this.disconnection || state !== "signed_in" || !account) return null;
+    return { target, accountId: account.id, generation };
+  }
+
   /** Main-only session loan. Logout/quit fence new loans and drain the original operation. */
-  run<T>(scope: HostedRequestScope, operation: (session: Session) => Promise<T>): Promise<T> {
+  run<T>(scope: HostedRequestScope, operation: (session: Session, assertCurrent: () => void) => Promise<T>): Promise<T> {
     const captured = Object.freeze(HostedRequestScopeSchema.parse(scope));
     const assertCurrent = () => {
       if (captured.target !== target || this.closing || this.disconnection || this.snapshot.state !== "signed_in" ||
@@ -50,7 +56,7 @@ export class DesktopHostedAccount {
     // Register before invoking a collaborator which may start a real request.
     return this.track(Promise.resolve().then(async () => {
       assertCurrent();
-      const result = await operation(this.session);
+      const result = await operation(this.session, assertCurrent);
       assertCurrent();
       return result;
     }));
