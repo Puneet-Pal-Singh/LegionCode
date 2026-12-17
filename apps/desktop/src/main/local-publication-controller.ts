@@ -28,18 +28,22 @@ export class LocalPublicationController {
     if (process.platform !== "darwin" || this.closing || this.active || !windowCurrent()) {
       return { status: "unavailable" } as const;
     }
-    if (command.type !== "reconcile-local-publication" && this.supervisor.getEnvironment().status !== "ready") {
+    if ((command.type === "local-publication-status" || command.type === "publish-reviewed-commit") &&
+        this.supervisor.getEnvironment().status !== "ready") {
       return { status: "unavailable" } as const;
     }
     const scope = this.credentials.currentScope();
-    if (!scope) return { status: "unavailable" } as const;
+    const sameAccount = (current: HostedRequestScope | null) => current?.target === command.scope.target &&
+      current.accountId === command.scope.accountId && current.generation === command.scope.generation;
+    if (!scope || !sameAccount(scope)) return { status: "unavailable" } as const;
     const abort = new AbortController();
     const abortWindow = () => abort.abort();
     window.once("closed", abortWindow);
     const settled = Promise.resolve().then(() => this.dispatch(command, scope, window, abort.signal, windowCurrent));
     this.active = { abort, settled, scope };
     try {
-      return await settled;
+      const result = await settled;
+      return windowCurrent() && sameAccount(this.credentials.currentScope()) ? result : { status: "unavailable" } as const;
     } finally {
       window.removeListener("closed", abortWindow);
       this.active = null;
@@ -72,7 +76,12 @@ export class LocalPublicationController {
         return { status: available && windowCurrent() ? "available" : "unavailable" } as const;
       }
       if (command.type === "reconcile-local-publication") return await service.reconcile(command.operationId, signal);
-      return await service.publish(command, async (plan, approvalSignal) => {
+      const account = { target: scope.target, accountId: scope.accountId };
+      if (command.type === "read-reviewed-publication") {
+        const { turnId, artifactId, commitSha } = command;
+        return await service.readForReview({ ...account, turnId, artifactId, commitSha }, signal);
+      }
+      return await service.publish(command, account, async (plan, approvalSignal) => {
         if (!windowCurrent() || approvalSignal.aborted) return false;
         const choice = await dialog.showMessageBox(window, {
           type: "question",
