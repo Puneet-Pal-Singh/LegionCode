@@ -98,12 +98,15 @@ export interface NativeCommandOriginal {
   stderr: string;
   exitCode: number;
 }
+export type NativeBootstrapObservation = boolean | "candidate";
 export interface OwnedNativeSandboxPort {
   sealNativeBootstrap?(binding: NativeCommandBinding): Promise<void>;
+  verifyNativeRuntimeCandidate?(binding: NativeCommandBinding, preparation: unknown): Promise<void>;
   verifyNativeRuntimeOriginal?(binding: NativeCommandBinding, preparation: unknown): Promise<void>;
   observeNativeCheckoutGitIdentity?(binding: NativeCommandBinding, preparation: unknown): Promise<NativeCheckoutGitIdentity>;
   executeNativeArtifactGitStep?(binding: NativeCommandBinding, dispatch: NativeArtifactGitDispatch): Promise<NativeArtifactGitStepResult>;
   materializeNativeCheckout?(input: { physicalOwnerId: string; physicalBinding: NativeSandboxPhysicalBinding; binding: NativeCommandBinding; intent: NativeCheckoutBootstrapIntent;
+    expectedWorkerVersionId: string; expectedImageReference: string; expectedHelperSha256: string; expectedDeploymentExpiresAt: number;
     authEnvironment?: Readonly<Record<string, string>> }): Promise<{ receipt: NativeCheckoutBootstrapReceipt; workspace: NativeWorkspaceState; runtimePreparation: NativeRuntimePreparation }>;
   executeNativeCommand(request: NativeCommandRequest): Promise<NativeCommandOriginal>;
   controlNativeCommand(request: {

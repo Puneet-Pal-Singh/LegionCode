@@ -10,6 +10,8 @@ import { NativeWorkspacePreparationSchema, sameNativeBinding,
  * remain with their existing owners. No repository-supplied script is executed. */
 export async function materializeNativeCheckout(input: {
   intent: NativeCheckoutBootstrapIntent; binding: NativeCommandBinding; physicalBinding: NativeSandboxPhysicalBinding;
+  expectedBootId: string;
+  expectedHelperSha256: string;
   authEnvironment?: Readonly<Record<string, string>>;
   original(argv: string[], body: unknown): Promise<NativeCommandOriginal>;
   git: GitCommandExecutor;
@@ -23,7 +25,8 @@ export async function materializeNativeCheckout(input: {
     return JSON.parse(original.stdout) as unknown;
   };
   const observation = NativeBootstrapObservationSchema.parse(await fixed("--bootstrap-workspace-root", { binding, root: intent.root }));
-  if (!sameNativeBinding(observation.binding, binding)) throw unavailable();
+  if (!sameNativeBinding(observation.binding, binding) || observation.sandboxBootId !== input.expectedBootId ||
+    observation.helperSha256 !== input.expectedHelperSha256) throw unavailable();
   const cloned = await clonePinnedWorkspace({ url: intent.repositoryUrl, worktree: intent.root,
     authorizedCommitId: intent.authorizedCommitId, authEnvironment: input.authEnvironment }, input.git);
   if (cloned.exitCode !== 0) throw unavailable();
