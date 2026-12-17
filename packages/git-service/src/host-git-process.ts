@@ -63,7 +63,7 @@ if request.get("indexFile"):
     environment["GIT_INDEX_FILE"] = request["indexFile"]
 if request.get("readOnlyProbe"):
     environment["GIT_OPTIONAL_LOCKS"] = "0"
-if request.get("reviewedPack"):
+if request.get("reviewedPack") or request.get("protectedSnapshot"):
     environment["GIT_NO_LAZY_FETCH"] = "1"
     environment["GIT_TERMINAL_PROMPT"] = "0"
     environment["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -75,7 +75,7 @@ for pipe, target in ((child.stdout, sys.stdout.buffer), (child.stderr, sys.stder
     streams.register(pipe, selectors.EVENT_READ, target)
 output_bytes = 0
 output_limit = False
-MAX_OUTPUT_BYTES = (8 if request.get("reviewedPack") else 16) * 1024 * 1024
+MAX_OUTPUT_BYTES = 5_000_000 if request.get("protectedSnapshotRead") else (8 if request.get("reviewedPack") else 16) * 1024 * 1024
 deadline = time.monotonic() + request["timeoutMs"] / 1000
 git_status = None
 timed_out = False

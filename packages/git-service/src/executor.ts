@@ -40,6 +40,8 @@ export {
   gitIndexTransactionArgs,
   gitCommandRunnerArgs,
   gitReviewedPackRunnerArgs,
+  gitProtectedWorktreeSnapshotRunnerArgs,
+  gitProtectedWorktreeDiffRunnerArgs,
   gitCommandRunnerEnvironment,
   gitIndexTransactionHostSource,
   parseGitIndexTransactionResult,
