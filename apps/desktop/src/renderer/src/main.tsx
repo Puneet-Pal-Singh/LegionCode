@@ -45,7 +45,7 @@ function DesktopApp(): React.JSX.Element {
   const [threadLoadState, setThreadLoadState] =
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsEntry, setSettingsEntry] = useState<"sidebar" | "composer" | null>(null);
   const [providerRevision, setProviderRevision] = useState(0);
   const [rightPanelOpen, setRightPanelOpen] = useState(() => window.matchMedia("(min-width: 1280px)").matches);
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
@@ -423,7 +423,7 @@ function DesktopApp(): React.JSX.Element {
                     onGrant={() => void grantWorkspace()}
                     onCancelSelection={() => setSelection(null)}
                     onRevoke={() => void revokeWorkspace()}
-                    onSettings={() => { closeCompactSidebar(); setSettingsOpen(true); }}
+                    onSettings={() => { closeCompactSidebar(); setSettingsEntry("sidebar"); }}
                   />
                 </>
               )}
@@ -492,7 +492,7 @@ function DesktopApp(): React.JSX.Element {
                 available: false,
                 reason: "Local execution is unavailable in this environment.",
               }}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => setSettingsEntry("composer")}
               providerRevision={providerRevision}
               onReviewTurn={(turn) => { savedReview.select(turn); setRightPanelOpen(true); }}
             />
@@ -505,7 +505,17 @@ function DesktopApp(): React.JSX.Element {
           </div>}
         </WorkspaceFrame>
       </ClientShell>
-      <DesktopSettingsDialog open={settingsOpen} onClose={() => { setSettingsOpen(false); setProviderRevision((value) => value + 1); }} client={appServerClient} ready={sdkReady} build={build} />
+      <DesktopSettingsDialog
+        open={settingsEntry !== null}
+        preferApiProvider={settingsEntry === "composer"}
+        onClose={() => {
+          setSettingsEntry(null);
+          setProviderRevision((value) => value + 1);
+        }}
+        client={appServerClient}
+        ready={sdkReady}
+        build={build}
+      />
     </>
   );
 }

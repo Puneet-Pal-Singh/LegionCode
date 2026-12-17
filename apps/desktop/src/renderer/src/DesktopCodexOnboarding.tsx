@@ -63,15 +63,17 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
   return (
     <section
       aria-labelledby={title}
-      className="mb-4 grid gap-3 rounded-lg border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface)] p-4 text-sm"
+      className="grid gap-3 text-sm"
     >
       <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h3 id={title} className="text-base font-semibold">Codex</h3>
-        <span className="text-xs text-[var(--lc-color-text-secondary)]">This Mac</span>
+        <h4 id={title} className="desktop-provider-name">Codex</h4>
+        {hasRuntimePin && (
+          <span className="font-mono text-xs text-[var(--lc-color-text-secondary)]">Pinned v{codexPinnedRuntimeVersion}</span>
+        )}
       </header>
       <fieldset className="grid gap-2">
-        <legend className="mb-2 font-medium">Sign-in method</legend>
-        <div className="grid gap-2 sm:grid-cols-2">
+        <legend className="mb-2 font-medium">Account</legend>
+        <div className="grid gap-2">
           {routes.map(({ id, label }) => (
             <label
               key={id}
@@ -104,42 +106,42 @@ export function DesktopCodexOnboarding({ arch }: { arch: string }) {
       >
         Check Codex sign-in
       </button>
-      <div role="status" aria-live="polite" className="grid gap-1">
-        <p>{signInMessage(status)}</p>
-        {hasRuntimePin ? (
+      {status.state !== "idle" && <p role="status">{signInMessage(status)}</p>}
+      <section aria-labelledby={`${title}-runtime`} className="grid gap-2 border-t border-[var(--lc-color-border-subtle)] pt-3">
+        <h5 id={`${title}-runtime`} className="font-medium">Runtime</h5>
+        {hasRuntimePin && versionMismatch && (
           <p className="text-xs text-[var(--lc-color-text-secondary)]">
-            {versionMismatch
-              ? `The detected CLI version differs from this build’s Codex CLI ${codexPinnedRuntimeVersion} pin.`
-              : `This build uses the Codex CLI ${codexPinnedRuntimeVersion} runtime pin.`}
+            The detected CLI version differs from the pinned runtime.
           </p>
-        ) : (
+        )}
+        {!hasRuntimePin && (
           <p className="text-xs text-[var(--lc-color-text-secondary)]">
             This build has no verified Codex CLI version for this app’s architecture.
           </p>
         )}
-      </div>
-      {hasRuntimePin && (
-        <div className="grid gap-1 border-t border-[var(--lc-color-border-subtle)] pt-3">
-          <button
-            type="button"
-            disabled={preparation === "preparing"}
-            className="justify-self-start rounded-md border border-[var(--lc-color-border-subtle)] px-3 py-1.5 font-medium disabled:opacity-50"
-            onClick={() => void prepareRuntime()}
-          >
-            Prepare Codex {codexPinnedRuntimeVersion}
-          </button>
-          <p role="status" className="text-xs text-[var(--lc-color-text-secondary)]">
-            {preparation === "preparing" ? "Downloading and verifying the Codex runtime…"
-              : preparation?.state === "prepared" ? `Codex ${preparation.version} is prepared for LegionCode.`
-              : preparation?.state === "already_present" ? `The Codex ${preparation.version} runtime is already present.`
-              : preparation ? "The pinned Codex runtime could not be prepared."
-              : "Downloads the pinned runtime to LegionCode’s storage."}
-          </p>
-        </div>
-      )}
-      <p className="text-xs text-[var(--lc-color-text-secondary)]">
-        Codex execution in LegionCode is unavailable in this build.
-      </p>
+        {hasRuntimePin && (
+          <>
+            <button
+              type="button"
+              disabled={preparation === "preparing"}
+              className="justify-self-start rounded-md border border-[var(--lc-color-border-subtle)] px-3 py-1.5 font-medium disabled:opacity-50"
+              onClick={() => void prepareRuntime()}
+            >
+              Prepare runtime
+            </button>
+            <p role="status" className="text-xs text-[var(--lc-color-text-secondary)]">
+              {preparation === "preparing" ? "Downloading and verifying the Codex runtime…"
+                : preparation?.state === "prepared" ? `Codex ${preparation.version} is prepared for LegionCode.`
+                : preparation?.state === "already_present" ? `The Codex ${preparation.version} runtime is already present.`
+                : preparation ? "The pinned Codex runtime could not be prepared."
+                : "Downloads the pinned runtime to LegionCode’s storage."}
+            </p>
+          </>
+        )}
+        <p className="text-xs text-[var(--lc-color-text-secondary)]">
+          Codex execution in LegionCode is unavailable in this build.
+        </p>
+      </section>
     </section>
   );
 }

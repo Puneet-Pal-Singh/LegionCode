@@ -1,212 +1,254 @@
+import { ConnectProviderChooser, ProviderIcon } from "@legioncode/client-ui";
+import type { AppServerClient } from "@legioncode/sdk";
 import {
-  ConnectProviderChooser,
-} from "@legioncode/client-ui";
-import {
-  getLaunchSupportedProviders,
   ProviderIdSchema,
   type ProviderConnectionConfig,
   type ProviderId,
-  type ProviderRegistryEntry,
 } from "@repo/shared-types";
-import { useEffect, useState } from "react";
-import type { AppServerClient } from "@legioncode/sdk/platform/app-server-client";
+import { useEffect, useId, useState } from "react";
+import { DesktopCodexOnboarding } from "./DesktopCodexOnboarding";
+import { loadDesktopProviderModels, useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
-import type { DesktopCredentialStatus } from "../../shared/desktop-api";
+type ProviderView =
+  | { kind: "codex" }
+  | { kind: "provider"; providerId: ProviderId }
+  | { kind: "add"; replace?: ProviderId };
 
-type Selection = { providerId: ProviderId; modelId: string };
-type ModelOption = { id: string; name: string; deprecated?: boolean; availability?: string };
+interface Props {
+  client: AppServerClient | null;
+  ready: boolean;
+  codexArch?: string;
+  preferApiProvider: boolean;
+}
 
-type Props = { client: AppServerClient | null; ready: boolean };
+export function DesktopProviderSetup({ client, ready, codexArch, preferApiProvider }: Props) {
+  const id = useId();
+  const [view, setView] = useState<ProviderView | null>(null);
+  const settings = useDesktopProviderSettings(client, ready);
+  const { snapshot, busy, notice } = settings;
+  const selection = snapshot?.selection;
+  const activeView: ProviderView = view ?? (
+    codexArch && !preferApiProvider ? { kind: "codex" }
+      : selection ? { kind: "provider", providerId: selection.providerId }
+      : { kind: "add" }
+  );
+  const providerIds = new Set(snapshot?.savedKeys);
+  if (selection) providerIds.add(selection.providerId);
+  if (activeView.kind === "provider") providerIds.add(activeView.providerId);
+  const orderedProviders = [...providerIds].map((providerId) => ({
+    providerId,
+    label: snapshot?.catalog.find((entry) => entry.providerId === providerId)?.displayName ?? providerId,
+  })).sort((left, right) => left.label.localeCompare(right.label));
+  const provider = activeView.kind === "provider"
+    ? orderedProviders.find((item) => item.providerId === activeView.providerId)
+    : undefined;
+  const replaceId = activeView.kind === "add" ? activeView.replace : undefined;
+  const connectable = snapshot?.catalog.filter((entry) => replaceId
+    ? entry.providerId === replaceId
+    : !orderedProviders.some(({ providerId }) => providerId === entry.providerId)) ?? [];
 
-export function DesktopProviderSetup({ client, ready }: Props): React.JSX.Element {
-  const [catalog, setCatalog] = useState<ProviderRegistryEntry[]>([]);
-  const [selected, setSelected] = useState<Selection | null>(null);
-  const [selectedCredentialStatus, setSelectedCredentialStatus] = useState<DesktopCredentialStatus["status"] | null>(null);
-  const [models, setModels] = useState<ModelOption[]>([]);
-  const [credentials, setCredentials] = useState<DesktopCredentialStatus[]>([]);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [connectError, setConnectError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-  const [connecting, setConnecting] = useState(false);
-  useEffect(() => {
-    if (!client || !ready) return;
-    let active = true;
-    void Promise.all([client.getProviderCatalog(), client.getProviderSelection()])
-      .then(async ([entries, selection]) => {
-        const supported = getLaunchSupportedProviders(entries)
-          .filter((entry) => entry.authModes.includes("api_key"));
-        const statuses = await Promise.all(
-          supported.map((provider) => window.desktop.credential({
-            operation: "status",
-            providerId: ProviderIdSchema.parse(provider.providerId),
-          })),
-        );
-        if (!active) return;
-        setLoadError(null);
-        setCatalog(supported);
-        setCredentials(statuses.filter((item): item is DesktopCredentialStatus =>
-          !Array.isArray(item) && "status" in item,
-        ));
-        setSelected(selection);
-        setSelectedCredentialStatus(null);
-        setModels([]);
-        if (selection) {
-          const credentialStatus = await window.desktop.credential({
-            operation: "status",
-            providerId: selection.providerId,
-          });
-          if (!active) return;
-          if (!Array.isArray(credentialStatus) && "status" in credentialStatus) {
-            setSelectedCredentialStatus(credentialStatus.status);
-          }
-          if (!Array.isArray(credentialStatus) && "status" in credentialStatus && credentialStatus.status === "present") {
-            const discovered = await client.getProviderModels(selection.providerId);
-            if (!active) return;
-            setModels(toOptions(discovered.models));
-          }
-        }
-      })
-      .catch(() => {
-        if (active) setLoadError("Provider catalog or selection could not be loaded.");
-      });
-    return () => { active = false; };
-  }, [client, ready]);
-
-  async function refreshStatus(providerId: ProviderId): Promise<void> {
-    const result = await window.desktop.credential({ operation: "status", providerId });
-    if (!Array.isArray(result) && "status" in result) {
-      setCredentials((current) => [
-        ...current.filter((item) => item.providerId !== providerId),
-        result,
-      ]);
-      if (selected?.providerId === providerId) setSelectedCredentialStatus(result.status);
-    }
+  function navigate(next: ProviderView) {
+    settings.clearNotice();
+    setView(next);
   }
 
-  async function connect(providerIdRaw: string, secret: string, _label?: string, config?: ProviderConnectionConfig): Promise<void> {
-    const providerId = ProviderIdSchema.parse(providerIdRaw);
-    if (!catalog.some((entry) => entry.providerId === providerId)) {
-      throw new Error("This provider is not available in the current catalog.");
-    }
-    setConnecting(true);
-    setConnectError(null);
-    setSuccess(null);
-    let credentialSaved = false;
-    try {
-      await window.desktop.credential({
-        operation: "save",
-        request: { providerId, apiKey: secret, ...(config ? { config } : {}) },
-      });
-      credentialSaved = true;
-      await refreshStatus(providerId);
-      if (!client) throw new Error("Provider selection is not ready.");
-      const discovered = await client.getProviderModels(providerId);
-      const availableModels = toOptions(discovered.models);
-      if (availableModels.length === 0) {
-        setSuccess("Credential saved. No registry-declared models are available for this provider yet.");
-        return;
-      }
-      const nextSelection = await client.selectProvider(providerId, availableModels[0]!.id);
-      setSelected(nextSelection);
-      setSelectedCredentialStatus("present");
-      setModels(availableModels);
-      setSuccess("Provider credential saved and route selected.");
-    } catch {
-      setConnectError(credentialSaved
-        ? "Credential saved on this device. Retry model selection to finish connecting."
-        : "Provider credential could not be saved. Check access to your Desktop profile and retry.");
-      throw new Error("Provider setup could not be completed");
-    } finally {
-      setConnecting(false);
-    }
-  }
-
-  async function chooseModel(modelId: string): Promise<void> {
-    if (!client || !selected) return;
-    setConnectError(null);
-    try {
-      const next = await client.selectProvider(selected.providerId, modelId);
-      setSelected(next);
-      setSuccess("Provider model selection saved.");
-    } catch {
-      setConnectError("Provider model selection could not be saved.");
-    }
-  }
-
-  async function removeCredential(providerId: ProviderId): Promise<void> {
-    if (!client) return;
-    try {
-      await window.desktop.credential({ operation: "delete", providerId });
-      await refreshStatus(providerId);
-      if (selected?.providerId === providerId) {
-        await client.clearProviderSelection();
-        setSelected(null);
-        setSelectedCredentialStatus(null);
-        setModels([]);
-      }
-      setSuccess("Provider credential deleted.");
-    } catch {
-      setConnectError("Provider credential could not be deleted.");
-    }
+  async function connect(providerId: string, secret: string, _label?: string, config?: ProviderConnectionConfig) {
+    const id = ProviderIdSchema.parse(providerId);
+    await settings.saveKey(id, secret, config, () => {
+      setView({ kind: "provider", providerId: id });
+    });
   }
 
   return (
-    <section className="desktop-provider-setup" aria-labelledby="provider-heading">
-      <p className="eyebrow">Inference provider</p>
-      <h2 id="provider-heading">Provider setup</h2>
-      {loadError ? <p role="alert">{loadError}</p> : null}
-      {selected ? (
-        <div className="desktop-provider-selection" aria-label="Selected provider route">
-          <p>
-            {selectedCredentialStatus === "present" ? "Selected route" : "Stored route metadata"}: {catalog.find((item) => item.providerId === selected.providerId)?.displayName ?? selected.providerId}
-            {" / "}{selected.modelId}
-          </p>
-          {selectedCredentialStatus && selectedCredentialStatus !== "present" ? (
-            <p role="status">Credential: {selectedCredentialStatus === "missing" ? "Missing" : "Unavailable"}. Save a protected credential before using this route.</p>
-          ) : null}
-          {models.length > 0 ? (
-            <label>
-              Model
-              <select value={selected.modelId} onChange={(event) => void chooseModel(event.currentTarget.value)}>
-                {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-              </select>
-            </label>
-          ) : <p role="status">No registry-declared models are available for this provider yet.</p>}
+    <>
+      <p className="desktop-provider-scope">Provider settings apply to this device.</p>
+      <div className="desktop-provider-directory">
+        <nav className="desktop-provider-list" aria-label="Providers">
+          {codexArch && (
+            <button
+              type="button"
+              aria-current={activeView.kind === "codex" ? "true" : undefined}
+              aria-controls={id}
+              disabled={busy}
+              onClick={() => navigate({ kind: "codex" })}
+            >
+              <ProviderIcon providerId="openai" />
+              <span><strong>Codex</strong><small>Local runtime</small></span>
+            </button>
+          )}
+          {orderedProviders.map(({ providerId, label }) => (
+            <button
+              key={providerId}
+              type="button"
+              aria-current={provider?.providerId === providerId || replaceId === providerId ? "true" : undefined}
+              aria-controls={id}
+              disabled={busy}
+              onClick={() => navigate({ kind: "provider", providerId })}
+            >
+              <ProviderIcon providerId={providerId} />
+              <span>
+                <strong>{label}</strong>
+                <small>{snapshot?.savedKeys.has(providerId)
+                  ? selection?.providerId === providerId ? "Selected for inference" : "API key saved"
+                  : "No API key saved"}</small>
+              </span>
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-current={activeView.kind === "add" && !replaceId ? "true" : undefined}
+            aria-controls={id}
+            disabled={busy}
+            onClick={() => navigate({ kind: "add" })}
+          >
+            <span className="desktop-provider-add-icon" aria-hidden="true">+</span>
+            <strong>Add API provider</strong>
+          </button>
+        </nav>
+        <div id={id} className="desktop-provider-detail">
+          {notice && <p className="desktop-provider-notice" role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</p>}
+          {codexArch && (
+            <div hidden={activeView.kind !== "codex"}>
+              <DesktopCodexOnboarding arch={codexArch} />
+            </div>
+          )}
+          {activeView.kind !== "codex" && !snapshot && (
+            settings.error ? (
+              <div className="desktop-provider-message">
+                <p role="alert">{settings.error}</p>
+                <button type="button" onClick={settings.retry}>Retry</button>
+              </div>
+            ) : (
+              <p role="status">{ready ? "Loading API providers…" : "Waiting for the local environment…"}</p>
+            )
+          )}
+          {activeView.kind === "add" && snapshot && (
+            <>
+              <h4>{replaceId ? "Replace API key" : "Add API provider"}</h4>
+              {connectable.length > 0 ? (
+                <ConnectProviderChooser
+                  key={replaceId ?? "add"}
+                  catalog={connectable}
+                  initialSelectedProviderId={replaceId}
+                  onConnect={connect}
+                  credentialStorage="device"
+                  isConnecting={busy}
+                  onErrorClear={settings.clearNotice}
+                  presentation="plain"
+                  showTitle={false}
+                />
+              ) : (
+                <p>{snapshot.catalog.length === 0 || replaceId
+                  ? "No matching API providers are available."
+                  : "All available API providers already have a key saved."}</p>
+              )}
+            </>
+          )}
+          {provider && snapshot && client && (
+            <ApiProviderDetails
+              key={provider.providerId}
+              client={client}
+              providerId={provider.providerId}
+              label={provider.label}
+              busy={busy}
+              hasKey={snapshot.savedKeys.has(provider.providerId)}
+              inCatalog={snapshot.catalog.some((entry) => entry.providerId === provider.providerId)}
+              selectedModel={selection?.providerId === provider.providerId ? selection.modelId : undefined}
+              onSetKey={() => navigate({ kind: "add", replace: provider.providerId })}
+              onRemoveKey={() => void settings.removeKey(provider.providerId)}
+              onSelectModel={(modelId) => void settings.chooseModel(provider.providerId, modelId)}
+              onClearRoute={() => void settings.clearRoute()}
+            />
+          )}
         </div>
-      ) : <p>No provider route selected.</p>}
-      <div className="desktop-provider-credentials" aria-label="Saved provider credentials">
-        {credentials.map((credential) => (
-          <div key={credential.providerId}>
-            <span>{catalog.find((item) => item.providerId === credential.providerId)?.displayName ?? credential.providerId}: {credential.status === "present" ? "Saved" : credential.status === "missing" ? "Missing" : "Unavailable"}</span>
-            {credential.status === "present" ? (
-              <button type="button" onClick={() => void removeCredential(credential.providerId)}>
-                Delete key
-              </button>
-            ) : null}
-          </div>
-        ))}
       </div>
-      {catalog.length > 0 ? (
-        <ConnectProviderChooser
-          catalog={catalog}
-          onConnect={connect}
-          credentialStorage="device"
-          isConnecting={connecting}
-          error={connectError}
-          errorRecovery={connectError ? {
-            message: connectError,
-            remediation: "Check that LegionCode can access your Desktop profile, then retry provider setup.",
-          } : null}
-          success={success}
-          onErrorClear={() => setConnectError(null)}
-          presentation="plain"
-          showTitle={false}
-        />
-      ) : null}
-    </section>
+    </>
   );
 }
 
-function toOptions(models: readonly ModelOption[]): ModelOption[] {
-  return models.filter((model) => !model.deprecated && model.availability !== "unsupported_transport");
+type ModelRead =
+  | { kind: "loading" }
+  | { kind: "unavailable" }
+  | { kind: "loaded"; models: Awaited<ReturnType<typeof loadDesktopProviderModels>> };
+
+interface DetailsProps {
+  client: AppServerClient;
+  providerId: ProviderId;
+  label: string;
+  busy: boolean;
+  hasKey: boolean;
+  inCatalog: boolean;
+  selectedModel?: string;
+  onSetKey: () => void;
+  onRemoveKey: () => void;
+  onSelectModel: (modelId: string) => void;
+  onClearRoute: () => void;
+}
+
+function ApiProviderDetails({
+  client, providerId, label, busy, hasKey, inCatalog, selectedModel,
+  onSetKey, onRemoveKey, onSelectModel, onClearRoute,
+}: DetailsProps) {
+  const id = useId();
+  const [read, setRead] = useState<ModelRead>({ kind: "loading" });
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!hasKey || !inCatalog) return;
+    let observing = true;
+    setRead({ kind: "loading" });
+    void loadDesktopProviderModels(client, providerId).then((models) => {
+      if (observing) setRead({ kind: "loaded", models });
+    }).catch(() => {
+      if (observing) setRead({ kind: "unavailable" });
+    });
+    return () => { observing = false; };
+  }, [client, hasKey, inCatalog, providerId, retry]);
+
+  const models = read.kind === "loaded" ? read.models : [];
+
+  return (
+    <>
+      <h4 className="desktop-provider-name"><ProviderIcon providerId={providerId} />{label}</h4>
+      <section className="desktop-provider-setting" aria-labelledby={`${id}-key`}>
+        <div>
+          <h5 id={`${id}-key`}>API key</h5>
+          <p>{hasKey ? "Saved on this device." : "No API key saved on this device."}</p>
+        </div>
+        <div className="desktop-provider-actions">
+          {inCatalog && <button type="button" disabled={busy} onClick={onSetKey}>{hasKey ? "Replace key" : "Save a key"}</button>}
+          {hasKey && <button type="button" disabled={busy} onClick={onRemoveKey}>Remove key</button>}
+        </div>
+      </section>
+      {(selectedModel || (hasKey && inCatalog)) && (
+        <section className="desktop-provider-setting" aria-labelledby={`${id}-model`}>
+          <div>
+            <h5 id={`${id}-model`}>Inference model</h5>
+            {selectedModel && models.length === 0 && <p>{selectedModel}</p>}
+          </div>
+          {hasKey && inCatalog ? (
+            read.kind === "loading" ? <p role="status">Loading models…</p>
+              : read.kind === "unavailable" ? (
+                <div className="desktop-provider-actions">
+                  <p role="alert">Models could not be loaded.</p>
+                  <button type="button" disabled={busy} onClick={() => setRetry((value) => value + 1)}>Retry</button>
+                </div>
+              ) : models.length > 0 ? (
+                <select
+                  aria-label="Inference model"
+                  value={selectedModel ?? ""}
+                  disabled={busy}
+                  onChange={(event) => onSelectModel(event.currentTarget.value)}
+                >
+                  {!selectedModel && <option value="" disabled>Choose a model</option>}
+                  {selectedModel && !models.some((model) => model.id === selectedModel) && (
+                    <option value={selectedModel} disabled>{selectedModel} (saved selection)</option>
+                  )}
+                  {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+                </select>
+              ) : <p role="status">No available models.</p>
+          ) : <button type="button" disabled={busy} onClick={onClearRoute}>Clear selection</button>}
+        </section>
+      )}
+    </>
+  );
 }
