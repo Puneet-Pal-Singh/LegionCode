@@ -98,6 +98,53 @@ export const NativeCheckoutGitIdentitySchema = z.object({
 }).strict();
 export type NativeCheckoutGitIdentity = z.infer<typeof NativeCheckoutGitIdentitySchema>;
 
+export const NativeCheckoutGitSnapshotDispatchSchema = z.object({
+  operationId: z.string().uuid(),
+  phase: z.enum(["start", "terminal"]),
+}).strict();
+export type NativeCheckoutGitSnapshotDispatch = z.infer<typeof NativeCheckoutGitSnapshotDispatchSchema>;
+
+export const NATIVE_CHECKOUT_SNAPSHOT_PATH = "/api/v1/session/native-checkout-snapshot";
+export const NativeCheckoutSnapshotOperationSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("capture"), dispatch: NativeCheckoutGitSnapshotDispatchSchema }).strict(),
+  z.object({ kind: z.literal("diff"), operationId: z.string().uuid() }).strict(),
+  z.object({ kind: z.literal("stop"), operationId: z.string().uuid() }).strict(),
+]);
+export type NativeCheckoutSnapshotOperation = z.infer<typeof NativeCheckoutSnapshotOperationSchema>;
+
+/** Evidence from the same physical checkout after the original capture closes. */
+export const NativeCheckoutGitSnapshotReceiptSchema = NativeCheckoutGitSnapshotDispatchSchema.extend({
+  version: z.literal(1),
+  binding: NativeBootstrapBindingSchema,
+  checkoutId: id,
+  headSha: objectId,
+  treeSha: objectId,
+  originalTransportSettled: z.literal(true),
+}).strict().superRefine((value, context) => {
+  if (value.headSha.length !== value.treeSha.length || /^0+$/u.test(value.headSha) || /^0+$/u.test(value.treeSha))
+    context.addIssue({ code: "custom", message: "A checkout snapshot requires exact Git objects" });
+});
+export type NativeCheckoutGitSnapshotReceipt = z.infer<typeof NativeCheckoutGitSnapshotReceiptSchema>;
+
+export const NativeCheckoutSnapshotResultSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("capture"), receipt: NativeCheckoutGitSnapshotReceiptSchema }).strict(),
+  z.object({
+    kind: z.literal("diff"),
+    diff: z.object({
+      files: z.array(z.object({
+        path: z.string().min(1),
+        previousPath: z.string().min(1).nullable(),
+        status: z.enum(["added", "copied", "deleted", "modified", "renamed", "type_changed", "unmerged", "untracked"]),
+        additions: z.number().int().nonnegative(),
+        deletions: z.number().int().nonnegative(),
+      }).strict()),
+      patch: z.string().max(5_000_000),
+    }).strict(),
+  }).strict(),
+  z.object({ kind: z.literal("stop"), state: z.enum(["closed", "pending"]) }).strict(),
+]);
+export type NativeCheckoutSnapshotResult = z.infer<typeof NativeCheckoutSnapshotResultSchema>;
+
 const commitLine = z.string().min(1).max(512).refine((value) =>
   value === value.trim() && !/[\x00-\x1f\x7f<>]/u.test(value));
 export const NativeArtifactGitPlanSchema = z.object({
