@@ -41,8 +41,20 @@ export interface HostedNativeDraft {
   readonly id: string;
   readonly prompt: string;
   readonly imageAttachments?: readonly ChatImageAttachment[];
+  readonly firstTurnRepository?: Readonly<{
+    workspaceId: string;
+    repositoryId: string;
+    providerRepoId: string | null;
+    branch: string;
+  }>;
   readonly configuration: Pick<ChatRequestBody,
     "providerId" | "modelId" | "mode" | "productMode" | "reasoningEffort">;
+}
+
+export class HostedFirstTurnRepositoryMismatchError extends Error {
+  constructor() {
+    super("This cloud task no longer matches the selected repository and branch.");
+  }
 }
 
 /** Capture the original browser draft before provider resolution or admission can yield. */
@@ -64,9 +76,17 @@ export function captureHostedNativeDraft(draft: HostedNativeDraft): HostedNative
     !["build", "plan"].includes(configuration.mode ?? "")) {
     throw new Error("Choose a model and Build or Plan, then enter a prompt.");
   }
+  const selected = draft.firstTurnRepository;
+  if (selected && (!selected.workspaceId || !selected.repositoryId || !selected.branch || selected.branch !== selected.branch.trim())) {
+    throw new Error("Confirm the repository and branch before sending.");
+  }
   return Object.freeze({
     id: draft.id, prompt, configuration: Object.freeze(configuration),
     ...(images.length > 0 ? { imageAttachments: Object.freeze(images) } : {}),
+    ...(selected ? { firstTurnRepository: Object.freeze({
+      workspaceId: selected.workspaceId, repositoryId: selected.repositoryId,
+      providerRepoId: selected.providerRepoId, branch: selected.branch,
+    }) } : {}),
   });
 }
 
@@ -178,6 +198,7 @@ export function hostedNativeRequest(
   scope: ConversationScope,
   context: HostedSessionWorkspaceContext,
 ): ChatRequestBody {
+  assertHostedFirstTurnRepository(draft, context);
   const message = buildChatAppendMessage(draft.prompt, [...draft.imageAttachments ?? []]);
   return {
     providerId: draft.configuration.providerId,
@@ -196,8 +217,23 @@ export function hostedNativeRequest(
     ...(context.repository ? {
       repositoryOwner: context.repository.owner,
       repositoryName: context.repository.name,
-      repositoryBranch: context.runBranch ?? context.selectedBranch ?? undefined,
+      repositoryBranch: context.runBranch ?? draft.firstTurnRepository?.branch ?? context.selectedBranch ?? undefined,
       repositoryBaseUrl: context.repository.repoUrl,
     } : {}),
   };
+}
+
+export function assertHostedFirstTurnRepository(draft: HostedNativeDraft, context: HostedSessionWorkspaceContext): void {
+  assertHostedFirstTurnRepositoryIdentity(draft, context);
+  if (draft.firstTurnRepository && context.runBranch !== null && context.runBranch !== draft.firstTurnRepository.branch) {
+    throw new HostedFirstTurnRepositoryMismatchError();
+  }
+}
+
+export function assertHostedFirstTurnRepositoryIdentity(draft: HostedNativeDraft, context: HostedSessionWorkspaceContext): void {
+  const selection = draft.firstTurnRepository;
+  if (selection && (context.workspaceId !== selection.workspaceId || context.repository?.id !== selection.repositoryId ||
+      context.repository.providerRepoId !== selection.providerRepoId)) {
+    throw new HostedFirstTurnRepositoryMismatchError();
+  }
 }
