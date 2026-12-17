@@ -25,7 +25,6 @@ type CredentialScope = {
   credentialGeneration: Map<string, number>;
 };
 type ModelVisibility = Record<string, string[]>;
-type VisibilityEdit = { providerId: string; change: (current: ModelVisibility) => string[] };
 type Scope = {
   client: AppServerClient | null;
   credentials: CredentialScope;
@@ -34,8 +33,7 @@ type Scope = {
   modelReads: Map<string, Promise<ProviderSettingsModel[]>>;
   visibility: ModelVisibility | null;
   visibilityQueue: Promise<void>;
-  visibilityEdits: VisibilityEdit[];
-  visibilityChanged: boolean;
+  visibilityPending: number;
 };
 type Selection = Awaited<ReturnType<AppServerClient["getProviderSelection"]>>;
 const unsupportedValidation =
@@ -47,13 +45,6 @@ const localProviderCatalog = getLaunchSupportedProviders().filter((provider) =>
 function requireRuntime(scope: Scope): AppServerClient {
   if (!scope.client) throw new Error("Local model setup requires a running Desktop runtime.");
   return scope.client;
-}
-
-function projectedVisibility(scope: Scope): ModelVisibility {
-  return scope.visibilityEdits.reduce<ModelVisibility>(
-    (current, { providerId, change }) => ({ ...current, [providerId]: change(current) }),
-    scope.visibility ?? {},
-  );
 }
 
 async function currentPreferenceScope(scope: Scope, assertCurrent: (scope: Scope) => void) {
@@ -70,10 +61,9 @@ async function currentPreferenceScope(scope: Scope, assertCurrent: (scope: Scope
 export function useDesktopProviderSettings(
   client: AppServerClient | null,
   enabled: boolean,
-  onCredentialsChanged: () => void,
-): ProviderSettingsPort {
+): ProviderSettingsPort & { visibilityBusy: boolean; saveAgentKey(providerId: string, secret: string): Promise<void> } {
   const active = useRef<Scope | null>(null);
-  // Main owns the Desktop profile store even when the Local runtime restarts.
+  // Main owns the vault even when the Local runtime starts or restarts.
   const credentialScope = useMemo<CredentialScope | null>(() =>
     enabled ? { credentialGeneration: new Map() } : null, [enabled]);
   const [credentials, setCredentials] = useState<ProviderSettingsCredential[]>(
@@ -92,6 +82,7 @@ export function useDesktopProviderSettings(
   const [error, setError] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [visibilitySaveError, setVisibilitySaveError] = useState<string | undefined>();
+  const [visibilityBusy, setVisibilityBusy] = useState(false);
   const [visibilityError, setVisibilityError] = useState<string | undefined>();
 
   const applyCredentialStatuses = useCallback((
@@ -144,10 +135,11 @@ export function useDesktopProviderSettings(
     setLoading({});
     setManageLoading({});
     setModelError(null);
+    setVisibilityBusy(false);
     setVisibilityError(undefined);
     setVisibilitySaveError(undefined);
     if (!credentialScope) return;
-    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map(), visibility: null, visibilityQueue: Promise.resolve(), visibilityEdits: [], visibilityChanged: false };
+    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map(), visibility: null, visibilityQueue: Promise.resolve(), visibilityPending: 0 };
     active.current = scope;
     const capturedGenerations = new Map(credentialScope.credentialGeneration);
     const loadRuntimeSettings = async (client: AppServerClient) => {
@@ -271,6 +263,7 @@ export function useDesktopProviderSettings(
       secret: string;
       label?: string;
       config?: ProviderConnectionConfig;
+      saveOnly?: boolean;
     }) => {
       const scope = requireScope();
       const providerId = ProviderIdSchema.parse(request.providerId);
@@ -330,6 +323,7 @@ export function useDesktopProviderSettings(
           { providerId, status: receipt.status },
         ]);
         invalidateInventory(current);
+        if (request.saveOnly) return;
         if (current !== scope) {
           setError("Credential saved in protected storage. Choose its model when the Local runtime is ready.");
           return;
@@ -370,7 +364,7 @@ export function useDesktopProviderSettings(
         throw new Error(
           saved
             ? "Credential saved in protected storage, but model selection could not be completed. Retry model selection."
-            : "Provider credential could not be saved. Check access to your Desktop profile and retry.",
+            : "Provider credential could not be saved. Check protected OS storage and retry.",
         );
       }
     },
@@ -439,32 +433,32 @@ export function useDesktopProviderSettings(
     (providerId: string, change: (current: ModelVisibility) => string[]) => {
       const scope = requireScope();
       if (!scope.visibility) return;
-      if (scope.visibilityEdits.length === 0) setVisibilitySaveError(undefined);
-      scope.visibilityEdits.push({ providerId, change });
-      setVisibility(projectedVisibility(scope));
+      // Admit synchronously, before React can render the busy state. Every admitted
+      // edit uses its original profile or workspace scope and a fresh visibility read.
+      if (scope.visibilityPending === 0) setVisibilitySaveError(undefined);
+      scope.visibilityPending += 1;
+      setVisibilityBusy(true);
       scope.visibilityQueue = scope.visibilityQueue.then(async () => {
         assertCurrent(scope);
         const grant = await currentPreferenceScope(scope, assertCurrent);
         const runtime = requireRuntime(scope);
         const current = await runtime.getLocalModelVisibility(grant);
-        scope.visibility = current;
         assertCurrent(scope);
         await currentPreferenceScope(scope, assertCurrent);
-        scope.visibility = await runtime.setLocalProviderVisibleModels(providerId, change(current), grant);
-        scope.visibilityChanged = true;
+        const value = await runtime.setLocalProviderVisibleModels(providerId, change(current), grant);
+        if (active.current === scope) {
+          scope.visibility = value;
+          setVisibility(value);
+        }
       }).catch(() => {
         if (active.current === scope)
           setVisibilitySaveError("Could not confirm model visibility. Try again or reopen settings if project access changed.");
       }).finally(() => {
-        scope.visibilityEdits.shift();
-        if (active.current === scope) setVisibility(projectedVisibility(scope));
-        if (scope.visibilityEdits.length === 0 && scope.visibilityChanged) {
-          scope.visibilityChanged = false;
-          onCredentialsChanged();
-        }
+        scope.visibilityPending -= 1;
+        if (active.current === scope) setVisibilityBusy(scope.visibilityPending > 0);
       });
     },
-    [requireScope, assertCurrent, onCredentialsChanged],
+    [requireScope, assertCurrent],
   );
   const saveVisibility = useCallback(
     (providerId: string, modelIds: string[]) => {
@@ -478,7 +472,7 @@ export function useDesktopProviderSettings(
       const discovered = (manageModels[providerId] ?? models[providerId] ?? [])
         .filter((model) => (model.availability ?? "available") === "available")
         .map((model) => model.id);
-      const displayed = projectedVisibility(requireScope())[providerId];
+      const displayed = visibility?.[providerId];
       const desiredVisible = !(displayed?.includes(modelId) ?? true);
       queueVisibility(providerId, (currentVisibility) => {
         const current = new Set(currentVisibility[providerId] ?? discovered);
@@ -488,7 +482,7 @@ export function useDesktopProviderSettings(
         return [...current];
       });
     },
-    [requireScope, manageModels, models, queueVisibility],
+    [visibility, manageModels, models, queueVisibility],
   );
 
   const visibleModelIds = useMemo(
@@ -515,6 +509,7 @@ export function useDesktopProviderSettings(
 
   return {
     status: error || modelError ? "error" : status,
+    credentialStorage: "device",
     error: modelError ?? error,
     catalog: localProviderCatalog,
     credentials,
@@ -529,6 +524,7 @@ export function useDesktopProviderSettings(
     selectedCredentialId: null,
     selectedModelId: selection?.modelId ?? null,
     connectCredential,
+    saveAgentKey: (providerId: string, secret: string) => connectCredential({ providerId, secret, saveOnly: true }),
     disconnectCredential,
     applySessionSelection,
     loadProviderModels: loadModels,
@@ -538,8 +534,11 @@ export function useDesktopProviderSettings(
     },
     toggleModelVisibility,
     setProviderVisibleModels: saveVisibility,
+    visibilityBusy,
     visibilitySaveError,
-    visibilityUnavailableReason: visibilityError ?? (client && !visibility ? "Loading model visibility…" : undefined),
+    visibilityUnavailableReason: visibilityBusy
+      ? "Saving model visibility…"
+      : visibilityError ?? (client && !visibility ? "Loading model visibility…" : undefined),
     credentialValidationUnavailableReason: unsupportedValidation,
   };
 }

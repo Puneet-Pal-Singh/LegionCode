@@ -1,5 +1,6 @@
 import {
   ApprovalDock,
+  ChatErrorNotice,
   ChatInterfaceView,
   ConversationContinuationNotice,
   buildChatEntries,
@@ -15,7 +16,6 @@ import type { ApprovalDecisionKind, FileStatus } from "@repo/shared-types";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useDesktopHostedInputQueue, type DesktopHostedInputQueueControls, type DesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
 import { useDesktopHostedImagePreviews } from "./useDesktopHostedImagePreviews";
-import { DesktopErrorNotice, DesktopNotice } from "./DesktopWorkspaceNotices";
 
 export type DesktopHostedConversationController = ReturnType<typeof useHostedNativeConversation>;
 export interface DesktopHostedReviewTurn {
@@ -36,9 +36,9 @@ export interface DesktopHostedConversationProps {
   readonly runId: string;
   /** Account/session readiness only; changing placement visibility must not detach execution. */
   readonly enabled?: boolean;
+  readonly canFinishSubmission?: (sessionId: string, draftId: string) => boolean;
   readonly active: boolean;
   readonly projectName?: string;
-  readonly renderProjectTrigger?: () => ReactNode;
   readonly renderComposer: (context: DesktopHostedComposerContext) => ReactNode;
   readonly onReviewTurn?: (turn: DesktopHostedReviewTurn) => void;
   readonly onLatestSavedReview?: (turn: DesktopHostedReviewTurn | null) => void;
@@ -51,10 +51,10 @@ export interface DesktopHostedConversationProps {
 
 /** Hosted transport/controller bindings only; shared components own the presentation. */
 export function DesktopHostedConversation({
-  client, binding, session, runId, enabled = true, active, projectName, renderProjectTrigger,
+  client, binding, session, runId, enabled = true, active, projectName, canFinishSubmission,
   renderComposer, onReviewTurn, onLatestSavedReview, onControllerReady, onAcceptedDraft, onSessionRefresh, inputQueueCustody,
 }: DesktopHostedConversationProps) {
-  const controller = useHostedNativeConversation({ client, binding, session, runId, enabled });
+  const controller = useHostedNativeConversation({ client, binding, session, runId, enabled, canFinishSubmission });
   const imagePreviews = useDesktopHostedImagePreviews(client, session.id, { messages: controller.canonicalMessages });
   const queue = useDesktopHostedInputQueue({ custody: inputQueueCustody, client, session, controller, active,
     bindingKey: JSON.stringify([binding.target, binding.accountId, binding.generation,
@@ -121,10 +121,10 @@ export function DesktopHostedConversation({
       const turnId = conversationTurns[index]!.turnId;
       if (!turnId) continue;
       const saved = projections[turnId];
-      if (!saved?.terminal || saved.executionCapability === "conversation" ||
-          saved.workspaceSnapshotState !== "captured" || saved.turnDiff?.turnId !== turnId ||
-          saved.turnDiff.files.length === 0) continue;
-      return buildReview(turnId, collectLifecycleTurnDiffFiles(saved), null);
+      if (!saved?.terminal || saved.executionCapability === "conversation") continue;
+      const captured = saved.workspaceSnapshotState === "captured" && saved.turnDiff?.turnId === turnId;
+      return buildReview(turnId, captured ? collectLifecycleTurnDiffFiles(saved) : [],
+        captured ? null : "Saved changes are unavailable for this reply.");
     }
     return null;
   }, [active, buildReview, conversationTurns, historyReady, projections]);
@@ -183,7 +183,7 @@ export function DesktopHostedConversation({
   useChatAutoScroll({ activeRun: active && executionActive,
     latestMessageKey: lastEntry ? lastEntry.kind === "message" ? lastEntry.message.id : lastEntry.key : null,
     lifecycleSequence: projection?.lastSequence ?? 0,
-    placeholderVisible: !active || controller.loading,
+    placeholderVisible: !active || (controller.loading && !controller.historyReady && entries.length === 0),
     scopeKey, scrollRef });
   const showHeroComposer = controller.historyReady && !controller.loading && entries.length === 0;
   const unavailableArtifact = async (): Promise<never> => {
@@ -198,28 +198,7 @@ export function DesktopHostedConversation({
     return selected.controller.stop();
   };
 
-  const showSessionPlaceholder = controller.loading && !controller.historyReady;
-  return <>
-    {active && controller.recoveryRequired ? <DesktopErrorNotice
-      message="This task needs recovery review."
-      remediation="Saved messages and changes remain available. Refreshing only reads the saved task status."
-      actionLabel="Refresh saved status" onOpen={controller.reload} /> : null}
-    {active && controller.deliveryError ? <DesktopErrorNotice message={controller.deliveryError}
-      remediation="Your unchanged draft is retained. Read saved status before retrying."
-      actionLabel="Reload saved history" onOpen={controller.reload} /> : null}
-    {active && controller.historyError ? <DesktopErrorNotice message={controller.historyError}
-      remediation="Read this cloud task's saved history before continuing."
-      actionLabel="Reload saved history" onOpen={controller.reload} /> : null}
-    {active && controller.historicalReplayError ? <DesktopErrorNotice
-      message={controller.historicalReplayError}
-      actionLabel="Reload saved history" onOpen={controller.reload} /> : null}
-    {active && imagePreviews.error ? <DesktopErrorNotice message={imagePreviews.error}
-      actionLabel="Retry image previews" onOpen={imagePreviews.retry} /> : null}
-    {active && continuation && !showSessionPlaceholder ? <DesktopNotice>
-      <ConversationContinuationNotice status={continuation.status}
-        error={controller.continuationError} onRetry={controller.reload} />
-    </DesktopNotice> : null}
-    <ChatInterfaceView
+  return <ChatInterfaceView
     ref={scrollRef}
     workspaceId={controller.scope?.workspaceId ?? controller.workspaceContext?.workspaceId ?? session.workspaceId}
     threadId={controller.scope?.threadId ?? controller.workspaceContext?.threadId ?? session.threadId}
@@ -227,13 +206,27 @@ export function DesktopHostedConversation({
     showHeroComposer={showHeroComposer}
     showProjectChip={false}
     projectName={projectName}
-    renderProjectTrigger={renderProjectTrigger}
-    showSessionPlaceholder={showSessionPlaceholder}
-    showHistoryErrorNotice={false}
+    showSessionPlaceholder={controller.loading && !controller.historyReady}
+    placeholderError={controller.historyError ? {
+      message: controller.historyError, remediation: "Read this cloud task's saved history before continuing.",
+      actionLabel: "Reload saved history", onOpen: controller.reload,
+    } : null}
     continuation={continuation}
     canStopPendingTurn={active && mutationsAllowed && controller.canStop}
     onStopPendingTurn={active && mutationsAllowed ? stopPendingTurn : undefined}
     renderComposer={(layout) => <>
+      {controller.recoveryRequired ? <ChatErrorNotice
+        message="This task needs recovery review. Work was not restarted."
+        remediation="Saved messages and changes remain available. Refreshing only reads the saved task status."
+        actionLabel="Refresh saved status" onOpen={controller.reload} /> : null}
+      {controller.deliveryError ? <ChatErrorNotice message={controller.deliveryError}
+        remediation="Your unchanged draft is retained. Read saved status before retrying."
+        actionLabel="Reload saved history" onOpen={controller.reload} /> : null}
+      {controller.historyError && showHeroComposer ? <ChatErrorNotice message={controller.historyError}
+        remediation="Your draft is retained. Read saved history before continuing."
+        actionLabel="Reload saved history" onOpen={controller.reload} /> : null}
+      {continuation ? <ConversationContinuationNotice status={continuation.status}
+        error={controller.continuationError} onRetry={controller.reload} /> : null}
       {approvalVisible && approval && approvalKey ? <ApprovalDock
         question={approval.question}
         categoryLabel="Cloud action"
@@ -250,6 +243,13 @@ export function DesktopHostedConversation({
       /> : null}
       {renderComposer({ layout, controller, approvalVisible, ...queue })}
     </>}
+    debugPanel={<>{controller.historicalReplayError ? <ChatErrorNotice
+      message={controller.historicalReplayError}
+      remediation="An earlier saved workflow could not be loaded."
+      actionLabel="Reload saved history" onOpen={controller.reload} /> : null}
+      {imagePreviews.error ? <ChatErrorNotice message={imagePreviews.error}
+        remediation="Load the saved image again from this hosted conversation."
+        actionLabel="Retry image previews" onOpen={imagePreviews.retry} /> : null}</>}
     resolveHydratedImageSource={imagePreviews.resolveSource}
     loadArtifactContent={loadArtifactContent}
     chatEntries={entries}
@@ -258,7 +258,7 @@ export function DesktopHostedConversation({
     retryHydration={controller.reload}
     messageMetadataById={{}}
     modeLabel={session.mode === "plan" ? "Plan" : session.mode === "build" ? "Build" : "Mode unavailable"}
-    resolveModelLabel={(modelId) => modelId}
+    resolveModelLabel={String}
     snapshots={{}}
     artifacts={{}}
     loadChangedFileDiff={unavailableArtifact}
@@ -277,6 +277,5 @@ export function DesktopHostedConversation({
     completedTurnReview={review}
     lifecycleProjection={projection}
     pendingWorkflow={Boolean(!controller.recoveryRequired && controller.scope && !projection && !controller.historyError && controller.continuationStatus !== "stopped")}
-  />
-  </>;
+  />;
 }

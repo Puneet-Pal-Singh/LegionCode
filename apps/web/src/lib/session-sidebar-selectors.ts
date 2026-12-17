@@ -103,6 +103,9 @@ export function projectAgentSessionsForSidebar({
         archivedAt: session.archivedAt,
         displayStatus: displayStatus(session, activeSessionId, now),
         isUnread: selectSessionUnread(session),
+        activityRun: session.lastTerminalTurnId
+          ? { id: session.lastTerminalTurnId, isTerminal: true as const }
+          : undefined,
       };
     });
 

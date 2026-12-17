@@ -8,7 +8,7 @@ import {
   type BYOKCredentialUpdateRequest,
   type BYOKCredentialValidateRequest,
 } from "@repo/shared-types";
-import { NotFoundError, ValidationError } from "../../domain/errors";
+import { NotFoundError, ProviderError, ValidationError } from "../../domain/errors";
 import { resolveBrainProviderProductPolicy } from "../../lib/provider-product-policy";
 import { readProxyResponseJson } from "./ProviderRuntimeProxy";
 import type { Env } from "../../types/ai";
@@ -37,17 +37,23 @@ export async function loadConnectedCredentials(
   correlationId: string,
   policy: ProviderProductPolicy,
 ): Promise<BYOKCredential[]> {
-  const runtime = await fetchRuntimeConnections(req, env, scope, correlationId);
-  const metadata = await loadWorkspaceByokMetadata(
-    req,
-    env,
-    scope,
-    correlationId,
-  );
+  const [runtime, metadata] = await Promise.all([
+    fetchRuntimeConnections(req, env, scope, correlationId),
+    loadWorkspaceByokMetadata(req, env, scope, correlationId),
+  ]);
+  return projectConnectedCredentials(runtime.connections, metadata, scope, policy);
+}
+
+export function projectConnectedCredentials(
+  connections: readonly ProviderConnection[],
+  metadata: WorkspaceByokMetadata,
+  scope: AuthorizedProviderScope,
+  policy: ProviderProductPolicy,
+): BYOKCredential[] {
   const now = new Date().toISOString();
   const credentials: BYOKCredential[] = [];
 
-  for (const connection of runtime.connections) {
+  for (const connection of connections) {
     if (connection.status !== "connected") {
       continue;
     }
@@ -279,22 +285,17 @@ export async function connectProviderCredential(
     correlationId,
   );
 
-  const connected = await readProxyResponseJson<BYOKConnectResponse>(
+  const result = await readProxyResponseJson<BYOKConnectResponse>(
     response,
     BYOKConnectResponseSchema,
     correlationId,
   );
-  if (connected.providerId !== request.providerId) {
-    throw new ValidationError(
-      "Provider runtime returned a different provider.",
-      "INVALID_PROVIDER_RESPONSE",
-      correlationId,
-    );
-  }
-  if (connected.status !== "connected") {
-    throw new ValidationError(
-      "A new provider key could not be confirmed. Reload provider settings before retrying.",
-      "PROVIDER_NOT_CONNECTED",
+  if (result.status === "failed") {
+    throw new ProviderError(
+      "Could not confirm that the provider key was saved. Check the current connection before retrying.",
+      "INTERNAL_ERROR",
+      502,
+      false,
       correlationId,
     );
   }

@@ -1,6 +1,6 @@
+import { createDiffContentReader } from "@repo/shared-types";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import {
-  buildDiffContentFromTurnDiff,
   type LifecycleProjection,
 } from "@legioncode/sdk";
 import type {
@@ -8,7 +8,7 @@ import type {
   TurnId,
   WorkspaceId,
 } from "@repo/platform-protocol";
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./DesktopReviewPresentation";
 import type { DesktopSavedReviewRead } from "./useDesktopSavedReviewSelection";
 
@@ -77,7 +77,7 @@ export function DesktopReview({
       <ReviewStatus
         controls={controls}
         scopeControls={scopeControls}
-        message="Select a settled turn to review."
+        message={scopeControls?.value === "latest-turn" ? "No settled turn to review yet." : "Select a settled turn to review."}
       />
     );
   return (
@@ -105,15 +105,26 @@ function SelectedTurnReview({
 }: Pick<DesktopReviewProps, "read" | "onRetry" | "controls" | "scopeControls">) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const savedDiff = read.status === "ready" ? read.diff : null;
-  const files = savedDiff?.files.map((file) => ({
+  const files = useMemo(() => savedDiff?.files.map((file) => ({
     path: file.path,
     status: file.status === "copied" || file.status === "unchanged"
       ? "modified" as const : file.status,
     additions: file.additions,
     deletions: file.deletions,
     isStaged: false,
-  })) ?? [];
-  const selectedFile = files.find((file) => file.path === selectedPath) ?? files[0] ?? null;
+  })) ?? [], [savedDiff]);
+  const selectedFile = files.find((file) => file.path === selectedPath) ?? null;
+  const readPatch = useMemo(() => {
+    if (!savedDiff) return null;
+    let read: ReturnType<typeof createDiffContentReader> | undefined;
+    return (path: string) => (read ??= createDiffContentReader(savedDiff.patch))(path);
+  }, [savedDiff]);
+  const diff = readPatch && selectedPath ? readPatch(selectedPath) : null;
+  const getSearchPatches = useCallback((paths: readonly string[]) => readPatch
+    ? paths.flatMap((path) => {
+      const patch = readPatch(path);
+      return patch ? [{ path, diff: patch }] : [];
+    }) : [], [readPatch]);
   const message = read.status === "idle" || read.status === "loading"
     ? "Loading saved turn changes…"
     : read.status === "error" ? "Saved turn changes could not be loaded."
@@ -125,8 +136,9 @@ function SelectedTurnReview({
       canonicalTurn
       files={files}
       selectedFile={selectedFile}
-      onSelectFile={(file) => setSelectedPath(file.path)}
-      diff={savedDiff && selectedFile ? buildDiffContentFromTurnDiff(savedDiff, selectedFile.path) : null}
+      onSelectFile={(file) => setSelectedPath(file?.path ?? null)}
+      diff={diff}
+      getSearchPatches={getSearchPatches}
       message={message}
       error={read.status === "error"}
       onRetry={read.status === "error" ? onRetry : undefined}

@@ -143,7 +143,8 @@ export class DesktopProviderCredentialStore implements CredentialVault {
       SELECT ${REFERENCE_COLUMNS} FROM credential WHERE provider_id = ?
     `).get(providerId));
     this.assertCanDeliver(signal);
-    return identity ? Object.freeze(parseCredentialReference({ providerId, ...identity })) : null;
+    if (identity) return Object.freeze(parseCredentialReference({ providerId, ...identity }));
+    return null;
   }
 
   /** Discovery uses a provider id. Admitted inference supplies its captured reference. */
@@ -180,8 +181,10 @@ export class DesktopProviderCredentialStore implements CredentialVault {
 
   private mutate(operation: (database: DatabaseSync) => void): void {
     this.assertCanDeliver();
-    this.mutationRevision += 1;
-    this.withDatabase((database) => inTransaction(database, () => operation(database)));
+    this.withDatabase((database) => {
+      this.mutationRevision += 1;
+      inTransaction(database, () => operation(database));
+    });
   }
 
   private withDatabase<T>(operation: (database: DatabaseSync) => T): T {
@@ -217,8 +220,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
         PRAGMA trusted_schema = OFF;
       `);
 
-      inTransaction(database, () => {
-        database.exec(`
+      inTransaction(database, () => database.exec(`
           CREATE TABLE IF NOT EXISTS credential (
             provider_id TEXT PRIMARY KEY NOT NULL,
             connection_id TEXT NOT NULL,
@@ -226,8 +228,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
             token_material_version INTEGER NOT NULL,
             value TEXT NOT NULL CHECK (json_valid(value))
           ) STRICT;
-        `);
-      });
+        `));
 
       return database;
     } catch (error) {

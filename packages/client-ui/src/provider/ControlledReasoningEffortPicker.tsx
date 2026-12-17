@@ -62,7 +62,7 @@ export function ControlledReasoningEffortPicker(props: ReasoningEffortPickerProp
             <div
               ref={menuRef}
               role="menu"
-              className="lc-composer-reasoning-menu ui-surface-popover fixed z-50 min-w-44 max-w-[calc(100vw-32px)] overflow-y-auto p-2"
+              className="ui-surface-popover fixed z-50 min-w-44 max-w-[calc(100vw-32px)] overflow-y-auto p-2"
               style={menuStyle}
             >
               {options.map((option) => (

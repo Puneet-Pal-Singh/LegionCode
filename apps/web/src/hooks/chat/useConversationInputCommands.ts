@@ -92,36 +92,29 @@ export function useConversationInputCommands(input: {
           content: { text: capturedText, images },
           configuration,
         });
-        if (
-          !input.isActiveRunInvocation(capturedRunScope, capturedGeneration) ||
-          input.scopeRef.current?.sessionId !== capturedScope.sessionId ||
-          input.scopeRef.current?.runId !== capturedScope.runId ||
-          input.scopeRef.current?.threadId !== capturedScope.threadId ||
-          input.scopeRef.current?.workspaceId !== capturedScope.workspaceId ||
-          input.scopeRef.current?.turnId !== capturedScope.turnId ||
-          input.scopeRef.current?.runAttemptId !== capturedScope.runAttemptId
-        ) {
-          return false;
-        }
+        const live = current.current;
+        const scope = live.scopeRef.current;
+        const sameThread = live.sessionId === capturedScope.sessionId && (!scope ||
+          (scope.sessionId === capturedScope.sessionId && scope.threadId === capturedScope.threadId &&
+            scope.workspaceId === capturedScope.workspaceId));
+        const sameAttempt = sameThread && live.isActiveRunInvocation(capturedRunScope, capturedGeneration) &&
+          scope?.runId === capturedScope.runId && scope.turnId === capturedScope.turnId &&
+          scope.runAttemptId === capturedScope.runAttemptId;
         if (receipt.status === "conflict") {
-          input.setError(receipt.message);
+          if (sameAttempt) live.setError(receipt.message);
           return false;
         }
-        if (
-          (delivery === "steer" &&
-            receipt.status !== "accepted" &&
-            receipt.status !== "applied" &&
-            receipt.status !== "unconfirmed") ||
-          (delivery === "queue" &&
-            receipt.status !== "pending" &&
-            receipt.status !== "started")
-        ) {
-          input.setError(
-            "The server returned an unexpected follow-up receipt.",
-          );
+        const accepted = delivery === "queue"
+          ? receipt.status === "pending" || receipt.status === "started"
+          : (receipt.status === "accepted" || receipt.status === "applied" || receipt.status === "unconfirmed") &&
+            receipt.targetTurnId === capturedScope.turnId && receipt.targetRunAttemptId === capturedScope.runAttemptId;
+        if (!accepted) {
+          if (sameAttempt) live.setError("The server returned an unexpected follow-up receipt.");
           return false;
         }
-        if (receipt.status === "started") {
+        // The queue poll can observe the successor before this response arrives.
+        // A valid receipt still settles the captured draft, never the new run.
+        if (sameAttempt && receipt.status === "started") {
           const nextScope = createConversationScope({
             workspaceId: capturedScope.workspaceId,
             threadId: capturedScope.threadId,
@@ -130,14 +123,12 @@ export function useConversationInputCommands(input: {
             sessionId: capturedScope.sessionId,
             runId: receipt.runId,
           });
-          input.onRunIdChange?.(receipt.runId);
-          input.commitScope(nextScope);
+          live.onRunIdChange?.(receipt.runId);
+          live.commitScope(nextScope);
         }
-        if (
-          input.inputVersionRef.current === capturedDraftVersion &&
-          input.latestInputRef.current === capturedText
-        ) {
-          input.clearInput();
+        if (sameThread && live.inputVersionRef.current === capturedDraftVersion &&
+            live.latestInputRef.current === capturedText) {
+          live.clearInput();
         }
         return true;
       } catch (submitError) {

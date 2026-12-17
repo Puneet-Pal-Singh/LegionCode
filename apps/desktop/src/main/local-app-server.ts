@@ -1,3 +1,11 @@
+import { McpRuntimeClient, type Request as McpRequest } from "./mcp/runtime";
+import { LocalHooksRequestSchema } from "../shared/local-hooks";
+import { LocalObserverStore } from "./hooks/local-observers";
+import { EntireRequestSchema } from "../shared/entire-connector";
+import { manageEntire } from "./hooks/entire-settings";
+import { ResolveWorkspaceFileSchema, replyWithWorkspaceFileTarget } from "./local-workspace-file-target";
+import { TerminalLaunch } from "./terminal-profile";
+import { DesktopTerminalHost } from "./desktop-terminal-host";
 import { RuntimeCredentialClient, type RuntimeCredentialRequest, type RuntimeCredentialCancel } from "./runtime-credentials";
 import { createDesktopNativeComposition } from "./native-runtime-composition";
 import {
@@ -19,31 +27,74 @@ const parentPort = (
         event: "message",
         listener: (event: { data: unknown; ports?: MessagePortMain[] }) => void,
       ): void;
-      postMessage(message: LocalAppServerMessage | RuntimeCredentialRequest | RuntimeCredentialCancel): void;
+      postMessage(message: McpRequest | LocalAppServerMessage | RuntimeCredentialRequest | RuntimeCredentialCancel): void;
     };
   }
 ).parentPort;
 let started = false;
 let processControl: LocalAppServerProcessControl | undefined;
+let observers: LocalObserverStore | undefined;
 let shutdownRequested = false;
 let shutdownStarted = false;
 let retainedKeepAlive: ReturnType<typeof setInterval> | undefined;
 let activeExport: AbortController | undefined;
 
+
 if (!parentPort) {
   throw new Error("Local App Server requires an Electron utility process");
 }
 
+const mcp = new McpRuntimeClient(message => parentPort.postMessage(message));
 const runtimeCredentials = new RuntimeCredentialClient((message) => parentPort.postMessage(message));
+const terminals = new DesktopTerminalHost(runtimeCredentials);
 process.once("exit", () => runtimeCredentials.close());
 // Queue termination during async startup. The backend installs its own persistent
 // SIGTERM handler before returning the actual resource-owning control.
 process.on("SIGTERM", requestShutdown);
 
 parentPort.on("message", async ({ data, ports }) => {
-  if (runtimeCredentials.handleMessage(data)) return;
+  if (mcp.handle(data) || runtimeCredentials.handleMessage(data)) return;
   if (isShutdownMessage(data)) {
     requestShutdown();
+    return;
+  }
+  const terminal = TerminalLaunch.safeParse(data);
+  if (terminal.success && ports?.length === 1) {
+    const port = ports[0]!;
+    const bindWorkspace = processControl?.bindWorkspaceFiles;
+    if (shutdownRequested || !bindWorkspace) port.close();
+    else terminals.attach(terminal.data, port, bindWorkspace);
+    return;
+  }
+  const hooks = LocalHooksRequestSchema.safeParse(data);
+  if (hooks.success && ports?.length === 1) {
+    const port = ports[0]!;
+    try {
+      const bind = processControl?.bindWorkspaceFiles;
+      port.postMessage(!shutdownRequested && observers && bind
+        ? await observers.manage(hooks.data.command, bind) : null);
+    } catch {
+      port.postMessage(null);
+    } finally {
+      port.close();
+    }
+    return;
+  }
+  const connector = EntireRequestSchema.safeParse(data);
+  if (connector.success && ports?.length === 1) {
+    const port = ports[0]!;
+    try {
+      port.postMessage(await manageEntire(connector.data, shutdownRequested ? undefined : processControl?.bindWorkspaceFiles));
+    } catch {
+      port.postMessage("unavailable");
+    } finally {
+      port.close();
+    }
+    return;
+  }
+  const fileTarget = ResolveWorkspaceFileSchema.safeParse(data);
+  if (fileTarget.success && ports?.length === 1) {
+    void replyWithWorkspaceFileTarget(fileTarget.data, ports[0]!, shutdownRequested ? undefined : processControl?.bindWorkspaceFiles);
     return;
   }
   const exportRequest = ReviewedCommitExportRequestSchema.safeParse(data);
@@ -65,8 +116,9 @@ parentPort.on("message", async ({ data, ports }) => {
       ...data,
       nativeHostBroker: NativeHostBrokerConfigurationSchema.parse(data.nativeHostBroker),
     });
-    const composition = await createDesktopNativeComposition(config, runtimeCredentials);
-    processControl = await runLocalAppServerProcess(parentPort, config, composition);
+    observers = new LocalObserverStore(config.storageDirectory);
+    const composition = await createDesktopNativeComposition(config, runtimeCredentials, observers, mcp);
+    processControl = await runLocalAppServerProcess(parentPort, config, { ...composition, workspaceTerminals: terminals });
     if (!processControl) {
       retainUnknownClosure();
       return;

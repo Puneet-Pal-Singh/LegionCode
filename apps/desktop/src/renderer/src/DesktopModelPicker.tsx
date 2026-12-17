@@ -1,6 +1,8 @@
 import {
   ModelPickerPopover,
+  type ModelPickerHarness,
   type ModelPickerModel,
+  type ModelPickerReasoning,
 } from "@legioncode/client-ui";
 import type { LocalWorkspaceGrant, WorkspaceId } from "@repo/platform-protocol";
 import {
@@ -43,6 +45,7 @@ type PickerRead = {
   scope: Scope;
   catalog: ProviderRegistryEntry[];
   credentials: Array<{ providerId: string }>;
+  savedProviderIds: Set<string>;
   models: Record<string, LocalProviderModel[]>;
   pages: Record<string, Awaited<ReturnType<AppServerClient["getProviderModels"]>>>;
   providerErrors: Record<string, string>;
@@ -50,6 +53,15 @@ type PickerRead = {
   visibleModelIds: Record<string, Set<string>>;
   error: string | null;
 };
+
+function modelUnavailableReason(current: PickerRead, providerId: string, modelId: string) {
+  if (current.visibleModelIds[providerId]?.has(modelId) === false)
+    return "The selected model is hidden. Choose another model or show it in Models.";
+  const model = current.models[providerId]?.find((item) => item.id === modelId);
+  return !model || (model.availability ?? "available") !== "available"
+    ? "The selected model is unavailable. Select another model or open provider setup."
+    : null;
+}
 
 // The local provider service exposes supported API-key routes, without Axis fallback.
 const DESKTOP_PROVIDER_POLICY = createProviderProductPolicy("production");
@@ -149,44 +161,52 @@ export function useDesktopModelPicker(
               ),
           )
           .map(({ providerId }) => ({ providerId }));
-        const assertReadCurrent = () => {
-          if (!active || activeScope.current !== scope) throw new Error("Provider scope changed");
-        };
-        const inventories = await Promise.allSettled(
-          credentials.map(async ({ providerId }) => {
-            const visibleIds = preferences[providerId] ? new Set(preferences[providerId]) : undefined;
-            const selectedModel = selection?.providerId === providerId ? selection.modelId : undefined;
-            const page = await loadDesktopPickerInventory(currentClient, providerId, visibleIds, selectedModel, assertReadCurrent);
-            return [providerId, page] as const;
-          }),
+        const visibleModelIds: PickerRead["visibleModelIds"] = Object.fromEntries(
+          Object.entries(preferences).map(
+            ([providerId, ids]) => [providerId, new Set<string>(ids)],
+          ),
         );
-        if (active && activeScope.current === scope) {
-          const pages = inventories.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-          const providerErrors: Record<string, string> = {};
-          inventories.forEach((result, index) => {
-            const credential = credentials[index];
-            if (result.status === "rejected" && credential) {
-              providerErrors[credential.providerId] = result.reason instanceof ProviderClientOperationError
-                ? result.reason.message
-                : "Provider models could not be loaded. Retry discovery or open provider setup.";
-            }
-          });
-          setRead({
-            scope,
-            catalog,
-            credentials,
-            models: Object.fromEntries(pages.map(([id, page]) => [id, page.models])),
-            pages: Object.fromEntries(pages),
-            providerErrors,
-            selection,
-            visibleModelIds: Object.fromEntries(
-              Object.entries(preferences).map(
-                ([providerId, ids]) => [providerId, new Set(ids)],
-              ),
-            ),
-            error: null,
-          });
+        setRead({
+          scope, catalog, credentials, visibleModelIds, selection,
+          savedProviderIds: new Set(statuses.filter(({ status }) => status === "saved").map(({ providerId }) => providerId)),
+          models: {}, pages: {}, providerErrors: {}, error: null,
+        });
+        // The selected route can become usable independently of slow or
+        // unavailable providers. An explicit refresh owns any newer result.
+        const providers = [...new Set(credentials.map(({ providerId }) => providerId))];
+        const preferred = selection?.providerId;
+        if (preferred && providers.includes(preferred)) {
+          providers.splice(providers.indexOf(preferred), 1);
+          providers.unshift(preferred);
         }
+        await Promise.all(providers.map(async (providerId) => {
+          const generation = scope.modelReadGenerations.get(providerId);
+          const isCurrent = () => active && activeScope.current === scope &&
+            scope.modelReadGenerations.get(providerId) === generation;
+          const assertCurrent = () => {
+            if (!isCurrent()) throw new Error("Provider scope changed");
+          };
+          try {
+            const page = await loadDesktopPickerInventory(
+              currentClient, providerId, visibleModelIds[providerId],
+              selection?.providerId === providerId ? selection.modelId : undefined, assertCurrent,
+            );
+            if (!isCurrent()) return;
+            setRead((value) => value?.scope === scope ? {
+              ...value,
+              pages: { ...value.pages, [providerId]: page },
+              models: { ...value.models, [providerId]: page.models },
+            } : value);
+          } catch (error) {
+            if (!isCurrent()) return;
+            const message = error instanceof ProviderClientOperationError
+              ? error.message
+              : "Provider models could not be loaded. Retry discovery or open provider setup.";
+            setRead((value) => value?.scope === scope ? {
+              ...value, providerErrors: { ...value.providerErrors, [providerId]: message },
+            } : value);
+          }
+        }));
       })
       .catch((error: unknown) => {
         if (active && activeScope.current === scope)
@@ -194,6 +214,7 @@ export function useDesktopModelPicker(
             scope,
             catalog: [],
             credentials: [],
+            savedProviderIds: new Set(),
             models: {},
             pages: {},
             providerErrors: {},
@@ -225,6 +246,8 @@ export function useDesktopModelPicker(
     }
     const providerError = current.providerErrors[providerId];
     if (providerError) throw new Error(providerError);
+    const modelError = modelUnavailableReason(current, providerId, modelId);
+    if (modelError) throw new Error(modelError);
     setSelectionError(null);
     setSaving(true);
     try {
@@ -313,6 +336,8 @@ export function useDesktopModelPicker(
   const ensureModels = useCallback(async (providerId: string) => {
     const reading = latestRead.current;
     if (reading?.scope !== scope || !reading.credentials.some((item) => item.providerId === providerId)) return;
+    // A missing page without an error still has its initial read in flight.
+    if (!reading.pages[providerId] && !reading.providerErrors[providerId]) return;
     const metadata = reading.pages[providerId]?.metadata;
     const fetchedAt = Date.parse(metadata?.fetchedAt ?? "");
     if (!metadata || metadata.stale || !Number.isFinite(fetchedAt) || Date.now() - fetchedAt >= PROVIDER_MODEL_CACHE_MAX_AGE_MS)
@@ -323,18 +348,17 @@ export function useDesktopModelPicker(
   const selectedProvider = current?.selection?.providerId;
   const selectedCredentialPresent = Boolean(current && selectedProvider &&
     current.credentials.some((item) => item.providerId === selectedProvider));
-  const selectedModel = current && selectedProvider
-    ? current.models[selectedProvider]?.find((model) => model.id === current.selection?.modelId)
-    : undefined;
-  const selectedModelError = current && selectedProvider && selectedCredentialPresent
-    ? current.providerErrors[selectedProvider] ??
-      (!selectedModel || (selectedModel.availability !== undefined && selectedModel.availability !== "available")
-        ? "The selected model is unavailable. Select another model or open provider setup."
-        : null)
+  const savedProviderNotice = current && selectedProvider && current.savedProviderIds.has(selectedProvider)
+    ? "Unlock the saved provider before sending."
+    : null;
+  const loadingSelection = Boolean(current && selectedProvider && selectedCredentialPresent &&
+    !current.pages[selectedProvider] && !current.providerErrors[selectedProvider]);
+  const selectedModelError = current?.selection && selectedProvider && selectedCredentialPresent && !loadingSelection
+    ? current.providerErrors[selectedProvider] ?? modelUnavailableReason(current, selectedProvider, current.selection.modelId)
     : null;
   const unavailableReason = !scope.client || !scope.enabled
     ? "Desktop's provider connection is not ready. Reconnect to select a model."
-    : !current
+    : !current || loadingSelection
     ? "Loading the selected provider and model…"
     : (current.error ??
       (saving
@@ -345,7 +369,7 @@ export function useDesktopModelPicker(
                 (credential) =>
                   credential.providerId === current.selection?.providerId,
               )
-            ? "Connect the selected provider before sending."
+            ? savedProviderNotice ?? "Connect the selected provider before sending."
             : selectedModelError ?? undefined));
 
   return {
@@ -353,9 +377,9 @@ export function useDesktopModelPicker(
     selection: current?.selection ?? null,
     selectModel,
     unavailableReason,
-    error: selectionError ?? current?.error ?? selectedModelError ?? null,
+    error: selectionError ?? current?.error ?? savedProviderNotice ?? selectedModelError ?? null,
     providerErrors: current?.providerErrors ?? {},
-    loading: Boolean(scope.client && scope.enabled && !current),
+    loading: Boolean(scope.client && scope.enabled && (!current || loadingSelection)),
     saving,
     readingModels,
     loadMore: readProviderModels,
@@ -365,29 +389,44 @@ export function useDesktopModelPicker(
 }
 
 export function DesktopModelPicker({
+  openRequest,
   controls,
   onConnectProvider,
+  onManageAgents,
   onManageModels,
   onModelSwitchWarning,
   disabled = false,
   selectionOverride,
+  reasoning,
+  harnesses,
+  harnessChoice, onHarnessChoice,
 }: {
+  openRequest?: number;
   controls: ReturnType<typeof useDesktopModelPicker>;
   onConnectProvider: () => void;
+  onManageAgents?: () => void;
   onManageModels: () => void;
   onModelSwitchWarning?: () => void;
   disabled?: boolean;
   selectionOverride?: NonNullable<Selection>;
+  reasoning?: ModelPickerReasoning;
+  harnesses?: readonly ModelPickerHarness[];
+  harnessChoice?: React.ComponentProps<typeof ModelPickerPopover>["harnessChoice"];
+  onHarnessChoice?: React.ComponentProps<typeof ModelPickerPopover>["onHarnessChoice"];
 }) {
   const { current } = controls;
   const selection = selectionOverride ?? controls.selection;
   return (
     <ModelPickerPopover
-      compact
+      openRequest={openRequest}
       policy={DESKTOP_PROVIDER_POLICY}
-      disabled={disabled || controls.saving}
+      disabled={disabled}
+      reasoning={reasoning}
+      harnesses={harnesses}
+      harnessChoice={harnessChoice} onHarnessChoice={onHarnessChoice}
       catalog={current?.catalog ?? []}
       credentials={current?.credentials ?? []}
+      hasSavedProviders={Boolean(current?.savedProviderIds.size)}
       providerModels={current?.models ?? {}}
       visibleModelIds={current?.visibleModelIds ?? {}}
       selectedProviderId={selection?.providerId ?? null}
@@ -397,13 +436,15 @@ export function DesktopModelPicker({
         await controls.selectModel(providerId, modelId);
         if (changed) onModelSwitchWarning?.();
       }}
-      selectedProviderMetadata={selection ? current?.pages[selection.providerId]?.metadata ?? null : null}
-      isLoadingMoreSelectedProviderModels={selection ? controls.readingModels[selection.providerId] ?? false : false}
-      hasMoreSelectedProviderModels={selection ? current?.pages[selection.providerId]?.page.hasMore ?? false : false}
+      getProviderPage={id => ({
+        hasMore: current?.pages[id]?.page.hasMore,
+        busy: controls.readingModels[id],
+      })}
       onLoadMoreSelectedProviderModels={controls.loadMore}
       onEnsureSelectedProviderModels={controls.ensureModels}
       onRefreshSelectedProviderModels={controls.refreshModels}
       onConnectProvider={onConnectProvider}
+      onManageAgents={onManageAgents}
       onManageModels={onManageModels}
       isLoading={controls.loading}
     />

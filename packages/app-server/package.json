@@ -16,7 +16,6 @@
     "./local-workspace-files": "./src/local-workspace-files.ts",
     "./local-workspace-git-reads": "./src/local-workspace-git-reads.ts",
     "./local-mac-git-execution": "./src/local-mac-git-execution.ts",
-    "./local-project-provision": "./src/local-project-provision.ts",
     "./local-native-runtime": "./src/local-native-runtime.ts",
     "./local-provider-model-discovery": "./src/local-provider-model-discovery.ts",
     "./local-workspace-writer-lease": "./src/local-workspace-writer-lease.ts",
@@ -45,6 +44,7 @@
     "@repo/runtime-kernel": "workspace:*",
     "@repo/shared-types": "workspace:*",
     "@repo/workspace-core": "workspace:*",
+    "yaml": "2.9.0",
     "zod": "^3.25.0"
   },
   "devDependencies": {

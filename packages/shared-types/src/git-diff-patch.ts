@@ -8,27 +8,47 @@ export function buildDiffContentFromPatch(
   path: string,
 ): DiffContent | null {
   const filePatch = findFilePatch(patch, path);
-  if (!filePatch) {
-    return null;
+  return filePatch ? toDiffContent(filePatch) : null;
+}
+
+/** One index for consumers that need to read multiple paths from the same patch. */
+export function createDiffContentReader(patch: string): (path: string) => DiffContent | null {
+  const byOldPath = new Map<string, FilePatch>();
+  const byNewPath = new Map<string, FilePatch>();
+  for (const file of splitFilePatches(patch)) {
+    if (!byOldPath.has(file.oldPath)) byOldPath.set(file.oldPath, file);
+    if (!byNewPath.has(file.newPath)) byNewPath.set(file.newPath, file);
   }
-  return {
-    oldPath: filePatch.oldPath,
-    newPath: filePatch.newPath,
-    hunks: parseHunks(filePatch.lines),
-    isBinary: filePatch.lines.some((line) => line.startsWith("Binary files ") || line === "GIT binary patch"),
-    isNewFile: filePatch.lines.some((line) => /^new file mode [0-7]{6}$/u.test(line)),
-    isDeleted: filePatch.lines.some((line) => /^deleted file mode [0-7]{6}$/u.test(line)),
+  // The path index retains every file for the lifetime of the turn. Permit
+  // parsed line objects to be collected once the last viewer releases them.
+  const parsed = new WeakMap<FilePatch, WeakRef<DiffContent>>();
+  return (path) => {
+    const file = byNewPath.get(path) ?? byOldPath.get(path);
+    if (!file) return null;
+    const existing = parsed.get(file)?.deref();
+    if (existing) return existing;
+    const diff = toDiffContent(file);
+    parsed.set(file, new WeakRef(diff));
+    return diff;
   };
 }
 
-export function readFilePatchFromDiff(patch: string, path: string): string | null {
-  return findFilePatch(patch, path)?.lines.join("\n") ?? null;
+function toDiffContent(filePatch: FilePatch): DiffContent {
+  const lines = filePatch.text.split(/\r?\n/u);
+  return {
+    oldPath: filePatch.oldPath,
+    newPath: filePatch.newPath,
+    hunks: parseHunks(lines),
+    isBinary: lines.some((line) => line.startsWith("Binary files ") || line === "GIT binary patch"),
+    isNewFile: lines.some((line) => /^new file mode [0-7]{6}$/u.test(line)),
+    isDeleted: lines.some((line) => /^deleted file mode [0-7]{6}$/u.test(line)),
+  };
 }
 
 interface FilePatch {
   readonly oldPath: string;
   readonly newPath: string;
-  readonly lines: readonly string[];
+  readonly text: string;
 }
 
 function findFilePatch(patch: string, path: string): FilePatch | null {
@@ -41,32 +61,17 @@ function findFilePatch(patch: string, path: string): FilePatch | null {
 }
 
 function splitFilePatches(patch: string): FilePatch[] {
-  const lines = patch.split(/\r?\n/u);
   const patches: FilePatch[] = [];
-  let current: string[] = [];
-  for (const line of lines) {
-    if (line.startsWith("diff --git ")) {
-      pushPatch(patches, current);
-      current = [line];
-      continue;
-    }
-    if (current.length > 0) {
-      current.push(line);
-    }
+  // Index headers only. A long patch should not allocate a string and a
+  // retained array slot per line in every unopened file.
+  for (const text of patch.split(/\r?\n(?=diff --git )/u)) {
+    if (!text.startsWith("diff --git ")) continue;
+    const end = text.search(/\r?\n(?:@@ |GIT binary patch)/u);
+    const header = end < 0 ? text : text.slice(0, end);
+    const paths = readPatchPaths(header.split(/\r?\n/u));
+    if (paths) patches.push({ ...paths, text });
   }
-  pushPatch(patches, current);
   return patches;
-}
-
-function pushPatch(patches: FilePatch[], lines: readonly string[]): void {
-  if (lines.length === 0) {
-    return;
-  }
-  const paths = readPatchPaths(lines);
-  if (!paths) {
-    return;
-  }
-  patches.push({ ...paths, lines });
 }
 
 function readPatchPaths(

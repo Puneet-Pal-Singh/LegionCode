@@ -16,13 +16,14 @@ export default defineConfig({
           "@legioncode/app-server",
           "@legioncode/execution-engine",
           "@repo/git-service",
+          "@repo/harness-codex",
           "@legioncode/sdk",
           "@repo/event-store/local",
           "@repo/platform-protocol",
           "@repo/shared-types",
           "zod",
         ],
-        include: ["better-sqlite3"],
+        include: ["better-sqlite3", "node-pty"],
       }),
     ],
     build: {
@@ -54,7 +55,6 @@ export default defineConfig({
   },
   renderer: {
     root: "src/renderer",
-    server: { host: "127.0.0.1" },
     plugins: [react(), tailwindcss()],
   },
 });

@@ -1,7 +1,5 @@
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
+import { DeferredMarkdown } from "../DeferredMarkdown.js";
 import { cn } from "../classnames.js";
 import { CODE_TYPOGRAPHY_STYLE } from "../review/codeTypography.js";
 
@@ -28,7 +26,7 @@ export function ArtifactView({
 
   if (richPreview && isMarkdown(title)) {
     return (
-      <div className="h-full overflow-auto bg-[var(--lc-workspace-view-bg,#000)] px-6 py-5 text-zinc-200 scrollbar-hide">
+      <div className="h-full overflow-auto bg-black px-6 py-5 text-zinc-200 scrollbar-hide">
         <article
           className={cn(
             "max-w-none break-words text-sm leading-7",
@@ -44,17 +42,17 @@ export function ArtifactView({
             "[&_img]:my-4 [&_img]:max-w-full [&_img]:rounded-lg",
           )}
         >
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+          <DeferredMarkdown>{content}</DeferredMarkdown>
         </article>
       </div>
     );
   }
 
   return (
-    <div className="flex h-full flex-col bg-[var(--lc-workspace-view-bg,#000)]">
+    <div className="flex h-full flex-col bg-black">
       <div className="flex-1 overflow-auto scrollbar-hide">
         <SyntaxHighlighter
-          language={language ?? getLanguage(title)}
+          language={withinHighlightBudget(content) ? language ?? getLanguage(title) : "text"}
           style={vscDarkPlus}
           PreTag="div"
           showLineNumbers={true}
@@ -92,6 +90,20 @@ export function ArtifactView({
       </div>
     </div>
   );
+}
+
+// Prism runs synchronously. For very large or minified files keep the full
+// text, numbering and wrapping, with no grammar pass over the payload.
+function withinHighlightBudget(content: string): boolean {
+  if (content.length > 128 * 1024) return false;
+  let start = 0;
+  for (let line = 0; line < 3000; line++) {
+    const end = content.indexOf("\n", start);
+    if (end === -1) return content.length - start <= 2000;
+    if (end - start > 2000) return false;
+    start = end + 1;
+  }
+  return start === content.length;
 }
 
 function isMarkdown(filename: string): boolean {

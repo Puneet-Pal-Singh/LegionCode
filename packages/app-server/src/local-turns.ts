@@ -1,3 +1,4 @@
+import { contextAdmissions } from "./local-context-history.js";
 import type { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
 import { LocalHarnessControlPlaneError } from "@repo/event-store";
 import { isDeepStrictEqual } from "node:util";
@@ -6,7 +7,7 @@ import type { LocalTurnAttemptIdentity, LocalTurnAttemptInput } from "@legioncod
 import { ThreadInputConflictError, type StoredThreadInput, type ThreadInputScope } from "@repo/event-store";
 import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.js";
 import type { InputCommand } from "./thread-inputs/ports.js";
-import type { BYOKDiscoveredProviderModel, RuntimeCredentialReference } from "@repo/shared-types";
+import { resolveImageInputSupport, type BYOKDiscoveredProviderModel, type RuntimeCredentialReference } from "@repo/shared-types";
 import {
   TurnAdmissionSchema,
   parseLocalQueuedInputConfiguration,
@@ -23,6 +24,7 @@ import type { LocalPersistence } from "@repo/event-store/local";
 import { EventStoreError } from "@repo/event-store/errors";
 import type {
   TurnAdmission,
+  HarnessAdmissionSelection,
   Thread,
   ProviderId,
   ModelId,
@@ -81,7 +83,7 @@ export type LocalTurnServiceOptions = {
   providers: LocalProviderService;
   harnessSelection?: { environmentId: string; operations: LocalHarnessOperations };
   media?: LocalTurnMediaPort;
-  queuedInputs?: Pick<LocalPersistence["threadInputs"], "reserveQueuedStart" | "listAcceptedForTurn">;
+  queuedInputs?: Pick<LocalPersistence["threadInputs"], "reserveQueuedStart" | "listAcceptedForTurn" | "admitSideChat">;
   onResourcesReleased?(admission: TurnAdmission): Promise<void>;
   runtime?: {
     readonly configurationOptions: LocalTurnConfigurationOptions;
@@ -99,6 +101,7 @@ export type LocalTurnServiceOptions = {
       providerId: ProviderId;
       modelId: ModelId;
       configuration: LocalTurnConfiguration;
+      harnessSelection?: HarnessAdmissionSelection;
       media?: { preparation: LocalTurnPreparedMedia; imageCount: number };
     }): Promise<TurnAdmission>;
     createExecutor(binding: LocalWorkspaceNativeTurnBinding, admission: TurnAdmission, model: BYOKDiscoveredProviderModel): LocalTurnExecutor;
@@ -194,7 +197,16 @@ export class LocalTurnService {
 
   async startTurn(input: LocalTurnStartParams): Promise<TurnAdmission> {
     const params = LocalTurnStartParamsSchema.parse(input);
-    return this.resources.prepare((preparation) => this.startPreparedTurn(params, preparation));
+    try {
+      return await this.resources.prepare((preparation) => this.startPreparedTurn(params, preparation));
+    } catch (error) {
+      // Only classify a busy writer after unused preparation cleanup succeeded.
+      if (params.queuedSource && error instanceof LocalWorkspaceWriterLeaseError &&
+          error.code === "workspace_writer_busy" && error.awaitAcquisitionQuiescence) {
+        throw new AppServerOperationError(409, "conflict", "Another task is writing to this workspace.", "local_queue_source_busy", false);
+      }
+      throw error;
+    }
   }
 
   async startQueuedTurn(input: {
@@ -290,9 +302,15 @@ export class LocalTurnService {
         published();
         return this.startPreparedTurn(params, preparation, queued);
       }
+      const intent = params.harnessSelection;
+      if (intent && (intent.environmentId !== saved.environmentId ||
+          intent.selectionRevision !== saved.revision || !isDeepStrictEqual(intent.selection, saved.selection))) {
+        throw localHarnessSelectionChanged();
+      }
       if (saved.selection !== null) throw localHarnessExecutionUnavailable();
       return this.startNativePreparedTurn(params, preparation, thread, published, queued);
     });
+    if (params.harnessSelection) throw localHarnessExecutionUnavailable();
     return this.startNativePreparedTurn(params, preparation, thread, () => {}, queued);
   }
 
@@ -310,6 +328,8 @@ export class LocalTurnService {
     const configuration = LocalTurnConfigurationSchema.parse({
       mode: params.mode,
       productMode: params.productMode,
+      ...(params.contextAction ? { contextAction: params.contextAction } : {}),
+      ...(params.mcpTools !== undefined ? { mcpTools: params.mcpTools } : {}),
       ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
     });
     const productModes = runtime.configurationOptions.productModesByMode?.[configuration.mode]
@@ -331,21 +351,23 @@ export class LocalTurnService {
       preparation.binding = binding;
       this.resources.assertAcceptingAdmission();
       const selection = await this.options.providers.getSelection();
+      assertProviderSelection(selection, params.expectedSelection);
       if (!selection)
         throw new AppServerOperationError(
           409,
           "conflict",
           "Select a protected provider and model before starting a turn",
         );
-      assertProviderSelection(selection, params.expectedSelection);
       const model = captureLocalTurnModel(
         await this.options.providers.getModel(selection.providerId, selection.modelId),
         selection,
       );
       assertLocalTurnReasoningEffort(model, configuration.reasoningEffort);
       const imageCount = queued?.item.mediaRefs.length ?? images.length;
-      const hasImages = imageCount > 0 || await this.hasImageHistory(thread.id);
-      if (hasImages && model.capabilities?.supportsVision !== true) {
+      // Only a model that cannot accept images needs a history preflight.
+      // Execution still resolves and validates each attachment from its owner.
+      if (resolveImageInputSupport(model) !== true &&
+          (imageCount > 0 || (configuration.contextAction !== "clear" && await this.hasImageHistory(thread)))) {
         throw new AppServerOperationError(409, "conflict", "The selected model does not support image input", "local_image_model_unsupported", false);
       }
       const mediaSignal = AbortSignal.any([binding.signal, this.resources.admissionSignal]);
@@ -365,6 +387,7 @@ export class LocalTurnService {
           providerId: selection.providerId,
           modelId: ModelIdSchema.parse(selection.modelId),
           configuration,
+          ...(params.harnessSelection ? { harnessSelection: params.harnessSelection } : {}),
           ...(preparedMedia ? { media: { preparation: preparedMedia, imageCount } } : {}),
         });
       } catch (error) {
@@ -372,11 +395,16 @@ export class LocalTurnService {
         // Candidate preparation has not called the sole atomic admission owner.
         throw new AppServerOperationError(503, "server_unavailable", "Image attachments are unavailable", "local_image_unavailable", false);
       }
+      if (params.harnessSelection && !isDeepStrictEqual(candidate.run.harnessSelection, params.harnessSelection)) {
+        throw localHarnessExecutionUnavailable();
+      }
       this.resources.assertAcceptingAdmission();
       // Construct ports before admission; providers execute only through execute().
       let predecessorTurnId: TurnId | null = null;
       let executor: LocalTurnExecutor;
-      if (queued) {
+      // A moved build needs the writer before admission consumes its source.
+      // Read-only side chats can still run alongside the original turn.
+      if (queued || (params.queuedSource && configuration.mode === "build")) {
         if ("folderAnchor" in binding || !runtime.prepareQueuedExecution) throw new AppServerOperationError(
           503, "server_unavailable", "Native queued execution requires the physical successor owner",
           "local_queue_writer_unavailable", false,
@@ -401,13 +429,22 @@ export class LocalTurnService {
       assertProviderSelection(await this.options.providers.getSelection(), selection);
       binding.assertCurrent();
       this.resources.assertAcceptingAdmission();
+      if (params.queuedSource && (!this.options.queuedInputs || "folderAnchor" in binding)) {
+        throw new AppServerOperationError(409, "conflict", "This workspace cannot move queued inputs.", "local_queue_source_unavailable", false);
+      }
       const { admission, newlyAdmitted } =
         await (queued ? this.options.queuedInputs!.reserveQueuedStart({ ...queued.scope, itemId: queued.item.itemId,
           expectedVersion: queued.command.expectedVersion, expectedRevision: queued.command.expectedThreadRevision,
           explicitStart: queued.explicitStart, expectedPredecessorTurnId: predecessorTurnId, candidate,
-          credentialAcquisition: credentialReference }) : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
+          credentialAcquisition: credentialReference })
+          : params.queuedSource ? this.options.queuedInputs!.admitSideChat(candidate, params.queuedSource, credentialReference)
+          : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
       published();
       if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
+      // The initial preview can only be created at version one. A title
+      // already present before this admission belongs to an earlier turn or
+      // the user, so this turn cannot claim initial title generation either.
+      if (thread.titleSource !== "none" || thread.titleVersion !== 1) return admission;
       return await this.confirmAdmission(admission, newlyAdmitted ? model : undefined);
     } catch (error) {
       // Another identical request can commit while this request prepares its
@@ -445,8 +482,13 @@ export class LocalTurnService {
         published();
         return await this.confirmAdmission(validated);
       }
-      if (error instanceof LocalHarnessControlPlaneError && error.code === "execution_unavailable")
-        throw localHarnessExecutionUnavailable();
+      if (params.queuedSource && error instanceof ThreadInputConflictError) {
+        throw new AppServerOperationError(409, "conflict", "The original queued message changed or already started.", "local_queue_source_changed", false);
+      }
+      if (error instanceof LocalHarnessControlPlaneError) {
+        if (error.code === "revision_conflict") throw localHarnessSelectionChanged();
+        if (error.code === "execution_unavailable") throw localHarnessExecutionUnavailable();
+      }
       if (error instanceof EventStoreError && error.code === "folder_closure_unconfirmed") {
         throw new AppServerOperationError(409, "conflict", "Cleanup for the earlier folder task could not be confirmed", "local_folder_closure_unconfirmed", false);
       }
@@ -493,21 +535,18 @@ export class LocalTurnService {
     }
   }
 
-  private async hasImageHistory(threadId: Thread["id"]): Promise<boolean> {
-    let afterCursor: LocalThreadHistoryParams["afterCursor"] = null;
-    do {
+  private async hasImageHistory(thread: Thread): Promise<boolean> {
+    const history = await contextAdmissions(this.options.persistence.turnAdmissions, thread,
+      () => this.resources.assertAcceptingAdmission());
+    for (const admission of history) {
       this.resources.assertAcceptingAdmission();
-      const page = await this.options.persistence.turnAdmissions.listByThread({ threadId, afterCursor, limit: 100 });
-      for (const admission of page.admissions) {
-        if (localTurnImageReferences(admission).length > 0) return true;
-        if (this.options.queuedInputs) {
-          const inputs = await this.options.queuedInputs.listAcceptedForTurn({ sessionId: threadId, threadId,
-            userId: admission.run.userId, workspaceId: admission.run.workspaceId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId });
-          if (inputs.some((item) => item.receipt?.status === "applied" && item.mediaRefs.length)) return true;
-        }
+      if (localTurnImageReferences(admission).length > 0) return true;
+      if (this.options.queuedInputs) {
+        const inputs = await this.options.queuedInputs.listAcceptedForTurn({ sessionId: thread.id, threadId: thread.id,
+          userId: admission.run.userId, workspaceId: admission.run.workspaceId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId });
+        if (inputs.some((item) => item.receipt?.status === "applied" && item.mediaRefs.length)) return true;
       }
-      afterCursor = page.nextCursor;
-    } while (afterCursor !== null);
+    }
     return false;
   }
 
@@ -546,8 +585,8 @@ export class LocalTurnService {
         "not_found",
         "Local turn was not found",
       );
-    const thread = await this.options.threads.get(admission.run.threadId);
-    if (thread.workspaceId !== admission.run.workspaceId) {
+    const thread = await this.options.threads.authorizeRead(admission.run.threadId);
+    if (thread.workspaceId !== admission.run.workspaceId || thread.userId !== admission.run.userId) {
       throw new AppServerOperationError(
         404,
         "not_found",
@@ -611,6 +650,7 @@ function validateSavedAdmission(
 ): TurnAdmission {
   const configuration = LocalTurnConfigurationSchema.parse({
     mode: params.mode, productMode: params.productMode, reasoningEffort: params.reasoningEffort,
+    mcpTools: params.mcpTools, contextAction: params.contextAction,
   });
   const saved = admission.userMessage.type === "user_message"
     ? admission.userMessage.content.configuration
@@ -622,6 +662,10 @@ function validateSavedAdmission(
     admission.userMessage.type !== "user_message" ||
     admission.userMessage.content.text !== params.prompt ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
+    savedConfiguration?.contextAction !== configuration.contextAction ||
+    !isDeepStrictEqual(savedConfiguration?.mcpTools, configuration.mcpTools) ||
+    (params.harnessSelection !== undefined &&
+      !isDeepStrictEqual(admission.run.harnessSelection, params.harnessSelection)) ||
     (params.expectedSelection !== undefined && (
       admission.run.providerId !== params.expectedSelection.providerId ||
       admission.run.modelId !== params.expectedSelection.modelId
@@ -654,6 +698,12 @@ function assertProviderSelection(
       false,
     );
   }
+}
+
+function localHarnessSelectionChanged(): AppServerOperationError {
+  return new AppServerOperationError(
+    409, "conflict", "The saved agent changed before this message was admitted", "local_harness_selection_changed", false,
+  );
 }
 
 function localHarnessExecutionUnavailable(): AppServerOperationError {

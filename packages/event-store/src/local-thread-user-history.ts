@@ -58,11 +58,18 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
         throw cursorConflict();
       owned.set(admission.run.id, admission);
     }
-    const select = `SELECT * FROM events WHERE family='platform' AND thread_id=? AND stream_type='run'
-      AND stream_id IN (${Array.from(owned, () => "?").join(",")}) AND json_extract(event_json,'$.type')='item.completed'
+    const userRows = `FROM events WHERE family='platform' AND thread_id=? AND stream_type='run'
+      AND json_extract(event_json,'$.type')='item.completed'
       AND json_extract(event_json,'$.payload.item.role')='user'`;
+    const scopedRows = `${userRows} AND stream_id IN (${Array.from(owned, () => "?").join(",")})`;
+    const select = `SELECT * ${scopedRows}`;
     const args = [input.threadId, ...owned.keys()];
+    // The bound, cursor, last-user markers and visible rows can all refer to
+    // the same immutable event in this transaction.
+    const decoded = new Map<number, ConversationHistoryMessage>();
     const parse = (row: Row): ConversationHistoryMessage => {
+      const cached = decoded.get(row.insertion_order);
+      if (cached) return cached;
       const event = PlatformEventSchema.parse(JSON.parse(row.event_json));
       const admission = owned.get(row.stream_id);
       if (!admission || event.type !== "item.completed" || event.threadId !== input.threadId || event.workspaceId !== input.workspaceId ||
@@ -76,10 +83,13 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
           item.threadId !== input.threadId || item.runId !== admission.run.id || item.turnId !== admission.turn.id ||
           typeof item.content.text !== "string") throw corrupt();
       const initial = item.id === admission.userMessage.id;
-      // Admission freezes the initial item before the append assigns its event
-      // ordinal. Later steering items already carry that canonical ordinal.
-      if (item.eventSequence !== event.sequence && !(initial && item.eventSequence === 0)) throw corrupt();
-      const native = !("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) &&
+      // A local prompt is constructed before append with sequence zero. Only the
+      // admission's own third event may carry that placeholder. Follow-ups have
+      // their final sequence when written. Project the envelope sequence below.
+      if (item.eventSequence !== event.sequence &&
+          !(initial && item.eventSequence === 0 && event.sequence === 3 &&
+            event.idempotencyKey === `admission:${admission.run.id}:prompt`)) throw corrupt();
+      const native = admission.run.harnessSelection?.selection == null &&
         admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
       if (initial) {
         if (event.producer.id !== "local-admission" || createStableEventFingerprint(item) !== createStableEventFingerprint(admission.userMessage)) throw corrupt();
@@ -95,7 +105,7 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
         }
       }
       const images = ChatImageAttachmentRefSchema.array().max(8).parse(item.content.images ?? []);
-      return ConversationHistoryMessageSchema.parse({ id: item.id, role: "user", content: item.content.text, createdAt: item.createdAt,
+      const message = ConversationHistoryMessageSchema.parse({ id: item.id, role: "user", content: item.content.text, createdAt: item.createdAt,
         data: { metadata: { canonicalIdentity: { threadId: input.threadId, turnId: admission.turn.id,
           runAttemptId: admission.runAttemptId, ...(typeof item.content.inputId === "string" ? { inputId: item.content.inputId } : {}),
           ...(typeof item.content.acceptedSequence === "number" ? { acceptedSequence: item.content.acceptedSequence } : {}) },
@@ -103,12 +113,18 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
           eventId: event.eventId, eventCursor: event.cursor, eventSequence: event.sequence,
           ...(images.length ? { imageAttachments: images } : {}),
         } } });
+      decoded.set(row.insertion_order, message);
+      return message;
     };
     const through = input.throughCursor === undefined
       ? database.prepare(`${select} ORDER BY insertion_order DESC LIMIT 1`).get(...args) as Row | undefined
       : database.prepare(`${select} AND cursor=?`).get(...args, EventCursorSchema.parse(input.throughCursor)) as Row | undefined;
     if (!through) throw cursorConflict();
     parse(through);
+    const throughCursor = EventCursorSchema.parse(through.cursor);
+    const earliest = database.prepare(`SELECT insertion_order ${scopedRows} AND insertion_order<=? ORDER BY insertion_order LIMIT 1`)
+      .get(...args, through.insertion_order) as Pick<Row, "insertion_order"> | undefined;
+    if (!earliest) throw corrupt();
     let anchorOrder = input.direction === "forward" ? 0 : through.insertion_order + 1;
     if (input.cursor !== null) {
       const anchor = database.prepare(`${select} AND cursor=?`).get(...args, EventCursorSchema.parse(input.cursor)) as Row | undefined;
@@ -116,9 +132,9 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
       parse(anchor); anchorOrder = anchor.insertion_order;
     }
     const lastUserByTurn: { turnId: TurnId; itemId: ItemId }[] = [];
+    const lastByRun = database.prepare(`SELECT * ${userRows} AND stream_id=? AND insertion_order<=? ORDER BY insertion_order DESC LIMIT 1`);
     for (const admission of owned.values()) {
-      const last = database.prepare(`${select} AND stream_id=? AND insertion_order<=? ORDER BY insertion_order DESC LIMIT 1`)
-        .get(...args, admission.run.id, through.insertion_order) as Row | undefined;
+      const last = lastByRun.get(input.threadId, admission.run.id, through.insertion_order) as Row | undefined;
       if (!last) throw input.throughCursor === undefined ? corrupt() : cursorConflict();
       const message = parse(last);
       // id was parsed by the canonical ThreadItem schema above.
@@ -127,18 +143,16 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
     const selected: { message: ConversationHistoryMessage; cursor: EventCursor; order: number }[] = [];
     const forward = input.direction === "forward";
     const continuation = (cursor: EventCursor | null): LocalThreadUserHistoryContinuation => ({
-      turnIds, cursor, direction: input.direction, throughCursor: EventCursorSchema.parse(through.cursor),
+      turnIds, cursor, direction: input.direction, throughCursor,
     });
-    const exists = (comparison: "<" | ">", order: number) => Boolean(database.prepare(
-      `${select} AND insertion_order${comparison}? AND insertion_order<=? LIMIT 1`).get(...args, order, through.insertion_order));
     const pageFor = (rows: typeof selected): LocalThreadUserHistoryPage => {
       const ordered = forward ? rows : [...rows].reverse();
       const first = ordered[0]; const last = ordered.at(-1);
-      const hasEarlier = exists("<", first?.order ?? anchorOrder);
-      const hasLater = exists(">", last?.order ?? anchorOrder);
+      const hasEarlier = earliest.insertion_order < (first?.order ?? anchorOrder);
+      const hasLater = through.insertion_order > (last?.order ?? anchorOrder);
       const more = forward ? hasLater : hasEarlier;
       return { messages: ordered.map((row) => row.message), messagesWindow: {
-        turnIds, throughCursor: EventCursorSchema.parse(through.cursor), firstCursor: first?.cursor ?? null,
+        turnIds, throughCursor, firstCursor: first?.cursor ?? null,
         lastCursor: last?.cursor ?? null, hasEarlier, hasLater, lastUserByTurn,
       }, ...(more ? { messagesContinuation: continuation(rows.at(-1)?.cursor ?? input.cursor) } : {}) };
     };
@@ -147,8 +161,8 @@ export function readLocalThreadUserHistory(database: Database.Database, admissio
       if (!Number.isSafeInteger(bytes) || bytes < 0) throw corrupt();
       return bytes;
     };
-    const empty = pageFor(selected);
-    if (measure(empty) > input.maxBytes) throw new LocalThreadUserHistoryFrameTooLargeError(measure(empty) - input.maxBytes);
+    const emptyBytes = measure(pageFor(selected));
+    if (emptyBytes > input.maxBytes) throw new LocalThreadUserHistoryFrameTooLargeError(emptyBytes - input.maxBytes);
     const rows = database.prepare(`${select} AND insertion_order${forward ? ">" : "<"}? AND insertion_order<=?
       ORDER BY insertion_order ${forward ? "ASC" : "DESC"} LIMIT ?`)
       .iterate(...args, anchorOrder, through.insertion_order, input.limit) as Iterable<Row>;

@@ -2,7 +2,6 @@ import { Buffer } from "node:buffer";
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import type { Env } from "../../types/ai";
-import { hasPrivateAlphaAccess } from "../auth/PrivateAlphaAccessPolicy";
 import { parseGitHubScopeList } from "./GitHubScopeMatrix";
 
 const API_ORIGIN = "https://api.github.com";
@@ -91,14 +90,13 @@ export async function readAuthorizedGitHubPublicationRepository(input: {
   destination: Destination | Target;
   oauthToken: string;
   sessionScopes: string[] | undefined;
-  env: Env;
   signal: AbortSignal;
 }) {
-  const { destination, oauthToken, sessionScopes, env, signal } = input;
+  const { destination, oauthToken, sessionScopes, signal } = input;
   const binding = "repositoryId" in destination ? destination : undefined;
   const user = await githubJson("/user", oauthToken, signal);
   const actor = GitHubUserSchema.parse(user.body);
-  if ((binding && actor.id !== binding.accountId) || !hasPrivateAlphaAccess(actor.login, env))
+  if (binding && actor.id !== binding.accountId)
     throw new GitHubPublicationAccessDenied();
 
   const observed = await githubJson("/repos/" + destination.owner + "/" + destination.name, oauthToken, signal);
@@ -125,17 +123,16 @@ export async function issueGitHubInstallationCredential(input: {
   target: Target;
   oauthToken: string;
   sessionScopes: string[] | undefined;
-  env: Env;
   signal: AbortSignal;
   requireCurrentSession: () => Promise<void>;
   beforeMint: () => Promise<void>;
   retainMinted: (token: string, expiresAt: number) => Promise<void>;
   retainForCleanup: (token: string, expiresAt: number) => Promise<void>;
 }): Promise<InstalledCredential> {
-  const { configuration, target, oauthToken, sessionScopes, env, signal } = input;
+  const { configuration, target, oauthToken, sessionScopes, signal } = input;
   const repoPath = "/repos/" + target.owner + "/" + target.name;
   const { ownerId } = await readAuthorizedGitHubPublicationRepository({
-    destination: target, oauthToken, sessionScopes, env, signal,
+    destination: target, oauthToken, sessionScopes, signal,
   });
   const appJwt = createAppJwt(configuration);
   const installationResult = await githubJson(repoPath + "/installation", appJwt, signal);
@@ -192,11 +189,11 @@ export async function revokeGitHubInstallationCredential(token: string): Promise
   const response = await fetch(API_ORIGIN + "/installation/token", {
     method: "DELETE",
     headers: githubHeaders(token),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
   await response.body?.cancel();
-  if (response.status !== 204) throw new Error("GitHub installation credential revocation is unconfirmed");
+  if (response.redirected || response.status !== 204) throw new Error("GitHub installation credential revocation is unconfirmed");
 }
 
 function matchesRepository(
@@ -250,12 +247,12 @@ async function githubJson(
       ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-    redirect: "error",
+    redirect: "manual",
     signal: boundedSignal,
   });
-  if (!response.ok) {
+  if (response.redirected || !response.ok) {
     await response.body?.cancel();
-    if (response.status === 404 && payload === undefined && options?.allowNotFound)
+    if (!response.redirected && response.status === 404 && payload === undefined && options?.allowNotFound)
       return { status: 404, body: null, scopes: null };
     if ([401, 403, 404].includes(response.status)) throw new GitHubPublicationAccessDenied();
     throw new Error("GitHub publishing service is unavailable");

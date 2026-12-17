@@ -16,7 +16,7 @@ import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution
 // messages can be reloaded from Postgres. Execution logs are ephemeral
 // debugging state with no Postgres equivalent.
 import { DurableObject } from "cloudflare:workers";
-import { getSandbox, type Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, Message } from "../interfaces/types";
 import { StreamHandler } from "./StreamHandler";
 import { StorageService } from "../services/StorageService";
@@ -92,7 +92,7 @@ const CLEANUP_RETRY_BASE_MS = 15_000;
 const CLEANUP_RETRY_MAX_MS = 5 * 60_000;
 const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
 
-export class AgentRuntime extends DurableObject {
+export class AgentRuntime extends DurableObject<Env> {
   private readonly workspaceRuntimes = new Map<string, WorkspaceRuntimeEntry>();
   private readonly workspaceRuntimePromises = new Map<string, Promise<WorkspaceRuntimeEntry>>();
   private stream = new StreamHandler();
@@ -167,7 +167,7 @@ export class AgentRuntime extends DurableObject {
   private async composeWorkspaceRuntime(
     lease: SandboxExecutionLease,
   ): Promise<WorkspaceRuntimeEntry> {
-    const sandbox = getSandbox(this.env.Sandbox, lease.sandboxId);
+    const sandbox = this.env.Sandbox.getByName(lease.sandboxId);
     const plugins = this.createPluginRegistry();
     const composed = composeRuntime({
       durableObjectState: this.ctx as unknown as LegacyDurableObjectState,
@@ -695,7 +695,7 @@ export class AgentRuntime extends DurableObject {
       }
       // The ID comes from persisted leases; no replacement lease is issued.
       await destroySandboxWithTimeout(
-        getSandbox(this.env.Sandbox, sandboxId),
+        this.env.Sandbox.getByName(sandboxId),
         SANDBOX_DESTROY_TIMEOUT_MS,
       );
       for (const [, session] of group) {

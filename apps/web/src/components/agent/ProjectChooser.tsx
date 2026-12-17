@@ -34,7 +34,7 @@ export function ProjectChooser({
   const [isOpen, setIsOpen] = useState(false);
   const dialogId = useId();
   const [query, setQuery] = useState("");
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLSpanElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -73,7 +73,7 @@ export function ProjectChooser({
   };
 
   return (
-    <div
+    <span
       ref={rootRef}
       className="relative inline-flex min-w-0 max-w-full"
     >
@@ -156,6 +156,6 @@ export function ProjectChooser({
           </div>
         </div>, document.body,
       ) : null}
-    </div>
+    </span>
   );
 }

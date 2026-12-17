@@ -37,13 +37,18 @@ export function useModalFocus<Element extends HTMLElement>(input: {
     if (!view) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const differentDialogOwnsFocus = () => {
+      // An action can disable the focused control during a save, temporarily
+      // moving focus to the document while the nested dialog is still modal.
+      if (modal.querySelector("dialog:modal")) return true;
       const active = document.activeElement;
       const dialog = active instanceof HTMLElement ? active.closest('[role="dialog"], dialog') : null;
       return dialog !== null && dialog !== modal;
     };
     const frameId = view.requestAnimationFrame(() => {
       if (!modal.isConnected || (document.activeElement !== opener && differentDialogOwnsFocus())) return;
-      (initialFocusRef?.current ?? getVisibleFocusTargets(modal)[0] ?? modal).focus();
+      const targets = getVisibleFocusTargets(modal);
+      const preferred = initialFocusRef?.current;
+      (preferred && targets.includes(preferred) ? preferred : targets[0] ?? modal).focus();
     });
     const handleKeyDown = (event: KeyboardEvent) => {
       if (shouldIgnoreGlobalKeyDown(event) || differentDialogOwnsFocus()) return;

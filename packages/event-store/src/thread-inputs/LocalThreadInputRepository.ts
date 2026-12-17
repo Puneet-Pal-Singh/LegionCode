@@ -35,6 +35,7 @@ const RecordSchema = ThreadInputQueueItemSchema.extend({
 type Row = { item_id: string; thread_id: string; user_id: string; workspace_id: string; client_input_id: string;
   order_number: number; version: number; state: StoredThreadInput["state"]; delivery: StoredThreadInput["delivery"]; record_json: string };
 type State = { thread_id: string; user_id: string; workspace_id: string; revision: number; next_order: number; paused: number; pause_reason: string | null };
+const steeringHold = (turnId: string) => `Waiting for steering delivery on turn ${turnId}.`;
 export type LocalQueuedInputStart = ThreadInputScope & {
   readonly itemId: string; readonly expectedVersion: number; readonly expectedRevision: number;
   readonly explicitStart: boolean; readonly candidate: TurnAdmission;
@@ -172,7 +173,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
   }
 
   async update(input: UpdateThreadInput): Promise<ThreadInputMutation> {
-    return this.change(input, (current) => current.state !== "pending" || current.version !== input.expectedVersion ? null : ({ ...current,
+    return this.change(input, (current) => current.delivery !== "queue" || current.state !== "pending" || current.version !== input.expectedVersion ? null : ({ ...current,
       text: input.text, mediaRefs: input.mediaRefs ?? current.mediaRefs, configuration: input.configuration ?? current.configuration,
       mediaFingerprint: input.mediaFingerprint === undefined ? current.mediaFingerprint ?? null : input.mediaFingerprint,
       mediaRevision: input.mediaRevision === undefined ? current.mediaRevision ?? null : input.mediaRevision,
@@ -186,13 +187,32 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     });
   }
   async remove(input: ThreadInputScope & { itemId: string; expectedVersion: number }): Promise<ThreadInputMutation> {
+    return this.database.transaction(() => this.removeWithin(input)).immediate();
+  }
+  private removeWithin(input: ThreadInputScope & { itemId: string; expectedVersion: number }): ThreadInputMutation {
+    this.authorize(input, true);
+    const current = this.get(input, input.itemId);
+    if (!current || current.version !== input.expectedVersion || current.state !== "pending" || current.delivery !== "queue")
+      return mutationConflict(current);
+    const revision = this.bump(input);
+    const item = this.put({ ...current, state: "cancelled", version: current.version + 1,
+      receipt: ThreadInputReceiptSchema.parse({ status: "cancelled", itemId: current.itemId, version: current.version + 1, revision }) }, current.version);
+    return { status: "changed", item, revision };
+  }
+
+  /** Moving a draft has one commit point. Either both records change, or neither does. */
+  admitSideChat(candidate: TurnAdmission, source: { threadId: string; itemId: string; expectedVersion: number },
+    credentialAcquisition?: RuntimeCredentialReference | null) {
     return this.database.transaction(() => {
-      this.authorize(input, true); const current = this.get(input, input.itemId);
-      if (!current || current.version !== input.expectedVersion || current.state !== "pending") return mutationConflict(current);
-      const revision = this.bump(input);
-      const item = this.put({ ...current, state: "cancelled", version: current.version + 1,
-        receipt: ThreadInputReceiptSchema.parse({ status: "cancelled", itemId: current.itemId, version: current.version + 1, revision }) }, current.version);
-      return { status: "changed" as const, item, revision };
+      const result = this.admissions.admitWithin(candidate, credentialAcquisition);
+      if (!result.newlyAdmitted) return result;
+      const { workspaceId, userId, threadId } = result.admission.run;
+      if (source.threadId === threadId || this.removeWithin({
+        ...source, workspaceId, userId, sessionId: source.threadId,
+      }).status !== "changed") {
+        throw new ThreadInputConflictError("The original queued message changed or already started.", "queue_item_changed");
+      }
+      return result;
     }).immediate();
   }
   async setPaused(input: ThreadInputScope & { paused: boolean; reason: string | null }) {
@@ -203,8 +223,28 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
   }
   async recordReceipt(input: ThreadInputScope & { itemId: string; expectedVersion: number; receipt: StoredThreadInput["receipt"]; state: StoredThreadInput["state"] }): Promise<ThreadInputMutation> {
     if (!input.receipt || input.receipt.status !== "conflict") throw corrupt("Only canonical lifecycle/admission may write input delivery receipts");
-    return this.change(input, (current) => current.version !== input.expectedVersion || current.receipt !== null ? null : ({ ...current,
-      state: input.state, receipt: input.receipt, version: current.version + 1 }));
+    return this.change(input, (current) => {
+      if (current.version !== input.expectedVersion || current.receipt !== null) return null;
+      if (current.delivery !== "steer" || !current.targetTurnId) return null;
+      if (input.state === "pending" && current.state !== "consuming") return null;
+      // Release only the temporary hold created by this completed turn. A
+      // Stop, failed turn or unconfirmed delivery requires an explicit start.
+      const hold = steeringHold(current.targetTurnId);
+      const terminal = this.state(input)?.pause_reason === hold ? this.latest(input)?.terminal : null;
+      if (terminal?.type === "turn.completed" && terminal.turnId === current.targetTurnId && terminal.runAttemptId === current.targetRunAttemptId) {
+        this.database.prepare(`UPDATE local_thread_input_state SET paused=0,pause_reason=NULL
+          WHERE thread_id=? AND pause_reason=? AND NOT EXISTS (
+            SELECT 1 FROM local_thread_inputs WHERE thread_id=? AND item_id<>?
+              AND delivery='steer' AND state IN ('pending','consuming')
+              AND json_extract(record_json, '$.targetTurnId')=?)`)
+          .run(input.threadId, hold, input.threadId, current.itemId, current.targetTurnId);
+      }
+      if (input.state === "pending") {
+        return { ...current, delivery: "queue", state: "pending", targetTurnId: null,
+          targetRunAttemptId: null, version: current.version + 1 };
+      }
+      return { ...current, state: input.state, receipt: input.receipt, version: current.version + 1 };
+    });
   }
 
   reserveQueuedStart(input: LocalQueuedInputStart) {
@@ -291,11 +331,12 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     }
     if (isTerminal(event)) {
       this.ensureState(scope);
+      let awaitingDelivery = false;
       let unknownInput = false;
       for (const row of this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND state IN ('pending','consuming') AND delivery='steer'").iterate(scope.threadId) as Iterable<Row>) {
         const item = this.parseRow(row);
         if (item.targetTurnId !== event.turnId || item.targetRunAttemptId !== event.runAttemptId) continue;
-        if (item.receipt === null) { unknownInput = true; continue; }
+        if (item.receipt === null) { awaitingDelivery = true; continue; }
         if (item.receipt.status !== "accepted") continue;
         unknownInput = true;
         this.put({ ...item, version: item.version + 1, receipt: ThreadInputReceiptSchema.parse({ status: "unconfirmed", inputId: item.itemId,
@@ -304,6 +345,9 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
       if (event.type !== "turn.completed" || unknownInput)
         this.database.prepare("UPDATE local_thread_input_state SET paused=1,pause_reason=? WHERE thread_id=?")
           .run(unknownInput ? "Steering delivery requires reconciliation." : event.type, scope.threadId);
+      else if (awaitingDelivery)
+        this.database.prepare("UPDATE local_thread_input_state SET paused=1,pause_reason=? WHERE thread_id=? AND paused=0")
+          .run(steeringHold(event.turnId), scope.threadId);
       this.bump(scope);
     }
   }
@@ -384,7 +428,13 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     const state = this.state(scope); const latest = this.latest(scope);
     const rows = this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND state IN ('pending','consuming') ORDER BY order_number LIMIT 501").all(scope.threadId) as Row[];
     if (rows.length > 500) throw corrupt("Local queue exceeds its public item bound");
-    const started = this.database.prepare("SELECT * FROM local_thread_inputs WHERE thread_id=? AND json_extract(record_json,'$.receipt.status')='started' ORDER BY order_number DESC LIMIT 1").get(scope.threadId) as Row | undefined;
+    // Explicit Start can skip ahead. The most recently admitted run owns the
+    // continuation even when its message was queued before another one.
+    const started = this.database.prepare(`SELECT i.* FROM local_thread_inputs i
+      JOIN turn_admissions a ON a.thread_id=i.thread_id AND a.run_id=json_extract(i.record_json,'$.receipt.runId')
+      JOIN events e ON e.event_id=a.run_event_id
+      WHERE i.thread_id=? AND json_extract(i.record_json,'$.receipt.status')='started'
+      ORDER BY e.insertion_order DESC LIMIT 1`).get(scope.threadId) as Row | undefined;
     const lastStarted = started ? this.parseRow(started) : null;
     return ThreadInputQueueSnapshotSchema.parse({ threadId: scope.threadId, workspaceId: scope.workspaceId, revision: state?.revision ?? 0,
       paused: state?.paused === 1, pauseReason: state?.pause_reason ?? null, activeRunId: latest && !latest.terminal ? latest.admission.run.id : null,
@@ -470,6 +520,6 @@ function isTerminal(event: LifecycleEvent): event is Extract<LifecycleEvent, { t
 function corrupt(message: string): LocalPersistenceError { return new LocalPersistenceError("corrupt", message); }
 
 function isDelegated(admission: TurnAdmission): boolean {
-  return ("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) ||
+  return admission.run.harnessSelection?.selection != null ||
     (admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection !== undefined);
 }

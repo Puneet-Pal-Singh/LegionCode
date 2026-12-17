@@ -70,9 +70,17 @@ export function createConversationInputCommands() {
       const receipt = command.operation === "turn.steer"
         ? await client.steerTurn(command)
         : await client.enqueueThreadInput(command);
-      // A typed response ends this delivery attempt. A thrown transport error
-      // retains the exact command and client identity for an explicit retry.
-      deliveries.delete(input.fingerprint);
+      // A mismatched response leaves delivery uncertain. Keep the original
+      // command so an explicit retry uses the same idempotency key.
+      if (
+        ("clientInputId" in receipt && receipt.clientInputId !== command.clientInputId) ||
+        (command.operation === "turn.steer" && "targetTurnId" in receipt &&
+          (receipt.targetTurnId !== command.expectedTurnId ||
+            receipt.targetRunAttemptId !== command.expectedRunAttemptId))
+      ) {
+        throw new Error("The follow-up receipt does not match this message. Refresh before retrying.");
+      }
+      if (deliveries.get(input.fingerprint) === command) deliveries.delete(input.fingerprint);
       return receipt;
     },
 

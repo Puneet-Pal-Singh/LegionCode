@@ -4,33 +4,21 @@ import type { HarnessHost, SupervisedProcess } from "@repo/harness-core/server";
 import { OpenCodeClient, OpenCodeTransportError } from "./OpenCodeClient.js";
 import { pinOpenCodeExecutable } from "./OpenCodeExecutable.js";
 import {
+  assertOpenCodeProcessSettings,
+  omitOpenCodeProcessEnvironment,
+} from "./OpenCodeAuthentication.js";
+import {
   OPENCODE_SERVER_ARGUMENTS,
   readOpenCodeServerUrl,
   verifyOpenCodeProbe,
 } from "./OpenCodeInstallation.js";
-
-// The version command initializes global configuration with instance-scoped paths.
-const versionProbeEnvironment = new Set([
-  "HOME",
-  "PATH",
-  "LANG",
-  "LC_ALL",
-  "TZ",
-  "TMPDIR",
-  "TMP",
-  "TEMP",
-  "XDG_CONFIG_HOME",
-  "XDG_CACHE_HOME",
-  "XDG_STATE_HOME",
-  "XDG_DATA_HOME",
-  "OPENCODE_CONFIG_DIR",
-]);
 
 /** Native launch/readiness translation. Process tracking, OS policy and termination remain host-owned. */
 export class OpenCodeServerOwner {
   private constructor(
     readonly transport: OpenCodeClient,
     readonly process: SupervisedProcess,
+    readonly nativePid: number,
   ) {}
 
   static async start(input: {
@@ -47,11 +35,11 @@ export class OpenCodeServerOwner {
       !password ||
       !/^[A-Za-z0-9_-]{43}$/.test(password) ||
       host.environment.OPENCODE_SERVER_PASSWORD ||
-      host.environment.OPENCODE_PTY_HANDOFF !== undefined ||
-      host.environment.OPENCODE_DB !== "opencode.db"
+      host.environment.OPENCODE_PTY_HANDOFF !== undefined
     ) {
       throw new OpenCodeTransportError("private server configuration", false);
     }
+    assertOpenCodeProcessSettings(host.environment);
     await assertPrivateConfiguration(host);
     const binary = await pinOpenCodeExecutable(executable, signal);
     await claimFreshStore(host);
@@ -61,9 +49,7 @@ export class OpenCodeServerOwner {
       const probe = await host.launch({
         executable: binary.path,
         args: ["--version"],
-        omitEnvironment: Object.keys(host.environment).filter(
-          (name) => !versionProbeEnvironment.has(name),
-        ),
+        omitEnvironment: omitOpenCodeProcessEnvironment(host.environment, true),
       });
       await probe.ready;
       const version = await boundedOutput(probe, signal, false);
@@ -72,6 +58,10 @@ export class OpenCodeServerOwner {
       const process = await host.launch({
         executable: binary.path,
         args: OPENCODE_SERVER_ARGUMENTS,
+        omitEnvironment: omitOpenCodeProcessEnvironment(
+          host.environment,
+          false,
+        ),
       });
       await process.ready;
       const url = readOpenCodeServerUrl(
@@ -83,7 +73,7 @@ export class OpenCodeServerOwner {
         throw new OpenCodeTransportError("process identity", false);
       await transport.verify(nativePid);
       signal.throwIfAborted();
-      return new OpenCodeServerOwner(transport, process);
+      return new OpenCodeServerOwner(transport, process, nativePid);
     } catch {
       host.fence();
       await host.terminateProcesses({ graceMs: 100, killWaitMs: 1000 });

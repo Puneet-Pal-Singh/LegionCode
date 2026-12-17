@@ -1,6 +1,13 @@
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
+import type { WorkerToolApproval } from "@repo/runtime-kernel";
+import { createGrantMatcherKey } from "../contracts/RegistryToolAuthorization.js";
+import type { HostedBuildTools } from "../tools/HostedBuildTools.js";
+import { discoveryDefinition } from "../tools/ToolDiscovery.js";
+import { webSearchDefinition } from "../tools/WebSearchTool.js";
+import type { WebSearchPort } from "../mcp/ExaWebSearch.js";
 import {
   ProtocolErrorSchema,
+  toPublicProtocolError,
   type ProtocolError,
 } from "@repo/platform-protocol";
 import {
@@ -9,7 +16,6 @@ import {
 } from "../tools/CodingToolRegistry.js";
 import type {
   RuntimeExecutionService,
-  TaskInput,
   TaskResult,
 } from "../types.js";
 import {
@@ -37,7 +43,8 @@ export type RuntimeToolExecutionResult =
 export interface RuntimeToolGatewayInput {
   readonly taskId: string;
   readonly toolName: string;
-  readonly toolInput: TaskInput;
+  readonly toolInput: Record<string, unknown>;
+  readonly approval?: WorkerToolApproval | null;
   readonly onOutput?: (chunk: {
     message: string;
     source?: "stdout" | "stderr";
@@ -49,9 +56,13 @@ export interface RuntimeToolGatewayInput {
 
 /** Canonical registry/manifest/scope tool dispatch for kernel turns. */
 export class RuntimeToolGateway {
+  private readonly dispatchedSearches = new Set<string>();
+
   constructor(
     private readonly input: {
       readonly executor: RuntimeExecutionService;
+      readonly buildTools?: HostedBuildTools;
+      readonly webSearch?: WebSearchPort;
       readonly manifest: RunCapabilityManifest;
       readonly scope: RuntimeWorkspaceScope;
     },
@@ -83,7 +94,7 @@ export class RuntimeToolGateway {
         false,
       );
     }
-    if (!this.isAvailable(definition)) {
+    if (!this.isAvailable(definition) || (this.input.buildTools && !this.input.buildTools.available.has(definition.id))) {
       return this.failure(
         input.taskId,
         "tool_unavailable",
@@ -116,12 +127,21 @@ export class RuntimeToolGateway {
 
     try {
       const result = await definition.execute(toolInput, {
-        execute: async (plugin, action, payload) =>
-          await this.input.executor.execute(plugin, action, payload, {
+        execute: async (plugin, action, payload) => {
+          if (plugin === "internal" && action === discoveryDefinition.route.action) {
+            input.signal?.throwIfAborted();
+            if (!this.input.buildTools) throw new Error("Tool discovery unavailable.");
+            return this.input.buildTools.discover(payload);
+          }
+          if (plugin === "internal" && action === webSearchDefinition.route.action) {
+            return this.executeWebSearch(payload, input);
+          }
+          return this.input.executor.execute(plugin, action, payload, {
             scope: this.input.scope.executionScope,
             onOutput: input.onOutput,
             signal: input.signal,
-          }),
+          });
+        },
       });
       if (await input.isCancelled?.()) {
         return {
@@ -178,6 +198,44 @@ export class RuntimeToolGateway {
         false,
       );
     }
+  }
+
+  private async executeWebSearch(
+    payload: Record<string, unknown>,
+    input: RuntimeToolGatewayInput,
+  ) {
+    const { webSearch, manifest, scope: { executionScope } } = this.input;
+    const { approval, signal, taskId } = input;
+    const metadata = approval?.requestMetadata;
+    if (
+      !webSearch ||
+      manifest.networkPolicy.mode === "deny" ||
+      manifest.approvalPolicy.mode !== "ask" ||
+      approval?.decision !== "approved" ||
+      approval.timedOut ||
+      approval.grantScope ||
+      approval.runId !== executionScope.runId ||
+      approval.runId !== manifest.runId ||
+      approval.turnId !== executionScope.turnId ||
+      approval.runAttemptId !== executionScope.runAttemptId ||
+      approval.toolCallId !== taskId ||
+      metadata?.toolName !== webSearchDefinition.id ||
+      metadata.grantWorkspaceId !== executionScope.workspaceId ||
+      metadata.grantMatcherKey !== await createGrantMatcherKey(webSearchDefinition.id, payload) ||
+      this.dispatchedSearches.has(taskId)
+    ) {
+      return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "policy_denied" }) } };
+    }
+    // Consume only after validation. No await can separate the check and claim.
+    this.dispatchedSearches.add(taskId);
+    const result = await webSearch(payload, signal);
+    if (result.kind === "completed") {
+      return { output: result.output.content, metadata: result.output.metadata };
+    }
+    const runtimeFailure = result.kind === "failed"
+      ? result.failure
+      : toPublicProtocolError({ code: "command_cancelled" });
+    return { metadata: { success: false, runtimeFailure } };
   }
 
   private isAvailable(definition: ToolDefinition): boolean {

@@ -34,7 +34,7 @@ export function WorkflowRequestRow({
         aria-label={`View details for ${label}`}
         onClick={() => setExpanded((value) => !value)}
         className={cn(
-          "flex max-w-full items-center gap-2 text-left rounded-sm text-zinc-400 transition-colors hover:text-white focus-visible:text-white",
+          "flex max-w-full items-center gap-2 text-left text-zinc-500 hover:text-zinc-100",
           className,
         )}
       >

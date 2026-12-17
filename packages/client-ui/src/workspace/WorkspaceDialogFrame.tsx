@@ -5,19 +5,19 @@ import { useModalFocus } from "../hooks/modal-focus.js";
 /** Existing project-picker frame; hosts retain portal and background-inert ownership. */
 export function WorkspaceDialogFrame({
   labelledBy,
+  initialFocusRef,
+  className = "",
   onClose,
   closeDisabled = false,
   closeLabel = "Close",
-  className,
-  initialFocusRef,
   children,
 }: {
   labelledBy: string;
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  className?: string;
   onClose?: () => void;
   closeDisabled?: boolean;
   closeLabel?: string;
-  className?: string;
-  initialFocusRef?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
   const dialogRef = useRef<HTMLElement>(null);
@@ -35,7 +35,7 @@ export function WorkspaceDialogFrame({
       aria-modal="true"
       aria-labelledby={labelledBy}
       tabIndex={-1}
-      className={`lc-workspace-dialog-surface relative flex max-h-[calc(100dvh-3rem)] min-h-0 w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111113] text-zinc-100 shadow-2xl ${className ?? ""}`}
+      className={`relative flex max-h-[calc(100dvh-3rem)] min-h-0 w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111113] text-zinc-100 shadow-2xl ${className}`}
     >
       {onClose ? (
         <button type="button" onClick={onClose} disabled={closeDisabled} aria-label={closeLabel}

@@ -8,6 +8,7 @@ import {
 interface Props {
   client: DesktopWorkspaceFilesProps["client"];
   workspaceId: WorkspaceId;
+  workspaceName: string;
   grantedAt: LocalWorkspaceGrant["grantedAt"];
   readiness: LocalWorkspaceGrant["readiness"];
   availability: DesktopWorkspaceFilesProps["availability"];
@@ -23,6 +24,7 @@ type ReadScope = Pick<
 export function DesktopWorkspaceFilesMount({
   client,
   workspaceId,
+  workspaceName,
   grantedAt,
   readiness,
   availability,
@@ -35,6 +37,7 @@ export function DesktopWorkspaceFilesMount({
     readiness,
   });
   const activeScope = useRef<ReadScope | null>(scope);
+  const [refresh, setRefresh] = useState(0);
   const scopeMatches =
     scope.client === client &&
     scope.workspaceId === workspaceId &&
@@ -47,6 +50,7 @@ export function DesktopWorkspaceFilesMount({
     activeScope.current = next;
     if (!scopeMatches) {
       setScope(next);
+      setRefresh(0);
     }
     return () => {
       if (activeScope.current === next) activeScope.current = null;
@@ -71,6 +75,12 @@ export function DesktopWorkspaceFilesMount({
         assertCurrent(params.workspaceId);
         return result;
       },
+      listWorkspaceFileMentions: async (params) => {
+        assertCurrent(params.workspaceId);
+        const result = await captured.client.listWorkspaceFileMentions(params);
+        assertCurrent(params.workspaceId);
+        return result;
+      },
       readWorkspaceFile: async (params) => {
         assertCurrent(params.workspaceId);
         const result = await captured.client.readWorkspaceFile(params);
@@ -86,11 +96,15 @@ export function DesktopWorkspaceFilesMount({
     return <p role="status">Restore workspace access to browse files.</p>;
   return (
     <DesktopWorkspaceFiles
-      key={`${scope.workspaceId}:${scope.grantedAt}:${scope.readiness}`}
+      key={`${scope.workspaceId}:${scope.grantedAt}:${scope.readiness}:${refresh}`}
       client={scopedClient}
       workspaceId={workspaceId}
+      workspaceName={workspaceName}
+      grantedAt={grantedAt}
+      readiness={readiness}
       availability={availability}
       controls={controls}
+      onRefresh={() => setRefresh((value) => value + 1)}
     />
   );
 }

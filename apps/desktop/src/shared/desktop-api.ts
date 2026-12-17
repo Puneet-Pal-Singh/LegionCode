@@ -1,8 +1,22 @@
+import type { AgentDiscovery } from "./mcpDiscovery";
+import type { ContentReply, ContentRequest, PickerRequest, PickerReply } from "./mcp-content";
+import type { WebMcpSummary } from "./web-mcp";
+import type { McpCommand, McpReply } from "./mcp";
+import type { CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "./local-provider-profile";
+import type { BrowserElement, BrowserPoint } from "./browser-annotation";
+import type { BrowserCommand, BrowserEvent } from "./desktop-browser";
+import type { TerminalCommand, TerminalEvent } from "./desktop-terminal";
 import { z } from "zod";
 import { BYOKConnectRequestSchema, ProviderIdSchema } from "@repo/shared-types";
-import type { AppServerRequest } from "@legioncode/app-server/protocol";
+import { LocalWorkspaceReadFileParamsSchema, type AppServerRequest } from "@legioncode/app-server/protocol";
 import type { LocalAppServerMessage } from "@legioncode/app-server/local-process";
-import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
+import {
+  HarnessInstanceStatusSchema,
+  HarnessStatusRequestSchema,
+  ProtocolTimestampSchema,
+  WorkspaceIdSchema,
+  type AppServerEnvironmentSnapshot,
+} from "@repo/platform-protocol";
 import type { HostedAccountCommand, HostedAccountSnapshot } from "./hosted-account";
 import type { HostedRequest, HostedRequestResult, HostedResponseMetadata } from "./hosted-request";
 import type { NativeHostBrokerConfiguration } from "./native-host-broker-config";
@@ -13,33 +27,27 @@ export const BUILD_INFO_CHANNEL = "desktop:get-build-info";
 export const ENVIRONMENT_SNAPSHOT_CHANNEL = "desktop:get-environment";
 export const ENVIRONMENT_STATUS_CHANNEL = "desktop:environment-status";
 export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
+export const WORKSPACE_OPEN_FILE_CHANNEL = "desktop:open-workspace-file";
+export const DesktopOpenWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema.extend({
+  target: z.enum(["vscode", "finder"]),
+});
+export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSchema>;
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
-export const WorkspaceCloneUrlSchema = z.string().trim().max(2048).url().refine((value) => {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && Boolean(url.hostname) && url.pathname !== "/" &&
-      !url.username && !url.password && !url.search && !url.hash;
-  } catch {
-    return false;
-  }
-}, "Enter an HTTPS repository URL without credentials or parameters.");
-export const WorkspaceProjectNameSchema = z.string().trim().min(1).max(96).refine(
-  (name) => /^[^\\/:*?"<>|\x00-\x1f]+$/u.test(name) && !name.endsWith("."),
-  "Enter a project name that can be used for a folder.",
-);
-export const WorkspacePickRequestSchema = z.union([
-  z.literal("open-folder"),
-  z.discriminatedUnion("mode", [
-    z.object({ mode: z.literal("new-project"), name: WorkspaceProjectNameSchema }).strict(),
-    z.object({ mode: z.literal("clone-url"), url: WorkspaceCloneUrlSchema }).strict(),
-  ]),
-]);
-export type WorkspacePickRequest = z.infer<typeof WorkspacePickRequestSchema>;
+export const AGENT_INSTALL_GUIDE_CHANNEL = "desktop:agent-install-guide";
+export const GuideAgent = z.enum(["codex", "claude", "opencode", "antigravity"]);
+export const INSTALLED_HARNESSES_CHANNEL = "desktop:list-installed-harnesses";
+export const LOCAL_CODEX_CONNECTION_SAVE_CHANNEL = "desktop:save-local-codex-connection";
+export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
 export const WORKSPACE_OPEN_REQUESTED_CHANNEL = "desktop:open-workspace-requested";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
 export const DesktopGitHubPullRequestUrlSchema = z.string().max(512).regex(
   /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*(?![\s\S])/,
 );
+
+export const DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY = "provider-credentials";
+
+export const InstalledDesktopHarnessSchema = z.enum(["codex", "claude", "opencode", "antigravity", "gemini", "pi"]);
+export type InstalledDesktopHarness = z.infer<typeof InstalledDesktopHarnessSchema>;
 
 export const DesktopCodexSignInStatusSchema = z.union([
   z.object({ state: z.enum(["not_found", "unavailable"]) }).strict(),
@@ -50,6 +58,35 @@ export const DesktopCodexSignInStatusSchema = z.union([
 ]);
 
 export type DesktopCodexSignInStatus = z.infer<typeof DesktopCodexSignInStatusSchema>;
+
+// A reference to the signed-in standalone CLI profile, never a credential.
+export const LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID = "desktop-local-codex-chatgpt-v1";
+export const DesktopLocalCodexConnectionRequestSchema = HarnessStatusRequestSchema.extend({
+  grantedAt: ProtocolTimestampSchema,
+}).strict().refine(({ workspaceId }) => WorkspaceIdSchema.safeParse(workspaceId).success);
+export type DesktopLocalCodexConnectionRequest = z.infer<typeof DesktopLocalCodexConnectionRequestSchema>;
+
+export const DesktopLocalCodexConnectionResultSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("saved"),
+    instance: HarnessInstanceStatusSchema.refine((instance) =>
+      instance.harness === "codex" && instance.connectionId === LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
+    ),
+  }).strict(),
+  z.object({ state: z.literal("sign_in_required"), signIn: DesktopCodexSignInStatusSchema }).strict(),
+  z.object({ state: z.literal("workspace_changed") }).strict(),
+  z.object({ state: z.literal("unavailable") }).strict(),
+]);
+export type DesktopLocalCodexConnectionResult = z.infer<typeof DesktopLocalCodexConnectionResultSchema>;
+
+export const DesktopCodexRuntimePreparationSchema = z.union([
+  z.object({ state: z.enum(["unsupported", "unavailable"]) }).strict(),
+  z.object({
+    state: z.enum(["prepared", "already_present"]),
+    version: z.string().min(1).max(48),
+  }).strict(),
+]);
+export type DesktopCodexRuntimePreparation = z.infer<typeof DesktopCodexRuntimePreparationSchema>;
 
 export const DesktopCredentialStatusSchema = z.object({
   providerId: ProviderIdSchema,
@@ -89,11 +126,28 @@ export type WorkspaceSelection = {
   displayName: string;
 };
 
-export type DesktopZoomAction = "in" | "out" | "reset";
+export const LOCAL_HOOKS_CHANNEL = "desktop:local-hooks";
+export const HOSTED_HOOKS_CHANNEL = "desktop:hosted-hooks";
+export type HostedHooksCommand = {
+  scope: import("./hosted-request").HostedRequestScope;
+  workspaceId: string;
+} & (
+  | { operation: "list" }
+  | { operation: "update"; definition: import("@legioncode/sdk").HookDefinition }
+  | { operation: "delete"; handlerId: string }
+);
 
 export type DesktopApi = {
-  getZoomFactor(): number;
-  changeZoom(action: DesktopZoomAction): void;
+  localHooks(command: import("./local-hooks").LocalHooksCommand): Promise<import("./local-hooks").LocalHookRow[]>;
+  hostedHooks(command: HostedHooksCommand): Promise<unknown>;
+  entire(command: import("./entire-connector").EntireCommand): Promise<import("./entire-connector").EntireStatus>;
+  browser(command: BrowserCommand): Promise<void>;
+  captureBrowser(id: string): Promise<string>;
+  inspectBrowserElement(id: string, url: string, point: BrowserPoint): Promise<BrowserElement | null>;
+  saveBrowserScreenshot(id: string, png: string): Promise<boolean>;
+  onBrowserEvent(listener: (event: BrowserEvent) => void): () => void;
+  terminal(command: TerminalCommand): Promise<void>;
+  onTerminalEvent(listener: (event: TerminalEvent) => void): () => void;
   request(envelope: AppServerRequest | DesktopLocalPublicationCommand): Promise<unknown>;
   getBuildInfo(): Promise<DesktopBuildInfo>;
   getEnvironment(): Promise<AppServerEnvironmentSnapshot>;
@@ -102,9 +156,23 @@ export type DesktopApi = {
   ): () => void;
   restartEnvironment(): Promise<void>;
   onOpenWorkspaceRequested(listener: () => void): () => void;
-  pickWorkspace(request?: WorkspacePickRequest): Promise<WorkspaceSelection | null>;
+  openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
+  pickWorkspace(): Promise<WorkspaceSelection | null>;
+  localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
+  localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
+  mcpPicker(request: PickerRequest): Promise<PickerReply>;
+  mcpContent(request: ContentRequest): Promise<ContentReply>;
+  listWebMcp(discover?: boolean): Promise<WebMcpSummary[]>;
+  publicInstructions(url: string): Promise<string>;
+  discoverMcp(): Promise<AgentDiscovery>;
+  manageMcp(command: McpCommand): Promise<McpReply>;
+  openAgentInstallGuide(kind: z.infer<typeof GuideAgent>, page?: "keys" | "docs"): Promise<void>;
+  listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
+  saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
+  prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
   hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;
+  cancelHostedDraft(request: Pick<HostedRequest, "scope" | "requestId">): Promise<void>;
   hostedRequest(request: HostedRequest, onResponse?: (metadata: HostedResponseMetadata) => void): Promise<HostedRequestResult>;
 };
 

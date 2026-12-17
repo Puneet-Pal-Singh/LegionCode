@@ -1,6 +1,8 @@
-import { AlertCircle, Folders, Loader2 } from "lucide-react";
+import { AlertCircle, Folders } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { ArtifactView } from "../files/ArtifactView.js";
+import { useDevicePreferences } from "../settings/devicePreferences.js";
+import { useChangesPanelViewState } from "../review/useChangesPanelViewState.js";
 import { DiffViewer } from "../review/DiffViewer.js";
 import { WorkspaceFileNavigationBar } from "./WorkspaceFileNavigationBar.js";
 import { ResizableWorkspaceRail } from "./ResizableWorkspaceRail.js";
@@ -20,10 +22,16 @@ interface WorkspaceContentViewProps {
   filesOpen: boolean;
   onToggleFiles: () => void;
   openActions?: ReactNode;
+  primaryFileActions?: ReactNode;
+  workspaceName?: string;
   filesRail?: ReactNode;
+  filesRailMinWidth?: number;
   railPlacement?: "inline" | "overlay";
   contentOverride?: ReactNode;
   pathOverride?: string;
+  inlineFileActions?: boolean;
+  keepFilesRailMounted?: boolean;
+  renderCodePreview?: (file: SelectedFile, wordWrap: boolean) => ReactNode;
 }
 
 export function WorkspaceContentView({
@@ -34,12 +42,19 @@ export function WorkspaceContentView({
   filesOpen,
   onToggleFiles,
   openActions,
+  primaryFileActions,
+  workspaceName,
   filesRail,
+  filesRailMinWidth,
   railPlacement = "overlay",
   contentOverride,
   pathOverride,
+  inlineFileActions = false,
+  keepFilesRailMounted = false,
+  renderCodePreview,
 }: WorkspaceContentViewProps) {
-  const [wordWrap, setWordWrap] = useState(true);
+  const { richMarkdown } = useDevicePreferences();
+  const { diffLayout, setDiffLayout, wordWrap, setWordWrap } = useChangesPanelViewState();
   const [richPreviewByPath, setRichPreviewByPath] = useState<
     Record<string, boolean>
   >({});
@@ -50,7 +65,7 @@ export function WorkspaceContentView({
       ? selectedFile.path
       : null;
   const richPreview = markdownPath
-    ? (richPreviewByPath[markdownPath] ?? true)
+    ? (richPreviewByPath[markdownPath] ?? richMarkdown)
     : false;
 
   return (
@@ -63,6 +78,9 @@ export function WorkspaceContentView({
         onWordWrapChange={setWordWrap}
         onOpenFiles={onToggleFiles}
         openActions={openActions}
+        primaryFileActions={primaryFileActions}
+        workspaceName={workspaceName}
+        inlineFileActions={inlineFileActions}
         richPreview={richPreview}
         onRichPreviewChange={
           markdownPath
@@ -75,15 +93,17 @@ export function WorkspaceContentView({
         }
       />
       <div className="flex min-h-0 flex-1">
-        <div className="min-w-0 flex-1 overflow-y-auto bg-[var(--lc-workspace-view-bg,#111113)]">
+        <div className="min-w-0 flex-1 overflow-y-auto bg-[#111113]">
           {isLoading ? (
             <div className="flex h-full items-center justify-center">
-              <Loader2 size={24} className="animate-spin text-zinc-600" />
+              <span role="status" className="text-sm text-zinc-400">Loading file…</span>
             </div>
           ) : error ? (
             <FileLoadError message={error} />
           ) : contentOverride !== undefined ? (
             contentOverride
+          ) : selectedFile && renderCodePreview && !richPreview ? (
+            renderCodePreview(selectedFile, wordWrap)
           ) : selectedFile ? (
             <ArtifactView
               isOpen
@@ -96,6 +116,8 @@ export function WorkspaceContentView({
           ) : selectedDiff ? (
             <DiffViewer
               diff={selectedDiff.content}
+              layout={diffLayout}
+              onLayoutChange={setDiffLayout}
               className="h-full"
               wordWrap={wordWrap}
               onWordWrapChange={setWordWrap}
@@ -105,8 +127,8 @@ export function WorkspaceContentView({
             <EmptyFilePreview />
           )}
         </div>
-        {filesOpen && railPlacement === "inline" ? (
-          <ResizableWorkspaceRail placement="right" className="bg-[var(--lc-workspace-view-bg,#111113)]">
+        {(filesOpen || keepFilesRailMounted) && railPlacement === "inline" ? (
+          <ResizableWorkspaceRail placement="right" minWidth={filesRailMinWidth} className={`bg-[#111113]${filesOpen ? "" : " hidden"}`}>
             {filesRail}
           </ResizableWorkspaceRail>
         ) : null}

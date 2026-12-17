@@ -49,36 +49,34 @@ export function WorkspaceSurfaceHeader({
     <header
       ref={headerRef}
       className={cn(
-        "lc-workspace-surface-header relative z-[80] flex h-12 shrink-0 items-center border-b border-zinc-800 bg-[var(--lc-workspace-view-bg,#111113)]",
+        "relative z-[80] flex h-12 shrink-0 items-center border-b border-zinc-800 bg-[var(--lc-workspace-panel-background,#111113)] shadow-sm shadow-black/20",
         isSidebar &&
           position === "fixed" &&
           "fixed right-0 top-0 z-[60] border-l",
       )}
       style={width === undefined ? undefined : { width }}
     >
-      <div className="flex min-w-0 flex-1 items-center">
-        <WorkspaceTabStrip
-          id={id}
-          ariaLabel={ariaLabel}
-          reviewActive={reviewActive}
-          contentTabs={contentTabs}
-          activeContentTabId={activeContentTabId}
-          onSelectReview={onSelectReview}
-          onSelectContent={onSelectContent}
-          onCloseReview={onCloseReview}
-          onCloseContent={onCloseContent}
-          size={variant}
-        />
+      <WorkspaceTabStrip
+        id={id}
+        ariaLabel={ariaLabel}
+        reviewActive={reviewActive}
+        contentTabs={contentTabs}
+        activeContentTabId={activeContentTabId}
+        onSelectReview={onSelectReview}
+        onSelectContent={onSelectContent}
+        onCloseReview={onCloseReview}
+        onCloseContent={onCloseContent}
+        size={variant}
+      />
+
+      <div className="relative flex shrink-0 items-center gap-0.5 px-1.5">
         <WorkspaceAddMenu
-          align={contentTabs.length ? "right" : "left"}
+          align="right"
           triggerLabel={addTabLabel}
           triggerClassName="p-1.5"
           onOpenFiles={onOpenFiles}
           onOpenChanges={onOpenChanges}
         />
-      </div>
-
-      <div className="relative flex shrink-0 items-center gap-0.5 px-1.5">
         {trailingActions}
       </div>
     </header>

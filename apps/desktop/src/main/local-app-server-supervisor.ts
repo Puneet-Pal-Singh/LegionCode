@@ -1,3 +1,12 @@
+import type { DesktopBrowserHost } from "./desktop-browser-host";
+import { createMcpHost } from "./mcp/runtime";
+import type { ServerStore } from "./mcp/store";
+import { LocalHooksResultSchema, type LocalHooksStoreCommand } from "../shared/local-hooks";
+import { EntireStatusSchema, type EntireCommand, type EntireStatus } from "../shared/entire-connector";
+import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
+import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
+import type { TerminalLaunch } from "./terminal-profile";
+import type { MessagePortMain } from "electron";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { MessageChannelMain, utilityProcess, type UtilityProcess } from "electron";
@@ -79,9 +88,12 @@ export class LocalAppServerSupervisor {
       signal?: AbortSignal,
     ) => Promise<RuntimeCredentialLease | null>,
     private readonly runtimeCredentialReferences?: RuntimeCredentialReferencePort,
+    private readonly mcp?: ServerStore,
+    private readonly browser?: DesktopBrowserHost,
   ) {}
 
   // Timed-out deliveries still occupy a slot until their resolver settles.
+  private mcpHost?: ReturnType<typeof createMcpHost>;
   private readonly credentialLookups = new Set<CredentialLookup>();
   private readonly credentialRequests = new Map<string, CredentialRequestOwner>();
 
@@ -158,7 +170,11 @@ export class LocalAppServerSupervisor {
       () => this.checkChildLiveness(child),
       LIVENESS_CHECK_MS,
     );
+    const host = this.mcp ? createMcpHost(this.mcp, message => child.postMessage(message), this.browser) : undefined;
+    this.mcpHost = host;
+    child.once("exit", () => host?.close());
     child.on("message", (message) => {
+      if (this.child === child && generation === this.generation && host?.handle(message)) return;
       const cancel = RuntimeCredentialCancelSchema.safeParse(message);
       if (cancel.success) {
         this.cancelCredentialRequest(child, generation, cancel.data);
@@ -202,6 +218,7 @@ export class LocalAppServerSupervisor {
     this.generation += 1;
     const stoppedGeneration = this.generation;
     this.stopping = true;
+    this.mcpHost?.close();
     this.clearCredentialRequests();
     this.clearStartupTimer();
     this.clearLivenessTimer();
@@ -266,6 +283,83 @@ export class LocalAppServerSupervisor {
       throw new Error("Local App Server changed during the request");
     }
     return response;
+  }
+
+  connectTerminal(request: TerminalLaunch, port: MessagePortMain): void {
+    if (!this.child || !this.transport || this.stopping) throw new Error("The local workspace is unavailable");
+    this.child.postMessage(request, [port]);
+  }
+
+  async entire(command: EntireCommand): Promise<EntireStatus> {
+    const status = EntireStatusSchema.safeParse(
+      await this.requestHookSettings({ ...command, type: "entire-connector" }),
+    );
+    return status.success ? status.data : "unavailable";
+  }
+
+  async localHooks(command: LocalHooksStoreCommand) {
+    const result = LocalHooksResultSchema.safeParse(
+      await this.requestHookSettings({ type: "local-hooks", command }),
+    );
+    if (!result.success) throw new Error("Local hook settings are unavailable.");
+    return result.data;
+  }
+
+  private async requestHookSettings(
+    request: (EntireCommand & { type: "entire-connector" }) | { type: "local-hooks"; command: LocalHooksStoreCommand },
+  ): Promise<unknown> {
+    const child = this.child;
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) return null;
+    const { port1, port2 } = new MessageChannelMain();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<unknown>((resolve) => {
+        const unavailable = () => resolve(null);
+        timer = setTimeout(unavailable, 8000);
+        port1.once("close", unavailable);
+        port1.once("message", ({ data }) => {
+          resolve(child === this.child && generation === this.generation && !this.stopping ? data : null);
+        });
+        port1.start();
+        child.postMessage(request, [port2]);
+      });
+    } finally {
+      clearTimeout(timer);
+      port1.close();
+    }
+  }
+
+  async resolveWorkspaceFile(file: LocalWorkspaceReadFileParams): Promise<string> {
+    const request = ResolveWorkspaceFileSchema.parse({ ...file, type: "resolve-workspace-file" });
+    const child = this.child;
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) throw new Error("Workspace file is unavailable");
+    const { port1, port2 } = new MessageChannelMain();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const unavailable = () => reject(new Error("Workspace file is unavailable"));
+        timer = setTimeout(unavailable, 10_000);
+        port1.once("close", unavailable);
+        port1.once("message", ({ data }) => {
+          const result = WorkspaceFileTargetSchema.safeParse(data);
+          if (result.success && child === this.child && generation === this.generation && !this.stopping) {
+            resolve(result.data.path);
+          } else unavailable();
+        });
+        try {
+          port1.start();
+          child.postMessage(request, [port2]);
+        } catch {
+          port2.close();
+          unavailable();
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+      port1.close();
+    }
   }
 
   /** The pack is delivered to a private Main port, never the renderer or loopback API. */
@@ -479,7 +573,12 @@ export class LocalAppServerSupervisor {
       return;
     }
 
-    const httpOptions = { baseUrl, credential, requestHeaders: this.requestHeaders };
+    const httpOptions = {
+      acceptThreadInputConflict: true,
+      baseUrl,
+      credential,
+      requestHeaders: this.requestHeaders,
+    };
     const transport = createAppServerHttpTransport(httpOptions);
     const client = createAppServerClient({
       clientId: "legioncode-desktop",

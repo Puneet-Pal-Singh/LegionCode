@@ -1,4 +1,4 @@
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import type { IPlugin, PluginExecutionContext } from "../interfaces/types";
 import type {
   LeaseReleaseResult,

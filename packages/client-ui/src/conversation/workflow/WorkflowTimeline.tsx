@@ -1,11 +1,11 @@
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
-import { useState, type ReactNode } from "react";
+import { WebSearchSources } from "./WebSearchSources.js";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
   CircleAlert,
-  Copy,
   FilePenLine,
   GitBranch,
   Globe,
@@ -14,14 +14,15 @@ import {
   Square,
   Terminal,
   Wrench,
+  ChevronDown,
   ChevronRight,
   Hand,
   ListChecks,
-  ListTree,
   type LucideIcon,
 } from "lucide-react";
 import {
   buildActiveWorkflowTrace,
+  buildDiffContentFromTurnDiff,
   buildSegmentTitle,
   type ToolActivitySegment,
   type WorkflowItem,
@@ -33,10 +34,11 @@ import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { parseReadFileOutput } from "@legioncode/sdk";
 import { DiffViewer } from "../../review/DiffViewer.js";
-import { buildDiffContentFromPatch, readFilePatchFromDiff } from "@repo/shared-types";
 
-const ACTIVITY_ROW = "min-h-6 py-0.5 text-sm leading-5";
-const ACTIVITY_ACTION = "rounded-sm text-zinc-400 transition-colors hover:text-white focus-visible:text-white";
+// Parent tool rows and nested calls share one compact cadence so opening a
+// group does not add a larger gap before its first child.
+const WORKFLOW_PARENT_CADENCE = "min-h-6 py-0.5 text-sm leading-5";
+const WORKFLOW_CHILD_CADENCE = "min-h-6 py-0.5 text-sm leading-5";
 
 interface WorkflowTimelineProps {
   segments: readonly ToolActivitySegment[];
@@ -45,7 +47,7 @@ interface WorkflowTimelineProps {
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
-export function WorkflowTimeline({
+export const WorkflowTimeline = memo(function WorkflowTimeline({
   segments,
   turnDiff,
   showThinkingState,
@@ -54,10 +56,13 @@ export function WorkflowTimeline({
   const activeTrace = showThinkingState
     ? buildActiveWorkflowTrace(segments)
     : null;
+  const consumed = activeTrace?.consumedSegmentKeys.length
+    ? new Set(activeTrace.consumedSegmentKeys)
+    : null;
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2" data-testid="workflow-tool-viewport">
+    <div className="space-y-3" data-testid="workflow-tool-viewport">
       {segments.map((segment) =>
-        activeTrace?.consumedSegmentKeys.includes(segment.key) ? null : (
+        consumed?.has(segment.key) ? null : (
           <WorkflowSegment
             key={segment.key}
             segment={segment}
@@ -78,7 +83,7 @@ export function WorkflowTimeline({
       ) : null}
     </div>
   );
-}
+});
 
 function ActiveWorkflowTrace({
   title,
@@ -93,6 +98,9 @@ function ActiveWorkflowTrace({
   turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
+  const activeToolIcon = children.some(
+    (item) => item.status === "active" && item.toolFamily === "web",
+  ) ? Globe : Wrench;
   return (
     <ActivityDisclosure
       title={title}
@@ -104,17 +112,19 @@ function ActiveWorkflowTrace({
             ? Hand
             : state === "waiting_for_user_input"
               ? ListChecks
-              : workflowGroupIcon(children)
+              : activeToolIcon
       }
       hasChildren={children.length > 0}
+      defaultExpanded={false}
       titleTestId="active-workflow-title"
       state={state}
     >
-      {children.map((item) => (
+      {() => children.map((item) => (
         <WorkflowItemRow
           key={item.itemId}
           item={item}
           turnDiff={turnDiff}
+          nested
           onArtifactOpen={onArtifactOpen}
         />
       ))}
@@ -131,6 +141,15 @@ function WorkflowSegment({
   turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !followRef.current) return;
+    viewport.scrollTop = viewport.scrollHeight;
+  }, [segment.children.length]);
+
   const commentary =
     segment.children.length === 1 && segment.children[0]?.kind === "commentary"
       ? segment.children[0]
@@ -148,20 +167,20 @@ function WorkflowSegment({
 
   if (request)
     return (
-      <WorkflowRequestRow item={request} className={ACTIVITY_ROW} />
+      <WorkflowRequestRow item={request} className={WORKFLOW_PARENT_CADENCE} />
     );
 
   if (commentary) {
     return (
-      <div className={ACTIVITY_ROW}>
-        <MarkdownMessageContent content={itemDisplayText(commentary) ?? ""} />
+      <div className="py-1 text-[15px] leading-7 text-zinc-100">
+        <MarkdownMessageContent content={itemDisplayText(commentary) ?? ""} isReply />
       </div>
     );
   }
 
   if (reasoning) {
     return (
-      <div className={cn(ACTIVITY_ROW, "text-zinc-400 [&_div]:text-inherit")}>
+      <div className="py-1 text-[15px] leading-7 text-zinc-100">
         <div
           className={
             reasoning.status === "active" ? "turn-lifecycle-shimmer" : undefined
@@ -174,9 +193,9 @@ function WorkflowSegment({
   }
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1">
       {segment.reasoning && segment.children.length === 0 ? (
-        <div className={cn(ACTIVITY_ROW, "text-zinc-400")}>
+        <div className="text-[15px] leading-7 text-zinc-100">
           <span
             className={segment.isActive ? "turn-lifecycle-shimmer" : undefined}
           >
@@ -190,16 +209,32 @@ function WorkflowSegment({
             title={buildSegmentTitle(segment)}
             active={segment.isActive}
             hasChildren
-            icon={workflowGroupIcon(segment.children)}
+            defaultExpanded={false}
           >
-            {segment.children.map((item) => (
-              <WorkflowItemRow
-                key={item.itemId}
-                item={item}
-                turnDiff={turnDiff}
-                onArtifactOpen={onArtifactOpen}
-              />
-            ))}
+            {() => (
+              <div
+                ref={viewportRef}
+                onScroll={(event) => {
+                  const viewport = event.currentTarget;
+                  followRef.current =
+                    viewport.scrollHeight -
+                      viewport.scrollTop -
+                      viewport.clientHeight <
+                    24;
+                }}
+                className="max-h-60 space-y-0 overflow-y-auto pr-2"
+              >
+                {segment.children.map((item) => (
+                  <WorkflowItemRow
+                    key={item.itemId}
+                    item={item}
+                    turnDiff={turnDiff}
+                    nested
+                    onArtifactOpen={onArtifactOpen}
+                  />
+                ))}
+              </div>
+            )}
           </ActivityDisclosure>
         ) : (
           <WorkflowItemRow
@@ -217,6 +252,7 @@ function ActivityDisclosure({
   title,
   active,
   hasChildren,
+  defaultExpanded = false,
   titleTestId,
   state,
   icon: Icon = Wrench,
@@ -225,12 +261,13 @@ function ActivityDisclosure({
   title: string;
   active: boolean;
   hasChildren: boolean;
+  defaultExpanded?: boolean;
   titleTestId?: string;
   state?: ActiveWorkflowTraceProjection["state"];
   icon?: LucideIcon | null;
-  children: ReactNode;
+  children: () => ReactNode;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
 
   return (
     <div>
@@ -244,12 +281,11 @@ function ActivityDisclosure({
           if (hasChildren) setExpanded((current) => !current);
         }}
         className={cn(
-          "flex max-w-full items-center gap-2 text-left",
-          ACTIVITY_ACTION,
-          ACTIVITY_ROW,
+          "group flex max-w-full items-center gap-2 text-left text-zinc-500 transition hover:text-zinc-100",
+          WORKFLOW_PARENT_CADENCE,
         )}
       >
-        {Icon ? <Icon className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" /> : null}
+        {Icon ? <Icon className="h-4 w-4 shrink-0" aria-hidden="true" /> : null}
         <span
           data-testid={titleTestId}
           className={cn(
@@ -273,22 +309,24 @@ function ActivityDisclosure({
         ) : null}
       </button>
       {hasChildren && expanded ? (
-        <div className="relative ml-2 mt-2 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 pl-4 before:absolute before:inset-y-0 before:left-0 before:w-px before:bg-zinc-800">
-          {children}
-        </div>
+        <div className="min-w-0">{children()}</div>
       ) : null}
     </div>
   );
 }
 
-function WorkflowItemRow({
+const WorkflowItemRow = memo(function WorkflowItemRow({
   item,
   turnDiff,
+  reasoning = false,
   onArtifactOpen,
+  nested = false,
 }: {
   item: WorkflowItem;
   turnDiff: TurnDiffPayload | null;
+  reasoning?: boolean;
   onArtifactOpen?: ArtifactOpenHandler;
+  nested?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const text = itemDisplayText(item);
@@ -296,7 +334,7 @@ function WorkflowItemRow({
     return (
       <WorkflowRequestRow
         item={item}
-        className={ACTIVITY_ROW}
+        className={nested ? WORKFLOW_CHILD_CADENCE : WORKFLOW_PARENT_CADENCE}
       />
     );
   }
@@ -306,24 +344,14 @@ function WorkflowItemRow({
     item.kind !== "reasoning" &&
     item.kind !== "assistant_message" &&
     item.kind !== "user_message";
-  const label = resolveItemLabel(item);
-  const command = item.toolFamily === "shell" ? resolveShellCommand(item) : null;
-  const isRead = item.toolFamily === "read";
-  const isEdit = item.toolFamily === "edit";
-  const isSearch = item.toolFamily === "search" || item.toolFamily === "web";
-  const filePath = isRead || isEdit ? item.filePath : null;
-  const fileName = filePath?.split("/").pop();
-  const openFile = filePath && onArtifactOpen ? () => {
-    if (isEdit) {
-      onArtifactOpen(filePath, "", { refreshFromWorkspace: true });
-      return;
-    }
-    const parsed = parseReadFileOutput(item.outputContent ?? "");
-    onArtifactOpen(filePath, parsed?.content ?? item.outputContent ?? "", {
-      refreshFromWorkspace: parsed?.returnedLines === 0 || !item.outputContent?.trim(),
-      startingLineNumber: parsed ? parsed.offset + 1 : 1,
-    });
-  } : null;
+  const label = reasoning
+    ? (item.safeSummary ?? "Thinking")
+    : resolveItemLabel(item);
+  const isWebSearch = item.toolFamily === "web" && item.toolName === "web_search";
+  const sourceCount = item.webSearchResults?.length;
+  const sourcesLabel = sourceCount === undefined
+    ? null
+    : `${sourceCount} ${sourceCount === 1 ? "source" : "sources"}`;
   const detailLines = [
     item.detail,
     item.inputSummary,
@@ -335,101 +363,120 @@ function WorkflowItemRow({
       value !== label &&
       values.indexOf(value) === index,
   );
-  const toggleDetails = () => setExpanded((current) => !current);
-  const chevron = (
-    <ChevronRight
-      className={cn("h-3.5 w-3.5 shrink-0 transition-transform", expanded && "rotate-90")}
-      aria-hidden="true"
-    />
-  );
-  const status = item.status === "failed"
-    ? <span className="shrink-0 text-red-400">Failed</span>
-    : null;
-  const isFileRow = isRead || isEdit;
+  const preview =
+    detailLines.find(
+      (line) => line !== item.filePath && line !== item.command,
+    ) ?? null;
+
   return (
     <div
       data-item-id={item.itemId}
       data-item-status={item.status}
-      className={ACTIVITY_ROW}
+      className={cn(
+        "group",
+        nested ? WORKFLOW_CHILD_CADENCE : WORKFLOW_PARENT_CADENCE,
+      )}
     >
-      {isFileRow || isSearch ? (
-        <div className="flex min-w-0 items-start gap-2 text-zinc-400">
-          <WorkflowStatusIcon item={item} />
-          <div className="flex min-w-0 items-center gap-1.5">
-            {fileName && filePath ? (
-              <>
-                <span className="shrink-0">{label.slice(0, -filePath.length).trim()}</span>
-                {openFile ? (
-                  <button
-                    type="button"
-                    className={cn("min-w-0 truncate text-left underline decoration-dotted underline-offset-4", ACTIVITY_ACTION)}
-                    title={filePath}
-                    aria-label={`Open ${filePath}`}
-                    onClick={openFile}
-                  >
-                    {fileName}
-                  </button>
-                ) : (
-                  <span className="min-w-0 truncate" title={filePath}>{fileName}</span>
-                )}
-              </>
-            ) : (
-              <span className="truncate" title={label}>{label}</span>
-            )}
-            {isEdit ? <EditLineCounts item={item} /> : null}
-            {status}
-            {isEdit && (item.diffPreview || detailLines.length > 0) ? (
-              <button
-                type="button"
-                aria-expanded={expanded}
-                aria-label={`View details for ${label}`}
-                onClick={toggleDetails}
-                className="shrink-0 rounded-sm p-0.5"
-              >
-                {chevron}
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : isInspectable ? (
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-label={`View details for ${label}`}
-          onClick={toggleDetails}
-          className={cn("flex max-w-full items-start gap-2 text-left", ACTIVITY_ACTION)}
-        >
-          <WorkflowStatusIcon item={item} />
-          <span className="flex min-w-0 items-center gap-1.5">
+      <div className="grid grid-cols-[16px_minmax(0,1fr)] gap-2">
+        <WorkflowStatusIcon item={item} />
+        {isInspectable ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={
+              isWebSearch
+                ? [label, item.inputSummary, item.status, sourcesLabel].filter(Boolean).join(", ")
+                : `View details for ${label}`
+            }
+            onClick={() => {
+              if (
+                item.toolFamily === "read" &&
+                item.filePath &&
+                onArtifactOpen
+              ) {
+                const parsed = parseReadFileOutput(item.outputContent ?? "");
+                onArtifactOpen(
+                  item.filePath,
+                  parsed?.content ?? item.outputContent ?? "",
+                  {
+                    refreshFromWorkspace:
+                      parsed?.returnedLines === 0 ||
+                      !item.outputContent?.trim(),
+                    startingLineNumber: parsed ? parsed.offset + 1 : 1,
+                  },
+                );
+                return;
+              }
+              setExpanded((current) => !current);
+            }}
+            className="min-w-0 text-left text-zinc-500 transition-colors hover:text-white"
+          >
             <span
-              className={cn("truncate", item.status === "active" && "turn-lifecycle-shimmer")}
-              title={label}
+              className={
+                item.status === "active" ? "turn-lifecycle-shimmer" : undefined
+              }
             >
               {label}
             </span>
-            {command ? (
-              <span className="min-w-0 truncate font-mono" title={command}>{command}</span>
+            {preview ? (
+              <span className={cn(
+                "ml-2 break-words text-zinc-400 transition-colors group-hover:text-white",
+                isWebSearch && "whitespace-pre-wrap",
+              )}>
+                {preview}
+              </span>
             ) : null}
-            {status}
-            {chevron}
-          </span>
-        </button>
-      ) : (
-        <div className="flex items-start gap-2 text-zinc-400">
-          <WorkflowStatusIcon item={item} />
-          {isCommentary ? <MarkdownMessageContent content={text ?? ""} /> : <span>{label}</span>}
-        </div>
-      )}
+            {item.toolFamily === "edit" &&
+            (item.additions != null || item.deletions != null) ? (
+              <span className="ml-2 inline-flex gap-1.5 font-mono text-xs font-normal">
+                <span className="text-emerald-400">+{item.additions ?? 0}</span>
+                <span className="text-red-400">-{item.deletions ?? 0}</span>
+              </span>
+            ) : null}
+            {item.status === "failed" ||
+            item.status === "declined" ||
+            item.status === "interrupted" ? (
+              <span className="ml-2 text-zinc-500">{item.status}</span>
+            ) : null}
+            {sourcesLabel && (
+              <span className="ml-2 whitespace-nowrap text-xs tabular-nums text-zinc-500">
+                {sourcesLabel}
+              </span>
+            )}
+            <ChevronDown
+              className={cn(
+                "ml-1 inline h-3 w-3 transition-transform",
+                expanded && "rotate-180",
+              )}
+              aria-hidden="true"
+            />
+          </button>
+        ) : (
+          <div className="min-w-0 text-zinc-100">
+            {isCommentary ? (
+              <div className="py-1 text-[15px] leading-7">
+                <MarkdownMessageContent content={text ?? ""} isReply />
+              </div>
+            ) : (
+              <span>{label}</span>
+            )}
+          </div>
+        )}
+      </div>
       {expanded && item.toolFamily === "edit" && item.diffPreview ? (
         <InlineEditPreview item={item} turnDiff={turnDiff} />
       ) : null}
+      {expanded && item.webSearchResults && (
+        <WebSearchSources results={item.webSearchResults} />
+      )}
       {expanded &&
       item.toolFamily === "shell" &&
-      (command || item.outputContent || item.outputSummary) ? (
-        <InlineShellOutput item={item} command={command} />
+      (item.command || item.outputContent) ? (
+        <InlineShellOutput item={item} />
       ) : null}
       {expanded &&
       detailLines.length > 0 &&
+      !item.webSearchResults &&
       !item.diffPreview &&
       item.toolFamily !== "shell" ? (
         <div className="ml-6 mt-1 max-h-40 overflow-auto rounded-md border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono text-xs leading-5 text-zinc-400">
@@ -448,7 +495,7 @@ function WorkflowItemRow({
       ) : null}
     </div>
   );
-}
+});
 
 function InlineEditPreview({
   item,
@@ -457,131 +504,80 @@ function InlineEditPreview({
   item: WorkflowItem;
   turnDiff: TurnDiffPayload | null;
 }) {
-  const path = item.filePath;
-  const savedPatch = turnDiff && path ? readFilePatchFromDiff(turnDiff.patch, path) : null;
-  const diff = savedPatch && path ? buildDiffContentFromPatch(savedPatch, path) : null;
-  const file = diff ? turnDiff?.files.find((entry) => entry.path === path || entry.previousPath === path) : null;
-  const patch = savedPatch ?? item.diffPreview;
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="ml-6 mt-1.5 min-w-0 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
-      <div className="flex items-center gap-2 border-b border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300">
-        <span className="min-w-0 flex-1 truncate" title={item.filePath ?? undefined}>
-          {item.filePath ?? "Edited file"}
-        </span>
-        <EditLineCounts item={file ?? item} />
-        {patch ? (
-          <button
-            type="button"
-            aria-label={copied ? "Copied diff" : "Copy displayed diff"}
-            title={copied ? "Copied diff" : "Copy displayed diff"}
-            className={cn(ACTIVITY_ACTION, "shrink-0 p-1")}
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(patch);
-                setCopied(true);
-              } catch {
-                setCopied(false);
-              }
-            }}
-          >
-            {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-          </button>
-        ) : null}
-      </div>
-      {diff ? (
+  const diff =
+    turnDiff && item.filePath
+      ? buildDiffContentFromTurnDiff(turnDiff, item.filePath)
+      : null;
+
+  if (diff) {
+    return (
+      <div className="mt-2 min-w-0 overflow-hidden rounded-xl border border-zinc-800 bg-black">
         <DiffViewer
           diff={diff}
           className="max-h-80 min-w-0"
           layout="stacked"
           wordWrap={false}
           showHeader={false}
-          showFileSummary={false}
+          showFileSummary
+          fileSummaryLayout="inline"
         />
-      ) : (
-        <div className="max-h-64 overflow-auto font-mono text-xs leading-5" tabIndex={0}>
-          {patch?.split("\n").map((line, index) => (
-            <div
-              key={`${index}:${line}`}
-              className={cn(
-                "whitespace-pre-wrap break-words px-3",
-                line.startsWith("+") && !line.startsWith("+++")
-                  ? "bg-emerald-950/35 text-emerald-300"
-                  : line.startsWith("-") && !line.startsWith("---")
-                    ? "bg-red-950/35 text-red-300"
-                    : "text-zinc-400",
-              )}
-            >
-              {line}
-            </div>
-          ))}
-        </div>
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-2 overflow-hidden rounded-lg border border-zinc-800 bg-[#0c0c0e]">
+      <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2 text-xs">
+        <span className="truncate font-mono text-zinc-300">
+          {item.filePath ?? "Edited file"}
+        </span>
+        <span className="shrink-0 font-mono">
+          <span className="text-emerald-400">+{item.additions ?? 0}</span>
+          <span className="ml-2 text-red-400">-{item.deletions ?? 0}</span>
+        </span>
+      </div>
+      <div className="max-h-64 overflow-auto font-mono text-xs leading-5">
+        {item.diffPreview?.split("\n").map((line, index) => (
+          <div
+            key={`${index}:${line}`}
+            className={cn(
+              "whitespace-pre-wrap break-words px-3",
+              line.startsWith("+")
+                ? "bg-emerald-950/35 text-emerald-300"
+                : line.startsWith("-")
+                  ? "bg-red-950/35 text-red-300"
+                  : "text-zinc-400",
+            )}
+          >
+            {line}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
 
-function EditLineCounts({ item }: { item: Pick<WorkflowItem, "additions" | "deletions"> }) {
-  if (item.additions == null && item.deletions == null) return null;
-  return (
-    <span className="inline-flex shrink-0 gap-1.5 font-mono tabular-nums">
-      {item.additions != null ? <span className="text-emerald-400">+{item.additions}</span> : null}
-      {item.deletions != null ? <span className="text-red-400">-{item.deletions}</span> : null}
-    </span>
-  );
-}
-
-const SHELL_STATUS = {
-  active: "Running",
-  completed: "Succeeded",
-  failed: "Failed",
-  declined: "Denied",
-  interrupted: "Stopped",
-} as const;
-
-function InlineShellOutput({ item, command }: { item: WorkflowItem; command: string | null }) {
-  const output = item.outputContent || item.outputSummary;
+function InlineShellOutput({ item }: { item: WorkflowItem }) {
   return (
     <div
       role="region"
       aria-label="Command details"
-      className="ml-6 mt-1.5 min-w-0 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950"
+      tabIndex={item.outputContent ? 0 : undefined}
+      className="mt-2 max-h-64 overflow-auto rounded-lg border border-zinc-800 bg-[#0c0c0e] px-3 py-2 font-mono text-xs leading-5 focus-visible:outline focus-visible:outline-zinc-500 sm:ml-6"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-400">
-        <span>Shell</span>
-        <span className={item.status === "failed" ? "text-red-400" : undefined}>
-          {SHELL_STATUS[item.status]}
-        </span>
-      </div>
-      <div tabIndex={0} className="max-h-64 overflow-auto p-3 font-mono text-xs leading-5 focus-visible:outline focus-visible:outline-zinc-500">
-        {command ? (
-          <pre className="whitespace-pre-wrap break-words text-zinc-200">
-            <span className="select-none text-zinc-500" aria-hidden="true">$ </span>
-            {command}
-          </pre>
-        ) : null}
-        {output ? (
-          <pre className="mt-1 whitespace-pre text-zinc-400">{output}</pre>
-        ) : null}
-      </div>
+      {item.command ? (
+        <div className="text-zinc-200">
+          <span className="mr-2 text-zinc-600">$</span>
+          {item.command}
+        </div>
+      ) : null}
+      {item.outputContent ? (
+        <pre className="mt-1 whitespace-pre-wrap break-words text-zinc-400">
+          {item.outputContent}
+        </pre>
+      ) : null}
     </div>
   );
-}
-
-function resolveShellCommand(item: WorkflowItem): string | null {
-  if (item.command || item.toolName !== "run_executable" || !item.inputSummary) {
-    return item.command ?? item.inputSummary;
-  }
-  // The Native executable tool publishes a bounded JSON display summary.
-  try {
-    const input = JSON.parse(item.inputSummary) as { executable?: unknown; args?: unknown };
-    if (typeof input.executable === "string" &&
-        Array.isArray(input.args) && input.args.every((arg) => typeof arg === "string")) {
-      return [input.executable, ...input.args].map((arg) =>
-        /^[\w./:-]+$/u.test(arg) ? arg : JSON.stringify(arg)).join(" ");
-    }
-  } catch { /* A truncated summary remains displayable in its original form. */ }
-  return item.inputSummary;
 }
 
 function resolveItemLabel(item: WorkflowItem): string {
@@ -598,66 +594,54 @@ function resolveItemLabel(item: WorkflowItem): string {
   if (item.toolFamily === "shell") {
     return item.status === "active" ? "Running command" : "Ran command";
   }
-  const active = item.status === "active";
-  const searchTarget = item.inputSummary?.trim();
-  if (item.toolFamily === "search" && searchTarget) {
-    return /^(?:search(?:ing|ed)?|find|match)\b/i.test(searchTarget)
-      ? item.safeSummary ?? searchTarget
-      : `${active ? "Searching for" : "Searched for"} ${searchTarget}`;
-  }
-  if (item.toolFamily === "web" && searchTarget) {
-    return `${active ? "Searching the web for" : "Searched the web for"} ${searchTarget}`;
-  }
-  if (item.toolName === "git_status") {
-    return active ? "Checking Git status" : "Checked Git status";
-  }
-  if (item.toolName === "git_diff") {
-    return active ? "Reading Git diff" : "Read Git diff";
-  }
   if (item.toolFamily === "image") {
     return (
       item.safeSummary ??
       (item.status === "active" ? "Viewing images" : "Viewed images")
     );
   }
-  return item.safeSummary ?? (item.toolName || item.toolFamily || item.kind).replace(/[_-]/g, " ")
-    .replace(/^./u, (letter) => letter.toUpperCase());
+  return item.safeSummary ?? item.toolFamily ?? humanizeKind(item.kind);
 }
 
 function WorkflowStatusIcon({ item }: { item: WorkflowItem }) {
-  const Icon = item.status === "failed" ? CircleAlert
-    : item.status === "interrupted" ? Square
-    : item.kind === "commentary" ? Check
-    : toolFamilyIcon(item);
-  return (
-    <Icon
-      className={cn("mt-0.5 h-4 w-4 shrink-0 text-zinc-400", item.status === "active" &&
-        "motion-safe:animate-pulse motion-reduce:animate-none")}
-      aria-hidden="true"
-    />
+  const className = cn(
+    "mt-0.5 h-4 w-4 text-zinc-600",
+    item.status === "active" &&
+      "text-zinc-400 motion-safe:animate-pulse motion-reduce:animate-none",
+    item.status === "completed" && "text-zinc-500",
+    item.status === "failed" && "text-zinc-400",
+    item.status === "interrupted" && "text-zinc-500",
   );
-}
-
-function workflowGroupIcon(items: readonly WorkflowItem[]): LucideIcon {
-  const active = items.find((item) => item.status === "active" && item.toolFamily);
-  if (active) return toolFamilyIcon(active);
-  const tools = items.filter((item) => item.toolFamily);
-  const first = tools[0];
-  if (!first) return ListTree;
-  const icon = toolFamilyIcon(first);
-  return tools.every((item) => toolFamilyIcon(item) === icon) ? icon : ListTree;
-}
-
-function toolFamilyIcon(item: WorkflowItem): LucideIcon {
-  switch (item.toolFamily) {
-    case "read": return BookOpen;
-    case "search": return Search;
-    case "edit": return FilePenLine;
-    case "shell": return Terminal;
-    case "git": return GitBranch;
-    case "web":
-    case "browser": return Globe;
-    case "image": return Images;
-    default: return item.kind === "plan" ? ListChecks : Wrench;
+  if (item.status === "failed") {
+    return <CircleAlert aria-hidden="true" className={className} />;
   }
+  if (item.status === "interrupted") {
+    return <Square aria-hidden="true" className={className} />;
+  }
+  if (item.status === "completed" && item.kind === "commentary") {
+    return <Check aria-hidden="true" className={className} />;
+  }
+  switch (item.toolFamily) {
+    case "read":
+      return <BookOpen aria-hidden="true" className={className} />;
+    case "search":
+      return <Search aria-hidden="true" className={className} />;
+    case "edit":
+      return <FilePenLine aria-hidden="true" className={className} />;
+    case "shell":
+      return <Terminal aria-hidden="true" className={className} />;
+    case "git":
+      return <GitBranch aria-hidden="true" className={className} />;
+    case "web":
+    case "browser":
+      return <Globe aria-hidden="true" className={className} />;
+    case "image":
+      return <Images aria-hidden="true" className={className} />;
+    default:
+      return <Wrench aria-hidden="true" className={className} />;
+  }
+}
+
+function humanizeKind(kind: WorkflowItem["kind"]): string {
+  return kind.replaceAll("_", " ");
 }

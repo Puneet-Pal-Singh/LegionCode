@@ -26,6 +26,7 @@ export function useViewportPopoverPosition(
     align = "end",
     placement = "below",
     viewportPadding = 8,
+    keepTriggerVisible = false,
     gap = 8,
     preferredWidth,
     minWidth = 0,
@@ -33,6 +34,7 @@ export function useViewportPopoverPosition(
     align?: "start" | "end" | "auto";
     placement?: "above" | "below" | "auto";
     viewportPadding?: number;
+    keepTriggerVisible?: boolean;
     gap?: number;
     preferredWidth?: number;
     minWidth?: number;
@@ -90,15 +92,19 @@ export function useViewportPopoverPosition(
           viewportRight - width - viewportPadding,
         ),
       );
-      const maxHeight = Math.max(0, viewportHeight - viewportPadding * 2);
-      const height = Math.min(panel.height, maxHeight);
+      const viewportLimit = Math.max(0, viewportHeight - viewportPadding * 2);
+      const measuredHeight = Math.min(panel.height, viewportLimit);
       const spaceBelow =
         viewportBottom - trigger.bottom - gap - viewportPadding;
       const spaceAbove = trigger.top - viewportTop - gap - viewportPadding;
       const above =
         placement === "above"
-          ? height <= spaceAbove || spaceAbove > spaceBelow
-          : height > spaceBelow && spaceAbove > spaceBelow;
+          ? measuredHeight <= spaceAbove || spaceAbove > spaceBelow
+          : measuredHeight > spaceBelow && spaceAbove > spaceBelow;
+      const maxHeight = keepTriggerVisible
+        ? Math.min(viewportLimit, Math.max(0, above ? spaceAbove : spaceBelow))
+        : viewportLimit;
+      const height = Math.min(measuredHeight, maxHeight);
       const desiredTop = above
         ? trigger.top - height - gap
         : trigger.bottom + gap;
@@ -149,6 +155,7 @@ export function useViewportPopoverPosition(
     align,
     gap,
     isOpen,
+    keepTriggerVisible,
     minWidth,
     panelRef,
     placement,

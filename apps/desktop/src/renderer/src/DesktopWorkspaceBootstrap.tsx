@@ -1,10 +1,11 @@
 import {
+  ChatErrorNotice,
   ClientShellLoading,
   ConversationHero,
 } from "@legioncode/client-ui";
 import type { AppServerClient, LocalTurnConfigurationOptions } from "@legioncode/sdk";
 import type { AppServerInitializeResponse, LocalWorkspaceGrant } from "@repo/platform-protocol";
-import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 type BootstrapClient = AppServerClient;
 
@@ -165,30 +166,56 @@ export function useDesktopWorkspaceBootstrap(options: BootstrapOptions) {
 }
 
 export function DesktopWorkspaceBootstrapHero({
-  ref,
-  projectName,
+  workspace,
   state,
   threadLoadState,
-  renderProjectTrigger,
-  welcomeAction,
+  threadError,
+  onRetryThreads,
+  onChoose,
+  onRetry,
+  onRetryRetainedSelection,
+  canRetry,
   showProjectChip = true,
   children,
 }: {
-  ref?: Ref<HTMLDivElement>;
-  projectName?: string;
+  workspace: LocalWorkspaceGrant | null;
   state: DesktopWorkspaceBootstrapState;
   threadLoadState: "loading" | "ready" | "error";
-  renderProjectTrigger?: () => ReactNode;
-  welcomeAction?: ReactNode;
+  threadError: string | null;
+  onRetryThreads: () => void;
+  onChoose: () => void;
+  onRetry: () => void;
+  onRetryRetainedSelection?: () => void;
+  canRetry: boolean;
   showProjectChip?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <div ref={ref} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
-    <ConversationHero projectName={projectName} renderProjectTrigger={renderProjectTrigger} welcomeAction={welcomeAction} showProjectChip={showProjectChip}>
+    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
+    <ConversationHero projectName={workspace?.displayName} onProjectClick={onChoose} showProjectChip={showProjectChip}>
       {state.status === "connecting" || state.status === "loading" ? (
         <BootstrapLoading label={state.status === "connecting" ? "Connecting Desktop" : "Restoring workspace access"} />
-      ) : threadLoadState === "loading" ? (
+      ) : state.status === "error" ? (
+        <ChatErrorNotice
+          message={state.message}
+          remediation="Try loading the saved workspace again."
+          actionLabel="Retry"
+          onOpen={canRetry ? onRetry : undefined}
+        />
+      ) : onRetryRetainedSelection ? (
+        <ChatErrorNotice
+          message="Project access could not be confirmed."
+          actionLabel="Retry"
+          onOpen={canRetry ? onRetryRetainedSelection : undefined}
+        />
+      ) : workspace?.readiness === "ready" && (threadError || threadLoadState === "error") ? (
+        <ChatErrorNotice
+          message={threadError ?? "The local task list could not be loaded."}
+          remediation={threadError ? "Select an existing task or use New task to try again." : "Try loading the project's tasks again."}
+          actionLabel="Retry"
+          onOpen={!threadError && canRetry ? onRetryThreads : undefined}
+        />
+      ) : workspace?.readiness === "ready" && threadLoadState === "loading" ? (
         <BootstrapLoading label="Loading conversation" />
       ) : null}
       {children}

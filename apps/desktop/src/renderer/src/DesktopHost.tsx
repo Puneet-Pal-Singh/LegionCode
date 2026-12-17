@@ -1,18 +1,53 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { createHostedDesktopClient } from "./createHostedDesktopClient";
+import { AccountProvider, PendingMenu, BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
-import { DesktopHostedWorkspace } from "./DesktopHostedWorkspace";
-import { DesktopZoomControls } from "./DesktopZoomControls";
-import { useDesktopHostedAccount } from "./useDesktopHostedAccount";
+import { useDesktopHostedAccount, type DesktopHostedAccountControls } from "./useDesktopHostedAccount";
+
+const DesktopHostedWorkspace = lazy(async () => ({
+  default: (await import("./DesktopHostedWorkspace")).DesktopHostedWorkspace,
+}));
 
 /** Placement is a view choice. Mounted controllers retain their original request custody. */
 export function DesktopHost() {
   const account = useDesktopHostedAccount();
+  const { snapshot, busy, refresh, perform, error } = account;
+  const [provider, setProvider] = useState<"github" | "google" | null>(null);
+  if (provider) return <BrowserSignIn provider={provider}
+    reopen={() => void window.desktop.hostedAccount({ operation: "reopen-login" })}
+    back={() => void window.desktop.hostedAccount({ operation: "cancel-login" })} />;
+  if (!snapshot && busy) return <ClientShellLoading label="Checking account" />;
+  if (snapshot?.state === "sign_out_failed") return <main className="lc-welcome"><section>
+    <p>Couldn’t confirm sign-out. Reconnect and try again.</p>
+    <button onClick={() => void perform("disconnect")}>Retry sign-out</button>
+  </section></main>;
+  if (!snapshot?.account || !["signed_in", "offline"].includes(snapshot.state)) {
+    return <Welcome desktop busy={busy} error={error} retry={() => void refresh()} login={choice => {
+      setProvider(choice);
+      void perform(choice === "github" ? "connect" : "google").finally(() => setProvider(null));
+    }} />;
+  }
+  return <SignedIn key={snapshot.account.id} account={account} />;
+}
+
+function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
+  const profile = account.snapshot!.account!;
+  const offline = account.snapshot?.state === "offline";
+  const canUseCloud = !offline && profile.cloudAccess;
   const [build, setBuild] = useState<DesktopBuildInfo | null>(null);
-  const [placement, setPlacement] = useState<"local" | "cloud">("local");
-  const [cloudVisited, setCloudVisited] = useState(false);
-  const [nativeOpenRequestId, setNativeOpenRequestId] = useState(0);
-  const [githubOpenRequestId, setGitHubOpenRequestId] = useState(0);
+  const [buildFailed, setBuildFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [placement, setPlacement] = useState<"local" | "cloud">(() => {
+    if (!canUseCloud || account.snapshot?.pendingOpen) return "local";
+    const { startupPlacement, lastPlacement } = readDevicePreferences();
+    return startupPlacement === "last" ? lastPlacement : startupPlacement;
+  });
+  const [cloudVisited, setCloudVisited] = useState(placement === "cloud");
+  useEffect(() => {
+    if (readDevicePreferences().lastPlacement !== placement) updateDevicePreferences({ lastPlacement: placement });
+  }, [placement]);
+  const [nativeOpenRequestId, setNativeOpenRequestId] = useState(account.snapshot?.pendingOpen ? 1 : 0);
   const currentPlacement = useRef(placement);
   currentPlacement.current = placement;
   const choosePlacement = (next: "local" | "cloud") => {
@@ -21,27 +56,60 @@ export function DesktopHost() {
   };
   useEffect(() => {
     let current = true;
-    void window.desktop.getBuildInfo().then((value) => { if (current) setBuild(value); });
+    void window.desktop.getBuildInfo().then(
+      (value) => { if (current) setBuild(value); },
+      () => { if (current) setBuildFailed(true); },
+    );
     return () => { current = false; };
-  }, []);
+  }, [attempt]);
   useEffect(() => window.desktop.onOpenWorkspaceRequested(() => {
     if (currentPlacement.current !== "cloud") return;
     setPlacement("local");
     setNativeOpenRequestId((value) => value + 1);
   }), []);
-  return <div className={build?.platform === "darwin" ? "desktop-window desktop-window-mac" : "desktop-window"}>
-    <div hidden={placement !== "local"} inert={placement !== "local"} className="desktop-window-view">
-      <DesktopLocalWorkspace active={placement === "local"} onPlacementChange={choosePlacement}
-        hostedAccount={account} nativeOpenRequestId={nativeOpenRequestId}
-        onOpenGitHub={() => {
-          choosePlacement("cloud");
-          setGitHubOpenRequestId((value) => value + 1);
-        }} />
+  if (!build && buildFailed) return (
+    <main className="grid h-full place-content-center gap-3 text-center">
+      <p role="alert">Couldn’t load desktop information.</p>
+      <button type="button" className="lc-key-action justify-self-center" onClick={() => {
+        setBuildFailed(false);
+        setAttempt(value => value + 1);
+      }}>Retry</button>
+    </main>
+  );
+  if (!build && placement === "cloud") return <ClientShellLoading label="Loading Cloud" />;
+  return <AccountProvider actions={{
+    user: profile, offline, busy: account.busy, error: account.error, refresh: account.refresh,
+    link: provider => account.perform(provider === "github" ? "link-github" : "link-google"),
+    remove: method => account.perform(method === "repositories" ? "remove-repositories" :
+      method === "github" ? "unlink-github" : "unlink-google"),
+    connectGit: () => account.perform("reauthorize"),
+    deleteAccount: async confirmation => {
+      const result = await account.perform({ operation: "delete-account", owner: profile.id, confirmation });
+      if (result?.deletionBlocked) return result.deletionBlocked;
+      if (result?.state !== "signed_out") throw new Error("Deletion could not be confirmed");
+      return "deleted";
+    },
+    logout: async () => {
+      const result = await account.perform("disconnect");
+      if (result?.state !== "signed_out") throw new Error("Logout failed");
+    },
+    cloudClient: () => createHostedDesktopClient({
+      accountId: profile.id, target: account.snapshot!.target, generation: account.snapshot!.generation,
+    }, { clientVersion: build?.version ?? "0.1.0" }),
+  }}>
+    <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
+      <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={choosePlacement}
+        nativeOpenRequestId={nativeOpenRequestId} />
     </div>
-    {cloudVisited && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="desktop-window-view">
-      <DesktopHostedWorkspace active={placement === "cloud"} build={build}
-        account={account} onPlacementChange={choosePlacement} githubOpenRequestId={githubOpenRequestId} />
+    {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}
+      refresh={() => void account.refresh()} local={() => choosePlacement("local")}>
+      <PendingMenu />
+    </CloudPending>}
+    {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
+      <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
+        <DesktopHostedWorkspace active={placement === "cloud"} build={build}
+          account={account} onPlacementChange={choosePlacement} />
+      </Suspense>
     </div> : null}
-    <DesktopZoomControls />
-  </div>;
+  </AccountProvider>;
 }

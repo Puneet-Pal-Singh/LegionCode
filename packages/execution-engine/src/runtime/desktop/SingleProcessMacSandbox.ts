@@ -18,9 +18,10 @@ export type SingleProcessMacSandbox = {
 
 /**
  * One fixed OS process policy: no subprocesses or direct signals to other PIDs.
- * The approved executable retains invoking-user authority with the Desktop
- * credential directory excluded when provided. A private read-only Git probe
- * additionally denies writes, network and exec beyond its exact selected Git binary.
+ * Ordinary approved processes cannot access the protected credential directory.
+ * The ordinary approved executable retains invoking-user filesystem/network/IPC
+ * authority. A private read-only Git probe additionally denies writes, network
+ * and exec of any executable other than its exact selected Git binary.
  */
 export function buildSingleProcessMacSandbox(
   executable: string,
@@ -40,7 +41,7 @@ export function buildSingleProcessMacSandbox(
     sandbox.scope !== "single_executable_nofork" ||
     Object.keys(sandbox).some((key) => !["filesystemRoot", "scope", "protectedCredentialDirectory"].includes(key)) ||
     (sandbox.protectedCredentialDirectory !== undefined &&
-      (!validPath(sandbox.protectedCredentialDirectory) || /[\u0000-\u001f\u007f]/u.test(sandbox.protectedCredentialDirectory))) ||
+      (!validPath(sandbox.protectedCredentialDirectory) || /[\x00-\x1f\x7f]/u.test(sandbox.protectedCredentialDirectory))) ||
     !validPath(sandbox.filesystemRoot) ||
     !validPath(executable)
   ) {
@@ -48,7 +49,17 @@ export function buildSingleProcessMacSandbox(
       "Unsupported single-process scope; restrictive filesystem/network policies are not implemented",
     );
   }
-  // This string labels cwd/environment only. The separately held descriptor
+  const credentialRules: string[] = [];
+  if (sandbox.protectedCredentialDirectory !== undefined) {
+    const directory = sandbox.protectedCredentialDirectory;
+    credentialRules.push(`(deny file-read* file-write* (subpath ${JSON.stringify(directory)}))`);
+    // An approved executable must also be unable to move the directory by
+    // renaming one of its ancestors and then reading it through the new path.
+    for (let ancestor = dirname(directory); ancestor !== "/"; ancestor = dirname(ancestor)) {
+      credentialRules.push(`(deny file-write-unlink (literal ${JSON.stringify(ancestor)}))`);
+    }
+  }
+  // The workspace path labels cwd/environment only. The separately held descriptor
   // is the directory authority; do not resolve/reopen a competing root here.
   const rules = [
     "(version 1)",
@@ -56,14 +67,6 @@ export function buildSingleProcessMacSandbox(
     "(deny process-fork)",
     "(deny signal (require-not (target self)))",
   ];
-  const directory = sandbox.protectedCredentialDirectory;
-  if (directory !== undefined) {
-    rules.push(`(deny file-read* file-write* (subpath ${JSON.stringify(directory)}))`);
-    // Preserve the denied path if a process tries to rename one of its ancestors.
-    for (let ancestor = dirname(directory); ancestor !== "/"; ancestor = dirname(ancestor)) {
-      rules.push(`(deny file-write-unlink (literal ${JSON.stringify(ancestor)}))`);
-    }
-  }
   if (readOnlyProbe) {
     // SBPL uses Scheme string literals, not JSON or interpolated regexes.
     // Reject control bytes rather than relying on unsupported escape syntax.
@@ -82,7 +85,7 @@ export function buildSingleProcessMacSandbox(
     );
   }
   return {
-    profile: rules.join("\n"),
+    profile: [...rules, ...credentialRules].join("\n"),
     parameters: [],
   };
 }

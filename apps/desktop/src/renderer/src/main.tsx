@@ -1,5 +1,4 @@
-import "@fontsource-variable/inter";
-import { ClientErrorBoundary } from "@legioncode/client-ui";
+import { ClientErrorBoundary, DeviceAppearance } from "@legioncode/client-ui";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { DesktopHost } from "./DesktopHost";
@@ -12,7 +11,7 @@ if (!root) {
 createRoot(root).render(
   <StrictMode>
     <ClientErrorBoundary>
-      <DesktopHost />
+      <DeviceAppearance><DesktopHost /></DeviceAppearance>
     </ClientErrorBoundary>
   </StrictMode>,
 );

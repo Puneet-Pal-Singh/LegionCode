@@ -1,7 +1,9 @@
 import type {
   HarnessConnectionsListRequest, HarnessConnectionsListResponse,
+  HarnessOpenCodeGoQuotaRequest, HarnessOpenCodeGoQuotaResponse,
   HarnessSetupRequest, HarnessSetupResponse,
   HarnessStatusRequest, HarnessStatusResponse,
+  HarnessGenerateRequest, HarnessGenerateResponse,
   HarnessModelsRequest, HarnessModelsResponse,
   HarnessSelectionReadRequest, HarnessSelectRequest, HarnessSelectionResponse,
 } from "@repo/platform-protocol";
@@ -16,9 +18,11 @@ import type {
  */
 export interface HarnessOperations {
   listConnections?(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse>;
+  checkOpenCodeGoQuota?(params: HarnessOpenCodeGoQuotaRequest): Promise<HarnessOpenCodeGoQuotaResponse>;
   setup(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   status(params: HarnessStatusRequest): Promise<HarnessStatusResponse>;
   models(params: HarnessModelsRequest): Promise<HarnessModelsResponse>;
+  generate?(params: HarnessGenerateRequest): Promise<HarnessGenerateResponse>;
   readSelection(params: HarnessSelectionReadRequest): Promise<HarnessSelectionResponse>;
   select(params: HarnessSelectRequest): Promise<HarnessSelectionResponse>;
 }

@@ -1,3 +1,4 @@
+import { imageSize } from "image-size";
 import {
   CHAT_MEDIA_IMAGE_TYPES,
   type ChatMediaImageType,
@@ -11,6 +12,11 @@ export class ChatImageValidationError extends Error {
 }
 
 export const CHAT_MEDIA_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const CHAT_MEDIA_LIMITS = Object.freeze({
+  maxImages: 4,
+  maxImageBytes: CHAT_MEDIA_MAX_IMAGE_BYTES,
+  maxTotalBytes: 10 * 1024 * 1024,
+});
 
 const DATA_URL_PATTERN = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/;
 
@@ -104,6 +110,35 @@ export function sniffImageMediaType(
     return "image/webp";
   }
   return null;
+}
+
+export function validateImageDimensions(
+  bytes: Uint8Array,
+  mediaType: ChatMediaImageType,
+  maxDecodedPixels: number,
+) {
+  try {
+    const dimensions = imageSize(bytes);
+    const expectedType =
+      mediaType === "image/jpeg" ? "jpg" : mediaType.slice(6);
+    if (
+      dimensions.type !== expectedType ||
+      !dimensions.width ||
+      !dimensions.height
+    )
+      throw new Error("Invalid dimensions");
+    if (dimensions.width * dimensions.height > maxDecodedPixels) {
+      throw invalidImage(
+        "Image dimensions exceed the safe decoding limit. Upload a smaller image.",
+      );
+    }
+    return dimensions;
+  } catch (error) {
+    if (error instanceof ChatImageValidationError) throw error;
+    throw invalidImage(
+      "Image content is invalid or does not match its declared MIME type.",
+    );
+  }
 }
 
 function ascii(bytes: Uint8Array, offset: number, length: number): string {

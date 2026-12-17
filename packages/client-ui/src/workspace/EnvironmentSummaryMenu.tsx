@@ -1,3 +1,5 @@
+import { SummaryFiles } from "./SummaryFiles.js";
+import { SectionHeading, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass } from "./SummaryRows.js";
 import {
   useCallback,
   useEffect,
@@ -21,10 +23,7 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
-  Image,
-  Images,
-  Loader2,
-  SquareMenu,
+  Laptop,
 } from "lucide-react";
 import type {
   HostedSessionPullRequestsResponse,
@@ -39,7 +38,6 @@ import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 import { cn } from "../classnames.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
-import { getVisibleFocusTargets } from "../hooks/modal-focus.js";
 import { useWorkspaceSummaryLayout } from "./WorkspaceSummaryLayout.js";
 import type { ChatImagePreview } from "../conversation/ChatImageGallery.js";
 
@@ -71,6 +69,7 @@ export interface EnvironmentSummaryMenuProps {
   onBranchChange?: (branch: string) => void;
   onOpenChanges?: () => void;
   onOpenCommit?: () => void;
+  onOpenEnvironment?: () => void;
   onOpenSources?: () => void;
   onOpen?: () => void;
   renderBranchPanel?: (context: EnvironmentBranchPanelContext) => ReactNode;
@@ -79,7 +78,9 @@ export interface EnvironmentSummaryMenuProps {
 export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   const layout = useWorkspaceSummaryLayout();
   const [localOpen, setLocalOpen] = useState(false);
-  const [isBranchOpen, setIsBranchOpen] = useState(false);
+  const [branchOpen, setIsBranchOpen] = useState(false);
+  const canSwitchBranch = Boolean(props.repo && props.onBranchChange && props.renderBranchPanel);
+  const isBranchOpen = canSwitchBranch && branchOpen;
   const id = useId();
   const panelId = `environment-summary-${id}`;
   const tooltipId = `environment-summary-tooltip-${id}`;
@@ -89,7 +90,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const branchTriggerRef = useRef<HTMLButtonElement>(null);
   const branchPanelRef = useRef<HTMLDivElement>(null);
-  const inline = Boolean(layout?.inlineVisible && layout.inlineTarget);
+  const inline = Boolean(layout?.inlineVisible);
   const isOpen = layout ? !layout.inlineEligible && layout.popupOpen : localOpen;
   const visible = inline || isOpen;
   const shortcutEnabled = props.enableKeyboardShortcut === true;
@@ -109,9 +110,19 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     triggerRef.current = element;
     registerTrigger?.(element);
   }, [registerTrigger]);
-  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef);
+  // Changing a React portal's container would remount every disclosure and preview.
+  // Move one container between the rail and overlay before measuring the popup.
+  const [mount] = useState(() => typeof document === "undefined" ? null : document.createElement("div"));
+  const target = inline ? layout?.inlineTarget : layout?.overlayTarget;
+  useLayoutEffect(() => {
+    if (!visible || !target || !mount) return;
+    mount.className = "contents";
+    target.appendChild(mount);
+    return () => mount.remove();
+  }, [visible, target, mount]);
+  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 12, keepTriggerVisible: true });
   const branchPanelPosition = useViewportPopoverPosition(
-    isBranchOpen && Boolean(props.repo), branchTriggerRef, branchPanelRef,
+    isBranchOpen, branchTriggerRef, branchPanelRef,
   );
   const close = useCallback(() => {
     setLocalOpen(false);
@@ -125,24 +136,45 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     else setLocalOpen((open) => !open);
   }, [togglePopup]);
   const additionalRefs = useMemo(() => [panelRef, branchPanelRef], []);
-  useOutsideDismiss(rootRef, isOpen || isBranchOpen, close, { additionalRefs });
-  useEffect(() => { setIsBranchOpen(false); }, [layout?.inlineEligible]);
+  const branchRefs = useMemo(() => [branchTriggerRef], []);
+  const dismissBranch = useCallback(() => setIsBranchOpen(false), []);
+  const returnFromBranch = useCallback(() => {
+    dismissBranch();
+    branchTriggerRef.current?.focus();
+  }, [dismissBranch]);
+  useOutsideDismiss(rootRef, isOpen, close, { additionalRefs });
+  useOutsideDismiss(branchPanelRef, isBranchOpen, dismissBranch, { additionalRefs: branchRefs });
+  useEffect(dismissBranch, [layout?.inlineEligible, canSwitchBranch, dismissBranch]);
+  useEffect(() => {
+    if (!isOpen && !isBranchOpen) return;
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest('dialog[open], [aria-modal="true"]') ||
+          branchPanelRef.current?.contains(target)) return;
+      if (isBranchOpen && !branchTriggerRef.current?.contains(target)) dismissBranch();
+      if (isOpen && !panelRef.current?.contains(target) && !rootRef.current?.contains(target)) close();
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, [isOpen, isBranchOpen, dismissBranch, close]);
   const wasVisible = useRef(false);
   useEffect(() => {
     if (visible && !wasVisible.current) props.onOpen?.();
     wasVisible.current = visible;
   }, [visible, props.onOpen]);
   useLayoutEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen && !isBranchOpen) return;
     // Positioning first reveals the measured popup; focus after that layout flush.
     const frame = window.requestAnimationFrame(() => {
-      if (panelRef.current?.isConnected)
-        (getVisibleFocusTargets(panelRef.current)[0] ?? panelRef.current).focus();
+      const panel = isBranchOpen ? branchPanelRef.current : panelRef.current;
+      if (!panel?.isConnected || panel.contains(document.activeElement)) return;
+      const first = panel.querySelector<HTMLElement>("a[href], button:enabled, input:enabled, summary");
+      (first ?? panel).focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [isOpen, layout?.overlayTarget]);
+  }, [isOpen, isBranchOpen, layout?.overlayTarget]);
   useEffect(() => {
-    if (!isOpen && !isBranchOpen && !tooltipOpen && !shortcutEnabled) return;
+    if (!visible && !isBranchOpen && !tooltipOpen && !shortcutEnabled) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (shouldIgnoreGlobalKeyDown(event)) return;
       const modifierPressed = usesCommand
@@ -163,19 +195,20 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
       }
       if (event.key !== "Escape") return;
       setTooltipOpen(false);
-      if (!isOpen && !isBranchOpen) return;
+      const focusInside = panelRef.current?.contains(document.activeElement) ||
+        triggerRef.current === document.activeElement;
+      if (!isOpen && !isBranchOpen && !(inline && focusInside)) return;
       event.preventDefault();
       if (isBranchOpen) {
-        setIsBranchOpen(false);
-        branchTriggerRef.current?.focus();
-      } else if (isOpen) {
+        returnFromBranch();
+      } else {
         close();
         triggerRef.current?.focus();
       }
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [close, isBranchOpen, isOpen, shortcutEnabled, toggleSummary, tooltipOpen, usesCommand, visible]);
+  }, [close, inline, isBranchOpen, isOpen, returnFromBranch, shortcutEnabled, toggleSummary, tooltipOpen, usesCommand, visible]);
   const panel = visible ? (
     <EnvironmentPanel
       {...props}
@@ -190,7 +223,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     />
   ) : null;
   const branchPanel = isBranchOpen && props.repo
-    ? props.renderBranchPanel?.({ panelRef: branchPanelRef, style: branchPanelPosition, onClose: () => setIsBranchOpen(false) })
+    ? props.renderBranchPanel?.({ panelRef: branchPanelRef, style: branchPanelPosition, onClose: returnFromBranch })
     : null;
   return (
     <div ref={rootRef} className="relative">
@@ -199,13 +232,13 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
         type="button"
         onClick={toggleSummary}
         onPointerEnter={(event) => {
-          if (event.pointerType !== "touch") setTooltipOpen(true);
+          if (!visible && event.pointerType !== "touch") setTooltipOpen(true);
         }}
         onPointerLeave={(event) => {
           if (!event.currentTarget.matches(":focus-visible")) setTooltipOpen(false);
         }}
         onFocus={(event) => {
-          if (event.currentTarget.matches(":focus-visible")) setTooltipOpen(true);
+          if (!visible && event.currentTarget.matches(":focus-visible")) setTooltipOpen(true);
         }}
         onBlur={() => setTooltipOpen(false)}
         aria-label="Toggle environment summary"
@@ -215,17 +248,21 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
         aria-describedby={tooltipOpen ? tooltipId : undefined}
         aria-keyshortcuts={shortcutEnabled ? `${usesCommand ? "Meta" : "Control"}+Shift+B` : undefined}
         className={cn(
-          "size-8 rounded-lg p-1.5 text-zinc-400 outline-none transition-colors hover:bg-zinc-800 hover:text-white focus-visible:ring-1 focus-visible:ring-zinc-500",
-          visible && "bg-zinc-800 text-white",
+          "grid size-10 place-items-center rounded-full text-zinc-400 outline-none transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-1 focus-visible:ring-zinc-500",
+          visible && "bg-white/10 text-white",
         )}
       >
-        <SquareMenu size={16} />
+        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+          <circle cx="4.5" cy="5.5" r="2.5" />
+          <circle cx="4.5" cy="14.5" r="2.5" />
+          <path d="M11 5.5h7M11 14.5h7" />
+        </svg>
       </button>
       {tooltipOpen ? (
         <div
           id={tooltipId}
           role="tooltip"
-          className="ui-surface-popover pointer-events-none absolute right-full top-1/2 z-10 mr-2 flex -translate-y-1/2 items-center gap-2 whitespace-nowrap px-2.5 py-1.5 text-xs"
+          className="pointer-events-none absolute right-0 top-full z-[125] mt-1 flex items-center gap-2 whitespace-nowrap rounded-lg border border-white/10 bg-zinc-900 px-3 py-1.5 text-sm text-white shadow-lg"
         >
           Toggle summary
           {shortcutEnabled ? (
@@ -235,67 +272,25 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
           ) : null}
         </div>
       ) : null}
-      {inline && layout?.inlineTarget
-        ? createPortal(panel, layout.inlineTarget)
-        : layout?.overlayTarget ? createPortal(panel, layout.overlayTarget) : panel}
+      {layout && mount ? createPortal(panel, mount) : panel}
       {layout?.overlayTarget ? createPortal(branchPanel, layout.overlayTarget) : branchPanel}
     </div>
   );
 }
 
-function EnvironmentPanel(
-  props: EnvironmentSummaryMenuProps & {
-    onClose: () => void;
-    onOpenBranch: () => void;
-    isBranchOpen: boolean;
-    panelRef: RefObject<HTMLDivElement | null>;
-    panelPosition?: CSSProperties;
-    inline?: boolean;
-    panelId: string;
-    branchTriggerRef: RefObject<HTMLButtonElement | null>;
-  },
-) {
-  const closeAfter = (action: () => void) => () => {
-    action();
-    props.onClose();
-  };
-  const actions = {
-    ...props,
-    onOpenChanges: props.onOpenChanges
-      ? closeAfter(props.onOpenChanges)
-      : undefined,
-    onOpenCommit: props.onOpenCommit
-      ? closeAfter(props.onOpenCommit)
-      : undefined,
-    onOpenSources: props.onOpenSources
-      ? closeAfter(props.onOpenSources)
-      : undefined,
-    branchTriggerRef: props.branchTriggerRef,
-  };
-  return (
-    <EnvironmentPanelView
-      actions={actions}
-      inline={props.inline}
-      panelId={props.panelId}
-      panelRef={props.panelRef}
-      panelPosition={props.panelPosition}
-    />
-  );
-}
-
-function EnvironmentPanelView({
-  actions,
-  panelRef,
-  panelPosition,
-  inline,
-  panelId,
-}: {
-  actions: EnvironmentActionsProps;
-  inline?: boolean;
-  panelId: string;
+function EnvironmentPanel({
+  onClose, panelRef, panelPosition, inline, panelId, ...props
+}: EnvironmentActionsProps & {
+  onClose: () => void;
   panelRef: RefObject<HTMLDivElement | null>;
   panelPosition?: CSSProperties;
+  inline?: boolean;
+  panelId: string;
 }) {
+  const closeAfter = (action?: () => void) => action && (() => {
+    action();
+    onClose();
+  });
   return (
     <div
       ref={panelRef}
@@ -303,12 +298,20 @@ function EnvironmentPanelView({
       role={inline ? "region" : "dialog"}
       tabIndex={inline ? undefined : -1}
       aria-label="Environment summary"
-      className={inline
-        ? "ui-surface-popover w-full min-w-0 overflow-y-auto p-2"
-        : "ui-surface-popover fixed left-0 top-0 z-[120] w-[min(21.25rem,calc(100vw-1rem))] overflow-y-auto p-2"}
+      className={cn(
+        "lc-summary-card min-w-0 overflow-y-auto overscroll-contain",
+        inline ? "w-full" : "fixed left-0 top-0 z-[120]",
+      )}
       style={panelPosition}
     >
-      <EnvironmentActions {...actions} />
+      <EnvironmentActions
+        {...props}
+        onClose={onClose}
+        onOpenChanges={closeAfter(props.onOpenChanges)}
+        onOpenCommit={closeAfter(props.onOpenCommit)}
+        onOpenEnvironment={closeAfter(props.onOpenEnvironment)}
+        onOpenSources={closeAfter(props.onOpenSources)}
+      />
     </div>
   );
 }
@@ -319,7 +322,7 @@ interface EnvironmentActionsProps extends EnvironmentSummaryMenuProps {
   branchTriggerRef: RefObject<HTMLButtonElement | null>;
 }
 
-function EnvironmentActions(props: EnvironmentActionsProps) {
+function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => void }) {
   const {
     repo,
     branch,
@@ -329,43 +332,29 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
     onOpenChanges,
     onOpenCommit,
   } = props;
+  const branchEnabled = Boolean(props.onBranchChange && props.renderBranchPanel);
   const hasEnvironmentActions = Boolean(
-    onOpenChanges || (repo && (props.onBranchChange || props.readOnlyBranch)) ||
-    (changedFileCount !== undefined &&
-      changedFileCount > 0 &&
-      (onOpenChanges || onOpenCommit)),
+    onOpenChanges || (repo && (branchEnabled || props.readOnlyBranch)) ||
+    (changedFileCount && onOpenCommit),
   );
-  const savedSources = props.savedSources ?? EMPTY_SOURCES;
-  const showSources =
-    savedSources.status !== "ready" || savedSources.images.length > 0;
   const hasExecutionDetails = Boolean(
     props.commandExecution?.plan || props.commandExecution?.build,
   );
   return (
-    <div className="divide-y divide-zinc-800/90 [&>*]:py-1.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+    <div className="divide-y divide-white/[0.08] [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
       <PullRequestSection
         key={pullRequestResult?.sessionId}
         result={pullRequestResult}
         onRetry={props.onRetryPullRequests}
       />
-      {showSources ? (
-        <SourcesSummary
-          sources={savedSources}
-          onOpenSources={props.onOpenSources}
-        />
-      ) : null}
-      {hasExecutionDetails ? (
-        <div>
-          <LocalExecutionDetails commandExecution={props.commandExecution} />
-        </div>
-      ) : null}
+      <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
       {hasEnvironmentActions ? (
         <section aria-label="Repository">
           <BranchAction
             repo={repo}
             branch={branch}
             onToggle={onOpenBranch}
-            enabled={Boolean(props.onBranchChange)}
+            enabled={branchEnabled}
             expanded={props.isBranchOpen}
             readOnly={props.readOnlyBranch}
             triggerRef={props.branchTriggerRef}
@@ -373,129 +362,27 @@ function EnvironmentActions(props: EnvironmentActionsProps) {
           {onOpenChanges ? (
             <ChangesAction count={changedFileCount} onClick={onOpenChanges} />
           ) : null}
-          <CommitAction
-            visible={
-              changedFileCount !== undefined &&
-              changedFileCount > 0 &&
-              Boolean(onOpenCommit)
-            }
-            onClick={onOpenCommit ?? (() => undefined)}
-          />
+          {onOpenCommit && changedFileCount !== undefined && changedFileCount > 0 ? (
+            <SummaryButton icon={<GitCommitHorizontal size={16} />} label="Commit or push" onClick={onOpenCommit} />
+          ) : null}
         </section>
       ) : null}
-      <CloudEnvironmentSection />
+      <section aria-label="Environment">
+        <SectionHeading>Environment</SectionHeading>
+        {hasExecutionDetails && (
+          <details className="group">
+            <summary className={cn(summaryRowClass, summaryActionClass, "cursor-pointer list-none")}>
+              <Laptop size={16} className={summaryIconClass} />
+              <span className="flex-1">Local execution</span>
+              <ChevronDown size={15} className="group-open:rotate-180" />
+            </summary>
+            <LocalExecutionDetails commandExecution={props.commandExecution} />
+          </details>
+        )}
+        {props.onOpenEnvironment && <SummaryButton icon={<Cloud size={16} />}
+          label="Environment settings" onClick={props.onOpenEnvironment} />}
+      </section>
     </div>
-  );
-}
-
-const EMPTY_SOURCES: EnvironmentSavedSources = {
-  images: [],
-  status: "ready",
-  error: null,
-};
-
-function SectionHeading({ children }: { children: ReactNode }) {
-  return (
-    <h3 className="flex min-h-7 items-center justify-between gap-2 px-2.5 text-xs font-medium text-zinc-400">
-      {children}
-    </h3>
-  );
-}
-
-function CloudEnvironmentSection() {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <section aria-label="Environment">
-      <SectionHeading>Environment</SectionHeading>
-      <SummaryButton
-        icon={<Cloud size={16} />}
-        label="Cloud environment"
-        detail={expanded ? "Close" : "Edit"}
-        expanded={expanded}
-        onClick={() => setExpanded((open) => !open)}
-      />
-      {expanded ? (
-        <p className="pb-1.5 pl-10 pr-2.5 text-xs text-zinc-400">
-          No cloud environments configured.
-        </p>
-      ) : null}
-    </section>
-  );
-}
-
-function SourcesSummary({
-  sources,
-  onOpenSources,
-}: {
-  sources: EnvironmentSavedSources;
-  onOpenSources?: () => void;
-}) {
-  const sourceCount = sources.images.length;
-  const statusMessage =
-    sources.status === "partial"
-      ? "Some saved sources could not be loaded."
-      : sources.status === "failed"
-        ? "Saved sources could not be loaded."
-        : sources.status === "recovery-required"
-          ? "Saved chat history needs recovery."
-          : null;
-
-  return (
-    <section aria-label="Sources">
-      <SectionHeading>
-        Sources
-        {sources.status === "loading" ? (
-          <SummaryLoading label="Loading saved sources" />
-        ) : null}
-      </SectionHeading>
-      {sourceCount > 0 ? (
-        <ul>
-          {sources.images.slice(0, 3).map((image) => (
-            <li
-              key={image.id}
-              className={summaryRowClass}
-              title={image.name}
-            >
-              <span className={cn(summaryIconClass, "overflow-hidden rounded border border-zinc-700 bg-zinc-900")}>
-                {image.src ? (
-                  <img
-                    src={image.src}
-                    alt=""
-                    className="size-full object-cover"
-                  />
-                ) : (
-                  <Image
-                    size={15}
-                    className="text-zinc-500"
-                    aria-hidden="true"
-                  />
-                )}
-              </span>
-              <span className="min-w-0 flex-1 truncate">
-                {image.name}
-              </span>
-            </li>
-          ))}
-          {sourceCount > 3 && !onOpenSources ? (
-            <li className="px-2.5 py-1 text-xs text-zinc-400">
-              +{sourceCount - 3} more
-            </li>
-          ) : null}
-        </ul>
-      ) : null}
-      {statusMessage || sources.error ? (
-        <p role="status" className="px-2.5 py-1 text-xs text-zinc-400">
-          {sources.error || statusMessage}
-        </p>
-      ) : null}
-      {onOpenSources ? (
-        <SummaryButton
-          icon={<Images size={16} />}
-          label="View all sources"
-          onClick={onOpenSources}
-        />
-      ) : null}
-    </section>
   );
 }
 
@@ -547,22 +434,6 @@ function BranchAction({
   );
 }
 
-function CommitAction({
-  visible,
-  onClick,
-}: {
-  visible: boolean;
-  onClick: () => void;
-}) {
-  return visible ? (
-    <SummaryButton
-      icon={<GitCommitHorizontal size={16} />}
-      label="Commit or push"
-      onClick={onClick}
-    />
-  ) : null;
-}
-
 function PullRequestSection({
   result,
   onRetry,
@@ -572,6 +443,7 @@ function PullRequestSection({
 }) {
   if (
     result === null ||
+    (result?.status === "unavailable" && !onRetry) ||
     (result?.status === "available" && result.pullRequests.length === 0)
   ) {
     return null;
@@ -622,18 +494,22 @@ function PullRequestRows({
         <PullRequestLink key={pullRequest.url} pullRequest={pullRequest} />
       ))}
       {merged.length ? (
-        <SummaryButton
-          icon={<GitMerge size={16} />}
-          label="Merged pull requests"
-          detail={String(merged.length)}
-          expanded={showMerged}
-          chevron
+        <button
+          type="button"
+          aria-expanded={showMerged}
+          className={cn(summaryRowClass, summaryActionClass, "text-neutral-400")}
           onClick={() => setShowMerged((open) => !open)}
-        />
+        >
+          <GitMerge className={summaryIconClass} aria-hidden="true" />
+          Merged PRs
+          <ChevronDown size={15} aria-hidden="true" className={cn("transition-transform", !showMerged && "-rotate-90")} />
+        </button>
       ) : null}
       {showMerged
         ? merged.map((pullRequest) => (
-            <PullRequestLink key={pullRequest.url} pullRequest={pullRequest} />
+            <div key={pullRequest.url} className="pl-7">
+              <PullRequestLink pullRequest={pullRequest} />
+            </div>
           ))
         : null}
     </>
@@ -655,6 +531,7 @@ function PullRequestLink({
   const { number, title, url, state, draft } = pullRequest;
   const { Icon, label, color } =
     pullRequestStates[state === "open" && draft ? "draft" : state];
+  // Desktop opens verified PRs through its native link handler.
   return (
     <a
       href={url}
@@ -667,27 +544,10 @@ function PullRequestLink({
         <Icon size={16} />
       </span>
       <span className="min-w-0 flex-1 truncate">{title}</span>
-      <span className="shrink-0 text-xs tabular-nums text-zinc-400">#{number}</span>
-      <span className="sr-only">{label}</span>
+      <span className="sr-only">#{number} · {label}</span>
     </a>
   );
 }
-
-function SummaryLoading({ label }: { label: string }) {
-  return (
-    <span role="status">
-      <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />
-      <span className="sr-only">{label}</span>
-    </span>
-  );
-}
-
-const summaryRowClass =
-  "flex min-h-9 w-full min-w-0 items-center gap-2.5 px-2.5 py-1.5 text-left text-sm text-zinc-200";
-const summaryIconClass =
-  "grid size-5 shrink-0 place-items-center text-zinc-400";
-const summaryActionClass =
-  "rounded-lg transition-colors hover:bg-zinc-800/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500";
 
 function SummaryButton({
   icon,
@@ -722,7 +582,7 @@ function SummaryButton({
       </span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {detail ? (
-        <span className="shrink-0 text-xs tabular-nums text-zinc-400">{detail}</span>
+        <span className="shrink-0 text-sm tabular-nums text-neutral-400">{detail}</span>
       ) : null}
       {chevron ? (
         <ChevronDown

@@ -1,9 +1,9 @@
+import { PostgresProviderAuditLog } from "./PostgresProviderAuditLog.js";
+import { providerKeyConsentAudit } from "./provider-key-consent-audit.js";
 import { PostgresPreferenceStore } from "./PostgresPreferenceStore.js";
 import { PostgresCredentialDefaultFence } from "./PostgresCredentialDefaultFence.js";
-import { PostgresProviderAuditLog } from "./PostgresProviderAuditLog.js";
-import { DIRECT_API_KEY_CONNECTION_PREDICATE } from "./direct-api-key-connection.js";
+import { DIRECT_API_KEY_CONNECTION_PREDICATE, OPEN_CODE_GO_API_KEY_PREDICATE } from "./direct-api-key-connection.js";
 import {
-  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   CredentialAcquisitionSchema,
   CredentialSecretSchema,
   ProviderConnectionConfigSchema,
@@ -56,13 +56,8 @@ export class PostgresCredentialStore
   async reconnectCredential(
     input: SetCredentialInput,
     preferences: PreferenceStore,
-    cloudStorageConsent?: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+    consent: Parameters<CredentialStore["reconnectCredential"]>[2],
   ): Promise<ProviderCredentialRecord> {
-    if (
-      cloudStorageConsent !== undefined &&
-      cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT
-    )
-      throw new Error("Invalid Cloud credential storage consent");
     input = snapshotReconnectInput(input);
     this.authorize(input.userId);
     if (
@@ -113,6 +108,7 @@ export class PostgresCredentialStore
       { type: "api_key", apiKey: input.apiKey },
       prepared,
     );
+    const auditEvent = providerKeyConsentAudit(prepared, consent);
     prepared.keyFingerprint = await this.encryption.generateFingerprint(
       input.apiKey,
     );
@@ -158,16 +154,7 @@ export class PostgresCredentialStore
                   this.userId,
                   this.workspaceId,
                 ).bindCredentialSelection(selection, inserted.credentialId);
-              if (cloudStorageConsent !== undefined) {
-                const auditLog = new PostgresProviderAuditLog(client, this.userId, this.workspaceId);
-                await auditLog.appendAuditEvent({
-                  eventType: "connect",
-                  status: "success",
-                  providerId: inserted.providerId,
-                  credentialId: inserted.credentialId,
-                  metadataJson: JSON.stringify({ cloudStorageConsent }),
-                });
-              }
+              await new PostgresProviderAuditLog(client, this.userId, this.workspaceId).appendAuditEvent(auditEvent);
               return inserted;
             },
           );
@@ -537,21 +524,77 @@ export class PostgresCredentialStore
   /** The caller has already authorized the hosted workspace in this transaction.
    * A direct saved API key is an inventory entry, never a custody or readiness proof.
    */
-  static async listDirectApiKeyConnectionsWithin(client: SqlClient, userId: string, providerId: ProviderId) {
+  static async listDirectApiKeyConnectionsWithin(client: SqlClient, userId: string, providerId: ProviderId, workspaceId?: string) {
     const result = await client.query<{ connection_id: string; label: string }>(
       `SELECT id::text AS connection_id, LEFT(label, 160) AS label
        FROM provider_credentials
        WHERE user_id = $1 AND provider_id = $2
-         AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}
+         AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}${workspaceId === undefined ? "" : " AND workspace_id = $3"}
        ORDER BY created_at, id
        LIMIT 201`,
-      [userId, providerId],
+      workspaceId === undefined ? [userId, providerId] : [userId, providerId, workspaceId],
     );
     if (result.rows.length > 200) throw new Error("Saved harness connection limit exceeded");
     return result.rows.map(({ connection_id, label }) => ({
       connectionId: connection_id,
       label: label.trim().slice(0, 160) || "Saved API key",
     }));
+  }
+
+  /** The caller authorizes the workspace. Only keys originally saved there are
+   * offered for explicit reuse in OpenCode Go, regardless of Native preferences. */
+  static async listOpenCodeGoApiKeyConnectionsWithin(
+    client: SqlClient,
+    scope: { readonly userId: string; readonly workspaceId: string },
+  ): Promise<readonly { connectionId: string; label: string }[]> {
+    const result = await client.query<{ connection_id: string; label: string }>(
+      `SELECT id::text AS connection_id, LEFT(label, 160) AS label
+       FROM provider_credentials
+       WHERE user_id = $1 AND workspace_id = $2 AND ${OPEN_CODE_GO_API_KEY_PREDICATE}
+       ORDER BY created_at, id
+       LIMIT 201`,
+      [scope.userId, scope.workspaceId],
+    );
+    if (result.rows.length > 200) throw new Error("Saved harness connection limit exceeded");
+    return result.rows.map(({ connection_id, label }) => ({
+      connectionId: connection_id,
+      label: label.trim().slice(0, 160) || "OpenCode Go workspace key",
+    }));
+  }
+
+  static async readOpenCodeGoApiKeyReferenceWithin(
+    client: SqlClient,
+    scope: { readonly userId: string; readonly workspaceId: string },
+    connectionId: string,
+  ): Promise<{ acquisition: CredentialAcquisition; hasConnectionConfig: boolean } | null> {
+    if (!CredentialAcquisitionSchema.shape.connectionId.safeParse(connectionId).success)
+      return null;
+    const result = await client.query<{
+      connection_id: string;
+      auth_owner_generation: string;
+      token_material_version: string;
+      has_connection_config: boolean;
+    }>(
+      `SELECT id::text AS connection_id, auth_owner_generation::text AS auth_owner_generation,
+              token_material_version::text AS token_material_version,
+              connection_config_json IS NOT NULL AS has_connection_config
+       FROM provider_credentials
+       WHERE user_id = $1 AND workspace_id = $2 AND id = $3
+         AND ${OPEN_CODE_GO_API_KEY_PREDICATE}`,
+      [scope.userId, scope.workspaceId, connectionId],
+    );
+    const row = result.rows[0];
+    if (!row || row.connection_id !== connectionId) return null;
+    return {
+      acquisition: CredentialAcquisitionSchema.parse({
+        userId: scope.userId,
+        providerId: "opencode-go",
+        connectionId: row.connection_id,
+        ownerGeneration: Number(row.auth_owner_generation),
+        tokenMaterialVersion: Number(row.token_material_version),
+      }),
+      hasConnectionConfig: row.has_connection_config,
+    };
   }
 
   async listCredentialProviders(): Promise<ProviderId[]> {
