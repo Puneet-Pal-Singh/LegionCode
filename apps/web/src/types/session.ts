@@ -34,6 +34,9 @@ export interface AgentSession {
   /** Session display name */
   name: string;
 
+  /** Title source: "generated" for auto-titles, "user" for manual rename */
+  titleSource?: "generated" | "user";
+
   /** Repository this session is tied to, if one has been selected */
   repository: string | null;
 

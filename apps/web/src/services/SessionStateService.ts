@@ -35,6 +35,7 @@ type StoredAgentSession = Omit<AgentSession, "mode"> & {
 interface ServerSessionRecord {
   id: string;
   title: string;
+  titleSource?: "generated" | "user" | null;
   repository: string | null;
   activeRunId: string | null;
   mode: RunMode;
@@ -151,6 +152,7 @@ export class SessionStateService {
         sessionId: session.id,
         runId: session.activeRunId,
         title: session.name,
+        titleSource: session.titleSource ?? "generated",
         repository: session.repository,
         mode: session.mode,
       }),
@@ -555,6 +557,7 @@ function mapServerSession(session: ServerSessionRecord): AgentSession | null {
   return {
     id: session.id,
     name: session.title,
+    titleSource: session.titleSource ?? undefined,
     repository: session.repository,
     activeRunId: session.activeRunId,
     runIds: [session.activeRunId],

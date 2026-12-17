@@ -48,6 +48,7 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
       workspaceId: readNullableInput(input.workspaceId, existing?.workspaceId ?? null),
       taskId: task.id,
       title: input.title ?? existing?.title ?? task.title,
+      titleSource: input.titleSource !== undefined ? input.titleSource as "generated" | "user" | null : existing?.titleSource ?? null,
       repository: readNullableInput(input.repository, existing?.repository ?? null),
       activeRunId: readNullableInput(input.activeRunId, existing?.activeRunId ?? null),
       mode: input.mode ?? existing?.mode ?? "build",

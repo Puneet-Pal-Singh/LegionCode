@@ -36,6 +36,7 @@ interface TranscriptRow extends SqlRow {
   session_workspace_id?: string | null;
   session_task_id?: string;
   session_title?: string;
+  session_title_source?: string;
   repository?: string | null;
   active_run_id?: string | null;
   mode?: string;
@@ -165,6 +166,7 @@ async function ensureSessionWithClient(
   const workspaceProvided = input.workspaceId !== undefined;
   const taskIdProvided = input.taskId !== undefined && input.taskId !== null;
   const titleProvided = input.title !== undefined && input.title !== null;
+  const titleSourceProvided = input.titleSource !== undefined;
   const repositoryProvided = input.repository !== undefined;
   const activeRunIdProvided = input.activeRunId !== undefined;
   const result = await client.query<TranscriptRow>(UPSERT_SESSION_SQL, [
@@ -173,6 +175,7 @@ async function ensureSessionWithClient(
     input.workspaceId ?? null,
     task.id,
     input.title ?? task.title,
+    input.titleSource ?? null,
     input.repository ?? null,
     input.activeRunId ?? null,
     input.mode ?? "build",
@@ -180,6 +183,7 @@ async function ensureSessionWithClient(
     now,
     workspaceProvided,
     taskIdProvided,
+    titleSourceProvided,
     titleProvided,
     repositoryProvided,
     activeRunIdProvided,
@@ -396,6 +400,7 @@ function mapSessionRow(row: TranscriptRow): SessionRecord {
     workspaceId: row.session_workspace_id ?? null,
     taskId: requireString(row.session_task_id, "session_task_id"),
     title: requireString(row.session_title, "session_title"),
+    titleSource: validateTitleSource(row.session_title_source),
     repository: row.repository ?? null,
     activeRunId: row.active_run_id ?? null,
     mode: requireString(row.mode, "mode"),
@@ -434,6 +439,11 @@ function mapTaskStatus(status: string): TaskRecord["status"] {
     return status;
   }
   throw new Error(`Unsupported task status: ${status}`);
+}
+
+function validateTitleSource(source: string | undefined): "generated" | "user" | null {
+  if (source === "generated" || source === "user") return source;
+  return null;
 }
 
 function mapSessionStatus(status: string): SessionRecord["status"] {
@@ -545,6 +555,7 @@ const SESSION_COLUMNS = `
   workspace_id AS session_workspace_id,
   task_id AS session_task_id,
   title AS session_title,
+  title_source AS session_title_source,
   repository,
   active_run_id,
   mode,
@@ -595,6 +606,7 @@ const UPSERT_SESSION_SQL = `
     workspace_id,
     task_id,
     title,
+    title_source,
     repository,
     active_run_id,
     mode,
@@ -602,27 +614,31 @@ const UPSERT_SESSION_SQL = `
     created_at,
     updated_at
   )
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
   ON CONFLICT (id)
   DO UPDATE SET
     workspace_id = CASE
-      WHEN $11::boolean THEN EXCLUDED.workspace_id
+      WHEN $12::boolean THEN EXCLUDED.workspace_id
       ELSE sessions.workspace_id
     END,
     task_id = CASE
-      WHEN $12::boolean THEN EXCLUDED.task_id
+      WHEN $13::boolean THEN EXCLUDED.task_id
       ELSE sessions.task_id
     END,
+    title_source = CASE
+      WHEN $14::boolean THEN EXCLUDED.title_source
+      ELSE sessions.title_source
+    END,
     title = CASE
-      WHEN $13::boolean THEN EXCLUDED.title
+      WHEN $15::boolean THEN EXCLUDED.title
       ELSE sessions.title
     END,
     repository = CASE
-      WHEN $14::boolean THEN EXCLUDED.repository
+      WHEN $16::boolean THEN EXCLUDED.repository
       ELSE sessions.repository
     END,
     active_run_id = CASE
-      WHEN $15::boolean THEN EXCLUDED.active_run_id
+      WHEN $17::boolean THEN EXCLUDED.active_run_id
       ELSE sessions.active_run_id
     END,
     mode = EXCLUDED.mode,
@@ -729,6 +745,7 @@ const LIST_SESSIONS_SQL = `
     s.workspace_id AS session_workspace_id,
     s.task_id AS session_task_id,
     s.title AS session_title,
+    s.title_source AS session_title_source,
     s.repository,
     s.active_run_id,
     s.mode,

@@ -58,6 +58,7 @@ export const sessions = pgTable(
       .notNull()
       .references(() => tasks.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
+    titleSource: text("title_source"),
     repository: text("repository"),
     activeRunId: uuid("active_run_id"),
     mode: text("mode").notNull().default("build"),

@@ -50,12 +50,15 @@ export interface TaskRecord {
   archivedAt: string | null;
 }
 
+export type ChatTitleSource = "generated" | "user";
+
 export interface SessionRecord {
   id: string;
   userId: string;
   workspaceId: string | null;
   taskId: string;
   title: string;
+  titleSource: ChatTitleSource | null;
   repository: string | null;
   activeRunId: string | null;
   mode: string;
@@ -91,6 +94,7 @@ export interface EnsureTranscriptSessionInput {
   workspaceId?: string | null;
   taskId?: string | null;
   title?: string | null;
+  titleSource?: string | null;
   repository?: string | null;
   activeRunId?: string | null;
   mode?: string | null;

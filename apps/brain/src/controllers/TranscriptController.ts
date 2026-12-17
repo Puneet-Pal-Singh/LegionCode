@@ -19,6 +19,7 @@ const SessionCreateRequestSchema = z.object({
   runId: z.string().uuid().optional(),
   workspaceId: z.string().uuid().optional(),
   title: z.string().trim().min(1).max(160).optional(),
+  titleSource: z.enum(["generated", "user"]).optional(),
   repository: z.string().trim().min(1).max(240).optional(),
   mode: z.string().trim().min(1).max(64).optional(),
 });
@@ -69,6 +70,7 @@ export class TranscriptController {
           userId: auth.userId,
           workspaceId: body.workspaceId ?? null,
           title: body.title ?? "Untitled task",
+          titleSource: body.titleSource ?? null,
           repository: body.repository ?? null,
           activeRunId: body.runId ?? null,
           mode: body.mode ?? "build",

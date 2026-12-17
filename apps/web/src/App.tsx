@@ -28,6 +28,7 @@ import { useProviderStore } from "./hooks/useProviderStore";
 import { usePendingApprovalStateBySession } from "./hooks/usePendingApprovalStateBySession";
 import { resolveShellStartupState } from "./lib/startup-shell-state";
 import { getBrainHttpBase } from "./lib/platform-endpoints";
+import { generateChatTitle } from "./lib/chat-title";
 import { doesSessionContextMatchRepository } from "./lib/repository-context-match";
 import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { LockedShellCard } from "./components/startup/LockedShellCard";
@@ -1024,13 +1025,11 @@ function AppContent() {
                     showOnboardingHighlights={showOnboardingOverlay}
                     onRepoClick={handleOpenRepositoryPicker}
                     onStart={(config) => {
-                      const name =
-                        config.task.length > 20
-                          ? config.task.substring(0, 20) + "..."
-                          : config.task;
+                      const name = generateChatTitle(config.task);
 
                       updateSession(activeSessionId, {
                         name,
+                        titleSource: "generated",
                         status: "running",
                         mode: config.mode,
                       });
