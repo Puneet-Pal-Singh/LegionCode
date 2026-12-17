@@ -66,5 +66,5 @@ export function useDesktopRepositoryPicker({ active, account, canOpen, settings,
   };
 
   const pickerOpen = active && linked && intent?.phase === "picker" && intent.owner === owner;
-  return { pickerOwner: owner, pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings };
+  return { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings };
 }

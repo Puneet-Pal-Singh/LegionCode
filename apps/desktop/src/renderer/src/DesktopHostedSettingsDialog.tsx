@@ -41,15 +41,13 @@ export interface DesktopHostedSettingsDialogProps {
   readonly workspaceClient?: AppServerClient | null;
   readonly workspaceId?: string | null;
   readonly initialSection?: SettingsSection;
-  readonly initialProviderId?: string;
-  readonly onChooseProviderProject?: (id: string) => void;
   readonly onAddProject?: () => void;
   readonly onSessionsChanged?: () => void | Promise<void>;
 }
 
 /** Hosted commands and a metadata-only offer to copy a device key through native confirmation. */
 export function DesktopHostedSettingsDialog({ open, active, onClose, provider, hostedAccount,
-  client, workspaceClient = null, workspaceId = null, initialSection = "general", initialProviderId, onChooseProviderProject, onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
+  client, workspaceClient = null, workspaceId = null, initialSection = "general", onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
   const preferences = useComposerPreferences();
   const isOpen = open && active;
   const [container] = useState(() => document.createElement("div"));
@@ -121,8 +119,6 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     isOpen={isOpen}
     onClose={onClose}
     initialSection={initialSection}
-    initialProviderId={initialProviderId}
-    onChooseProviderProject={onChooseProviderProject}
     provider={provider}
     agentConnections={<div ref={mountAgents} />}
     generalScopeDescription="Provider connections and model visibility apply to this Cloud workspace on Web and Desktop. Device keys stay local unless you choose to copy one."

@@ -15,7 +15,7 @@ const families: Record<string, string> = {
 export function ProviderSettings({ provider, isVisible, onChooseProject, onAgents, onModels, onOpenCloud, selected, onSelect }: {
   provider: ProviderSettingsPort;
   isVisible: (id: string) => boolean;
-  onChooseProject?: (id: string) => void;
+  onChooseProject?: () => void;
   onAgents?: () => void;
   onOpenCloud?: () => void;
   onModels: (id: string) => void;
@@ -160,7 +160,7 @@ export function ProviderSettings({ provider, isVisible, onChooseProject, onAgent
             {families[entry.providerId] && !entry.displayName.includes(families[entry.providerId]!) && <span>{families[entry.providerId]}</span>}</div>
           {chooseProject ? <button type="button" className="lc-key-action"
             aria-label={"Choose project for " + entry.displayName}
-            onClick={() => chooseProject(entry.providerId)}>Choose project</button> :
+            onClick={chooseProject}>Choose project</button> :
           <button type="button" className="lc-key-action" aria-label={"Connect " + entry.displayName}
             disabled={browseOnly || pending}
             onClick={() => { reset(); onSelect(entry.providerId); }}>Connect</button>}

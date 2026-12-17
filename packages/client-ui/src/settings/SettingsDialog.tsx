@@ -17,8 +17,6 @@ export type { SettingsSection };
 export interface SharedSettingsDialogProps {
   isOpen: boolean;
   initialSection?: SettingsSection;
-  initialProviderId?: string;
-  onChooseProviderProject?: (id: string) => void;
   onClose: () => void;
   provider: ProviderSettingsPort;
   isProviderVisible?: (providerId: string) => boolean;
@@ -47,8 +45,6 @@ export function SharedSettingsDialog(props: SharedSettingsDialogProps) {
 
 function OpenSettings({
   initialSection = "general",
-  initialProviderId,
-  onChooseProviderProject,
   onClose,
   provider,
   isProviderVisible = () => true,
@@ -70,7 +66,7 @@ function OpenSettings({
 }: SharedSettingsDialogProps) {
   const account = useAppAccount();
   const [activeSection, setActiveSection] = useState(initialSection);
-  const [selected, setSelected] = useState<string | undefined>(initialProviderId);
+  const [selected, setSelected] = useState<string>();
   const [modelSource, setModelSource] = useState<string>();
 
   function handleSectionSelect(next: SettingsSection, source?: string) {
@@ -136,10 +132,9 @@ function OpenSettings({
         <SavedProviderAccess access={provider.savedProviderAccess} />
       </>}
       {section === "connect" && <ProviderSettings key={provider.credentialStorage} provider={provider}
-        onChooseProject={environment?.kind === "cloud" && chooseRepository ? id => {
+        onChooseProject={environment?.kind === "cloud" && chooseRepository ? () => {
           onClose();
-          if (onChooseProviderProject) onChooseProviderProject(id);
-          else chooseRepository();
+          chooseRepository();
         } : undefined}
         isVisible={isProviderVisible} selected={selected} onSelect={setSelected}
         onOpenCloud={environment?.kind === "local" && environment.openCloud
