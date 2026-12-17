@@ -457,6 +457,7 @@ export function createLocalNativeRuntime(
         acceptThreadInputAttempt: executor.acceptThreadInputAttempt.bind(executor),
         supportsImageInput: resolveImageInputSupport(modelSnapshot) === true,
         resolveApproval: executor.resolveApproval,
+        respondUserInput: executor.respondUserInput,
         async awaitResourceRelease(turnId) {
           if (!(await proveRelease(turnId))) return false;
           if (capability.artifactCapture === "omitted_read_only" && !heldCapability) {

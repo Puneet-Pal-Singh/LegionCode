@@ -32,6 +32,7 @@ import type {
   TurnId,
   LifecycleEvent,
   SubmitLifecycleApprovalRequest,
+  SubmitUserInputResponseRequest,
   ReplayLifecycleEventsRequest,
 } from "@repo/platform-protocol";
 import type {
@@ -49,6 +50,7 @@ import type { LocalThreadService } from "./local-threads.js";
 import type { LocalProviderService, ProviderSelection } from "./local-providers.js";
 import { AppServerOperationError } from "./server.js";
 import { LocalApprovalService } from "./local-approvals.js";
+import { UserInputResponses } from "./user-input-responses.js";
 import type { LocalTurnMediaPort, LocalTurnPreparedMedia } from "./local-turn-media.js";
 import { localTurnImageReferences } from "./local-turn-images.js";
 import { assertLocalTurnReasoningEffort, captureLocalTurnModel } from "./local-turn-model.js";
@@ -75,6 +77,7 @@ export type LocalTurnExecutor = {
   resolveApproval: ConstructorParameters<
     typeof LocalApprovalService
   >[0]["resolveApproval"];
+  respondUserInput(input: SubmitUserInputResponseRequest): Promise<void>;
 };
 export type LocalTurnServiceOptions = {
   persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "readThreadUserHistory">;
@@ -125,6 +128,7 @@ export type LocalTurnRuntime = NonNullable<LocalTurnServiceOptions["runtime"]>;
 export class LocalTurnService {
   private readonly resources: LocalTurnResources;
   private readonly approvals: LocalApprovalService;
+  private readonly userInputs = new UserInputResponses();
   private readonly interruption: LocalInterruptionService;
   private readonly titles: LocalThreadTitleGeneration;
   private shutdownPromise?: Promise<void>;
@@ -633,6 +637,25 @@ export class LocalTurnService {
     params: SubmitLifecycleApprovalRequest,
   ): Promise<LifecycleEvent> {
     return this.approvals.submitLifecycleApproval(params);
+  }
+
+  async submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent> {
+    const { run, runAttemptId } = await this.getTurn(params.turnId);
+    if (params.respondedBy !== null && params.respondedBy !== run.userId) {
+      throw new AppServerOperationError(403, "forbidden", "This question belongs to another user.");
+    }
+    const result = await this.userInputs.submit(
+      { ...params, respondedBy: run.userId },
+      { threadId: run.threadId, runAttemptId, producerId: run.workerId },
+      this.options.persistence.lifecycleEvents,
+      () => this.resources.getExecutor(params.turnId)?.respondUserInput,
+    );
+    if (!result.ok) {
+      const code = result.status === 400 ? "invalid_request" : result.status === 409 ? "conflict" : "server_unavailable";
+      throw new AppServerOperationError(result.status, code, result.message);
+    }
+    await this.getTurn(params.turnId);
+    return result.event;
   }
 
   private requireExecutor(turnId: TurnId): LocalTurnExecutor {
