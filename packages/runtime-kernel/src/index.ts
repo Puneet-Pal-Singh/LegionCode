@@ -22,6 +22,7 @@ export {
   type RuntimeHookAuditEventType,
   type RuntimeHookOrchestrationPort,
   type RuntimeHookTriggerInput,
+  type RuntimeHookObservation,
   type ToolAuthorizationPort,
   type WorkerProtocolPort,
 } from "./ports.js";
@@ -42,6 +43,7 @@ export {
   type AcceptedThreadInput,
   type AppliedThreadInput,
   type ApprovalResolution,
+  type WorkerToolApproval,
   type ProviderCallInput,
   type ProviderStep,
   type RuntimeContext,
@@ -55,3 +57,11 @@ export {
 export type { DelegatedHarnessPort, HarnessObservationCommitPort, HarnessObservationRecovery } from "./harness/DelegatedHarnessPort.js";
 export { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from "./harness/DelegatedTurnCoordinator.js";
 export { HarnessObservationIngestor } from "./harness/HarnessObservationIngestor.js";
+
+export type { HookDefinition } from "@repo/hook-protocol";
+export { createHookObserverExecutor } from "./hooks/TrustedDeclarativeHookExecutor.js";
+export { HookRegistry } from "./hooks/HookRegistry.js";
+export { RuntimeHookDispatcher } from "./hooks/RuntimeHookDispatcher.js";
+export type {
+  HookExecutorPort, HookExecutionInput, HookExecutionCleanupInput,
+} from "./hooks/HookRuntimePorts.js";

@@ -20,6 +20,7 @@ export const PACKAGE_DEPENDENCY_POLICY = {
   "@repo/platform-protocol": [],
   "@repo/runtime-kernel": [
     "@repo/event-store",
+    "@repo/hook-protocol",
     "@repo/platform-protocol",
     "@repo/workspace-core",
     "@repo/worker-protocol",

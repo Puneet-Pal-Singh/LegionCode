@@ -133,10 +133,10 @@ export class MemoryWorkspaceRepository implements WorkspaceRepository {
     return this.buildBootstrapRecord(selection);
   }
 
-  async listWorkspaces(userId: string): Promise<WorkspaceListItem[]> {
+  async listWorkspaces(userId: string, workspaceId?: string): Promise<WorkspaceListItem[]> {
     const selection = this.selectionsByUserId.get(userId);
     return Array.from(this.workspacesByKey.values())
-      .filter((workspace) => workspace.userId === userId)
+      .filter((workspace) => workspace.userId === userId && (workspaceId === undefined || workspace.id === workspaceId))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
       .map((workspace) => ({
         workspace: publicWorkspace(workspace),

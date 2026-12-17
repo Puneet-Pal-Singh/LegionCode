@@ -1,3 +1,4 @@
+import { LiveHookSession } from "./hooks/LiveHookSession.js";
 import { HarnessCommitAckSchema, type HarnessCommitAck, type HarnessObservation } from "@repo/worker-protocol";
 import { createStableEventFingerprint } from "@repo/event-store/fingerprint";
 import type { HarnessObservationCommitPort } from "./harness/DelegatedHarnessPort.js";
@@ -12,6 +13,7 @@ import {
   type JsonRecord,
   type ProtocolError,
   type ResumeWorkspaceUnavailableReason,
+  type Run,
   type RunAttemptId,
   type ThreadId,
   type ToolCallId,
@@ -75,7 +77,7 @@ export interface RuntimeLifecycleCoordinatorOptions extends LifecycleIdentity {
   readonly revisionOfTurnId?: TurnId;
   readonly continuationOfTurnId?: TurnId;
   readonly originalPromptId?: string;
-  readonly executionCapability?: "repository" | "conversation";
+  readonly executionCapability?: Run["executionCapability"];
 }
 
 interface EventFields {
@@ -131,6 +133,8 @@ export class RuntimeLifecycleCoordinator {
   private readonly acceptedInputSequences = new Map<string, number>();
   private readonly appliedInputs = new Map<string, { acceptedSequence: number; modelStep: number; contextRevision: number; sequence: number }>();
   private sequence: number;
+  private liveHooks?: LiveHookSession;
+  private settlingHooks = false;
   private operationQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: RuntimeLifecycleCoordinatorOptions) {
@@ -731,7 +735,7 @@ export class RuntimeLifecycleCoordinator {
 
   /** Terminal append is the linearization point. An ambiguous append keeps this
    * outcome frozen for durable recovery rather than attempting a conflicting one. */
-  get isTerminalDecided(): boolean { return this.isTerminal || this.terminalOutcome !== null; }
+  get isTerminalDecided(): boolean { return this.isTerminal || this.settlingHooks || this.terminalOutcome !== null; }
 
   get terminalStatus(): "completed" | "interrupted" | "failed" | null {
     return this.status === "completed" || this.status === "interrupted" || this.status === "failed" ? this.status : null;
@@ -825,14 +829,7 @@ export class RuntimeLifecycleCoordinator {
   async appendAssistantCommentary(itemId: ItemId, text: string): Promise<void> {
     if (!text.trim()) return;
     await this.enqueue(async () => {
-      await this.startItem(itemId, "commentary", {});
-      for (const delta of splitLifecycleOutput(text)) {
-        await this.emit({
-          type: "assistant_message.delta",
-          itemId,
-          payload: { phase: "commentary", delta },
-        });
-      }
+      await this.publishAssistantText(itemId, text, "commentary");
       await this.settleItem(itemId, "completed", { result: {} });
     });
   }
@@ -936,6 +933,24 @@ export class RuntimeLifecycleCoordinator {
     );
   }
 
+  async attachHooks(
+    port: ConstructorParameters<typeof LiveHookSession>[0],
+    scope: ConstructorParameters<typeof LiveHookSession>[1],
+    start: ConstructorParameters<typeof LiveHookSession>[3],
+  ): Promise<void> {
+    await this.enqueue(async () => {
+      if (this.liveHooks || !this.accepted || this.isTerminalDecided ||
+          scope.turn.id !== this.options.turnId || scope.runAttemptId !== this.options.runAttemptId)
+        throw new Error("Hooks require a new live attempt");
+      // Already in the lifecycle queue. Re-enqueueing an audit here would deadlock.
+      const session = new LiveHookSession(port, scope, {
+        appendHookAudit: (type, payload) => this.emitHookAudit(type, payload),
+      }, start);
+      this.liveHooks = session;
+      await session.begin();
+    });
+  }
+
   /**
    * Appends a sanitized hook invocation through the same serialized sequence
    * owner as every other runtime event. Hook execution and outcome application
@@ -945,15 +960,12 @@ export class RuntimeLifecycleCoordinator {
     eventType: RuntimeHookAuditEventType,
     payload: JsonRecord,
   ): Promise<void> {
-    await this.enqueue(async () => {
-      if (!RUNTIME_HOOK_AUDIT_EVENT_TYPES.has(eventType)) {
-        throw new Error("Unsupported runtime hook audit event type.");
-      }
-      await this.emit({
-        type: eventType,
-        payload: JsonRecordSchema.parse(payload),
-      });
-    });
+    await this.enqueue(() => this.emitHookAudit(eventType, payload));
+  }
+
+  private async emitHookAudit(type: RuntimeHookAuditEventType, payload: JsonRecord): Promise<void> {
+    if (!RUNTIME_HOOK_AUDIT_EVENT_TYPES.has(type)) throw new Error("Unsupported runtime hook audit event type.");
+    await this.emit({ type, payload: JsonRecordSchema.parse(payload) });
   }
 
   async createTurnArtifact(artifact: unknown): Promise<void> {
@@ -1193,11 +1205,18 @@ export class RuntimeLifecycleCoordinator {
     readonly itemId: ItemId;
     readonly requestId: string;
     readonly reason: "native_rejected" | "native_cancelled";
-  }): Promise<void> {
+  }, preserveSettled = false): Promise<void> {
     await this.enqueue(async () => {
+      const itemStatus = this.itemStatuses[input.itemId];
       if (input.requestType === "approval") {
         const approvalId = input.requestId as ApprovalId;
-        if (this.approvalItems[approvalId] !== input.itemId || this.approvalStatuses[approvalId] !== "pending")
+        const matches = this.approvalItems[approvalId] === input.itemId;
+        const status = this.approvalStatuses[approvalId];
+        if (
+          preserveSettled && matches && status && status !== "pending" &&
+          itemStatus === (status === "approved" ? "completed" : "declined")
+        ) return;
+        if (!matches || status !== "pending" || itemStatus !== "active")
           throw new LifecycleTransitionError("item", "inactive", "cancelled", "Native withdrawal does not match a pending approval");
         await this.emit({ type: "approval.decided", itemId: input.itemId, approvalId,
           payload: { status: "cancelled", decidedBy: null, reason: "Native request withdrawn" } });
@@ -1205,7 +1224,14 @@ export class RuntimeLifecycleCoordinator {
         await this.settleItem(input.itemId, "declined", { reason: "Native request withdrawn" });
         await this.changeBlocking(this.selectPendingBlocking());
       } else {
-        if (this.userInputItems[input.requestId] !== input.itemId || this.userInputStatuses[input.requestId] !== "pending" || this.itemStatuses[input.itemId] !== "active")
+        const matches = this.userInputItems[input.requestId] === input.itemId;
+        const status = this.userInputStatuses[input.requestId];
+        if (
+          preserveSettled && matches &&
+          ((status === "responded" && itemStatus === "completed") ||
+            (status === "cancelled" && (itemStatus === "interrupted" || itemStatus === "failed")))
+        ) return;
+        if (!matches || status !== "pending" || itemStatus !== "active")
           throw new LifecycleTransitionError("item", "inactive", "cancelled", "Native withdrawal does not match a pending question");
         await this.emit({ type: "request.resolved", itemId: input.itemId, requestId: input.requestId,
           payload: { status: "cancelled", reason: input.reason } });
@@ -1229,8 +1255,25 @@ export class RuntimeLifecycleCoordinator {
     });
   }
 
-  async complete(output: string, itemId: ItemId, canComplete: () => boolean = () => true): Promise<void> {
-    await this.enqueue(async () => this.completeNow(output, itemId, canComplete));
+  async complete(
+    output: string,
+    itemId: ItemId,
+    canComplete: () => boolean = () => true,
+    beforeSettlement?: () => Promise<void>,
+  ): Promise<void> {
+    if (beforeSettlement) {
+      // Leave the answer active while the workspace settles. Snapshot events
+      // and Stop need this same queue, so never hold it across that work.
+      await this.enqueue(() => this.publishAnswer(output, itemId, canComplete));
+      await beforeSettlement();
+    }
+    await this.enqueue(async () => {
+      if (!beforeSettlement) await this.publishAnswer(output, itemId, canComplete);
+      this.assertCompletionAllowed(canComplete);
+      await this.settleItem(itemId, "completed", { result: { output } });
+      this.assertCompletionAllowed(canComplete);
+      await this.settleTurn({ status: "completed" }, output);
+    });
   }
 
   async acceptThreadInput(input: {
@@ -1310,19 +1353,25 @@ export class RuntimeLifecycleCoordinator {
     return appliedSequence;
   }
 
-  private async completeNow(output: string, itemId: ItemId, canComplete: () => boolean): Promise<void> {
+  private async publishAnswer(output: string, itemId: ItemId, canComplete: () => boolean): Promise<void> {
     this.assertCompletionAllowed(canComplete);
-    await this.startItem(itemId, "assistant_message", {});
-    for (const delta of splitLifecycleOutput(output)) {
-      await this.emit({
-        type: "assistant_message.delta",
-        itemId,
-        payload: { phase: "final_answer", delta },
-      });
-    }
-    await this.settleItem(itemId, "completed", { result: { output } });
-    this.assertCompletionAllowed(canComplete);
-    await this.settleTurn({ status: "completed" });
+    await this.publishAssistantText(itemId, output, "final_answer");
+  }
+
+  private async publishAssistantText(
+    itemId: ItemId,
+    output: string,
+    phase: "commentary" | "final_answer",
+  ): Promise<void> {
+    const kind = phase === "commentary" ? "commentary" : "assistant_message";
+    const chunks = splitLifecycleOutput(output);
+    // The first committed page should already contain displayable text.
+    // Keep later chunks bounded independently for long answers.
+    const message = (delta: string): EventFields => ({
+      type: "assistant_message.delta", itemId, payload: { phase, delta },
+    });
+    await this.startItem(itemId, kind, {}, message(chunks[0]!));
+    for (let i = 1; i < chunks.length; i++) await this.emit(message(chunks[i]!));
   }
 
   private assertCompletionAllowed(canComplete: () => boolean): void {
@@ -1359,6 +1408,7 @@ export class RuntimeLifecycleCoordinator {
     itemId: ItemId,
     kind: ItemKind,
     payload: JsonRecord,
+    firstDelta?: EventFields,
   ): Promise<void> {
     const current = this.itemStatuses[itemId];
     if (current !== undefined) {
@@ -1371,7 +1421,7 @@ export class RuntimeLifecycleCoordinator {
       type: "item.started",
       itemId,
       payload: { ...payload, kind },
-    });
+    }, firstDelta);
     this.itemStatuses[itemId] = next;
   }
 
@@ -1446,9 +1496,19 @@ export class RuntimeLifecycleCoordinator {
     }
   }
 
-  private async settleTurn(outcome: TurnTerminalOutcome): Promise<void> {
+  private async settleTurn(outcome: TurnTerminalOutcome, output = ""): Promise<void> {
     if (this.isTerminal) {
       return;
+    }
+    if (this.liveHooks) {
+      const hooks = this.liveHooks;
+      this.liveHooks = undefined;
+      this.settlingHooks = true;
+      try {
+        await hooks.stop(outcome.status, output);
+      } finally {
+        this.settlingHooks = false;
+      }
     }
     const proposed = this.terminalBatch(outcome);
     this.terminalOutcome = outcome.status;
@@ -1620,16 +1680,23 @@ export class RuntimeLifecycleCoordinator {
     return itemId;
   }
 
-  private async emit(fields: EventFields): Promise<void> {
+  private async emit(fields: EventFields, firstDelta?: EventFields): Promise<void> {
     if (this.terminalOutcome !== null && !this.isTerminal) {
       throw new LifecycleTransitionError(
         "turn", this.status, fields.type, "terminal settlement is pending canonical reconciliation",
       );
     }
     assertTurnAcceptsLifecycleEvent(this.status, fields.type);
-    const event = this.createEvent(fields, 1);
-    await this.options.sink.appendBatch([event]);
-    this.sequence = event.sequence;
+    const events = [this.createEvent(fields, 1)];
+    if (firstDelta) {
+      assertTurnAcceptsLifecycleEvent(this.status, firstDelta.type);
+      events.push(this.createEvent(firstDelta, 2));
+    }
+    await this.options.sink.appendBatch(events);
+    this.sequence = events[events.length - 1]!.sequence;
+    if (this.liveHooks) {
+      for (const event of events) await this.liveHooks.committed(event);
+    }
   }
 
   private async enqueue(operation: () => Promise<void>): Promise<void> {

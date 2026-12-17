@@ -2,12 +2,13 @@ import {
   BYOKConnectResponseSchema,
   BYOKDisconnectResponseSchema,
   BYOKValidateResponseSchema,
+  type BYOKConnectResponse,
   type BYOKValidateResponse,
   type BYOKCredentialConnectRequest,
   type BYOKCredentialUpdateRequest,
   type BYOKCredentialValidateRequest,
 } from "@repo/shared-types";
-import { NotFoundError, ValidationError } from "../../domain/errors";
+import { NotFoundError, ProviderError, ValidationError } from "../../domain/errors";
 import { resolveBrainProviderProductPolicy } from "../../lib/provider-product-policy";
 import { readProxyResponseJson } from "./ProviderRuntimeProxy";
 import type { Env } from "../../types/ai";
@@ -36,17 +37,23 @@ export async function loadConnectedCredentials(
   correlationId: string,
   policy: ProviderProductPolicy,
 ): Promise<BYOKCredential[]> {
-  const runtime = await fetchRuntimeConnections(req, env, scope, correlationId);
-  const metadata = await loadWorkspaceByokMetadata(
-    req,
-    env,
-    scope,
-    correlationId,
-  );
+  const [runtime, metadata] = await Promise.all([
+    fetchRuntimeConnections(req, env, scope, correlationId),
+    loadWorkspaceByokMetadata(req, env, scope, correlationId),
+  ]);
+  return projectConnectedCredentials(runtime.connections, metadata, scope, policy);
+}
+
+export function projectConnectedCredentials(
+  connections: readonly ProviderConnection[],
+  metadata: WorkspaceByokMetadata,
+  scope: AuthorizedProviderScope,
+  policy: ProviderProductPolicy,
+): BYOKCredential[] {
   const now = new Date().toISOString();
   const credentials: BYOKCredential[] = [];
 
-  for (const connection of runtime.connections) {
+  for (const connection of connections) {
     if (connection.status !== "connected") {
       continue;
     }
@@ -270,6 +277,7 @@ export async function connectProviderCredential(
       body: {
         providerId: request.providerId,
         apiKey: request.secret,
+        cloudStorageConsent: request.cloudStorageConsent,
         config: request.config,
       },
     },
@@ -277,11 +285,20 @@ export async function connectProviderCredential(
     correlationId,
   );
 
-  await readProxyResponseJson(
+  const result = await readProxyResponseJson<BYOKConnectResponse>(
     response,
     BYOKConnectResponseSchema,
     correlationId,
   );
+  if (result.status === "failed") {
+    throw new ProviderError(
+      "Could not confirm that the provider key was saved. Check the current connection before retrying.",
+      "INTERNAL_ERROR",
+      502,
+      false,
+      correlationId,
+    );
+  }
   await configureDefaultPreferenceWhenAvailable(
     req,
     env,

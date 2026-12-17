@@ -1,6 +1,7 @@
 import type { Message } from "@ai-sdk/react";
 import type { ArtifactOpenHandler } from "./artifactOpen.js";
-import { useState } from "react";
+import { useDevicePreference } from "../settings/devicePreferences.js";
+import { memo, useState } from "react";
 import { cn } from "../classnames.js";
 import { MessageContent } from "./chat-message/MessageContent.js";
 import { MessageActions } from "./chat-message/MessageActions.js";
@@ -29,7 +30,7 @@ export interface ChatMessageProps {
   historyStatus?: "revised" | "edited";
 }
 
-export function ChatMessage({
+export const ChatMessage = memo(function ChatMessage({
   message,
   metadata,
   onArtifactOpen,
@@ -41,9 +42,11 @@ export function ChatMessage({
   loadArtifactContent,
   historyStatus,
 }: ChatMessageProps) {
+  const showChangedFiles = useDevicePreference("showChangedFiles");
+  const spellcheck = useDevicePreference("spellcheck");
   const isUser = message.role === "user";
   const [isEditing, setIsEditing] = useState(false);
-  const [editedContent, setEditedContent] = useState(message.content);
+  const [editedContent, setEditedContent] = useState("");
   const displayContent = useMessageDisplayContent(
     message,
     isUser,
@@ -65,8 +68,8 @@ export function ChatMessage({
       <div
         className={cn(
           isUser
-            ? "flex w-fit max-w-[92%] flex-col items-end sm:max-w-[68%]"
-            : "max-w-4xl flex-1",
+            ? "flex min-w-0 w-fit max-w-[92%] flex-col items-end sm:max-w-[62%]"
+            : "lc-chat-width min-w-0 flex-1",
         )}
       >
         {historyStatus ? (
@@ -82,6 +85,7 @@ export function ChatMessage({
               <ChatImageGallery images={imagePreviews} />
             ) : null}
             <textarea
+              spellCheck={spellcheck}
               value={editedContent}
               onChange={(event) => setEditedContent(event.target.value)}
               className="min-h-24 w-full rounded-2xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-100 outline-none focus:border-zinc-400"
@@ -91,7 +95,7 @@ export function ChatMessage({
               <button
                 type="button"
                 onClick={() => {
-                  setEditedContent(message.content);
+                  setEditedContent("");
                   setIsEditing(false);
                 }}
                 className="rounded-md px-2.5 py-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
@@ -127,6 +131,7 @@ export function ChatMessage({
           <MessageArtifacts message={message} onArtifactOpen={onArtifactOpen} loadArtifactContent={loadArtifactContent} />
         )}
         {!isUser &&
+          showChangedFiles &&
           changedFilesSummary &&
           changedFilesSummary.files.length > 0 && (
             <ChangedFilesCard
@@ -140,14 +145,20 @@ export function ChatMessage({
           metadata={metadata}
           isUser={isUser}
           hookAudits={hookAudits}
-          onEdit={onEdit ? () => setIsEditing(true) : undefined}
+          onEdit={onEdit ? () => {
+            // Optimistic messages contain typed parts and saved messages can
+            // include storage markers. Only the caption belongs in a revision.
+            setEditedContent(imagePreviews.length || typeof message.content !== "string"
+              ? visibleContent : message.content);
+            setIsEditing(true);
+          } : undefined}
         />
       </div>
     </div>
   );
-}
+});
 
-function readMessageImagePreviews(
+export function readMessageImagePreviews(
   message: Message,
   resolveHydratedImageSource?: (source: string) => string | undefined,
 ): ChatImagePreview[] {
@@ -180,15 +191,19 @@ function readMessageImagePreviews(
             byteSize:
               typeof record.byteSize === "number" ? record.byteSize : undefined,
             src,
+            sourceId: typeof record.src === "string" && resolveHydratedImageSource ? record.src : undefined,
           },
         ];
       })
     : [];
   const parts = Array.isArray(message.content) ? message.content : [];
-  const typedImageParts = parts.flatMap((value, index) => {
+  let imageIndex = 0;
+  const typedImageParts = parts.flatMap((value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return [];
     const record = value as Record<string, unknown>;
-    if (record.type !== "image" || typeof record.image !== "string") return [];
+    if (record.type !== "image") return [];
+    const index = imageIndex++;
+    if (typeof record.image !== "string") return [];
     const mediaType =
       typeof record.mimeType === "string"
         ? record.mimeType

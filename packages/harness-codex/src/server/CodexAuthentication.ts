@@ -69,7 +69,11 @@ export class CodexAuthentication {
     keyLease: CodexSelectedApiKeyLease | null,
   ) {
     if (
+      modelProvider !== "openai" ||
       [
+        "OPENAI_BASE_URL",
+        "OPENAI_ORGANIZATION",
+        "OPENAI_PROJECT",
         "OPENAI_API_KEY",
         "CODEX_API_KEY",
         "AZURE_OPENAI_API_KEY",
@@ -82,7 +86,6 @@ export class CodexAuthentication {
         keyLease?.reference,
       );
       if (
-        modelProvider !== "openai" ||
         !keyLease ||
         !reference.success ||
         reference.data.providerId !== "openai" ||
@@ -92,10 +95,7 @@ export class CodexAuthentication {
         keyLease.connectionConfigFingerprint !==
           directConfigurationFingerprint ||
         typeof keyLease.assertCurrent !== "function" ||
-        typeof keyLease.withKey !== "function" ||
-        ["OPENAI_BASE_URL", "OPENAI_ORGANIZATION", "OPENAI_PROJECT"].some(
-          (name) => environment[name] !== undefined,
-        )
+        typeof keyLease.withKey !== "function"
       )
         throw new Error("Codex selected API-key binding unavailable");
     }
@@ -113,7 +113,16 @@ export class CodexAuthentication {
   }
 
   launchArgs(): readonly string[] {
-    if (this.billingSource === "subscription") return ["app-server"];
+    // The process provider used by account/read must match the thread provider.
+    // The empty override restores Codex's built-in ChatGPT backend selection.
+    if (this.billingSource === "subscription")
+      return [
+        "app-server",
+        "-c",
+        'model_provider="openai"',
+        "-c",
+        'openai_base_url=""',
+      ];
     // 0.167 app-server deliberately disables ambient CODEX_API_KEY auth.
     // Its supported API-key login stores only in this process, never auth.json.
     // All overrides are non-secret and precede initialize/account/model startup.

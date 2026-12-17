@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { z } from "zod";
 import { isAbsolute } from "node:path";
 import {
@@ -11,7 +12,9 @@ import {
   HarnessSessionSchema,
   HarnessControlCommandSchema,
   HarnessObservationPayloadSchema,
+  HarnessQuiescenceSchema,
   type HarnessObservationPayload,
+  type HarnessQuiescence,
 } from "@repo/worker-protocol";
 import { codexRuntime, codexRuntimePin } from "./runtime.js";
 import {
@@ -95,6 +98,9 @@ export class CodexDriver implements HarnessDriver {
   async open(input: CodexOpen): Promise<HarnessLiveSession> {
     const { command, host, signal, observe } = input;
     const { selection } = command;
+    const settleProtectedProcess = host.settleProtectedProcess?.bind(host);
+    if (!settleProtectedProcess)
+      throw new Error("Codex protected settlement authority unavailable");
     const assertHostDispatch = () => {
       if (host.mutationsFenced)
         throw new Error("Codex host has fenced native writes");
@@ -178,12 +184,14 @@ export class CodexDriver implements HarnessDriver {
       omitEnvironment: ["OPENAI_API_KEY"],
     });
     let stopped = false;
-    let interruptRequested = false;
+    const stopRequest = new AbortController();
     let externalTurnId: string | null = null;
     let startIssued = false;
-    let terminal = false;
+    let terminal: "completed" | "interrupted" | "failed" | null = null;
     let terminalPayloadFingerprint: string | null = null;
-    let accountVerified = false;
+    let fenceAccountUpdates = selection.billingSource === "api_key";
+    let initialSubscriptionRead = false;
+    let subscriptionReadInvalidated = false;
     let finalOutput = "";
     let executing = false;
     let pendingBytes = 0;
@@ -212,9 +220,11 @@ export class CodexDriver implements HarnessDriver {
       string,
       ReturnType<typeof codexPermission>
     >();
+    const processLifetime = new AbortController();
     const fail = () => {
       if (stopped) return;
       stopped = true;
+      processLifetime.abort();
       authentication.cancel();
       pendingReplies.clear();
       pendingQuestions.clear();
@@ -226,11 +236,11 @@ export class CodexDriver implements HarnessDriver {
         .catch(() => undefined);
     };
     const authorizeEffect = async (effectSignal: AbortSignal = signal) => {
-      const combined = AbortSignal.any([signal, effectSignal]);
+      const combined = AbortSignal.any([signal, effectSignal, stopRequest.signal]);
       const assertOpen = () => {
         if (
           stopped ||
-          interruptRequested ||
+          stopRequest.signal.aborted ||
           host.mutationsFenced ||
           combined.aborted
         )
@@ -249,7 +259,7 @@ export class CodexDriver implements HarnessDriver {
           }
         };
       } catch {
-        if (!interruptRequested && !host.mutationsFenced) fail();
+        if (!stopRequest.signal.aborted && !host.mutationsFenced) fail();
         throw new Error("Codex selected custody unavailable");
       }
     };
@@ -308,8 +318,19 @@ export class CodexDriver implements HarnessDriver {
         return;
       }
       if (
+        method === "account/updated" &&
+        initialSubscriptionRead &&
+        !subscriptionReadInvalidated &&
+        z.object({ authMode: z.literal("chatgpt") }).safeParse(raw).success
+      ) {
+        // Codex can publish its initial workspace routing while the first
+        // account read is in flight. The notification carries no identity.
+        subscriptionReadInvalidated = true;
+        return;
+      }
+      if (
         method === "model/rerouted" ||
-        (accountVerified &&
+        (fenceAccountUpdates &&
           (method === "account/updated" ||
             method === "account/gatewayOAuth/changed"))
       ) {
@@ -442,7 +463,7 @@ export class CodexDriver implements HarnessDriver {
           // A failed/ambiguous canonical commit never installs a successful
           // deduplication receipt and is never retried by this driver.
           terminalPayloadFingerprint = fingerprint;
-          terminal = true;
+          terminal = status;
           pendingReplies.clear();
           pendingQuestions.clear();
           resolveDone();
@@ -541,16 +562,20 @@ export class CodexDriver implements HarnessDriver {
     });
     const native = new CodexNativeSession(transport);
     const accountReader = new CodexUsageReader(transport);
-    const verifyPayer = async () => {
-      await authentication.verify(accountReader);
-      accountVerified = true;
+    const verifyPayer = () => {
+      if (stopped || signal.aborted)
+        throw new Error("Codex account binding fenced");
+      // The transport can deliver an account update in the same stdout chunk
+      // as the read response, before the response promise resumes.
+      fenceAccountUpdates = true;
+      return authentication.verify(accountReader);
     };
     // Process exit can precede buffered stdout and its final queued terminal.
     // Only a natural frame-complete EOF followed by the ordered ACK drain may
     // decide that the terminal was absent. Neither exit nor local close proves it.
     let closureInspection: Promise<void> | undefined;
     function canDrainInputFailure(): boolean {
-      return !stopped && !signal.aborted && accountVerified && startIssued;
+      return !stopped && !signal.aborted && startIssued;
     }
     function inspectClosedOutput(): Promise<void> {
       if (!closureInspection) {
@@ -618,10 +643,15 @@ export class CodexDriver implements HarnessDriver {
       await child.ready;
       if (stopped) throw new Error("Codex opening interrupted");
       assertHostDispatch();
+      const awaitPipes = child.awaitOutputClosure?.bind(child);
+      if (!awaitPipes)
+        throw new Error("Codex protected output closure authority unavailable");
       const initialized = await initializeCodex(
         transport,
         "0.0.0",
-        this.options.experimentalQuestions === true,
+        // The pinned account/read workspace evidence is marked experimental.
+        this.options.experimentalQuestions === true ||
+          selection.billingSource === "subscription",
       );
       if (initialized.codexHome !== host.instanceDirectory)
         throw new Error("Codex instance home mismatch");
@@ -643,7 +673,13 @@ export class CodexDriver implements HarnessDriver {
         });
       }
       await authentication.establish(transport, await authorizeEffect());
-      await verifyPayer();
+      initialSubscriptionRead = selection.billingSource === "subscription";
+      try {
+        await verifyPayer();
+      } finally {
+        initialSubscriptionRead = false;
+      }
+      if (subscriptionReadInvalidated) await verifyPayer();
       if (stopped || signal.aborted)
         throw new Error("Codex account binding fenced");
       const common = {
@@ -679,6 +715,118 @@ export class CodexDriver implements HarnessDriver {
       if (stopped) throw new Error("Codex opening interrupted");
       const learnedSession = session;
       const fingerprint = JSON.stringify(command);
+      let settlement: Promise<HarnessQuiescence> | undefined;
+      let settled: HarnessQuiescence | undefined;
+      const unproven = (
+        reason: Extract<HarnessQuiescence, { status: "unknown" }>["reason"],
+      ): HarnessQuiescence => ({
+        status: "unknown",
+        session: learnedSession,
+        reason,
+      });
+      const beginSettlement = (): Promise<HarnessQuiescence> => {
+        if (stopped)
+          return Promise.resolve(unproven("observation_integrity_lost"));
+        if (settlement) return settlement;
+        if (!terminal || !externalTurnId)
+          return Promise.resolve(unproven("work_still_running"));
+
+        const interrupted = terminal === "interrupted";
+        const nativeTurnId = externalTurnId;
+        settlement = (async () => {
+          // Retain one physical closure job for the original attempt. An
+          // observation timeout cannot cancel or redispatch this job.
+          const closure = await settleProtectedProcess({
+            process: child,
+            session: learnedSession,
+            leaseId: command.leaseId,
+            nativeTurnId,
+            interrupted,
+            stopSignal: stopRequest.signal,
+            signal: processLifetime.signal,
+          });
+          if (
+            !closure ||
+            closure.session.runAttemptId !== learnedSession.runAttemptId ||
+            closure.session.instanceId !== learnedSession.instanceId ||
+            closure.session.externalSessionId !==
+              learnedSession.externalSessionId ||
+            closure.session.processGeneration !==
+              learnedSession.processGeneration ||
+            closure.leaseId !== command.leaseId ||
+            closure.nativeTurnId !== nativeTurnId ||
+            closure.interrupted !== interrupted
+          )
+            return unproven("work_still_running");
+
+          const deadline = performance.now() + 30_000;
+          const remaining = () =>
+            Math.max(0, Math.floor(deadline - performance.now()));
+          const [output, pipes] = await Promise.all([
+            transport.awaitOutputClosure({ timeoutMs: remaining() }),
+            awaitPipes({ timeoutMs: remaining() }),
+          ]);
+          if (
+            (output.kind === "unknown" && output.reason === "timeout") ||
+            (pipes.kind === "unknown" && pipes.reason === "timeout")
+          )
+            return unproven("timeout");
+          if (
+            output.kind !== "natural_eof" ||
+            pipes.kind !== "natural_eof" ||
+            pipes.processGeneration !== learnedSession.processGeneration
+          )
+            return unproven("observation_integrity_lost");
+          const drained = await drainClosedOutput(remaining());
+          if (stopped || signal.aborted)
+            return unproven("observation_integrity_lost");
+          if (!drained)
+            return unproven(remaining() ? "observation_integrity_lost" : "timeout");
+
+          const evidence = HarnessQuiescenceSchema.parse({
+            status: "quiescent",
+            session: learnedSession,
+            observedAt: closure.observedAt,
+            evidenceId: closure.evidenceId,
+            scope: "process_tree_and_background_work",
+            observationIntegrity: "complete",
+          });
+          // Persist the final observation on the same ordered path as native output.
+          try {
+            await emit({ kind: "quiescence", evidence });
+          } catch {
+            return unproven("observation_integrity_lost");
+          }
+          if (stopped || signal.aborted)
+            return unproven("observation_integrity_lost");
+          signal.removeEventListener("abort", fail);
+          host.fence();
+          transport.close();
+          settled = evidence;
+          return evidence;
+        })().catch(() => unproven("transport_lost"));
+        return settlement;
+      };
+      const requireSettlement = async (executionSignal: AbortSignal) => {
+        const cancellation = AbortSignal.any([
+          executionSignal,
+          processLifetime.signal,
+        ]);
+        cancellation.throwIfAborted();
+        const listener = new AbortController();
+        try {
+          const cancelled = once(cancellation, "abort", {
+            signal: listener.signal,
+          }).then(() => {
+            throw new Error("Codex settlement interrupted");
+          });
+          const evidence = await Promise.race([beginSettlement(), cancelled]);
+          if (evidence.status !== "quiescent")
+            throw new Error("Codex protected settlement unproven");
+        } finally {
+          listener.abort();
+        }
+      };
       return {
         session: learnedSession,
         execute: async (execution) => {
@@ -715,6 +863,7 @@ export class CodexDriver implements HarnessDriver {
             resolveTurn(externalTurnId);
             await done;
             await queue;
+            await requireSettlement(execution.signal);
           } catch (error) {
             fail();
             throw error;
@@ -740,6 +889,7 @@ export class CodexDriver implements HarnessDriver {
             if (!terminal) await native.read();
             await done;
             await queue;
+            await requireSettlement(observationSignal);
           } catch (error) {
             const inspection = inputFailureInspection(error);
             if (inspection) await inspection;
@@ -757,7 +907,7 @@ export class CodexDriver implements HarnessDriver {
               : control.session;
           if (
             stopped ||
-            (interruptRequested && control.kind !== "dispose") ||
+            (stopRequest.signal.aborted && control.kind !== "dispose") ||
             JSON.stringify(target) !== JSON.stringify(learnedSession)
           )
             throw new Error("Codex control fenced");
@@ -768,10 +918,16 @@ export class CodexDriver implements HarnessDriver {
               return { accepted: true };
             }
             if (control.kind === "interrupt") {
-              interruptRequested = true;
-              // Keep the observed request identities for ordered native withdrawals.
-              if (externalTurnId) await native.interrupt();
-              else fail();
+              if (settled) return { accepted: true };
+              stopRequest.abort();
+              if (!startIssued) {
+                fail();
+                return { accepted: true };
+              }
+              // The original start response alone binds the native Turn. Keep
+              // observing it while Stop fences further mutations.
+              await turnReady;
+              if (!stopped && !terminal) await native.interrupt();
               return { accepted: true };
             }
             if (control.kind === "steer") {
@@ -833,60 +989,20 @@ export class CodexDriver implements HarnessDriver {
             timeoutMs > 60_000
           )
             throw new Error("Invalid Codex cleanup duration");
-          if (!terminal && !stopped)
-            return {
-              status: "unknown",
-              session: learnedSession,
-              reason: "work_still_running",
-            };
-          signal.removeEventListener("abort", fail);
-          const deadline = performance.now() + timeoutMs;
-          const settlements = await host.terminateProcesses({
-            graceMs: Math.min(100, timeoutMs),
-            killWaitMs: Math.max(0, timeoutMs - 100),
-          });
-          const remaining = () =>
-            Math.max(0, Math.floor(deadline - performance.now()));
-          const [observationsClosed, pipes] = await Promise.all([
-            drainClosedOutput(remaining()),
-            child.awaitOutputClosure?.({ timeoutMs: remaining() }),
-          ]);
-          // Close only after the non-destructive EOF and ordered canonical ACK
-          // barrier. A missing receipt or destroyed/partial pipe remains lost.
-          transport.close();
-          if (
-            !observationsClosed ||
-            pipes?.kind !== "natural_eof" ||
-            pipes.processGeneration !== learnedSession.processGeneration
-          ) {
-            return {
-              status: "unknown",
-              session: learnedSession,
-              reason: "observation_integrity_lost",
-            };
+          if (stopped) return unproven("observation_integrity_lost");
+          if (settled) return settled;
+          if (!timeoutMs) return unproven("timeout");
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            return await Promise.race([
+              beginSettlement(),
+              new Promise<HarnessQuiescence>((resolve) => {
+                timer = setTimeout(() => resolve(unproven("timeout")), timeoutMs);
+              }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
           }
-          if (
-            !settlements.length ||
-            settlements.some(
-              (receipt) =>
-                receipt.kind !== "process_group_quiesced" ||
-                receipt.processGeneration !== learnedSession.processGeneration,
-            )
-          ) {
-            return {
-              status: "unknown",
-              session: learnedSession,
-              reason: "work_still_running",
-            };
-          }
-          // Natural output/ACK closure and group absence are separate evidence,
-          // not an attestation that descendants could not escape their scope.
-          // A real host confinement/quiescence authority is still required.
-          return {
-            status: "unknown",
-            session: learnedSession,
-            reason: "unsupported",
-          };
         },
       };
     } catch (error) {

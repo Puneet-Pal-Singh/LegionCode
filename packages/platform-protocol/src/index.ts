@@ -1,4 +1,10 @@
 export {
+  MAX_WEB_SEARCH_RESULTS,
+  WebSearchResultSchema,
+  WebSearchResultsSchema,
+  type WebSearchResult,
+} from "./web-search.js";
+export {
   LocalTurnConfigurationSchema,
   LocalTurnConfigurationOptionsSchema,
   LocalTurnMediaLimitsSchema,
@@ -116,7 +122,10 @@ export {
   HostedChatSubmissionResultSchema,
   type HostedChatSubmissionResult,
 } from "./chat-submission.js";
-export { ChatRunModeSchema, type ChatRunMode } from "./run-mode.js";
+export {
+  ChatRunModeSchema,
+  type ChatRunMode,
+} from "./run-mode.js";
 export {
   WORKFLOW_INTENTS,
   WORKFLOW_ENTRYPOINTS,
@@ -215,6 +224,8 @@ export {
   ThreadItemSchema,
   ThreadItemStatusSchema,
   ThreadItemTypeSchema,
+  ThreadActivityReviewSchema,
+  ThreadTerminalActivitySchema,
   ThreadSchema,
   ThreadStatusSchema,
   ThreadTitleSourceSchema,
@@ -234,6 +245,7 @@ export {
   type ThreadItemRole,
   type ThreadItemStatus,
   type ThreadItemType,
+  type ThreadTerminalActivity,
   type ThreadStatus,
   type ThreadTitleSource,
   type ThreadTitleStatus,
@@ -242,6 +254,7 @@ export {
   type TurnStatus,
 } from "./conversation.js";
 export {
+  isExecutionLimitCode,
   ProtocolErrorCodeSchema,
   ProtocolErrorSchema,
   toPublicProtocolError,
@@ -673,7 +686,16 @@ export {
   CommitTurnArtifactResponseSchema,
   type CommitTurnArtifactRequest,
   type CommitTurnArtifactResponse,
+  ReadTurnArtifactCommitRequestSchema,
+  ReadTurnArtifactCommitResponseSchema,
+  type ReadTurnArtifactCommitRequest,
+  type ReadTurnArtifactCommitResponse,
 } from "./git-artifact-operations.js";
+
+export {
+  ApprovalExecutionPresentationSchema,
+  type ApprovalExecutionPresentation,
+} from "./approval-presentation.js";
 
 export {
   UserInputQuestionSchema,

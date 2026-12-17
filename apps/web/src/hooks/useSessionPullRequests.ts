@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HostedSessionPullRequestsResponse } from "@legioncode/sdk";
 import type { AgentSession } from "./useSessionManager";
 import { getSessionPullRequests } from "../services/api/sessionMetadata";
@@ -8,6 +8,8 @@ const REQUEST_CONCURRENCY = 2;
 
 type PullRequestResult = HostedSessionPullRequestsResponse;
 type CachedResult = { key: string; fetchedAt: number; result: PullRequestResult };
+type AccountScope = { readonly accountId: string | null };
+type SessionPriority = { readonly scope: AccountScope; readonly sessionId: string | null };
 const MAX_CACHE_ENTRIES = 300;
 
 function resultKey(accountId: string, session: AgentSession): string {
@@ -20,25 +22,33 @@ export function useSessionPullRequests(
   visibleSessionIds: ReadonlySet<string>,
   accountId: string | null,
 ) {
-  const [prioritySessionId, setPrioritySessionId] = useState<string | null>(null);
-  const [refreshRequestVersion, setRefreshRequestVersion] = useState(0);
-  const [, setCacheRevision] = useState(0);
+  const accountScope = useMemo<AccountScope>(() => ({ accountId }), [accountId]);
+  const currentAccount = useRef<AccountScope | null>(null);
+  const [priority, setPriority] = useState<SessionPriority | null>(null);
+  const refreshRequest = useRef<SessionPriority | null>(null);
+  const [cacheRevision, setCacheRevision] = useState(0);
   const cacheRef = useRef(new Map<string, CachedResult>());
-  const visibleKey = Array.from(visibleSessionIds).sort().join("\0");
+  const visibleKey = useMemo(() => Array.from(visibleSessionIds).sort().join("\0"), [visibleSessionIds]);
   const sessionsById = useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions]);
 
   const saveResult = useCallback((sessionId: string, cached: CachedResult) => {
-    const sessionPrefix = `${accountId}\0${sessionId}\0`;
-    for (const key of cacheRef.current.keys()) {
-      if (key.startsWith(sessionPrefix)) cacheRef.current.delete(key);
-    }
-    cacheRef.current.set(cached.key, cached);
+    // Keep one generation per session, newest last for bounded eviction.
+    // Readers still check both account and update time in the stored key.
+    cacheRef.current.delete(sessionId);
+    cacheRef.current.set(sessionId, cached);
     while (cacheRef.current.size > MAX_CACHE_ENTRIES) {
       const oldestKey = cacheRef.current.keys().next().value;
       if (oldestKey === undefined) break;
       cacheRef.current.delete(oldestKey);
     }
-  }, [accountId]);
+  }, []);
+
+  useLayoutEffect(() => {
+    currentAccount.current = accountScope;
+    return () => {
+      currentAccount.current = null;
+    };
+  }, [accountScope]);
 
   useEffect(() => {
     cacheRef.current.clear();
@@ -46,10 +56,12 @@ export function useSessionPullRequests(
   }, [accountId]);
 
   useEffect(() => {
-    if (!accountId) return;
+    if (!accountId || currentAccount.current !== accountScope) return;
     const controller = new AbortController();
     let generationCurrent = true;
     const ids = visibleKey ? visibleKey.split("\0") : [];
+    const refresh = refreshRequest.current?.scope === accountScope ? refreshRequest.current : null;
+    const prioritySessionId = priority?.scope === accountScope ? priority.sessionId : null;
     const orderedIds = prioritySessionId && ids.includes(prioritySessionId)
       ? [prioritySessionId, ...ids.filter((id) => id !== prioritySessionId)]
       : ids;
@@ -58,31 +70,31 @@ export function useSessionPullRequests(
       const session = sessionsById.get(id);
       if (!session) return [];
       const key = resultKey(accountId, session);
-      const cached = cacheRef.current.get(key);
-      if (cached && now - cached.fetchedAt < CACHE_TTL_MS) return [];
-      return [{ id, key }];
+      const cached = cacheRef.current.get(id);
+      const requestedRefresh = refresh?.sessionId === id ? refresh : null;
+      if (!requestedRefresh && cached?.key === key && now - cached.fetchedAt < CACHE_TTL_MS) return [];
+      return [{ id, key, requestedRefresh }];
     });
     let nextIndex = 0;
     const worker = async (): Promise<void> => {
       while (generationCurrent && nextIndex < pending.length) {
         const entry = pending[nextIndex++];
         if (!entry) return;
+        let result: PullRequestResult;
         try {
-          const result = await getSessionPullRequests(entry.id, controller.signal);
-          if (!generationCurrent) return;
-          const cached = { key: entry.key, fetchedAt: Date.now(), result };
-          saveResult(entry.id, cached);
-          setCacheRevision((revision) => revision + 1);
+          result = await getSessionPullRequests(entry.id, controller.signal);
+          if (result.sessionId !== entry.id) throw new Error("Pull request response belongs to another session");
         } catch {
-          if (!generationCurrent || controller.signal.aborted) return;
-          const cached: CachedResult = {
-            key: entry.key,
-            fetchedAt: Date.now(),
-            result: { status: "unavailable", sessionId: entry.id },
-          };
-          saveResult(entry.id, cached);
-          setCacheRevision((revision) => revision + 1);
+          result = { status: "unavailable", sessionId: entry.id };
         }
+        if (!generationCurrent || controller.signal.aborted || currentAccount.current !== accountScope) return;
+        const currentRefresh = refreshRequest.current;
+        // A click supersedes an older fetch immediately, before its effect cleanup.
+        if (currentRefresh?.scope === accountScope && currentRefresh.sessionId === entry.id &&
+            currentRefresh !== entry.requestedRefresh) continue;
+        if (entry.requestedRefresh && currentRefresh === entry.requestedRefresh) refreshRequest.current = null;
+        saveResult(entry.id, { key: entry.key, fetchedAt: Date.now(), result });
+        setCacheRevision((revision) => revision + 1);
       }
     };
     void Promise.all(Array.from({ length: Math.min(REQUEST_CONCURRENCY, pending.length) }, () => worker()));
@@ -90,21 +102,29 @@ export function useSessionPullRequests(
       generationCurrent = false;
       controller.abort();
     };
-  }, [accountId, prioritySessionId, refreshRequestVersion, saveResult, sessionsById, visibleKey]);
+  }, [accountId, accountScope, priority, saveResult, sessionsById, visibleKey]);
 
   const prioritizeSession = useCallback((sessionId: string | null, refresh = false) => {
-    setPrioritySessionId(sessionId);
-    if (refresh) setRefreshRequestVersion((version) => version + 1);
-  }, []);
+    if (!accountScope.accountId || currentAccount.current !== accountScope) return;
+    const next = { scope: accountScope, sessionId };
+    if (refresh && sessionId) {
+      refreshRequest.current = next;
+      setPriority(next);
+      return;
+    }
+    setPriority((current) => current?.scope === accountScope && current.sessionId === sessionId ? current : next);
+  }, [accountScope]);
 
-  const pullRequestsBySessionId = new Map<string, PullRequestResult>();
-  for (const sessionId of visibleSessionIds) {
-    const session = sessionsById.get(sessionId);
-    if (!session || !accountId) continue;
-    const key = resultKey(accountId, session);
-    const cached = cacheRef.current.get(key);
-    if (cached?.key === key) pullRequestsBySessionId.set(sessionId, cached.result);
-  }
+  const pullRequestsBySessionId = useMemo(() => {
+    const results = new Map<string, PullRequestResult>();
+    if (!accountId) return results;
+    for (const sessionId of visibleSessionIds) {
+      const session = sessionsById.get(sessionId);
+      const cached = cacheRef.current.get(sessionId);
+      if (session && cached?.key === resultKey(accountId, session)) results.set(sessionId, cached.result);
+    }
+    return results;
+  }, [accountId, cacheRevision, sessionsById, visibleSessionIds]);
 
   return { pullRequestsBySessionId, prioritizeSession };
 }

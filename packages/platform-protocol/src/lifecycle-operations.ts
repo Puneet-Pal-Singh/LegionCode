@@ -58,6 +58,8 @@ export type ReadLifecycleEventChunkResponse = z.infer<typeof ReadLifecycleEventC
 export const ReplayLifecycleEventsRequestSchema = z.object({
   turnId: TurnIdSchema,
   afterSequence: EventSequenceSchema.nullable().optional(),
+  /** Hold only an empty live tail for a bounded server-side wait. */
+  waitForChange: z.literal(true).optional(),
   limit: z.number().int().min(1).max(MAX_LIFECYCLE_REPLAY_LIMIT).optional(),
   backend: LifecycleOperationBackendSchema.optional(),
 }).strict();
@@ -83,7 +85,7 @@ export interface ReplayLifecycleEventsResponse {
   readonly recovery?: NativeExecutionRecoveryProjection;
 }
 
-export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.omit({ limit: true, backend: true })
+export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.omit({ limit: true, backend: true, waitForChange: true })
   .extend({ replayLimit: z.number().int().min(1).max(MAX_LIFECYCLE_REPLAY_LIMIT).optional() })
   .strict();
 export type FollowLifecycleRequest = z.infer<typeof FollowLifecycleRequestSchema>;

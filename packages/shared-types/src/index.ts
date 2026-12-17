@@ -3,11 +3,22 @@ export { JsonValueSchema, type JsonPrimitive, type JsonValue } from "./json.js";
 
 export {
   CHAT_MEDIA_IMAGE_TYPES,
+  resolveImageInputSupport,
   ChatMediaImageTypeSchema,
   ChatImageAttachmentRefSchema,
   type ChatMediaImageType,
   type ChatImageAttachmentRef,
 } from "./chat-media.js";
+
+// Internal service binding contracts. The public SDK exposes only the
+// credential-free harness requests and responses from platform-protocol.
+export {
+  AGENT_DRAFT_PATH,
+  AgentDraftRequestSchema,
+  AgentDraftResultSchema,
+  AgentDraftRouteSchema,
+  type AgentDraftResult,
+} from "./private/agent-draft.js";
 
 export {
   INTERNAL_RUNTIME_EVENT_SIGNATURE_HEADER,
@@ -25,7 +36,7 @@ export {
   type InternalRuntimeEventEnvelope,
 } from "./runtime-events.js";
 
-export { buildDiffContentFromPatch } from "./git-diff-patch.js";
+export { buildDiffContentFromPatch, createDiffContentReader } from "./git-diff-patch.js";
 export {
   buildGitStatusResponse,
   toSharedFileStatus,
@@ -142,6 +153,7 @@ export {
   ProviderConnectionConfigSchema,
   ProviderConnectionSchema,
   ProviderConnectionsResponseSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   BYOKConnectRequestSchema,
   BYOKConnectResponseSchema,
   BYOKDisconnectRequestSchema,
@@ -584,3 +596,11 @@ export {
   type ProviderProductEnvironment,
   type ProviderProductPolicy,
 } from "./byok/index.js";
+
+export {
+  GitHubUserSchema,
+  GitHubSessionResponseSchema,
+  type AppAccount, type SignInProvider,
+  type GitHubUser,
+  type GitHubSessionResponse,
+} from "./hosted-auth.js";

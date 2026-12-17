@@ -46,6 +46,9 @@ export const StopOutcomeSchema = HookOutcomeBaseSchema.extend({
 });
 export type StopOutcome = z.infer<typeof StopOutcomeSchema>;
 
+const ObservationOutcome = HookOutcomeBaseSchema.extend({
+  status: z.literal("continue"),
+});
 export type HookOutcome =
   | SessionStartOutcome
   | UserPromptSubmitOutcome
@@ -53,6 +56,10 @@ export type HookOutcome =
   | StopOutcome;
 
 export type HookOutcomeByEventName = {
+  PreToolUse: z.infer<typeof ObservationOutcome>;
+  PostToolUse: z.infer<typeof ObservationOutcome>;
+  PreCompact: z.infer<typeof ObservationOutcome>;
+  PostCompact: z.infer<typeof ObservationOutcome>;
   SessionStart: SessionStartOutcome;
   UserPromptSubmit: UserPromptSubmitOutcome;
   PermissionRequest: PermissionRequestOutcome;
@@ -60,6 +67,10 @@ export type HookOutcomeByEventName = {
 };
 
 export const HookOutcomeSchemaByEventName = {
+  PreToolUse: ObservationOutcome,
+  PostToolUse: ObservationOutcome,
+  PreCompact: ObservationOutcome,
+  PostCompact: ObservationOutcome,
   SessionStart: SessionStartOutcomeSchema,
   UserPromptSubmit: UserPromptSubmitOutcomeSchema,
   PermissionRequest: PermissionRequestOutcomeSchema,

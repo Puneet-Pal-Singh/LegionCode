@@ -20,6 +20,19 @@ const window = z.object({
   windowDurationMins: z.number().int().positive().nullable(),
   resetsAt: z.number().int().nullable(),
 });
+const subscriptionAccountRead = z.object({
+  account: z.object({
+    type: z.literal("chatgpt"),
+    email: z.string().min(1).max(320),
+  }),
+  requiresOpenaiAuth: z.literal(true),
+  workspaceRouting: z.object({
+    chatgptAccountId: z.string().min(1).max(256),
+    // The standard Codex subscription route uses Codex's default ChatGPT origin.
+    backendOrigin: z.literal("https://chatgpt.com"),
+    accountRoutingOverride: z.enum(["NO_CONSTRAINT", "us", "us_cr"]),
+  }),
+});
 
 /** Measured model activity only. Neither quota nor API-equivalent subscription charges. */
 export function codexTurnUsage(
@@ -48,21 +61,19 @@ export function codexTurnUsage(
  * Connection setup must bind the expected digest before attempt admission.
  */
 export function codexAccountIdentityFingerprint(raw: unknown): string | null {
-  const identity = z
-    .object({
-      type: z.literal("chatgpt"),
-      email: z.string().min(1),
-      workspaceName: z.string().nullable(),
-    })
-    .safeParse(raw);
+  const identity = subscriptionAccountRead.safeParse(raw);
   if (!identity.success) return null;
+  const { account, workspaceRouting } = identity.data;
+  const { chatgptAccountId, backendOrigin, accountRoutingOverride } =
+    workspaceRouting;
   return createHash("sha256")
     .update(
       JSON.stringify({
-        source: "codex-account-read-0.167.0",
-        type: identity.data.type,
-        email: identity.data.email,
-        workspaceName: identity.data.workspaceName,
+        source: "codex-chatgpt-workspace-0.167.0",
+        email: account.email,
+        chatgptAccountId,
+        backendOrigin,
+        accountRoutingOverride,
       }),
     )
     .digest("hex");
@@ -82,6 +93,7 @@ export class CodexUsageReader {
       .object({
         account: z.object({ type: z.string() }).passthrough().nullable(),
         requiresOpenaiAuth: z.boolean(),
+        workspaceRouting: z.unknown().optional(),
       })
       .parse(
         await this.transport.request("account/read", { refreshToken: false }),
@@ -93,7 +105,7 @@ export class CodexUsageReader {
           : response.account?.type === "chatgpt"
             ? "subscription"
             : "unavailable",
-      identityFingerprint: codexAccountIdentityFingerprint(response.account),
+      identityFingerprint: codexAccountIdentityFingerprint(response),
       requiresOpenaiAuth: response.requiresOpenaiAuth,
       checkedAt: new Date().toISOString(),
     };

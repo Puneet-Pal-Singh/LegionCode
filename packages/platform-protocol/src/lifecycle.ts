@@ -268,6 +268,8 @@ export const ContextBudgetSnapshotSchema = z
     toolDefinitionTokens: NullableNonNegativeTokenSchema,
     attachmentTokens: NullableNonNegativeTokenSchema,
     repositoryContextTokens: NullableNonNegativeTokenSchema,
+    // Skills are a subset of retained reference tokens.
+    skillTokens: NullableNonNegativeTokenSchema.optional(),
     reservedOutputTokens: NonNegativeTokenSchema,
     safetyReserveTokens: NonNegativeTokenSchema,
     effectiveInputBudget: NonNegativeTokenSchema,
@@ -297,6 +299,15 @@ export const UsageCostSnapshotSchema = z
     inputTokens: NonNegativeTokenSchema,
     outputTokens: NonNegativeTokenSchema,
     cachedInputTokens: NullableNonNegativeTokenSchema,
+    cacheWriteTokens: NullableNonNegativeTokenSchema.optional(),
+    requestEstimate: z.object({
+      systemTokens: NonNegativeTokenSchema,
+      conversationTokens: NonNegativeTokenSchema,
+      toolDefinitionTokens: NonNegativeTokenSchema,
+      attachmentTokens: NonNegativeTokenSchema,
+      skillTokens: NonNegativeTokenSchema,
+      inputTokens: NonNegativeTokenSchema,
+    }).strict().optional(),
     reasoningTokens: NullableNonNegativeTokenSchema,
     totalTokens: NonNegativeTokenSchema,
     currentTurnCost: z.number().finite().nonnegative().nullable(),
@@ -304,6 +315,8 @@ export const UsageCostSnapshotSchema = z
     cumulativeThreadCost: z.number().finite().nonnegative().nullable(),
     currency: z.string().min(1).max(12),
     measurementSource: UsageMeasurementSourceSchema,
+    // Only this side was measured when the aggregate is an estimate.
+    reportedSide: z.enum(["input", "output"]).optional(),
   })
   .strict();
 export type UsageCostSnapshot = z.infer<typeof UsageCostSnapshotSchema>;
@@ -1165,6 +1178,17 @@ const TurnInputLifecycleEventSchema = z.discriminatedUnion("type", [
   }).strict(),
 ]);
 
+export const RunExecutionCapabilitySchema = z.enum(["repository", "conversation", "folder_read_only"]);
+
+const RunAttemptStartedLifecycleEventSchema = z.object({
+  ...LifecycleEventEnvelopeShape,
+  itemId: ItemIdSchema.optional(),
+  type: z.literal("run_attempt.started"),
+  payload: JsonRecordSchema.and(z.object({
+    executionCapability: RunExecutionCapabilitySchema.optional(),
+  })),
+}).strict();
+
 const TurnLifecycleEventSchema = z
   .object({
     ...LifecycleEventEnvelopeShape,
@@ -1191,6 +1215,7 @@ const TurnLifecycleEventSchema = z
       "turn.interrupted",
       "turn.failed",
       "turn.started",
+      "run_attempt.started",
       "turn.input.accepted",
       "turn.input.applied",
       "context_budget.updated",
@@ -1213,6 +1238,7 @@ export const LifecycleEventSchema = z.union([
   ItemDeclinedEventSchema,
   ItemInterruptedEventSchema,
   TurnStartedLifecycleEventSchema,
+  RunAttemptStartedLifecycleEventSchema,
   TurnInputLifecycleEventSchema,
   ToolCallStartedLifecycleEventSchema,
   ToolCallLifecycleEventSchema,
