@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Cloud, Folder, LaptopMinimal, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, Cloud, Folder, Folders, LaptopMinimal, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
@@ -23,6 +23,7 @@ export interface ComposerWorkspaceBarProps {
   placementOptions: readonly { value: Placement; unavailableReason?: string }[];
   onPlacementChange?: (placement: Placement) => void | Promise<void>;
   cloudEnvironment?: WorkspaceChip;
+  onWorktrees?: () => void;
   branchControl?: ReactNode;
   disabledReason?: string;
 }
@@ -169,6 +170,15 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
               </button>
             );
           })}
+          {placement === "local" && props.onWorktrees && <>
+            <div role="separator" className="my-1 border-t border-white/10" />
+            <button type="button" role="menuitem" className="ui-popover-item gap-2"
+              onClick={() => { closeMenu(); props.onWorktrees?.(); }}>
+              <Folders size={15} /> Existing worktree <ChevronDown size={13} className="ml-auto -rotate-90" />
+            </button>
+            <button type="button" role="menuitemradio" aria-checked="true" className="ui-popover-item gap-2"
+              onClick={closeMenu}><Folder size={15} /> Current checkout <Check size={15} className="ml-auto" /></button>
+          </>}
         </div>, document.body,
       ) : null}
     </div>

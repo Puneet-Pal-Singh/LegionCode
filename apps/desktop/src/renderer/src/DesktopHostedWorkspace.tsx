@@ -11,6 +11,7 @@ import { RunIdSchema } from "@legioncode/sdk";
 import type { HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
+import { DesktopBranchPicker } from "./DesktopBranchPicker";
 import { DesktopProjectSources } from "./DesktopProjectSources";
 import type { DesktopBuildInfo, WorkspacePickRequest } from "../../shared/desktop-api";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
@@ -222,6 +223,15 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const openSources = () => setSourcesOpen("new-project");
   useEffect(() => setSourcesOpen(false), [active, accountKey]);
   const renderWorkspaceBar = () => <ComposerWorkspaceBar scopeKey={viewKey}
+    branchControl={active && project && metadataClient && !sessions.pendingCreation && !sessions.mutating &&
+      <DesktopBranchPicker key={welcomeComposerKey} branch={project.selectedBranch}
+        load={async () => {
+          const { branches } = await metadataClient.listRepositoryBranches({ owner: project.repository.owner, repo: project.repository.name });
+          return { refs: branches.map(item => item.name) };
+        }}
+        onSelect={selectedBranch => navigate(() => void perform(() => sessions.selectWorkspace({
+          repository: { owner: project.repository.owner, name: project.repository.name }, selectedBranch,
+        })))} />}
     renderProjectTrigger={trigger => (
       <ProjectChooser key={viewKey} currentProject={workspaceId ?? undefined}
         projects={sessions.workspaces.filter(item => item.workspace.status === "active")
