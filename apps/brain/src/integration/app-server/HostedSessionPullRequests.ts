@@ -8,7 +8,6 @@ import {
   type HostedSessionPullRequestsResponse,
 } from "@repo/platform-protocol";
 import { getGitHubClient } from "../../services/AuthService";
-import { readHostedReviewedPublicationSummaryCandidates } from "../../services/github/HostedReviewedPublicationReceipts";
 import type { Env } from "../../types/ai";
 import { ConversationHistoryNotFoundError, readHostedConversationHistory } from "./HostedConversationHistory";
 
@@ -25,12 +24,7 @@ interface PullRequestCandidate {
   number: number;
 }
 
-interface PullRequestSummaryCandidate extends PullRequestCandidate {
-  readonly linkedInChat: boolean;
-  readonly savedRepositoryIds: Set<number>;
-}
-
-/** Verifies links and retained publication receipts for an owned conversation. */
+/** Derives PR links from an owned saved chat and verifies each link with GitHub. */
 export function composeHostedSessionPullRequests(
   request: Request,
   env: Env,
@@ -74,17 +68,7 @@ async function readHostedSessionPullRequests(
     { signal },
   );
   const candidates = findPullRequestLinks(history.messages);
-  const savedCandidates = await readHostedReviewedPublicationSummaryCandidates(request, env, userId, sessionId)
-    .catch(() => []);
-  signal.throwIfAborted();
-  for (const { repositoryId, ...candidate } of savedCandidates) {
-    if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) continue;
-    const key = pullRequestCandidateKey(candidate);
-    const existing = candidates.get(key);
-    if (existing) existing.savedRepositoryIds.add(repositoryId);
-    else candidates.set(key, { ...candidate, linkedInChat: false, savedRepositoryIds: new Set([repositoryId]) });
-  }
-  if (candidates.size === 0) {
+  if (candidates.length === 0) {
     return available(sessionId, []);
   }
 
@@ -94,32 +78,30 @@ async function readHostedSessionPullRequests(
   }
 
   const pullRequests = await mapWithConcurrency(
-    Array.from(candidates.values()),
+    candidates,
     GITHUB_READ_CONCURRENCY,
     (candidate) => verifyPullRequest(auth.client, candidate, signal),
   );
   return available(sessionId, pullRequests.filter((pullRequest): pullRequest is HostedSessionPullRequest => pullRequest !== null));
 }
 
-function findPullRequestLinks(messages: readonly ConversationHistoryMessage[]): Map<string, PullRequestSummaryCandidate> {
-  const candidates = new Map<string, PullRequestSummaryCandidate>();
+function findPullRequestLinks(messages: readonly ConversationHistoryMessage[]): PullRequestCandidate[] {
+  const candidates = new Map<string, PullRequestCandidate>();
   for (const message of messages) {
     if (message.role !== "user" && message.role !== "assistant") continue;
     for (const text of visibleText(message)) {
       PULL_REQUEST_URL.lastIndex = 0;
       for (const match of text.matchAll(PULL_REQUEST_URL)) {
-        const candidate = normalizePullRequestLink(match[0]);
-        if (candidate) candidates.set(pullRequestCandidateKey(candidate), {
-          ...candidate, linkedInChat: true, savedRepositoryIds: new Set(),
-        });
+        const link = normalizePullRequestLink(match[0]);
+        if (!link) continue;
+        const candidate = link;
+        const { owner, repository, number } = candidate;
+        const key = `${owner.toLowerCase()}/${repository.toLowerCase()}#${number}`;
+        candidates.set(key, candidate);
       }
     }
   }
-  return candidates;
-}
-
-function pullRequestCandidateKey({ owner, repository, number }: PullRequestCandidate): string {
-  return `${owner.toLowerCase()}/${repository.toLowerCase()}#${number}`;
+  return Array.from(candidates.values());
 }
 
 function visibleText(message: ConversationHistoryMessage): string[] {
@@ -133,7 +115,7 @@ function visibleText(message: ConversationHistoryMessage): string[] {
 
 async function verifyPullRequest(
   client: Pick<GitHubAPIClient, "getPullRequest">,
-  candidate: PullRequestSummaryCandidate,
+  candidate: PullRequestCandidate,
   signal: AbortSignal,
 ): Promise<HostedSessionPullRequest | null> {
   if (signal.aborted) throw new Error("Pull request query was cancelled");
@@ -159,9 +141,6 @@ async function verifyPullRequest(
     ) {
       throw new Error("GitHub returned mismatched pull request metadata");
     }
-    const repositoryId = pullRequest.base?.repo?.id;
-    const matchesSavedRepository = typeof repositoryId === "number" && candidate.savedRepositoryIds.has(repositoryId);
-    if (!matchesSavedRepository && !candidate.linkedInChat) return null;
     return {
       number: pullRequest.number,
       title: pullRequest.title,
@@ -176,7 +155,6 @@ async function verifyPullRequest(
     ) {
       return null;
     }
-    if (!candidate.linkedInChat && !signal.aborted) return null;
     throw error;
   }
 }

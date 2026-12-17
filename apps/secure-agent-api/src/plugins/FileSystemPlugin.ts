@@ -1,5 +1,5 @@
 // apps/secure-agent-api/src/plugins/FileSystemPlugin.ts
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, PluginResult, LogCallback, PluginExecutionContext } from "../interfaces/types";
 import { FileSystemTools } from "../schemas/filesystem";
 import { z } from "zod";
@@ -136,8 +136,7 @@ export class FileSystemPlugin implements IPlugin {
   ): Promise<PluginResult> {
     const startedAt = Date.now();
     try {
-      const toolboxContext = readToolboxCommandContext(payload, context);
-      if (!context?.borrowedLease && !toolboxContext.nativeCommands) throw new Error("Native workspace ownership is required");
+      const toolboxContext = { ...readToolboxCommandContext(payload), borrowedLease: context?.borrowedLease };
       const parsedPayload = FileSystemPayloadSchema.parse(payload);
       const runId = normalizeRunId(parsedPayload.runId ?? toolboxContext.runId);
       const workspaceRoot = resolveScopedWorkspaceRoot(context, runId);

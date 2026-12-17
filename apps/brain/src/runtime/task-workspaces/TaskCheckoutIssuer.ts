@@ -1,6 +1,3 @@
-import { toPersistedReference, validateNativeOriginalSessionReference } from "../../services/secure-execution/SecureExecutionSessionClient";
-import { nativeCheckoutBootstrapIntent, bootstrapNativeCheckoutBeforeReady } from "./NativeCheckoutBootstrap";
-import type { NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import {
   snapshotExecutionDomain,
   serializeExecutionDomain,
@@ -69,7 +66,6 @@ export type SecureExecutionSessionFactory = (input: {
   readonly workspaceScope: SecureExecutionWorkspaceScope;
   readonly persistedReference?: PersistedSecureExecutionSessionReference;
   readonly executionDomain?: ServerExecutionDomainBinding;
-  readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
 }) => SecureExecutionSessionPort;
 
 export interface BeforeTaskCheckoutSessionAcquireInput {
@@ -80,8 +76,6 @@ export interface BeforeTaskCheckoutSessionAcquireInput {
 export type BeforeTaskCheckoutSessionAcquire = (
   input: BeforeTaskCheckoutSessionAcquireInput,
 ) => Promise<ServerExecutionDomainBinding>;
-/** Returns the original claim's synchronous fence for the reservation boundary. */
-type BeforeNewTaskCheckout = () => Promise<(() => void) | undefined>;
 
 interface TaskCheckoutCommonIssueOptions {
   readonly resumeSnapshot?: ResumeWorkspaceSnapshotRef;
@@ -89,19 +83,16 @@ interface TaskCheckoutCommonIssueOptions {
 }
 export interface TaskCheckoutIssueOptions extends TaskCheckoutCommonIssueOptions {
   readonly beforeSessionAcquire?: never;
-  readonly beforeNewCheckout?: never;
 }
 export interface AdmittedTaskCheckoutIssueOptions
   extends TaskCheckoutCommonIssueOptions {
   readonly beforeSessionAcquire: BeforeTaskCheckoutSessionAcquire;
-  readonly beforeNewCheckout?: BeforeNewTaskCheckout;
 }
 type CheckoutIssuanceMode =
   | { readonly kind: "legacy" }
   | {
       readonly kind: "admitted";
       readonly beforeSessionAcquire: BeforeTaskCheckoutSessionAcquire | undefined;
-      readonly beforeNewCheckout: BeforeNewTaskCheckout | undefined;
     };
 
 export class TaskCheckoutIssuer {
@@ -121,7 +112,6 @@ export class TaskCheckoutIssuer {
         input.workspaceScope,
         input.persistedReference,
         input.executionDomain,
-        input.nativeCheckoutIntent,
       );
     },
   ) {}
@@ -142,7 +132,6 @@ export class TaskCheckoutIssuer {
     return this.issueSelected(payload, options, {
       kind: "admitted",
       beforeSessionAcquire: options?.beforeSessionAcquire,
-      beforeNewCheckout: options?.beforeNewCheckout,
     });
   }
 
@@ -158,7 +147,7 @@ export class TaskCheckoutIssuer {
     let exposurePossible = false;
     try {
       if (
-        (mode.kind === "legacy" && options && ("beforeSessionAcquire" in options || "beforeNewCheckout" in options)) ||
+        (mode.kind === "legacy" && options && "beforeSessionAcquire" in options) ||
         (mode.kind === "admitted" && typeof mode.beforeSessionAcquire !== "function")
       ) {
         throw new DomainError(
@@ -275,7 +264,6 @@ export class TaskCheckoutIssuer {
     }
 
     noExistingOwnership(); // Positive lookup absence, before any new secure acquire.
-    const assertCanReserve = mode.kind === "admitted" ? await mode.beforeNewCheckout?.() : undefined;
     const capturedSnapshot = resumeSnapshot
       ? await this.findResumeBaseSnapshot(payload, resumeSnapshot)
       : await this.capture.capture({
@@ -338,21 +326,16 @@ export class TaskCheckoutIssuer {
             issuanceToken: crypto.randomUUID(),
           }
         : undefined;
-    assertCanReserve?.();
-    if (!reservation) expose();
-    let reservationDispatched = false;
+    // Fence before any reservation, callback or secure acquire can take effect.
+    expose();
     let executionSession: SecureExecutionSessionPort | undefined;
     try {
       let executionDomain: ServerExecutionDomainBinding | undefined;
       let digest: string | undefined;
       if (reservation && mode.kind === "admitted") {
-        await this.withIssuance((repository) => {
-          // The repository connection may have yielded after the initial Stop check.
-          assertCanReserve?.();
-          expose();
-          reservationDispatched = true;
-          return repository.reserveIssuance(snapshot, reservation);
-        });
+        await this.withIssuance((repository) =>
+          repository.reserveIssuance(snapshot, reservation),
+        );
         await this.withIssuance((repository) =>
           repository.beginIssuanceCallback(checkoutId, reservation.issuanceToken),
         );
@@ -375,10 +358,7 @@ export class TaskCheckoutIssuer {
           }),
         );
       }
-      const bootstrapIntent = executionDomain?.domain === "legioncode_native"
-        ? nativeCheckoutBootstrapIntent(snapshot, checkoutId, filesystemRoot) : undefined;
       executionSession = this.sessionFactory({
-        nativeCheckoutIntent: bootstrapIntent,
         sessionId: payload.sessionId,
         runId: payload.runId,
         workspaceScope,
@@ -388,16 +368,6 @@ export class TaskCheckoutIssuer {
       if (session.lease.executionDomainDigest !== digest) {
         throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
       }
-      if (bootstrapIntent) {
-        if (!reservation) throw new Error("NATIVE_ISSUANCE_RESERVATION_REQUIRED");
-        const original = toPersistedReference(session);
-        if (!original.nativeSandboxBinding) throw new Error("NATIVE_SANDBOX_ORIGINAL_BINDING_UNAVAILABLE");
-        await this.withIssuance(repository => {
-          if (!repository.freezeIssuanceOriginalReference) throw new Error("NATIVE_ORIGINAL_REFERENCE_OWNER_REQUIRED");
-          return repository.freezeIssuanceOriginalReference(checkoutId, reservation.issuanceToken, JSON.parse(JSON.stringify(original)));
-        });
-      }
-      if (bootstrapIntent) await bootstrapNativeCheckoutBeforeReady(this.env, payload, workspaceScope, executionSession, bootstrapIntent);
       const checkout = TaskCheckoutSchema.parse({
         kind: "task_checkout",
         checkoutId,
@@ -463,7 +433,7 @@ export class TaskCheckoutIssuer {
       }
       return issuedCheckout;
     } catch (error) {
-      if (reservation && reservationDispatched) {
+      if (reservation) {
         try {
           await this.withIssuance((repository) =>
             repository.markIssuanceUnknown(checkoutId, reservation.issuanceToken),
@@ -859,19 +829,12 @@ export class TaskCheckoutIssuer {
         payload.correlationId,
       );
     }
-    const originalReference = executionDomain?.domain === "legioncode_native"
-      ? validateNativeOriginalSessionReference(await this.withIssuance(repository => {
-        if (!repository.getCheckoutOriginalReference) throw new Error("NATIVE_ORIGINAL_REFERENCE_OWNER_REQUIRED");
-        return repository.getCheckoutOriginalReference(checkout.checkoutId);
-      }), { secureSessionId: checkout.secureSessionId, leaseId: checkout.leaseId,
-        sandboxId: checkout.sandboxId, generation: checkout.generation, executionDomainDigest: persistedDomain!.digest })
-      : undefined;
     const executionSession = this.sessionFactory({
       sessionId: payload.sessionId,
       runId: payload.runId,
       workspaceScope,
       executionDomain,
-      persistedReference: originalReference ?? {
+      persistedReference: {
         secureSessionId: checkout.secureSessionId,
         leaseId: checkout.leaseId,
         sandboxId: checkout.sandboxId,
@@ -909,10 +872,6 @@ export class TaskCheckoutIssuer {
         false,
         payload.correlationId,
       );
-    }
-    if (executionDomain?.domain === "legioncode_native") {
-      if (!executionSession.verifyNativeCheckoutReady) throw new Error("NATIVE_BOOTSTRAP_OWNER_REQUIRED");
-      await executionSession.verifyNativeCheckoutReady(nativeCheckoutBootstrapIntent(snapshot, checkout.checkoutId, checkout.filesystemRoot));
     }
     // The unmarked response must also remain unmarked; never adopt a marked
     // response just because a legacy caller omitted the domain expectation.

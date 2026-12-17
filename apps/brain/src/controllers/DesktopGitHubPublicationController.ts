@@ -1,5 +1,4 @@
 import { getAuthenticatedUserSession } from "../services/AuthService";
-import { hasPrivateAlphaAccess } from "../services/auth/PrivateAlphaAccessPolicy";
 import {
   desktopGitHubCustodyBodyLimit,
   desktopGitHubCustodyReady,
@@ -40,7 +39,7 @@ export const DesktopGitHubPublicationController = {
       if (!cookie) return json(401, { error: "authentication_required" });
       const auth = await getAuthenticatedUserSession(request, env, { warnOnMissingCookie: false });
       if (!auth) return json(401, { error: "authentication_required" });
-      if (auth.userId !== input.userId || !hasPrivateAlphaAccess(auth.session.login, env))
+      if (auth.userId !== input.userId || !auth.cloudAccess || !auth.session.encryptedToken)
         return json(403, { error: "access_denied" });
 
       if (input.operation === "status") {

@@ -7,6 +7,7 @@ import {
   type AppServerResponse,
 } from "@legioncode/app-server/protocol";
 
+export const CANCEL_HOSTED_DRAFT = "desktop:cancel-hosted-draft";
 export const HOSTED_REQUEST_CHANNEL = "desktop:hosted-request";
 export const HOSTED_RESPONSE_CHANNEL = "desktop:hosted-response";
 const MAX_REQUEST_BYTES = 32 * 1024;
@@ -25,7 +26,18 @@ export const HostedRequestSchema = z.object({
   scope: HostedRequestScopeSchema,
   serializedEnvelope: z.string().min(1).max(MAX_IMAGE_REQUEST_BYTES),
 }).strict();
+export const CancelHostedDraftSchema = HostedRequestSchema.pick({ requestId: true, scope: true });
 export type HostedRequest = z.infer<typeof HostedRequestSchema>;
+
+/** The host checks this independently of the renderer. Leaving a view
+ * must never interrupt a prompt, approval, or other state-changing request. */
+export function isCancelableHostedRequest(method: AppServerRequest["method"]): boolean {
+  return method === "harness/generate" || method === "session/history" ||
+    method === "session/workspaceContext" || method === "session/pullRequests" ||
+    method === "turn/scope" || method === "turn/lifecycleEvents" ||
+    method === "turn/lifecycleEventChunk" || method === "media/readImage" ||
+    method === "thread/input/list" || method === "git/status" || method === "git/diff";
+}
 
 const AcknowledgementIdSchema = z.string().max(256).nullable();
 export const HostedResponseMetadataSchema = z.object({
@@ -74,15 +86,13 @@ export const HostedRequestResultSchema: z.ZodType<HostedRequestResult, z.ZodType
 const HOSTED_METHODS: ReadonlySet<AppServerRequest["method"]> = new Set([
   "initialize", "session/history", "session/list", "session/create", "session/rename",
   "session/pin", "session/unpin", "session/archive", "session/unarchive", "session/delete",
-  "session/archived", "session/readReceipt", "session/workspaceContext", "session/pullRequests",
+  "session/archived", "session/readReceipt", "session/activityReview", "session/workspaceContext", "session/pullRequests",
   "turn/reserve", "turn/submit", "turn/scope", "turn/interrupt", "turn/steer", "turn/resume",
   "thread/input/enqueue", "thread/input/list", "thread/input/update", "thread/input/remove",
   "thread/input/steer", "thread/input/start", "turn/lifecycleEvents", "turn/lifecycleEventChunk",
   "turn/diff", "turn/approval", "turn/compact", "artifact/reviewLatest", "artifact/reviewByMessage",
   "artifact/diff", "checkout/listFiles", "checkout/readFile", "git/status", "git/diff",
   "git/stage", "git/commit", "git/branch", "git/push", "git/pullRequest", "artifact/codeContent",
-  "git/hostedSavedCommitTarget", "git/commitHostedSavedArtifact", "git/lookupHostedSavedCommit", "git/publishHostedSavedArtifact",
-  "git/recoverHostedSavedCommit", "git/publishRecoveredHostedSavedArtifact",
   "workspace/configuration/read", "workspace/configuration/update", "workspace/list", "workspace/select",
   "repository/list", "repository/branches", "repository/tree", "repository/contents",
   "provider/catalog", "provider/models", "provider/models/refresh", "provider/preferences/read",
@@ -90,6 +100,7 @@ const HOSTED_METHODS: ReadonlySet<AppServerRequest["method"]> = new Set([
   "provider/credentials/connect", "provider/credentials/update", "provider/credentials/disconnect",
   "provider/credentials/validate",
   "media/readImage",
+  "harness/connections/list", "harness/setup", "harness/status", "harness/models", "harness/generate",
 ]);
 
 /** These are the existing hosted ingress hints, derived only from a validated method. */
@@ -109,7 +120,8 @@ export function parseHostedEnvelope(serializedEnvelope: string): AppServerReques
   if ((request.method === "provider/preferences/read" || request.method === "provider/preferences/update") && request.params.localScope !== undefined) {
     throw new Error("Local provider scope cannot use the hosted connection");
   }
-  const limit = Object.keys(hostedRequestHeaders(request.method)).length ? MAX_IMAGE_REQUEST_BYTES : MAX_REQUEST_BYTES;
+  const limit = request.method === "harness/generate" ? 200 * 1024 :
+    Object.keys(hostedRequestHeaders(request.method)).length ? MAX_IMAGE_REQUEST_BYTES : MAX_REQUEST_BYTES;
   if (new TextEncoder().encode(serializedEnvelope).byteLength > limit) throw new Error("Hosted request is too large");
   return request;
 }

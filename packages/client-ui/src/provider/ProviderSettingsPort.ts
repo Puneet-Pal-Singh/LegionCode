@@ -1,6 +1,7 @@
 import type {
   BYOKCredentialConnectRequest,
   BYOKPreference,
+  ProviderConnectionConfig,
   ProviderRegistryEntry,
 } from "@repo/shared-types";
 import type { ModelPickerModel } from "./modelPickerTypes.js";
@@ -14,6 +15,10 @@ export interface ProviderSettingsCredential {
   keyFingerprint?: string;
   status?: string;
 }
+export function isUsableCredential({ status }: ProviderSettingsCredential): boolean {
+  return status === undefined || status === "present" || status === "connected";
+}
+
 export type ProviderSettingsModel = ModelPickerModel & { provider?: string };
 export const providerCredentialKey = (
   credential: ProviderSettingsCredential,
@@ -22,11 +27,10 @@ export const providerCredentialKey = (
 export interface ProviderSettingsPort {
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
+  credentialScopeKey?: string;
+  credentialStorage?: "device" | "cloud";
   catalog: ProviderRegistryEntry[];
   credentials: ProviderSettingsCredential[];
-  credentialStorage?: "device" | "cloud";
-  /** Reset unsaved keys and Cloud opt-in when the owning scope changes. */
-  credentialScopeKey?: string;
   savedProviderAccess?: {
     providerIds: string[];
     pending: boolean;
@@ -41,7 +45,13 @@ export interface ProviderSettingsPort {
   selectedProviderId: string | null;
   selectedCredentialId: string | null;
   selectedModelId: string | null;
-  connectCredential(request: BYOKCredentialConnectRequest): Promise<void>;
+  connectCredential(request: {
+    providerId: string;
+    secret: string;
+    label?: string;
+    config?: ProviderConnectionConfig;
+    cloudStorageConsent?: BYOKCredentialConnectRequest["cloudStorageConsent"];
+  }): Promise<void>;
   disconnectCredential(credential: ProviderSettingsCredential): Promise<void>;
   validateCredential(
     credential: ProviderSettingsCredential,

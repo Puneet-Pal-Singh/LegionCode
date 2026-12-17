@@ -23,6 +23,9 @@ _Static_assert(offsetof(lc_host_worktree_record, digest) + 32 == sizeof(lc_host_
 typedef struct {
   int source, source_fence, namespace, common, common_fence, parent;
 } lc_host_worktree_originals;
+typedef struct {
+  char source[PATH_MAX], common[PATH_MAX], parent[PATH_MAX], destination_leaf[64];
+} lc_host_worktree_paths;
 
 /* Use the existing resource namespace, so a broker that only understands v6
  * cannot silently treat a paired operation as retired. */
@@ -33,6 +36,12 @@ static inline void lc_host_worktree_record_name(const unsigned char capability[3
 static inline bool lc_host_worktree_record_named(const char *name) {
   return strlen(name) == 73 + sizeof(LC_HOST_WORKTREE_RECORD_SUFFIX) - 1 &&
     !strncmp(name, "resource.", 9) && !strcmp(name + 73, LC_HOST_WORKTREE_RECORD_SUFFIX);
+}
+static inline bool lc_host_worktree_access_owner_name(const char *name, char owner[96]) {
+  size_t length = strlen(name), suffix = sizeof(".access") - 1;
+  if (length <= suffix || length - suffix >= 96 || strcmp(name + length - suffix, ".access")) return false;
+  memcpy(owner, name, length - suffix); owner[length - suffix] = 0;
+  return lc_host_worktree_record_named(owner);
 }
 
 static inline bool lc_host_worktree_operation_commitment(const lc_host_worktree_record *record, unsigned char out[32]) {
@@ -93,7 +102,7 @@ static inline bool lc_host_worktree_state_current(int state) {
 static inline bool lc_host_worktree_record_read(int state, const char *name, lc_host_worktree_record *record,
     bool synchronize) {
   if (!lc_host_worktree_record_named(name) || !lc_host_worktree_state_current(state)) return false;
-  int fd = openat(state, name, (synchronize ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC);
+  int fd = openat(state, name, (synchronize ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) return false;
   struct stat held, named;
   bool okay = lc_host_protected_fd(fd, false) && !fstat(fd, &held) && held.st_nlink == 1 &&
@@ -128,24 +137,30 @@ static inline bool lc_host_worktree_record_publish(int state, const char *name,
     !memcmp(&persisted, next, sizeof(persisted));
 }
 
-static inline bool lc_host_worktree_originals_current(const lc_host_approval *approval,
-    const lc_host_worktree_record *record, const lc_host_worktree_originals *originals) {
+static inline bool lc_host_worktree_original_paths(const lc_host_approval *approval,
+    const lc_host_worktree_record *record, const lc_host_worktree_originals *originals, lc_host_worktree_paths *paths) {
   const lc_host_worktree_writer_binding *writers = &record->writers;
   uid_t actor = writers->workspace.actor_uid;
-  char source[PATH_MAX], common[PATH_MAX], parent[PATH_MAX], operation[33], destination[64];
+  char operation[33];
   if (!lc_host_worktree_directory(originals->source, actor, writers->workspace.root.device,
-        writers->workspace.root.inode, record->source_birth, source) ||
+        writers->workspace.root.inode, record->source_birth, paths->source) ||
       !lc_host_worktree_directory(originals->common, actor, writers->common.device,
-        writers->common.inode, record->common_birth, common) ||
+        writers->common.inode, record->common_birth, paths->common) ||
       !lc_host_worktree_directory(originals->parent, actor, writers->parent.device,
-        writers->parent.inode, record->parent_birth, parent) ||
-      !lc_host_worktree_user_path(approval, source) || !lc_host_worktree_user_path(approval, common) ||
-      !lc_host_worktree_user_path(approval, parent) || lc_host_beneath(source, parent) ||
-      lc_host_beneath(common, parent) || lc_host_beneath(approval->writer_namespace_path, parent) ||
+        writers->parent.inode, record->parent_birth, paths->parent) ||
+      !lc_host_worktree_user_path(approval, paths->source) || !lc_host_worktree_user_path(approval, paths->common) ||
+      !lc_host_worktree_user_path(approval, paths->parent) || lc_host_beneath(paths->source, paths->parent) ||
+      lc_host_beneath(paths->common, paths->parent) || lc_host_beneath(approval->writer_namespace_path, paths->parent) ||
       !lc_host_hex(record->operation_id, sizeof(record->operation_id), operation, sizeof(operation))) return false;
-  snprintf(destination, sizeof(destination), "legioncode-worktree-%s", operation);
+  int bytes = snprintf(paths->destination_leaf, sizeof(paths->destination_leaf), "legioncode-worktree-%s", operation);
+  return bytes > 0 && bytes < (int)sizeof(paths->destination_leaf);
+}
+static inline bool lc_host_worktree_originals_current(const lc_host_approval *approval,
+    const lc_host_worktree_record *record, const lc_host_worktree_originals *originals) {
+  lc_host_worktree_paths paths;
   struct stat candidate;
-  return fstatat(originals->parent, destination, &candidate, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
+  return lc_host_worktree_original_paths(approval, record, originals, &paths) &&
+    fstatat(originals->parent, paths.destination_leaf, &candidate, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
 }
 
 static inline bool lc_host_worktree_principal_current(int state, const lc_host_approval *approval,
@@ -160,6 +175,20 @@ static inline bool lc_host_worktree_principal_current(int state, const lc_host_a
   return false;
 }
 
+static inline bool lc_host_worktree_record_current(int state, const lc_host_approval *approval,
+    const lc_host_worktree_record *record) {
+  const lc_host_writer_binding *workspace = &record->writers.workspace;
+  char boot[40]; unsigned char policy[32], generation[32];
+  return approval->qualified && !approval->reauthorization_sealed && lc_host_worktree_state_current(state) &&
+    lc_host_boot(boot) && !memcmp(boot, record->boot, sizeof(boot)) &&
+    !memcmp(record->generation, approval->generation, sizeof(record->generation)) &&
+    workspace->actor_uid == approval->actor && lc_host_same(workspace->namespace, approval->writer_namespace) &&
+    lc_host_unhex(approval->policy, policy, sizeof(policy)) && !memcmp(policy, workspace->policy_sha256, sizeof(policy)) &&
+    lc_host_unhex(approval->policy_generation, generation, sizeof(generation)) &&
+    !memcmp(generation, workspace->approved_policy_generation, sizeof(generation)) &&
+    lc_host_worktree_principal_current(state, approval, record);
+}
+
 /* Private producer for the original non-Turn owner. Only the root broker
  * supplies the capability and current principal reservation. This transition
  * has no creator or ACL authority. Recovery here uses the same boot, approval
@@ -169,16 +198,8 @@ static inline bool lc_host_worktree_record_prepare(int state, const lc_host_appr
   lc_host_worktree_record intent = *admitted;
   const lc_host_worktree_writer_binding *writers = &intent.writers;
   const lc_host_writer_binding *workspace = &writers->workspace;
-  char boot[40], name[96], temporary[112]; unsigned char policy[32], generation[32];
-  if (&lc_writer_host_worktree_resource == NULL || !approval->qualified || approval->reauthorization_sealed ||
-      !lc_host_worktree_state_current(state) ||
-      !lc_host_boot(boot) || memcmp(boot, intent.boot, sizeof(boot)) ||
-      memcmp(intent.generation, approval->generation, sizeof(intent.generation)) ||
-      workspace->actor_uid != approval->actor || !lc_host_same(workspace->namespace, approval->writer_namespace) ||
-      !lc_host_unhex(approval->policy, policy, sizeof(policy)) || memcmp(policy, workspace->policy_sha256, sizeof(policy)) ||
-      !lc_host_unhex(approval->policy_generation, generation, sizeof(generation)) ||
-      memcmp(generation, workspace->approved_policy_generation, sizeof(generation)) ||
-      !lc_host_worktree_principal_current(state, approval, &intent) ||
+  char name[96], temporary[112];
+  if (&lc_writer_host_worktree_resource == NULL || !lc_host_worktree_record_current(state, approval, &intent) ||
       !lc_host_worktree_originals_current(approval, &intent, originals)) return false;
   lc_host_worktree_record_name(workspace->capability_sha256, name);
   snprintf(temporary, sizeof(temporary), "%s.next", name);

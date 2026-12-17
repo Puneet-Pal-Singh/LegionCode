@@ -12,6 +12,7 @@ import {
 import { RuntimeToolGateway } from "../engine/RuntimeToolGateway.js";
 import type { RuntimeFolderReadScope } from "@repo/runtime-kernel/ports";
 import { RuntimeWorkspaceScope } from "../engine/RuntimeWorkspaceScope.js";
+import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
 /** Translates the existing registry/gateway result; RuntimeKernel alone appends lifecycle. */
@@ -89,6 +90,7 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
   ): Promise<WorkerToolResult> {
     // This allowlist is a backend capability, independent of approval or model input.
     if (
+      isPrivatePlanPath(input.toolCall.input.path) ||
       !LOCAL_READ_ONLY_TOOL_IDS.some((id) => id === input.toolCall.toolName)
     ) {
       return failure("Local read-only execution does not expose this tool");

@@ -34,19 +34,8 @@ static inline bool lc_host_worktree_pair_request(xpc_object_t request, bool *sou
     : lc_host_fields(request, parent_fields, sizeof(parent_fields) / sizeof(parent_fields[0])));
 }
 
-/* A received event can outlive its callback. Delete its boxed descriptor
- * rights explicitly before replying, even when XPC still owns the dictionary. */
-static inline void lc_host_worktree_discharge_request(xpc_object_t request) {
-  static const char *const rights[] = { "sourceFd", "parentFd", LC_HOST_WORKTREE_WRITER_RIGHTS };
-  for (size_t i = 0; i < sizeof(rights) / sizeof(rights[0]); i++)
-    xpc_dictionary_set_value(request, rights[i], NULL);
-}
-
 static inline void lc_host_worktree_drop(lc_host_worktree_pending *slot) {
-  if (slot->request) {
-    lc_host_worktree_discharge_request(slot->request);
-    xpc_release(slot->request);
-  }
+  if (slot->request) xpc_release(slot->request);
   if (slot->envelope) xpc_release(slot->envelope);
   if (slot->peer) xpc_release(slot->peer);
   memset(slot, 0, sizeof(*slot));

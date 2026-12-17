@@ -132,6 +132,14 @@ export class ApprovalCoordinator {
     }
   }
 
+  /** After Stop fences fresh decisions, let any previously reserved winner
+   * finish before the caller enters the observation transaction. */
+  async waitForReservedSettlement(
+    approvalId: ApprovalRequestedPayload["approvalId"],
+  ): Promise<void> {
+    await this.pending.get(approvalId)?.settlement?.completion;
+  }
+
   /** Reserve the existing canonical winner while a targeted native withdrawal
    * commits through the same observation append transaction. No second append. */
   reserveNativeWithdrawal(approvalId: ApprovalRequestedPayload["approvalId"], stopped = false): {

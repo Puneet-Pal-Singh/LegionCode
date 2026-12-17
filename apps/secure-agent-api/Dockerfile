@@ -6,7 +6,9 @@
 ARG GO_IMAGE=docker.io/library/golang:1.23-bookworm@sha256:167053a2bb901972bf2c1611f8f52c44d5fe7e762e5cab213708d82c421614db
 ARG REDIS_REPO_URL=https://github.com/Puneet-Pal-Singh/go-redis.git
 ARG REDIS_REPO_REF=0c1f4b75474c3c7f64474ee0b0ddb1ef75df96e2
-ARG BASE_IMAGE=docker.io/cloudflare/sandbox:0.12.3@sha256:23f67e16131b780865a5fa5aa3c8607408a730105c248836409f4e02bb6bf042
+ARG BASE_IMAGE=docker.io/library/ubuntu:jammy-20260731.1@sha256:3b06811b2afd352be909dd088a004166d665dc76d38b13eada33522a9d915c6f
+ARG NODE_IMAGE=docker.io/library/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+ARG SANDBOX_IMAGE=docker.io/cloudflare/sandbox:1.0.3@sha256:fc1740c3cba26461f0ab1771287c84018ab2cca43a70ebb823087c85d780aaec
 ARG SANDBOX_IMAGE_PLATFORM=linux/amd64
 ARG UBUNTU_SNAPSHOT=20260802T000000Z
 
@@ -25,7 +27,7 @@ RUN git init \
     && git remote add origin "${REDIS_REPO_URL}" \
     && git fetch --depth 1 origin "${REDIS_REPO_REF}" \
     && git checkout --detach FETCH_HEAD
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o redis-binary ./cmd/redis-server/
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o redis-binary ./cmd/redis-server/
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS native-command-builder
 ARG TARGETOS=linux
@@ -36,7 +38,23 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GO111MODULE=off \
     go build -trimpath -ldflags="-s -w" -o /legioncode-command-supervisor .
 
 # ==========================================
-# Stage 2: Final Runtime Image
+# Stage 2: Only ship bundled runtime code. CLI binaries are verified on demand.
+# ==========================================
+FROM --platform=${SANDBOX_IMAGE_PLATFORM} ${SANDBOX_IMAGE} AS sandbox-sdk
+FROM --platform=${SANDBOX_IMAGE_PLATFORM} ${NODE_IMAGE} AS node-runtime
+FROM node-runtime AS agent-builder
+USER root
+WORKDIR /build
+COPY container-tools/agents/package*.json ./
+COPY container-tools/agents/*.mjs ./
+RUN --mount=type=tmpfs,target=/build/node_modules --mount=type=tmpfs,target=/root/.npm \
+    npm ci --include=dev --ignore-scripts --no-audit --no-fund \
+    && node_modules/.bin/esbuild run.mjs --bundle --platform=node --target=node22 --format=esm \
+    --banner:js="import { createRequire } from 'node:module';const require = createRequire(import.meta.url);" \
+    --outfile=/out/run.mjs
+
+# ==========================================
+# Stage 3: Final Runtime Image
 # ==========================================
 FROM --platform=${SANDBOX_IMAGE_PLATFORM} ${BASE_IMAGE}
 USER root
@@ -44,23 +62,35 @@ USER root
 ARG UBUNTU_SNAPSHOT
 ENV DEBIAN_FRONTEND=noninteractive
 # 1. Install only the runtime packages we actually need.
-# cloudflare/sandbox already includes node, npm, npx, git, and curl, so we do not reinstall them here.
-# The packaged Rust compiler brings its linker explicitly; the previous Rustup-only layer exposed rustc
-# but could not produce binaries because no linker was installed.
+COPY --from=sandbox-sdk /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
+COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+# Keep the system linker ready for native builds. Download the pinned Rust
+# packages and their remaining dependencies without expanding them in the image.
 COPY container-tools/prefetch-snapshot-package.mjs /tmp/prefetch-snapshot-package.mjs
-RUN sed -i -E "s#http://(archive|security).ubuntu.com/ubuntu/#https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#g" /etc/apt/sources.list \
+RUN --mount=from=node-runtime,source=/usr/local/bin/node,target=/usr/local/bin/node \
+    sed -i -E "s#http://(archive|security).ubuntu.com/ubuntu/#https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#g" /etc/apt/sources.list \
     && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 \
     && node /tmp/prefetch-snapshot-package.mjs "${UBUNTU_SNAPSHOT}" \
     && rm /tmp/prefetch-snapshot-package.mjs \
     && apt-get install -y --no-install-recommends \
+    ca-certificates curl file git jq unzip wget zip gcc libc6-dev binutils \
     gh=2.4.0+dfsg1-2 \
     netcat-openbsd=1.218-4ubuntu1 \
     python3=3.10.6-1~22.04.1 \
     python3-pip=22.0.2+dfsg-1ubuntu0.7 \
     ripgrep=13.0.0-2ubuntu0.1 \
+    && mkdir -p /opt/legioncode/rust-packages/partial \
+    && apt-get -o Dir::Cache::archives=/opt/legioncode/rust-packages \
+    install -y --no-install-recommends --download-only \
     rustc=1.75.0+dfsg0ubuntu1~bpo0-0ubuntu0.22.04.1 \
     && apt-get clean \
     && rm -rf /var/cache/apt/* /var/lib/apt/lists/*
+
+# Strip the binary before committing its layer. Preserve npm, headers and symlinks.
+RUN --mount=from=node-runtime,source=/usr/local,target=/node-runtime \
+    cp -a /node-runtime/. /usr/local/ \
+    && strip --strip-unneeded /usr/local/bin/node
 
 # 2. Add the lockfile-pinned Node, formatting, and TypeScript tools exposed by
 # the runtime capability manifest.
@@ -79,9 +109,22 @@ RUN python3 -m pip install --no-cache-dir --only-binary=:all: --require-hashes \
     && rm /tmp/container-requirements.txt
 
 # 4. Copy Pre-compiled Go Binary from Stage 1
-COPY --from=go-builder /app/redis-binary /usr/local/bin/my-redis-server
-RUN chmod +x /usr/local/bin/my-redis-server && mkdir -p /data
+COPY --from=go-builder --chmod=0755 /app/redis-binary /usr/local/bin/my-redis-server
+RUN mkdir -p /data
 
+COPY --from=agent-builder /out/run.mjs /opt/legioncode/agents/run.mjs
+COPY container-tools/agents/prepare.mjs /opt/legioncode/agents/prepare.mjs
+
+# pip probes rustc --version for its user agent. Record the actual response
+# without committing the expanded compiler to an image layer.
+COPY --chmod=0755 container-tools/rust.sh /usr/local/bin/rustc
+RUN ln -s rustc /usr/local/bin/rustdoc \
+    && rustc --version > /tmp/rustc-version \
+    && mv /tmp/rustc-version /opt/legioncode/rustc-version \
+    && rm -r /opt/legioncode/rust
+
+# The Node image links yarn from /usr/local/bin into /opt.
+COPY --from=node-runtime /opt/ /opt/
 COPY --from=native-command-builder /legioncode-command-supervisor /usr/local/libexec/legioncode-command-supervisor
 # A collision fails the build; the external harness UID remains independently owned.
 RUN ! getent passwd 65533 && ! getent group 65533 \
@@ -94,3 +137,4 @@ RUN ! getent passwd 65533 && ! getent group 65533 \
 EXPOSE 3101
 
 WORKDIR /root
+CMD ["sleep", "infinity"]

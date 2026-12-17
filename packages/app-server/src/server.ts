@@ -1,11 +1,10 @@
+import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
-import type { HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
-import type { HostedRecoveredSavedPublicationRequest, HostedSavedCommitRecoveryRequest, HostedSavedCommitRecoveryResult } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
-import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceWorktreesParams, LocalWorkspaceWorktreesResult } from "./protocol.js";
+import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult, LocalWorkspaceWorktreesParams, LocalWorkspaceWorktreesResult } from "./protocol.js";
 import type { LocalWorkspaceFileMentionsParams, LocalWorkspaceFileMentionsResult } from "./protocol.js";
 import type { ChatImageReadParams, ChatImageReadResult } from "./protocol.js";
 import type { LocalTurnStartParams, LocalTurnInterruptParams, LocalThreadHistoryParams, LocalThreadHistoryResult, CheckoutListFilesResult, CheckoutReadFileResult } from "./protocol.js";
@@ -25,7 +24,7 @@ import type {
   RepositoryTreeRequest,
   RepositoryTreeResponse,
 } from "@repo/platform-protocol";
-import type { HostedSession, HostedSessionCreateRequest, HostedSessionPullRequestsResponse, HostedSessionReadReceipt, HostedSessionRenameRequest, HostedSessionWorkspaceContext, HostedSessionWorkspaceContextRequest, HostedSessionsResponse, TurnId, TurnScopeBootstrap } from "@repo/platform-protocol";
+import type { HostedSession, HostedSessionActivityReviewRequest, HostedSessionActivityReviewResponse, HostedSessionCreateRequest, HostedSessionPullRequestsResponse, HostedSessionReadReceipt, HostedSessionRenameRequest, HostedSessionWorkspaceContext, HostedSessionWorkspaceContextRequest, HostedSessionsResponse, TurnId, TurnScopeBootstrap } from "@repo/platform-protocol";
 import type { ConversationHistoryRequest, ConversationHistoryResponse, AppServerError, LocalTurnConfigurationOptions } from "@repo/platform-protocol";
 import type {
   TurnAdmission,
@@ -62,11 +61,13 @@ import {
 import { LocalPersistenceError } from "@repo/event-store/errors";
 import { initializeAppServer } from "./handshake.js";
 import type { LocalThreadService } from "./local-threads.js";
+import { LocalThreadActivityConflictError } from "./local-thread-activity-error.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
 import type { LocalProviderService, ProviderConfiguration } from "./local-providers.js";
 import type { EditArtifactDiffResponse, PromptArtifactReviewSource } from "@repo/shared-types";
 
 export type AppServerComposition = {
+  localSkills?: (params: LocalSkillsParams) => Promise<LocalSkillsResult>;
   harnessOperations?: HarnessOperations;
   environment: "local" | "hosted";
   serverId: string;
@@ -80,6 +81,7 @@ export type AppServerComposition = {
   };
   localWorkspaceGitReadsService?: {
     status(params: LocalWorkspaceGitStatusParams): Promise<GitStatusResponse>;
+    comparisonRefs?(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]): Promise<LocalWorkspaceGitComparisonRefsResult>;
     diff(params: LocalWorkspaceGitDiffParams): Promise<DiffContent>;
     listWorktrees?(params: LocalWorkspaceWorktreesParams): Promise<LocalWorkspaceWorktreesResult>;
   };
@@ -127,6 +129,8 @@ export type AppServerComposition = {
   localProviderPreferenceService?: {
     read(runId: string | undefined, scope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
     update(runId: string | undefined, request: BYOKPreferencesUpdateRequest, scope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
+    readModelVisibility(scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
+    setProviderVisibleModels(providerId: string, modelIds: string[], scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
   };
   hostedProviderPreferenceService?: {
     read(runId: string | undefined): Promise<BYOKPreference>;
@@ -135,9 +139,10 @@ export type AppServerComposition = {
   };
   providerConfiguration?: ProviderConfiguration;
   sessionMetadataService?: {
-    list(): Promise<HostedSessionsResponse>;
+    list(params?: { includeActivity?: boolean }): Promise<HostedSessionsResponse>;
     listArchived(): Promise<{ sessions: HostedSession[] }>;
     readReceipt(params: { sessionId: string; terminalTurnId: TurnId }): Promise<HostedSessionReadReceipt>;
+    setActivityReview(params: HostedSessionActivityReviewRequest): Promise<HostedSessionActivityReviewResponse>;
     workspaceContext(params: HostedSessionWorkspaceContextRequest): Promise<HostedSessionWorkspaceContext>;
     create(params: HostedSessionCreateRequest): Promise<{ session: HostedSession }>;
     rename(params: HostedSessionRenameRequest): Promise<{ session: HostedSession }>;
@@ -200,14 +205,6 @@ export type AppServerComposition = {
     branch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
     push(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
     pullRequest(params: Extract<AppServerRequest, { method: "git/pullRequest" }>['params']): Promise<GitPullRequestMutationResult>;
-  };
-  hostedSavedCommitService?: {
-    target(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
-    commit(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
-    lookup(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
-    publish(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
-    recover?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
-    publishRecovered?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   };
   hostedCodeArtifactReadsService?: {
     codeContent(params: Extract<AppServerRequest, { method: "artifact/codeContent" }>["params"]): Promise<{ content: string }>;
@@ -385,12 +382,22 @@ async function dispatch(
 ): Promise<unknown> {
   switch (request.method) {
     case "harness/connections/list": {
-      if (!composition.harnessOperations?.listConnections) {
+      if (!composition.harnessOperations?.listConnections ||
+          (composition.environment !== "hosted" &&
+            (request.params.providerId !== undefined || request.params.harness === "antigravity"))) {
         throw new AppServerOperationError(503, "server_unavailable", "Harness connection inventory is unavailable", undefined, false);
       }
       return composition.harnessOperations.listConnections(request.params);
     }
+    case "harness/opencode-go/quota": {
+      if (composition.environment !== "hosted" || !composition.harnessOperations?.checkOpenCodeGoQuota) {
+        throw new AppServerOperationError(503, "server_unavailable", "OpenCode Go allowance is unavailable", undefined, false);
+      }
+      return composition.harnessOperations.checkOpenCodeGoQuota(request.params);
+    }
     case "harness/setup": {
+      if (request.params.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account setup requires a hosted workspace");
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.setup(request.params);
     }
@@ -402,11 +409,18 @@ async function dispatch(
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.models(request.params);
     }
+    case "harness/generate": {
+      if (composition.environment !== "hosted" || !composition.harnessOperations?.generate)
+        throw new AppServerOperationError(503, "server_unavailable", "Cloud agent drafts are unavailable", undefined, false);
+      return composition.harnessOperations.generate(request.params);
+    }
     case "harness/selection/read": {
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.readSelection(request.params);
     }
     case "harness/selection/select": {
+      if (request.params.selection?.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account selection requires a hosted workspace");
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.select(request.params);
     }
@@ -428,7 +442,7 @@ async function dispatch(
     }
     case "session/list": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.list();
+      return composition.sessionMetadataService.list(request.params);
     }
     case "session/archived": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -437,6 +451,10 @@ async function dispatch(
     case "session/readReceipt": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
       return composition.sessionMetadataService.readReceipt(request.params);
+    }
+    case "session/activityReview": {
+      if (!composition.sessionMetadataService) throw new Error("unsupported");
+      return composition.sessionMetadataService.setActivityReview(request.params);
     }
     case "session/workspaceContext": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -552,6 +570,12 @@ async function dispatch(
       if (!composition.hostedCheckoutReadsService) throw new Error("unsupported");
       return composition.hostedCheckoutReadsService.readFile(request.params);
     }
+    case "git/comparisonRefs": {
+      if (composition.environment !== "local" || !composition.localWorkspaceGitReadsService?.comparisonRefs) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local comparison refs are unavailable", "local_workspace_git_unavailable", false);
+      }
+      return composition.localWorkspaceGitReadsService.comparisonRefs(request.params);
+    }
     case "git/status": {
       if ("workspaceId" in request.params) {
         if (composition.environment !== "local") {
@@ -593,26 +617,6 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Local Turn artifact commits are unavailable", undefined, false);
       }
       return composition.localTurnArtifactCommitService.commitTurnArtifact(request.params);
-    }
-    case "git/hostedSavedCommitTarget":
-    case "git/commitHostedSavedArtifact":
-    case "git/lookupHostedSavedCommit":
-    case "git/publishHostedSavedArtifact": {
-      const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
-      if (!service) throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit is unavailable.", undefined, false);
-      if (request.method === "git/hostedSavedCommitTarget") return service.target(request.params);
-      if (request.method === "git/commitHostedSavedArtifact") return service.commit(request.params);
-      if (request.method === "git/publishHostedSavedArtifact") return service.publish(request.params);
-      return service.lookup(request.params);
-    }
-    case "git/recoverHostedSavedCommit":
-    case "git/publishRecoveredHostedSavedArtifact": {
-      const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
-      if (request.method === "git/recoverHostedSavedCommit" && service?.recover)
-        return service.recover(request.params);
-      if (request.method === "git/publishRecoveredHostedSavedArtifact" && service?.publishRecovered)
-        return service.publishRecovered(request.params);
-      throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit recovery is unavailable.", undefined, false);
     }
     case "git/readTurnArtifactCommit": {
       const commits = composition.localTurnArtifactCommitService;
@@ -688,6 +692,7 @@ async function dispatch(
           localWorkspaceGitReadsAvailable: Boolean(composition.localWorkspaceGitReadsService),
           localWorkspaceWorktreesAvailable: Boolean(composition.localWorkspaceGitReadsService?.listWorktrees),
           localTurnExecutionAvailable: Boolean(composition.localTurnService),
+          localThreadInputsAvailable: Boolean(composition.hostedThreadInputOperationsService),
           localFolderPlanAvailable: composition.localTurnService?.supportsFolderPlan?.(),
           localTurnConfiguration: composition.localTurnService?.getConfigurationOptions(),
           localSavedReviewAvailable: Boolean(composition.localTurnArtifactReadsService),
@@ -718,6 +723,12 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Grant-scoped workspace reads are unavailable");
       }
       return composition.localWorkspaceFilesService.listFiles(request.params);
+    }
+    case "workspace/skills": {
+      if (composition.environment !== "local" || !composition.localSkills) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local skills are unavailable", undefined, false);
+      }
+      return composition.localSkills(request.params);
     }
     case "workspace/fileMentions": {
       if (composition.environment !== "local" || !composition.localWorkspaceFilesService?.fileMentions) {
@@ -825,6 +836,20 @@ async function dispatch(
       }
       return { thread: await composition.threadService.unpin(request.params.threadId) };
     }
+    case "thread/activityReview": {
+      if (composition.environment !== "local" || !composition.threadService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local activity review is unavailable");
+      }
+      const { threadId, terminalTurnId, settled } = request.params;
+      try {
+        return { thread: await composition.threadService.setActivityReview(threadId, terminalTurnId, settled) };
+      } catch (error) {
+        if (error instanceof LocalThreadActivityConflictError) {
+          throw new AppServerOperationError(409, "conflict", error.message);
+        }
+        throw error;
+      }
+    }
     case "thread/archive": {
       if (!composition.threadService) throw new Error("unsupported");
       return { thread: await composition.threadService.archive(request.params.threadId) };
@@ -890,6 +915,15 @@ async function dispatch(
       }
       if (!composition.hostedProviderPreferenceService) throw new Error("unsupported");
       return composition.hostedProviderPreferenceService.update(request.params.runId, request.params.request);
+    }
+    case "provider/local-model-visibility/read": {
+      if (composition.environment !== "local" || !composition.localProviderPreferenceService) throw new Error("unsupported");
+      return composition.localProviderPreferenceService.readModelVisibility(request.params.localScope);
+    }
+    case "provider/local-model-visibility/set": {
+      if (composition.environment !== "local" || !composition.localProviderPreferenceService) throw new Error("unsupported");
+      const { providerId, modelIds, localScope } = request.params;
+      return composition.localProviderPreferenceService.setProviderVisibleModels(providerId, modelIds, localScope);
     }
     case "provider/resolve": {
       if (composition.environment === "local") throw new Error("unsupported");

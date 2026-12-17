@@ -2,7 +2,7 @@ import {
   APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength,
   type TurnAdmission,
 } from "@repo/platform-protocol";
-import { LocalThreadUserHistoryFrameTooLargeError } from "@repo/event-store";
+import { LocalThreadUserHistoryFrameTooLargeError, type LocalThreadUserHistoryPage } from "@repo/event-store";
 import { EventStoreError } from "@repo/event-store/errors";
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { LocalThreadService } from "./local-threads.js";
@@ -16,15 +16,29 @@ export async function readLocalThreadHistory(options: {
   threads: LocalThreadService;
 }, raw: LocalThreadHistoryParams) {
   const params = LocalThreadHistoryParamsSchema.parse(raw);
-  const thread = await options.threads.get(params.threadId);
-  const authorize = async () => {
-    const current = await options.threads.get(thread.id);
-    if (current.userId !== thread.userId || current.workspaceId !== params.workspaceId)
-      throw new AppServerOperationError(404, "not_found", "Local thread was not found in the granted workspace");
-  };
+  const thread = await options.threads.authorizeRead(params.threadId);
+  const authorize = () => options.threads.authorizeRead(thread.id, thread);
   if (thread.workspaceId !== params.workspaceId) throw new AppServerOperationError(404, "not_found", "Local thread was not found in the granted workspace");
   const bytes = (result: unknown) => appServerJsonByteLength({ protocolVersion: APP_SERVER_PROTOCOL_VERSION,
     method: "thread/history", ok: true, result });
+  // Only the message window changes as rows are added. Measure the fixed
+  // envelope once, including the separator before the first page field.
+  const measurePage = (admissionFrame: object) => {
+    const overhead = bytes({ ...admissionFrame, messages: [] }) - appServerJsonByteLength({ messages: [] });
+    const sizes = new WeakMap<object, number>();
+    return (page: LocalThreadUserHistoryPage) => {
+      let total = overhead + appServerJsonByteLength({ ...page, messages: [] });
+      for (const message of page.messages) {
+        let size = sizes.get(message);
+        if (size === undefined) {
+          size = appServerJsonByteLength(message);
+          sizes.set(message, size);
+        }
+        total += size;
+      }
+      return total + Math.max(0, page.messages.length - 1); // commas between messages
+    };
+  };
   try {
     if (params.messagesContinuation) {
       const continuation = params.messagesContinuation;
@@ -32,7 +46,7 @@ export async function readLocalThreadHistory(options: {
       const messagePage = await options.persistence.readThreadUserHistory({
         threadId: thread.id, userId: thread.userId, workspaceId: thread.workspaceId,
         ...continuation, limit: params.messageLimit ?? 100, maxBytes: APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES,
-        allowEmptyPrefix: false, measure: (page) => bytes({ ...admissionFrame, ...page }),
+        allowEmptyPrefix: false, measure: measurePage(admissionFrame),
       });
       await authorize();
       return LocalThreadHistoryResultSchema.parse({ ...admissionFrame, ...messagePage });
@@ -54,7 +68,7 @@ export async function readLocalThreadHistory(options: {
           turnIds: page.admissions.map((admission) => admission.turn.id), cursor: null,
           direction: params.latest ? "backward" : "forward", limit: params.messageLimit ?? 100,
           allowEmptyPrefix: true, maxBytes: APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES,
-          measure: (messages) => bytes({ ...admissionFrame, ...messages }),
+          measure: measurePage(admissionFrame),
         });
         await authorize();
         return LocalThreadHistoryResultSchema.parse({ ...admissionFrame, ...messagePage });

@@ -1,5 +1,10 @@
+import type { LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import type { LocalObserverStore } from "./hooks/local-observers";
+import { commandHookConnection } from "./hooks/command-runtime";
+import { connectEntireHooks } from "./hooks/entire-runtime";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
 import { createLocalNativeRuntime } from "@legioncode/app-server/local-native-runtime";
+import { searchWithExa } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import { createLocalProviderModelDiscovery } from "@legioncode/app-server/local-provider-model-discovery";
 import { createLocalReadOnlyGitService } from "@legioncode/app-server/local-readonly-git";
 import { LocalWorkspaceGitReads } from "@legioncode/app-server/local-workspace-git-reads";
@@ -24,6 +29,8 @@ import { connectDesktopNativeHostBroker } from "./native-host-broker-composition
 export async function createDesktopNativeComposition(
   config: LocalAppServerStartMessage,
   credentials: RuntimeCredentialClient,
+  observers: LocalObserverStore,
+  mcp?: LocalMcpPort,
 ): Promise<LocalAppServerCompositionOptions | undefined> {
   const protectedCredentialDirectory = getDesktopProtectedProfilePath(config.storageDirectory);
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
@@ -70,13 +77,10 @@ export async function createDesktopNativeComposition(
       };
       return {
         filesystemRoot: binding.filesystemRoot,
+        grantScope: `${binding.workspace.grantedAt}:${binding.generation}`,
         signal: binding.signal,
         worktreeBinding: binding,
-        assertCurrent: async () => {
-          binding.assertCurrent();
-          await authorizeResult();
-          binding.assertCurrent();
-        },
+        assertCurrent: binding.assertReadCurrent,
         authorizeResult,
         createGit: (signal) => createLocalReadOnlyGitService({
           purpose: "repo_probe",
@@ -107,11 +111,13 @@ export async function createDesktopNativeComposition(
         inspectMetadataLayout: binding.inspectMetadataLayout,
       }, common),
     }) : undefined,
-    createTurnRuntime: (persistence, media) => {
+    createTurnRuntime: (persistence, media, skills) => {
       const captured = leases ? (reservedLease?: LocalCapturedReservedLease) => createLocalCapturedExecutionCapability({
         persistence,
         leases,
         reservedLease,
+        mcp,
+        webSearch: searchWithExa,
         hostBroker,
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,
@@ -127,8 +133,12 @@ export async function createDesktopNativeComposition(
         }, readSignal),
       }) : undefined;
       return createLocalNativeRuntime({
+        connectBuildHooks: connectEntireHooks,
+        connectCommandHooks: commandHookConnection(observers),
+        loadBuildObservers: workspace => observers.load(workspace),
         persistence,
         media,
+        skills,
         capability: captured?.(),
         prepareQueuedExecution: leases && captured ? (input: LocalNativeQueuedPreparationInput) => prepareLocalNativeQueuedExecution({
           persistence, leases, createCapturedCapability: (reservedLease) => captured(reservedLease),

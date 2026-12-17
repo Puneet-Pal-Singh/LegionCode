@@ -24,17 +24,17 @@ export function findActiveFileMention(
   caretIndex: number,
 ): FileMentionMatch | null {
   const safeCaretIndex = Math.max(0, Math.min(caretIndex, input.length));
-  let index = 0;
+  let index = input.indexOf("@");
 
-  while (index < input.length) {
+  while (index !== -1 && index < safeCaretIndex) {
     if (!isMentionTrigger(input, index)) {
-      index += 1;
+      index = input.indexOf("@", index + 1);
       continue;
     }
 
     const token = parseMentionToken(input, index);
     if (!token) {
-      index += 1;
+      index = input.indexOf("@", index + 1);
       continue;
     }
 
@@ -51,7 +51,7 @@ export function findActiveFileMention(
       };
     }
 
-    index = Math.max(token.end, index + 1);
+    index = input.indexOf("@", Math.max(token.end, index + 1));
   }
 
   return null;
@@ -78,18 +78,50 @@ export function filterFileMentionCandidates(
   query: string,
   limit = MAX_FILE_MENTION_RESULTS,
 ): string[] {
-  const normalizedQuery = query.trim().toLowerCase();
-  const ranked = filePaths
-    .map((path) => rankCandidate(path, normalizedQuery))
-    .filter((candidate): candidate is RankedCandidate => candidate !== null)
-    .sort((left, right) => {
-      if (right.score !== left.score) {
-        return right.score - left.score;
-      }
-      return left.path.localeCompare(right.path);
-    });
+  return createFileMentionSearch(filePaths)(query, limit);
+}
 
-  return ranked.slice(0, limit).map((candidate) => candidate.path);
+/** Normalize a tree once while the picker is active. Keep only the visible
+ * best matches, in the same score and locale order as a stable full sort. */
+export function createFileMentionSearch(paths: readonly string[]) {
+  const candidates = paths.map(path => ({
+    path,
+    normalizedPath: path.toLowerCase(),
+    fileName: path.slice(path.lastIndexOf("/") + 1).toLowerCase(),
+  }));
+  return (query: string, limit = MAX_FILE_MENTION_RESULTS): string[] => {
+    const term = query.trim().toLowerCase();
+    const segment = "/" + term;
+    const best: RankedCandidate[] = [];
+    // Large custom limits favor sorting once over maintaining a long list.
+    const capacity = limit < 0 || limit > MAX_FILE_MENTION_RESULTS ? Infinity : Math.trunc(limit);
+    if (!capacity) return [];
+    for (const { path, normalizedPath, fileName } of candidates) {
+      const score = !term ? 1
+        : fileName === term ? 100
+        : fileName.startsWith(term) ? 90
+        : normalizedPath.startsWith(term) ? 80
+        : normalizedPath.includes(segment) ? 70
+        : normalizedPath.includes(term) ? 60 : 0;
+      if (!score) continue;
+      if (capacity === Infinity) {
+        best.push({ path, score });
+        continue;
+      }
+      const last = best[capacity - 1];
+      if (last && (last.score > score || (last.score === score && last.path.localeCompare(path) <= 0))) continue;
+      let index = best.length;
+      while (index > 0) {
+        const previous = best[index - 1]!;
+        if (previous.score > score || (previous.score === score && previous.path.localeCompare(path) <= 0)) break;
+        index--;
+      }
+      best.splice(index, 0, { path, score });
+      if (best.length > capacity) best.pop();
+    }
+    if (capacity === Infinity) best.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+    return best.slice(0, limit).map(candidate => candidate.path);
+  };
 }
 
 export function listFileMentions(input: string): FileMentionToken[] {
@@ -177,18 +209,15 @@ export function getPreferredMentionPath(
     return filePath;
   }
 
-  const targetDisplayName = filePath.split("/").pop()?.toLowerCase() ?? filePath.toLowerCase();
-  const matchingCount = allFilePaths.reduce((count, candidatePath) => {
-    const candidateDisplayName =
-      candidatePath.split("/").pop()?.toLowerCase() ?? candidatePath.toLowerCase();
-    return candidateDisplayName === targetDisplayName ? count + 1 : count;
-  }, 0);
-
-  if (matchingCount === 1) {
-    return filePath.split("/").pop() ?? filePath;
+  const name = filePath.slice(filePath.lastIndexOf("/") + 1);
+  const target = name.toLowerCase();
+  let matched = false;
+  for (const candidate of allFilePaths) {
+    if (candidate.slice(candidate.lastIndexOf("/") + 1).toLowerCase() !== target) continue;
+    if (matched) return filePath;
+    matched = true;
   }
-
-  return filePath;
+  return matched ? name : filePath;
 }
 
 function formatMentionPath(filePath: string): string {
@@ -197,37 +226,6 @@ function formatMentionPath(filePath: string): string {
   }
 
   return `"${escapeQuotedMention(filePath)}"`;
-}
-
-function rankCandidate(path: string, normalizedQuery: string): RankedCandidate | null {
-  if (!normalizedQuery) {
-    return { path, score: 1 };
-  }
-
-  const normalizedPath = path.toLowerCase();
-  const fileName = path.split("/").pop()?.toLowerCase() ?? normalizedPath;
-
-  if (fileName === normalizedQuery) {
-    return { path, score: 100 };
-  }
-
-  if (fileName.startsWith(normalizedQuery)) {
-    return { path, score: 90 };
-  }
-
-  if (normalizedPath.startsWith(normalizedQuery)) {
-    return { path, score: 80 };
-  }
-
-  if (normalizedPath.includes(`/${normalizedQuery}`)) {
-    return { path, score: 70 };
-  }
-
-  if (normalizedPath.includes(normalizedQuery)) {
-    return { path, score: 60 };
-  }
-
-  return null;
 }
 
 function requiresQuotedMention(filePath: string): boolean {

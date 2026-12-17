@@ -1,4 +1,5 @@
 import { Arch, type Configuration } from "electron-builder";
+import { access, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import {
   buildNativeFileHelper,
@@ -16,6 +17,7 @@ import { sealUnsignedMacApp } from "./scripts/unsigned-mac-app.mjs";
 const config: Configuration = {
   appId: "dev.legioncode.desktop",
   productName: "LegionCode Desktop",
+  protocols: [{ name: "Open LegionCode", schemes: ["legioncode"] }],
   asar: true,
   beforePack: async (context) => {
     try {
@@ -34,10 +36,13 @@ const config: Configuration = {
       throw new Error("Native helper compilation failed");
     }
   },
-  extraResources: nativeHelperSources.map(({ name }) => ({
-    from: `native-bin/${name}`,
-    to: `native/${name}`,
-  })),
+  extraResources: [
+    ...nativeHelperSources.map(({ name }) => ({
+      from: `native-bin/${name}`,
+      to: `native/${name}`,
+    })),
+    { from: "../web/public/licenses/inter-OFL.txt", to: "licenses/inter-OFL.txt" },
+  ],
   afterPack: async (context) => {
     const helperPath = join(
       context.appOutDir,
@@ -88,6 +93,12 @@ const config: Configuration = {
         }),
       );
       if (context.electronPlatformName === "darwin") {
+        const ptyRoot = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`,
+          "Contents", "Resources", "app.asar.unpacked", "node_modules", "node-pty");
+        const builtPtyHelper = join(ptyRoot, "build", "Release", "spawn-helper");
+        const ptyHelper = await access(builtPtyHelper).then(() => builtPtyHelper,
+          () => join(ptyRoot, "prebuilds", `darwin-${Arch[context.arch]}`, "spawn-helper"));
+        await chmod(ptyHelper, 0o755);
         const brokerDiagnostics = await verifyBundledHostBroker(
           join(
             context.appOutDir,
@@ -122,11 +133,25 @@ const config: Configuration = {
     }
   },
   npmRebuild: true,
-  asarUnpack: ["**/node_modules/better-sqlite3/**"],
+  asarUnpack: ["**/node_modules/better-sqlite3/**", "**/node_modules/node-pty/**"],
   directories: {
     output: "release",
   },
-  files: ["out/**/*", "package.json"],
+  files: [
+    "out/**/*",
+    "!out/node_modules/**/*",
+    "package.json",
+    // Vite ships the renderer and its lazy chunks in out/renderer. Builder
+    // also walks production dependencies, including unused icon sets.
+    "!**/node_modules/{react-icons,lucide-react,react,react-dom,react-syntax-highlighter,shiki}/**/*",
+    "!**/node_modules/{@pierre,@shikijs,@xterm}/*/**/*",
+    "!**/node_modules/{framer-motion,motion-dom,motion-utils,tailwind-merge}/**/*",
+    "!**/node_modules/{prismjs,highlight.js,refractor,oniguruma-to-es,oniguruma-parser}/**/*",
+    // Declaration files are consumed at type-check time only.
+    "!**/node_modules/**/*.d.{ts,mts,cts}",
+    // Keep native binaries and loaders. Compilation sources are build inputs.
+    "!**/node_modules/{better-sqlite3,node-pty}/{deps,src}/**/*",
+  ],
   mac: {
     identity: null,
     icon: "resources/icon.icns",

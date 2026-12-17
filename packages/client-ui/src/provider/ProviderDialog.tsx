@@ -21,9 +21,11 @@ import {
 } from "./ProviderSettingsPort.js";
 import {
   BYOKPreference as ProviderPreference,
+  type BYOKCredentialConnectRequest,
+  ProviderConnectionConfig,
   ProviderRegistryEntry,
 } from "@repo/shared-types";
-import { ConnectProviderChooser, type ConnectProviderChooserProps } from "./ConnectProviderChooser.js";
+import { ConnectProviderChooser } from "./ConnectProviderChooser.js";
 import { ManageModelsDialog } from "./ManageModelsDialog.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 
@@ -186,9 +188,13 @@ export function SharedProviderDialog({
   /**
    * Core credential connection logic (extracted for reuse)
    */
-  const doConnect: ConnectProviderChooserProps["onConnect"] = async (
-    providerId, secret, label, config, cloudStorageConsent,
-  ) => {
+  const doConnect = async (
+    providerId: string,
+    secret: string,
+    labelValue: string,
+    config?: ProviderConnectionConfig,
+    cloudStorageConsent?: BYOKCredentialConnectRequest["cloudStorageConsent"],
+  ): Promise<void> => {
     setConnectError(null);
     setConnectSuccess(null);
 
@@ -202,9 +208,9 @@ export function SharedProviderDialog({
       await connectCredential({
         providerId,
         secret,
-        label: label || undefined,
+        label: labelValue || undefined,
         config,
-        ...(cloudStorageConsent === undefined ? {} : { cloudStorageConsent }),
+        cloudStorageConsent,
       });
 
       const providerName =
@@ -347,14 +353,16 @@ export function SharedProviderDialog({
           )}
           <ConnectProviderChooser
             key={provider.credentialScopeKey}
-            credentialStorage={provider.credentialStorage}
             catalog={catalog}
             error={connectError}
             success={connectSuccess}
             isConnecting={isConnecting}
             presentation="plain"
             showTitle={false}
-            onConnect={doConnect}
+            credentialStorage={provider.credentialStorage}
+            onConnect={async (providerId, secret, label, config, consent) => {
+              await doConnect(providerId, secret, label || "", config, consent);
+            }}
             onErrorClear={() => setConnectError(null)}
           />
         </div>
@@ -534,12 +542,14 @@ export function SharedProviderDialog({
             <div className="p-6">
               <ConnectProviderChooser
                 key={provider.credentialScopeKey}
-                credentialStorage={provider.credentialStorage}
                 catalog={catalog}
                 error={connectError}
                 success={connectSuccess}
                 isConnecting={isConnecting}
-                onConnect={doConnect}
+                credentialStorage={provider.credentialStorage}
+                onConnect={async (providerId, secret, label, config, consent) => {
+                  await doConnect(providerId, secret, label || "", config, consent);
+                }}
                 onErrorClear={() => setConnectError(null)}
               />
             </div>

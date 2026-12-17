@@ -1,8 +1,6 @@
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../../ports/Sandbox";
 import { CloudflareToolboxAdapter } from "../../toolbox/adapters/CloudflareToolboxAdapter";
 import { ToolboxSessionService } from "../../toolbox/services/ToolboxSessionService";
-import { OwnedSandboxCommand } from "../../toolbox/adapters/OwnedSandboxCommand";
-import type { NativeCommandCapability } from "../../toolbox/contracts/OwnedSandboxCommand";
 
 export interface SafeCommandSpec {
   command: string;
@@ -14,7 +12,6 @@ export interface SafeCommandSpec {
   callId?: string;
   timeoutMs?: number;
   borrowedLease?: boolean;
-  nativeCommands?: NativeCommandCapability;
 }
 
 interface CommandResult {
@@ -35,9 +32,7 @@ export async function runSafeCommand(
   allowlist: readonly string[],
 ): Promise<CommandResult> {
   const service = new ToolboxSessionService(
-    spec.nativeCommands ? new OwnedSandboxCommand(spec.nativeCommands, {
-      argv: [spec.command, ...(spec.args ?? [])], cwd: spec.cwd, env: spec.env, timeoutMs: spec.timeoutMs,
-    }) : new CloudflareToolboxAdapter(sandbox),
+    new CloudflareToolboxAdapter(sandbox),
   );
   const result = await service.execute(
     {
@@ -48,8 +43,7 @@ export async function runSafeCommand(
       args: spec.args,
       env: spec.env,
       cwd: spec.cwd,
-      // Native owns the real deadline, scope Stop and original transport drain.
-      timeoutMs: spec.nativeCommands ? undefined : spec.timeoutMs,
+      timeoutMs: spec.timeoutMs,
       borrowedLease: spec.borrowedLease,
     },
     allowlist,

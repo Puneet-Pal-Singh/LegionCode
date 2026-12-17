@@ -1,4 +1,10 @@
 export {
+  MAX_WEB_SEARCH_RESULTS,
+  WebSearchResultSchema,
+  WebSearchResultsSchema,
+  type WebSearchResult,
+} from "./web-search.js";
+export {
   LocalTurnConfigurationSchema,
   LocalTurnConfigurationOptionsSchema,
   LocalTurnMediaLimitsSchema,
@@ -218,6 +224,8 @@ export {
   ThreadItemSchema,
   ThreadItemStatusSchema,
   ThreadItemTypeSchema,
+  ThreadActivityReviewSchema,
+  ThreadTerminalActivitySchema,
   ThreadSchema,
   ThreadStatusSchema,
   ThreadTitleSourceSchema,
@@ -237,6 +245,7 @@ export {
   type ThreadItemRole,
   type ThreadItemStatus,
   type ThreadItemType,
+  type ThreadTerminalActivity,
   type ThreadStatus,
   type ThreadTitleSource,
   type ThreadTitleStatus,
@@ -245,6 +254,7 @@ export {
   type TurnStatus,
 } from "./conversation.js";
 export {
+  isExecutionLimitCode,
   ProtocolErrorCodeSchema,
   ProtocolErrorSchema,
   toPublicProtocolError,
@@ -622,6 +632,8 @@ export {
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,
   HostedSessionReadReceiptRequestSchema,
+  HostedSessionActivityReviewRequestSchema,
+  HostedSessionActivityReviewResponseSchema,
   HostedSessionReadReceiptSchema,
   HostedSessionSchema,
   HostedTaskSchema,
@@ -636,6 +648,8 @@ export {
   type HostedSessionCreateRequest,
   type HostedSessionRenameRequest,
   type HostedSessionReadReceipt,
+  type HostedSessionActivityReviewRequest,
+  type HostedSessionActivityReviewResponse,
   type HostedSessionsResponse,
 } from "./hosted-sessions.js";
 

@@ -1,5 +1,8 @@
 import {
   ChangeItem,
+  readDevicePreferences,
+  pullRequestDefaults,
+  useDevicePreferences,
   PickerModal,
   useModalFocus,
   GitCommitDialogView,
@@ -242,10 +245,18 @@ function SelectedSavedCommit({
   ) => boolean;
   recordRejection: (record: AttemptEvidence) => void;
 }) {
-  const [includeAll, setIncludeAll] = useState(true);
-  const [paths, setPaths] = useState(
-    () => new Set(diff.files.map((file) => file.path)),
-  );
+  // The dialog can stay mounted while a turn is selected. Respect changed
+  // defaults until the user starts a selection for this particular turn.
+  const { commitAllChanges } = useDevicePreferences();
+  const [includeOverride, setIncludeOverride] = useState<boolean>();
+  const includeAll = includeOverride ?? commitAllChanges;
+  const [selectedPaths, setPaths] = useState<Set<string>>();
+  const paths = useMemo(() => selectedPaths ??
+    new Set(commitAllChanges ? diff.files.map(file => file.path) : []), [selectedPaths, commitAllChanges, diff.files]);
+  function setIncludeAll(value: boolean | ((previous: boolean) => boolean)) {
+    setIncludeOverride(previous => typeof value === "function" ? value(previous ?? commitAllChanges) : value);
+    setPaths(previous => previous ?? paths);
+  }
   const [message, setMessage] = useState("");
   const [authorName, setAuthorName] = useState("");
   const [authorEmail, setAuthorEmail] = useState("");
@@ -488,13 +499,15 @@ function SelectedSavedCommit({
                       disabled={locked}
                       showFullPath
                       onSelect={() => {
-                        if (!locked)
+                        if (!locked) {
+                          setIncludeOverride(false);
                           setPaths((previous) => {
-                            const next = new Set(previous);
+                            const next = new Set(previous ?? paths);
                             if (next.has(file.path)) next.delete(file.path);
                             else next.add(file.path);
                             return next;
                           });
+                        }
                       }}
                     />
                   ))}
@@ -540,7 +553,7 @@ function SelectedSavedCommit({
               request.success &&
               canStartCommit &&
               !locked &&
-              diff.files.length > 0)
+              diff.files.length > 0 && (includeAll || paths.size > 0))
           }
           submittingFlow={busy}
         />
@@ -571,9 +584,13 @@ function SavedPublicationDialog({ evidence, previous, publication, availability,
 }) {
   const { receipt } = evidence;
   const [repository, setRepository] = useState("");
-  const [baseBranch, setBaseBranch] = useState("main");
-  const [title, setTitle] = useState(() => evidence.commitSummary.slice(0, 240));
-  const [body, setBody] = useState("");
+  const [defaults] = useState(() => {
+    const settings = readDevicePreferences();
+    return { base: settings.pullRequestBase, ...pullRequestDefaults(settings, evidence.commitSummary, "desktop") };
+  });
+  const [baseBranch, setBaseBranch] = useState<string>(defaults.base);
+  const [title, setTitle] = useState(defaults.title);
+  const [body, setBody] = useState(defaults.body);
   const [lookupFinished, setLookupFinished] = useState(false);
   const publicationActions = useRef({ isCurrent, updateEvidence });
   useLayoutEffect(() => { publicationActions.current = { isCurrent, updateEvidence }; }, [isCurrent, updateEvidence]);

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Resizer } from "./Resizer.js";
 
 const DEFAULT_RAIL_WIDTH = 320;
@@ -9,22 +9,24 @@ interface ResizableWorkspaceRailProps {
   children: ReactNode;
   placement: "left" | "right";
   className?: string;
+  minWidth?: number;
 }
 
 export function ResizableWorkspaceRail({
   children,
   placement,
   className = "",
+  minWidth = MIN_RAIL_WIDTH,
 }: ResizableWorkspaceRailProps) {
+  const rail = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(DEFAULT_RAIL_WIDTH);
   const resize = (delta: number) => {
-    setWidth((current) =>
-      Math.max(MIN_RAIL_WIDTH, Math.min(MAX_RAIL_WIDTH, current + delta)),
-    );
+    if (rail.current) setWidth(Math.max(minWidth, Math.min(MAX_RAIL_WIDTH, rail.current.offsetWidth + delta)));
   };
 
   return (
     <aside
+      ref={rail}
       className={`relative flex shrink-0 overflow-hidden bg-black ${
         placement === "left" ? "border-r" : "border-l"
       } border-zinc-800 ${className}`}

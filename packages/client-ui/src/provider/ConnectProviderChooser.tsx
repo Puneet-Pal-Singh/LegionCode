@@ -9,7 +9,6 @@ import React, { useMemo, useState, useRef, useEffect } from "react";
 import { Search, AlertCircle, CheckCircle, ArrowLeft } from "lucide-react";
 import {
   CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
-  type BYOKCredentialConnectRequest,
   type CloudflareAIGatewayConnectionConfig,
   type CloudflareAIConnectionConfig,
   type CloudflareWorkersAIConnectionConfig,
@@ -29,15 +28,17 @@ export interface ConnectProviderChooserProps {
     secret: string,
     label?: string,
     config?: ProviderConnectionConfig,
-    cloudStorageConsent?: BYOKCredentialConnectRequest["cloudStorageConsent"],
+    cloudStorageConsent?: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ) => Promise<void>;
   isConnecting?: boolean;
   error?: string | null;
   errorRecovery?: { message: string; remediation: string } | null;
   success?: string | null;
+  onBackToProviders?: () => void;
   onErrorClear?: () => void;
   presentation?: "card" | "plain";
   showTitle?: boolean;
+  inlineAgent?: boolean;
   initialSelectedProviderId?: string;
   credentialStorage?: "device" | "cloud";
 }
@@ -72,9 +73,11 @@ export function ConnectProviderChooser({
   error = null,
   errorRecovery = null,
   success = null,
+  onBackToProviders,
   onErrorClear,
   presentation = "card",
   showTitle = true,
+  inlineAgent = false,
   initialSelectedProviderId,
   credentialStorage,
 }: ConnectProviderChooserProps): React.ReactElement {
@@ -211,9 +214,7 @@ export function ConnectProviderChooser({
     try {
       const config = buildConnectionConfig();
       if (savesToCloud && acceptCloudStorage) {
-        await onConnect(
-          selectedProviderId, apiSecret, undefined, config, CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
-        );
+        await onConnect(selectedProviderId, apiSecret, undefined, config, CLOUD_PROVIDER_KEY_STORAGE_CONSENT);
       } else if (config) {
         await onConnect(selectedProviderId, apiSecret, undefined, config);
       } else {
@@ -246,7 +247,6 @@ export function ConnectProviderChooser({
       : "space-y-5 rounded-xl border border-neutral-700 bg-neutral-900 p-4 text-neutral-100";
   const saveLabel = credentialStorage === "device" ? "Save on this device" : "Submit";
   const submitLabel = savesToCloud ? "Save for cloud runs" : saveLabel;
-  const pendingLabel = credentialStorage ? "Saving…" : "Submitting...";
   const keyInputId = selectedProvider
     ? `${selectedProvider.providerId}-api-key`
     : "api-key";
@@ -352,19 +352,20 @@ export function ConnectProviderChooser({
 
       {view === "credentials" && selectedProvider && (
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="flex items-center justify-between">
+          {(!inlineAgent || catalog.length > 1) && <div className="flex items-center justify-between">
             <button
               type="button"
-              onClick={handleBackToProviders}
-              className="inline-flex items-center gap-2 text-sm text-neutral-400 hover:text-neutral-200"
+              onClick={onBackToProviders ?? handleBackToProviders}
+              disabled={Boolean(onBackToProviders) && isConnecting}
+              className="inline-flex items-center gap-2 text-sm text-neutral-400 hover:text-neutral-200 disabled:opacity-50"
               aria-label="Back to providers"
             >
               <ArrowLeft size={14} />
               Back
             </button>
-          </div>
+          </div>}
 
-          <div>
+          {!inlineAgent && <div>
             <h4 ref={credentialsHeadingRef} tabIndex={-1} className="text-xl font-semibold text-neutral-100">
               Connect {selectedProvider.displayName}
             </h4>
@@ -372,7 +373,7 @@ export function ConnectProviderChooser({
               {selectedProvider.keyFormat?.description ??
                 `Enter your ${selectedProvider.displayName} API key to connect this provider.`}
             </p>
-          </div>
+          </div>}
 
           {isCloudflareSelected && (
             <div className="space-y-4 rounded-lg border border-neutral-800 bg-neutral-950/40 p-3">
@@ -471,6 +472,7 @@ export function ConnectProviderChooser({
             </label>
             <input
               id={keyInputId}
+              autoComplete="off"
               type="password"
               value={apiSecret}
               onChange={(e) => {
@@ -515,7 +517,7 @@ export function ConnectProviderChooser({
           )}
           {credentialStorage === "device" && (
             <p className="text-sm text-neutral-400">
-              Legion saves this key on this device for local runs.
+              Legion saves this key in an unencrypted local database for local runs. Your OS account controls file access.
             </p>
           )}
 
@@ -529,7 +531,7 @@ export function ConnectProviderChooser({
                 ${canSubmit ? "bg-blue-600 text-white hover:bg-blue-700" : "bg-neutral-700 text-neutral-400"}
               `}
             >
-              {isConnecting ? pendingLabel : submitLabel}
+              {isConnecting ? "Saving…" : inlineAgent ? "Save key" : submitLabel}
             </button>
           </div>
         </form>

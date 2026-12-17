@@ -1,4 +1,5 @@
 import type {
+  AccountSignIn, IdentityProvider, ProviderIdentity,
   GitHubIdentitySessionInput,
   IdentitySessionRecord,
   IdentitySessionRepository,
@@ -11,26 +12,81 @@ interface StoredSession {
 }
 
 export class MemoryIdentitySessionRepository implements IdentitySessionRepository {
-  private readonly accountsByProviderId = new Map<string, string>();
-  private readonly users = new Map<string, GitHubIdentitySessionInput>();
+  private readonly users = new Map<string, Map<IdentityProvider, ProviderIdentity>>();
   private readonly sessions = new Map<string, StoredSession>();
 
-  async createGitHubSession(
-    input: GitHubIdentitySessionInput,
-  ): Promise<IdentitySessionRecord> {
-    const userId =
-      this.accountsByProviderId.get(input.providerAccountId) ??
-      `user-${this.accountsByProviderId.size + 1}`;
-    this.accountsByProviderId.set(input.providerAccountId, userId);
-    this.users.set(userId, input);
+  private owner(identity: ProviderIdentity) {
+    for (const [id, providers] of this.users) {
+      if (providers.get(identity.provider)?.providerAccountId === identity.providerAccountId) return id;
+    }
+    return undefined;
+  }
 
-    const record = buildIdentitySessionRecord(userId, input);
-    this.sessions.set(input.sessionHash, {
-      sessionHash: input.sessionHash,
-      record,
-      revokedAt: null,
-    });
-    return record;
+  async createGitHubSession(input: GitHubIdentitySessionInput) {
+    return this.signIn({ ...input, provider: "github", grant: input });
+  }
+
+  async signIn(input: AccountSignIn) {
+    const userId = this.owner(input) ?? crypto.randomUUID();
+    const providers = this.users.get(userId) ?? new Map<IdentityProvider, ProviderIdentity>();
+    providers.set(input.provider, { ...input, grant: input.grant ?? providers.get(input.provider)?.grant });
+    this.users.set(userId, providers);
+    const record: IdentitySessionRecord = {
+      authSessionId: crypto.randomUUID(), userId, login: input.login, avatar: input.avatarUrl,
+      email: input.email, name: input.displayName, githubScopes: [],
+      createdAt: Date.parse(input.now), expiresAt: input.sessionExpiresAt,
+    };
+    this.sessions.set(input.sessionHash, { sessionHash: input.sessionHash, record, revokedAt: null });
+    return this.hydrate(record, input.now);
+  }
+
+  async link(userId: string, identity: ProviderIdentity) {
+    const providers = this.users.get(userId);
+    const owner = this.owner(identity);
+    if (identity.grant && (identity.provider !== "github" || owner !== userId)) return false;
+    if (!providers || (owner && owner !== userId) || (!owner && providers.has(identity.provider))) return false;
+    const grant = identity.grant ?? providers.get(identity.provider)?.grant;
+    providers.set(identity.provider, { ...identity, grant });
+    return true;
+  }
+
+  async deleteAccount(userId: string, sessionHash: string) {
+    const session = this.sessions.get(sessionHash);
+    if (!isActiveSession(session, new Date().toISOString()) || session.record.userId !== userId) {
+      return "changed" as const;
+    }
+    this.users.delete(userId);
+    for (const [key, entry] of this.sessions) {
+      if (entry.record.userId === userId) this.sessions.delete(key);
+    }
+    for (const [login, owner] of this.invitations) {
+      if (owner === userId) this.invitations.set(login, "");
+    }
+    return "deleted" as const;
+  }
+
+  async remove(userId: string, method: IdentityProvider | "repositories") {
+    const providers = this.users.get(userId);
+    if (!providers) return false;
+    if (method === "repositories") {
+      const github = providers.get("github");
+      if (github) delete github.grant;
+      return true;
+    }
+    if (providers.size === 1 && providers.has(method)) return false;
+    providers.delete(method);
+    return true;
+  }
+
+  private hydrate(record: IdentitySessionRecord, now: string): IdentitySessionRecord {
+    const providers = this.users.get(record.userId);
+    const profile = providers?.get("github") ?? providers?.get("google");
+    const grant = providers?.get("github")?.grant;
+    const active = grant && (!grant.tokenExpiresAt || grant.tokenExpiresAt > now) ? grant : undefined;
+    const email = providers?.size === 1 ? profile?.email ?? null
+      : record.email ?? profile?.email ?? providers?.get("google")?.email ?? null;
+    return { ...record, email, login: profile?.login ?? record.login, providers: [...(providers?.keys() ?? [])],
+      githubScopes: active?.scopes ?? [], encryptedToken: active?.encryptedAccessToken };
   }
 
   async findSessionByHash(
@@ -42,7 +98,7 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
       return null;
     }
 
-    return session.record;
+    return this.hydrate(session.record, now);
   }
 
   async findLatestGitHubSessionByUserId(
@@ -56,7 +112,18 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
       )
       .sort((left, right) => right.record.createdAt - left.record.createdAt);
 
-    return sessions[0]?.record ?? null;
+    const record = sessions[0] && this.hydrate(sessions[0].record, now);
+    return record?.encryptedToken ? record : null;
+  }
+
+  private readonly invitations = new Map<string, string>();
+
+  async hasCloudInvitation(userId: string, logins: string[]): Promise<boolean> {
+    const login = this.users.get(userId)?.get("github")?.login.toLowerCase();
+    if (login && logins.includes(login) && !this.invitations.has(login)) {
+      this.invitations.set(login, userId);
+    }
+    return logins.some((name) => this.invitations.get(name) === userId);
   }
 
   async revokeSession(sessionHash: string, now: string): Promise<void> {
@@ -76,22 +143,4 @@ function isActiveSession(
   }
 
   return new Date(session.record.expiresAt).getTime() > new Date(now).getTime();
-}
-
-function buildIdentitySessionRecord(
-  userId: string,
-  input: GitHubIdentitySessionInput,
-): IdentitySessionRecord {
-  return {
-    authSessionId: `session-${input.sessionHash.slice(0, 12)}`,
-    userId,
-    login: input.login,
-    avatar: input.avatarUrl,
-    email: input.email,
-    name: input.displayName,
-    githubScopes: input.scopes,
-    encryptedToken: input.encryptedAccessToken,
-    createdAt: new Date(input.now).getTime(),
-    expiresAt: input.sessionExpiresAt,
-  };
 }

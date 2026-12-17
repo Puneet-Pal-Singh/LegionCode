@@ -118,6 +118,11 @@ export async function diffGitWorkspaceSnapshots(
     undefined,
     false,
   );
+  // Keep the Git read to verify both tree objects are available. Identical
+  // immutable trees need no additional stats or binary patch processes.
+  if (names === "" && input.start.treeId === input.terminal.treeId) {
+    return { files: [], patch: "" };
+  }
   const stats = await readGitValue(
     executor,
     runId,

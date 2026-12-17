@@ -26,6 +26,8 @@ export interface HostedNativeConversationBinding {
 }
 
 export interface HostedNativeConversationOptions {
+  /** Only a parent still holding this exact send may finish it after navigation. */
+  readonly canFinishSubmission?: (sessionId: string, draftId: string) => boolean;
   readonly client: AppServerClient;
   readonly binding: HostedNativeConversationBinding;
   readonly session: HostedSession;
@@ -39,20 +41,8 @@ export interface HostedNativeDraft {
   readonly id: string;
   readonly prompt: string;
   readonly imageAttachments?: readonly ChatImageAttachment[];
-  readonly firstTurnRepository?: Readonly<{
-    workspaceId: string;
-    repositoryId: string;
-    providerRepoId: string | null;
-    branch: string;
-  }>;
   readonly configuration: Pick<ChatRequestBody,
     "providerId" | "modelId" | "mode" | "productMode" | "reasoningEffort">;
-}
-
-export class HostedFirstTurnRepositoryMismatchError extends Error {
-  constructor() {
-    super("This cloud task no longer matches the selected repository and branch.");
-  }
 }
 
 /** Capture the original browser draft before provider resolution or admission can yield. */
@@ -74,22 +64,15 @@ export function captureHostedNativeDraft(draft: HostedNativeDraft): HostedNative
     !["build", "plan"].includes(configuration.mode ?? "")) {
     throw new Error("Choose a model and Build or Plan, then enter a prompt.");
   }
-  const selected = draft.firstTurnRepository;
-  if (selected && (!selected.workspaceId || !selected.repositoryId || !selected.branch || selected.branch !== selected.branch.trim())) {
-    throw new Error("Confirm the repository and branch before sending.");
-  }
   return Object.freeze({
     id: draft.id, prompt, configuration: Object.freeze(configuration),
     ...(images.length > 0 ? { imageAttachments: Object.freeze(images) } : {}),
-    ...(selected ? { firstTurnRepository: Object.freeze({
-      workspaceId: selected.workspaceId, repositoryId: selected.repositoryId,
-      providerRepoId: selected.providerRepoId, branch: selected.branch,
-    }) } : {}),
   });
 }
 
 export interface HostedConversationIdentity {
   readonly client: AppServerClient;
+  readonly terminalTurnIdAtOpen: HostedSession["lastTerminalTurnId"];
   readonly key: string;
   readonly submissionKey: string;
   readonly accountId: string;
@@ -112,6 +95,7 @@ export function hostedConversationIdentity(options: HostedNativeConversationOpti
         : null;
   return Object.freeze({
     client: options.client,
+    terminalTurnIdAtOpen: session.lastTerminalTurnId,
     key: JSON.stringify([binding.target, binding.accountId, binding.generation,
       session.id, session.workspaceId, session.threadId, options.runId, options.enabled]),
     submissionKey: JSON.stringify([binding.target, binding.accountId, binding.generation,
@@ -194,7 +178,6 @@ export function hostedNativeRequest(
   scope: ConversationScope,
   context: HostedSessionWorkspaceContext,
 ): ChatRequestBody {
-  assertHostedFirstTurnRepository(draft, context);
   const message = buildChatAppendMessage(draft.prompt, [...draft.imageAttachments ?? []]);
   return {
     providerId: draft.configuration.providerId,
@@ -213,23 +196,8 @@ export function hostedNativeRequest(
     ...(context.repository ? {
       repositoryOwner: context.repository.owner,
       repositoryName: context.repository.name,
-      repositoryBranch: context.runBranch ?? draft.firstTurnRepository?.branch ?? context.selectedBranch ?? undefined,
+      repositoryBranch: context.runBranch ?? context.selectedBranch ?? undefined,
       repositoryBaseUrl: context.repository.repoUrl,
     } : {}),
   };
-}
-
-export function assertHostedFirstTurnRepository(draft: HostedNativeDraft, context: HostedSessionWorkspaceContext): void {
-  assertHostedFirstTurnRepositoryIdentity(draft, context);
-  if (draft.firstTurnRepository && context.runBranch !== null && context.runBranch !== draft.firstTurnRepository.branch) {
-    throw new HostedFirstTurnRepositoryMismatchError();
-  }
-}
-
-export function assertHostedFirstTurnRepositoryIdentity(draft: HostedNativeDraft, context: HostedSessionWorkspaceContext): void {
-  const selection = draft.firstTurnRepository;
-  if (selection && (context.workspaceId !== selection.workspaceId || context.repository?.id !== selection.repositoryId ||
-      context.repository.providerRepoId !== selection.providerRepoId)) {
-    throw new HostedFirstTurnRepositoryMismatchError();
-  }
 }

@@ -7,6 +7,8 @@ import type {
   ListTranscriptInput,
   ListTranscriptResult,
   SessionRecord,
+  SessionScope,
+  SessionScopeLookup,
   TaskRecord,
   TranscriptMessageRecord,
   TranscriptRepository,
@@ -15,6 +17,7 @@ import { InvalidTranscriptSnapshotError } from "./types.js";
 import {
   assertHasParts,
   firstSequence,
+  lastSequence,
 } from "./transcriptUtils.js";
 
 interface Clock {
@@ -299,13 +302,32 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
     return found?.id ?? null;
   }
 
-  async listSessions(userId: string): Promise<ListSessionsResult> {
+  async findSessionScope(userId: string, lookup: SessionScopeLookup): Promise<SessionScope | null> {
+    const byId = "sessionId" in lookup;
+    const session = byId
+      ? this.sessions.get(lookup.sessionId)
+      : Array.from(this.sessions.values()).find(row => row.threadId === lookup.threadId && row.userId === userId);
+    if (!session || session.userId !== userId) return null;
+    const task = this.tasks.get(session.taskId);
+    if (!task || task.userId !== userId) return null;
+    if (!(byId && lookup.includeArchived) && (session.archivedAt !== null || task.archivedAt !== null)) return null;
+    const { id, workspaceId, threadId, taskId, repository, activeRunId } = session;
+    return { id, userId, workspaceId, threadId, taskId, repository, activeRunId };
+  }
+
+  async listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult> {
+    const selected = sessionId === undefined ? undefined : this.sessions.get(sessionId);
+    if (sessionId !== undefined &&
+        (!selected || selected.userId !== userId || selected.archivedAt !== null)) {
+      return { tasks: [], sessions: [] };
+    }
     const tasks = Array.from(this.tasks.values())
       .filter((task) => task.userId === userId)
+      .filter((task) => !selected || task.id === selected.taskId)
       .filter((task) => task.archivedAt === null)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
     const visibleTaskIds = new Set(tasks.map((task) => task.id));
-    const sessions = Array.from(this.sessions.values())
+    const sessions = (selected ? [selected] : Array.from(this.sessions.values()))
       .filter((session) => session.userId === userId)
       .filter((session) => session.archivedAt === null)
       .filter((session) => visibleTaskIds.has(session.taskId))
@@ -314,8 +336,9 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
     return { tasks, sessions };
   }
 
-  async listArchivedSessions(userId: string): Promise<SessionRecord[]> {
+  async listArchivedSessions(userId: string, sessionId?: string): Promise<SessionRecord[]> {
     return Array.from(this.sessions.values())
+      .filter((session) => sessionId === undefined || session.id === sessionId)
       .filter((session) => session.userId === userId)
       .filter((session) => this.tasks.get(session.taskId)?.userId === userId)
       .map((session) => ({ ...session, archivedAt: effectiveSessionArchive(session, this.tasks.get(session.taskId)) }))

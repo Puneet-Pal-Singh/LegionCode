@@ -10,6 +10,21 @@ export type ThreadSidebarDisplayStatus =
   | "paused"
   | "failed";
 
+export interface ThreadSidebarActivityRun {
+  /** The turn is the review boundary. A run ID can span multiple turns. */
+  readonly id: string;
+  readonly finishedAt?: string;
+  /** A terminal receipt can provide the turn identity without an outcome. */
+  readonly isTerminal?: true;
+  readonly outcome?: "completed" | "failed" | "stopped";
+  readonly needsInput?: boolean;
+}
+
+export interface ThreadSidebarActivityReview {
+  readonly turnId: string;
+  readonly settledAt: string;
+}
+
 export type ThreadSidebarWorkspaceInput = {
   readonly label: string;
   readonly placement: ThreadSidebarPlacement;
@@ -30,6 +45,8 @@ export type ThreadSidebarThreadInput = {
   readonly archivedAt: string | null;
   readonly displayStatus: ThreadSidebarDisplayStatus;
   readonly isUnread: boolean;
+  readonly activityRun?: ThreadSidebarActivityRun | undefined;
+  readonly activityReview?: ThreadSidebarActivityReview | null | undefined;
 } & (
   | {
       readonly workspaceId: WorkspaceId;
@@ -62,6 +79,8 @@ export interface ThreadSidebarItem {
   readonly pinnedAt: string | null;
   readonly archivedAt: string | null;
   readonly displayStatus: ThreadSidebarDisplayStatus;
+  readonly activityRun?: ThreadSidebarActivityRun;
+  readonly activityReview?: ThreadSidebarActivityReview | null;
   readonly isUnread: boolean;
   readonly isPinned: boolean;
   readonly isArchived: boolean;
@@ -85,21 +104,29 @@ export interface ThreadSidebarReadModel {
   readonly archived: readonly ThreadSidebarItem[];
 }
 
+export function projectSidebarTerminalTurn(terminal: {
+  readonly turnId: string;
+  readonly finishedAt: string;
+  readonly outcome: NonNullable<ThreadSidebarActivityRun["outcome"]>;
+} | null | undefined): ThreadSidebarActivityRun | undefined {
+  if (!terminal) return undefined;
+  return { id: terminal.turnId, finishedAt: terminal.finishedAt, outcome: terminal.outcome };
+}
+
 /** Projects normalized Thread/workspace data for the shared client sidebar. */
 export function projectThreadSidebar(
   input: ProjectThreadSidebarInput,
 ): ThreadSidebarReadModel {
-  const workspaceGroups = createWorkspaceGroups(input.workspaces);
   if (input.state.status === "loading") {
     return emptyReadModel(
       "loading",
       input.selectedSelectionId,
-      workspaceGroups,
+      createWorkspaceGroups(input.workspaces),
     );
   }
   if (input.state.status === "error") {
     return {
-      ...emptyReadModel("error", input.selectedSelectionId, workspaceGroups),
+      ...emptyReadModel("error", input.selectedSelectionId, createWorkspaceGroups(input.workspaces)),
       error: input.state.message,
     };
   }
@@ -107,10 +134,14 @@ export function projectThreadSidebar(
   const workspaces = new Map(
     input.workspaces.map((workspace) => [selectionId(workspace), workspace]),
   );
-  const items = input.threads.map((thread) => {
+  const grouped = new Map<string, ThreadSidebarItem[]>();
+  for (const id of workspaces.keys()) grouped.set(id, []);
+  const pinned: ThreadSidebarItem[] = [];
+  const archived: ThreadSidebarItem[] = [];
+  for (const thread of input.threads) {
     const workspaceSelectionId = selectionId(thread);
     const workspace = workspaces.get(workspaceSelectionId);
-    return {
+    const item = {
       selectionId: thread.selectionId,
       threadId: thread.threadId,
       workspaceId: thread.workspaceId,
@@ -122,30 +153,23 @@ export function projectThreadSidebar(
       pinnedAt: thread.pinnedAt,
       archivedAt: thread.archivedAt,
       displayStatus: thread.displayStatus,
+      ...(thread.activityRun ? { activityRun: thread.activityRun } : {}),
+      ...(thread.activityReview !== undefined ? { activityReview: thread.activityReview } : {}),
       isUnread: thread.isUnread,
       isPinned: thread.pinnedAt !== null,
       isArchived: thread.archivedAt !== null,
       isSelected: thread.selectionId === input.selectedSelectionId,
     } satisfies ThreadSidebarItem;
-  });
-
-  const pinned = items
-    .filter((item) => !item.isArchived && item.isPinned)
-    .sort(comparePinned);
-  const archived = items.filter((item) => item.isArchived).sort(compareUpdated);
-  const grouped = new Map<string, ThreadSidebarItem[]>(
-    workspaceGroups.map((group) => [
-      group.workspaceSelectionId,
-      [...group.threads],
-    ]),
-  );
-  for (const item of items) {
-    if (item.isArchived || item.isPinned) continue;
-    grouped.set(item.workspaceSelectionId, [
-      ...(grouped.get(item.workspaceSelectionId) ?? []),
-      item,
-    ]);
+    if (item.isArchived) archived.push(item);
+    else if (item.isPinned) pinned.push(item);
+    else {
+      const group = grouped.get(workspaceSelectionId);
+      if (group) group.push(item);
+      else grouped.set(workspaceSelectionId, [item]);
+    }
   }
+  pinned.sort(comparePinned);
+  archived.sort(compareUpdated);
 
   const projectedWorkspaceGroups = Array.from(
     grouped,

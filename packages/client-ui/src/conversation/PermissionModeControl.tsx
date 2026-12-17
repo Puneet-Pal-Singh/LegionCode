@@ -164,6 +164,7 @@ export function PermissionModeControl({
         aria-haspopup="menu"
         aria-expanded={isMenuOpen}
         aria-label="Permission mode"
+        title={selectedOption.label}
         data-testid="permission-mode-control"
       >
         {showIcon ? (
@@ -172,7 +173,7 @@ export function PermissionModeControl({
             className={cn(isFullAccess ? "text-orange-400" : "text-zinc-400")}
           />
         ) : null}
-        <span>{selectedOption.shortLabel}</span>
+        <span className="lc-composer-permission-label">{selectedOption.shortLabel}</span>
         <ChevronDown
           size={14}
           className={cn(
@@ -188,7 +189,7 @@ export function PermissionModeControl({
             <div
               ref={menuRef}
               role="menu"
-              className="ui-surface-popover fixed z-50 w-[19rem] max-w-[calc(100vw-32px)] overflow-y-auto p-1.5"
+              className="lc-composer-permission-menu ui-surface-popover fixed z-50 w-[19rem] max-w-[calc(100vw-32px)] overflow-y-auto p-1.5"
               style={menuStyle}
               data-testid="permission-mode-menu"
             >

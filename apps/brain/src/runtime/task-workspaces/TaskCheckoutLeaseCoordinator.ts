@@ -75,8 +75,6 @@ export class TaskCheckoutLeaseCoordinator {
 export class TaskCheckoutBoundExecutionSession implements SecureExecutionSessionPort {
   readonly parseNativeClosure: SecureExecutionSessionPort["parseNativeClosure"];
   readonly cancelTaskWithNativeClosure: SecureExecutionSessionPort["cancelTaskWithNativeClosure"];
-  readonly verifyNativeCheckoutBuildBase: SecureExecutionSessionPort["verifyNativeCheckoutBuildBase"];
-  readonly bindNativeCheckoutSnapshots: SecureExecutionSessionPort["bindNativeCheckoutSnapshots"];
 
   constructor(
     private readonly delegate: SecureExecutionSessionPort,
@@ -88,8 +86,6 @@ export class TaskCheckoutBoundExecutionSession implements SecureExecutionSession
     this.parseNativeClosure = delegate.parseNativeClosure?.bind(delegate);
     this.cancelTaskWithNativeClosure =
       delegate.cancelTaskWithNativeClosure?.bind(delegate);
-    this.verifyNativeCheckoutBuildBase = delegate.verifyNativeCheckoutBuildBase?.bind(delegate);
-    this.bindNativeCheckoutSnapshots = delegate.bindNativeCheckoutSnapshots?.bind(delegate);
   }
 
   async acquire(): Promise<SecureExecutionSessionHandle> {

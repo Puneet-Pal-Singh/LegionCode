@@ -1,8 +1,9 @@
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY } from "../shared/desktop-api";
 
 export function getDesktopProtectedProfilePath(userData: string): string {
-  return join(realpathSync(userData), "provider-credentials");
+  return join(realpathSync(userData), DESKTOP_PROVIDER_CREDENTIAL_DIRECTORY);
 }
 
 export function prepareDesktopPrivateDirectory(path: string): void {

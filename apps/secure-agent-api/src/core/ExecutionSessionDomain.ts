@@ -1,5 +1,3 @@
-import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
-import type { NativeArtifactGitPreRefClosure, NativeArtifactGitReceipt } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import {
   executionDomainDigest,
   sameExecutionDomain,
@@ -15,7 +13,6 @@ import {
 
 export interface ExecutionDomainSessionFields {
   executionDomain?: ServerExecutionDomainBinding;
-  nativeSandboxBinding?: NativeSandboxPhysicalBinding;
 }
 export interface DomainSession extends ExecutionDomainSessionFields {
   workspaceScope: WorkspaceScope;
@@ -27,24 +24,15 @@ export interface DomainSession extends ExecutionDomainSessionFields {
 export interface RetiredExecutionSessionRecord extends DomainSession {
   kind: "retired_execution_binding";
   version: 1;
-  nativeArtifactGitReceipt?: NativeArtifactGitReceipt;
-  nativeArtifactGitPreRefClosure?: NativeArtifactGitPreRefClosure;
 }
 export function isRetiredExecutionSession(value: DomainSession | RetiredExecutionSessionRecord): value is RetiredExecutionSessionRecord {
   return "kind" in value && value.kind === "retired_execution_binding";
 }
-export function retiredExecutionBinding(
-  session: DomainSession,
-  nativeArtifactGitReceipt?: NativeArtifactGitReceipt,
-  nativeArtifactGitPreRefClosure?: NativeArtifactGitPreRefClosure,
-): RetiredExecutionSessionRecord {
+export function retiredExecutionBinding(session: DomainSession): RetiredExecutionSessionRecord {
   return Object.freeze({ kind: "retired_execution_binding", version: 1,
     workspaceScope: Object.freeze({ ...session.workspaceScope }),
     lease: Object.freeze({ ...session.lease, workspaceScope: Object.freeze({ ...session.lease.workspaceScope }) }),
-    ...(session.executionDomain ? { executionDomain: snapshotExecutionDomain(session.executionDomain) } : {}),
-    ...(nativeArtifactGitReceipt ? { nativeArtifactGitReceipt } : {}),
-    ...(nativeArtifactGitPreRefClosure ? { nativeArtifactGitPreRefClosure } : {}),
-    ...(session.nativeSandboxBinding ? { nativeSandboxBinding: snapshotNativeSandboxPhysicalBinding(session.nativeSandboxBinding) } : {}) });
+    ...(session.executionDomain ? { executionDomain: snapshotExecutionDomain(session.executionDomain) } : {}) });
 }
 
 export function matchesDomainWorkspace(

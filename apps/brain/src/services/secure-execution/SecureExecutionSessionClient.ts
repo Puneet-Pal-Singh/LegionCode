@@ -1,14 +1,4 @@
-import { NativeSandboxPhysicalBindingSchema, snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
-import { NativeArtifactGitLookupResultSchema, NativeArtifactGitPlanSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
-  NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
-  NATIVE_CHECKOUT_SNAPSHOT_PATH, NativeCheckoutSnapshotOperationSchema, NativeCheckoutSnapshotResultSchema,
-  NativeCheckoutBootstrapReceiptSchema, nativeArtifactGitAuthorizationBytes, parseNativeCheckoutReadyEvidence,
-  parseNativeCheckoutGitIdentity, NativeReviewedPackReferenceSchema, readVerifiedNativeReviewedPack,
-  NativeRetainedArtifactLookupResultSchema, NativeRetainedArtifactSelectorSchema, nativeRetainedArtifactReadAuthorizationBytes,
-  type NativeArtifactGitLookupResult, type NativeArtifactGitPlan, type NativeArtifactGitProofPurpose, type NativeCheckoutBootstrapIntent,
-  type NativeArtifactGitReceipt, type NativeCheckoutGitIdentity, type NativeRetainedArtifactLookupResult,
-  type NativeRetainedArtifactSelector, type NativeCheckoutSnapshotOperation, type NativeCheckoutSnapshotResult,
-} from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { parseNativeCommandClosure, type NativeCommandClosure } from "@repo/shared-types/native-command-closure";
 import {
   ExecutionDomainDigestSchema,
   executionDomainDigest,
@@ -29,36 +19,14 @@ import {
   sanitizeUnknownError,
 } from "../../core/security/LogSanitizer";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
-import { parseNativeCommandClosure, type NativeCommandClosure } from "@repo/shared-types/native-command-closure";
 
 const DEFAULT_EXECUTION_TIMEOUT_MS = 120_000;
 const LOCAL_DEV_SESSION_RETRY_ATTEMPTS = 10;
 const LOCAL_DEV_SESSION_RETRY_DELAY_MS = 500;
 const EXECUTION_SESSION_REPO_PATH = ".";
-const CHECKOUT_PREFLIGHT_TIMEOUT_MS = 10_000;
-const CHECKOUT_SNAPSHOT_RECEIPT_MAX_BYTES = 64 * 1024;
-const CHECKOUT_SNAPSHOT_DIFF_MAX_BYTES = 5_000_000;
-
-/** A deployment precondition only. A positive result cannot attest a checkout
- * or authorize tools, and never returns a session or deployment identifier. */
-export async function assertSecureNativeCheckoutPreflight(env: Env): Promise<void> {
-  const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
-  if (!secret) throw new Error("NATIVE_CHECKOUT_PREFLIGHT_UNAVAILABLE");
-  const signal = AbortSignal.timeout(CHECKOUT_PREFLIGHT_TIMEOUT_MS);
-  try {
-    const response = await env.SECURE_API.fetch(`http://internal${NATIVE_CHECKOUT_PREFLIGHT_PATH}`, {
-      method: "GET", redirect: "manual", signal, headers: { "X-Internal-Runtime-Secret": secret },
-    });
-    if (!signal.aborted && !response.redirected && response.status === 204 && response.body === null &&
-        response.headers.get(NATIVE_CHECKOUT_PREFLIGHT_HEADER) === NATIVE_CHECKOUT_PREFLIGHT_VERSION) return;
-    await response.body?.cancel();
-  } catch { /* The probe has no resource or session side effects. */ }
-  throw new Error("NATIVE_CHECKOUT_PREFLIGHT_UNAVAILABLE");
-}
 
 const SecureExecutionSessionResponseSchema = z
   .object({
-    nativeSandboxBinding: NativeSandboxPhysicalBindingSchema.optional(),
     sessionId: z.string().min(1),
     token: z.string().min(1),
     expiresAt: z.number().int().positive(),
@@ -91,7 +59,6 @@ export class SecureExecutionSessionRecoveryError extends Error {
 }
 
 export interface SecureExecutionSessionHandle {
-  readonly nativeSandboxBinding?: NativeSandboxPhysicalBinding;
   readonly sessionId: string;
   readonly token: string;
   readonly expiresAt: number;
@@ -103,10 +70,6 @@ export interface SecureExecutionSessionHandle {
   };
 }
 
-export type NativeCheckoutSnapshotClient = (
-  operation: NativeCheckoutSnapshotOperation,
-) => Promise<NativeCheckoutSnapshotResult>;
-
 export interface SecureExecutionSessionPort {
   acquire(): Promise<SecureExecutionSessionHandle>;
   recoverAfterSandboxLoss(): Promise<SecureExecutionSessionHandle>;
@@ -114,14 +77,9 @@ export interface SecureExecutionSessionPort {
   cancelTaskWithNativeClosure?(taskId: string): Promise<{ cancelled: boolean; nativeCommandClosure: NativeCommandClosure | null }>;
   parseNativeClosure?(value: unknown, taskId: string): Promise<NativeCommandClosure | null>;
   release(): Promise<void>;
-  bootstrapNativeCheckout?(gitToken?: string): Promise<void>;
-  verifyNativeCheckoutReady?(intent: NativeCheckoutBootstrapIntent): Promise<void>;
-  verifyNativeCheckoutBuildBase?(intent: NativeCheckoutBootstrapIntent): Promise<SecureExecutionSessionHandle>;
-  bindNativeCheckoutSnapshots?(intent: NativeCheckoutBootstrapIntent): Promise<NativeCheckoutSnapshotClient>;
 }
 
 export interface PersistedSecureExecutionSessionReference {
-  readonly nativeSandboxBinding?: NativeSandboxPhysicalBinding;
   readonly secureSessionId: string;
   readonly leaseId: LeaseId;
   readonly sandboxId: string;
@@ -137,9 +95,9 @@ export interface PersistedSecureExecutionSessionReference {
 export class SecureExecutionSessionClient implements SecureExecutionSessionPort {
   private sessionPromise: Promise<SecureExecutionSessionHandle> | null = null;
   private originalPromise: Promise<SecureExecutionSessionHandle> | null = null;
+  private readonly executionDomain: ServerExecutionDomainBinding | undefined;
   private releasePromise: Promise<void> | null = null;
   private reference: PersistedSecureExecutionSessionReference | undefined;
-  private readonly executionDomain: ServerExecutionDomainBinding | undefined;
 
   constructor(
     private readonly env: Env,
@@ -148,9 +106,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     private readonly workspaceScope: SecureExecutionWorkspaceScope,
     persistedReference?: PersistedSecureExecutionSessionReference,
     executionDomain?: ServerExecutionDomainBinding,
-    private readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent,
   ) {
-    this.nativeCheckoutIntent = nativeCheckoutIntent ? Object.freeze(NativeCheckoutBootstrapIntentSchema.parse(nativeCheckoutIntent)) : undefined;
     this.reference = persistedReference
       ? snapshotPersistedSecureExecutionSessionReference(persistedReference)
       : undefined;
@@ -158,8 +114,6 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     this.executionDomain = executionDomain
       ? snapshotExecutionDomain(executionDomain)
       : undefined;
-    if (this.executionDomain?.domain === "legioncode_native" && this.reference && !this.reference.nativeSandboxBinding)
-      throw new Error("NATIVE_SANDBOX_ORIGINAL_BINDING_UNAVAILABLE");
     const scope = this.executionDomain?.scope;
     if (
       (this.reference &&
@@ -183,30 +137,24 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     }
     try {
       const session = await this.sessionPromise;
-      await this.validateDomainHandle(session);
       this.reference = toPersistedReference(session);
       return session;
     } catch (error) {
-      // A bound or explicitly borrowed original cannot be recreated after an
-      // observer failure. Its original rejected operation remains retained.
-      if (!this.executionDomain && !this.originalPromise) this.sessionPromise = null;
+      if (!this.executionDomain && !this.originalPromise)
+        this.sessionPromise = null;
       throw error;
     }
   }
 
   async borrowOriginal(): Promise<SecureExecutionSessionHandle> {
     if (!this.originalPromise) this.originalPromise = this.readOriginal();
-    // Seed before awaiting so tools/cancel cannot enter replacement-capable
-    // acquisition while the exact original borrow is still in flight.
     if (!this.sessionPromise) this.sessionPromise = this.originalPromise;
     const handle = await this.originalPromise;
     this.reference = toPersistedReference(handle);
     return handle;
   }
 
-  private async readOriginal(requireNativeBootstrap = false, observeNativeGitIdentity?: true): Promise<
-    SecureExecutionSessionHandle & { nativeCheckoutReady?: unknown; nativeGitIdentity?: unknown }
-  > {
+  private async readOriginal(): Promise<SecureExecutionSessionHandle> {
     const reference = this.reference;
     if (!reference) {
       throw new Error(
@@ -225,11 +173,10 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         },
         body: JSON.stringify({
           runId: this.runId,
-          ...(requireNativeBootstrap ? { requireNativeBootstrap: true } : {}),
-          ...(observeNativeGitIdentity ? { observeNativeGitIdentity: true } : {}),
+          ...(this.executionDomain
+            ? { executionDomain: this.executionDomain }
+            : {}),
           workspaceScope: this.workspaceScope,
-          ...(reference.nativeSandboxBinding ? { nativeSandboxBinding: reference.nativeSandboxBinding } : {}),
-          ...(this.executionDomain ? { executionDomain: this.executionDomain } : {}),
           lease: {
             leaseId: reference.leaseId,
             sandboxId: reference.sandboxId,
@@ -244,12 +191,12 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         "The original secure checkout session is unavailable for Git borrowing",
       );
     }
-    const body = await parseJsonResponse(response);
-    const handle = SecureExecutionSessionResponseSchema.parse(body);
-    const nativeCheckoutReady = requireNativeBootstrap && body && typeof body === "object" && "nativeCheckoutReady" in body
-      ? body.nativeCheckoutReady : undefined;
+    const handle = SecureExecutionSessionResponseSchema.parse(
+      await parseJsonResponse(response),
+    );
     await this.validateDomainHandle(handle);
-    const exactLease = handle.sessionId === reference.secureSessionId &&
+    const exactLease =
+      handle.sessionId === reference.secureSessionId &&
       handle.lease.leaseId === reference.leaseId &&
       handle.lease.sandboxId === reference.sandboxId &&
       handle.lease.generation === reference.generation;
@@ -265,7 +212,6 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     }
     return Object.freeze({
       ...handle,
-      ...(requireNativeBootstrap ? { nativeCheckoutReady } : {}),
       lease: Object.freeze({ ...handle.lease }),
     });
   }
@@ -352,429 +298,6 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     });
   }
 
-  async bootstrapNativeCheckout(gitToken?: string): Promise<void> {
-    const pending = this.sessionPromise;
-    if (!pending || !this.nativeCheckoutIntent || this.executionDomain?.domain !== "legioncode_native") throw new Error("NATIVE_BOOTSTRAP_SCOPE_REQUIRED");
-    const session = await pending;
-    await this.validateDomainHandle(session);
-    // No observer retry and no recursive acquire: the issuance owner already
-    // awaited this original handle before entering its Git credential owner.
-    const response = await this.env.SECURE_API.fetch(
-      `http://internal/api/v1/session/native-bootstrap?session=${encodeURIComponent(this.brainSessionId)}`, {
-        method: "POST", headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json",
-          "X-Internal-Runtime-Secret": this.requireInternalSecret() },
-        body: JSON.stringify({ sessionId: session.sessionId, ...(gitToken ? { gitToken } : {}) }),
-      });
-    const text = await response.text(); // Retain the original body through EOF even on failure.
-    if (!response.ok) throw new Error("NATIVE_BOOTSTRAP_ORIGINAL_UNKNOWN");
-    const body = JSON.parse(text) as { receipt?: unknown };
-    const receipt = NativeCheckoutBootstrapReceiptSchema.parse(body.receipt);
-    const binding = receipt.observation.binding;
-    if (JSON.stringify(receipt.physicalBinding) !== JSON.stringify(session.nativeSandboxBinding) || JSON.stringify(receipt.intent) !== JSON.stringify(this.nativeCheckoutIntent) || binding.sessionId !== session.sessionId ||
-      binding.leaseId !== session.lease.leaseId || binding.sandboxId !== session.lease.sandboxId || binding.generation !== session.lease.generation ||
-      binding.executionDomainDigest !== await executionDomainDigest(this.executionDomain)) throw new Error("NATIVE_BOOTSTRAP_RECEIPT_MISMATCH");
-  }
-
-  async verifyNativeCheckoutReady(intent: NativeCheckoutBootstrapIntent): Promise<void> {
-    await this.borrowQualifiedNativeOriginal(intent);
-  }
-
-  /** The physical owner verifies qualification and issues the same original
-   * handle in one response. Never use a prior borrowed handle for this check. */
-  async borrowQualifiedNativeOriginal(intent: NativeCheckoutBootstrapIntent): Promise<SecureExecutionSessionHandle> {
-    return (await this.readQualifiedNativeOriginal(intent)).session;
-  }
-
-  async borrowQualifiedNativeGitOriginal(intent: NativeCheckoutBootstrapIntent) {
-    const { session, identity } = await this.readQualifiedNativeOriginal(intent, { observeGit: true });
-    if (!identity) throw new Error("NATIVE_GIT_IDENTITY_UNAVAILABLE");
-    return { session, identity };
-  }
-
-  async verifyNativeCheckoutBuildBase(intent: NativeCheckoutBootstrapIntent): Promise<SecureExecutionSessionHandle> {
-    const expectedTip = intent.authorizedCommitId;
-    const { session, identity } = await this.readQualifiedNativeOriginal(intent, {
-      observeGit: true,
-      allowGitHubRepositoryCaseDifference: true,
-    });
-    if (identity?.tipSha !== expectedTip) throw new Error("NATIVE_BUILD_BASE_MISMATCH");
-    return session;
-  }
-
-  async bindNativeCheckoutSnapshots(intent: NativeCheckoutBootstrapIntent): Promise<NativeCheckoutSnapshotClient> {
-    const expected = NativeCheckoutBootstrapIntentSchema.parse(intent);
-    const { session, identity } = await this.readQualifiedNativeOriginal(expected, {
-      observeGit: true,
-      allowGitHubRepositoryCaseDifference: true,
-    });
-    const executionDomain = this.executionDomain;
-    const nativeSandboxBinding = session.nativeSandboxBinding;
-    if (executionDomain?.domain !== "legioncode_native" || !nativeSandboxBinding ||
-        !identity || identity.tipSha !== expected.authorizedCommitId)
-      throw new Error("NATIVE_SNAPSHOT_ORIGINAL_UNAVAILABLE");
-    const lease = {
-      leaseId: session.lease.leaseId,
-      sandboxId: session.lease.sandboxId,
-      generation: session.lease.generation,
-    };
-    const original = { runId: this.runId, workspaceScope: this.workspaceScope, executionDomain, nativeSandboxBinding, lease };
-    const headers = { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json",
-      "X-Internal-Runtime-Secret": this.requireInternalSecret() };
-    const url = `http://internal${NATIVE_CHECKOUT_SNAPSHOT_PATH}?session=${encodeURIComponent(this.brainSessionId)}`;
-    const expectedBinding = JSON.stringify(identity.binding);
-    return async input => {
-      const operation = NativeCheckoutSnapshotOperationSchema.parse(input);
-      const reference = this.reference;
-      const now = Date.now();
-      const leaseExpiry = (session.lease as { expiresAt?: unknown }).expiresAt;
-      if (!reference || reference.secureSessionId !== session.sessionId ||
-          reference.leaseId !== lease.leaseId || reference.sandboxId !== lease.sandboxId ||
-          reference.generation !== lease.generation || reference.executionDomainDigest !== session.lease.executionDomainDigest ||
-          JSON.stringify(reference.nativeSandboxBinding) !== JSON.stringify(nativeSandboxBinding) ||
-          (operation.kind !== "stop" && (session.expiresAt <= now || typeof leaseExpiry !== "number" || leaseExpiry <= now)))
-        throw new Error("NATIVE_SNAPSHOT_ORIGINAL_UNAVAILABLE");
-
-      // Stop has its own operation on this same loan. Do not cancel or replace
-      // the capture fetch, because its response owns the original settlement.
-      const response = await this.env.SECURE_API.fetch(url, {
-        method: "POST", redirect: "manual", headers,
-        body: JSON.stringify({ sessionId: session.sessionId, original, operation }),
-      });
-      const result = await readNativeCheckoutSnapshotResult(response, operation.kind);
-      if (operation.kind === "capture" && result.kind === "capture" &&
-          (result.receipt.operationId !== operation.dispatch.operationId || result.receipt.phase !== operation.dispatch.phase ||
-            result.receipt.checkoutId !== expected.checkoutId || result.receipt.headSha !== expected.authorizedCommitId ||
-            JSON.stringify(result.receipt.binding) !== expectedBinding))
-        throw new Error("NATIVE_SNAPSHOT_RECEIPT_MISMATCH");
-      return result;
-    };
-  }
-
-  /** This private call consumes the same handle used to observe the exact
-   * Native checkout. It never renews, retries or chooses a replacement. */
-  async publishNativeCheckoutArtifact(
-    original: { readonly session: SecureExecutionSessionHandle; readonly identity: NativeCheckoutGitIdentity },
-    input: NativeArtifactGitPlan,
-  ) {
-    const plan = NativeArtifactGitPlanSchema.parse(input);
-    const { session, identity } = original;
-    const reference = this.reference;
-    const domain = this.executionDomain;
-    if (domain?.domain !== "legioncode_native" || !reference || !session.nativeSandboxBinding ||
-        reference.secureSessionId !== session.sessionId || reference.leaseId !== session.lease.leaseId ||
-        reference.sandboxId !== session.lease.sandboxId || reference.generation !== session.lease.generation)
-      throw new Error("NATIVE_ARTIFACT_GIT_ORIGINAL_UNAVAILABLE");
-    await this.validateDomainHandle(session);
-    const { binding } = identity;
-    if (binding.sessionId !== session.sessionId || binding.leaseId !== session.lease.leaseId ||
-        binding.sandboxId !== session.lease.sandboxId || binding.generation !== session.lease.generation ||
-        binding.executionDomainDigest !== session.lease.executionDomainDigest ||
-        binding.workspaceId !== this.workspaceScope.workspaceId || binding.runId !== this.runId ||
-        binding.threadId !== this.workspaceScope.threadId || binding.turnId !== this.workspaceScope.turnId ||
-        binding.runAttemptId !== this.workspaceScope.runAttemptId)
-      throw new Error("NATIVE_ARTIFACT_GIT_ORIGINAL_UNAVAILABLE");
-
-    const leaseExpiry = (session.lease as { expiresAt?: unknown }).expiresAt;
-    if (typeof leaseExpiry !== "number" || !Number.isSafeInteger(leaseExpiry))
-      throw new Error("NATIVE_ARTIFACT_GIT_ORIGINAL_UNAVAILABLE");
-    const expiresAt = Math.min(Date.now() + DEFAULT_EXECUTION_TIMEOUT_MS, session.expiresAt, leaseExpiry);
-    const { secret, authorization, operationId } = await this.signNativeArtifactGitOperation(binding, plan, expiresAt, "commit");
-    const remainingMs = expiresAt - Date.now();
-    if (remainingMs <= 0) throw new Error("NATIVE_ARTIFACT_GIT_ORIGINAL_UNAVAILABLE");
-
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), remainingMs);
-    try {
-      const response = await this.env.SECURE_API.fetch(
-        `http://internal/api/v1/session/native-artifact-commit?session=${encodeURIComponent(this.brainSessionId)}`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json",
-            "X-Internal-Runtime-Secret": secret },
-          signal: abort.signal,
-          body: JSON.stringify({
-            sessionId: session.sessionId,
-            original: {
-              runId: this.runId,
-              workspaceScope: this.workspaceScope,
-              nativeSandboxBinding: session.nativeSandboxBinding,
-              executionDomain: domain,
-              lease: { leaseId: session.lease.leaseId, sandboxId: session.lease.sandboxId, generation: session.lease.generation },
-            },
-            authorization,
-          }),
-        });
-      const body: unknown = JSON.parse(await response.text());
-      if (!response.ok || abort.signal.aborted) throw new Error("NATIVE_ARTIFACT_GIT_RECONCILIATION_REQUIRED");
-      const { receipt } = z.object({ receipt: NativeArtifactGitReceiptSchema }).strict().parse(body);
-      if (receipt.operationId !== operationId || receipt.artifactId !== plan.artifactId ||
-          receipt.artifactSha256 !== plan.artifactSha256 || receipt.expectedOld !== plan.expectedOld ||
-          receipt.terminalTree !== plan.terminalTree ||
-          JSON.stringify(receipt.identity) !== JSON.stringify({ ...identity, tipSha: receipt.identity.tipSha }))
-        throw new Error("NATIVE_ARTIFACT_GIT_RECEIPT_MISMATCH");
-      return receipt;
-    } catch {
-      // The branch may already have changed. Report no result without
-      // attempting a second effect or releasing the original settlement owner.
-      throw new Error("NATIVE_ARTIFACT_GIT_RECONCILIATION_REQUIRED");
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  /** Read original durable publication history, even after the lease expired.
-   * The persisted original reference never becomes a mutation bearer. */
-  async lookupNativeCheckoutArtifact(
-    input: NativeArtifactGitPlan,
-    workingBranch: string,
-  ): Promise<NativeArtifactGitLookupResult> {
-    const scope = await this.prepareNativeArtifactRead(input, "lookup");
-    if (!scope) return { state: "unavailable" };
-    const { binding, plan, secret, payload, expiresAt, operationId } = scope;
-    const remainingMs = expiresAt - Date.now();
-    if (remainingMs <= 0) return { state: "unavailable" };
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), remainingMs);
-    try {
-      const response = await this.env.SECURE_API.fetch(
-        `http://internal/api/v1/session/native-artifact-commit-result?session=${encodeURIComponent(this.brainSessionId)}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Internal-Runtime-Secret": secret },
-          signal: abort.signal,
-          body: JSON.stringify(payload),
-        });
-      const body: unknown = JSON.parse(await response.text());
-      if (!response.ok || abort.signal.aborted) return { state: "unavailable" };
-      const result = NativeArtifactGitLookupResultSchema.parse(body);
-      if (result.state !== "settled") return result;
-      if (result.receipt.operationId !== operationId ||
-          !this.matchesNativeArtifactReceipt(result.receipt, binding, { ...plan, workingBranch }))
-        return { state: "unavailable" };
-      return result;
-    } catch {
-      return { state: "unavailable" };
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  /** Private binary read for publication of a previously verified commit. */
-  async readNativeCheckoutReviewedPack(input: NativeArtifactGitPlan, commitSha: string, signal: AbortSignal) {
-    signal.throwIfAborted();
-    const scope = await this.prepareNativeArtifactRead(input, { readPackFor: commitSha });
-    if (!scope) throw new Error("NATIVE_REVIEWED_PACK_UNAVAILABLE");
-    return await this.readNativeReviewedPack("native-reviewed-pack", scope, scope.operationId, commitSha, signal);
-  }
-
-  /** Recover a committed receipt from the original checkout without recreating its approval or borrowing a lease. */
-  async lookupRetainedNativeCheckoutArtifact(
-    input: NativeRetainedArtifactSelector,
-    signal: AbortSignal,
-  ): Promise<NativeRetainedArtifactLookupResult> {
-    try {
-      signal.throwIfAborted();
-      const scope = await this.prepareRetainedNativeArtifactRead(input, "receipt");
-      const remainingMs = (scope?.expiresAt ?? 0) - Date.now();
-      if (!scope || remainingMs <= 0) return { state: "unavailable" };
-      const bounded = AbortSignal.any([signal, AbortSignal.timeout(remainingMs)]);
-      const response = await this.env.SECURE_API.fetch(
-        `http://internal/api/v1/session/native-retained-artifact-receipt?session=${encodeURIComponent(this.brainSessionId)}`, {
-          method: "POST", redirect: "manual", signal: bounded,
-          headers: { "Content-Type": "application/json", "X-Internal-Runtime-Secret": scope.secret },
-          body: JSON.stringify(scope.payload),
-        });
-      if (response.status !== 200 || response.redirected) {
-        await response.body?.cancel().catch(() => undefined);
-        return { state: "unavailable" };
-      }
-      const result = NativeRetainedArtifactLookupResultSchema.parse(await response.json());
-      bounded.throwIfAborted();
-      if (result.state !== "settled" || result.receipt.outcome !== "committed" ||
-          !this.matchesNativeArtifactReceipt(result.receipt, scope.binding, scope.selector))
-        return { state: "unavailable" };
-      return result;
-    } catch {
-      return { state: "unavailable" };
-    }
-  }
-
-  async readRetainedNativeCheckoutReviewedPack(
-    selector: NativeRetainedArtifactSelector,
-    operation: { readonly operationId: string; readonly commitSha: string },
-    signal: AbortSignal,
-  ) {
-    signal.throwIfAborted();
-    const scope = await this.prepareRetainedNativeArtifactRead(selector, operation);
-    if (!scope) throw new Error("NATIVE_REVIEWED_PACK_UNAVAILABLE");
-    return await this.readNativeReviewedPack("native-retained-artifact-pack", scope, operation.operationId,
-      operation.commitSha, signal);
-  }
-
-  private async readNativeReviewedPack(
-    route: "native-reviewed-pack" | "native-retained-artifact-pack",
-    scope: { readonly expiresAt: number; readonly secret: string; readonly payload: object },
-    operationId: string,
-    commitSha: string,
-    signal: AbortSignal,
-  ) {
-    const remainingMs = scope.expiresAt - Date.now();
-    if (remainingMs <= 0) throw new Error("NATIVE_REVIEWED_PACK_UNAVAILABLE");
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(remainingMs)]);
-    const response = await this.env.SECURE_API.fetch(
-      `http://internal/api/v1/session/${route}?session=${encodeURIComponent(this.brainSessionId)}`, {
-        method: "POST", redirect: "manual", signal: bounded,
-        headers: { "Content-Type": "application/json", "X-Internal-Runtime-Secret": scope.secret },
-        body: JSON.stringify({ ...scope.payload, commitSha }),
-      },
-    );
-    const length = response.headers.get("X-LegionCode-Pack-Bytes");
-    const wireLength = response.headers.get("Content-Length");
-    const reference = NativeReviewedPackReferenceSchema.safeParse({
-      sha256: response.headers.get("X-LegionCode-Pack-SHA256"),
-      byteLength: length && /^[1-9][0-9]*$/u.test(length) ? Number(length) : undefined,
-    });
-    if (response.status !== 200 || response.redirected ||
-        response.headers.get("Content-Type") !== "application/x-git-packed-objects" ||
-        response.headers.get("X-LegionCode-Git-Operation") !== operationId ||
-        response.headers.get("X-LegionCode-Git-Commit") !== commitSha ||
-        (wireLength !== null && wireLength !== length) || !reference.success) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error("NATIVE_REVIEWED_PACK_UNAVAILABLE");
-    }
-    return await readVerifiedNativeReviewedPack(response.body, reference.data, bounded);
-  }
-
-  private async prepareNativeArtifactRead(
-    input: NativeArtifactGitPlan,
-    purpose: Exclude<NativeArtifactGitProofPurpose, "commit">,
-  ) {
-    const plan = NativeArtifactGitPlanSchema.parse(input);
-    const original = await this.prepareNativeArtifactReadScope();
-    if (!original) return null;
-    const { binding, expiresAt, reference } = original;
-    const { secret, authorization, operationId } = await this.signNativeArtifactGitOperation(binding, plan, expiresAt, purpose);
-    return { binding, plan, secret, operationId, expiresAt, payload: { ...reference, authorization } };
-  }
-
-  private async prepareRetainedNativeArtifactRead(
-    input: NativeRetainedArtifactSelector,
-    purpose: Parameters<typeof nativeRetainedArtifactReadAuthorizationBytes>[3],
-  ) {
-    const selector = NativeRetainedArtifactSelectorSchema.parse(input);
-    const original = await this.prepareNativeArtifactReadScope();
-    if (!original) return null;
-    const { binding, expiresAt, reference } = original;
-    const { secret, proof } = await this.signNativeArtifactBytes(
-      nativeRetainedArtifactReadAuthorizationBytes(binding, selector, expiresAt, purpose));
-    return {
-      binding, expiresAt, secret, selector,
-      payload: {
-        ...reference,
-        authorization: { version: 1, selector, expiresAt, proof },
-        ...(purpose === "receipt" ? {} : { operationId: purpose.operationId, commitSha: purpose.commitSha }),
-      },
-    };
-  }
-
-  private async prepareNativeArtifactReadScope() {
-    const reference = this.reference;
-    const domain = this.executionDomain;
-    if (domain?.domain !== "legioncode_native" || !reference?.nativeSandboxBinding) return null;
-    const executionDomainDigest = await this.validateReferenceDomain();
-    if (!executionDomainDigest) return null;
-    const binding = {
-      sessionId: reference.secureSessionId,
-      leaseId: reference.leaseId,
-      sandboxId: reference.sandboxId,
-      generation: reference.generation,
-      executionDomainDigest,
-    };
-    const expiresAt = Date.now() + 30_000;
-    return {
-      binding, expiresAt,
-      reference: {
-        sessionId: binding.sessionId,
-        original: {
-          runId: this.runId,
-          workspaceScope: this.workspaceScope,
-          nativeSandboxBinding: reference.nativeSandboxBinding,
-          executionDomain: domain,
-          lease: { leaseId: binding.leaseId, sandboxId: binding.sandboxId, generation: binding.generation },
-        },
-      },
-    };
-  }
-
-  private matchesNativeArtifactReceipt(
-    receipt: NativeArtifactGitReceipt,
-    binding: Parameters<typeof nativeArtifactGitAuthorizationBytes>[0],
-    selector: NativeRetainedArtifactSelector,
-  ): boolean {
-    const observed = receipt.identity.binding;
-    return receipt.artifactId === selector.artifactId && receipt.artifactSha256 === selector.artifactSha256 &&
-      receipt.expectedOld === selector.expectedOld && receipt.terminalTree === selector.terminalTree &&
-      receipt.identity.branch === selector.workingBranch &&
-      observed.sessionId === binding.sessionId && observed.leaseId === binding.leaseId &&
-      observed.sandboxId === binding.sandboxId && observed.generation === binding.generation &&
-      observed.executionDomainDigest === binding.executionDomainDigest &&
-      observed.workspaceId === this.workspaceScope.workspaceId && observed.runId === this.runId &&
-      observed.threadId === this.workspaceScope.threadId && observed.turnId === this.workspaceScope.turnId &&
-      observed.runAttemptId === this.workspaceScope.runAttemptId;
-  }
-
-  private async signNativeArtifactGitOperation(
-    binding: Parameters<typeof nativeArtifactGitAuthorizationBytes>[0],
-    plan: NativeArtifactGitPlan,
-    expiresAt: number,
-    purpose: NativeArtifactGitProofPurpose,
-  ) {
-    const { secret, proof } = await this.signNativeArtifactBytes(
-      nativeArtifactGitAuthorizationBytes(binding, plan, expiresAt, purpose));
-    const operationId = binaryHex(await crypto.subtle.digest("SHA-256", nativeArtifactGitAuthorizationBytes(binding, plan, 0)));
-    return { secret, operationId, authorization: { version: 1, plan, expiresAt, proof } };
-  }
-
-  private async signNativeArtifactBytes(bytes: Uint8Array<ArrayBuffer>) {
-    const secret = this.requireInternalSecret();
-    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
-      { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    const signature = await crypto.subtle.sign("HMAC", key, bytes);
-    return { secret, proof: binaryHex(signature) };
-  }
-
-  private async readQualifiedNativeOriginal(intent: NativeCheckoutBootstrapIntent,
-    options?: { observeGit: true; allowGitHubRepositoryCaseDifference?: true }) {
-    if (this.executionDomain?.domain !== "legioncode_native") throw new Error("NATIVE_BOOTSTRAP_SCOPE_REQUIRED");
-    const expected = NativeCheckoutBootstrapIntentSchema.parse(intent);
-    const original = await this.readOriginal(true, options?.observeGit);
-    const evidence = parseNativeCheckoutReadyEvidence(original.nativeCheckoutReady);
-    const binding = evidence.bootstrap.observation.binding;
-    const observed = evidence.bootstrap.intent;
-    // GitHub repository names are case-insensitive. The receipt's entire remaining intent is exact.
-    const comparableIntent = options?.allowGitHubRepositoryCaseDifference && expected.repositoryUrl.startsWith("https://github.com/") &&
-      observed.repositoryUrl.toLowerCase() === expected.repositoryUrl.toLowerCase()
-      ? { ...observed, repositoryUrl: expected.repositoryUrl }
-      : observed;
-    if (JSON.stringify(evidence.bootstrap.physicalBinding) !== JSON.stringify(original.nativeSandboxBinding) || JSON.stringify(comparableIntent) !== JSON.stringify(expected) ||
-      binding.sessionId !== original.sessionId || binding.leaseId !== original.lease.leaseId || binding.sandboxId !== original.lease.sandboxId ||
-      binding.generation !== original.lease.generation || binding.executionDomainDigest !== await executionDomainDigest(this.executionDomain) ||
-      binding.workspaceId !== this.workspaceScope.workspaceId || binding.runId !== this.runId || binding.threadId !== this.workspaceScope.threadId ||
-      binding.turnId !== this.workspaceScope.turnId || binding.runAttemptId !== this.workspaceScope.runAttemptId)
-      throw new Error("NATIVE_BOOTSTRAP_PROVENANCE_MISMATCH");
-    const identity = options?.observeGit ? parseNativeCheckoutGitIdentity(original.nativeGitIdentity, evidence) : undefined;
-    const leaseExpiry = (original.lease as { expiresAt?: unknown }).expiresAt;
-    const now = Date.now();
-    if (original.expiresAt <= now || typeof leaseExpiry !== "number" || leaseExpiry <= now)
-      throw new Error("The original secure checkout lease is unavailable for Git borrowing");
-    const session: SecureExecutionSessionHandle = Object.freeze({
-      sessionId: original.sessionId,
-      token: original.token,
-      expiresAt: original.expiresAt,
-      lease: original.lease,
-      nativeSandboxBinding: snapshotNativeSandboxPhysicalBinding(original.nativeSandboxBinding),
-    });
-    return { session, identity };
-  }
-
   private async validateReferenceDomain(): Promise<string | undefined> {
     const expected = this.executionDomain
       ? await executionDomainDigest(this.executionDomain)
@@ -788,11 +311,6 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   private async validateDomainHandle(
     session: SecureExecutionSessionHandle,
   ): Promise<void> {
-    if (this.executionDomain?.domain === "legioncode_native") {
-      const selected = snapshotNativeSandboxPhysicalBinding(session.nativeSandboxBinding);
-      if (this.reference && JSON.stringify(selected) !== JSON.stringify(this.reference.nativeSandboxBinding))
-        throw new Error("NATIVE_SANDBOX_ORIGINAL_BINDING_UNAVAILABLE");
-    } else if (session.nativeSandboxBinding) throw new Error("NATIVE_SANDBOX_ORIGINAL_BINDING_UNAVAILABLE");
     if (
       session.lease.executionDomainDigest !==
       (await this.validateReferenceDomain())
@@ -835,8 +353,9 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
             taskId: `brain-session-${this.brainSessionId}`,
             repoPath: EXECUTION_SESSION_REPO_PATH,
             workspaceScope: this.workspaceScope,
-            ...(this.executionDomain ? { executionDomain: this.executionDomain } : {}),
-            ...(this.nativeCheckoutIntent ? { nativeCheckoutIntent: this.nativeCheckoutIntent } : {}),
+            ...(this.executionDomain
+              ? { executionDomain: this.executionDomain }
+              : {}),
           }),
         },
         DEFAULT_EXECUTION_TIMEOUT_MS,
@@ -880,8 +399,6 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         },
         body: JSON.stringify({
           workspaceScope: this.workspaceScope,
-          ...(reference.nativeSandboxBinding ? { nativeSandboxBinding: reference.nativeSandboxBinding } : {}),
-          ...(this.executionDomain ? { executionDomain: this.executionDomain } : {}),
           lease: {
             leaseId: reference.leaseId,
             sandboxId: reference.sandboxId,
@@ -1003,7 +520,6 @@ export function toPersistedReference(
   session: SecureExecutionSessionHandle,
 ): PersistedSecureExecutionSessionReference {
   return {
-    ...(session.nativeSandboxBinding ? { nativeSandboxBinding: snapshotNativeSandboxPhysicalBinding(session.nativeSandboxBinding) } : {}),
     secureSessionId: session.sessionId,
     leaseId: session.lease.leaseId,
     sandboxId: session.lease.sandboxId,
@@ -1031,38 +547,6 @@ async function parseJsonResponse(
       }`,
     );
   }
-}
-
-async function readNativeCheckoutSnapshotResult(
-  response: Awaited<ReturnType<Env["SECURE_API"]["fetch"]>>,
-  kind: NativeCheckoutSnapshotOperation["kind"],
-): Promise<NativeCheckoutSnapshotResult> {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("NATIVE_SNAPSHOT_RESPONSE_UNAVAILABLE");
-  const limit = kind === "diff" ? CHECKOUT_SNAPSHOT_DIFF_MAX_BYTES : CHECKOUT_SNAPSHOT_RECEIPT_MAX_BYTES;
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (chunk.value.byteLength !== 0 && bytes <= limit) chunks.push(chunk.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  if (response.status !== 200 || response.redirected || bytes > limit)
-    throw new Error("NATIVE_SNAPSHOT_RESPONSE_UNAVAILABLE");
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
-  const text = chunks.map(chunk => decoder.decode(chunk, { stream: true })).join("") + decoder.decode();
-  const result = NativeCheckoutSnapshotResultSchema.safeParse(parseJsonText(text));
-  if (!result.success || result.data.kind !== kind) throw new Error("NATIVE_SNAPSHOT_RESPONSE_UNAVAILABLE");
-  return result.data;
-}
-
-function binaryHex(bytes: ArrayBuffer): string {
-  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function fetchWithTimeout(
@@ -1106,27 +590,19 @@ async function sleep(durationMs: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, durationMs));
 }
 
-export function snapshotPersistedSecureExecutionSessionReference(value: unknown): PersistedSecureExecutionSessionReference {
-  const parsed = z.object({ secureSessionId: z.string().min(1), leaseId: LeaseIdSchema, sandboxId: z.string().min(1),
-    generation: z.number().int().nonnegative().safe(), executionDomainDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-    nativeSandboxBinding: NativeSandboxPhysicalBindingSchema.optional() }).strict().parse(value);
-  return Object.freeze({ ...parsed, ...(parsed.nativeSandboxBinding ? { nativeSandboxBinding: snapshotNativeSandboxPhysicalBinding(parsed.nativeSandboxBinding) } : {}) });
-}
-
-/** Validate PG original-reference custody against the canonical checkout tuple.
- * Parsing alone cannot establish this association or derive a physical binding. */
-export function validateNativeOriginalSessionReference(
+export function snapshotPersistedSecureExecutionSessionReference(
   value: unknown,
-  expected: Pick<PersistedSecureExecutionSessionReference, "secureSessionId" | "leaseId" | "sandboxId" | "generation"> & {
-    readonly executionDomainDigest: string;
-  },
 ): PersistedSecureExecutionSessionReference {
-  const original = snapshotPersistedSecureExecutionSessionReference(value);
-  if (!original.nativeSandboxBinding || original.secureSessionId !== expected.secureSessionId ||
-    original.leaseId !== expected.leaseId || original.sandboxId !== expected.sandboxId ||
-    original.generation !== expected.generation || original.executionDomainDigest === undefined ||
-    original.executionDomainDigest !== expected.executionDomainDigest) {
-    throw new Error("NATIVE_SANDBOX_ORIGINAL_BINDING_UNAVAILABLE");
-  }
-  return original;
+  return Object.freeze(
+    z
+      .object({
+        secureSessionId: z.string().min(1),
+        leaseId: LeaseIdSchema,
+        sandboxId: z.string().min(1),
+        generation: z.number().int().nonnegative().safe(),
+        executionDomainDigest: ExecutionDomainDigestSchema.optional(),
+      })
+      .strict()
+      .parse(value),
+  );
 }

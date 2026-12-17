@@ -1,4 +1,4 @@
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, PluginResult, LogCallback, PluginExecutionContext } from "../interfaces/types";
 import { NodeTool } from "../schemas/node";
 import { z } from "zod";
@@ -36,8 +36,7 @@ export class NodePlugin implements IPlugin {
     context?: PluginExecutionContext,
   ): Promise<PluginResult> {
     try {
-      if (!context?.nativeCommands) throw new Error("Native command ownership is required");
-      const toolboxContext = readToolboxCommandContext(payload, context);
+      const toolboxContext = readToolboxCommandContext(payload);
       if (isRunActionPayload(payload)) {
         return await this.executeRunCommand(
           sandbox,
@@ -139,8 +138,7 @@ export class NodePlugin implements IPlugin {
     const ext = parsed.isTypeScript ? "ts" : "js";
     const fileName = `${workspaceRoot}/index.${ext}`;
     const runner = parsed.isTypeScript ? "tsx" : "node";
-    if (!toolboxContext.nativeCommands?.writeFile) throw new Error("Native workspace writing is unavailable");
-    await toolboxContext.nativeCommands.writeFile(fileName, parsed.code);
+    await sandbox.writeFile(fileName, parsed.code);
 
     if (onLog) {
       onLog(`[node/plugin] Running ${runner} index.${ext}\n`);

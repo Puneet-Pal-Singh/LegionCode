@@ -1,5 +1,4 @@
 import { Message } from "../interfaces/types";
-import { NATIVE_REVIEWED_PACK_PREFIX } from "../core/NativeReviewedGitPack";
 
 export interface R2Ref {
   type: 'r2_ref';
@@ -96,7 +95,6 @@ export class StorageService {
   }
 
   async getArtifact(key: string): Promise<string | null> {
-    if (key.startsWith(NATIVE_REVIEWED_PACK_PREFIX)) return null;
     const obj = await this.artifacts.get(key);
     if (!obj || !isArtifactBody(obj)) return null;
     return await obj.text();

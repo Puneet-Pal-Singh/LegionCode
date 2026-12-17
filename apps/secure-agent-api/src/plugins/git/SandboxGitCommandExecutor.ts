@@ -5,7 +5,7 @@ import {
   parseGitIndexTransactionResult,
 } from "@repo/git-service/executor";
 import { GitServiceError } from "@repo/git-service/errors";
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../../ports/Sandbox";
 import type {
   GitCommandExecutionInput,
   GitCommandExecutionResult,

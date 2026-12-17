@@ -14,6 +14,7 @@
 #define LC_HOST_ACCESS_FRAME_MAGIC 0x4c43414aU
 #define LC_HOST_ACCESS_LEGACY_VERSION 2U
 #define LC_HOST_ACCESS_VERSION 3U
+#define LC_HOST_ACCESS_WORKTREE_VERSION 4U
 #define LC_HOST_ACCESS_PIN 1U
 #define LC_HOST_ACCESS_CLOSED 2U
 #define LC_HOST_ACCESS_REGISTERED 3U
@@ -43,6 +44,7 @@ typedef struct {
   uid_t actor; gid_t actor_gid; lc_host_principal principal;
   const char *root_path; uint64_t root_device; CFArrayRef executables;
   int journal; size_t count; bool unknown, journal_bound, validating, validated, cleanup_started;
+  bool worktree_epoch;
   const lc_host_writer_binding *binding;
   const char *boot, *generation;
   const unsigned char (*command_ids)[32];
@@ -175,7 +177,7 @@ static inline bool lc_host_access_io(int fd, void *buffer, size_t size, uint64_t
   }
   return true;
 }
-static inline bool lc_host_access_same_journal(const struct stat *a, const struct stat *b) {
+static inline bool lc_host_access_same_identity(const struct stat *a, const struct stat *b) {
   return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_uid == b->st_uid && a->st_gid == b->st_gid &&
     a->st_birthtimespec.tv_sec == b->st_birthtimespec.tv_sec && a->st_birthtimespec.tv_nsec == b->st_birthtimespec.tv_nsec;
 }
@@ -185,10 +187,14 @@ static inline bool lc_host_access_journal_current(lc_host_access *access, struct
     !fstat(access->journal, st) && S_ISREG(st->st_mode) && st->st_uid == 0 && st->st_nlink == 1 &&
     (st->st_mode & 07777) == 0600 && lc_host_protected_fd(access->journal, false) &&
     st->st_size >= 0 && (uint64_t)st->st_size == access->journal_bytes &&
-    lc_host_access_same_journal(st, &access->journal_identity);
+    lc_host_access_same_identity(st, &access->journal_identity);
+}
+static inline uint32_t lc_host_access_writing_version(const lc_host_access *access) {
+  return access->worktree_epoch ? LC_HOST_ACCESS_WORKTREE_VERSION : LC_HOST_ACCESS_VERSION;
 }
 static inline void lc_host_access_frame_begin(lc_host_access *access, lc_host_access_frame *frame, uint32_t kind) {
-  memset(frame, 0, sizeof(*frame)); frame->magic = LC_HOST_ACCESS_FRAME_MAGIC; frame->version = LC_HOST_ACCESS_VERSION;
+  memset(frame, 0, sizeof(*frame)); frame->magic = LC_HOST_ACCESS_FRAME_MAGIC;
+  frame->version = lc_host_access_writing_version(access);
   frame->kind = kind; frame->header_bytes = sizeof(*frame); frame->sequence = access->journal_frames + 1;
   frame->command_ordinal = access->command_ordinal; frame->binding = *access->binding;
   memcpy(frame->boot, access->boot, sizeof(frame->boot)); memcpy(frame->generation, access->generation, sizeof(frame->generation));
@@ -242,7 +248,7 @@ static inline bool lc_host_access_pin_named(const lc_host_access *access, const 
       (uint64_t)named.st_dev != pin->frame.device || (uint64_t)named.st_ino != pin->frame.inode ||
       named.st_birthtimespec.tv_sec != pin->frame.birth_seconds ||
       named.st_birthtimespec.tv_nsec != pin->frame.birth_nanoseconds) return false;
-  if (!pin->frame.flags) {
+  if (!pin->frame.flags && pin->frame.version != LC_HOST_ACCESS_WORKTREE_VERSION) {
     const char *root = access->root_path;
     if (!lc_host_beneath(root, absolute) ||
         snprintf(relative, sizeof(relative), ".%s", absolute + strlen(root)) >= (int)sizeof(relative)) return false;
@@ -258,12 +264,28 @@ static inline void lc_host_access_free_acl(lc_host_access_pin *pin) {
 }
 static inline bool lc_host_access_pin_node(lc_host_access *access, int fd, const char *relative, bool ancestor) {
   struct stat st; lc_host_file_identity identity;
-  if (access->count >= LC_HOST_MAX_ACCESS_PINS || fstat(fd, &st) || st.st_uid != access->actor ||
+  if (fstat(fd, &st) || st.st_uid != access->actor ||
       (!ancestor && (uint64_t)st.st_dev != access->root_device) || (st.st_birthtimespec.tv_sec < 0) ||
       st.st_birthtimespec.tv_nsec < 0 || st.st_birthtimespec.tv_nsec >= 1000000000 ||
       (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) || (st.st_mode & (S_ISUID | S_ISGID)) ||
       (S_ISREG(st.st_mode) && st.st_nlink != 1) ||
       !lc_host_identity(fd, S_ISDIR(st.st_mode), &identity)) return false;
+  if (access->worktree_epoch) {
+    /* Worktree pin payloads are canonical absolute names, including content
+     * pins. One physical inode may serve multiple search boundaries. */
+    char actual[PATH_MAX]; unsigned char named[32];
+    if (!lc_host_absolute(relative) || fcntl(fd, F_GETPATH, actual) || strcmp(actual, relative)) return false;
+    CC_SHA256(relative, (CC_LONG)strlen(relative), named);
+    for (size_t i = 0; i < access->count; i++) {
+      const lc_host_access_pin *pin = &access->pins[i];
+      if (pin->frame.device != identity.device || pin->frame.inode != identity.inode) continue;
+      /* Another permission or path is not a duplicate. Do not upgrade an
+       * already journaled baseline or let either request hide the other. */
+      return pin->frame.flags == (ancestor ? 1U : 0U) && !memcmp(named, pin->path_sha256, sizeof(named)) &&
+        lc_host_access_pin_identity(pin) && lc_host_access_pin_named(access, pin) && lc_host_access_pin_acl(pin);
+    }
+  }
+  if (access->count >= LC_HOST_MAX_ACCESS_PINS) return false;
   lc_host_access_pin candidate; memset(&candidate, 0, sizeof(candidate)); candidate.fd = -1;
   candidate.baseline = lc_host_access_acl(fd);
   candidate.granted = candidate.baseline ? acl_dup(candidate.baseline) : NULL;
@@ -359,7 +381,7 @@ static inline bool lc_host_access_begin(lc_host_access *access, uint64_t command
   access->registered = access->validating = access->validated = access->cleanup_started = false; return true;
 }
 static inline bool lc_host_access_activate(lc_host_access *access) {
-  if (access->unknown || access->registered || !access->count) return false;
+  if (access->worktree_epoch || access->unknown || access->registered || !access->count) return false;
   lc_host_access_frame registered; unsigned char digest[32];
   lc_host_access_frame_begin(access, &registered, LC_HOST_ACCESS_REGISTERED); registered.pin_ordinal = access->count;
   if (!lc_host_access_append(access, &registered, NULL, NULL, digest)) return false;
@@ -379,7 +401,8 @@ static inline bool lc_host_access_activate(lc_host_access *access) {
 }
 static inline bool lc_host_access_prepare(lc_host_access *access, int root, const char *root_path,
     uint64_t command_ordinal, const unsigned char command_sha256[32]) {
-  return lc_host_access_begin(access, command_ordinal, command_sha256) && lc_host_access_ancestors(access, root_path) &&
+  return !access->worktree_epoch && lc_host_access_begin(access, command_ordinal, command_sha256) &&
+    lc_host_access_ancestors(access, root_path) &&
     lc_host_access_pin_node(access, root, ".", false) && lc_host_access_walk(access, root, ".", 0) &&
     lc_host_access_activate(access);
 }
@@ -397,7 +420,8 @@ static inline bool lc_host_access_validate_frame(lc_host_access *access) {
   if (remaining < sizeof(frame) + 32 || !lc_host_access_io(access->journal, &frame, sizeof(frame), access->validation_offset, false)) return false;
   uint64_t bytes = sizeof(frame) + (uint64_t)frame.path_bytes + frame.acl_bytes + 32;
   if (frame.magic != LC_HOST_ACCESS_FRAME_MAGIC ||
-      (frame.version != LC_HOST_ACCESS_LEGACY_VERSION && frame.version != LC_HOST_ACCESS_VERSION) ||
+      (access->worktree_epoch ? frame.version != LC_HOST_ACCESS_WORKTREE_VERSION :
+        (frame.version != LC_HOST_ACCESS_LEGACY_VERSION && frame.version != LC_HOST_ACCESS_VERSION)) ||
       frame.header_bytes != sizeof(frame) ||
       frame.frame_bytes != bytes || bytes > remaining || frame.path_bytes >= PATH_MAX || frame.acl_bytes > LC_HOST_ACCESS_ACL_BYTES ||
       frame.reserved || frame.sequence != access->validation_sequence + 1 ||
@@ -414,6 +438,7 @@ static inline bool lc_host_access_validate_frame(lc_host_access *access) {
   if (memcmp(digest, payload + payload_bytes, 32)) return false;
   if (frame.kind == LC_HOST_ACCESS_PIN) {
     if (!frame.path_bytes || !frame.acl_bytes || memchr(payload, 0, frame.path_bytes) || frame.flags > 1 ||
+        (access->worktree_epoch && payload[0] != '/') ||
         (frame.type != S_IFREG && frame.type != S_IFDIR) || frame.uid != access->actor ||
         (frame.mode & ~07777U) || (frame.mode & (S_ISUID | S_ISGID)) || !frame.inode ||
         frame.birth_seconds < 0 || frame.birth_nanoseconds >= 1000000000) return false;
@@ -443,7 +468,7 @@ static inline bool lc_host_access_validate_frame(lc_host_access *access) {
         frame.mode || frame.type || frame.device || frame.inode || frame.birth_seconds || frame.birth_nanoseconds ||
         memcmp(frame.command_sha256, access->validation_command_sha256, 32)) return false;
     if (frame.kind == LC_HOST_ACCESS_REGISTERED) {
-      if (frame.version != LC_HOST_ACCESS_VERSION || access->validation_registered) return false;
+      if (frame.version == LC_HOST_ACCESS_LEGACY_VERSION || access->validation_registered) return false;
       access->validation_registered = true;
     } else {
       if (access->count && frame.command_ordinal >= access->command_ordinal) return false;
@@ -481,7 +506,8 @@ static inline lc_host_access_validation lc_host_access_validate(lc_host_access *
   if (access->validation_offset < access->journal_bytes) return LC_HOST_ACCESS_PENDING;
   if (access->validation_sequence != access->journal_frames ||
       (access->count ? access->validation_closed || access->validation_command != access->command_ordinal ||
-        access->validation_version != LC_HOST_ACCESS_VERSION || access->validation_registered != access->registered ||
+        access->validation_version != lc_host_access_writing_version(access) ||
+        access->validation_registered != access->registered ||
         access->validation_pins != access->count :
         !access->validation_closed || access->validation_command != access->closed_command_ordinal || access->validation_pins) ||
       memcmp(access->validation_previous, access->tail, 32) || !lc_host_access_journal_unchanged(access)) goto invalid;

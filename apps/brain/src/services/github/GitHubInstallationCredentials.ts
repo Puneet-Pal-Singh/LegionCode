@@ -2,7 +2,6 @@ import { Buffer } from "node:buffer";
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import type { Env } from "../../types/ai";
-import { hasPrivateAlphaAccess } from "../auth/PrivateAlphaAccessPolicy";
 import { parseGitHubScopeList } from "./GitHubScopeMatrix";
 
 const API_ORIGIN = "https://api.github.com";
@@ -35,8 +34,6 @@ const RepositoryIdentitySchema = z.object({
 });
 const UserRepositorySchema = RepositoryIdentitySchema.extend({
   default_branch: z.string().optional(),
-  full_name: z.string().optional(),
-  private: z.boolean().optional(),
   visibility: z.enum(["public", "private", "internal"]),
   permissions: z.object({ push: z.literal(true) }),
 });
@@ -93,14 +90,13 @@ export async function readAuthorizedGitHubPublicationRepository(input: {
   destination: Destination | Target;
   oauthToken: string;
   sessionScopes: string[] | undefined;
-  env: Env;
   signal: AbortSignal;
 }) {
-  const { destination, oauthToken, sessionScopes, env, signal } = input;
+  const { destination, oauthToken, sessionScopes, signal } = input;
   const binding = "repositoryId" in destination ? destination : undefined;
   const user = await githubJson("/user", oauthToken, signal);
   const actor = GitHubUserSchema.parse(user.body);
-  if ((binding && actor.id !== binding.accountId) || !hasPrivateAlphaAccess(actor.login, env))
+  if (binding && actor.id !== binding.accountId)
     throw new GitHubPublicationAccessDenied();
 
   const observed = await githubJson("/repos/" + destination.owner + "/" + destination.name, oauthToken, signal);
@@ -117,11 +113,7 @@ export async function readAuthorizedGitHubPublicationRepository(input: {
   const target = DesktopGitHubPublicationTargetSchema.parse({
     accountId: actor.id, repositoryId: repo.id, owner: repo.owner.login, name: repo.name,
   });
-  const identity = typeof repo.private === "boolean" &&
-    repo.full_name === `${target.owner}/${target.name}`
-    ? { id: repo.id, full_name: repo.full_name, private: repo.private }
-    : undefined;
-  return { target, ownerId: repo.owner.id, defaultBranch: repo.default_branch, identity };
+  return { target, ownerId: repo.owner.id, defaultBranch: repo.default_branch };
 }
 
 /** Use only the user OAuth grant for permission reads. The App credential is
@@ -131,17 +123,16 @@ export async function issueGitHubInstallationCredential(input: {
   target: Target;
   oauthToken: string;
   sessionScopes: string[] | undefined;
-  env: Env;
   signal: AbortSignal;
   requireCurrentSession: () => Promise<void>;
   beforeMint: () => Promise<void>;
   retainMinted: (token: string, expiresAt: number) => Promise<void>;
   retainForCleanup: (token: string, expiresAt: number) => Promise<void>;
 }): Promise<InstalledCredential> {
-  const { configuration, target, oauthToken, sessionScopes, env, signal } = input;
+  const { configuration, target, oauthToken, sessionScopes, signal } = input;
   const repoPath = "/repos/" + target.owner + "/" + target.name;
   const { ownerId } = await readAuthorizedGitHubPublicationRepository({
-    destination: target, oauthToken, sessionScopes, env, signal,
+    destination: target, oauthToken, sessionScopes, signal,
   });
   const appJwt = createAppJwt(configuration);
   const installationResult = await githubJson(repoPath + "/installation", appJwt, signal);
@@ -242,22 +233,6 @@ export function readGitHubPublicationJson(
   path: string, token: string, signal: AbortSignal, options?: GitHubReadOptions,
 ) {
   return githubJson(path, token, signal, undefined, options);
-}
-
-/** Dispatch a draft only inside the original repository's installation loan. */
-export async function createGitHubPublicationDraft(
-  target: Target,
-  draft: { head: string; base: string; title: string; body: string },
-  token: string,
-  signal: AbortSignal,
-): Promise<number> {
-  const repository = DesktopGitHubPublicationTargetSchema.parse(target);
-  const path = `/repos/${repository.owner}/${repository.name}/pulls`;
-  const result = await githubJson(path, token, signal, { ...draft, draft: true, maintainer_can_modify: false }, {
-    pullRequests: true,
-  });
-  if (result.status !== 201) throw new Error("GitHub draft creation is unconfirmed");
-  return z.object({ number: positiveId }).parse(result.body).number;
 }
 
 async function githubJson(

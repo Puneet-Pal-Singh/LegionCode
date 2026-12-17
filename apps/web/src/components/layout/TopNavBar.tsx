@@ -73,6 +73,7 @@ function TopNavSessionActions({
 }
 
 function TopNavActions({
+  activeSession,
   onOpenIde,
   isRightSidebarOpen = false,
   onToggleRightSidebar,
@@ -82,6 +83,7 @@ function TopNavActions({
   isMobile = false,
 }: Pick<
   TopNavBarProps,
+  | "activeSession"
   | "onOpenIde"
   | "isRightSidebarOpen"
   | "onToggleRightSidebar"
@@ -106,7 +108,7 @@ function TopNavActions({
         <OpenDropdown onSelect={onOpenIde} disabled={!onOpenIde} />
       ) : null}
       {environmentSummary ? (
-        <TopEnvironmentSummary {...environmentSummary} />
+        <TopEnvironmentSummary key={activeSession?.id} {...environmentSummary} />
       ) : null}
       {!isRightSidebarOpen ? (
         <WorkspaceReviewControls

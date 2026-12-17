@@ -121,14 +121,6 @@ export class ExecutionService {
       this.executeOwned(plugin, action, payload, capturedOptions, operation));
   }
 
-  /** Private setup uses the same stored Git auth owner, before any model work.
-   * Acquisition is already complete; this cannot recursively enter create(). */
-  async bootstrapNativeCheckout(): Promise<void> {
-    if (!this.executionSession.bootstrapNativeCheckout) throw new Error("NATIVE_BOOTSTRAP_OWNER_REQUIRED");
-    const payload = await this.prepareExecutionPayload("git", "git_clone", {});
-    await this.executionSession.bootstrapNativeCheckout(typeof payload.token === "string" ? payload.token : undefined);
-  }
-
   async awaitQuiescence(input: { readonly turnId: string; readonly timeoutMs: number }): Promise<boolean> {
     if (input.turnId !== this.workspaceScope.turnId) return false;
     return await this.nativeExecutionLifetime.awaitQuiescence(input.timeoutMs);
@@ -172,7 +164,10 @@ export class ExecutionService {
       );
 
       if (plugin === "git" && executionAction === "git_create_pull_request") {
-        return await this.executeGitCreatePullRequest(payload, scope);
+        this.nativeExecutionLifetime.assertDispatchAllowed(operation);
+        const result = await this.executeGitCreatePullRequest(payload, scope);
+        operation.receivedResult = true;
+        return result;
       }
 
       const secureExecution = await this.executeSecureTask(
@@ -289,7 +284,7 @@ export class ExecutionService {
   ): Promise<GitHubAuthState | null> {
     try {
       const session = await getUserSessionByUserId(this.env, userId);
-      if (!session) {
+      if (!session?.encryptedToken) {
         console.log(
           formatDiagnosticLogLine("execution/github-auth", "session-missing", {
             runId: this.runId,
@@ -404,11 +399,6 @@ export class ExecutionService {
   ): Promise<SecureExecutionTaskResult> {
     const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
     const executionSession = await this.getExecutionSession(scope);
-    const marked = executionSession.lease.executionDomainDigest !== undefined;
-    const internalSecret = marked ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
-    if (marked && !internalSecret) {
-      throw new Error("Internal runtime authentication is required for marked execution");
-    }
     const taskId = createExecutionTaskId(plugin, action);
     const startedAt = Date.now();
     console.log(
@@ -430,11 +420,9 @@ export class ExecutionService {
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
         {
           method: "POST",
-          ...(marked ? { redirect: "error" as const } : {}),
           headers: {
             Authorization: `Bearer ${executionSession.token}`,
             "Content-Type": "application/json",
-            ...(internalSecret ? { "X-Internal-Runtime-Secret": internalSecret } : {}),
           },
           body: JSON.stringify({
             sessionId: executionSession.sessionId,
@@ -456,6 +444,7 @@ export class ExecutionService {
           const closure = await this.executionSession.parseNativeClosure?.(candidate, taskId);
           this.nativeExecutionLifetime.recordClosure(operation, closure);
         });
+        if (outcome) operation.receivedResult = true;
         return { response, outcome };
       });
       this.nativeExecutionLifetime.retainTransport(operation, original);
@@ -466,6 +455,7 @@ export class ExecutionService {
         ? new Promise<never>((_, reject) => {
             const cancel = async () => {
               try {
+                operation.cancelled = true;
                 const originalCancel = this.executionSession.cancelTaskWithNativeClosure
                   ? this.executionSession.cancelTaskWithNativeClosure(taskId).then(result => {
                       this.nativeExecutionLifetime.recordClosure(operation, result.nativeCommandClosure);
@@ -522,7 +512,7 @@ export class ExecutionService {
           ),
         );
         if (executionResult) {
-          if (executionResult.status === "sandbox_unavailable" && !marked) {
+          if (executionResult.status === "sandbox_unavailable") {
             try {
               await this.executionSession.recoverAfterSandboxLoss();
             } catch (recoveryError) {

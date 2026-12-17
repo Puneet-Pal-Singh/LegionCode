@@ -6,6 +6,7 @@ import {
   HarnessObservationSchema,
   type HarnessCommitAck,
   type HarnessObservation,
+  type HarnessQuiescence,
   type HarnessSession,
 } from "@repo/worker-protocol";
 import { RuntimeLifecycleCoordinator } from "../RuntimeLifecycleCoordinator.js";
@@ -28,6 +29,7 @@ type Terminal = Extract<
   HarnessObservation["payload"],
   { kind: "external_terminal" }
 >;
+type Quiescent = Extract<HarnessQuiescence, { status: "quiescent" }>;
 type UserInput = Extract<
   HarnessObservation["payload"],
   { kind: "user_input_requested" }
@@ -43,7 +45,7 @@ export class HarnessObservationIngestor {
   private externalTurnId: string | null = null;
   private terminal: Terminal | null = null;
   private toolCount = 0;
-  private quiescent = false;
+  private quiescent: Quiescent | null = null;
   private initialized: Promise<void> | null = null;
   private fenced = false;
   private lastSequence = 0;
@@ -62,10 +64,11 @@ export class HarnessObservationIngestor {
       readonly persistence: HarnessObservationCommitPort;
       readonly onApproval: (approval: Approval) => void;
       readonly onUserInput: (request: UserInput) => void;
-      readonly onWithdrawal: (request: Extract<HarnessObservation["payload"], { kind: "request_withdrawn" }>) => {
+      readonly onWithdrawal: (request: Extract<HarnessObservation["payload"], { kind: "request_withdrawn" }>) => Promise<{
+        preserveSettled: boolean;
         committed(): void;
         failed(error: unknown): void;
-      };
+      }>;
     },
   ) {}
 
@@ -83,6 +86,10 @@ export class HarnessObservationIngestor {
     return this.terminal || this.quiescent || this.fenced
       ? null
       : this.externalTurnId;
+  }
+
+  get committedQuiescence(): Quiescent | null {
+    return this.fenced ? null : this.quiescent;
   }
 
   get hasPriorIngress(): boolean {
@@ -105,7 +112,7 @@ export class HarnessObservationIngestor {
     this.tools.clear();
     this.toolCount = 0;
     this.terminal = null;
-    this.quiescent = false;
+    this.quiescent = null;
     this.lastSequence = recovered.lastSequence;
     this.externalTurnId = recovered.externalTurnId;
     for (const event of recovered.lifecycleEvents) {
@@ -137,7 +144,7 @@ export class HarnessObservationIngestor {
       const evidence = HarnessQuiescenceSchema.parse(recovered.quiescence);
       if (!sameHarnessSession(evidence.session, this.options.session))
         this.reject("Recovery quiescence identity mismatch");
-      this.quiescent = evidence.status === "quiescent";
+      if (evidence.status === "quiescent") this.quiescent = evidence;
     }
     this.pendingRequests.clear();
     for (const input of recovered.pendingRequests) {
@@ -268,7 +275,7 @@ export class HarnessObservationIngestor {
         fact.processGeneration !== session.processGeneration
       ) this.reject("Measurement identity differs from the admitted process binding");
     }
-    let withdrawal: ReturnType<NonNullable<typeof this.options.onWithdrawal>> | undefined;
+    let withdrawal: Awaited<ReturnType<typeof this.options.onWithdrawal>> | undefined;
     if (payload.kind === "request_withdrawn") {
       const origin = JSON.stringify(payload.replyTo);
       const pending = this.pendingRequests.get(origin);
@@ -278,7 +285,7 @@ export class HarnessObservationIngestor {
           ? payload.requestType === "approval" && pending.request.approvalId === payload.requestId && pending.request.itemId === payload.itemId
           : payload.requestType === "user_input" && pending.requestId === payload.requestId && pending.itemId === payload.itemId);
       if (!matches) { this.fenced = true; this.reject("Native withdrawal does not match a pending canonical request"); }
-      try { withdrawal = this.options.onWithdrawal(payload); }
+      try { withdrawal = await this.options.onWithdrawal(payload); }
       catch (error) { this.fenced = true; throw error; }
     }
     let applied = false;
@@ -316,7 +323,7 @@ export class HarnessObservationIngestor {
             break;
           }
           case "request_withdrawn":
-            await draft.withdrawHarnessRequest(payload);
+            await draft.withdrawHarnessRequest(payload, withdrawal?.preserveSettled);
             break;
           case "user_input_requested":
             await draft.requestUserInput(
@@ -383,7 +390,7 @@ export class HarnessObservationIngestor {
         payload.kind === "quiescence" &&
         payload.evidence.status === "quiescent"
       )
-        this.quiescent = true;
+        this.quiescent = payload.evidence;
       if (
         payload.kind === "user_input_requested" ||
         payload.kind === "approval_requested"

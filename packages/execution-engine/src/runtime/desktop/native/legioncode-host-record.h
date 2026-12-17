@@ -164,12 +164,23 @@ static inline void lc_host_scan_step(int state, lc_host_record_scan *scan) {
     scan->phase = LC_HOST_SCAN_UNKNOWN; (void)lc_host_scan_close(scan); return;
   }
   if (strncmp(entry->d_name, "resource.", 9)) return;
-  if (lc_host_worktree_record_named(entry->d_name)) {
+  char paired_owner[96];
+  bool paired_access = lc_host_worktree_access_owner_name(entry->d_name, paired_owner);
+  if (paired_access || lc_host_worktree_record_named(entry->d_name)) {
     lc_host_worktree_record paired;
-    if (!lc_host_worktree_record_read(state, entry->d_name, &paired, false) ||
+    if (!lc_host_worktree_record_read(state, paired_access ? paired_owner : entry->d_name, &paired, false) ||
+        (paired_access && paired.phase != LC_WORKTREE_WRITERS_PREPARED) ||
         (paired.writers.workspace.actor_uid == scan->actor &&
          !memcmp(paired.writers.workspace.scope_sha256, scan->scope, 32))) {
       scan->phase = LC_HOST_SCAN_UNKNOWN; (void)lc_host_scan_close(scan); return;
+    }
+    if (paired_access) {
+      int journal = openat(state, entry->d_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+      struct stat st;
+      bool valid = journal >= 0 && lc_host_protected_fd(journal, false) && !fstat(journal, &st) &&
+        st.st_nlink == 1 && (st.st_mode & 07777) == 0600;
+      if (journal >= 0 && close(journal)) valid = false;
+      if (!valid) { scan->phase = LC_HOST_SCAN_UNKNOWN; (void)lc_host_scan_close(scan); return; }
     }
     /* Paired records are never native Turn receipts. Every current phase
      * retains its protected recovery obligation. */

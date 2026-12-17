@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { HarnessSessionSchema, type HarnessSession } from "@repo/worker-protocol";
 import { HarnessHostError } from "./errors.js";
 import type {
   ProcessLaunch,
@@ -11,6 +13,34 @@ import {
   resolveWorkspaceDirectory,
 } from "./InstanceEnvironment.js";
 
+interface ProtectedProcessScope {
+  readonly session: HarnessSession;
+  readonly leaseId: string;
+  readonly nativeTurnId: string;
+  /** Status of the committed native terminal, independent of Stop acceptance. */
+  readonly interrupted: boolean;
+}
+
+interface ProtectedProcessClosure extends ProtectedProcessScope {
+  readonly evidenceId: string;
+  readonly observedAt: string;
+}
+
+/** Join the original owner's closure job while background work drains. The
+ * owner verifies the request against its retained launch and session binding.
+ * A receipt requires a native producer seal before disconnection and closure
+ * of all mutating scope. The owner retains the checkout lease and readable
+ * output. Return null when that evidence cannot be established. An observation
+ * timeout cannot redispatch shutdown. Group absence and forced exit are insufficient. */
+type SettleProtectedProcess = (
+  input: ProtectedProcessScope & {
+    readonly process: SupervisedProcess;
+    /** Latches accepted Stop for this owner, including after the foreground Turn ends. */
+    readonly stopSignal: AbortSignal;
+    readonly signal: AbortSignal;
+  },
+) => Promise<ProtectedProcessClosure | null>;
+
 /** The composition root supplies a real OS launch boundary; there is no unrestricted default. */
 export interface HarnessLaunchPolicy {
   /** Must prove the granted filesystem/shell/Git and descendant boundary, including denial of privileged control-plane sockets. UID alone is insufficient. */
@@ -21,6 +51,7 @@ export interface HarnessLaunchPolicy {
     readonly processGeneration: string;
   }): Promise<void>;
   launch(request: ProcessLaunch): Promise<SupervisedProcess>;
+  readonly settleProtectedProcess?: SettleProtectedProcess;
 }
 
 interface HarnessProcessRequest {
@@ -43,6 +74,7 @@ export interface HarnessHost {
   readonly mutationsFenced: boolean;
   launch(request: HarnessProcessRequest): Promise<SupervisedProcess>;
   fence(): void;
+  readonly settleProtectedProcess?: SettleProtectedProcess;
   terminateProcesses(input: {
     readonly graceMs: number;
     readonly killWaitMs: number;
@@ -59,6 +91,8 @@ export async function createHarnessHost(input: {
 }): Promise<HarnessHost> {
   const processGeneration = randomUUID();
   const launchPolicy = input.launchPolicy;
+  const settleProtectedProcess =
+    launchPolicy.settleProtectedProcess?.bind(launchPolicy);
   const workspaceRoot = await resolveWorkspaceDirectory(
     input.workspaceRoot,
     input.workspaceRoot,
@@ -93,6 +127,10 @@ export async function createHarnessHost(input: {
     Promise<ProcessGroupSettlement>
   >();
   const launches = new Set<Promise<SupervisedProcess>>();
+  let protectedSettlement: {
+    readonly request: Parameters<SettleProtectedProcess>[0];
+    readonly result: ReturnType<SettleProtectedProcess>;
+  } | undefined;
   let fenced = false;
   let launchOutcomeUnknown = false;
   const inspectionFailed = (): ProcessGroupSettlement => ({
@@ -186,7 +224,8 @@ export async function createHarnessHost(input: {
       return fenced;
     },
     launch: (request: HarnessProcessRequest) => {
-      if (fenced) return Promise.reject(new HarnessHostError("stale_session"));
+      if (fenced || protectedSettlement)
+        return Promise.reject(new HarnessHostError("stale_session"));
       const launchRequest = {
         executable: request.executable,
         args: [...request.args],
@@ -254,6 +293,41 @@ export async function createHarnessHost(input: {
     fence: () => {
       fenced = true;
     },
+    ...(settleProtectedProcess && {
+      settleProtectedProcess: (request: Parameters<SettleProtectedProcess>[0]) => {
+        request.signal.throwIfAborted();
+        if (
+          !children.has(request.process) ||
+          request.process.processGeneration !== processGeneration ||
+          request.session.processGeneration !== processGeneration
+        )
+          throw new HarnessHostError("stale_session");
+        const captured = { ...request, session: HarnessSessionSchema.parse(request.session) };
+        if (protectedSettlement) {
+          const previous = protectedSettlement.request;
+          if (
+            previous.process !== captured.process ||
+            previous.signal !== captured.signal ||
+            previous.stopSignal !== captured.stopSignal ||
+            previous.leaseId !== captured.leaseId ||
+            previous.nativeTurnId !== captured.nativeTurnId ||
+            previous.interrupted !== captured.interrupted ||
+            !isDeepStrictEqual(previous.session, captured.session)
+          )
+            throw new HarnessHostError("stale_session");
+          return protectedSettlement.result;
+        }
+        // Close the launch gate before the policy measures the scope. Existing
+        // observation and Stop still belong to the original process owner.
+        if (launches.size || launchOutcomeUnknown) return Promise.resolve(null);
+        const result = Promise.resolve().then(() => {
+          captured.signal.throwIfAborted();
+          return settleProtectedProcess(captured);
+        });
+        protectedSettlement = { request: captured, result };
+        return result;
+      },
+    }),
     terminateProcesses: terminate,
   });
 }
