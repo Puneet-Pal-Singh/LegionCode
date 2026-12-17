@@ -13,7 +13,7 @@ import {
   validateRepoRelativePath,
 } from "./security/PathGuard";
 import { resolveScopedWorkspaceRoot } from "./security/WorkspaceScope";
-import { runSafeCommand } from "./security/SafeCommand";
+import { runSafeCommand, ToolboxPolicyDeniedError } from "./security/SafeCommand";
 import {
   readToolboxCommandContext,
   withToolboxCommandContext,
@@ -44,14 +44,18 @@ export class BashPlugin implements IPlugin {
     try {
       if (!context?.nativeCommands) throw new Error("Native command ownership is required");
       const toolboxContext = readToolboxCommandContext(payload, context);
-      const parsed = BashPayloadSchema.parse(payload);
+      const validation = BashPayloadSchema.safeParse(payload);
+      if (!validation.success) return {
+        success: false, failure: { kind: "invalid_input" }, error: "Check the command and working directory.",
+      };
+      const parsed = validation.data;
       validateBashCommand(parsed.command);
 
       const runId = normalizeRunId(parsed.runId ?? toolboxContext.runId);
       const workspaceRoot = resolveScopedWorkspaceRoot(context, runId);
       const cwd = resolveBashCwd(workspaceRoot, parsed.cwd);
 
-      await runSafeCommand(
+      const prepared = await runSafeCommand(
         sandbox,
         withToolboxCommandContext(
           { command: "mkdir", args: ["-p", workspaceRoot], runId },
@@ -61,6 +65,7 @@ export class BashPlugin implements IPlugin {
         ["mkdir"],
       );
 
+      if (prepared.exitCode !== 0) throw new Error("Workspace preparation failed.");
       onLog?.({
         message: "Bash command accepted for execution.",
         source: "stdout",
@@ -88,12 +93,18 @@ export class BashPlugin implements IPlugin {
       return {
         success: result.exitCode === 0,
         output: result.stdout,
-        error:
-          result.exitCode === 0 ? undefined : result.stderr || "Command failed",
+        ...(result.exitCode !== 0 ? {
+          failure: { kind: "command_exited" as const, exitCode: result.exitCode },
+          error: `Command exited with status ${result.exitCode}.`,
+        } : {}),
       };
     } catch (error: unknown) {
       const message =
         error instanceof Error ? error.message : "Bash plugin execution failed";
+      if (error instanceof ToolboxPolicyDeniedError ||
+          (error instanceof BashValidationError && error.ruleId !== "bash.empty_command")) {
+        return { success: false, error: "Shell command denied by policy.", failure: { kind: "policy_denied" } };
+      }
       if (error instanceof BashValidationError) {
         return {
           success: false,

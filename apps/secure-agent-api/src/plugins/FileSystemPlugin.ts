@@ -8,14 +8,14 @@ import {
   resolveWorkspacePath,
 } from "./security/PathGuard";
 import { resolveScopedWorkspaceRoot } from "./security/WorkspaceScope";
-import { runSafeCommand } from "./security/SafeCommand";
+import { runSafeCommand, ToolboxPolicyDeniedError } from "./security/SafeCommand";
 import {
   readToolboxCommandContext,
   withToolboxCommandContext,
 } from "./security/ToolboxCommandContext";
 import { WorkspacePathResolver } from "./filesystem/WorkspacePathResolver";
 import { RipgrepService } from "./filesystem/RipgrepService";
-import { WorkspaceEditService } from "./filesystem/WorkspaceEditService";
+import { EditInputError, WorkspaceEditService } from "./filesystem/WorkspaceEditService";
 import { LanguageToolService } from "./filesystem/LanguageToolService";
 import {
   truncateUtf8,
@@ -138,7 +138,11 @@ export class FileSystemPlugin implements IPlugin {
     try {
       const toolboxContext = readToolboxCommandContext(payload, context);
       if (!context?.borrowedLease && !toolboxContext.nativeCommands) throw new Error("Native workspace ownership is required");
-      const parsedPayload = FileSystemPayloadSchema.parse(payload);
+      const validation = FileSystemPayloadSchema.safeParse(payload);
+      if (!validation.success) return {
+        success: false, failure: { kind: "invalid_input" }, error: "Check the filesystem tool arguments.",
+      };
+      const parsedPayload = validation.data;
       const runId = normalizeRunId(parsedPayload.runId ?? toolboxContext.runId);
       const workspaceRoot = resolveScopedWorkspaceRoot(context, runId);
       if (shouldLogSuccessfulFilesystemTools()) {
@@ -150,7 +154,7 @@ export class FileSystemPlugin implements IPlugin {
       if (toolboxContext.borrowedLease && parsedPayload.action !== "list_files" && parsedPayload.action !== "read_file") {
         throw new Error("Borrowed checkouts only permit file listing and reading");
       }
-      if (!toolboxContext.borrowedLease) await runSafeCommand(
+      const prepared = toolboxContext.borrowedLease ? undefined : await runSafeCommand(
         sandbox,
         withToolboxCommandContext(
           { command: "mkdir", args: ["-p", workspaceRoot], runId },
@@ -160,6 +164,7 @@ export class FileSystemPlugin implements IPlugin {
         ["mkdir"],
       );
 
+      if (prepared && prepared.exitCode !== 0) throw new Error("Workspace preparation failed.");
       if (parsedPayload.action === "list_files") {
         return logFilesystemResult(
           runId,
@@ -293,6 +298,12 @@ export class FileSystemPlugin implements IPlugin {
         ),
       );
     } catch (error: unknown) {
+      if (error instanceof EditInputError) {
+        return { success: false, error: error.message, failure: { kind: "invalid_input" } };
+      }
+      if (error instanceof ToolboxPolicyDeniedError) {
+        return { success: false, error: error.message, failure: { kind: "policy_denied" } };
+      }
       const message =
         error instanceof Error ? error.message : "Filesystem operation failed";
       console.error(
@@ -323,7 +334,7 @@ export class FileSystemPlugin implements IPlugin {
     );
 
     if (result.exitCode !== 0) {
-      return { success: false, error: result.stderr || "Directory not found" };
+      return readFailure(result, "Directory listing failed");
     }
 
     const files = result.stdout
@@ -365,16 +376,14 @@ export class FileSystemPlugin implements IPlugin {
         ["stat"],
       );
       if (statResult.exitCode !== 0) {
-        return {
-          success: false,
-          error: statResult.stderr || "Unable to stat file",
-        };
+        return readFailure(statResult, "Unable to stat file");
       }
       const parsedBytes = Number(statResult.stdout.trim());
       totalBytes = Number.isFinite(parsedBytes) ? parsedBytes : undefined;
       if (totalBytes !== undefined && totalBytes > MAX_READ_FILE_BYTES) {
         return {
           success: false,
+          failure: { kind: "invalid_input" },
           error: `File too large to read unconditionally (${totalBytes} bytes > ${MAX_READ_FILE_BYTES}). Pass offset/limit to stream a window.`,
           metadata: {
             path: payload.path,
@@ -432,7 +441,7 @@ export class FileSystemPlugin implements IPlugin {
       ["awk"],
     );
     if (result.exitCode !== 0) {
-      return { success: false, error: result.stderr || "File read failed" };
+      return readFailure(result, "File read failed");
     }
 
     const returnedLines = countOutputLines(result.stdout);
@@ -637,6 +646,16 @@ function countOutputLines(output: string): number {
 function parseLineCount(output: string): number | null {
   const value = Number(output.trim().split(/\s+/)[0]);
   return Number.isFinite(value) ? value : null;
+}
+
+// These direct GNU utilities expose errno through a trailing diagnostic.
+// Never infer a missing file from a shell command or an arbitrary plugin error.
+function readFailure(result: Awaited<ReturnType<typeof runSafeCommand>>, fallback: string): PluginResult {
+  if ((result.exitCode === 1 || result.exitCode === 2) &&
+      /^(?:ls|stat|awk): [^\r\n]+(?:[: ] No such file or directory|\(No such file or directory\))\n?$/.test(result.stderr)) {
+    return { success: false, failure: { kind: "file_not_found" }, error: "The requested path does not exist." };
+  }
+  return { success: false, error: result.stderr || fallback };
 }
 
 function logFilesystemResult(

@@ -11,6 +11,9 @@ import { utf8ByteLength } from "./Utf8Text";
 
 const MAX_EDIT_COUNT = 20;
 
+/** Raised only before any write, never during commit or rollback. */
+export class EditInputError extends Error {}
+
 export interface WorkspaceEditContext extends WorkspaceToolContext {}
 
 export interface WriteFileInput {
@@ -68,7 +71,7 @@ export class WorkspaceEditService {
     edits: ExactEditInput[],
   ): Promise<PluginResult> {
     if (edits.length === 0 || edits.length > MAX_EDIT_COUNT) {
-      throw new Error(`multi_edit requires 1-${MAX_EDIT_COUNT} edits`);
+      throw new EditInputError(`multi_edit requires 1-${MAX_EDIT_COUNT} edits`);
     }
     assertUniqueEditPaths(edits);
     const prepared = await Promise.all(
@@ -232,10 +235,10 @@ function replaceExactText(
 ): { content: string; count: number } {
   const count = countOccurrences(content, input.oldText);
   if (count === 0) {
-    throw new Error(`Exact edit text was not found in ${input.path}`);
+    throw new EditInputError(`Exact edit text was not found in ${input.path}`);
   }
   if (!input.replaceAll && count !== 1) {
-    throw new Error(
+    throw new EditInputError(
       `Exact edit is ambiguous in ${input.path}: found ${count} matches`,
     );
   }
@@ -243,7 +246,7 @@ function replaceExactText(
     input.expectedReplacements !== undefined &&
     count !== input.expectedReplacements
   ) {
-    throw new Error(
+    throw new EditInputError(
       `Expected ${input.expectedReplacements} replacement match(es) in ${input.path}, found ${count}`,
     );
   }
@@ -276,7 +279,7 @@ async function assertHash(
   }
   const actual = await sha256(content);
   if (actual !== expectedSha256.toLowerCase()) {
-    throw new Error(
+    throw new EditInputError(
       `Edit conflict: expected sha256 ${expectedSha256}, found ${actual}`,
     );
   }
@@ -295,7 +298,7 @@ async function sha256(content: string): Promise<string> {
 function assertUniqueEditPaths(edits: ExactEditInput[]): void {
   const paths = new Set(edits.map((edit) => edit.path));
   if (paths.size !== edits.length) {
-    throw new Error("multi_edit cannot target the same path more than once");
+    throw new EditInputError("multi_edit cannot target the same path more than once");
   }
 }
 

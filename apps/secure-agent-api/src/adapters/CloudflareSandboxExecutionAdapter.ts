@@ -1,5 +1,5 @@
 import type { Sandbox } from "../ports/Sandbox";
-import type { IPlugin, PluginExecutionContext } from "../interfaces/types";
+import type { IPlugin, PluginExecutionContext, PluginResult } from "../interfaces/types";
 import type {
   LeaseReleaseResult,
   SandboxExecutionPort,
@@ -537,7 +537,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
         pluginContext,
       );
       await logDrain;
-      if (!result.success) throw { code: "PLUGIN_EXECUTION_FAILED", message: result.error ?? `Plugin ${mapping.pluginName} execution failed`, details: result.logs };
+      if (!result.success) throw pluginFailure(result, mapping.pluginName);
       return result.output ?? "";
     }
     const method = (plugin as unknown as Record<string, unknown>)[mapping.method];
@@ -660,6 +660,25 @@ function normalizeLogEntry(entry: string | { message: string; source?: "stdout" 
   return entry.message.length > 0
     ? { ...entry, message: sanitizeLogText(entry.message) }
     : null;
+}
+
+function pluginFailure(result: PluginResult, pluginName: string) {
+  const failure = result.failure;
+  switch (failure?.kind) {
+    case "file_not_found":
+      return { code: "TOOL_FILE_NOT_FOUND", message: "The requested file or directory does not exist." };
+    case "invalid_input":
+      return { code: "TOOL_INPUT_INVALID", message: result.error ?? "Invalid tool input." };
+    case "pre_execution_rejection":
+      return { code: "TOOL_INPUT_INVALID", message: failure.reason, details: failure };
+    case "policy_denied":
+      return { code: "TOOL_POLICY_DENIED", message: "Tool execution was denied by policy." };
+    case "command_exited":
+      return { code: "TOOL_COMMAND_EXITED", message: `Command exited with status ${failure.exitCode}.`,
+        details: { exitCode: failure.exitCode } };
+    default:
+      return { code: "PLUGIN_EXECUTION_FAILED", message: result.error ?? `Plugin ${pluginName} execution failed`, details: result.logs };
+  }
 }
 
 function normalizeError(error: unknown): { code: string; message: string; details?: unknown } {
