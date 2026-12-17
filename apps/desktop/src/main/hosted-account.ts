@@ -145,7 +145,7 @@ export class DesktopHostedAccount {
       } else {
         this.browser = new AbortController();
         const completed = await signInThroughBrowser({
-          window: parent, brainOrigin: BRAIN, hostedSession: this.session, intent, provider, owner,
+          window: parent, hostedSession: this.session, intent, provider, owner,
           signal: this.browser.signal, onReady: reopen => { this.reopen = reopen; },
         });
         this.browser = undefined;

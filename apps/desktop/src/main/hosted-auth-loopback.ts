@@ -52,6 +52,7 @@ export async function listenForHostedAuth(
     }
     void redeem(code).then(
       () => {
+        if (signal.aborted) return settle("signed-in");
         response.writeHead(303, {
           Location: new URL("/desktop-auth", DESKTOP_HOSTED_TARGET.appOrigin).href,
           "Cache-Control": "no-store",
@@ -61,6 +62,7 @@ export async function listenForHostedAuth(
         settle("signed-in");
       },
       () => {
+        if (signal.aborted) return settle("cancelled");
         send(response, 400, "Desktop sign-in could not be completed. Return to LegionCode to try again.");
         settle("failed");
       },
@@ -75,7 +77,8 @@ export async function listenForHostedAuth(
   function abort(): void {
     close();
     server.closeAllConnections();
-    settle("cancelled");
+    // Once accepted, redemption owns the result until any cookie write settles.
+    if (!accepted) settle("cancelled");
   }
 
   signal.addEventListener("abort", abort, { once: true });
