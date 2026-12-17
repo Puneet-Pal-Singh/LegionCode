@@ -1,3 +1,4 @@
+import { UserInputRequestSchema } from "@repo/platform-protocol";
 import type {
   ApprovalId,
   ItemId,
@@ -102,7 +103,8 @@ export function requestUserInput(
 ): TurnWorkflowProjection {
   const requestId = requireRequestId(event);
   const itemId = requireItemId(event);
-  const questions = readRequestQuestions(event.payload);
+  const form = UserInputRequestSchema.safeParse(event.payload);
+  const questions = form.success ? form.data.questions : readRequestQuestions(event.payload);
   const existing = projection.items.find((item) => item.itemId === itemId);
   const prompt = readString(event.payload, "prompt");
   const requestItem: WorkflowItem = {
@@ -119,6 +121,7 @@ export function requestUserInput(
     completedAt: null,
     request: {
       requestId,
+      ...(form.success ? { form: form.data } : {}),
       questions:
         questions.length > 0
           ? questions
@@ -144,7 +147,7 @@ export function respondToUserInput(
       candidate.itemId === itemId && candidate.request?.requestId === requestId,
   );
   if (!item?.request || item.kind !== "user_input_request") return projection;
-  const answers = readRequestAnswers(event.payload, item.request.questions);
+  const answers = readRequestAnswers(event.payload, item.request);
   return {
     ...updateItem(projection, item.itemId, (current) => ({
       ...current,
@@ -236,8 +239,9 @@ function readRequestQuestions(
 
 function readRequestAnswers(
   payload: Record<string, unknown>,
-  questions: readonly WorkflowRequestQuestion[],
+  request: WorkflowRequest,
 ): WorkflowRequestAnswer[] {
+  const { questions } = request;
   const response = readRecord(payload.response) ?? payload;
   const value = response.value;
   if (typeof value === "string" && value.trim()) {
@@ -258,8 +262,9 @@ function readRequestAnswers(
               (entry): entry is string => typeof entry === "string",
             )
           : [];
+    const options = request.form?.questions.find((candidate) => candidate.id === question.id)?.options;
     const resolved = resolvedValues
-      .map((entry) => entry.trim())
+      .map((entry) => options?.find((option) => option.id === entry)?.label ?? entry.trim())
       .filter(Boolean);
     return resolved.length > 0
       ? [{ questionId: question.id, value: resolved.join("\n") }]

@@ -5,6 +5,7 @@ import {
   UsageCostSnapshotSchema,
   WebSearchResultsSchema,
   type WebSearchResult,
+  type UserInputRequest,
 } from "@repo/platform-protocol";
 import type {
   ApprovalId,
@@ -89,6 +90,7 @@ export interface WorkflowItem {
 }
 
 export interface WorkflowRequest {
+  readonly form?: UserInputRequest;
   readonly requestId: string;
   readonly questions: readonly WorkflowRequestQuestion[];
   readonly answers: readonly WorkflowRequestAnswer[];
