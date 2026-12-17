@@ -175,6 +175,9 @@ function buildProviderModelsPath(providerId: string, query: unknown): string {
     view: raw.view ?? "popular",
     limit: String(raw.limit ?? 50),
   });
+  if (raw.surface) {
+    params.set("surface", raw.surface);
+  }
   if (raw.cursor) {
     params.set("cursor", raw.cursor);
   }
@@ -183,7 +186,7 @@ function buildProviderModelsPath(providerId: string, query: unknown): string {
 
 function isModelsQuery(
   value: unknown,
-): value is { view?: string; limit?: number; cursor?: string } {
+): value is { view?: string; surface?: string; limit?: number; cursor?: string } {
   return !!value && typeof value === "object";
 }
 

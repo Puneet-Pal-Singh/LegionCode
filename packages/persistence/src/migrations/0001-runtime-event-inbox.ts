@@ -34,6 +34,7 @@ import { threadTitleReadReceiptsMigration } from "./0023-thread-title-read-recei
 import { threadInputsAndContinuationsMigration } from "./0033-thread-inputs-and-continuations.js";
 import type { SqlMigration } from "./types.js";
 import { projectlessSessionRepositoryMigration } from "./0034-projectless-session-repository.js";
+import { cloudflareProviderIdentitiesMigration } from "./0035-cloudflare-provider-identities.js";
 
 const RUNTIME_EVENT_INBOX_STATUS_SQL_LIST =
   buildRuntimeEventInboxStatusSqlList();
@@ -110,4 +111,5 @@ export const persistenceMigrations = [
   chatDurabilityMigration,
   threadInputsAndContinuationsMigration,
   projectlessSessionRepositoryMigration,
+  cloudflareProviderIdentitiesMigration,
 ] as const;
