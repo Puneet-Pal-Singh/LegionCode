@@ -52,7 +52,7 @@ export interface ThreadSidebarGroupProps {
   onArchive?: (selectionId: string) => void | Promise<void>;
   onUnarchive?: (selectionId: string) => void | Promise<void>;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
-  threadMutationUnavailableReason?: (selectionId: string) => string | undefined;
+  threadMutationUnavailableReason?: (selectionId: string, action: "rename" | "organize") => string | undefined;
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
   pullRequestUnavailableReason?: string;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
@@ -268,7 +268,8 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                     onArchive={props.onArchive}
                     onUnarchive={props.onUnarchive}
                     onRenameSession={props.onRenameSession}
-                    mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId)}
+                    mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId, "organize")}
+                    renameUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId, "rename")}
                     pullRequestResult={props.pullRequestsBySessionId?.get(item.selectionId)}
                     pullRequestUnavailableReason={props.pullRequestUnavailableReason}
                     onVisibleSelectionChange={props.onVisibleSelectionChange}
@@ -318,6 +319,7 @@ interface ThreadSidebarRowProps {
   onUnarchive?: (selectionId: string) => void | Promise<void>;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
   mutationUnavailableReason?: string;
+  renameUnavailableReason?: string;
   pullRequestResult?: HostedSessionPullRequestsResponse;
   pullRequestUnavailableReason?: string;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
@@ -348,6 +350,7 @@ function ThreadSidebarRow({
   onUnarchive,
   onRenameSession,
   mutationUnavailableReason,
+  renameUnavailableReason,
   pullRequestResult,
   pullRequestUnavailableReason,
   onVisibleSelectionChange,
@@ -424,7 +427,7 @@ function ThreadSidebarRow({
   }
 
   function beginRename(): void {
-    if (mutationUnavailableReason) return;
+    if (renameUnavailableReason) return;
     if (previewTimerRef.current !== null) {
       window.clearTimeout(previewTimerRef.current);
       previewTimerRef.current = null;
@@ -435,8 +438,8 @@ function ThreadSidebarRow({
   }
 
   async function saveRename(): Promise<void> {
-    if (mutationUnavailableReason) {
-      setRenameError(mutationUnavailableReason);
+    if (renameUnavailableReason) {
+      setRenameError(renameUnavailableReason);
       return;
     }
     const title = renameDraft.trim().slice(0, 80);
@@ -550,6 +553,7 @@ function ThreadSidebarRow({
     };
   }, [isDetailsOpen, isRenaming, renameError, item.selectionId, item.title, workspaceLabel, relativeTime, pullRequestResult, pullRequestUnavailableReason, onPreviewClose]);
 
+  const renameReasonId = renameUnavailableReason ? `thread-rename-unavailable-${item.selectionId}` : undefined;
   const mutationReasonId = mutationUnavailableReason ? `thread-mutation-unavailable-${item.selectionId}` : undefined;
   const pinAction = item.isPinned ? onUnpin : onPin;
   const PinActionIcon = item.isPinned ? PinOff : Pin;
@@ -571,6 +575,7 @@ function ThreadSidebarRow({
         if (!ownsPreviewTarget(event.relatedTarget)) schedulePreviewClose();
       }}
     >
+      {renameReasonId ? <span id={renameReasonId} className="sr-only">{renameUnavailableReason}</span> : null}
       {mutationReasonId ? <span id={mutationReasonId} className="sr-only">{mutationUnavailableReason}</span> : null}
       <button
         type="button"
@@ -742,9 +747,9 @@ function ThreadSidebarRow({
                       ref={renameInputRef}
                       maxLength={80}
                       value={renameDraft}
-                      disabled={isRenamePending || Boolean(mutationUnavailableReason)}
-                      title={mutationUnavailableReason}
-                      aria-describedby={mutationReasonId}
+                      disabled={isRenamePending || Boolean(renameUnavailableReason)}
+                      title={renameUnavailableReason}
+                      aria-describedby={renameReasonId}
                       onChange={(event) => setRenameDraft(event.currentTarget.value)}
                       onKeyDown={(event) => {
                         if (event.key === "Escape") {
@@ -785,9 +790,9 @@ function ThreadSidebarRow({
                       ref={renameButtonRef}
                       type="button"
                       aria-label={`Rename ${item.title}`}
-                      title={mutationUnavailableReason ?? `Rename ${item.title}`}
-                      disabled={Boolean(mutationUnavailableReason)}
-                      aria-describedby={mutationReasonId}
+                      title={renameUnavailableReason ?? `Rename ${item.title}`}
+                      disabled={Boolean(renameUnavailableReason)}
+                      aria-describedby={renameReasonId}
                       onClick={beginRename}
                       className="rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
                     >
