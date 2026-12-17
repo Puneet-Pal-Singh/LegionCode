@@ -1,5 +1,6 @@
 import { NativeSandboxPhysicalBindingSchema, snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitLookupResultSchema, NativeArtifactGitPlanSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
+  NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
   NativeCheckoutBootstrapReceiptSchema, nativeArtifactGitAuthorizationBytes, parseNativeCheckoutReadyEvidence,
   parseNativeCheckoutGitIdentity, NativeReviewedPackReferenceSchema, readVerifiedNativeReviewedPack,
   NativeRetainedArtifactLookupResultSchema, NativeRetainedArtifactSelectorSchema, nativeRetainedArtifactReadAuthorizationBytes,
@@ -32,6 +33,24 @@ const DEFAULT_EXECUTION_TIMEOUT_MS = 120_000;
 const LOCAL_DEV_SESSION_RETRY_ATTEMPTS = 10;
 const LOCAL_DEV_SESSION_RETRY_DELAY_MS = 500;
 const EXECUTION_SESSION_REPO_PATH = ".";
+const CHECKOUT_PREFLIGHT_TIMEOUT_MS = 10_000;
+
+/** A deployment precondition only. A positive result cannot attest a checkout
+ * or authorize tools, and never returns a session or deployment identifier. */
+export async function assertSecureNativeCheckoutPreflight(env: Env): Promise<void> {
+  const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+  if (!secret) throw new Error("NATIVE_CHECKOUT_PREFLIGHT_UNAVAILABLE");
+  const signal = AbortSignal.timeout(CHECKOUT_PREFLIGHT_TIMEOUT_MS);
+  try {
+    const response = await env.SECURE_API.fetch(`http://internal${NATIVE_CHECKOUT_PREFLIGHT_PATH}`, {
+      method: "GET", redirect: "manual", signal, headers: { "X-Internal-Runtime-Secret": secret },
+    });
+    if (!signal.aborted && !response.redirected && response.status === 204 && response.body === null &&
+        response.headers.get(NATIVE_CHECKOUT_PREFLIGHT_HEADER) === NATIVE_CHECKOUT_PREFLIGHT_VERSION) return;
+    await response.body?.cancel();
+  } catch { /* The probe has no resource or session side effects. */ }
+  throw new Error("NATIVE_CHECKOUT_PREFLIGHT_UNAVAILABLE");
+}
 
 const SecureExecutionSessionResponseSchema = z
   .object({

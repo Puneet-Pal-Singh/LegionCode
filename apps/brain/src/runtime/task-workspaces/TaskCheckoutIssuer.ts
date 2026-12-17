@@ -80,6 +80,8 @@ export interface BeforeTaskCheckoutSessionAcquireInput {
 export type BeforeTaskCheckoutSessionAcquire = (
   input: BeforeTaskCheckoutSessionAcquireInput,
 ) => Promise<ServerExecutionDomainBinding>;
+/** Returns the original claim's synchronous fence for the reservation boundary. */
+type BeforeNewTaskCheckout = () => Promise<(() => void) | undefined>;
 
 interface TaskCheckoutCommonIssueOptions {
   readonly resumeSnapshot?: ResumeWorkspaceSnapshotRef;
@@ -87,16 +89,19 @@ interface TaskCheckoutCommonIssueOptions {
 }
 export interface TaskCheckoutIssueOptions extends TaskCheckoutCommonIssueOptions {
   readonly beforeSessionAcquire?: never;
+  readonly beforeNewCheckout?: never;
 }
 export interface AdmittedTaskCheckoutIssueOptions
   extends TaskCheckoutCommonIssueOptions {
   readonly beforeSessionAcquire: BeforeTaskCheckoutSessionAcquire;
+  readonly beforeNewCheckout?: BeforeNewTaskCheckout;
 }
 type CheckoutIssuanceMode =
   | { readonly kind: "legacy" }
   | {
       readonly kind: "admitted";
       readonly beforeSessionAcquire: BeforeTaskCheckoutSessionAcquire | undefined;
+      readonly beforeNewCheckout: BeforeNewTaskCheckout | undefined;
     };
 
 export class TaskCheckoutIssuer {
@@ -137,6 +142,7 @@ export class TaskCheckoutIssuer {
     return this.issueSelected(payload, options, {
       kind: "admitted",
       beforeSessionAcquire: options?.beforeSessionAcquire,
+      beforeNewCheckout: options?.beforeNewCheckout,
     });
   }
 
@@ -152,7 +158,7 @@ export class TaskCheckoutIssuer {
     let exposurePossible = false;
     try {
       if (
-        (mode.kind === "legacy" && options && "beforeSessionAcquire" in options) ||
+        (mode.kind === "legacy" && options && ("beforeSessionAcquire" in options || "beforeNewCheckout" in options)) ||
         (mode.kind === "admitted" && typeof mode.beforeSessionAcquire !== "function")
       ) {
         throw new DomainError(
@@ -269,6 +275,7 @@ export class TaskCheckoutIssuer {
     }
 
     noExistingOwnership(); // Positive lookup absence, before any new secure acquire.
+    const assertCanReserve = mode.kind === "admitted" ? await mode.beforeNewCheckout?.() : undefined;
     const capturedSnapshot = resumeSnapshot
       ? await this.findResumeBaseSnapshot(payload, resumeSnapshot)
       : await this.capture.capture({
@@ -331,16 +338,21 @@ export class TaskCheckoutIssuer {
             issuanceToken: crypto.randomUUID(),
           }
         : undefined;
-    // Fence before any reservation, callback or secure acquire can take effect.
-    expose();
+    assertCanReserve?.();
+    if (!reservation) expose();
+    let reservationDispatched = false;
     let executionSession: SecureExecutionSessionPort | undefined;
     try {
       let executionDomain: ServerExecutionDomainBinding | undefined;
       let digest: string | undefined;
       if (reservation && mode.kind === "admitted") {
-        await this.withIssuance((repository) =>
-          repository.reserveIssuance(snapshot, reservation),
-        );
+        await this.withIssuance((repository) => {
+          // The repository connection may have yielded after the initial Stop check.
+          assertCanReserve?.();
+          expose();
+          reservationDispatched = true;
+          return repository.reserveIssuance(snapshot, reservation);
+        });
         await this.withIssuance((repository) =>
           repository.beginIssuanceCallback(checkoutId, reservation.issuanceToken),
         );
@@ -451,7 +463,7 @@ export class TaskCheckoutIssuer {
       }
       return issuedCheckout;
     } catch (error) {
-      if (reservation) {
+      if (reservation && reservationDispatched) {
         try {
           await this.withIssuance((repository) =>
             repository.markIssuanceUnknown(checkoutId, reservation.issuanceToken),

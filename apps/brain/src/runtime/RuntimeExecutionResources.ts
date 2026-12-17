@@ -25,6 +25,7 @@ import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
+import { assertSecureNativeCheckoutPreflight } from "../services/secure-execution/SecureExecutionSessionClient";
 
 interface RuntimeExecutionResources {
   readonly agent: IAgent | undefined;
@@ -44,12 +45,13 @@ export async function prepareRuntimeExecutionResources(
   payload: ExecuteRunPayload,
   nativeCredentials?: NativeProviderCredentialContext,
   failureCleanup?: (receipt: NativePreparationCleanupReceipt) => void,
+  assertCanStartCheckout?: () => void,
 ): Promise<RuntimeExecutionResources> {
   let exposurePossible = false;
   try {
     return await prepareOwnedRuntimeResources(ctx, env, payload, nativeCredentials, {
       expose: () => { exposurePossible = true; }, closed: receipt => failureCleanup?.(receipt),
-    });
+    }, assertCanStartCheckout);
   } catch (error) {
     if (!exposurePossible) failureCleanup?.({ kind: "no_exposure" });
     throw error;
@@ -60,6 +62,7 @@ async function prepareOwnedRuntimeResources(
   ctx: unknown, env: Env, payload: ExecuteRunPayload,
   nativeCredentials: NativeProviderCredentialContext | undefined,
   ownership: { expose(): void; closed(receipt: NativePreparationCleanupReceipt): void },
+  assertCanStartCheckout?: () => void,
 ): Promise<RuntimeExecutionResources> {
   const { identity, userId, workspaceId, sessionId, runId } = payload;
   if (!identity || !userId || !workspaceId)
@@ -133,15 +136,21 @@ async function prepareOwnedRuntimeResources(
       payload.correlationId,
     );
   }
-  // Classification is not physical qualification. No trusted Native acquire
-  // producer currently proves per-attempt bootstrap/provenance before Ready.
-  // Keep this gate before issuance and paid dependencies until that owner joins.
-  rejectUnavailableNativePhysicalPreparation(payload.correlationId);
   const orchestrator = new TaskCheckoutExecutionOrchestrator(env);
   ownership.expose();
   const issued = await new TaskCheckoutIssuer(env).issueAdmitted(payload, {
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
+    beforeNewCheckout: async () => {
+      assertCanStartCheckout?.();
+      try { await assertSecureNativeCheckoutPreflight(env); }
+      catch {
+        throw new DomainError("NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
+          "Qualified Native cloud workspace preparation is unavailable.", 503, false, payload.correlationId);
+      }
+      assertCanStartCheckout?.();
+      return assertCanStartCheckout;
+    },
     beforeSessionAcquire: async ({ snapshot, workspaceScope }) => {
       const claimed = claimedExecutionScope;
       if (
@@ -317,14 +326,4 @@ async function prepareOwnedRuntimeResources(
     // an exact physical closure receipt, failed exposed preparation stays unknown.
     throw error;
   }
-}
-
-function rejectUnavailableNativePhysicalPreparation(correlationId: string): void {
-  throw new DomainError(
-    "NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
-    "Qualified Native cloud workspace preparation is unavailable.",
-    503,
-    false,
-    correlationId,
-  );
 }
