@@ -252,12 +252,12 @@ export class LocalTurnService {
       throw new AppServerOperationError(400, "invalid_request", "Local submission uses its local Thread and saved harness selection");
     }
     const message = z.array(z.object({ role: z.literal("user"), content: z.string(), id: z.string().optional() }).strict()).length(1).parse(params.messages);
-    const workspace = await this.options.workspace.getCurrent();
-    if (!workspace || !params.sessionId || !params.clientMessageId) {
+    if (!params.sessionId || !params.clientMessageId) {
       throw new AppServerOperationError(400, "invalid_request", "Local submission requires its Thread and client message identity");
     }
-    const admission = await this.startTurn({ workspaceId: workspace.workspaceId,
-      threadId: (await this.options.threads.get(params.sessionId)).id,
+    const thread = await this.options.threads.get(params.sessionId);
+    const admission = await this.startTurn({ workspaceId: thread.workspaceId,
+      threadId: thread.id,
       clientRequestId: params.clientMessageId, prompt: message[0]!.content }, params.harnessSelection);
     return { runtimeStatus: 202, runId: admission.run.id, threadId: admission.run.threadId,
       turnId: admission.turn.id, runAttemptId: admission.runAttemptId };

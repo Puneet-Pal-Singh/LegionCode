@@ -1,12 +1,13 @@
 import {
   HarnessModelsResponseSchema, HarnessSelectionResponseSchema, HarnessSetupResponseSchema,
-  HarnessStatusResponseSchema,
+  HarnessStatusResponseSchema, WorkspaceIdSchema,
   type HarnessInstanceStatus, type HarnessModelsRequest, type HarnessModelsResponse,
   type HarnessSelectRequest, type HarnessSelectionReadRequest, type HarnessSelectionResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse,
 } from "@repo/platform-protocol";
 import type { HarnessOperations } from "@legioncode/app-server/server";
 import { LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "@repo/event-store";
+import { LocalPersistenceError } from "@repo/event-store/errors";
 import { AppServerOperationError } from "../server.js";
 import type { LocalWorkspaceService } from "../local-workspace.js";
 import type { LocalThreadService } from "../local-threads.js";
@@ -136,11 +137,16 @@ export class LocalHarnessOperations implements HarnessOperations {
     if (params.environmentId !== this.options.environmentId) {
       throw new AppServerOperationError(403, "unauthorized", "This harness operation belongs to a different environment");
     }
-    const workspace = await this.options.workspaceService.getCurrent();
-    if (!workspace || workspace.readiness !== "ready" || workspace.workspaceId !== params.workspaceId) {
+    const workspaceId = WorkspaceIdSchema.safeParse(params.workspaceId);
+    if (!workspaceId.success) {
       throw new AppServerOperationError(403, "unauthorized", "The local harness workspace is not granted");
     }
-    await this.options.workspaceService.requireExecutionGrant(workspace.workspaceId);
+    try {
+      await this.options.workspaceService.requireExecutionGrant(workspaceId.data);
+    } catch (error) {
+      if (error instanceof LocalPersistenceError || error instanceof AppServerOperationError) throw error;
+      throw new AppServerOperationError(403, "unauthorized", "The local harness workspace is not granted");
+    }
   }
 
   private async authorizeThread(params: HarnessSelectionReadRequest): Promise<void> {
