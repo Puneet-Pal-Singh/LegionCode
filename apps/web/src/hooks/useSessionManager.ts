@@ -11,6 +11,7 @@ import * as SessionMetadata from "../services/api/sessionMetadata";
  */
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useForegroundRefresh } from "@legioncode/client-ui";
 import { DEFAULT_RUN_MODE, type RunMode } from "@repo/shared-types";
 import type { AgentSession } from "../types/session";
 import { SessionStateService } from "../services/SessionStateService";
@@ -119,6 +120,10 @@ function retainSessionActivity(current: AgentSession, incoming: AgentSession): A
     (incoming.status === "running" || incoming.status === "waiting_for_approval");
   return {
     ...incoming,
+    ...(current.lastTerminalTurnId && current.lastTerminalTurnId === incoming.lastTerminalTurnId &&
+      current.lastAcknowledgedTerminalTurnId === current.lastTerminalTurnId
+      ? { lastAcknowledgedTerminalTurnId: current.lastAcknowledgedTerminalTurnId }
+      : {}),
     ...(retainTerminal ? { lastTerminalTurn: previousTerminal } : {}),
     ...(retainReview && previousReview !== undefined ? { activityReview: previousReview } : {}),
     ...(retainInput && current.waitingForInputTurnId !== undefined
@@ -212,15 +217,25 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
   const activeSessionIdRef = useRef<string | null>(null);
   const activeSelectionChangedRef = useRef(false);
   const localMutationVersionRef = useRef(0);
+  const pendingUpdates = useRef(new Set<string>());
   // Pending titles, focus and active-session polls read the same account list.
   // Share only overlapping reads. Explicit post-mutation reads stay fresh.
   const readProjections = useMemo(() => {
     let pending: ReturnType<typeof SessionMetadata.hydrateSessionsFromServer> | undefined;
+    const bases = new WeakMap<Record<string, AgentSession>, Set<AgentSession>>();
     const read = () => {
-      pending ??= SessionMetadata.hydrateSessionsFromServer().finally(() => { pending = undefined; });
+      if (!hydrateFromServer) return Promise.reject(new DOMException("Session scope is inactive.", "AbortError"));
+      if (pending) return pending;
+      const base = new Set(sessionsRef.current.filter((session) => !pendingUpdates.current.has(session.id)));
+      pending = SessionMetadata.hydrateSessionsFromServer(options.accountId)
+        .then((rows) => {
+          bases.set(rows, base);
+          return rows;
+        })
+        .finally(() => { pending = undefined; });
       return pending;
     };
-    return Object.assign(read, { inFlight: () => pending });
+    return Object.assign(read, { inFlight: () => pending, bases });
   }, [options.accountId, hydrateFromServer]);
   const currentReader = useRef(readProjections);
   currentReader.current = readProjections;
@@ -327,7 +342,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       const hydrationVersion = localMutationVersionRef.current;
       try {
         const serverSessions =
-          await SessionMetadata.hydrateSessionsFromServer();
+          await SessionMetadata.hydrateSessionsFromServer(options.accountId);
         if (cancelled) {
           return;
         }
@@ -417,29 +432,43 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
     };
   }, [hydrateFromServer, pendingActiveSessionId, options.accountId]);
 
-  const appliedProjections = useRef(new WeakSet<Record<string, AgentSession>>());
   const mergeServerSessions = useCallback(
     (
       serverSessions: Awaited<
         ReturnType<typeof SessionMetadata.hydrateSessionsFromServer>
       >,
     ) => {
-      if (appliedProjections.current.has(serverSessions)) return;
-      appliedProjections.current.add(serverSessions);
+      const base = readProjections.bases.get(serverSessions);
+      if (!base) return;
+      readProjections.bases.delete(serverSessions);
       setSessions((current) => {
-        const next = current.map((session) => {
-          const serverSession = serverSessions[session.id];
-          return serverSession
-            ? mergeProjectionIfChanged(session, serverSession)
-            : session;
-        });
-        if (next.every((session, index) => session === current[index]))
+        if (currentReader.current !== readProjections) return current;
+        const incoming = new Map(Object.entries(serverSessions));
+        const next: AgentSession[] = [];
+        for (const session of current) {
+          const row = incoming.get(session.id);
+          incoming.delete(session.id);
+          // Never replace an optimistic update or a newer live projection.
+          if (!base.has(session) || pendingUpdates.current.has(session.id)) {
+            next.push(session);
+          } else if (row) {
+            next.push(mergeProjectionIfChanged(session, row));
+          } else if (session.id === activeSessionIdRef.current || session.archivedAt ||
+              session.persistenceStatus !== "saved") {
+            // A remotely archived chat must not displace an open draft.
+            next.push(session);
+          }
+        }
+        for (const row of incoming.values()) {
+          if (!pendingUpdates.current.has(row.id)) next.push(row);
+        }
+        if (next.length === current.length && next.every((session, index) => session === current[index]))
           return current;
         sessionsRef.current = next;
         return next;
       });
     },
-    [],
+    [readProjections],
   );
   usePendingTitleProjectionRefresh({
     enabled: hydrateFromServer && sessionHydrationStatus === "ready",
@@ -449,84 +478,24 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
   });
 
   const refreshSessionProjections = useCallback(async (): Promise<void> => {
-    const serverSessions = await readProjections();
-    if (isMountedRef.current && currentReader.current === readProjections) {
-      mergeServerSessions(serverSessions);
+    try {
+      const serverSessions = await readProjections();
+      if (isMountedRef.current && currentReader.current === readProjections) {
+        mergeServerSessions(serverSessions);
+      }
+    } catch (error) {
+      console.warn("[useSessionManager] Failed to refresh session projections:", error);
     }
   }, [readProjections, mergeServerSessions]);
 
-  const hasActiveSessions = useMemo(
-    () => sessions.some(
-      (session) =>
-        session.status === "running" ||
-        session.status === "waiting_for_approval",
-    ),
-    [sessions],
+  const hasActiveSessions = sessions.some(
+    (session) => session.status === "running" || session.status === "waiting_for_approval",
   );
-
-  useEffect(() => {
-    if (!hydrateFromServer || sessionHydrationStatus !== "ready") return;
-
-    let cancelled = false;
-    let timeout: number | undefined;
-    const schedulePoll = (): void => {
-      if (
-        cancelled ||
-        !hasActiveSessions ||
-        document.visibilityState !== "visible"
-      ) {
-        return;
-      }
-      if (timeout !== undefined) window.clearTimeout(timeout);
-      timeout = window.setTimeout(() => void poll(), 2_000);
-    };
-    const refreshIfVisible = (): void => {
-      if (document.visibilityState !== "visible") return;
-      void refreshSessionProjections()
-        .catch((error) => {
-          console.warn(
-            "[useSessionManager] Failed to refresh session projections:",
-            error,
-          );
-        })
-        .finally(schedulePoll);
-    };
-    const poll = async (): Promise<void> => {
-      if (
-        cancelled ||
-        !hasActiveSessions ||
-        document.visibilityState !== "visible"
-      ) {
-        return;
-      }
-      try {
-        await refreshSessionProjections();
-      } catch (error) {
-        console.warn(
-          "[useSessionManager] Failed to refresh active session projections:",
-          error,
-        );
-      }
-      schedulePoll();
-    };
-
-    window.addEventListener("focus", refreshIfVisible);
-    document.addEventListener("visibilitychange", refreshIfVisible);
-    if (hasActiveSessions) {
-      schedulePoll();
-    }
-    return () => {
-      cancelled = true;
-      if (timeout !== undefined) window.clearTimeout(timeout);
-      window.removeEventListener("focus", refreshIfVisible);
-      document.removeEventListener("visibilitychange", refreshIfVisible);
-    };
-  }, [
-    hasActiveSessions,
-    hydrateFromServer,
-    refreshSessionProjections,
-    sessionHydrationStatus,
-  ]);
+  useForegroundRefresh({
+    enabled: hydrateFromServer && sessionHydrationStatus === "ready",
+    refresh: refreshSessionProjections,
+    pollMs: hasActiveSessions ? 2_000 : undefined,
+  });
 
   /** Persist the conversation before exposing it. Projectless drafts have no run. */
   const createSession = useCallback(
@@ -550,7 +519,9 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       // Admission requires the owned conversation to exist before it is visible
       // to setup/submit callers. A failed create must not publish a local session.
       const activeHydrationWindow = hydrationCreationWindowRef.current;
-      const confirmedSession = await SessionMetadata.persistSession(newSession);
+      pendingUpdates.current.add(newSession.id);
+      const confirmedSession = await SessionMetadata.persistSession(newSession)
+        .finally(() => pendingUpdates.current.delete(newSession.id));
       if (
         confirmedSession.id !== newSession.id ||
         confirmedSession.activeRunId !== newSession.activeRunId ||
@@ -574,7 +545,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
         activeHydrationWindow.confirmedSessionIds.add(newSession.id);
       }
       const nextSessions = [
-        ...sessionsRef.current,
+        ...sessionsRef.current.filter((item) => item.id !== confirmedSession.id),
         confirmedSession,
       ];
       const sessionsMap = createSessionsMap(nextSessions);
@@ -678,6 +649,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       setActiveSessionId(nextActive?.id ?? null);
     }
 
+    pendingUpdates.current.add(id);
     try {
       const serverSession = await SessionMetadata.archiveSession(id);
       if (serverSession.id !== id) {
@@ -705,6 +677,8 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
         setActiveSessionId(id);
       }
       return false;
+    } finally {
+      pendingUpdates.current.delete(id);
     }
   }, []);
 
@@ -729,6 +703,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       sessionsRef.current = optimisticSessions;
       setSessions(optimisticSessions);
 
+      pendingUpdates.current.add(id);
       try {
         const serverSession = await persist();
         if (serverSession.id !== id) {
@@ -744,8 +719,14 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
           "[useSessionManager] Failed to update session metadata:",
           error,
         );
-        sessionsRef.current = previousSessions;
-        setSessions(previousSessions);
+        const previous = previousSessions.find((item) => item.id === id);
+        if (previous) {
+          const restored = sessionsRef.current.map((item) => item.id === id ? previous : item);
+          sessionsRef.current = restored;
+          setSessions(restored);
+        }
+      } finally {
+        pendingUpdates.current.delete(id);
       }
     },
     [],
@@ -804,7 +785,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
         }
         if (!scopeIsCurrent()) return;
         const serverSessions =
-          await SessionMetadata.hydrateSessionsFromServer();
+          await SessionMetadata.hydrateSessionsFromServer(options.accountId);
         const serverSession = serverSessions[id];
         if (!serverSession || !scopeIsCurrent()) return;
         setSessions((current) => {
@@ -831,7 +812,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
         }
       }
     },
-    [readProjections, hydrateFromServer],
+    [readProjections, hydrateFromServer, options.accountId],
   );
 
   const pinSession = useCallback(

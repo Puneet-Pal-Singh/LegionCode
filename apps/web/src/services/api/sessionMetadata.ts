@@ -11,8 +11,11 @@ function client() {
   return createHostedAppServerClient({ timeoutMs: null, maxResponseBytes: null });
 }
 
-export async function hydrateSessionsFromServer(): Promise<Record<string, AgentSession>> {
+export async function hydrateSessionsFromServer(accountId?: string): Promise<Record<string, AgentSession>> {
   const sessions = await client().listSessions({ includeActivity: true });
+  if (accountId && sessions.some((session) => session.userId !== accountId)) {
+    throw new Error("The session list belongs to another account.");
+  }
   return Object.fromEntries(sessions.map(mapServerSession)
     .filter((session): session is AgentSession => session !== null)
     .map((session) => [session.id, session]));
