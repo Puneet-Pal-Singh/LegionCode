@@ -1,4 +1,6 @@
 import {
+  HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema,
+  type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   HarnessModelsResponseSchema, HarnessSelectionResponseSchema, HarnessSetupResponseSchema,
   HarnessStatusResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema, WorkspaceIdSchema,
   type HarnessInstanceStatus, type HarnessModelsRequest, type HarnessModelsResponse,
@@ -14,6 +16,10 @@ import type { LocalThreadService } from "../local-threads.js";
 
 export type { LocalHarnessControlPlanePort } from "@repo/event-store";
 
+export interface LocalHarnessConnectionInventory {
+  listConnections(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse>;
+}
+
 type DiscoveryServices = Partial<Pick<HarnessOperations, "models" | "status">>;
 
 /** Accountless local operations over existing grants, configured instances and the
@@ -27,10 +33,36 @@ export class LocalHarnessOperations implements HarnessOperations {
 
   constructor(private readonly options: {
     readonly environmentId: string;
+    readonly connectionInventory?: LocalHarnessConnectionInventory;
     readonly workspaceService: LocalWorkspaceService;
     readonly threadService: LocalThreadService;
     readonly controlPlane: LocalHarnessControlPlanePort;
   }) {}
+
+  async listConnections(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse> {
+    const captured = Object.freeze(HarnessConnectionsListRequestSchema.parse(params));
+    if (captured.environmentId !== this.options.environmentId) {
+      throw new AppServerOperationError(403, "unauthorized", "Connection inventory requires this Local environment");
+    }
+    if (captured.workspaceId !== undefined) {
+      throw new AppServerOperationError(400, "invalid_request", "Local connection inventory is scoped to the app environment");
+    }
+    const unavailable = (reason = "Saved Local connection metadata is unavailable") => HarnessConnectionsListResponseSchema.parse({
+      environmentId: captured.environmentId, harness: captured.harness ?? null,
+      connections: [], availability: "unavailable",
+      reason, observedAt: new Date().toISOString(),
+    });
+    // The pinned OpenCode driver requires a real provider/integration route binding.
+    // Native catalog membership alone does not establish that mapping.
+    if (captured.harness === "opencode") return unavailable("A supported Local OpenCode connection mapping is unavailable");
+    if (captured.harness !== "codex" || !this.options.connectionInventory) return unavailable();
+    try {
+      const result = HarnessConnectionsListResponseSchema.parse(await this.options.connectionInventory.listConnections(captured));
+      if (result.environmentId !== captured.environmentId || result.workspaceId !== undefined || result.harness !== captured.harness ||
+          result.connections.some((entry) => entry.providerId !== "openai")) return unavailable();
+      return result;
+    } catch { return unavailable(); }
+  }
 
   /** Trusted discovery only. Bootstrap cannot replace the canonical setup,
    * instance identities, selection CAS or command-receipt authority.

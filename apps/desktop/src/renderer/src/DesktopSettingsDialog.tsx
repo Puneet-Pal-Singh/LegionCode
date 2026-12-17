@@ -65,6 +65,37 @@ export function DesktopSettingsDialog({
     },
     [harnessContainer],
   );
+  const scopeClient = harnessScope?.client;
+  const environmentId = harnessScope?.environmentId;
+  const workspaceId = harnessScope?.workspaceId;
+  const grantedAt = harnessScope?.grantedAt;
+  const inventoryContext = useRef({ client, ready, harnessScope });
+  inventoryContext.current = { client, ready, harnessScope };
+  const loadHarnessConnections = useCallback<NonNullable<HarnessConnectionSettingsProps["loadConnections"]>>(async (query) => {
+    if (!ready || !grantedAt || scopeClient !== client || !client?.listHarnessConnections ||
+        query.placement !== "local" || query.environmentId !== environmentId || query.workspaceId !== workspaceId) {
+      throw new Error("Local connection inventory scope is unavailable");
+    }
+    const capturedQuery = Object.freeze({ ...query });
+    const result = await client.listHarnessConnections({ environmentId: capturedQuery.environmentId, harness: capturedQuery.harness });
+    const current = inventoryContext.current;
+    if (!current.ready || current.client !== client || current.harnessScope?.client !== client ||
+        current.harnessScope.environmentId !== capturedQuery.environmentId ||
+        current.harnessScope.workspaceId !== capturedQuery.workspaceId || current.harnessScope.grantedAt !== grantedAt ||
+        result.environmentId !== capturedQuery.environmentId || result.workspaceId !== undefined || result.harness !== capturedQuery.harness) {
+      throw new Error("Local connection inventory scope is unavailable");
+    }
+    if (result.availability === "unavailable") {
+      return {
+        scope: capturedQuery,
+        availability: "unavailable",
+        reason: result.reason ?? "Local connections are unavailable for this harness.",
+      };
+    }
+    return { scope: capturedQuery, connections: result.connections.filter((entry) => entry.status === "saved").map((entry) => ({
+      connectionId: entry.connectionId, label: entry.label, provider: entry.providerId, authKind: entry.credentialKind,
+    })) };
+  }, [client, ready, scopeClient, environmentId, workspaceId, grantedAt]);
   const currentHarnessScope =
     ready && harnessScope?.client === client ? harnessScope : null;
   const harnessKey = JSON.stringify([
@@ -86,6 +117,7 @@ export function DesktopSettingsDialog({
                 }
               : null
           }
+          loadConnections={loadHarnessConnections}
           placement="local"
           active={harnessAttached && open && ready && !providerDialogVariant}
         />,

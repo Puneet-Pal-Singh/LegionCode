@@ -22,6 +22,8 @@ import {
 } from "@legioncode/sdk/platform/app-server-http-transport";
 import { type ProviderId } from "@repo/shared-types";
 import {
+  RuntimeConnectionInventoryRequestSchema, RuntimeConnectionInventoryResponseSchema, RuntimeConnectionInventoryCancelSchema,
+  type RuntimeConnectionInventoryRequest, type RuntimeConnectionInventoryLease,
   RuntimeCredentialRequestSchema,
   RuntimeCredentialResponseSchema,
   RuntimeCredentialCancelSchema,
@@ -51,12 +53,13 @@ type CredentialRequestOwner = {
   readonly timer: ReturnType<typeof setTimeout>;
   readonly controller: AbortController;
 };
-type CredentialLookup = {
+type CredentialLookup<T = RuntimeCredentialLease | RuntimeCredentialReference | null> = {
   /** Retain the actual collaborator promise, even after its delivery was cancelled. */
-  original: Promise<RuntimeCredentialLease | RuntimeCredentialReference | null> | null;
+  original: Promise<T> | null;
   readonly settled: Promise<void>;
 };
 export interface RuntimeCredentialReferencePort {
+  listHarnessConnectionMetadata?(signal: AbortSignal): Promise<RuntimeConnectionInventoryLease | null>;
   captureRuntimeCredentialReference(providerId: ProviderId, signal: AbortSignal): Promise<RuntimeCredentialReference | null>;
   acquireRuntimeCredential(reference: RuntimeCredentialReference, signal: AbortSignal): Promise<RuntimeCredentialLease | null>;
 }
@@ -78,7 +81,8 @@ export class LocalAppServerSupervisor {
   ) {}
 
   // Timed-out deliveries still occupy a slot until their resolver settles.
-  private readonly credentialLookups = new Set<CredentialLookup>();
+  private readonly credentialLookups = new Set<CredentialLookup<unknown>>();
+  private readonly inventoryRequests = new Map<string, { controller: AbortController; timer: ReturnType<typeof setTimeout> }>();
   private readonly credentialRequests = new Map<string, CredentialRequestOwner>();
 
   private child: UtilityProcess | null = null;
@@ -155,6 +159,19 @@ export class LocalAppServerSupervisor {
       LIVENESS_CHECK_MS,
     );
     child.on("message", (message) => {
+      const inventoryCancel = RuntimeConnectionInventoryCancelSchema.safeParse(message);
+      if (inventoryCancel.success) {
+        if (child === this.child && generation === this.generation && !this.stopping) {
+          const owner = this.inventoryRequests.get(inventoryCancel.data.requestId);
+          if (owner) { this.inventoryRequests.delete(inventoryCancel.data.requestId); clearTimeout(owner.timer); owner.controller.abort(); }
+        }
+        return;
+      }
+      const inventoryRequest = RuntimeConnectionInventoryRequestSchema.safeParse(message);
+      if (inventoryRequest.success) {
+        void this.handleInventoryRequest(child, generation, inventoryRequest.data);
+        return;
+      }
       const cancel = RuntimeCredentialCancelSchema.safeParse(message);
       if (cancel.success) {
         this.cancelCredentialRequest(child, generation, cancel.data);
@@ -304,6 +321,51 @@ export class LocalAppServerSupervisor {
     }
   }
 
+  private async handleInventoryRequest(child: UtilityProcess, generation: number, request: RuntimeConnectionInventoryRequest): Promise<void> {
+    if (child !== this.child || generation !== this.generation || this.stopping ||
+        this.inventoryRequests.has(request.requestId) || this.credentialRequests.has(request.requestId)) return;
+    const reply = (lease: RuntimeConnectionInventoryLease | null) => {
+      if (child !== this.child || generation !== this.generation || this.stopping) return;
+      try {
+        const currentLease = lease?.canDeliver() ? lease : null;
+        const response = RuntimeConnectionInventoryResponseSchema.parse({
+          type: "runtime-connection-inventory-response", requestId: request.requestId,
+          connections: currentLease?.connections.filter((entry) => entry.providerId === "openai") ?? [],
+          availability: currentLease ? "available" : "unavailable",
+          reason: currentLease ? null : "Saved Local connection metadata is unavailable",
+          observedAt: new Date().toISOString(),
+        });
+        if (child !== this.child || generation !== this.generation || this.stopping ||
+            (currentLease && !currentLease.canDeliver())) return;
+        child.postMessage(response);
+      } catch { /* No vault errors or private data cross this boundary. */ }
+    };
+    if (request.harness !== "codex" || this.credentialLookups.size >= 32) { reply(null); return; }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      if (this.inventoryRequests.get(request.requestId) !== owner) return;
+      this.inventoryRequests.delete(request.requestId);
+      controller.abort();
+      reply(null);
+    }, 10_000);
+    const owner = { controller, timer };
+    this.inventoryRequests.set(request.requestId, owner);
+    let settle!: () => void;
+    const lookup: CredentialLookup<RuntimeConnectionInventoryLease | null> = { original: null, settled: new Promise<void>((resolve) => { settle = resolve; }) };
+    this.credentialLookups.add(lookup);
+    let result: RuntimeConnectionInventoryLease | null = null;
+    try {
+      if (child !== this.child || generation !== this.generation || this.stopping || controller.signal.aborted) return;
+      lookup.original = this.runtimeCredentialReferences?.listHarnessConnectionMetadata?.(controller.signal) ?? Promise.resolve(null);
+      result = await lookup.original;
+    } catch { /* Metadata read failures are reported without private error details. */ }
+    finally { this.credentialLookups.delete(lookup); settle(); }
+    if (this.inventoryRequests.get(request.requestId) !== owner) return;
+    this.inventoryRequests.delete(request.requestId);
+    clearTimeout(timer);
+    if (!controller.signal.aborted) reply(result);
+  }
+
   private async handleCredentialRequest(
     child: UtilityProcess,
     generation: number,
@@ -311,7 +373,7 @@ export class LocalAppServerSupervisor {
   ): Promise<void> {
     if (child !== this.child || generation !== this.generation || this.stopping) return;
     if (request.purpose === "acquire" && request.reference.providerId !== request.providerId) return;
-    if (this.credentialRequests.has(request.requestId)) return;
+    if (this.credentialRequests.has(request.requestId) || this.inventoryRequests.has(request.requestId)) return;
     if (this.credentialLookups.size >= 32) {
       this.replyCredential(child, generation, request, null);
       return;
@@ -400,6 +462,8 @@ export class LocalAppServerSupervisor {
   }
 
   private clearCredentialRequests(): void {
+    for (const owner of this.inventoryRequests.values()) { clearTimeout(owner.timer); owner.controller.abort(); }
+    this.inventoryRequests.clear();
     for (const owner of this.credentialRequests.values()) {
       clearTimeout(owner.timer);
       owner.controller.abort();

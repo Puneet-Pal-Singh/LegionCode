@@ -58,6 +58,7 @@ export type LocalAppServerParentPort = {
 };
 
 export type LocalAppServerCompositionOptions = {
+  connectionInventory?: import("./harness/LocalHarnessOperations.js").LocalHarnessConnectionInventory;
   providerModelCatalog?: LocalProviderModelCatalog;
   createMetadataInspector?: LocalWorkspaceServiceOptions["createMetadataInspector"];
   createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
@@ -107,6 +108,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     const harnessOperations = new LocalHarnessOperations({
       environmentId: persistence.environmentId, workspaceService, threadService,
       controlPlane: persistence.createHarnessControlPlane(LOCAL_USER_ID),
+      connectionInventory: options?.connectionInventory,
     });
     const providerService = new LocalProviderService({
       selectionStore: persistence.providerSelection,
