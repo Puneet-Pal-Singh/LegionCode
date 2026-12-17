@@ -1,3 +1,4 @@
+import type { DesktopLocalPublicationPreflightRejection } from "../shared/local-publication";
 import type { ReviewedCommitExportRequest } from "./local-reviewed-commit-export";
 import {
   publishLocalReviewedCommit, readRecordedLocalPullRequest, reconcileLocalReviewedCommitPublish,
@@ -76,7 +77,7 @@ export function createLocalReviewedCommitPublication(options: {
       account: Pick<LocalPublicationOrigin, "target" | "accountId">,
       confirm: (approvedPlan: LocalGitHubPublishPlan, signal: AbortSignal) => Promise<boolean>,
       callerSignal: AbortSignal,
-    ): Promise<LocalReviewedCommitPublicationResult> {
+    ): Promise<LocalReviewedCommitPublicationResult | DesktopLocalPublicationPreflightRejection> {
       const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(180_000)]);
       let reservedId: string | undefined;
       try {
@@ -95,8 +96,11 @@ export function createLocalReviewedCommitPublication(options: {
             return { status: "collision" };
           return await reconcilePlan(indexed, original, signal);
         }
-        const { writable, ...target } = await options.host.inspectDestination({ owner, name }, signal);
-        if (!writable) return { status: "unavailable" };
+        // These reads can reject the proposed destination before any publication intent or write.
+        const repository = await options.host.inspectDestination({ owner, name }, signal).catch(() => null);
+        signal.throwIfAborted();
+        if (!repository?.writable) return { status: "preflight-rejected", reason: "repository-unavailable" };
+        const { writable: _, ...target } = repository;
         const operationId = localPublicationId({
           repositoryId: target.repositoryId, baseBranch: input.baseBranch, commitSha: input.commitSha,
         });
@@ -105,9 +109,11 @@ export function createLocalReviewedCommitPublication(options: {
           reservedId = operationId;
           return await reconcilePlan(operationId, previous, signal);
         }
-        const baseSha = await options.host.readBranch(target, input.baseBranch, signal);
-        if (!baseSha || baseSha === input.commitSha || baseSha.length !== input.commitSha.length)
-          return { status: "unavailable" };
+        const baseSha = await options.host.readBranch(target, input.baseBranch, signal).catch(() => null);
+        signal.throwIfAborted();
+        if (!baseSha) return { status: "preflight-rejected", reason: "base-unavailable" };
+        if (baseSha === input.commitSha || baseSha.length !== input.commitSha.length)
+          return { status: "preflight-rejected", reason: "base-mismatch" };
         const plan: LocalGitHubPublishPlan = {
           target,
           base: { branch: input.baseBranch, sha: baseSha },
@@ -119,9 +125,10 @@ export function createLocalReviewedCommitPublication(options: {
         if (!await confirm(plan, signal)) return { status: "cancelled" };
         signal.throwIfAborted();
         const reviewed = await options.exportReviewedCommit({ turnId, artifactId, commitSha }, signal);
-        if (reviewed.commitSha !== plan.commit.sha || reviewed.parentSha !== plan.commit.parentSha)
-          return { status: "unavailable" };
         signal.throwIfAborted();
+        if (reviewed.commitSha !== plan.commit.sha) return { status: "unavailable" };
+        if (reviewed.parentSha !== plan.commit.parentSha)
+          return { status: "preflight-rejected", reason: "base-mismatch" };
         if (!await journal.reserve(plan)) return { status: "indeterminate", operationId };
         reservedId = operationId;
         if (!await journal.recordPublicationForReview(origin, operationId)) return { status: "collision" };
