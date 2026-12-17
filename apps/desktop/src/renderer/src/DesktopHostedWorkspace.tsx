@@ -1,6 +1,6 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
-  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, ComposerWorkspaceBar,
+  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, ComposerWorkspaceBar, ProjectChooser,
   ConversationHero, EnvironmentSummaryMenu, PickerModal,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
@@ -217,9 +217,20 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     active, account, canOpen: Boolean(binding && !sessions.pendingCreation && !sessions.mutating), settings, setSettings,
   });
   const renderWorkspaceBar = () => <ComposerWorkspaceBar scopeKey={viewKey}
-    project={{ label: projectName ?? "Choose project", onOpen: openPicker,
+    renderProjectTrigger={trigger => (
+      <ProjectChooser key={viewKey} currentProject={workspaceId ?? undefined}
+        projects={sessions.workspaces.filter(item => item.workspace.status === "active")
+          .map(({ workspace }) => ({ id: workspace.id, label: workspace.name }))}
+        onSelect={id => { if (id !== workspaceId) createNewChat(id); }}
+        onNewProject={openPicker}
+        onNoProject={() => navigate(() => sessions.selectNewChat({ clearProject: true }))}>
+        {trigger}
+      </ProjectChooser>
+    )}
+    project={{ label: projectName ?? "Choose project",
       unavailableReason: !binding ? "Connect your hosted account to choose a project."
-        : sessions.pendingCreation ? "Confirm the pending task before changing projects." : undefined }}
+        : sessions.pendingCreation ? "Confirm the pending task before changing projects."
+        : sessions.mutating ? "Wait for the current project change." : undefined }}
     localMachine={{ name: build.machineName, platformLabel: build.platform === "darwin" ? "This Mac" : "This computer" }}
     placement="cloud" placementOptions={[{ value: "local" }, { value: "cloud" }]}
     onPlacementChange={onPlacementChange}

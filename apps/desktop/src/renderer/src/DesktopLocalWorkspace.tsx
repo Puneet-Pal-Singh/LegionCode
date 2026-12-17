@@ -935,6 +935,16 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       ? "Wait for project access to finish before changing projects."
       : undefined;
 
+  const projectChoices = {
+    currentProject: projects.intent?.workspaceId ?? workspace?.workspaceId,
+    projects: (projects.navigation?.projects ?? [])
+      .filter(item => item.association === "known")
+      .map(item => ({ id: item.workspaceId, label: item.displayName ?? "Local folder" })),
+    onSelect: (id: string) => {
+      if (active && !projectChangeUnavailableReason && (projects.intent || id !== workspace?.workspaceId || !selectedThread))
+        startNewTask(id);
+    },
+  };
   const openComposerProjectPicker = () => {
     if (!active || projectChangeUnavailableReason || workspaceCommand.current || workspacePickerActive.current) return;
     if (canBrowseWorktrees && !projects.currentIntent.current && readDevicePreferences().projectPicker === "worktrees") {
@@ -1173,6 +1183,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               projectName={workspace.displayName}
               localMachine={localMachine}
               projectChangeUnavailableReason={projectChangeUnavailableReason}
+              projectChoices={projectChoices}
               onProjectClick={openComposerProjectPicker}
               execution={workspaceAvailability.execution}
               threadInputsAvailable={workspaceAvailability.threadInputs}
@@ -1226,6 +1237,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                     onPlacementChange={onPlacementChange}
                     scopeKey={`unbound:${workspace?.workspaceId ?? "none"}:${workspace?.grantedAt ?? "none"}:${projects.intent?.workspaceId ?? "none"}`}
                     projectName={!projects.intent ? workspace?.displayName : undefined}
+                    choices={projectChoices}
                     onChooseProject={openComposerProjectPicker}
                     disabledReason={projectChangeUnavailableReason}
                   />
