@@ -114,6 +114,8 @@ export { InMemoryEventRepository } from "./memory/InMemoryEventRepository.js";
 export { PostgresMemoryEventRepository } from "./memory/PostgresMemoryEventRepository.js";
 export { PostgresEventStore } from "./canonical-events/PostgresEventStore.js";
 export { PostgresLifecycleEventStore } from "./lifecycle-events/PostgresLifecycleEventStore.js";
+export { PostgresHarnessObservationRepository } from "./harness/PostgresHarnessObservationRepository.js";
+export type { HostedObservationOwner } from "./harness/PostgresHarnessObservationRepository.js";
 export {
   PostgresLifecycleApprovalGrantReader,
   type MatchingInChatApprovalGrantQuery,
@@ -401,9 +403,18 @@ export {
 } from "./schema/index.js";
 
 export { sessionReadReceiptsMigration } from "./migrations/0033-session-read-receipts.js";
+export { sessionActivityReviewMigration } from "./migrations/0053-session-activity-review.js";
 export { PostgresSessionReadReceiptRepository } from "./session-read-receipts/PostgresSessionReadReceiptRepository.js";
 export { SessionReadReceiptError } from "./session-read-receipts/types.js";
-export type { SessionReadState, SessionReadReceipt, SessionReadReceiptRepository } from "./session-read-receipts/types.js";
+export type {
+  SessionActivityReview,
+  SessionReadState,
+  SessionReadStateOptions,
+  SessionReadReceipt,
+  SessionReadReceiptRepository,
+  SessionTerminalTurn,
+  SetSessionActivityReviewInput,
+} from "./session-read-receipts/types.js";
 
 export { PostgresCredentialDefaultFence } from "./providers/PostgresCredentialDefaultFence.js";
 export type { CredentialDefaultScope, CredentialDefaultWriteResult } from "./providers/PostgresCredentialDefaultFence.js";

@@ -1,4 +1,5 @@
 import {
+  projectSidebarTerminalTurn,
   projectThreadSidebar,
   ThreadIdSchema,
   type ProjectThreadSidebarInput,
@@ -102,10 +103,13 @@ export function projectAgentSessionsForSidebar({
         pinnedAt: session.pinnedAt,
         archivedAt: session.archivedAt,
         displayStatus: displayStatus(session, activeSessionId, now),
+        activityRun: session.waitingForInputTurnId
+          ? { id: session.waitingForInputTurnId, needsInput: true }
+          : projectSidebarTerminalTurn(session.lastTerminalTurn) ?? (session.lastTerminalTurn === undefined && session.lastTerminalTurnId
+            ? { id: session.lastTerminalTurnId, isTerminal: true as const }
+            : undefined),
+        activityReview: session.activityReview,
         isUnread: selectSessionUnread(session),
-        activityRun: session.lastTerminalTurnId
-          ? { id: session.lastTerminalTurnId, isTerminal: true as const }
-          : undefined,
       };
     });
 
