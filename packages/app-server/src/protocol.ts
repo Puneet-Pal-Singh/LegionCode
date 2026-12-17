@@ -93,6 +93,112 @@ const GitRequestContextSchema = z.object({
   runId: z.string().min(1),
   sessionId: z.string().min(1).optional(),
 }).strict();
+
+const HostedArtifactIdSchema = z.string().regex(/^art_[a-f0-9]{64}$/u);
+const HostedArtifactDigestSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+const HostedSavedCommitApprovalLineSchema = z.string().min(1).max(512)
+  .refine((value) => value === value.trim() && !/[\x00-\x1f\x7f<>]/u.test(value));
+export const HostedSavedCommitTargetRequestSchema = z.object({
+  sessionId: z.string().min(1).max(160),
+  turnId: TurnIdSchema,
+  artifactSha256: HostedArtifactDigestSchema,
+}).strict();
+export const HostedSavedCommitRecoveryRequestSchema = HostedSavedCommitTargetRequestSchema.extend({
+  artifactId: HostedArtifactIdSchema,
+}).strict();
+export const HostedSavedCommitRequestSchema = HostedSavedCommitRecoveryRequestSchema.extend({
+  message: z.string().min(1).max(1024)
+    .refine((value) => value === value.trim() && !/[\x00-\x1f\x7f]/u.test(value)),
+  authorName: HostedSavedCommitApprovalLineSchema,
+  authorEmail: HostedSavedCommitApprovalLineSchema.refine((value) => /^[^\s@]+@[^\s@]+$/u.test(value)),
+}).strict();
+const HostedPublicationCommitShaSchema = z.string().regex(/^[a-f0-9]{40}(?![\s\S])/u);
+const HostedPublicationStageSchema = z.enum(["push", "pull_request"]);
+const HostedPublicationBranchSchema = z.string().regex(/^legioncode\/[a-f0-9]{32}(?![\s\S])/u);
+const HostedPublicationBaseSchema = z.object({
+  owner: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?![\s\S])/u),
+  repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}(?![\s\S])/u),
+  branch: z.string().min(1).max(240),
+  sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/u),
+}).strict();
+export const HostedSavedDraftBodySchema = z.string().max(8192).refine((value) =>
+  !value.includes("\u0000") && new TextEncoder().encode(JSON.stringify(value)).byteLength <= 16 * 1024);
+const HostedSavedDraftSchema = z.object({
+  title: z.string().min(1).max(256).refine((value) => value === value.trim() && !/[\x00-\x1f\x7f]/u.test(value)),
+  body: HostedSavedDraftBodySchema,
+}).strict();
+const HostedSavedPublicationIdentityShape = {
+  commitSha: HostedPublicationCommitShaSchema,
+  base: HostedPublicationBaseSchema.extend({ sha: HostedPublicationCommitShaSchema }),
+};
+export const HostedSavedPublicationRequestSchema = HostedSavedCommitRequestSchema.extend({
+  action: z.enum(["publish", "lookup", "complete_draft"]),
+  ...HostedSavedPublicationIdentityShape,
+  draft: HostedSavedDraftSchema,
+}).strict();
+const HostedRecoveredSavedPublicationIdentitySchema = HostedSavedCommitRecoveryRequestSchema.extend(
+  HostedSavedPublicationIdentityShape,
+);
+export const HostedRecoveredSavedPublicationRequestSchema = z.discriminatedUnion("action", [
+  HostedRecoveredSavedPublicationIdentitySchema.extend({ action: z.literal("lookup") }).strict(),
+  HostedRecoveredSavedPublicationIdentitySchema.extend({ action: z.literal("publish"), draft: HostedSavedDraftSchema }).strict(),
+  HostedRecoveredSavedPublicationIdentitySchema.extend({ action: z.literal("complete_draft"), draft: HostedSavedDraftSchema }).strict(),
+]);
+export const HostedSavedPublicationResultSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("published"), commitSha: HostedPublicationCommitShaSchema, branch: HostedPublicationBranchSchema,
+    pullRequestNumber: z.number().int().positive().safe(),
+    baseChanged: z.boolean(),
+    pullRequestUrl: z.string().max(256).regex(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*(?![\s\S])/u),
+  }).strict(),
+  z.object({
+    state: z.literal("pushed"), commitSha: HostedPublicationCommitShaSchema, branch: HostedPublicationBranchSchema,
+    canCreateDraft: z.boolean(),
+  }).strict(),
+  z.object({ state: z.literal("collision"), stage: HostedPublicationStageSchema }).strict(),
+  z.object({ state: z.literal("indeterminate"), stage: HostedPublicationStageSchema }).strict(),
+  z.object({ state: z.literal("unavailable") }).strict(),
+]);
+export type HostedSavedPublicationRequest = z.infer<typeof HostedSavedPublicationRequestSchema>;
+export type HostedRecoveredSavedPublicationRequest = z.infer<typeof HostedRecoveredSavedPublicationRequestSchema>;
+export type HostedSavedPublicationResult = z.infer<typeof HostedSavedPublicationResultSchema>;
+
+const HostedSavedCommitBranchSchema = z.string().regex(/^task\/[A-Za-z0-9_.-]+$/u);
+export const HostedSavedCommitTargetSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("unavailable") }).strict(),
+  HostedSavedCommitTargetRequestSchema.extend({
+    state: z.literal("available"),
+    artifactId: HostedArtifactIdSchema,
+    branch: HostedSavedCommitBranchSchema,
+    commitAvailable: z.boolean(),
+    publicationBase: HostedPublicationBaseSchema.optional(),
+  }).strict(),
+]);
+const HostedSavedCommitReceiptSchema = z.object({
+  state: z.literal("committed"),
+  commitSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
+  branch: HostedSavedCommitBranchSchema,
+}).strict();
+const HostedSavedCommitUnavailableSchema = z.object({ state: z.literal("unavailable") }).strict();
+export const HostedSavedCommitRecoveryResultSchema = z.discriminatedUnion("state", [
+  HostedSavedCommitReceiptSchema,
+  HostedSavedCommitUnavailableSchema,
+]);
+export const HostedSavedCommitResultSchema = z.discriminatedUnion("state", [
+  HostedSavedCommitReceiptSchema,
+  z.object({ state: z.literal("unchanged") }).strict(),
+  z.object({ state: z.literal("closed_before_ref") }).strict(),
+  z.object({ state: z.literal("pending") }).strict(),
+  z.object({ state: z.literal("reconciliation_required") }).strict(),
+  HostedSavedCommitUnavailableSchema,
+]);
+export type HostedSavedCommitTargetRequest = z.infer<typeof HostedSavedCommitTargetRequestSchema>;
+export type HostedSavedCommitRecoveryRequest = z.infer<typeof HostedSavedCommitRecoveryRequestSchema>;
+export type HostedSavedCommitRecoveryResult = z.infer<typeof HostedSavedCommitRecoveryResultSchema>;
+export type HostedSavedCommitRequest = z.infer<typeof HostedSavedCommitRequestSchema>;
+export type HostedSavedCommitTarget = z.infer<typeof HostedSavedCommitTargetSchema>;
+export type HostedSavedCommitResult = z.infer<typeof HostedSavedCommitResultSchema>;
+
 const GitFileStatusSchema = z.object({
   path: z.string(),
   status: z.enum(["modified", "added", "deleted", "renamed", "untracked"]),
@@ -580,6 +686,12 @@ export const AppServerMethodSchema = z.enum([
   "git/commit",
   "git/commitTurnArtifact",
   "git/readTurnArtifactCommit",
+  "git/hostedSavedCommitTarget",
+  "git/commitHostedSavedArtifact",
+  "git/lookupHostedSavedCommit",
+  "git/publishHostedSavedArtifact",
+  "git/recoverHostedSavedCommit",
+  "git/publishRecoveredHostedSavedArtifact",
   "git/branch",
   "git/push",
   "git/pullRequest",
@@ -693,6 +805,12 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("git/commit"), params: GitCommitParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/commitTurnArtifact"), params: CommitTurnArtifactRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/readTurnArtifactCommit"), params: ReadTurnArtifactCommitRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/hostedSavedCommitTarget"), params: HostedSavedCommitTargetRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/commitHostedSavedArtifact"), params: HostedSavedCommitRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/lookupHostedSavedCommit"), params: HostedSavedCommitRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/publishHostedSavedArtifact"), params: HostedSavedPublicationRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/recoverHostedSavedCommit"), params: HostedSavedCommitRecoveryRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/publishRecoveredHostedSavedArtifact"), params: HostedRecoveredSavedPublicationRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/branch"), params: GitBranchParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/push"), params: GitPushParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/pullRequest"), params: GitPullRequestParamsSchema }).strict(),
@@ -796,6 +914,12 @@ export const AppServerResultSchemas = {
   "git/commit": GitMutationSuccessSchema,
   "git/commitTurnArtifact": CommitTurnArtifactResponseSchema,
   "git/readTurnArtifactCommit": ReadTurnArtifactCommitResponseSchema,
+  "git/hostedSavedCommitTarget": HostedSavedCommitTargetSchema,
+  "git/commitHostedSavedArtifact": HostedSavedCommitResultSchema,
+  "git/lookupHostedSavedCommit": HostedSavedCommitResultSchema,
+  "git/publishHostedSavedArtifact": HostedSavedPublicationResultSchema,
+  "git/recoverHostedSavedCommit": HostedSavedCommitRecoveryResultSchema,
+  "git/publishRecoveredHostedSavedArtifact": HostedSavedPublicationResultSchema,
   "git/branch": GitBranchResultSchema,
   "git/push": GitPushResultSchema,
   "git/pullRequest": GitPullRequestResultSchema,
@@ -899,6 +1023,12 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("git/commit", AppServerResultSchemas["git/commit"]),
   success("git/commitTurnArtifact", AppServerResultSchemas["git/commitTurnArtifact"]),
   success("git/readTurnArtifactCommit", AppServerResultSchemas["git/readTurnArtifactCommit"]),
+  success("git/hostedSavedCommitTarget", AppServerResultSchemas["git/hostedSavedCommitTarget"]),
+  success("git/commitHostedSavedArtifact", AppServerResultSchemas["git/commitHostedSavedArtifact"]),
+  success("git/lookupHostedSavedCommit", AppServerResultSchemas["git/lookupHostedSavedCommit"]),
+  success("git/publishHostedSavedArtifact", AppServerResultSchemas["git/publishHostedSavedArtifact"]),
+  success("git/recoverHostedSavedCommit", AppServerResultSchemas["git/recoverHostedSavedCommit"]),
+  success("git/publishRecoveredHostedSavedArtifact", AppServerResultSchemas["git/publishRecoveredHostedSavedArtifact"]),
   success("git/branch", AppServerResultSchemas["git/branch"]),
   success("git/push", AppServerResultSchemas["git/push"]),
   success("git/pullRequest", AppServerResultSchemas["git/pullRequest"]),

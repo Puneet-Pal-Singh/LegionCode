@@ -166,21 +166,27 @@ handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
       assertTrustedDesktopFrame(event);
       event.sender.send(HOSTED_RESPONSE_CHANNEL, metadata);
     });
-    if (response.ok && response.payload.ok && response.payload.method === "session/pullRequests" &&
-        response.payload.result.status === "available") {
-      assertTrustedDesktopFrame(event);
-      const links = verifiedPullRequestLinks.get(event.sender.id) ?? new Map<string, HostedRequestScope>();
-      for (const pullRequest of response.payload.result.pullRequests) {
-        const url = DesktopGitHubPullRequestUrlSchema.safeParse(pullRequest.url);
-        if (!url.success) continue;
-        links.delete(url.data);
-        links.set(url.data, response.scope);
-        if (links.size > MAX_VERIFIED_PULL_REQUEST_LINKS) {
-          const oldest = links.keys().next().value;
-          if (oldest !== undefined) links.delete(oldest);
+    if (response.ok && response.payload.ok) {
+      const { method, result } = response.payload;
+      const pullRequestLinks = method === "session/pullRequests" && result.status === "available"
+        ? result.pullRequests.map((pullRequest) => pullRequest.url)
+        : (method === "git/publishHostedSavedArtifact" || method === "git/publishRecoveredHostedSavedArtifact") && result.state === "published"
+          ? [result.pullRequestUrl] : [];
+      if (pullRequestLinks.length > 0) {
+        assertTrustedDesktopFrame(event);
+        const links = verifiedPullRequestLinks.get(event.sender.id) ?? new Map<string, HostedRequestScope>();
+        for (const link of pullRequestLinks) {
+          const url = DesktopGitHubPullRequestUrlSchema.safeParse(link);
+          if (!url.success) continue;
+          links.delete(url.data);
+          links.set(url.data, response.scope);
+          if (links.size > MAX_VERIFIED_PULL_REQUEST_LINKS) {
+            const oldest = links.keys().next().value;
+            if (oldest !== undefined) links.delete(oldest);
+          }
         }
+        verifiedPullRequestLinks.set(event.sender.id, links);
       }
-      verifiedPullRequestLinks.set(event.sender.id, links);
     }
     return response;
   } catch {
