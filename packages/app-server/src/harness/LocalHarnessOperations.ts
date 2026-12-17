@@ -1,4 +1,6 @@
 import {
+  HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema,
+  type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   HarnessModelsResponseSchema, HarnessSelectionResponseSchema, HarnessSetupResponseSchema,
   HarnessStatusResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema, WorkspaceIdSchema,
   type HarnessInstanceStatus, type HarnessModelsRequest, type HarnessModelsResponse,
@@ -14,6 +16,10 @@ import type { LocalThreadService } from "../local-threads.js";
 
 export type { LocalHarnessControlPlanePort } from "@repo/event-store";
 
+export interface LocalHarnessConnectionInventory {
+  listConnections(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse>;
+}
+
 type DiscoveryServices = Partial<Pick<HarnessOperations, "models" | "status">>;
 
 /** Accountless local operations over existing grants, configured instances and the
@@ -27,10 +33,42 @@ export class LocalHarnessOperations implements HarnessOperations {
 
   constructor(private readonly options: {
     readonly environmentId: string;
+    readonly connectionInventory?: LocalHarnessConnectionInventory;
     readonly workspaceService: LocalWorkspaceService;
     readonly threadService: LocalThreadService;
     readonly controlPlane: LocalHarnessControlPlanePort;
   }) {}
+
+  async listConnections(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse> {
+    const captured = Object.freeze(HarnessConnectionsListRequestSchema.parse(params));
+    if (captured.environmentId !== this.options.environmentId) {
+      throw new AppServerOperationError(403, "unauthorized", "Connection inventory requires this Local environment");
+    }
+    if (!captured.workspaceId) {
+      throw new AppServerOperationError(400, "invalid_request", "Local connection inventory requires a granted workspace");
+    }
+    const unavailable = (reason = "Saved Local connection metadata is unavailable") => HarnessConnectionsListResponseSchema.parse({
+      environmentId: captured.environmentId, workspaceId: captured.workspaceId, harness: captured.harness ?? null,
+      connections: [], availability: "unavailable",
+      reason, observedAt: new Date().toISOString(),
+    });
+    if (captured.harness !== "codex" || !this.options.connectionInventory) return unavailable();
+    const workspaceId = WorkspaceIdSchema.safeParse(captured.workspaceId);
+    if (!workspaceId.success) throw new AppServerOperationError(403, "unauthorized", "Invalid local workspace");
+    const binding = await this.options.workspaceService.bindForFilesystem(workspaceId.data);
+    try {
+      binding.assertCurrent();
+      const result = HarnessConnectionsListResponseSchema.parse(await this.options.connectionInventory.listConnections(captured));
+      binding.assertCurrent();
+      if (result.environmentId !== captured.environmentId || result.workspaceId !== captured.workspaceId ||
+          result.harness !== captured.harness || result.connections.some((entry) => entry.providerId !== "openai")) return unavailable();
+      return result;
+    } catch {
+      return unavailable();
+    } finally {
+      await binding.close();
+    }
+  }
 
   /** Trusted discovery only. Bootstrap cannot replace the canonical setup,
    * instance identities, selection CAS or command-receipt authority.

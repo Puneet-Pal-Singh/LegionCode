@@ -1,3 +1,4 @@
+import { HarnessConnectionsListResponseSchema } from "@repo/platform-protocol";
 import type { LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import type { LocalObserverStore } from "./hooks/local-observers";
 import { commandHookConnection } from "./hooks/command-runtime";
@@ -36,6 +37,21 @@ export async function createDesktopNativeComposition(
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
   const discovery = {
     ...files,
+    connectionInventory: {
+      async listConnections(params: import("@repo/platform-protocol").HarnessConnectionsListRequest) {
+        // Capture reads only reference columns in the private provider store.
+        const reference = await credentials.captureRuntimeCredentialReference(ProviderIdSchema.parse("openai"));
+        if (reference && reference.providerId !== "openai") throw new Error("Connection identity mismatch");
+        return HarnessConnectionsListResponseSchema.parse({
+          environmentId: params.environmentId, workspaceId: params.workspaceId, harness: params.harness ?? null,
+          connections: reference ? [{
+            connectionId: reference.connectionId, providerId: reference.providerId,
+            credentialKind: "api_key" as const, label: "OpenAI API key", status: "saved" as const,
+          }] : [],
+          availability: "available" as const, reason: null, observedAt: new Date().toISOString(),
+        });
+      },
+    },
     providerModelCatalog: createLocalProviderModelDiscovery({
       resolveCredential: (providerId) => credentials.resolveRuntimeCredential(ProviderIdSchema.parse(providerId)),
     }),

@@ -93,6 +93,10 @@ export function DesktopSettingsDialog({
         return true;
       } : undefined} />}
       arch={build.arch} {...options} chooseWorkspace={onChooseWorkspace}
+      savedKeyStatus={kind === "codex" && currentHarnessScope && open ? (
+        <LocalCodexKeyStatus key={JSON.stringify([currentHarnessScope.workspaceId, currentHarnessScope.grantedAt,
+          currentHarnessScope.environmentId])} scope={currentHarnessScope} revision={provider.credentials} />
+      ) : undefined}
       saveProject={kind === "codex" && currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
         workspaceId: currentHarnessScope.workspaceId,
         environmentId: currentHarnessScope.environmentId,
@@ -203,4 +207,32 @@ function SignInAction({kind, launch, chooseWorkspace, verify}: {verify: boolean;
     <button className="lc-key-action lc-agent-primary" type="button" onClick={() => setFailed(!launch())}>{label}</button>
     {failed && <p role="alert">Could not open the CLI. Check project access and available terminals.</p>}
   </>;
+}
+
+function LocalCodexKeyStatus({ scope, revision }: {
+  scope: NonNullable<Props["harnessScope"]>;
+  revision: ReturnType<typeof useDesktopProviderSettings>["credentials"];
+}) {
+  const { client, workspaceId, environmentId } = scope;
+  const [status, setStatus] = useState("Checking…");
+  useEffect(() => {
+    let current = true;
+    setStatus("Checking…");
+    if (!client.listHarnessConnections) {
+      setStatus("Unavailable");
+      return;
+    }
+    void client.listHarnessConnections({ workspaceId, environmentId, harness: "codex" }).then(result => {
+      if (!current) return;
+      if (result.workspaceId !== workspaceId || result.environmentId !== environmentId ||
+          result.harness !== "codex" || result.availability !== "available") {
+        setStatus("Unavailable");
+        return;
+      }
+      setStatus(result.connections.some(entry => entry.providerId === "openai" && entry.status === "saved")
+        ? "Saved" : "Not saved");
+    }).catch(() => { if (current) setStatus("Unavailable"); });
+    return () => { current = false; };
+  }, [client, workspaceId, environmentId, revision]);
+  return <span role="status">{status}</span>;
 }

@@ -87,6 +87,7 @@ export function DesktopProviderProfile({
   onSaved,
   locked,
   saveProject,
+  savedKeyStatus,
   chooseWorkspace,
   actions,
   installationPrompt,
@@ -98,6 +99,7 @@ export function DesktopProviderProfile({
   instance?: HarnessInstanceStatus;
   onSaved: (instance: HarnessInstanceStatus) => void;
   locked: boolean;
+  savedKeyStatus?: ReactNode;
   saveProject?: () => Promise<DesktopLocalCodexConnectionResult>;
   chooseWorkspace?: () => void;
   actions: ReactNode;
@@ -321,6 +323,11 @@ export function DesktopProviderProfile({
               </Row>
             )}
             {kind === "opencode" && models}
+            {savedKeyStatus && (
+              <Row label="OpenAI API key" hint="Saved on this device. Agent access is checked separately.">
+                {savedKeyStatus}
+              </Row>
+            )}
             {instance && (
               <Row label="Project connection">
                 <span role="status">
