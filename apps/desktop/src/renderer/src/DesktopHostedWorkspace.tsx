@@ -13,7 +13,9 @@ import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import { DesktopHostedComposer, type DesktopHostedComposerDraft } from "./DesktopHostedComposer";
-import { DesktopHostedConversation, type DesktopHostedReviewTurn } from "./DesktopHostedConversation";
+import {
+  DesktopHostedConversation, useDesktopHostedSavedReviewCustody, type DesktopHostedReviewTurn,
+} from "./DesktopHostedConversation";
 import { DesktopHostedRightPanel } from "./DesktopHostedRightPanel";
 import { useDesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
 import { DesktopHostedSettingsDialog } from "./DesktopHostedSettingsDialog";
@@ -39,6 +41,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     ? { target, accountId, generation } : null, [target, accountId, generation]);
   const accountKey = binding ? JSON.stringify([binding.target, binding.accountId, binding.generation]) : null;
   const inputQueueCustody = useDesktopHostedInputQueueCustody(accountKey);
+  const savedReviewCustody = useDesktopHostedSavedReviewCustody(accountKey);
   // Account-wide metadata must not depend on the selected workspace or reset its own hook.
   const metadataClient = useMemo(() => binding
     ? createHostedDesktopClient(binding, { clientVersion: build.version }) : null,
@@ -115,13 +118,15 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     ? createHostedDesktopClient({ ...binding, expectedWorkspaceId: workspaceId }, { clientVersion: build.version }) : null,
   [binding, workspaceId, build.version]);
   const selectedSessionId = session?.id ?? null;
+  const pullRequestOwnerKey = active && workspaceClient && selectedSessionId && session?.workspaceId
+    ? JSON.stringify([accountKey, session.workspaceId, selectedSessionId]) : null;
   const [pullRequestRevision, setPullRequestRevision] = useState(0);
   const [pullRequestRead, setPullRequestRead] = useState<{
     key: string;
     result: HostedSessionPullRequestsResponse;
   } | null>(null);
-  const pullRequestKey = active && workspaceClient && session?.workspaceId
-    ? JSON.stringify([accountKey, session.workspaceId, session.id, runId,
+  const pullRequestKey = pullRequestOwnerKey
+    ? JSON.stringify([pullRequestOwnerKey, runId,
       actualSession?.lastTerminalTurnId, actualSession?.updatedAt, pullRequestRevision])
     : null;
   const pullRequestResult = !pullRequestKey ? null
@@ -149,20 +154,26 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [settings, setSettings] = useState<"general" | "connect-only" | "manage-models-only" | null>(null);
-  const [review, setReview] = useState<{ key: string; value: DesktopHostedReviewTurn } | null>(null);
+  const [review, setReview] = useState<{ view: object; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const viewKey = JSON.stringify([accountKey, workspaceId, session?.id, session?.threadId, runId]);
-  const current = useRef({ active, accountKey, viewKey });
-  current.current = { active, accountKey, viewKey };
-  const selectedReview = review?.key === viewKey ? review.value : null;
-  const visibleSavedReview = selectedReview ?? (latestSavedReview?.key === viewKey ? latestSavedReview.value : null);
+  const reviewView = useMemo(() => ({ viewKey, active, workspaceClient }), [viewKey, active, workspaceClient]);
+  const current = useRef({ active, accountKey, reviewView, pullRequestOwnerKey });
+  current.current = { active, accountKey, reviewView, pullRequestOwnerKey };
+  const refreshPublishedPullRequests = useCallback(() => {
+    // A draft belongs to its task even if the selected review or run changed while it was publishing.
+    if (pullRequestOwnerKey && current.current.pullRequestOwnerKey === pullRequestOwnerKey)
+      setPullRequestRevision((revision) => revision + 1);
+  }, [pullRequestOwnerKey]);
+  const selectedReview = review?.view === reviewView ? review.value : null;
+  const visibleSavedReview = selectedReview ?? (latestSavedReview?.view === reviewView ? latestSavedReview.value : null);
   const rememberLatestReview = useCallback((value: DesktopHostedReviewTurn | null) => {
-    if (current.current.viewKey === viewKey) setLatestSavedReview(value ? { key: viewKey, value } : null);
-  }, [viewKey]);
+    if (current.current.reviewView === reviewView) setLatestSavedReview(value ? { view: reviewView, value } : null);
+  }, [reviewView]);
   const openSavedReview = (value: DesktopHostedReviewTurn) => {
-    if (!current.current.active || current.current.viewKey !== viewKey) return;
-    setReview({ key: viewKey, value });
+    if (!current.current.active || current.current.reviewView !== reviewView) return;
+    setReview({ view: reviewView, value });
     setRightOpen(true);
   };
   const projectName = session
@@ -299,12 +310,14 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
             {binding && workspaceClient && session && runId ? <DesktopHostedConversation
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
+              savedReviewCustody={savedReviewCustody}
               active={active} projectName={projectName} onControllerReady={observe}
               onAcceptedDraft={(outgoing) => {
                 if (current.current.accountKey !== accountKey) return;
                 settleAcceptedDraft(outgoing);
               }}
               onSessionRefresh={sessions.reload}
+              onPullRequestPublished={refreshPublishedPullRequests}
               onReviewTurn={openSavedReview}
               onLatestSavedReview={rememberLatestReview}
               renderComposer={({ layout, controller, approvalVisible, queuePanel, pendingDelivery, onFollowUpSubmit, canFollowUp }) => <>
