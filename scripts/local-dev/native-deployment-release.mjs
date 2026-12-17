@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, readSync } from "node:fs";
-import { devNull } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -11,12 +9,8 @@ import {
 } from "../../apps/secure-agent-api/src/core/NativeDeploymentWire.mjs";
 import { observeNativeDevDeployment } from "./native-cloud-deployment-observation.mjs";
 import { publishNativeDevDeploymentReceipt, reconcileNativeDevDeploymentReceipt } from "./native-deployment-receipt-storage.mjs";
-import { verifyNativeOciPackage } from "./native-oci-publisher.mjs";
+import { NATIVE_DEV_OCI_REPOSITORY, verifyNativeDevOciReleasePackage } from "./native-oci-publisher.mjs";
 
-const sha256 = /^[a-f0-9]{64}(?![\s\S])/u;
-const dockerignore = "apps/secure-agent-api/.dockerignore";
-const repoComponent = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
-const registryRepoName = new RegExp(`^${repoComponent}(?:/${repoComponent})*(?![\\s\\S])`, "u");
 const maxKeyBytes = 4_096;
 
 /** Produces a receipt only after comparing the independently verified archive
@@ -31,17 +25,11 @@ async function prepareNativeDevDeploymentReceipt({
   expectedSourceReceiptSha256, accountId, applicationId, workerVersionId,
   registryRepository, authorization, signingKeyPath,
 }) {
-  if (typeof registryRepository !== "string" || registryRepository.length > 180 || !registryRepoName.test(registryRepository) ||
-      typeof expectedArchiveSha256 !== "string" || !sha256.test(expectedArchiveSha256) ||
-      typeof expectedSourceReceiptSha256 !== "string" || !sha256.test(expectedSourceReceiptSha256)) {
-    throw new Error("NATIVE_RELEASE_REVIEW_PINS_REQUIRED");
-  }
-  const verified = await verifyNativeOciPackage({ packageDirectory, repositoryRoot, expectedSourceCommit });
+  if (registryRepository !== NATIVE_DEV_OCI_REPOSITORY) throw new Error("NATIVE_RELEASE_REGISTRY_SCOPE_MISMATCH");
+  const verified = await verifyNativeDevOciReleasePackage({
+    packageDirectory, repositoryRoot, expectedSourceCommit, expectedArchiveSha256, expectedSourceReceiptSha256,
+  });
   try {
-    if (verified.archiveSha256 !== expectedArchiveSha256 || verified.sourceReceiptSha256 !== expectedSourceReceiptSha256) {
-      throw new Error("NATIVE_RELEASE_PACKAGE_MISMATCH");
-    }
-    confirmBuildContextFilter(repositoryRoot, verified.sourceCommit);
     const imageReference = `registry.cloudflare.com/${accountId}/${registryRepository}@${verified.imageDigest}`;
     const deployment = await observeNativeDevDeployment({ accountId, applicationId, workerVersionId, imageReference, authorization });
     const issuedAt = Date.now();
@@ -72,21 +60,6 @@ async function prepareNativeDevDeploymentReceipt({
   } finally {
     verified.close();
   }
-}
-
-function confirmBuildContextFilter(repositoryRoot, sourceCommit) {
-  // The original package receipt predates hashing the build context filter.
-  const read = (ref) => execFileSync("git", ["-C", repositoryRoot, "ls-tree", ref, "--", dockerignore], {
-    encoding: "utf8", maxBuffer: 4096, stdio: ["ignore", "pipe", "pipe"],
-    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
-  });
-  try {
-    const source = read(sourceCommit);
-    if (/^100644 blob [a-f0-9]{40}\t/u.test(source) && source === read("HEAD")) return;
-  } catch {
-    throw new Error("NATIVE_RELEASE_CONTEXT_FILTER_MISMATCH");
-  }
-  throw new Error("NATIVE_RELEASE_CONTEXT_FILTER_MISMATCH");
 }
 
 function readReleaseKey(path) {

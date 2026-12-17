@@ -1,5 +1,7 @@
+import { NATIVE_DEV_OCI_REPOSITORY } from "./native-oci-publisher.mjs";
+
 const WORKER_NAME = "legioncode-api-dev";
-const APPLICATION_NAME = "legioncode-api-native-sandbox-dev";
+const APPLICATION_NAME = NATIVE_DEV_OCI_REPOSITORY;
 const ARTIFACT_BUCKET = "legioncode-artifacts-dev";
 const NATIVE_BINDING = "NativeSandbox";
 const CLOUDFLARE_API = "https://api.cloudflare.com/client/v4";
@@ -10,22 +12,18 @@ const accountOrNamespace = /^[a-f0-9]{32}(?![\s\S])/u;
 const ed25519PublicKey = /^[a-f0-9]{64}(?![\s\S])/u;
 const applicationIdentifier = /^[A-Za-z0-9_-]{1,128}(?![\s\S])/u;
 const bearerHeader = /^Bearer [\x21-\x7e]{1,4096}(?![\s\S])/u;
-const imageComponent = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
-const digestImage = new RegExp(
-  "^registry\\.cloudflare\\.com/[a-f0-9]{32}/" +
-    imageComponent + "(?:/" + imageComponent + ")*@sha256:[a-f0-9]{64}(?![\\s\\S])",
-  "u",
-);
+const digestImage = /^sha256:[a-f0-9]{64}(?![\s\S])/u;
 
 /** Observe the development control plane before signing a release. The
  * deployment and application reads do not attest any running guest. */
 export async function observeNativeDevDeployment(input, fetchImpl = fetch) {
   try {
     const { accountId, applicationId, workerVersionId, imageReference, authorization } = input;
+    const imagePrefix = `registry.cloudflare.com/${accountId}/${NATIVE_DEV_OCI_REPOSITORY}@`;
     if (!matches(accountId, accountOrNamespace) || !matches(applicationId, applicationIdentifier) ||
         !matches(workerVersionId, uuid) || !matches(authorization, bearerHeader) ||
-        typeof imageReference !== "string" || imageReference.length > 512 || !digestImage.test(imageReference) ||
-        !imageReference.startsWith("registry.cloudflare.com/" + accountId + "/")) throw unavailable();
+        typeof imageReference !== "string" || !imageReference.startsWith(imagePrefix) ||
+        !digestImage.test(imageReference.slice(imagePrefix.length))) throw unavailable();
 
     const signal = AbortSignal.timeout(OBSERVATION_TIMEOUT_MS);
     const accountPath = "/accounts/" + accountId;
