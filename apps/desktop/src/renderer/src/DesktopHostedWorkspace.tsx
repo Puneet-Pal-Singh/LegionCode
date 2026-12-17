@@ -46,7 +46,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const metadataClient = useMemo(() => binding
     ? createHostedDesktopClient(binding, { clientVersion: build.version }) : null,
   [binding, build.version]);
-  const sessions = useDesktopHostedSessions({ client: metadataClient, account: snapshot, enabled: Boolean(binding) });
+  const sessions = useDesktopHostedSessions({ client: metadataClient, account: snapshot, enabled: Boolean(binding), active });
   const [drafts, setDrafts] = useState<Record<string, DesktopHostedComposerDraft>>({});
   const [selections, setSelections] = useState<Record<string, BYOKResolution>>({});
   const draftRevisions = useRef(new Map<string, number>());

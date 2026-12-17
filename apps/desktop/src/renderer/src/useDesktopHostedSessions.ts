@@ -10,13 +10,14 @@ import {
   type HostedWorkspaceSelectRequest,
 } from "@legioncode/sdk";
 import { HostedSessionParamsSchema } from "@repo/platform-protocol";
-import { shouldRetainCurrentTitleProjection, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
+import { shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
 import type { HostedAccountSnapshot } from "../../shared/hosted-account";
 
 interface Options {
   readonly client: AppServerClient | null;
   readonly account: HostedAccountSnapshot | null;
   readonly enabled: boolean;
+  readonly active: boolean;
 }
 interface Connection {
   readonly client: AppServerClient;
@@ -36,6 +37,7 @@ interface Snapshot {
   readonly mutating: boolean;
   readonly pendingCreation: boolean;
   readonly error: string | null;
+  readonly refreshError?: string | null;
   readonly navigationError: string | null;
 }
 export interface HostedSessionCreationInput {
@@ -69,7 +71,7 @@ const emptySnapshot: Snapshot = {
 };
 
 /** Hosted metadata only. Session UUIDs never stand in for canonical Thread IDs. */
-export function useDesktopHostedSessions({ client, account, enabled }: Options) {
+export function useDesktopHostedSessions({ client, account, enabled, active }: Options) {
   const accountId = account?.state === "signed_in" ? account.account?.id ?? null : null;
   const target = account?.target ?? null;
   const key = accountId && account
@@ -110,7 +112,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
     const lifetime = live.current.lifetime;
     const version = ++readVersion.current;
     const revision = mutationVersion.current;
-    publish(owner, { loading: true, mutating: mutation.current?.owner === owner, error: null });
+    publish(owner, { loading: true, refreshError: null, mutating: mutation.current?.owner === owner, error: null });
     try {
       const [sessions, result] = await Promise.all([
         owner.client.listSessions({ includeActivity: true }), owner.client.listHostedWorkspaces(),
@@ -338,33 +340,38 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
   const visible = snapshot.owner === connection ? snapshot : emptySnapshot;
   const hasWorkingChats = visible.sessions.some((session) =>
     session.status === "running" || session.status === "waiting_for_approval");
-  useEffect(() => {
-    if (!enabled || !connection || !hasWorkingChats) return;
+  const refreshSessions = useCallback(async (reason: "resume" | "poll") => {
     const owner = connection;
+    if (!owner || !current(owner) || state.current.loading || mutation.current?.owner === owner) return;
+    if (state.current.owner !== owner || !state.current.initialized) return reload();
     const lifetime = live.current.lifetime;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      timer = setTimeout(async () => {
-        const version = readVersion.current;
-        const revision = mutationVersion.current;
-        if (!state.current.loading && mutation.current?.owner !== owner) {
-          try {
-            const sessions = await owner.client.listSessions({ includeActivity: true });
-            if (active && current(owner, lifetime) && version === readVersion.current &&
-                revision === mutationVersion.current && sessions.every((item) => item.userId === owner.accountId)) {
-              publish(owner, { sessions });
-            }
-          } catch {
-            // Keep the last confirmed list during transient refresh failures.
-          }
-        }
-        if (active) schedule();
-      }, 2000);
-    };
-    schedule();
-    return () => { active = false; clearTimeout(timer); };
-  }, [connection, current, enabled, hasWorkingChats, publish]);
+    const version = ++readVersion.current;
+    const revision = mutationVersion.current;
+    const isCurrent = () => current(owner, lifetime) && version === readVersion.current &&
+      revision === mutationVersion.current;
+    try {
+      // Refresh project groups with the list on return, without resetting the
+      // user's selected workspace, current draft, or pending creation receipt.
+      const [sessions, projects] = await Promise.all([
+        owner.client.listSessions({ includeActivity: true }),
+        reason === "resume" ? owner.client.listHostedWorkspaces() : undefined,
+      ]);
+      if (!isCurrent()) return;
+      if (sessions.some((session) => session.userId !== owner.accountId) ||
+          projects?.workspaces.some((item) => item.workspace.userId !== owner.accountId)) {
+        throw new Error("Hosted records do not belong to the connected account.");
+      }
+      publish(owner, { sessions, refreshError: null, ...(projects ? { workspaces: projects.workspaces } : {}) });
+    } catch {
+      if (isCurrent() && reason === "resume") {
+        publish(owner, { refreshError: "Cloud tasks could not be refreshed. Reload to try again." });
+      }
+    }
+  }, [connection, current, publish, reload]);
+  useForegroundRefresh({
+    enabled: enabled && connection !== null, active, refresh: refreshSessions,
+    pollMs: hasWorkingChats ? 2_000 : undefined,
+  });
 
   const readTitleProjection = useCallback(async (): Promise<TitleProjection> => {
     const owner = requireConnection();
@@ -394,7 +401,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
     if (sessions.some((session, index) => session !== previous[index])) publish(owner, { sessions });
   }, [current, publish]);
   usePendingTitleProjectionRefresh({
-    enabled: enabled && connection !== null && visible.initialized && !visible.loading,
+    enabled: active && enabled && connection !== null && visible.initialized && !visible.loading,
     scopeKey: connection?.key ?? "", records: visible.sessions,
     readProjection: readTitleProjection, getRecords: titleProjectionRecords, onProjection: mergeTitleProjection,
   });
@@ -428,7 +435,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
     sessions: visible.sessions, workspaces: visible.workspaces, workspaceSelection: visible.workspaceSelection,
     selectedSession, runId, workspaceContext: visibleContext?.value ?? null,
     loading: visible.loading, mutating: visible.mutating, pendingCreation: visible.pendingCreation,
-    error: visible.error ?? visible.navigationError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
+    error: visible.error ?? visible.navigationError ?? visible.refreshError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
     contextLoading: visibleContext?.loading ?? false, contextError: visibleContext?.error ?? null,
     reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
     renameSession, pinSession, unpinSession, archiveSession, unarchiveSession, setActivityReview,
