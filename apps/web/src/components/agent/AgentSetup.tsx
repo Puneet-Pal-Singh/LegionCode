@@ -18,6 +18,7 @@ import {
   ConversationHero,
   useChatImageAttachmentDraft,
   type ChatSubmitAttachments,
+  ProjectChooser,
   type ComposerWorkspaceBarProps,
 } from "@legioncode/client-ui";
 import { WebChatInputBar } from "../chat/WebChatInputBar";
@@ -25,7 +26,6 @@ import { ChatBranchSelector } from "../chat/ChatBranchSelector";
 import { WebComposerWorkspaceBar } from "../chat/WebComposerWorkspaceBar";
 import { GitReviewDialog } from "../git/GitReviewDialog";
 import { GitReviewProvider } from "../git/GitReviewContext";
-import { ProjectChooser } from "./ProjectChooser";
 import type { AgentSetupDraft, AgentSetupDraftReader } from "./setupDraft";
 
 interface AgentSetupProps {
@@ -140,8 +140,8 @@ export function AgentSetup({
       ? (trigger) => (
           <ProjectChooser
             key={projectScope}
-            currentProject={repo?.full_name}
-            projects={projects}
+            currentProject={projects.includes(repo?.full_name ?? "") ? repo?.full_name : repo?.name}
+            projects={projects.map(id => ({ id, label: id.split("/").at(-1) || id }))}
             onSelect={(project) => onProjectSelect?.(project, currentDraft())}
             onNewProject={() => onRepoClick?.(currentDraft())}
             onNoProject={() => onNoProject?.(currentDraft())}

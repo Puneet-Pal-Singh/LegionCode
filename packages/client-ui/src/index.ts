@@ -80,6 +80,7 @@ export type {
   HostedNativeConversationOptions,
   HostedNativeDraft,
 } from "./conversation/hosted/hostedNativeConversation.js";
+export { ProjectChooser } from "./conversation/ProjectChooser.js";
 export { ComposerWorkspaceBar, composerWorkspaceChipClass, type ComposerWorkspaceBarProps } from "./conversation/ComposerWorkspaceBar.js";
 export { ChatImageDropOverlay } from "./conversation/ChatImageDropOverlay.js";
 export { PermissionModeControl } from "./conversation/PermissionModeControl.js";
