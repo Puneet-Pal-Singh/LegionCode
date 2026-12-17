@@ -11,6 +11,7 @@ import { parseStoredGrant, type LocalFilesystemWorkspaceIdentity, type StoredLoc
 export type { LocalFilesystemWorkspaceIdentity, StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
 import { readLocalPlatformThreadActivity, type LocalThreadRuntimeScope, type LocalThreadRuntimeSummary } from "./local-thread-runtime-summary.js";
 import { LocalThreadReads } from "./local-thread-reads.js";
+import { hasLocalApprovalGrant, type LocalApprovalGrantQuery } from "./local-approval-grants.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { LocalHarnessControlPlane, LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "./local/harness-control-plane.js";
 import { LocalHarnessObservationCommitPort } from "./local/harness-observation-port.js";
@@ -136,6 +137,7 @@ export class LocalPersistence {
     matchesCredentialAcquisition: (...args: Parameters<LocalTurnAdmissions["matchesCredentialAcquisition"]>) => Promise<Awaited<ReturnType<LocalTurnAdmissions["matchesCredentialAcquisition"]>>>;
     findByRequest(threadId: string, clientRequestId: string): Promise<TurnAdmission | null>;
     getByTurn(turnId: string): Promise<TurnAdmission | null>;
+    hasMatchingInChatGrant(scope: LocalApprovalGrantQuery): Promise<boolean>;
     readThreadSummary(scope: LocalThreadRuntimeScope): Promise<LocalThreadRuntimeSummary | null>;
     readThreadActivity(scope: LocalThreadRuntimeScope): Promise<ReturnType<LocalTurnAdmissions["readThreadActivity"]>>;
     listForRecovery(input: { afterCursor: EventCursor | null; limit: number }): Promise<{
@@ -299,6 +301,8 @@ export class LocalPersistence {
         matchesCredentialAcquisition: async (scope, expected) => this.guardStorage(() => admissions.matchesCredentialAcquisition(scope, expected)),
         findByRequest: async (threadId, requestId) => this.guardStorage(() => admissions.findByRequest(threadId, requestId)),
         getByTurn: async (turnId) => this.guardStorage(() => admissions.getByTurn(turnId)),
+        hasMatchingInChatGrant: async (scope) => this.guardStorage(() =>
+          this.database.transaction(() => hasLocalApprovalGrant(this.database, scope))()),
         readThreadSummary: async (scope) => this.guardStorage(() => this.threadReads.summary(scope)),
         readThreadActivity: async (scope) => this.guardStorage(() => this.threadReads.activity(scope)),
         listForRecovery: async (input) => this.guardStorage(() => admissions.listForRecovery(input)),
