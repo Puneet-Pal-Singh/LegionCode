@@ -243,6 +243,7 @@ function AppContent() {
     archiveSession,
     unarchiveSession,
     acknowledgeSession,
+    setSessionActivityReview,
     setSessionMode,
     recordSessionRun,
     applyCanonicalSessionStatus,
@@ -960,6 +961,7 @@ function AppContent() {
                 }
               }}
               onUnarchive={unarchiveSession}
+              onActivityReview={setSessionActivityReview}
               onRenameSession={handleRenameSession}
               onRemoveRepository={removeRepository}
               onRenameRepository={renameRepository}
@@ -1122,12 +1124,9 @@ function AppContent() {
                         onModeChange={(mode) =>
                           setSessionMode(activeSessionId, mode)
                         }
-                        onSessionStatusChange={(runId, status) => {
-                          applyCanonicalSessionStatus(activeSessionId, runId, status);
-                          if (status === "completed" || status === "failed") {
-                            void refreshSessionProjection(activeSessionId);
-                          }
-                        }}
+                        onSessionStatusChange={(runId, status) =>
+                          applyCanonicalSessionStatus(activeSessionId, runId, status)
+                        }
                         initialPromptSubmission={
                           initialPromptSubmissions[activeSessionId] ?? null
                         }

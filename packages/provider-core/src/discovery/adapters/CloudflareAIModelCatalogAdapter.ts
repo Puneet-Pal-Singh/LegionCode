@@ -144,7 +144,7 @@ async function requestCloudflareModels(input: {
   );
   try {
     const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(input.accountId)}/ai/models/search?task=text-generation&per_page=${CLOUDFLARE_AI_MODELS_PER_PAGE}&hide_experimental=true&page=${input.page}`,
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(input.accountId)}/ai/models/search?task=Text%20Generation&per_page=${CLOUDFLARE_AI_MODELS_PER_PAGE}&hide_experimental=true&page=${input.page}`,
       {
         method: "GET",
         headers: {
@@ -195,6 +195,9 @@ function hasNextCloudflareModelsPage(
   payload: CloudflareModelsPayload,
   requestedPage: number,
 ): boolean {
+  // Cloudflare reports an unfiltered total_count for task-filtered searches.
+  // An empty result page is terminal even when that total suggests more pages.
+  if (payload.result.length === 0) return false;
   const currentPage = payload.result_info?.page ?? requestedPage;
   const totalPages = payload.result_info?.total_pages;
   if (totalPages !== undefined) {
@@ -214,7 +217,8 @@ function normalizeCloudflareModel(
   providerId: string,
 ): BYOKDiscoveredProviderModel {
   return {
-    id: model.id,
+    // The API id is an internal UUID; inference accepts the @cf/... name.
+    id: model.name?.startsWith("@") ? model.name : model.id,
     name: model.display_name?.trim() || model.name?.trim() || model.id,
     providerId,
     description: model.description,
@@ -229,9 +233,9 @@ function isCompatibleTextGenerationModel(
   const task =
     typeof model.task === "string"
       ? model.task
-      : (model.task?.id ?? model.task?.name);
+      : (model.task?.name ?? model.task?.id);
   const normalizedTask = normalizeCloudflareTask(task);
-  // The request already asks Cloudflare for `task=text-generation`. Some
+  // The request already asks Cloudflare for `task=Text Generation`. Some
   // valid responses omit the optional task echo, so only reject an explicit
   // conflicting task instead of dropping an otherwise valid server-filtered
   // model.

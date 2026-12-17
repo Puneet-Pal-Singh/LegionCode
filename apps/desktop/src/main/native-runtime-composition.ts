@@ -15,7 +15,7 @@ import { prepareLocalNativeQueuedExecution, type LocalNativeQueuedPreparationInp
 import { createCaptureGitService } from "@legioncode/app-server/local-capture-git";
 import { createArtifactGitService } from "@legioncode/app-server/local-artifact-git";
 import { createLocalArtifactCommitComposition, createLocalReviewedCommitExport } from "@legioncode/app-server/local-artifact-commit-composition";
-import type { LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
+import { LocalWorktreeSourceObservation, type LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
 import { NativePermissionPolicyResolver } from "@legioncode/execution-engine/runtime/engine/NativePermissionPolicyResolver";
 import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime/desktop/NativeWriterFence";
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
@@ -79,6 +79,8 @@ export async function createDesktopNativeComposition(
   const hostBroker = leases ? await connectDesktopNativeHostBroker(config.nativeHostBroker) : undefined;
   return {
     ...discovery,
+    createWorktreeSourceObservation: hostBroker && leases
+      ? (workspaces) => new LocalWorktreeSourceObservation(workspaces, hostBroker, leases) : undefined,
     createWorkspaceGitReadsService: (workspaces, grants) => new LocalWorkspaceGitReads(async (workspaceId) => {
       const binding = await workspaces.bindForExecution(workspaceId);
       const authorizeResult = async () => {

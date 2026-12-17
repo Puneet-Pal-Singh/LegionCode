@@ -1,3 +1,4 @@
+import { DesktopProjectSources } from "./DesktopProjectSources";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
 import {
@@ -726,6 +727,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     await refreshThreads();
   }
 
+  const [projectSourcesOpen, setProjectSourcesOpen] = useState(false);
+  useEffect(() => {
+    if (!active || !sdkReady) setProjectSourcesOpen(false);
+  }, [active, sdkReady]);
   const chooseWorkspace = useDesktopWorkspacePicker({
     enabled: active && sdkReady,
     commandActive: workspaceCommand,
@@ -742,7 +747,11 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         setThreadError("Project access was not changed. Choose the selected project's folder to continue, or select another task.");
       }
     },
-    onError: () => setWorkspaceError("The folder could not be added. Choose it again to retry."),
+    onError: (request) => setWorkspaceError(
+      request && request !== "open-folder"
+        ? "Could not open the project. Check the repository and choose a new folder."
+        : "The folder could not be added. Choose it again to retry.",
+    ),
   });
 
   async function grantWorkspace(selection: WorkspaceSelection): Promise<void> {
@@ -1000,7 +1009,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               }}
               onCreate={startNewTask}
               onAddWorkspace={
-                sdkReady ? () => void chooseWorkspace() : undefined
+                sdkReady && !workspaceBusy && !workspacePickerOpen ? () => setProjectSourcesOpen(true) : undefined
               }
               onRenameSession={renameThread}
               threadMutationUnavailableReason={threadMutationUnavailableReason}
@@ -1284,6 +1293,15 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           }
         />
       ) : null}
+      {active && sdkReady && projectSourcesOpen && (
+        <DesktopProjectSources
+          onClose={() => setProjectSourcesOpen(false)}
+          onOpenFolder={() => void chooseWorkspace()}
+          onNewProject={name => void chooseWorkspace(false, { mode: "new-project", name })}
+          onCloneUrl={url => void chooseWorkspace(false, { mode: "clone-url", url })}
+          onOpenGitHub={onPlacementChange ? () => onPlacementChange("cloud") : undefined}
+        />
+      )}
       {settingsTarget !== undefined && <Suspense fallback={null}>
         <DesktopSettingsDialog
           localAgents={active && sdkReady && workspace?.readiness === "ready" ? {

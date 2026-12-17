@@ -24,15 +24,7 @@ const OpenCodeZenModelSchema = z
     description: z.string().optional(),
     context_window: z.number().int().positive().optional(),
     contextWindow: z.number().int().positive().optional(),
-    endpoint: z.string().min(1).optional(),
-    path: z.string().min(1).optional(),
-    url: z.string().min(1).optional(),
-    api: z.string().min(1).optional(),
-    transport: z.string().min(1).optional(),
-    provider: z.string().min(1).optional(),
-    package: z.string().min(1).optional(),
-  })
-  .passthrough();
+  });
 
 const OpenCodeZenModelsSchema = z.union([
   z.object({
@@ -49,9 +41,9 @@ export class OpenCodeZenModelCatalogAdapter implements ProviderModelCatalogPort 
     credentialContext: ProviderModelCredentialContext,
   ): Promise<BYOKDiscoveredProviderModel[]> {
     assertOpenCodeZenProvider(providerId);
+    void credentialContext; // The adapter contract supplies credentials even for public catalogs.
 
-    const response = await requestOpenCodeZenModels(credentialContext.apiKey);
-    const models = await parseOpenCodeZenModels(response);
+    const models = await requestOpenCodeZenModels();
     return models.map(normalizeOpenCodeZenModel);
   }
 
@@ -84,7 +76,7 @@ function assertOpenCodeZenProvider(providerId: string): void {
   );
 }
 
-async function requestOpenCodeZenModels(apiKey: string): Promise<Response> {
+async function requestOpenCodeZenModels(): Promise<OpenCodeZenModelPayload[]> {
   const abortController = new AbortController();
   const timeoutId = setTimeout(
     () => abortController.abort(),
@@ -93,17 +85,16 @@ async function requestOpenCodeZenModels(apiKey: string): Promise<Response> {
   try {
     const response = await fetch(OPENCODE_ZEN_MODELS_ENDPOINT, {
       method: "GET",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
+      // Inventory is public. An expired inference key must not hide models.
+      headers: { Accept: "application/json" },
       signal: abortController.signal,
     });
     if (!response.ok) {
       throw await toProviderApiError(response);
     }
-    return response;
+    return await parseOpenCodeZenModels(response);
   } catch (error) {
-    if (error instanceof ProviderModelDiscoveryApiError) {
+    if (error instanceof ProviderModelDiscoveryApiError || error instanceof ProviderModelNormalizationError) {
       throw error;
     }
     if (isAbortError(error)) {
@@ -153,6 +144,7 @@ async function parseOpenCodeZenModels(
   try {
     payload = await response.json();
   } catch (error) {
+    if (isAbortError(error)) throw error;
     throw new ProviderModelDiscoveryApiError(
       `OpenCode Zen models response body was not valid JSON: ${toErrorMessage(error)}`,
       { retryable: false },

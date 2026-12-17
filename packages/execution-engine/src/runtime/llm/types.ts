@@ -1,3 +1,4 @@
+import type { VisibleDeltaSink } from "../provider/streamingGeneration.js";
 import type { CoreMessage, CoreTool } from "ai";
 import type { ZodSchema } from "zod";
 import type {
@@ -30,6 +31,7 @@ export interface LLMCallContext {
 }
 
 export interface LLMTextRequest {
+  onVisibleDelta?: VisibleDeltaSink;
   context: LLMCallContext;
   model?: string;
   providerId?: string;
@@ -117,6 +119,7 @@ export interface LLMRuntimeAIService {
   getProvider(): string;
   getDefaultModel(): string;
   generateText(input: {
+    onVisibleDelta?: VisibleDeltaSink;
     messages: CoreMessage[];
     model?: string;
     providerId?: string;

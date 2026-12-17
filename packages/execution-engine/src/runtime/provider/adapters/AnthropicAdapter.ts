@@ -95,6 +95,7 @@ export class AnthropicAdapter implements ProviderAdapter {
     let finishReason: string | undefined;
 
     for await (const chunk of streamResult.fullStream) {
+      if (chunk.type === "error") throw chunk.error;
       switch (chunk.type) {
         case "text-delta":
           fullText += chunk.textDelta;

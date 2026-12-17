@@ -121,6 +121,28 @@ export type DesktopBuildInfo = {
   machineName: string;
 };
 
+export const WorkspaceCloneUrlSchema = z.string().trim().max(2048).url().refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && Boolean(url.hostname) && url.pathname !== "/" &&
+      !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}, "Enter an HTTPS repository URL without credentials or parameters.");
+export const WorkspaceProjectNameSchema = z.string().trim().min(1).max(96).refine(
+  (name) => /^[^\\/:*?"<>|\x00-\x1f]+$/u.test(name) && !name.endsWith("."),
+  "Enter a project name that can be used for a folder.",
+);
+export const WorkspacePickRequestSchema = z.union([
+  z.literal("open-folder"),
+  z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("new-project"), name: WorkspaceProjectNameSchema }).strict(),
+    z.object({ mode: z.literal("clone-url"), url: WorkspaceCloneUrlSchema }).strict(),
+  ]),
+]);
+export type WorkspacePickRequest = z.infer<typeof WorkspacePickRequestSchema>;
+
 export type WorkspaceSelection = {
   selectionToken: string;
   displayName: string;
@@ -157,7 +179,7 @@ export type DesktopApi = {
   restartEnvironment(): Promise<void>;
   onOpenWorkspaceRequested(listener: () => void): () => void;
   openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
-  pickWorkspace(): Promise<WorkspaceSelection | null>;
+  pickWorkspace(request?: WorkspacePickRequest): Promise<WorkspaceSelection | null>;
   localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
   mcpPicker(request: PickerRequest): Promise<PickerReply>;

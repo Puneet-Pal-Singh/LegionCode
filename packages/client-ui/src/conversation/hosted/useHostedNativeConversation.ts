@@ -25,6 +25,8 @@ import {
 import { useConversationTurnLifecycle } from "../chat-interface/useConversationTurnLifecycle.js";
 import type { Message } from "@ai-sdk/react";
 import {
+  assertHostedFirstTurnRepository,
+  assertHostedFirstTurnRepositoryIdentity,
   captureHostedNativeDraft,
   hostedConversationIdentity,
   hostedConversationScope,
@@ -227,6 +229,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     const remembered = findSubmissionAttempt(identity.sessionId, draft.id);
     const retrying = pendingDraft !== null || Boolean(remembered?.wireBody &&
       remembered.intentFingerprint === fingerprint && remembered.originalRunId === identity.runId);
+    if (!retrying) assertHostedFirstTurnRepository(frozenDraft, context);
     if (history.scopeRecoveryError && !retrying) return { status: "inactive" };
     if (missingRunningScope && !retrying) return { status: "inactive" };
     if (!retrying && scope && !activeProjection?.terminal) return { status: "inactive" };
@@ -278,7 +281,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       },
       dispatch: async ({ scope: reserved, attempt: acquired }) => {
         assertMutationAllowed(identity, reserved);
-        const request = ChatRequestBodySchema.parse(hostedNativeRequest(frozenDraft, reserved, context));
+        // Confirm the same repository, then let the SDK replay the exact original envelope.
+        if (acquired.wireBody) assertHostedFirstTurnRepositoryIdentity(frozenDraft, context);
+        const request = ChatRequestBodySchema.parse(acquired.wireBody
+          ? JSON.parse(acquired.wireBody).params : hostedNativeRequest(frozenDraft, reserved, context));
         await dispatchHostedConversationSubmission({
           client: hostedSubmissionClient(client, () => {
             if (!isInvocationActive()) throw new Error("The original hosted task is no longer available.");
