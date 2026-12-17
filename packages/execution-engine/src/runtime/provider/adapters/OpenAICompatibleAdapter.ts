@@ -46,6 +46,7 @@ export async function* streamGenerationHelper(
   let finishReason: string | undefined;
 
   for await (const chunk of streamProducer.fullStream) {
+    if (chunk.type === "error") throw chunk.error;
     switch (chunk.type) {
       case "text-delta":
         fullText += chunk.textDelta;
@@ -213,6 +214,7 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
     let finishReason: string | undefined;
 
     for await (const chunk of streamResult.fullStream) {
+      if (chunk.type === "error") throw chunk.error;
       switch (chunk.type) {
         case "text-delta":
           fullText += chunk.textDelta;

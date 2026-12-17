@@ -84,6 +84,7 @@ export class AnthropicMessagesAdapter implements ProviderAdapter {
     let finishReason: string | undefined;
 
     for await (const chunk of streamResult.fullStream) {
+      if (chunk.type === "error") throw chunk.error;
       if (chunk.type === "text-delta") {
         fullText += chunk.textDelta;
         yield { type: "text", content: chunk.textDelta };
