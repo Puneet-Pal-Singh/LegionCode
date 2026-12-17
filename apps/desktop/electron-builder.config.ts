@@ -119,7 +119,7 @@ const config: Configuration = {
   },
   files: ["out/**/*", "package.json"],
   mac: {
-    icon: "../web/public/assets/legioncode-icon-512.png",
+    icon: "resources/icon.icns",
     minimumSystemVersion: minimumMacOSVersion,
     category: "public.app-category.developer-tools",
     target: ["dmg", "zip"],
