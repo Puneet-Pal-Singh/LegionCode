@@ -12,6 +12,7 @@ export { Github as GitHubIcon, RotateCw as RetryIcon } from "lucide-react";
 export { WorkspaceFrame, type WorkspaceFrameProps } from "./workspace/WorkspaceFrame.js";
 export { WorkspaceSummaryLayout } from "./workspace/WorkspaceSummaryLayout.js";
 export { WorkspaceTopBar, type WorkspaceTopBarProps } from "./workspace/WorkspaceTopBar.js";
+export { useSessionPullRequests } from "./navigation/useSessionPullRequests.js";
 export { ThreadSidebar, SidebarSettingsButton, type ThreadSidebarProps } from "./navigation/ThreadSidebar.js";
 export {
   ConnectProviderChooser,

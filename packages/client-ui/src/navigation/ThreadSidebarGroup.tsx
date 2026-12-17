@@ -310,7 +310,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       onRenameSession={props.onRenameSession}
                       mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId)}
                       pullRequestResult={props.pullRequestsBySessionId?.get(item.selectionId)}
-                      pullRequestUnavailableReason={props.pullRequestUnavailableReason}
+                      pullRequestUnavailableReason={props.pullRequestsBySessionId?.has(item.selectionId) ? undefined : props.pullRequestUnavailableReason}
                       onVisibleSelectionChange={props.onVisibleSelectionChange}
                       archived={props.archived}
                       compactRows={props.compactRows}

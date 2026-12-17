@@ -1,5 +1,5 @@
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ThreadSidebar, type ThreadSidebarProps } from "@legioncode/client-ui";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ThreadSidebar, useSessionPullRequests, type ThreadSidebarProps } from "@legioncode/client-ui";
 import { desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
@@ -62,6 +62,14 @@ export function DesktopProjectSidebar({ location, ...actions }: Actions & { loca
     else if (destination.kind === "picker") actions.onAddWorkspace?.();
     else actions.onCreate?.(destination.id);
   });
+  const boundSessions = useMemo(() => sessions.sessions.filter(session => session.workspaceId), [sessions.sessions]);
+  const metadata = cloud.metadataClient;
+  const readPullRequests = useCallback(async (id: string, signal: AbortSignal) => {
+    if (!metadata) throw new Error("Cloud account unavailable");
+    return metadata.getSessionPullRequests(id, signal);
+  }, [metadata]);
+  const requests = useSessionPullRequests(boundSessions,
+    active === location && actions.visible !== false && metadata ? cloud.accountKey : null, readPullRequests);
   if (location !== active) return null;
 
   // Session commands publish their own account-scoped error. Row buttons are
@@ -96,6 +104,9 @@ export function DesktopProjectSidebar({ location, ...actions }: Actions & { loca
     else open(next, { kind: "project", id: target ?? workspaceId });
   };
   return <ThreadSidebar {...actions} model={lists.model} collapsibleProjects retainWorkspaceGroups
+    pullRequestsBySessionId={requests.pullRequestsBySessionId}
+    onVisibleSelectionChange={requests.handleVisibleSessionChange}
+    onPreviewSelectionChange={requests.prioritizeSession}
     mutationError={actions.mutationError ?? (location === "local" ? sessions.error : null)}
     onSelect={select} onCreate={create}
     onPin={id => owner(id)?.onPin?.(id)} onUnpin={id => owner(id)?.onUnpin?.(id)}

@@ -11,7 +11,7 @@ import {
 } from "@legioncode/client-ui";
 import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
 import { useSessionManager } from "./hooks/useSessionManager";
-import { useSessionPullRequests } from "./hooks/useSessionPullRequests";
+import { getSessionPullRequests } from "./services/api/sessionMetadata";
 import type { SavedChatSourcesProjection } from "./lib/saved-chat-sources";
 import { AgentSidebar } from "./components/layout/AgentSidebar";
 import { Workspace } from "./components/layout/Workspace";
@@ -45,7 +45,7 @@ import {
 import { doesSessionContextMatchRepository } from "./lib/repository-context-match";
 import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
-import { Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
+import { useSessionPullRequests, Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
 import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
@@ -297,31 +297,8 @@ function AppContent() {
     ? summarySnapshot.context : null;
   const activeSavedSources: SavedChatSourcesProjection =
     activeSummaryContext?.savedSources ?? { images: [], status: "loading", error: null };
-  const [visibleSessionIds, setVisibleSessionIds] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
-  const requestedPullRequestSessionIds = useMemo(() => {
-    const requested = new Set(visibleSessionIds);
-    if (activeSessionId) requested.add(activeSessionId);
-    return requested;
-  }, [activeSessionId, visibleSessionIds]);
-  const { pullRequestsBySessionId, prioritizeSession } = useSessionPullRequests(
-    sessions,
-    requestedPullRequestSessionIds,
-    user?.id ?? null,
-  );
-  const handleVisibleSessionChange = useCallback(
-    (selectionId: string, visible: boolean) => {
-      setVisibleSessionIds((current) => {
-        if (current.has(selectionId) === visible) return current;
-        const next = new Set(current);
-        if (visible) next.add(selectionId);
-        else next.delete(selectionId);
-        return next;
-      });
-    },
-    [],
-  );
+  const { pullRequestsBySessionId, prioritizeSession, handleVisibleSessionChange } =
+    useSessionPullRequests(sessions, user?.id ?? null, getSessionPullRequests, activeSessionId);
   const handlePreviewSessionChange = useCallback(
     (selectionId: string | null) => {
       prioritizeSession(selectionId ?? activeSessionId, selectionId !== null);
