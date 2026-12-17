@@ -523,8 +523,6 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   text-underline-offset: 0.2em;
 }
 .lc-request-panel { width: calc(min(100%, var(--lc-chat-width, 56rem)) - 2rem); }
-.lc-composer-permission-menu { padding: 6px; }
-.lc-composer-permission-menu [role="menuitemradio"] { min-height: 0; padding: 9px 12px; }
 @container lc-composer-toolbar (min-width: 22rem) {
   .lc-composer-toolbar-actions { flex: 1 1 0; flex-wrap: nowrap; }
   .lc-composer-toolbar-models { flex: 0 1 auto; flex-wrap: nowrap; }

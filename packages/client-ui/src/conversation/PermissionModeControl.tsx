@@ -1,11 +1,10 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Check,
   ChevronDown,
-  Hand,
-  ShieldAlert,
-  ShieldCheck,
+  LockKeyhole,
+  PencilLine,
+  ShieldOff,
   type LucideIcon,
 } from "lucide-react";
 import { PRODUCT_MODES, type ProductMode } from "@repo/shared-types";
@@ -53,7 +52,7 @@ function permissionOptions(
       shortLabel: "Ask for approval",
       description:
         "Ask before edits and commands. Read files and inspect Git without asking.",
-      Icon: Hand,
+      Icon: LockKeyhole,
     },
     {
       value: automatic,
@@ -61,14 +60,14 @@ function permissionOptions(
       shortLabel: "Approve for me",
       description:
         "Allow project edits. Ask before commands and external actions.",
-      Icon: ShieldCheck,
+      Icon: PencilLine,
     },
     {
       value: PRODUCT_MODES.FULL_AGENT,
       label: "Full access",
       shortLabel: "Full access",
       description: "Allow edits and commands in the Cloud workspace.",
-      Icon: ShieldAlert,
+      Icon: ShieldOff,
     },
   ];
 }
@@ -94,6 +93,12 @@ export function PermissionModeControl({
   const options = permissionOptions(value, availableModes);
   const selectedOption = resolvePermissionModeOption(options, value);
   const SelectedIcon = selectedOption.Icon;
+  const [preview, setPreview] = useState<ProductMode | null>(null);
+  const highlighted = options.find(option => option.value === preview) ?? selectedOption;
+  const description = (option: PermissionModeOption) =>
+    option.value === PRODUCT_MODES.FULL_AGENT && environmentKind === "local"
+      ? "Allow edits and commands with your Mac’s file and network access."
+      : option.description;
   const isMenuOpen = isOpen && !disabled;
   const isFullAccess = selectedOption.value === PRODUCT_MODES.FULL_AGENT;
   const fullAccessAvailable =
@@ -170,6 +175,7 @@ export function PermissionModeControl({
           if (disabled) {
             return;
           }
+          setPreview(null);
           setIsOpen((current) => !current);
         }}
         disabled={disabled}
@@ -212,10 +218,11 @@ export function PermissionModeControl({
             <div
               ref={menuRef}
               role="menu"
-              aria-label="How should LegionCode approve actions?"
+              aria-orientation="horizontal"
+              aria-label="Permissions"
               onKeyDown={(event) => {
                 if (
-                  !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)
+                  !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)
                 )
                   return;
                 const items = Array.from(
@@ -235,7 +242,7 @@ export function PermissionModeControl({
                     : event.key === "End"
                       ? items.length - 1
                       : (current +
-                          (event.key === "ArrowUp" ? -1 : 1) +
+                          (event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 1) +
                           items.length) %
                         items.length;
                 items[next]?.focus();
@@ -247,76 +254,71 @@ export function PermissionModeControl({
                 )
                   closeMenu();
               }}
-              className="lc-composer-permission-menu ui-surface-popover fixed z-50 w-[25rem] max-w-[calc(100vw-32px)] overflow-y-auto p-1.5"
+              className="ui-surface-popover fixed z-50 w-[18rem] max-w-[calc(100vw-32px)] overflow-y-auto p-3"
               style={menuStyle}
               data-testid="permission-mode-menu"
             >
-              <div
-                role="presentation"
-                className="px-3 pb-1.5 pt-2 text-xs text-zinc-400"
-              >
-                How should LegionCode approve actions?
+              <div role="presentation" className="mb-2 text-xs text-zinc-400">Permissions</div>
+              <div role="presentation" className="flex gap-0.5 rounded-lg bg-white/5 p-0.5"
+                onPointerLeave={() => {
+                  const focused = menuRef.current?.querySelector<HTMLButtonElement>("button:focus");
+                  setPreview(options.find(option => option.value === focused?.value)?.value ?? null);
+                }}>
+                {options.map((option) => {
+                  const full = option.value === PRODUCT_MODES.FULL_AGENT;
+                  const isSelected = option.value === selectedOption.value;
+                  const available = !availableModes || availableModes.includes(option.value);
+                  return (
+                    <button
+                      key={option.value}
+                      value={option.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-label={option.label}
+                      aria-description={description(option)}
+                      aria-checked={isSelected}
+                      tabIndex={isSelected ? 0 : -1}
+                      onPointerEnter={() => setPreview(option.value)}
+                      onFocus={() => setPreview(option.value)}
+                      onClick={() => {
+                        if (disabled || !available) {
+                          return;
+                        }
+                        setIsOpen(false);
+                        if (isSelected) {
+                          controlButtonRef.current?.focus();
+                          return;
+                        }
+                        if (full) {
+                          setModeAtConfirmationOpen(value);
+                          setIsConfirmationOpen(true);
+                          return;
+                        }
+                        onChange(option.value);
+                        if (!controlButtonRef.current?.disabled) {
+                          controlButtonRef.current?.focus();
+                        }
+                      }}
+                      disabled={disabled || !available}
+                      title={available ? undefined : "Unavailable in this environment"}
+                      className={cn(
+                        "flex h-8 flex-1 items-center justify-center rounded-md transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400 disabled:cursor-not-allowed disabled:opacity-40",
+                        isSelected ? "bg-white/10 text-white" : "text-zinc-400 hover:bg-white/5 hover:text-white",
+                        full && isSelected && "text-orange-400",
+                      )}
+                    >
+                      <option.Icon size={16} aria-hidden="true" />
+                    </button>
+                  );
+                })}
               </div>
-              {options.map((option) => {
-                const full = option.value === PRODUCT_MODES.FULL_AGENT;
-                const isSelected = option.value === selectedOption.value;
-                const available =
-                  !availableModes || availableModes.includes(option.value);
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isSelected}
-                    onClick={() => {
-                      if (disabled || !available) {
-                        return;
-                      }
-                      setIsOpen(false);
-                      if (isSelected) {
-                        controlButtonRef.current?.focus();
-                        return;
-                      }
-                      if (full) {
-                        setModeAtConfirmationOpen(value);
-                        setIsConfirmationOpen(true);
-                        return;
-                      }
-                      onChange(option.value);
-                      if (!controlButtonRef.current?.disabled) {
-                        controlButtonRef.current?.focus();
-                      }
-                    }}
-                    disabled={disabled || !available}
-                    title={
-                      available ? undefined : "Unavailable in this environment"
-                    }
-                    className={cn(
-                      "flex w-full items-center justify-between gap-3 rounded-xl text-left transition-colors hover:bg-white/5 focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400 disabled:cursor-not-allowed disabled:opacity-50",
-                      full ? "text-orange-400" : "text-zinc-100",
-                    )}
-                  >
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium">
-                        {option.label}
-                      </span>
-                      <span
-                        className={cn(
-                          "mt-0.5 block text-xs leading-4",
-                          full ? "text-orange-400" : "text-zinc-400",
-                        )}
-                      >
-                        {full && environmentKind === "local"
-                          ? "Allow edits and commands with your Mac’s file and network access."
-                          : option.description}
-                      </span>
-                    </span>
-                    {isSelected ? (
-                      <Check size={15} className="shrink-0" />
-                    ) : null}
-                  </button>
-                );
-              })}
+              <div role="presentation" className="mt-2 min-h-[3.5rem]">
+                <div className="text-sm font-medium text-zinc-100">{highlighted.label}</div>
+                <div className="mt-0.5 text-xs leading-4 text-zinc-400">
+                  {availableModes && !availableModes.includes(highlighted.value)
+                    ? "Unavailable in this environment" : description(highlighted)}
+                </div>
+              </div>
             </div>,
             document.body,
           )
