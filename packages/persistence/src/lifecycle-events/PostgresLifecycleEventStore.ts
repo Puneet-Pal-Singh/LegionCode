@@ -427,7 +427,7 @@ async function appendOne(
   insertedTails: Map<string, LifecycleEvent>,
 ): Promise<LifecycleEvent> {
   const tail = insertedTails.get(event.turnId);
-  if (!tail) await lockTurnStream(client, event.turnId);
+  if (!tail) await lockCanonicalLifecycleTurn(client, event.turnId);
   const existing = await client.query<LifecycleEventRow>(READ_IDEMPOTENT_SQL, [
     event.turnId,
     event.idempotencyKey,
@@ -459,7 +459,8 @@ async function appendOne(
   return saved;
 }
 
-async function lockTurnStream(
+/** Acquire before session and admission row locks for this turn. */
+export async function lockCanonicalLifecycleTurn(
   client: SqlClient,
   turnId: string,
 ): Promise<void> {
