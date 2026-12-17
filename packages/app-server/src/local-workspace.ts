@@ -605,11 +605,11 @@ export class LocalWorkspaceService {
       }
       // Only a positively returned native identity can prove replacement.
       const expected = parseNativeGitMetadataIdentity(stored.gitMetadataIdentity);
-      await this.assertIdentity(currentPin, expected);
-      // Physical scope is witnessed afresh above; branch/config/status are a
-      // separate public projection and do not authorize Thread metadata writes.
+      // Git must be bracketed by identity checks. Physical-only reads have
+      // no intervening Git operation, so use the fresh check below once.
       let grant = stored.grant;
       if (projection === "git") {
+        await this.assertIdentity(currentPin, expected);
         const { repoRoot, probe } = await this.readRepository(
           canonicalPath, generation, signal, currentPin,
         );
