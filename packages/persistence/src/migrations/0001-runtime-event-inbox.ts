@@ -44,6 +44,7 @@ import { cloudInvitationsMigration } from "./0049-cloud-invitations.js";
 import { hookObserverEventsMigration } from "./0048-hook-observer-events.js";
 import { antigravityHarnessMigration } from "./0047-antigravity-harness.js";
 import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
+import { sessionActivityReviewMigration } from "./0053-session-activity-review.js";
 import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
 import type { SqlMigration } from "./types.js";
 import { projectlessSessionRepositoryMigration } from "./0034-projectless-session-repository.js";
@@ -138,4 +139,5 @@ export const persistenceMigrations = [
   accountProvidersMigration,
   accountDeletionMigration,
   harnessRecoveryReceiptsMigration,
+  sessionActivityReviewMigration,
 ] as const;
