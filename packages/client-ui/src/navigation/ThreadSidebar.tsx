@@ -383,7 +383,7 @@ export function ThreadSidebar({
             <button
               type="button"
               onClick={() => onCreate()}
-              className="grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-sm font-medium text-zinc-100 transition-colors hover:bg-zinc-800/65 hover:text-white"
+              className="grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-[length:var(--lc-text-body)] font-normal text-zinc-100 transition-colors hover:bg-zinc-800/65 hover:text-white"
             >
               <span className="flex size-8 items-center justify-center"><SquarePen size={16} aria-hidden="true" /></span>
               <span>New chat</span>
@@ -394,7 +394,7 @@ export function ThreadSidebar({
             type="button"
             aria-expanded={isSearchOpen}
             onClick={() => isSearchOpen ? closeSearch() : setIsSearchOpen(true)}
-            className="grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-sm font-medium text-zinc-100 transition hover:bg-zinc-800/55 hover:text-white"
+            className="grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-[length:var(--lc-text-body)] font-normal text-zinc-100 transition hover:bg-zinc-800/55 hover:text-white"
           >
             <span className="flex size-8 items-center justify-center"><Search size={16} aria-hidden="true" /></span>
             <span className="truncate">Search</span>
@@ -466,10 +466,10 @@ export function ThreadSidebar({
                           focusAt(section.startIndex);
                         }
                       }}
-                      className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm font-medium text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-zinc-500"
+                      className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-zinc-500"
                     >
                       <span className="flex-1 truncate">{section.label}</span>
-                      <span className="text-xs tabular-nums text-zinc-500">{section.items.length}</span>
+                      <span className="text-[length:var(--lc-text-meta)] tabular-nums text-zinc-400">{section.items.length}</span>
                       <ChevronDown size={14} aria-hidden="true" className={section.expanded ? "" : "-rotate-90"} />
                     </button>
                   </h2>
@@ -523,7 +523,7 @@ export function ThreadSidebar({
               </ThreadSidebarSectionHeader>
             ) : (
               <div className="group/projects flex h-8 items-center justify-between px-2">
-                <span className="text-sm font-medium text-zinc-500">Projects</span>
+                <span className="text-[length:var(--lc-text-meta)] font-normal text-zinc-400">Projects</span>
                 <div className="flex items-center gap-1">{projectActions}</div>
               </div>
             )}
@@ -536,7 +536,7 @@ export function ThreadSidebar({
               <section className="space-y-1">
                 <div className="grid h-9 grid-cols-[2rem_minmax(0,1fr)] items-center">
                   <span className="flex size-8 items-center justify-center text-zinc-500"><Pin size={14} aria-hidden="true" /></span>
-                  <span className="text-sm font-semibold text-zinc-100">Pinned</span>
+                  <span className="text-[length:var(--lc-text-meta)] font-normal text-zinc-400">Pinned</span>
                 </div>
                 <ThreadSidebarGroup
                   {...groupInteractions}
@@ -609,7 +609,7 @@ export function ThreadSidebar({
             })}
             {archived.length > 0 ? (
               <section className="space-y-1">
-                <button type="button" aria-expanded={isArchivedOpen} onClick={() => setIsArchivedOpen((open) => !open)} className="flex h-8 w-full items-center justify-between px-2 text-sm font-medium text-zinc-500 hover:text-zinc-300">
+                <button type="button" aria-expanded={isArchivedOpen} onClick={() => setIsArchivedOpen((open) => !open)} className="flex h-8 w-full items-center justify-between px-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 hover:text-zinc-300">
                   <span>Archived</span><span aria-hidden="true">{isArchivedOpen ? "▾" : "▸"}</span>
                 </button>
                 {isArchivedOpen ? (

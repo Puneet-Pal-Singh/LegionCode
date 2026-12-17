@@ -223,7 +223,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
             aria-label={`Toggle ${props.label}`}
           >
             <span className="flex size-8 items-center justify-center"><FolderIcon size={16} aria-hidden="true" /></span>
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-zinc-200">{props.label}</span>
+            <span className="min-w-0 flex-1 truncate text-[length:var(--lc-text-body)] font-normal text-zinc-200">{props.label}</span>
           </button>
         )}
 
@@ -324,7 +324,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                 <button
                   type="button"
                   onClick={props.onShowMore}
-                  className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-300"
+                  className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200"
                 >
                   <span>Show more</span>
                   <ChevronDown size={13} aria-hidden="true" />
@@ -617,7 +617,7 @@ function ThreadSidebarRow({
   const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(onArchive));
   const compact = !activitySection || compactRows;
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
-  const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-0.5";
+  const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-2.5";
   const placementLabel = item.placement === "hosted" ? "Cloud" : item.placement === "local" ? localMachineName || "Local" : null;
   const ProjectIcon = workspaceLabel === "No project" ? SquareDashed : Folder;
   const passiveVisibility = confirming ? "invisible" : actionSlots > 0 || activityAction ? "group-hover:opacity-0 group-focus-within:opacity-0" : "";
@@ -674,20 +674,20 @@ function ThreadSidebarRow({
           onKeyDown(event, index, item);
         }}
         onClick={() => onSelect(item.selectionId)}
-        className={`relative flex w-full ${compact ? "min-h-9 items-center gap-2" : "min-h-[4.5rem] flex-col justify-center gap-1"} rounded-md py-1.5 pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${showWorkspaceLabel ? "pl-2" : "pl-8"} ${item.isSelected ? "bg-zinc-800/55 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100"}`}
+        className={`relative flex w-full ${compact ? "min-h-10 items-center gap-2 py-1.5" : "flex-col gap-1 py-3"} rounded-lg pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${showWorkspaceLabel ? "pl-2" : "pl-8"} ${item.isSelected ? "bg-zinc-800/55 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100"}`}
       >
         {!compact && (
-          <span className="flex w-full min-w-0 items-center gap-1.5 text-xs text-zinc-400">
+          <span className="flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400">
             <ProjectIcon size={14} aria-hidden="true" className="shrink-0" />
             <span className="min-w-0 flex-1 truncate">{workspaceLabel}</span>
             <span style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 }}
               className={`shrink-0 text-right tabular-nums transition-opacity ${passiveVisibility}`}>{relativeTime}</span>
           </span>
         )}
-        <span className={`truncate text-sm leading-5 ${compact ? "min-w-0 flex-1" : "w-full font-medium"}`}>
+        <span className={`truncate text-[length:var(--lc-text-body)] font-normal leading-6 ${compact ? "min-w-0 flex-1" : "w-full"}`}>
           {item.title}
         </span>
-        <span id={metadataId} className={compact ? "sr-only" : "flex w-full min-w-0 items-center gap-1.5 text-xs leading-4 text-zinc-400"}>
+        <span id={metadataId} className={compact ? "sr-only" : "flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400"}>
           {compact && showWorkspaceLabel && <span>{workspaceLabel}</span>}
           {item.placement === "local" && !compact && <Laptop size={13} className="shrink-0" aria-hidden="true" />}
           <span className="min-w-0 flex-1 truncate">{placementLabel}</span>
@@ -698,14 +698,14 @@ function ThreadSidebarRow({
           <span
             aria-hidden="true"
             style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 }}
-            className={`flex shrink-0 items-center justify-end gap-1 text-xs tabular-nums text-zinc-500 transition-opacity ${passiveVisibility}`}
+            className={`flex shrink-0 items-center justify-end gap-1 text-[length:var(--lc-text-meta)] tabular-nums text-zinc-400 transition-opacity ${passiveVisibility}`}
           >
             {status !== "completed" ? <StatusIndicator status={status} activity={Boolean(activitySection)} /> : null}
             {relativeTime}
           </span>
         ) : null}
         <div
-          className={`absolute ${compact ? overlayPosition : "top-1.5"} flex items-center justify-end gap-1 transition-opacity right-2 ${passiveVisibility}`}
+          className={`absolute ${compact ? overlayPosition : "top-3.5"} flex items-center justify-end gap-1 transition-opacity right-2 ${passiveVisibility}`}
         >
             {item.isUnread ? (
               <span className="inline-flex size-4 items-center justify-center" aria-label="Unread activity" title="Unread activity">
@@ -877,7 +877,7 @@ function ThreadSidebarRow({
                   </form>
                 ) : (
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-sm font-medium" title={item.title}>{item.title}</span>
+                    <span className="truncate text-[length:var(--lc-text-body)] font-normal" title={item.title}>{item.title}</span>
                     {item.placement === "local" && <Laptop size={15} className="shrink-0 text-zinc-400" aria-label="Local" />}
                   </div>
                 )}
