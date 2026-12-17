@@ -404,6 +404,11 @@ export class ExecutionService {
   ): Promise<SecureExecutionTaskResult> {
     const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
     const executionSession = await this.getExecutionSession(scope);
+    const marked = executionSession.lease.executionDomainDigest !== undefined;
+    const internalSecret = marked ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
+    if (marked && !internalSecret) {
+      throw new Error("Internal runtime authentication is required for marked execution");
+    }
     const taskId = createExecutionTaskId(plugin, action);
     const startedAt = Date.now();
     console.log(
@@ -425,9 +430,11 @@ export class ExecutionService {
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
         {
           method: "POST",
+          ...(marked ? { redirect: "error" as const } : {}),
           headers: {
             Authorization: `Bearer ${executionSession.token}`,
             "Content-Type": "application/json",
+            ...(internalSecret ? { "X-Internal-Runtime-Secret": internalSecret } : {}),
           },
           body: JSON.stringify({
             sessionId: executionSession.sessionId,
@@ -515,7 +522,7 @@ export class ExecutionService {
           ),
         );
         if (executionResult) {
-          if (executionResult.status === "sandbox_unavailable") {
+          if (executionResult.status === "sandbox_unavailable" && !marked) {
             try {
               await this.executionSession.recoverAfterSandboxLoss();
             } catch (recoveryError) {
