@@ -5,7 +5,6 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import {
   ChatErrorNotice,
   ChatInputBar,
-  ProviderIcon,
   captureHostedNativeDraft,
   startHostedReplyTiming,
   useComposerPreferences,
@@ -22,33 +21,12 @@ function CloudProviderNotice({ controls, onConnect }: {
   onConnect: () => void;
 }) {
   const { provider } = controls;
-  const keys = provider.deviceKeys;
-  if (provider.status === "idle" || provider.status === "loading") return null;
-  if (provider.credentials.some(key => key.status === "connected") && !keys?.error && !provider.error) return null;
-  const single = keys?.providers.length === 1 ? keys.providers[0] : undefined;
-  const error = keys?.error ?? provider.error;
-  const action = "shrink-0 rounded-full border border-white/15 px-2.5 py-1 text-zinc-200 hover:bg-white/10 focus-visible:outline disabled:opacity-50";
+  const error = provider.deviceKeys?.error ?? provider.error;
+  if (!error || provider.status === "idle" || provider.status === "loading") return null;
   return <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-    {error ? <>
-      <span role="alert" className="min-w-40 flex-1">{error}</span>
-      <button type="button" className={action} onClick={onConnect}>Provider settings</button>
-    </> : single && keys ? <>
-      <ProviderIcon providerId={single.providerId} className="size-4!" />
-      <span className="min-w-40 flex-1 wrap-anywhere">
-        Use your saved {single.displayName} key for this Cloud project?
-      </span>
-      <button type="button" className={action} aria-haspopup="dialog" disabled={Boolean(keys.pendingProviderId)}
-        onClick={() => keys.requestCopy(single.providerId)}>
-        {keys.pendingProviderId ? "Connecting…" : "Use in Cloud"}
-      </button>
-    </> : <>
-      <span className="min-w-40 flex-1">{keys?.providers.length
-        ? "Choose a device key to copy to this Cloud workspace."
-        : "Connect a provider to run a Cloud agent."}</span>
-      <button type="button" className={action} onClick={onConnect}>
-        {keys?.providers.length ? "Choose key" : "Connect provider"}
-      </button>
-    </>}
+    <span role="alert" className="min-w-40 flex-1">{error}</span>
+    <button type="button" className="shrink-0 rounded-full border border-white/15 px-2.5 py-1 text-zinc-200 hover:bg-white/10"
+      onClick={onConnect}>Provider settings</button>
   </div>;
 }
 
