@@ -1,4 +1,4 @@
-import { sanitizePromptForTitle } from "@repo/persistence";
+import { sanitizePromptForTitle } from "@repo/persistence/local";
 import { z } from "zod";
 
 export const THREAD_TITLE_MAX_CHARACTERS = 50;

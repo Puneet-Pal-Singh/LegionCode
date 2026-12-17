@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { Loader2 } from "lucide-react";
 
 export function SectionHeading({ children }: { children: ReactNode }) {
   return (
@@ -12,8 +11,7 @@ export function SectionHeading({ children }: { children: ReactNode }) {
 export function SummaryLoading({ label }: { label: string }) {
   return (
     <span role="status">
-      <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />
-      <span className="sr-only">{label}</span>
+      {label}
     </span>
   );
 }

@@ -125,11 +125,46 @@ export function summarizeConversationForCompaction(
     }
   }
   const header = completed
-    ? `Last completed tool ${completed} of ${calls} (${latest}). Full results remain in the transcript.`
+    ? `Last completed tool ${completed} of ${calls} (${boundText(withoutImageData(latest), 160)}). Full results remain in the transcript.`
     : "Earlier messages excerpted. Full results remain in the transcript.";
-  return boundText(
-    `${header} Active request: ${prompt} (active messages: ${projection.activeTask.length})`,
-    CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
+  const images = describeHistoricalImages(projection.background);
+  const progress = `${header} Active request: `;
+  const suffix = ` (active messages: ${projection.activeTask.length})${images}`;
+  const remaining =
+    CONTEXT_COMPACTION_SUMMARY_MAX_CHARS - progress.length - suffix.length;
+  return progress + boundText(withoutImageData(prompt), remaining) + suffix;
+}
+
+// Keep a bounded index in the lifecycle summary. Provider messages retain
+// their original image parts and captions independently of this text.
+function describeHistoricalImages(history: readonly CoreMessage[]): string {
+  let number = 0;
+  const entries: string[] = [];
+  for (const message of history) {
+    if (message.role !== "user" || !Array.isArray(message.content)) continue;
+    const count = message.content.filter(
+      (part) => part.type === "image",
+    ).length;
+    if (!count) continue;
+    const start = number + 1;
+    number += count;
+    const caption = message.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join(" ")
+      .trim();
+    const label = count === 1 ? `Image ${start}` : `Images ${start}–${number}`;
+    entries.push(
+      `${label}: ${boundText(withoutImageData(caption), 160) || "(no caption)"}`,
+    );
+  }
+  if (!entries.length) return "";
+  return `\nEarlier images in order (user captions):\n${boundText(entries.join("\n"), 900)}`;
+}
+
+function withoutImageData(text: string): string {
+  return text.replace(
+    /data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+/gi,
+    "[image data omitted]",
   );
 }
 

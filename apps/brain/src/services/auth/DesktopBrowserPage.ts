@@ -89,7 +89,11 @@ export function renderPage(title: string, content: string, status: number, heade
 }
 
 export function renderDesktopComplete(): Response {
-  return renderPage("Desktop sign-in complete", "<p>You can close this tab and return to LegionCode.</p>", 200);
+  return renderPage(
+    "Desktop sign-in complete",
+    '<p>You can close this tab and return to LegionCode.</p><a href="legioncode://open" rel="noreferrer">Open LegionCode</a>',
+    200,
+  );
 }
 
 function destinationForm(frontendUrl: string, apiOrigin: string, account?: {

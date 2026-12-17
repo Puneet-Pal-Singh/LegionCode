@@ -31,8 +31,8 @@ type DiffAction = {
 
 export function DesktopChangesToolbar({
   scope, comparison, checkoutBranch, counts, layout, onLayout, treeOpen, onToggleTree, onRefresh,
-  wordWrap, onToggleWrap, collapsed, canToggleDiff, onToggleDiff, ignoreWhitespace, onToggleWhitespace,
-  hideTests, onToggleTests, onFind, findOpen, canFind,
+  wordWrap, onToggleWrap, collapsed, hasVisibleFiles, onToggleDiff, ignoreWhitespace, onToggleWhitespace,
+  hideTests, onToggleTests, onFind, findOpen,
 }: {
   scope: DesktopReviewScopeControls;
   comparison?: DesktopComparisonControls;
@@ -46,7 +46,7 @@ export function DesktopChangesToolbar({
   wordWrap: boolean;
   onToggleWrap: () => void;
   collapsed: boolean;
-  canToggleDiff: boolean;
+  hasVisibleFiles: boolean;
   onToggleDiff: () => void;
   ignoreWhitespace: boolean;
   onToggleWhitespace: () => void;
@@ -54,7 +54,6 @@ export function DesktopChangesToolbar({
   onToggleTests: () => void;
   onFind: () => void;
   findOpen: boolean;
-  canFind: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
@@ -67,9 +66,9 @@ export function DesktopChangesToolbar({
     label: collapsed ? "Expand diff" : "Collapse diff",
     Icon: collapsed ? ChevronsUpDown : ChevronsDownUp,
     action: onToggleDiff,
-    disabled: !canToggleDiff,
+    disabled: !hasVisibleFiles,
   };
-  const find: DiffAction = { label: "Find in diff", Icon: Search, action: onFind, pressed: findOpen, disabled: !canFind };
+  const find: DiffAction = { label: "Find in diff", Icon: Search, action: onFind, pressed: findOpen, disabled: !hasVisibleFiles };
   const toggles: DiffAction[] = [
     find,
     { label: "Word wrap", Icon: WrapText, pressed: wordWrap, action: onToggleWrap },
@@ -139,13 +138,15 @@ export function DesktopChangesToolbar({
             aria-pressed={layout === "split"} onClick={() => onLayout("split")}><SquareSplitHorizontal size={15} /></button>
         </div>
         <div className="desktop-changes-inline">{quickActions(toggles)}</div>
-        <button type="button" className="desktop-sidebar-tab-action desktop-changes-tree-toggle"
-          aria-label="Changed files" title={treeOpen ? "Hide changed files tree" : "Show changed files tree"} aria-pressed={treeOpen} onClick={onToggleTree}>
-          <span className="desktop-changes-tree-icon" aria-hidden="true">
-            <Folders size={17} />
-            <GitBranch className="desktop-changes-tree-badge" size={11} strokeWidth={2.5} />
-          </span>
-        </button>
+        {hasVisibleFiles && (
+          <button type="button" className="desktop-sidebar-tab-action desktop-changes-tree-toggle"
+            aria-label="Changed files" title={treeOpen ? "Hide changed files tree" : "Show changed files tree"} aria-pressed={treeOpen} onClick={onToggleTree}>
+            <span className="desktop-changes-tree-icon" aria-hidden="true">
+              <Folders size={17} />
+              <GitBranch className="desktop-changes-tree-badge" size={11} strokeWidth={2.5} />
+            </span>
+          </button>
+        )}
       </div>
     </div>
   );

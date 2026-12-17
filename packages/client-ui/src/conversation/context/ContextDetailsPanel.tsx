@@ -146,6 +146,12 @@ export function ContextDetailsPanel({
             </span>
           ))}
         </div>
+        {budget.attachmentTokens ? (
+          <p className="mt-3 text-zinc-400">
+            Images account for about {formatTokenCount(budget.attachmentTokens)} input tokens.
+            {" "}Compaction summarizes earlier text and keeps the images.
+          </p>
+        ) : null}
       </section>
 
       <p className="mt-8 border-t border-zinc-800 pt-5 text-zinc-500">

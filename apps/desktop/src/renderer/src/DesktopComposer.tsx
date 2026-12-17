@@ -1,3 +1,4 @@
+import { resolveImageInputSupport } from "@repo/shared-types";
 import { ComposerCommandDialog, type ComposerPanel } from "./ComposerCommandDialog";
 import { loadMcpTools, DesktopMcpPicker, McpDraftChips, validateAttachments } from "./DesktopMcpPicker";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
@@ -56,7 +57,7 @@ export interface DesktopComposerProps {
   layout?: "hero" | "docked";
   isHidden?: boolean;
   showNativeRoute?: boolean;
-  recoveredPrompt?: { clientRequestId: string; prompt: string } | null;
+  recoveredPrompt?: { clientRequestId: string; prompt: string; imageIds: readonly string[] } | null;
   viewActive?: boolean;
   submissionUnavailableReason?: string;
   onSubmit?: (
@@ -67,6 +68,7 @@ export interface DesktopComposerProps {
     >,
     images?: LocalTurnStartParams["images"],
     delivery?: ComposerDelivery,
+    draftImageIds?: readonly string[],
   ) => Promise<boolean>;
   canFollowUp?: boolean;
   onStop?: () => Promise<void>;
@@ -140,6 +142,7 @@ function ThreadComposer({
   const scopeReady = Boolean(client && providerReady && workspaceId && grantedAt && threadId);
   const updateDraft = draft.update;
   const outstanding = useRef<{ sent: string; raw: string; annotationIds: string[] } | null>(null);
+  const removeImage = imageDraft?.remove;
   const recoveredId = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!recoveredPrompt || recoveredId.current === recoveredPrompt.clientRequestId) return;
@@ -158,7 +161,8 @@ function ThreadComposer({
       };
     });
     if (sent?.annotationIds.length) browserDraft?.remove(sent.annotationIds);
-  }, [recoveredPrompt, updateDraft, browserDraft]);
+    for (const id of recoveredPrompt.imageIds) removeImage?.(id);
+  }, [recoveredPrompt, updateDraft, browserDraft, removeImage]);
   const initialMode = initialConfiguration?.mode ?? (configurationOptions
     ? configurationOptions.modes.includes("build") ? "build" : "plan"
     : undefined);
@@ -235,17 +239,19 @@ function ThreadComposer({
   const showReasoningPicker = Boolean(reasoningKey && reasoningEfforts.length &&
     (!pendingEffort || reasoningEfforts.includes(pendingEffort)));
   const reviewHandoff = useRef<() => void>(null);
-  const attachmentsAvailable = Boolean(
-    scopeReady &&
-    configurationOptions?.attachments &&
-    selectedModel?.capabilities?.supportsVision === true,
-  );
-  const attachmentsUnavailableReason = !scopeReady
-    ? "Choose or restore a workspace and create a task before adding images."
-    : !configurationOptions?.attachments
-    ? "Image attachments are unavailable in the current Desktop runtime."
-    : "Select a model that supports images to send these attachments.";
   const localChoice = draft.value.harnessChoice;
+  const vision = resolveImageInputSupport(selectedModel);
+  // A welcome draft moves to the newly created task. Only delivery requires a route.
+  const attachmentsAvailable = !localChoice && (!threadId || Boolean(
+    showNativeRoute && scopeReady && configurationOptions?.attachments && vision === true,
+  ));
+  const attachmentsUnavailableReason = localChoice || !showNativeRoute
+    ? "Switch to LegionCode to send images."
+    : !scopeReady || !configurationOptions?.attachments
+      ? "Image attachments are unavailable in this workspace."
+      : vision === false
+        ? "Choose a model that accepts images or remove the attachments."
+        : "Choose a model with confirmed image support.";
   const [pickingTools, setPickingTools] = useState<"tools" | "content" | "web" | false>(false);
   const [modelRequest, requestModel] = useState(0);
   const [panel, setPanel] = useState<ComposerPanel>();
@@ -369,6 +375,7 @@ function ThreadComposer({
         expectedSelection,
         images,
         delivery,
+        attachments?.imageAttachments.map((item) => item.id),
       );
       if (accepted) {
         outstanding.current = null;

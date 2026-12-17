@@ -1,34 +1,27 @@
-import { clampRightSidebarWidth, WorkspaceSummaryLayout } from "@legioncode/client-ui";
+import { WorkspaceSummaryLayout } from "@legioncode/client-ui";
 import {
   useRef,
   useEffect,
   useState,
   useMemo,
   useCallback,
-  type Dispatch,
-  type SetStateAction,
 } from "react";
 import { type ProductMode, type RunMode } from "@repo/shared-types";
-import { motion } from "framer-motion";
 import { FileExplorerHandle } from "../FileExplorer";
 import { ChatInterface } from "../chat/ChatInterface";
 import { RunContextProvider } from "../../hooks/useRunContext";
 import type { UseChatResult } from "../../hooks/useChat";
 import { buildChatAppendMessage } from "../../hooks/useChatCore";
-import { cn } from "@legioncode/client-ui";
 import { useGitStatus } from "../../hooks/useGitStatus";
-import { Resizer } from "../ui/Resizer";
 import { useWorkspaceState } from "./workspace/useWorkspaceState";
 import { useGitHubTree } from "./workspace/useGitHubTree";
 import { useFileLoader } from "./workspace/useFileLoader";
 import { useStatusSync } from "./workspace/useStatusSync";
-import { useSidebarOrchestration } from "./workspace/useSidebarOrchestration";
-import { SidebarHeader } from "./workspace/SidebarHeader";
-import { SidebarContent } from "./workspace/SidebarContent";
-import { TabType, type SelectedFile } from "./workspace/useWorkspaceState";
+import { SidebarContent, type WebPanelHost } from "./workspace/SidebarContent";
+import type { SelectedFile } from "./workspace/useWorkspaceState";
 import { GitReviewProvider } from "../git/GitReviewContext";
 import { GitReviewDialog } from "../git/GitReviewDialog";
-import { WorkspaceFilesTree } from "./workspace/SidebarTreeOverlay";
+import { WorkspaceFilesTree } from "./workspace/WorkspaceFilesTree";
 import { GitCommitDialog } from "../git/GitCommitDialog";
 import type { SessionStatus } from "../../types/session";
 import type { SessionPersistenceStatus } from "../../lib/session-persistence";
@@ -78,14 +71,10 @@ interface WorkspaceProps {
     workspaceId: string;
     audits: readonly HookSettingsAuditReadModel[];
   }) => void;
-  isRightSidebarOpen?: boolean;
-  setIsRightSidebarOpen?: (open: boolean) => void;
-  rightSidebarWidth?: number;
-  setRightSidebarWidth?: Dispatch<SetStateAction<number>>;
-  reviewSidebarFocusRequest?: number;
+  panel: WebPanelHost;
+  setIsRightSidebarOpen: (open: boolean) => void;
   isGitReviewOpen?: boolean;
   onGitReviewOpenChange?: (open: boolean) => void;
-  onTabChange?: (tab: TabType) => void;
   summaryActionRequest?: { id: number; action: "changes" | "commit" | "sources" } | null;
   savedSources?: SavedChatSourcesProjection;
   onOpenRepositoryPicker?: () => void;
@@ -115,14 +104,10 @@ export function Workspace({
   onInitialPromptRetry,
   onInitialPromptHandled,
   onHookSettingsContextChange,
-  isRightSidebarOpen = false,
+  panel,
   setIsRightSidebarOpen,
-  rightSidebarWidth,
-  setRightSidebarWidth,
-  reviewSidebarFocusRequest = 0,
   isGitReviewOpen = false,
   onGitReviewOpenChange,
-  onTabChange,
   summaryActionRequest,
   savedSources,
   onOpenRepositoryPicker,
@@ -130,7 +115,7 @@ export function Workspace({
   const isSessionPersisted = isSessionPersistenceReady(
     sessionPersistenceStatus,
   );
-  const { isCompact, isMobile } = useWorkspaceViewport();
+  const { isCompact } = useWorkspaceViewport();
   const explorerRef = useRef<FileExplorerHandle>(null);
   const sandboxId = sessionId;
   const [dismissedCommitRequestId, setDismissedCommitRequestId] = useState<
@@ -142,66 +127,18 @@ export function Workspace({
   const [isConversationSurfaceReady, setIsConversationSurfaceReady] =
     useState(false);
 
-  // Custom Hooks
+  const sidebar = useWorkspaceState();
   const {
-    activeTab,
-    setActiveTab,
-    sidebarWidth: internalSidebarWidth,
-    setSidebarWidth: setInternalSidebarWidth,
-    isResizing,
-    setIsResizing,
-    contentTabs,
-    activeContentTabId,
-    selectedFile,
-    selectedDiff,
-    selectedContext,
-    selectedSources,
-    openFileTab,
-    openFilesTab,
-    openSourcesTab,
-    openContextTab,
-    selectContentTab,
-    closeContentTab,
-    isViewingContent,
-    setIsViewingContent,
-    isLoadingContent,
-    setIsLoadingContent,
-    contentError,
-    setContentError,
-  } = useWorkspaceState();
-  const sidebarWidth = rightSidebarWidth ?? internalSidebarWidth;
-  const renderedSidebarWidth = isMobile
-    ? "100vw"
-    : isCompact
-      ? "min(560px, 86vw)"
-      : sidebarWidth;
-  const setSidebarWidth = setRightSidebarWidth ?? setInternalSidebarWidth;
+    openChanges, openFileTab, openSourcesTab, openContextTab, setIsLoadingContent, setContentError,
+  } = sidebar;
+  const reviewing = panel.visible && sidebar.activeId === "changes";
 
   useEffect(() => {
-    if (!summaryActionRequest) return;
-    if (summaryActionRequest.action === "commit") {
-      return;
-    }
-    setIsRightSidebarOpen?.(true);
-    if (summaryActionRequest.action === "sources") {
-      setIsViewingContent(true);
-      setActiveTab("review");
-      openSourcesTab();
-      return;
-    }
-    setIsViewingContent(false);
-    setActiveTab("changes");
-  }, [
-    summaryActionRequest,
-    setActiveTab,
-    setIsRightSidebarOpen,
-    setIsViewingContent,
-    openSourcesTab,
-  ]);
-
-  useEffect(() => {
-    onTabChange?.(activeTab);
-  }, [activeTab, onTabChange]);
+    if (!summaryActionRequest || summaryActionRequest.action === "commit") return;
+    setIsRightSidebarOpen(true);
+    if (summaryActionRequest.action === "sources") openSourcesTab();
+    else openChanges();
+  }, [summaryActionRequest, setIsRightSidebarOpen, openSourcesTab, openChanges]);
 
   const {
     repoTree,
@@ -489,9 +426,7 @@ export function Workspace({
     isRunLoading,
     canStopRun,
   } = runUiState;
-  const explicitReviewOpen =
-    isGitReviewOpen ||
-    (isRightSidebarOpen && (activeTab === "review" || activeTab === "changes"));
+  const explicitReviewOpen = isGitReviewOpen || reviewing;
   const liveGitReviewEnabled =
     explicitReviewOpen &&
     isEffectiveCanonicalRunActive &&
@@ -535,26 +470,10 @@ export function Workspace({
   const handleOpenFileTab = useCallback(
     (file: SelectedFile) => {
       openFileTab(file);
-      setActiveTab("review");
-      setIsRightSidebarOpen?.(true);
+      setIsRightSidebarOpen(true);
     },
-    [openFileTab, setActiveTab, setIsRightSidebarOpen],
+    [openFileTab, setIsRightSidebarOpen],
   );
-  const toggleChangesPanel = useCallback(() => {
-    setIsViewingContent(false);
-    setActiveTab((current) => (current === "changes" ? "review" : "changes"));
-  }, [setActiveTab, setIsViewingContent]);
-  const toggleFilesPanel = useCallback(() => {
-    if (activeTab === "files") {
-      setActiveTab("review");
-      return;
-    }
-    if (!isViewingContent) {
-      openFilesTab();
-    }
-    setActiveTab("files");
-  }, [activeTab, isViewingContent, openFilesTab, setActiveTab]);
-
   const { handleFileClick, handleGitHubFileSelect, restoreLastViewedFile, rememberSavedPreview } = useFileLoader({
     sessionId,
     runId: activeRunId,
@@ -576,36 +495,33 @@ export function Workspace({
     refetchGitStatus,
     onSessionStatusChange,
   });
-  const { handleSidebarDiffSelected } = useSidebarOrchestration({
-    activeRunId,
-    canonicalRunStatus,
-    isHydrating,
-    isViewingContent,
-    activeContentTabId,
-    selectedFile,
-    selectedDiff,
-    restoreLastViewedFile,
-    explorerRef,
-    setIsViewingContent,
-    setActiveTab,
-    setIsRightSidebarOpen,
-    reviewSidebarFocusRequest,
-  });
+  useEffect(() => {
+    explorerRef.current?.refresh();
+  }, [activeRunId, canonicalRunStatus]);
+
+  const initialTab = useRef(sidebar.activeId);
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || isHydrating || !panel.visible) return;
+    restored.current = true;
+    if (!summaryActionRequest && sidebar.activeId === initialTab.current &&
+        localStorage.getItem("legioncode_is_viewing_content") === "true") {
+      restoreLastViewedFile();
+    }
+  }, [isHydrating, panel.visible, restoreLastViewedFile, sidebar.activeId, summaryActionRequest]);
 
   return (
     <RunContextProvider runId={activeRunId} sessionId={sessionId}>
       <GitReviewProvider
         key={`${sessionId}:${activeRunId}`}
         isReviewOpen={isGitReviewOpen}
-        isReviewActive={
-          isGitReviewOpen || activeTab === "review" || activeTab === "changes"
-        }
+        isReviewActive={explicitReviewOpen}
         isReviewDataEnabled={liveGitReviewEnabled}
         onReviewOpenChange={onGitReviewOpenChange ?? (() => undefined)}
         isGitWorkspaceRecovering={false}
         artifactIdentity={conversationScope}
         hostedSavedReviewKey={hostedSavedReviewKey}
-        isSavedReviewSidebarVisible={isRightSidebarOpen && (activeTab === "review" || activeTab === "changes")}
+        isSavedReviewSidebarVisible={reviewing}
         canonicalTurnReview={
           completedTurnReview.turnId
             ? {
@@ -619,7 +535,7 @@ export function Workspace({
       >
         <div className="ui-center-surface flex min-h-0 flex-1 overflow-hidden relative">
           {/* Measure only the chat area after the real review pane takes its space. */}
-          <WorkspaceSummaryLayout allowInline={!isCompact || !isRightSidebarOpen}>
+          <WorkspaceSummaryLayout allowInline={!isCompact || !panel.visible}>
           <main className="ui-center-surface relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
             {initialPromptSubmission &&
             initialPromptSubmission.status === "failed" ? (
@@ -696,9 +612,8 @@ export function Workspace({
                 });
               }}
               onReviewOpen={() => {
-                setIsViewingContent(false);
-                setActiveTab("review");
-                setIsRightSidebarOpen?.(true);
+                openChanges();
+                setIsRightSidebarOpen(true);
               }}
               onContextOpen={(budget, usage) => {
                 openContextTab(budget, usage, {
@@ -713,112 +628,32 @@ export function Workspace({
                   createdAt: sessionCreatedAt ?? "",
                   updatedAt: sessionUpdatedAt ?? "",
                 });
-                setIsRightSidebarOpen?.(true);
-                setActiveTab("review");
+                setIsRightSidebarOpen(true);
               }}
             />
           </main>
           </WorkspaceSummaryLayout>
 
-          {isConversationSurfaceReady && isRightSidebarOpen ? (
-            <SidebarHeader
-              sidebarWidth={renderedSidebarWidth}
-              isViewingContent={isViewingContent}
-              contentTabs={contentTabs}
-              activeContentTabId={activeContentTabId}
-              onSelectReview={() => {
-                setIsViewingContent(false);
-                setActiveTab("review");
-              }}
-              onSelectContent={(id) => {
-                selectContentTab(id);
-                setActiveTab("review");
-              }}
-              onCloseReview={() => setIsRightSidebarOpen?.(false)}
-              onCloseContent={closeContentTab}
-              onOpenFiles={toggleFilesPanel}
-              onOpenChanges={toggleChangesPanel}
-              onExpand={() => {
-                setIsRightSidebarOpen?.(true);
-                onGitReviewOpenChange?.(true);
-              }}
-              onCloseSidebar={() => setIsRightSidebarOpen?.(false)}
-              position={isMobile ? "inline" : "fixed"}
-            />
-          ) : null}
-
-          {/* Combined Sidebar */}
-          <motion.aside
-            initial={false}
-            animate={{ width: isRightSidebarOpen ? renderedSidebarWidth : 0 }}
-            transition={
-              isResizing
-                ? { duration: 0 }
-                : { duration: 0.15, ease: [0.23, 1, 0.32, 1] }
-            }
-            className={cn(
-              "relative flex shrink-0 flex-col overflow-hidden border-l border-zinc-800 bg-black",
-              "max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-50 max-[1100px]:shadow-[-24px_0_60px_rgba(0,0,0,0.55)]",
-              isMobile && "border-l-0",
-              !isRightSidebarOpen && "border-transparent",
-            )}
-          >
-            {isConversationSurfaceReady && isRightSidebarOpen && (
-              <Resizer
-                side="right"
-                onResizeStart={() => setIsResizing(true)}
-                onResizeEnd={() => setIsResizing(false)}
-                onResize={(delta) =>
-                  setSidebarWidth((prev) =>
-                    clampRightSidebarWidth(prev + delta),
-                  )
-                }
-              />
-            )}
-
-            <div
-              className="flex flex-1 flex-col min-w-0"
-              style={{ width: renderedSidebarWidth }}
-            >
-              <SidebarContent
-                isViewingContent={isViewingContent}
-                activeTab={activeTab}
-                isLoadingContent={isLoadingContent}
-                contentError={contentError}
-                selectedFile={selectedFile}
-                selectedDiff={selectedDiff}
-                selectedContext={selectedContext}
-                selectedSources={selectedSources !== null}
-                savedSources={savedSources ?? { images: [], status: "ready", error: null }}
-                repo={repo}
-                isGitHubLoaded={isGitHubLoaded}
-                repoTree={repoTree}
-                isLoadingTree={!!isLoadingTree}
-                repoTreeError={repoTreeError}
-                retryRepoTree={retryRepoTree}
-                branch={branch}
-                handleGitHubFileSelect={handleGitHubFileSelect}
-                handleFileClick={handleFileClick}
-                onDiffSelected={handleSidebarDiffSelected}
-                explorerRef={explorerRef}
-                sandboxId={sandboxId}
-                runId={activeRunId}
-                checkoutTurn={conversationScope ?? undefined}
-                onOpenFiles={toggleFilesPanel}
-                onCloseTree={() => setActiveTab("review")}
-                onToggleChanges={toggleChangesPanel}
-              />
-            </div>
-          </motion.aside>
+          <SidebarContent
+            host={panel}
+            state={sidebar}
+            savedSources={savedSources}
+            files={{
+              repo, isGitHubLoaded, repoTree, isLoadingTree: Boolean(isLoadingTree), repoTreeError,
+              retryRepoTree, branch, explorerRef, sandboxId, runId: activeRunId,
+              checkoutTurn: conversationScope ?? undefined,
+              onGitHubFileSelect: handleGitHubFileSelect, onLocalFileSelect: handleFileClick,
+            }}
+          />
           {isConversationSurfaceReady ? (
             <GitReviewDialog
               key={`${activeRunId}:${isGitReviewOpen ? "open" : "closed"}`}
-              contentTabs={contentTabs}
-              isLoadingContent={isLoadingContent}
-              contentError={contentError}
-              onSelectContent={selectContentTab}
-              onCloseContent={closeContentTab}
-              onOpenFilesTab={openFilesTab}
+              contentTabs={sidebar.contentTabs}
+              isLoadingContent={sidebar.isLoadingContent}
+              contentError={sidebar.contentError}
+              onSelectContent={sidebar.selectTab}
+              onCloseContent={sidebar.closeTab}
+              onOpenFilesTab={sidebar.openFilesTab}
               renderFilesRail={(onFileOpened) => (
                 <WorkspaceFilesTree
                   repo={repo}
@@ -843,14 +678,6 @@ export function Workspace({
                 />
               )}
             />
-          ) : null}
-          {!isConversationSurfaceReady ? (
-            <div className="absolute inset-0 z-[110] flex items-center justify-center bg-black">
-              <div
-                aria-hidden="true"
-                className="h-5 w-5 animate-spin rounded-full border-2 border-zinc-800 border-t-zinc-300"
-              />
-            </div>
           ) : null}
           <GitCommitDialog
             isOpen={isGitCommitOpen}

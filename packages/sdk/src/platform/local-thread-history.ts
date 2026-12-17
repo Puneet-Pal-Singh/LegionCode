@@ -19,6 +19,7 @@ import {
   appServerJsonByteLength,
 } from "@repo/platform-protocol";
 import { z } from "zod";
+import { isParsedHistoryReader, type AppServerClient } from "./app-server-client.js";
 
 const MessageIdentitySchema = z.object({
   threadId: ThreadIdSchema,
@@ -46,11 +47,13 @@ export interface LocalThreadHistoryReadOptions {
  * retain; this iterator never concatenates messages or drains ahead of demand.
  * Aborting a read fences its result, not the underlying execution resource. */
 export async function* iterateLocalThreadHistory(
-  readPage: (params: LocalThreadHistoryParams, signal?: AbortSignal) => Promise<LocalThreadHistoryResult>,
+  source: AppServerClient["getThreadHistoryPage"] | Pick<AppServerClient, "getThreadHistoryPage">,
   input: LocalThreadHistoryParams,
   options: LocalThreadHistoryReadOptions = {},
 ): AsyncGenerator<LocalThreadHistoryResult, void, void> {
   let params = LocalThreadHistoryParamsSchema.parse(input);
+  const readPage = typeof source === "function" ? source : source.getThreadHistoryPage;
+  const parsedByClient = isParsedHistoryReader(readPage);
   const maxPages = z.number().int().min(1).max(1_000).parse(options.maxPages ?? 1_000);
   const attempts = new Map<string, string>();
   const seenCursors = new Set<string>();
@@ -62,8 +65,10 @@ export async function* iterateLocalThreadHistory(
     const requested = params.messagesContinuation;
     const direction = requested?.direction ?? (params.latest ? "backward" : "forward");
     if (requested?.cursor !== null && requested?.cursor !== undefined) seenCursors.add(requested.cursor);
-    const page = LocalThreadHistoryResultSchema.parse(await readPage(LocalThreadHistoryParamsSchema.parse(params), options.signal));
+    const request = parsedByClient ? params : LocalThreadHistoryParamsSchema.parse(params);
+    const result = await readPage.call(typeof source === "function" ? undefined : source, request, options.signal);
     assertNotAborted(options.signal);
+    const page = parsedByClient ? result : LocalThreadHistoryResultSchema.parse(result);
     if (requested && (page.admissions.length || page.nextCursor !== null || page.hasEarlier !== undefined)) {
       throw new Error("Local message continuation changed its admission page");
     }
@@ -92,13 +97,14 @@ export async function* iterateLocalThreadHistory(
       }
       const bodyCursors = new Set<string>();
       const bodyIds = new Set<string>();
+      const selectedTurns = new Set<string>(window.turnIds);
       for (const message of page.messages) {
         const metadata = MessageMetadataSchema.parse(message.data?.metadata);
         const identity = metadata.canonicalIdentity;
         const cursor = metadata.eventCursor;
         ItemIdSchema.parse(message.id);
         if (message.role !== "user" || identity.threadId !== params.threadId ||
-            !window.turnIds.includes(identity.turnId) ||
+            !selectedTurns.has(identity.turnId) ||
             (attempts.has(identity.turnId) && attempts.get(identity.turnId) !== identity.runAttemptId) ||
             bodyCursors.has(cursor) || bodyIds.has(message.id) || cursor === requested?.cursor) {
           throw new Error("Local history message scope or cursor changed");

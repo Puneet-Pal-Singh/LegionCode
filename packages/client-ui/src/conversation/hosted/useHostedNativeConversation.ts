@@ -1,3 +1,4 @@
+import { beginReplyTiming } from "../firstReplyTiming.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildConversationTurns,
@@ -113,9 +114,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   // Only the canonical history reader can confirm a durable source message.
   // Optimistic rows below may already carry reserved identity and are not receipts.
   const canonicalMessages: readonly Message[] = history.messages;
+  const displayed = history.preview ?? history.messages;
   const messages = useMemo(() => {
     const draft = visibleDelivery?.optimisticDraft;
-    if (!draft || history.messages.some((message) => message.id === draft.id)) return history.messages;
+    if (!draft || displayed.some((message) => message.id === draft.id)) return displayed;
     const appendMessage = buildChatAppendMessage(draft.prompt, [...draft.imageAttachments ?? []]);
     const message: Message = { id: draft.id, role: appendMessage.role, content: appendMessage.content as Message["content"] };
     const reserved = visibleDelivery?.optimisticScope;
@@ -125,9 +127,12 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         workspaceId: reserved.workspaceId, threadId: reserved.threadId, turnId: reserved.turnId, runAttemptId: reserved.runAttemptId,
       } } : {}),
     };
-    return [...history.messages, Object.keys(metadata).length > 0 ? Object.assign(message, { data: { metadata } }) : message];
-  }, [history.messages, visibleDelivery?.optimisticDraft, visibleDelivery?.optimisticScope]);
-  const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages]);
+    return [...displayed, Object.keys(metadata).length > 0 ? Object.assign(message, { data: { metadata } }) : message];
+  }, [displayed, visibleDelivery?.optimisticDraft, visibleDelivery?.optimisticScope]);
+  const conversationTurns = useMemo(
+    () => messages === canonicalMessages && history.turns ? history.turns : buildConversationTurns(messages),
+    [messages, canonicalMessages, history.turns],
+  );
   const active = (captured: Owner | null): captured is Owner => Boolean(
     captured && owner.current === captured && !captured.controller.signal.aborted &&
     current.current === captured.identity && captured.identity.enabled,
@@ -167,6 +172,13 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (!activeProjection?.terminal) return;
     if (observedTerminal.current?.identity === identity && observedTerminal.current.eventId === activeProjection.terminal.eventId) return;
     observedTerminal.current = { identity, eventId: activeProjection.terminal.eventId };
+    // The transcript was read after this turn had already finished. A live
+    // completion or a different attempt still needs a fresh saved transcript.
+    if (!visibleDelivery && history.historyReady && history.scope &&
+        identity.terminalTurnIdAtOpen === activeProjection.turnId &&
+        history.scope.turnId === activeProjection.turnId &&
+        activeProjection.runtimeAttempt?.threadId === history.scope.threadId &&
+        activeProjection.runtimeAttempt.runAttemptId === history.scope.runAttemptId) return;
     const captured = owner.current;
     if (active(captured)) updateDelivery(captured, { stopping: false });
     stopCommand.current = null;
@@ -206,6 +218,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     }
     assertMutationAllowed(identity, recoveryObserver.selectedScope);
     // Capture caller-owned data before any await. A retry cannot replace this snapshot.
+    const recordTurn = beginReplyTiming("desktop-hosted", draft.id);
     const frozenDraft = captureHostedNativeDraft(draft);
     const fingerprint = JSON.stringify([identity.submissionKey, frozenDraft]);
     if (pendingDraft && (visibleDelivery?.fingerprint !== fingerprint || pendingDraft.id !== draft.id)) {
@@ -218,7 +231,11 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (missingRunningScope && !retrying) return { status: "inactive" };
     if (!retrying && scope && !activeProjection?.terminal) return { status: "inactive" };
     const intentKey = `explicit:${identity.submissionKey}:${draft.id}`;
-    const isInvocationActive = () => active(captured);
+    const submissionSignal = captured.controller.signal;
+    const isInvocationActive = () => active(captured) || Boolean(
+      submissionSignal.aborted && owner.current === null && current.current === identity &&
+      options.canFinishSubmission?.(identity.sessionId, frozenDraft.id),
+    );
     const stopExact = async (selected: ConversationScope) => {
       assertMutationAllowed(identity, selected);
       if (active(captured) && stopCommand.current) return stopCommand.current;
@@ -251,9 +268,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         return reservedScope;
       },
       onReserved: (reserved) => {
-        if (!active(captured)) return false;
+        if (!isInvocationActive()) return false;
         assertMutationAllowed(identity, reserved);
         hostedConversationScope(identity, reserved, context);
+        recordTurn(reserved.turnId);
         recoveryObserver.selectReservedScope(reserved);
         updateDelivery(captured, { scope: reserved, optimisticScope: reserved });
         return true;
@@ -263,6 +281,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         const request = ChatRequestBodySchema.parse(hostedNativeRequest(frozenDraft, reserved, context));
         await dispatchHostedConversationSubmission({
           client: hostedSubmissionClient(client, () => {
+            if (!isInvocationActive()) throw new Error("The original hosted task is no longer available.");
             assertMutationAllowed(identity, reserved);
             if (!sameConversationScope(recoveryObserver.selectedScope, reserved))
               throw new Error("The hosted task changed before command dispatch.");

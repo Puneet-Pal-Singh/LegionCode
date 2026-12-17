@@ -1253,6 +1253,17 @@ export class ProviderStore {
     return this.resolveForChat();
   }
 
+  /** Warm only the active picker. A speculative lookup must never cancel
+   * a different selection's explicit resolve on the shared transport. */
+  async prepareForChat(runId: string, sessionId: string): Promise<void> {
+    if (this.activeRunId !== runId || this.activeSessionId !== sessionId ||
+        this.getExplicitSelectionUnavailableReason()) return;
+    for (const key of this.inflight.keys()) {
+      if (key.startsWith("resolve:")) return;
+    }
+    await this.resolveForChat();
+  }
+
   /**
    * Resolve provider configuration for chat
    *

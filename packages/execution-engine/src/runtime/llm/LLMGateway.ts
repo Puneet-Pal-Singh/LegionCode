@@ -26,7 +26,7 @@ import {
 import { normalizeProviderTextResponse } from "./ProviderTextResponse.js";
 import { describeLLMFailure } from "./LLMFailureDiagnostic.js";
 
-import { estimateRequest, reconcileUsage } from "./RequestAccounting.js";
+import { estimateInputUsage, estimateRequest, reconcileUsage } from "./RequestAccounting.js";
 
 const DEFAULT_COMPLETION_TOKENS = 500;
 const DEFAULT_TEXT_TIMEOUT_MS = 20_000;
@@ -425,14 +425,15 @@ export class LLMGateway implements ILLMGateway {
     const provider = req.providerId ?? this.deps.aiService.getProvider();
     const model = req.model ?? this.deps.aiService.getDefaultModel();
     const requestEstimate = estimateRequest({ ...req, providerId: provider, model });
+    const promptTokens = estimateInputUsage(requestEstimate);
     return {
       provider,
       model,
       requestEstimate,
       measurementSource: "estimate",
-      promptTokens: requestEstimate.inputTokens,
+      promptTokens,
       completionTokens: DEFAULT_COMPLETION_TOKENS,
-      totalTokens: requestEstimate.inputTokens + DEFAULT_COMPLETION_TOKENS,
+      totalTokens: promptTokens + DEFAULT_COMPLETION_TOKENS,
     } satisfies LLMUsage;
   }
 

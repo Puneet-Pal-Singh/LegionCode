@@ -4,12 +4,13 @@ import {
   ChatErrorNotice,
   ChatInputBar,
   captureHostedNativeDraft,
+  startHostedReplyTiming,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
   type ChatSubmitAttachments,
   type HostedNativeDraft,
 } from "@legioncode/client-ui";
-import { PRODUCT_MODES, RunModeSchema, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
+import { PRODUCT_MODES, RunModeSchema, resolveImageInputSupport, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
 import { DesktopHostedModelPicker } from "./DesktopHostedModelPicker";
 import type { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSettings";
 
@@ -53,6 +54,7 @@ export function DesktopHostedComposer({
   unavailableReason, onSubmit, onFollowUpSubmit,
 }: DesktopHostedComposerProps) {
   const preferences = useComposerPreferences();
+  const [openRequest, requestModel] = useState(0);
   const inputDomId = useId();
   const lifetime = useRef(0);
   const submitting = useRef<symbol | null>(null);
@@ -71,6 +73,10 @@ export function DesktopHostedComposer({
   }, [scopeKey, active, isHidden]);
   const hidden = !active || isHidden;
   const locked = configurationLocked || busy || preparing;
+  const selection = controls.selection;
+  const selectedModel = selection && controls.picker.pages[selection.providerId]?.models
+    .find((model) => model.id === selection.modelId);
+  const acceptsImages = resolveImageInputSupport(selectedModel ?? undefined) === true;
   const reasoning = controls.reasoning;
   const selectedEffort = reasoning && draft.reasoningEffort && draft.reasoningBinding === reasoning.key &&
     reasoning.efforts.includes(draft.reasoningEffort) ? draft.reasoningEffort : undefined;
@@ -86,12 +92,13 @@ export function DesktopHostedComposer({
 
   const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer"): Promise<boolean> => {
     const annotations = browserDraft?.entries ?? [];
-    if (blocked || submitting.current || (!draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
+    if (blocked || submitting.current || (attachments?.imageAttachments.length && !acceptsImages) || (!draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
       (delivery ? !busy || !onFollowUpSubmit : busy)) return false;
     // Freeze the human's draft before any provider request can yield to editing or navigation.
     const captured = Object.freeze({ ...draft });
     const capturedImages = Object.freeze((attachments?.imageAttachments ?? []).map((image) => Object.freeze({ ...image })));
     const messageId = crypto.randomUUID();
+    if (!delivery) startHostedReplyTiming(messageId);
     const capturedLifetime = lifetime.current;
     const token = Symbol();
     submitting.current = token;
@@ -133,7 +140,12 @@ export function DesktopHostedComposer({
         : "Check the task status before retrying. Your existing draft has been kept."}
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
     <ChatInputBar
+      composerCommands={!locked && controls.provider.status === "ready" ? [
+        { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
+      ] : []}
       imageDraft={imageDraft}
+      attachmentsAvailable={!selection || acceptsImages}
+      attachmentsUnavailableReason="Choose a cloud model with confirmed image support or remove the attachments."
       draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
       reviewComments={browserDraft?.reviewComments}
       onRemoveReviewComment={(id) => browserDraft?.remove([id])}
@@ -161,6 +173,7 @@ export function DesktopHostedComposer({
       showSubmissionUnavailableNotice={false}
       renderModelPicker={hidden ? undefined : (onModelSwitchWarning) => (
         <DesktopHostedModelPicker
+          openRequest={openRequest}
           controls={{ ...controls, selectModel: async (providerId, modelId) => {
             const capturedLifetime = lifetime.current;
             const changed = controls.provider.selectedProviderId !== providerId || controls.provider.selectedModelId !== modelId;

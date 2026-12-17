@@ -1,3 +1,4 @@
+import { changesTab, createLauncherTab, openWorkspaceTool, closeWorkspaceTool } from "@legioncode/client-ui";
 import type { TerminalOpen, TerminalModel } from "../../shared/desktop-terminal";
 import type { HarnessKind } from "@repo/platform-protocol";
 import { useCallback, useState } from "react";
@@ -12,12 +13,9 @@ export type DesktopSidebarTab = { id: string; title: string } & (
   | { kind: "browser"; initialUrl?: string }
 );
 
-const newTab = (): DesktopSidebarTab => ({ id: crypto.randomUUID(), kind: "new", title: "New tab" });
-const changesTab: DesktopSidebarTab = { id: "changes", kind: "changes", title: "Changes" };
-
 export function useDesktopSidebarTabs(showChanges = false) {
   const [state, setState] = useState<{ tabs: DesktopSidebarTab[]; activeId: string; floatingId: string | null }>(() => {
-    const tab = showChanges ? changesTab : newTab();
+    const tab = showChanges ? changesTab : createLauncherTab();
     return { tabs: [tab], activeId: tab.id, floatingId: null };
   });
 
@@ -31,43 +29,21 @@ export function useDesktopSidebarTabs(showChanges = false) {
       ? { ...current, floatingId: id } : current);
   const hideFloatingBrowser = () => setState((current) => ({ ...current, floatingId: null }));
   const addTab = () => {
-    const tab = newTab();
+    const tab = createLauncherTab();
     setState((current) => ({ ...current, tabs: [...current.tabs, tab], activeId: tab.id }));
   };
   const closeTab = (id: string) => {
-    const replacement = newTab();
-    setState((current) => {
-      const index = current.tabs.findIndex((tab) => tab.id === id);
-      const tabs = current.tabs.filter((tab) => tab.id !== id);
-      if (!tabs.length) return { tabs: [replacement], activeId: replacement.id, floatingId: null };
-      return {
-        floatingId: current.floatingId === id ? null : current.floatingId,
-        tabs,
-        activeId: current.activeId === id
-          ? tabs[Math.min(index, tabs.length - 1)]!.id
-          : current.activeId,
-      };
-    });
+    const replacement = createLauncherTab();
+    setState((current) => ({
+      ...closeWorkspaceTool(current, id, replacement),
+      floatingId: current.floatingId === id ? null : current.floatingId,
+    }));
   };
   const openTool = useCallback((tool: DesktopSidebarTab) => {
-    setState((current) => {
-      const floatingId = tool.kind === "browser" ? null : current.floatingId;
-      if (current.tabs.some((tab) => tab.id === tool.id)) {
-        return {
-          floatingId,
-          tabs: current.tabs.filter((tab) => tab.id !== current.activeId || tab.kind !== "new"),
-          activeId: tool.id,
-        };
-      }
-      const fromLauncher = current.tabs.some((tab) => tab.id === current.activeId && tab.kind === "new");
-      return {
-        floatingId,
-        tabs: fromLauncher
-          ? current.tabs.map((tab) => tab.id === current.activeId ? tool : tab)
-          : [...current.tabs, tool],
-        activeId: tool.id,
-      };
-    });
+    setState((current) => ({
+      ...openWorkspaceTool(current, tool),
+      floatingId: tool.kind === "browser" ? null : current.floatingId,
+    }));
   }, []);
   const renameTab = useCallback((id: string, title: string) => {
     setState((current) => {

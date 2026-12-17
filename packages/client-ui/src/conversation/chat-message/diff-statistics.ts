@@ -26,6 +26,7 @@ export function getFileStats(
 ): ChangeLineStats {
   if (file.additions > 0 || file.deletions > 0)
     return { additions: file.additions, deletions: file.deletions };
+  if (diffState?.stats) return diffState.stats;
   if (diffState?.diff) return calculateDiffStats(diffState.diff);
   if (diffState?.loading && file.additions === 0 && file.deletions === 0)
     return { additions: null, deletions: null };
@@ -33,17 +34,15 @@ export function getFileStats(
 }
 
 export function calculateDiffStats(diff: DiffContent): ChangeLineStats {
-  return diff.hunks.reduce(
-    (totals, hunk) => ({
-      additions:
-        totals.additions +
-        hunk.lines.filter((line) => line.type === "added").length,
-      deletions:
-        totals.deletions +
-        hunk.lines.filter((line) => line.type === "deleted").length,
-    }),
-    { additions: 0, deletions: 0 },
-  );
+  let additions = 0;
+  let deletions = 0;
+  for (const hunk of diff.hunks) {
+    for (const line of hunk.lines) {
+      if (line.type === "added") additions++;
+      else if (line.type === "deleted") deletions++;
+    }
+  }
+  return { additions, deletions };
 }
 
 export function splitPathForDisplay(path: string): {

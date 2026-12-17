@@ -1,76 +1,12 @@
 import type { CheckoutTurnIdentity } from "../../../services/api/checkoutReads";
 import { useState, type RefObject } from "react";
-import { WorkspaceTreeDrawer } from "@legioncode/client-ui";
 import { FileExplorer, type FileExplorerHandle } from "../../FileExplorer";
-import { ChangesList } from "@legioncode/client-ui";
 import { RepoFileTree } from "../../github/RepoFileTree";
-import { useGitReview } from "../../git/useGitReview";
 import type { Repository } from "../../../services/GitHubService";
-import type { TabType } from "./useWorkspaceState";
 import { TreeFilter } from "@legioncode/client-ui";
 
-interface SidebarTreeOverlayProps {
-  activeTab: TabType;
-  repo: Repository | null;
-  isGitHubLoaded: boolean;
-  repoTree: Array<{ path: string; type: string; sha: string }>;
-  isLoadingTree: boolean;
-  repoTreeError: string | null;
-  retryRepoTree: () => void;
-  branch: string;
-  explorerRef: RefObject<FileExplorerHandle | null>;
-  sandboxId: string;
-  runId: string;
-  checkoutTurn?: CheckoutTurnIdentity;
-  onGitHubFileSelect: (path: string) => void;
-  onLocalFileSelect: (path: string) => void;
-  onChangedFileSelect: (path: string) => void;
-  onClose: () => void;
-}
-
-export function SidebarTreeOverlay(props: SidebarTreeOverlayProps) {
-  return (
-    <WorkspaceTreeDrawer
-      kind={
-        props.activeTab === "changes" || props.activeTab === "files"
-          ? props.activeTab
-          : null
-      }
-      onClose={props.onClose}
-    >
-      {props.activeTab === "changes" ? (
-        <ChangedFilesTree onFileSelect={props.onChangedFileSelect} />
-      ) : (
-        <WorkspaceFilesTree {...props} />
-      )}
-    </WorkspaceTreeDrawer>
-  );
-}
-
-function ChangedFilesTree({
-  onFileSelect,
-}: {
-  onFileSelect: (path: string) => void;
-}) {
-  const review = useGitReview();
-
-  return (
-    <ChangesList
-      files={review.reviewFiles}
-      selectedFile={review.selectedFile}
-      onSelectFile={(file) => {
-        review.selectFile(file);
-        onFileSelect(file.path);
-      }}
-      reviewScope={review.reviewScope}
-      onReviewScopeChange={review.setReviewScope}
-      showToolbar={false}
-      searchable
-    />
-  );
-}
-
 export interface WorkspaceFilesTreeProps {
+  filter?: { query: string; onChange: (value: string) => void };
   repo: Repository | null;
   isGitHubLoaded: boolean;
   branch: string;
@@ -100,8 +36,11 @@ export function WorkspaceFilesTree({
   runId,
   onLocalFileSelect,
   checkoutTurn,
+  filter,
 }: WorkspaceFilesTreeProps) {
-  const [query, setQuery] = useState("");
+  const [localQuery, setLocalQuery] = useState("");
+  const query = filter?.query ?? localQuery;
+  const setQuery = filter?.onChange ?? setLocalQuery;
   const hasOwnedTurn = checkoutTurn !== undefined;
 
   const scope = JSON.stringify([

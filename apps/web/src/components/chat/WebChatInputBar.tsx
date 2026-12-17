@@ -25,6 +25,8 @@ export function WebChatInputBar({
   runId,
   hasMessages,
   onModelSelect,
+  repoTree,
+  repoTreeError,
   ...props
 }: WebChatInputBarProps) {
   const account = useContext(McpAccount);
@@ -43,6 +45,16 @@ export function WebChatInputBar({
   if (mcp && (props.isHidden || props.viewActive === false || mcp.session !== props.sessionId)) {
     openMcp(null);
   }
+  // Hosted chats can reference a checked-out skill file. Personal Desktop skills stay local.
+  const repositorySkills = useCallback(async () => {
+    if (repoTreeError) throw new Error("Repository tree unavailable");
+    return (repoTree ?? []).flatMap(({ path, type }) => {
+      if (type === "tree") return [];
+      const match = /^\.(?:legioncode|agents|claude|opencode|codex|config\/opencode)\/skills\/([a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})\/SKILL\.md$/.exec(path);
+      if (!match) return [];
+      return [{ name: match[1]!, source: path, scope: "project", description: path, reference: "@" + path }];
+    });
+  }, [repoTree, repoTreeError]);
   const preferences = useComposerPreferences();
   const { hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
     runId,
@@ -57,6 +69,9 @@ export function WebChatInputBar({
     <ChatInputBar
       {...props}
       {...providerControls}
+      repoTree={repoTree}
+      repoTreeError={repoTreeError}
+      loadSkills={props.loadSkills ?? (repoTree?.length || repoTreeError ? repositorySkills : undefined)}
       onOpenMcp={() => openMcp({ session: props.sessionId })}
       loadMcpTools={servers?.some(s => s.enabled) ? listServers : undefined}
       onAttachMcpTool={({ revision, tool }) => openMcp({ session: props.sessionId, serverId: revision, tool })}

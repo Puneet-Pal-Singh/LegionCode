@@ -6,11 +6,9 @@ import {
 } from "@repo/platform-protocol";
 import type { LocalTurnMediaScope } from "./local-turn-media.js";
 import { LocalQueuedInputMediaScopeSchema, type LocalQueuedInputMediaScope } from "./local-queued-input-media.js";
-import { CHAT_MEDIA_MAX_IMAGE_BYTES } from "@repo/chat-media/validation";
+import { CHAT_MEDIA_LIMITS as LOCAL_CHAT_MEDIA_LIMITS } from "@repo/chat-media/validation";
 
-export const LOCAL_CHAT_MEDIA_LIMITS = Object.freeze({
-  maxImages: 4, maxImageBytes: CHAT_MEDIA_MAX_IMAGE_BYTES, maxTotalBytes: 10 * 1024 * 1024,
-});
+export { LOCAL_CHAT_MEDIA_LIMITS };
 
 export const LocalChatMediaScopeSchema = z.object({
   userId: UserIdSchema, workspaceId: WorkspaceIdSchema, threadId: ThreadIdSchema,

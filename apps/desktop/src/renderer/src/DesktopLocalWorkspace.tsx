@@ -14,7 +14,7 @@ import {
   useChatImageAttachmentDraft,
 } from "@legioncode/client-ui";
 import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import type { Thread } from "@repo/platform-protocol";
 
@@ -27,7 +27,6 @@ import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
 import { desktopWorkspaceAvailability } from "./desktop-workspace-availability";
-import { DesktopSettingsDialog } from "./DesktopSettingsDialog";
 import { DesktopRightPanel, type OpenLocalAgent } from "./DesktopRightPanel";
 import { DesktopWorkspaceFilesMount } from "./DesktopWorkspaceFilesMount";
 import { DesktopConversation } from "./DesktopConversation";
@@ -45,6 +44,10 @@ import { DesktopWorkspaceBootstrapHero, useDesktopWorkspaceBootstrap } from "./D
 import { useDesktopPickerHarnesses } from "./useDesktopPickerHarnesses";
 
 type ThreadLoadState = "loading" | "ready" | "error";
+
+const DesktopSettingsDialog = lazy(async () => ({
+  default: (await import("./DesktopSettingsDialog")).DesktopSettingsDialog,
+}));
 
 const localPublication: DesktopSavedPublication = {
   async publish(receipt, input) {
@@ -71,16 +74,18 @@ function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: st
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
 
-export function DesktopLocalWorkspace({ active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
+export function DesktopLocalWorkspace({ build, active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
+  build: DesktopBuildInfo | null;
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
   nativeOpenRequestId?: number;
 }): React.JSX.Element {
   const lastNativeOpenRequest = useRef(0);
   const selectionRequest = useRef(0);
+  const openingThread = useRef<AbortController | null>(null);
+  useEffect(() => () => openingThread.current?.abort(), []);
   const threadScope = useRef(0);
   const threadListRequest = useRef(0);
-  const [build, setBuild] = useState<DesktopBuildInfo | null>(null);
   const [environment, setEnvironment] =
     useState<AppServerEnvironmentSnapshot | null>(null);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
@@ -90,7 +95,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
   const [threadLoadState, setThreadLoadState] =
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
-  const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>(null);
+  // Keep the harness portal mounted after the first visit, even while hidden.
+  const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>();
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
   const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
@@ -187,7 +193,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
       setThreadError(null);
       setThreadLoadState("loading");
     },
-    onWorkspaceReady: () => { void refreshThreads(); },
+    onWorkspaceReady: () => { void refreshThreads(undefined, false); },
     onWorkspaceUnavailable: () => {
       selectionRequest.current += 1;
       threadListRequest.current += 1;
@@ -238,7 +244,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
 
   const projects = useDesktopProjectNavigation({
     client: appServerClient,
-    enabled: sdkReady,
+    enabled: sdkReady && (workspaceBootstrapState.status === "ready" || workspaceBootstrapState.status === "error"),
     revision: workspace?.grantedAt ?? null,
   });
   const sidebarThreads = useMemo(() => {
@@ -305,7 +311,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
     ? ["branch-changes", "git-changes", "latest-turn"] : ["latest-turn"];
   if (savedReview.manualSelection) availableReviewScopes.push("turn-diff");
 
-  useEffect(() => { setSettingsTarget(null); }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
+  useEffect(() => { setSettingsTarget((target) => target === undefined ? undefined : null); }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
   useEffect(() => { setCommitOpen(false); }, [
     appServerClient, sdkReady, workspace?.workspaceId,
     workspace?.grantedAt, workspace?.readiness,
@@ -323,7 +329,6 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
   }, []);
 
   useEffect(() => {
-    void window.desktop.getBuildInfo().then(setBuild);
     void window.desktop.getEnvironment().then(setEnvironment);
     return window.desktop.onEnvironmentStatus(setEnvironment);
   }, []);
@@ -343,7 +348,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
     )
       return;
     const latest = threads.find((thread) => thread.status !== "archived");
-    if (latest && !drafts.hasUnboundDraft && !browserDrafts.draft.entries.length && !imageDraft.attachments.length && !newDraftRequested) {
+    if (latest && !drafts.hasUnboundDraft && !browserDrafts.draft.entries.length && !imageDraft.attachments.length && !imageDraft.isReading && !newDraftRequested) {
       setSelectedThread(latest);
       return;
     }
@@ -364,6 +369,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
     drafts.hasUnboundDraft,
     browserDrafts.draft.entries.length,
     imageDraft.attachments.length,
+    imageDraft.isReading,
     newDraftRequested,
     pendingThreadSelections,
     projects.intent,
@@ -371,7 +377,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
     workspaceBusy,
   ]);
 
-  async function refreshThreads(preferredSelectionId?: string): Promise<void> {
+  async function refreshThreads(preferredSelectionId?: string, refreshProjects = true): Promise<void> {
     const scope = threadScope.current;
     const request = ++threadListRequest.current;
     const selection = selectionRequest.current;
@@ -385,7 +391,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
       )
         return;
       setThreads(nextThreads);
-      void projects.refresh();
+      if (refreshProjects) void projects.refresh();
       setThreadLoadState("ready");
       if (selection === selectionRequest.current) {
         setSelectedThread((current) => {
@@ -492,6 +498,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
     if (workspaceCommand.current || workspacePickerActive.current) return;
     const knownThread = sidebarThreads.find((thread) => thread.id === threadId);
     if (!knownThread) return;
+    openingThread.current?.abort();
+    openingThread.current = null;
     if (granted?.readiness !== "ready" || knownThread.workspaceId !== granted.workspaceId) {
       await requestProjectAccess({ workspaceId: knownThread.workspaceId, action: { kind: "open", threadId: knownThread.id } });
       return;
@@ -499,12 +507,24 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
     const scope = threadScope.current;
     drafts.cancelHandoff();
     setNewDraftRequested(false);
-    setPendingThreadSelections((count) => count + 1);
     const request = ++selectionRequest.current;
     setThreadError(null);
+    if (!appServerClient || !sdkReady) return;
+    // Only the current grant's authorized list contains full thread records.
+    // Navigation metadata from another project still needs an explicit read.
+    // The conversation independently authorizes each fresh history window.
+    const listed = workspace?.readiness === "ready" && workspace.workspaceId === granted.workspaceId &&
+      workspace.grantedAt === granted.grantedAt && threadLoadState === "ready"
+      ? threads.find((item) => item.id === threadId && item.workspaceId === granted.workspaceId) : null;
+    if (listed && listed.status !== "archived") {
+      setSelectedThread(listed);
+      return;
+    }
+    const controller = new AbortController();
+    openingThread.current = controller;
+    setPendingThreadSelections((count) => count + 1);
     try {
-      if (!appServerClient || !sdkReady) return;
-      const opened = await appServerClient.getThread(knownThread.id);
+      const opened = await appServerClient.getThread(knownThread.id, controller.signal);
       if (scope !== threadScope.current || request !== selectionRequest.current) return;
       if (opened.id !== knownThread.id || opened.workspaceId !== granted.workspaceId) {
         setThreadError("The task does not belong to the granted project.");
@@ -512,10 +532,11 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
       }
       setSelectedThread(opened);
     } catch {
-      if (scope === threadScope.current && request === selectionRequest.current) {
+      if (!controller.signal.aborted && scope === threadScope.current && request === selectionRequest.current) {
         setThreadError("The local thread could not be opened.");
       }
     } finally {
+      if (openingThread.current === controller) openingThread.current = null;
       setPendingThreadSelections((count) => count - 1);
     }
   }
@@ -1233,37 +1254,39 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, native
           }
         />
       ) : null}
-      <DesktopSettingsDialog
-        localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
-          project: workspace.displayName,
-          open: launchAgent,
-        } : undefined}
-        open={active && settingsTarget !== null}
-        onBrowseWorktrees={canBrowseWorktrees && workspace && !projectChangeUnavailableReason && !projects.currentIntent.current
-          ? () => {
-            if (!workspaceCommand.current && !workspacePickerActive.current && !projects.currentIntent.current &&
-              threadScope.current === renderedThreadScope) setWorktreePickerScope(renderedThreadScope);
+      {settingsTarget !== undefined && <Suspense fallback={null}>
+        <DesktopSettingsDialog
+          localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
+            project: workspace.displayName,
+            open: launchAgent,
           } : undefined}
-        onOpenCloud={onPlacementChange ? () => {
-          setSettingsTarget(null);
-          setProviderRevision(value => value + 1);
-          onPlacementChange("cloud");
-        } : undefined}
-        initialSection={settingsTarget ?? "general"}
-        onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
-        onUnarchiveThread={unarchiveThread}
-        onClose={() => {
-          setSettingsTarget(null);
-          setProviderRevision((value) => value + 1);
-        }}
-        client={appServerClient}
-        ready={sdkReady}
-        environment={environment ?? undefined}
-        commandExecution={commandExecution}
-        skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
-        harnessScope={harnessScope}
-        build={build}
-      />
+          open={active && settingsTarget !== null}
+          onBrowseWorktrees={canBrowseWorktrees && workspace && !projectChangeUnavailableReason && !projects.currentIntent.current
+            ? () => {
+              if (!workspaceCommand.current && !workspacePickerActive.current && !projects.currentIntent.current &&
+                threadScope.current === renderedThreadScope) setWorktreePickerScope(renderedThreadScope);
+            } : undefined}
+          onOpenCloud={onPlacementChange ? () => {
+            setSettingsTarget(null);
+            setProviderRevision(value => value + 1);
+            onPlacementChange("cloud");
+          } : undefined}
+          initialSection={settingsTarget ?? "general"}
+          onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
+          onUnarchiveThread={unarchiveThread}
+          onClose={() => {
+            setSettingsTarget(null);
+            setProviderRevision((value) => value + 1);
+          }}
+          client={appServerClient}
+          ready={sdkReady}
+          environment={environment ?? undefined}
+          commandExecution={commandExecution}
+          skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
+          harnessScope={harnessScope}
+          build={build}
+        />
+      </Suspense>}
     </>
   );
 }

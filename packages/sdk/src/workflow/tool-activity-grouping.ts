@@ -4,6 +4,7 @@ import type {
 } from "./turn-workflow-projection.js";
 import type { TurnDiffPayload } from "@repo/platform-protocol";
 import { visibleReasoningTitle as summaryLine } from "./visible-reasoning-title.js";
+import { assistantActivityKey } from "./turn-workflow-projection.js";
 
 export interface ToolActivitySegment {
   readonly key: string;
@@ -29,104 +30,91 @@ const HARD_BOUNDARY_KINDS: ReadonlySet<WorkflowItemKind> = new Set([
   "warning",
 ]);
 
+const answerActivity = new WeakMap<object, {
+  start: number;
+  diff: TurnDiffPayload | null;
+  segments: readonly ToolActivitySegment[];
+}>();
+
 export function groupToolActivity(
   items: readonly WorkflowItem[],
   turnDiff: TurnDiffPayload | null = null,
+  start = 0,
 ): readonly ToolActivitySegment[] {
+  const key = assistantActivityKey(items);
+  const cached = key && answerActivity.get(key);
+  if (cached && cached.start === start && cached.diff === turnDiff) return cached.segments;
   const segments: ToolActivitySegment[] = [];
-  let current: ToolActivitySegment | null = null;
+  // Only the open segment is mutable. Finalize its labels and active flag
+  // once instead of rebuilding every prefix of a long sequence of tools.
+  let first: WorkflowItem | undefined;
+  let reasoning: WorkflowItem | null = null;
+  let children: WorkflowItem[] = [];
+  const filePositions = new Map<string, number>();
+  const flush = () => {
+    if (!first) return;
+    segments.push({
+      key: `segment:${first.itemId}`,
+      reasoning,
+      children,
+      familyLabels: deriveFamilyLabels(children),
+      isActive: isSegmentActive(reasoning, children),
+    });
+    first = undefined;
+    reasoning = null;
+    children = [];
+    filePositions.clear();
+  };
 
-  for (const sourceItem of items) {
-    const item = enrichEditFromCanonicalTurnDiff(sourceItem, turnDiff);
-    current = groupWorkflowItem(segments, current, item);
+  for (const source of start ? items.slice(start) : items) {
+    const item = enrichEditFromCanonicalTurnDiff(source, turnDiff);
+    if (isRequestItem(item)) {
+      flush();
+      segments.push(createStandaloneSegment(item));
+    } else if (item.toolName === "multi_edit") {
+      continue;
+    } else if (item.kind === "plan") {
+      if ((item.status === "active" || item.status === "completed") &&
+          (item.safeSummary?.trim() || item.text.trim())) {
+        first ??= item;
+        reasoning = item;
+      }
+    } else if (isToolItem(item)) {
+      first ??= item;
+      appendTool(children, filePositions, item);
+    } else {
+      flush();
+      if (item.kind === "commentary" || item.kind === "reasoning" || HARD_BOUNDARY_KINDS.has(item.kind)) {
+        segments.push(createStandaloneSegment(item));
+      }
+    }
   }
-
+  flush();
+  if (key) answerActivity.set(key, { start, diff: turnDiff, segments });
   return segments;
 }
 
-function groupWorkflowItem(
-  segments: ToolActivitySegment[],
-  current: ToolActivitySegment | null,
-  item: WorkflowItem,
-): ToolActivitySegment | null {
-  if (isRequestItem(item)) {
-    segments.push(createStandaloneSegment(item));
-    return null;
-  }
-  if (item.toolName === "multi_edit") return current;
-  if (item.kind === "commentary") {
-    segments.push(createStandaloneSegment(item));
-    return null;
-  }
-  if (item.kind === "reasoning") {
-    segments.push(createStandaloneSegment(item));
-    return null;
-  }
-  if (item.kind === "plan") {
-    return appendReasoningSegment(segments, current, item) ?? current;
-  }
-  if (isToolItem(item)) {
-    return appendToolItem(segments, current, item);
-  }
-  if (HARD_BOUNDARY_KINDS.has(item.kind)) {
-    segments.push(createStandaloneSegment(item));
-  }
-  return null;
-}
+type EditIndex = {
+  patch: string;
+  files: TurnDiffPayload["files"];
+  byPath: Map<string, TurnDiffPayload["files"][number]>;
+  sections?: Map<string, string>;
+};
 
-function appendReasoningSegment(
-  segments: ToolActivitySegment[],
-  current: ToolActivitySegment | null,
-  item: WorkflowItem,
-): ToolActivitySegment | null {
-  const hasContent = Boolean(item.safeSummary?.trim() || item.text.trim());
-  if (
-    !hasContent ||
-    (item.status !== "active" && item.status !== "completed")
-  ) {
-    return null;
-  }
-  if (current) {
-    const updated = {
-      ...current,
-      reasoning: item,
-      isActive: isSegmentActive(item, current.children),
-    };
-    segments[segments.length - 1] = updated;
-    return updated;
-  }
-  const created = createSegment(item);
-  segments.push(created);
-  return created;
-}
+const editIndexes = new WeakMap<TurnDiffPayload, EditIndex>();
 
-function appendToolItem(
-  segments: ToolActivitySegment[],
-  current: ToolActivitySegment | null,
-  item: WorkflowItem,
-): ToolActivitySegment {
-  const segment = shouldStartToolSegment(current)
-    ? createSegment(item)
-    : current!;
-  if (segment !== current) segments.push(segment);
-  const children = coalesceRepeatedFileActivity(segment.children, item);
-  const next = {
-    ...segment,
-    children,
-    familyLabels: deriveFamilyLabels(children.slice(0, -1), item),
-    isActive: isSegmentActive(segment.reasoning, children),
-  };
-  segments[segments.length - 1] = next;
-  return next;
-}
-
-function shouldStartToolSegment(current: ToolActivitySegment | null): boolean {
-  return (
-    !current ||
-    (current.children.length > 0 &&
-      !current.children.some(isToolItem) &&
-      !current.children.every((item) => item.kind === "commentary"))
-  );
+function editIndex(diff: TurnDiffPayload): EditIndex {
+  const existing = editIndexes.get(diff);
+  if (existing && existing.patch === diff.patch && existing.files === diff.files) return existing;
+  const byPath: EditIndex["byPath"] = new Map();
+  for (const file of diff.files) {
+    // Preserve the first matching file, including matches on a previous name.
+    if (!byPath.has(file.path)) byPath.set(file.path, file);
+    if (file.previousPath && !byPath.has(file.previousPath)) byPath.set(file.previousPath, file);
+  }
+  const index = { patch: diff.patch, files: diff.files, byPath };
+  editIndexes.set(diff, index);
+  return index;
 }
 
 function enrichEditFromCanonicalTurnDiff(
@@ -141,66 +129,61 @@ function enrichEditFromCanonicalTurnDiff(
   ) {
     return item;
   }
-  const changedFile = turnDiff.files.find(
-    (candidate) =>
-      candidate.path === item.filePath ||
-      candidate.previousPath === item.filePath,
-  );
+  const index = editIndex(turnDiff);
+  const changedFile = index.byPath.get(item.filePath);
   if (!changedFile) return item;
 
   return {
     ...item,
-    diffPreview: extractFilePatch(turnDiff, changedFile.path),
+    diffPreview: extractFilePatch(index, changedFile.path),
     additions: item.additions ?? changedFile.additions,
     deletions: item.deletions ?? changedFile.deletions,
   };
 }
 
-function extractFilePatch(
-  turnDiff: TurnDiffPayload,
-  filePath: string,
-): string | null {
-  const sections = turnDiff.patch.split(/(?=^diff --git )/mu).filter(Boolean);
-  const section =
-    sections.find((candidate) => {
-      const header = candidate.split("\n", 1)[0] ?? "";
-      return (
-        header === `diff --git a/${filePath} b/${filePath}` ||
-        header.endsWith(` b/${filePath}`)
-      );
-    }) ?? (turnDiff.files.length === 1 ? turnDiff.patch : null);
+function extractFilePatch(index: EditIndex, filePath: string): string | null {
+  // Keep raw Git text for previews. The review pane's parsed hunks omit
+  // headers and cannot reproduce this representation.
+  if (!index.sections) {
+    index.sections = new Map();
+    for (const section of index.patch.split(/(?=^diff --git )/mu)) {
+      const header = section.split("\n", 1)[0] ?? "";
+      // A path containing spaces can itself contain " b/". Match the same
+      // header suffixes as the previous per-file search, in patch order.
+      for (let pos = header.indexOf(" b/"); pos >= 0; pos = header.indexOf(" b/", pos + 3)) {
+        const path = header.slice(pos + 3);
+        if (index.byPath.has(path) && !index.sections.has(path)) index.sections.set(path, section);
+      }
+    }
+  }
+  const section = index.sections.get(filePath) ?? (index.files.length === 1 ? index.patch : null);
   return section?.trim().slice(0, 16_000) || null;
 }
 
-function coalesceRepeatedFileActivity(
-  children: readonly WorkflowItem[],
+function appendTool(
+  children: WorkflowItem[],
+  positions: Map<string, number>,
   item: WorkflowItem,
-): readonly WorkflowItem[] {
-  if (
-    (item.toolFamily !== "read" && item.toolFamily !== "edit") ||
-    !activityTarget(item)
-  ) {
-    return [...children, item];
+): void {
+  const target = item.toolFamily === "read" || item.toolFamily === "edit"
+    ? activityTarget(item) : null;
+  if (target) {
+    const key = `${item.toolFamily}:${target}`;
+    const index = positions.get(key);
+    if (index !== undefined) {
+      const original = children[index]!;
+      children[index] = {
+        ...item,
+        outputContent: selectCoalescedOutputContent(original, item),
+        itemId: original.itemId,
+        sequence: original.sequence,
+        startedAt: original.startedAt,
+      };
+      return;
+    }
+    positions.set(key, children.length);
   }
-  const matchingIndex = children.findIndex(
-    (candidate) =>
-      candidate.toolFamily === item.toolFamily &&
-      activityTarget(candidate) === activityTarget(item),
-  );
-  if (matchingIndex < 0) {
-    return [...children, item];
-  }
-  return children.map((candidate, index) =>
-    index === matchingIndex
-      ? {
-          ...item,
-          outputContent: selectCoalescedOutputContent(candidate, item),
-          itemId: candidate.itemId,
-          sequence: candidate.sequence,
-          startedAt: candidate.startedAt,
-        }
-      : candidate,
-  );
+  children.push(item);
 }
 
 function selectCoalescedOutputContent(
@@ -232,17 +215,6 @@ function isRequestItem(item: WorkflowItem): boolean {
   return item.kind === "approval_request" || item.kind === "user_input_request";
 }
 
-function createSegment(item: WorkflowItem): ToolActivitySegment {
-  const key = `segment:${item.itemId}`;
-  return {
-    key,
-    reasoning: item.kind === "reasoning" || item.kind === "plan" ? item : null,
-    children: [],
-    familyLabels: [],
-    isActive: item.status === "active",
-  };
-}
-
 function createStandaloneSegment(item: WorkflowItem): ToolActivitySegment {
   return {
     key: `segment:${item.itemId}`,
@@ -253,16 +225,13 @@ function createStandaloneSegment(item: WorkflowItem): ToolActivitySegment {
   };
 }
 
-function deriveFamilyLabels(
-  previousChildren: readonly WorkflowItem[],
-  newItem: WorkflowItem,
-): readonly string[] {
-  const labels = [...new Set(previousChildren.map(getItemFamilyLabel))];
-  const newLabel = getItemFamilyLabel(newItem);
-  if (!labels.includes(newLabel)) {
-    labels.push(newLabel);
-  }
-  return labels;
+function deriveFamilyLabels(children: readonly WorkflowItem[]): readonly string[] {
+  // Repeated reads/edits can update an earlier slot, not just the last one.
+  if (children.length === 0) return [];
+  if (children.length === 1) return [getItemFamilyLabel(children[0]!)];
+  const labels = new Set<string>();
+  for (const child of children) labels.add(getItemFamilyLabel(child));
+  return [...labels];
 }
 
 function getItemFamilyLabel(item: WorkflowItem): string {
@@ -303,9 +272,21 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
 export function buildActiveWorkflowTrace(
   segments: readonly ToolActivitySegment[],
 ): ActiveWorkflowTraceProjection {
-  const activeSegment = [...segments]
-    .reverse()
-    .find((segment) => segment.children.some(isActiveToolItem));
+  let activeSegment: ToolActivitySegment | undefined;
+  let pendingRequest: WorkflowItem | undefined;
+  // Prefer the newest pending approval to any pending question, preserving
+  // the order within each segment without flattening the whole timeline.
+  for (let index = segments.length - 1; index >= 0; index--) {
+    const segment = segments[index]!;
+    for (const item of segment.children) {
+      if (!activeSegment && isActiveToolItem(item)) activeSegment = segment;
+      if (pendingRequest?.kind !== "approval_request" && isRequestItem(item) &&
+          item.request?.state === "pending" && (!pendingRequest || item.kind === "approval_request")) {
+        pendingRequest = item;
+      }
+    }
+    if (activeSegment && pendingRequest?.kind === "approval_request") break;
+  }
   const currentSegments = collectCurrentTraceSegments(segments);
   // A permission request has its own history row, while its original tool
   // remains active until the tool's canonical completion event arrives.
@@ -313,17 +294,14 @@ export function buildActiveWorkflowTrace(
     activeSegment && !currentSegments.includes(activeSegment)
       ? [activeSegment, ...currentSegments]
       : currentSegments;
-  const children = traceSegments.flatMap((segment) =>
-    segment.children.filter((item) => isToolItem(item) || isRequestItem(item)),
-  );
-  const pendingRequests = [...segments]
-    .reverse()
-    .flatMap((segment) => segment.children)
-    .filter((item) => isRequestItem(item) && item.request?.state === "pending");
-  const pendingRequest =
-    pendingRequests.find((item) => item.kind === "approval_request") ??
-    pendingRequests[0];
-  const consumedSegmentKeys = traceSegments.map((segment) => segment.key);
+  const children: WorkflowItem[] = [];
+  const consumedSegmentKeys: string[] = [];
+  for (const segment of traceSegments) {
+    consumedSegmentKeys.push(segment.key);
+    for (const item of segment.children) {
+      if (isToolItem(item) || isRequestItem(item)) children.push(item);
+    }
+  }
   if (pendingRequest) {
     return {
       state:
@@ -338,29 +316,18 @@ export function buildActiveWorkflowTrace(
       consumedSegmentKeys,
     };
   }
-  const reasoningTitle = latestReasoningTitle(segments);
-
   if (activeSegment) {
     return {
       state: "tool",
       title: buildSegmentTitle(activeSegment),
       children,
-      consumedSegmentKeys: traceSegments.map((segment) => segment.key),
-    };
-  }
-
-  if (reasoningTitle) {
-    return {
-      state: "thinking",
-      title: reasoningTitle,
-      children,
-      consumedSegmentKeys: traceSegments.map((segment) => segment.key),
+      consumedSegmentKeys,
     };
   }
 
   return {
     state: "thinking",
-    title: "Thinking",
+    title: latestReasoningTitle(segments) || "Thinking",
     children,
     consumedSegmentKeys,
   };
@@ -402,7 +369,8 @@ function collectCurrentTraceSegments(
 function latestReasoningTitle(
   segments: readonly ToolActivitySegment[],
 ): string | null {
-  for (const segment of [...segments].reverse()) {
+  for (let index = segments.length - 1; index >= 0; index--) {
+    const segment = segments[index]!;
     const reasoning =
       segment.reasoning ??
       segment.children.find((item) => item.kind === "reasoning");

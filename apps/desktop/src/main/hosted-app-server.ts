@@ -1,4 +1,3 @@
-import { AppServerResponseSchema } from "@legioncode/app-server/protocol";
 import { AppServerTransportError, createAppServerHttpTransport } from "@legioncode/sdk";
 import { WorkspaceScopeIdSchema } from "@repo/platform-protocol";
 import {
@@ -9,6 +8,7 @@ import {
   HostedRequestResultSchema,
   HostedResponseMetadataSchema,
   hostedRequestHeaders,
+  isCancelableHostedRequest,
   parseHostedEnvelope,
   type HostedRequestResult,
   type HostedResponseEvent,
@@ -23,11 +23,11 @@ const BRAIN = DESKTOP_HOSTED_TARGET.brainOrigin;
 export class DesktopHostedAppServer {
   private readonly pending = new Set<string>();
 
-  private readonly drafts = new Map<string, { scope: HostedRequestScope; controller: AbortController }>();
+  private readonly cancelable = new Map<string, { scope: HostedRequestScope; controller: AbortController }>();
 
   cancelDraft(value: unknown) {
     const input = CancelHostedDraftSchema.parse(value);
-    const pending = this.drafts.get(input.requestId);
+    const pending = this.cancelable.get(input.requestId);
     if (pending && sameHostedScope(pending.scope, input.scope)) pending.controller.abort();
   }
 
@@ -52,12 +52,13 @@ export class DesktopHostedAppServer {
     let invalidMetadata = false;
     if (this.pending.has(input.requestId) || this.pending.size >= 64) throw new Error("Hosted request is already pending or unavailable");
     this.pending.add(input.requestId);
-    const controller = request.method === "harness/generate" ? new AbortController() : undefined;
-    if (controller) this.drafts.set(input.requestId, { scope: input.scope, controller });
+    const controller = isCancelableHostedRequest(request.method) ? new AbortController() : undefined;
+    if (controller) this.cancelable.set(input.requestId, { scope: input.scope, controller });
     try {
-      const payload = await this.account.run(input.scope, async (session) => {
+      return await this.account.run(input.scope, async (session) => {
+        controller?.signal.throwIfAborted();
         const transport = createAppServerHttpTransport({
-          baseUrl: BRAIN, credentials: "include", timeoutMs: controller ? 300_000 : null,
+          baseUrl: BRAIN, credentials: "include", timeoutMs: request.method === "harness/generate" ? 300_000 : null,
           signal: controller?.signal,
           acceptThreadInputConflict: true,
           requestHeaders: (envelope) => ({
@@ -83,14 +84,19 @@ export class DesktopHostedAppServer {
           try { onResponse({ requestId: input.requestId, scope: input.scope, metadata }); } catch { /* Result includes the same receipt. */ }
         });
         if (invalidMetadata) throw new Error("Hosted response metadata was invalid");
-        const response = AppServerResponseSchema.parse(result.payload);
+        controller?.signal.throwIfAborted();
+        // The IPC result schema includes the complete App Server response.
+        const verified = HostedRequestResultSchema.parse({
+          requestId: input.requestId, scope: input.scope, ok: true, payload: result.payload, metadata,
+        });
+        if (!verified.ok) throw new Error("Hosted response was invalid");
+        const response = verified.payload;
         if (response.method !== request.method) throw new Error("Hosted response method mismatch");
         if (request.method === "session/pullRequests" && response.ok && response.method === "session/pullRequests" &&
             response.result.sessionId !== request.params.sessionId)
           throw new Error("Hosted pull request response session mismatch");
-        return response;
+        return verified;
       });
-      return HostedRequestResultSchema.parse({ requestId: input.requestId, scope: input.scope, ok: true, payload, metadata });
     } catch (error) {
       return HostedRequestResultSchema.parse({
         requestId: input.requestId, scope: input.scope, ok: false, metadata,
@@ -102,7 +108,7 @@ export class DesktopHostedAppServer {
       });
     } finally {
       // The original SDK request, including body settlement and scope recheck, has returned.
-      this.drafts.delete(input.requestId);
+      this.cancelable.delete(input.requestId);
       this.pending.delete(input.requestId);
     }
   }

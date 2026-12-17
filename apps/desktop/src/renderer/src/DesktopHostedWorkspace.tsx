@@ -90,6 +90,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const handoff = useDesktopHostedComposerHandoff({
     accountKey,
     accountId,
+    sessions: sessions.sessions,
     createSession: sessions.createSession,
     retrySessionCreation: sessions.retryPendingCreation,
     onAccepted: (capture) => {
@@ -133,17 +134,17 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     : pullRequestRead?.key === pullRequestKey ? pullRequestRead.result : undefined;
   useEffect(() => {
     if (!pullRequestKey || !workspaceClient || !selectedSessionId) return;
-    let current = true;
+    const controller = new AbortController();
     const unavailable = { status: "unavailable", sessionId: selectedSessionId } as const;
-    void workspaceClient.getSessionPullRequests(selectedSessionId).then((result) => {
-      if (current) setPullRequestRead({
+    void workspaceClient.getSessionPullRequests(selectedSessionId, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setPullRequestRead({
         key: pullRequestKey,
         result: result.sessionId === selectedSessionId ? result : unavailable,
       });
     }).catch(() => {
-      if (current) setPullRequestRead({ key: pullRequestKey, result: unavailable });
+      if (!controller.signal.aborted) setPullRequestRead({ key: pullRequestKey, result: unavailable });
     });
-    return () => { current = false; };
+    return () => controller.abort();
   }, [pullRequestKey, selectedSessionId, workspaceClient]);
   const provider = useDesktopHostedProviderSettings({ client: workspaceClient,
     binding: binding && workspaceId ? { ...binding, workspaceId,
@@ -317,6 +318,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                 actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
             </div>
             {binding && workspaceClient && session && runId ? <DesktopHostedConversation
+              key={JSON.stringify([accountKey, session.id, workspaceId, runId])}
+              canFinishSubmission={handoff.canFinishSubmission}
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
               active={active} projectName={projectName} onControllerReady={observe}

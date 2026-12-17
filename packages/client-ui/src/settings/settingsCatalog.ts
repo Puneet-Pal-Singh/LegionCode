@@ -17,7 +17,7 @@ export const sections = {
   git: { title: "Git & worktrees", icon: GitBranch, terms: "repository source control branch commits checkout linked worktree pull request" },
   terminal: { title: "Terminal", icon: Terminal, terms: "shell console" },
   browser: { title: "Browser", icon: Globe, terms: "search provider engine viewport zoom" },
-  mcp: { title: "MCP servers", icon: PlugZap, terms: "model context protocol tools http server connections" },
+  mcp: { title: "MCP servers", icon: PlugZap, terms: "model context protocol tools import stdio http server connections environment variables headers" },
   skills: { title: "Skills", icon: BookOpenText, terms: "agent skill.md instructions $ mention alias project personal installed plugins import slash commands /skill:" },
   hooks: {
     title: "Hooks",
