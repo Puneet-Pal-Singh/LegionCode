@@ -2,29 +2,31 @@ import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, P
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { BrowserCommand, BrowserEvent } from "../../shared/desktop-browser";
+import type { BrowserCommand, BrowserDeviceViewport, BrowserEvent } from "../../shared/desktop-browser";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { DesktopBrowserAnnotateIcon } from "./DesktopBrowserAnnotateIcon";
 import { DesktopBrowserAnnotation } from "./DesktopBrowserAnnotation";
 import { DesktopBrowserDevice, browserDevicePreset, deviceDimension, type DevicePreview } from "./DesktopBrowserDevice";
+import { DesktopBrowserResizeHandles } from "./DesktopBrowserResizeHandles";
 import { DesktopBrowserFind } from "./DesktopBrowserFind";
 import { DesktopBrowserOptions } from "./DesktopBrowserOptions";
 import { browserDestination, readBrowserPreferences } from "./browserPreferences";
 
 type ViewBounds = Extract<BrowserCommand, { operation: "layout" }>["bounds"];
 
-function visibleBrowserBounds(viewport: HTMLElement): ViewBounds {
+function visibleBrowserBounds(viewport: HTMLElement, stage?: HTMLElement | null): ViewBounds {
   if (viewport.closest("[inert]")) return null;
   const area = viewport.getBoundingClientRect();
-  const x = Math.max(area.left, 0);
-  const y = Math.max(area.top, 0);
-  const right = Math.min(area.right, window.innerWidth);
-  const bottom = Math.min(area.bottom, window.innerHeight);
+  const clip = stage?.getBoundingClientRect();
+  const x = Math.max(area.left, clip?.left ?? 0, 0);
+  const y = Math.max(area.top, clip?.top ?? 0, 0);
+  const right = Math.min(area.right, clip?.right ?? window.innerWidth, window.innerWidth);
+  const bottom = Math.min(area.bottom, clip?.bottom ?? window.innerHeight, window.innerHeight);
   if (right <= x || bottom <= y) return null;
 
   // A native guest is drawn above the renderer, so yield its rectangle to open menus and dialogs.
   const overlays = document.querySelectorAll<HTMLElement>(
-    '[role="dialog"], [role="menu"], .ui-overlay, .lc-picker-backdrop, .lc-workspace-sidebar-backdrop, .desktop-sidebar-panel[data-expanded="true"]',
+    '[role="dialog"], [role="menu"], .ui-overlay, .lc-picker-backdrop, .lc-workspace-sidebar-backdrop',
   );
   for (const overlay of overlays) {
     if (overlay.contains(viewport) || !overlay.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
@@ -57,7 +59,16 @@ export function DesktopBrowserPanel({
   const deviceStage = useRef<HTMLDivElement>(null);
   const [defaults] = useState(readBrowserPreferences);
   const [device, setDevice] = useState<DevicePreview | null>(() => browserDevicePreset(defaults.viewport));
-  const [fittedScale, setFittedScale] = useState(1);
+  const [linked, setLinked] = useState(false);
+  const [scalePercent, setScalePercent] = useState<number | null>(null);
+  const manualScale = floating ? null : scalePercent;
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const layoutDevice = useRef<BrowserDeviceViewport | null>(null);
+  const scheduleLayout = useRef<(() => void) | null>(null);
+  const deviceEnabled = device !== null;
+  const fittedScale = device && stageSize.width && stageSize.height
+    ? Math.min(1, stageSize.width / device.width, stageSize.height / device.height) : 1;
+  const previewScale = manualScale === null ? fittedScale : manualScale / 100;
   const optionsButton = useRef<HTMLButtonElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
   const lastFindShortcut = useRef(0);
@@ -136,16 +147,26 @@ export function DesktopBrowserPanel({
   const optionsOpen = options !== null;
   const covered = optionsOpen || annotation !== null || saved !== null;
   useLayoutEffect(() => {
-    if (!device || !showing || !deviceStage.current) return;
     const stage = deviceStage.current;
-    const fit = () => setFittedScale(Math.min(1,
-      Math.max(stage.clientWidth - 16, 1) / device.width, Math.max(stage.clientHeight - 16, 1) / device.height,
-    ));
-    const observer = new ResizeObserver(fit);
+    if (!deviceEnabled || !showing || !stage) return;
+    const measure = () => {
+      const style = getComputedStyle(stage);
+      const width = Math.max(1, stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+      const height = Math.max(1, stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom));
+      setStageSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
+    };
+    const observer = new ResizeObserver(measure);
     observer.observe(stage);
-    fit();
+    measure();
     return () => observer.disconnect();
-  }, [showing, floating, device]);
+  }, [showing, floating, deviceEnabled]);
+  useLayoutEffect(() => {
+    layoutDevice.current = device ? {
+      width: device.width, height: device.height, mobile: device.mobile,
+      scalePercent: manualScale ?? undefined,
+    } : null;
+    scheduleLayout.current?.();
+  }, [device, manualScale]);
   useEffect(() => {
     const element = viewport.current;
     if (!showing || !element) return;
@@ -154,26 +175,29 @@ export function DesktopBrowserPanel({
     const sync = () => {
       cancelAnimationFrame(request);
       request = requestAnimationFrame(() => {
-        const bounds = covered ? null : visibleBrowserBounds(element);
-        const key = JSON.stringify(bounds);
+        const viewportSize = layoutDevice.current;
+        const stage = viewportSize ? deviceStage.current : null;
+        const bounds = covered ? null : visibleBrowserBounds(element, stage);
+        const key = JSON.stringify([bounds, viewportSize]);
         if (key === previous) return;
         previous = key;
-        void window.desktop.browser({ operation: "layout", id, bounds,
-          device: device ? { width: device.width, height: device.height, mobile: device.mobile } : null,
-        }).catch(() => {});
+        void window.desktop.browser({ operation: "layout", id, bounds, device: viewportSize }).catch(() => {});
       });
     };
     const resize = new ResizeObserver(sync);
     const overlays = new MutationObserver(sync);
     resize.observe(element);
+    if (deviceStage.current) resize.observe(deviceStage.current);
     overlays.observe(document.body, {
       childList: true, subtree: true, attributes: true,
       attributeFilter: ["hidden", "open", "style", "class", "aria-hidden", "aria-modal", "data-state", "inert", "data-expanded"],
     });
     window.addEventListener("resize", sync);
     window.addEventListener("scroll", sync, true);
+    scheduleLayout.current = sync;
     sync();
     return () => {
+      scheduleLayout.current = null;
       cancelAnimationFrame(request);
       resize.disconnect();
       overlays.disconnect();
@@ -181,7 +205,7 @@ export function DesktopBrowserPanel({
       window.removeEventListener("scroll", sync, true);
       void window.desktop.browser({ operation: "layout", id, bounds: null }).catch(() => {});
     };
-  }, [showing, floating, id, covered, device]);
+  }, [showing, floating, id, covered]);
 
   const pageLoading = page?.loading;
   useEffect(() => {
@@ -204,6 +228,8 @@ export function DesktopBrowserPanel({
     optionsRequest.current += 1;
     setOptions(null);
     if (device) {
+      setLinked(false);
+      setScalePercent(null);
       setDevice(null);
       return;
     }
@@ -395,68 +421,76 @@ export function DesktopBrowserPanel({
           </div>
         </div>
       </form>}
-      {device && !floating ? <DesktopBrowserDevice device={device} disabled={browserPaused || Boolean(saved)} onDevice={setDevice} onClose={() => setDevice(null)} /> : null}
+      {device && !floating ? (
+        <DesktopBrowserDevice device={device} disabled={browserPaused || Boolean(saved)} linked={linked}
+          scalePercent={scalePercent} onScale={setScalePercent} onLinked={setLinked} onDevice={setDevice} onClose={toggleDevice} />
+      ) : null}
       {findOpen && !annotation ? <DesktopBrowserFind inputRef={findInput} query={findQuery}
         result={page?.find ?? null} onQuery={setFindQuery} onClose={closeFind}
         onStep={(direction) => { if (findQuery) send({ operation: "find", id, query: findQuery, direction }); }} /> : null}
       {captureMessage ? <p className="desktop-browser-capture-message" role="status">{captureMessage}</p> : null}
       {inputError ? <p className="desktop-sidebar-browser-input-error" role="alert">{inputError}</p> : null}
       <div ref={deviceStage} className="desktop-browser-device-stage" data-device={Boolean(device)}>
-        <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}
-          style={device ? { width: Math.max(1, Math.floor(fittedScale * device.width)), height: Math.max(1, Math.floor(fittedScale * device.height)) } : undefined}>
-          {annotation ? (
-            <DesktopBrowserAnnotation png={annotation.png} url={annotation.url} onCancel={dismissAnnotation} screenshotRef={annotationScreenshot}
-              canAttach={annotation.scope === browserDraft.scope}
-              onInspect={(point) => window.desktop.inspectBrowserElement(id, annotation.url, point)}
-              onAttach={(context) => {
-                if (annotation.scope !== browserDraft.scope || !browserDraft.add(context)) return false;
-                dismissAnnotation();
-                return true;
-              }} />
-          ) : connectionError || error ? (
-            <div className="desktop-sidebar-browser-error" role="status">
-              <p>{error === "crash" ? "This page stopped responding." : "This page could not be loaded."}</p>
-              <p>Check the address or make sure the server is running.</p>
-              {url && !connectionError ? (
-                <button type="button" onClick={() => send({ operation: "reload", id })}>Reload</button>
-              ) : null}
-            </div>
-          ) : !url ? (
-            <div className="desktop-browser-empty">
-              <span className="desktop-browser-empty-icon"><Globe2 size={23} strokeWidth={1.5} /></span>
-              <p>No preview yet</p>
-              <span>{floating ? "Dock the preview to enter a URL." : "Enter a URL above to preview a page."}</span>
-            </div>
-          ) : saved?.png || options?.png ? (
-            <img className="desktop-browser-frozen-preview" src={saved?.png ?? options?.png ?? ""} alt="" />
-          ) : null}
-          {saved ? (
-            <div className="desktop-browser-screenshot-result" aria-label="Saved screenshot" role="group"
-              onKeyDown={(event) => {
-                if (event.key === "Escape") { event.stopPropagation(); setSaved(null); }
-              }}>
-              <div><CircleCheck size={16} /><span role="status">Screenshot saved</span>
-                <button type="button" className="desktop-sidebar-tab-action" aria-label="Dismiss saved screenshot"
-                  onClick={() => setSaved(null)}><X size={14} /></button>
+        <div className="desktop-browser-device-frame"
+          style={device ? { width: Math.max(1, Math.floor(previewScale * device.width)), height: Math.max(1, Math.floor(previewScale * device.height)) } : undefined}>
+          <div className="desktop-sidebar-browser-viewport" ref={viewport} aria-busy={page?.loading}>
+            {annotation ? (
+              <DesktopBrowserAnnotation png={annotation.png} url={annotation.url} onCancel={dismissAnnotation} screenshotRef={annotationScreenshot}
+                canAttach={annotation.scope === browserDraft.scope}
+                onInspect={(point) => window.desktop.inspectBrowserElement(id, annotation.url, point)}
+                onAttach={(context) => {
+                  if (annotation.scope !== browserDraft.scope || !browserDraft.add(context)) return false;
+                  dismissAnnotation();
+                  return true;
+                }} />
+            ) : connectionError || error ? (
+              <div className="desktop-sidebar-browser-error" role="status">
+                <p>{error === "crash" ? "This page stopped responding." : "This page could not be loaded."}</p>
+                <p>Check the address or make sure the server is running.</p>
+                {url && !connectionError ? (
+                  <button type="button" onClick={() => send({ operation: "reload", id })}>Reload</button>
+                ) : null}
               </div>
-              <div>
-                <button type="button" onClick={() => {
-                  void window.desktop.browser({ operation: "copy-screenshot-path", id }).then(
-                    () => setScreenshotStatus("Path copied."), () => setScreenshotStatus("Couldn’t copy the path."),
-                  );
-                }}>Copy path</button>
-                <button type="button" onClick={() => {
-                  void window.desktop.browser({ operation: "reveal-screenshot", id }).catch(
-                    () => setScreenshotStatus("Couldn’t reveal the screenshot."),
-                  );
-                }}>{navigator.platform.startsWith("Mac") ? "Reveal in Finder" : "Show in folder"}</button>
-                <button type="button" className="desktop-browser-attach"
-                  disabled={!browserImageDraft || saved.scope !== browserDraft.scope || attaching}
-                  title={!browserImageDraft ? "Open a chat that accepts image attachments." : undefined}
-                  onClick={() => void attachScreenshot()}>Attach to chat</button>
+            ) : !url ? (
+              <div className="desktop-browser-empty">
+                <span className="desktop-browser-empty-icon"><Globe2 size={23} strokeWidth={1.5} /></span>
+                <p>No preview yet</p>
+                <span>{floating ? "Dock the preview to enter a URL." : "Enter a URL above to preview a page."}</span>
               </div>
-              {screenshotStatus ? <p role="status">{screenshotStatus}</p> : null}
-            </div>
+            ) : saved?.png || options?.png ? (
+              <img className="desktop-browser-frozen-preview" src={saved?.png ?? options?.png ?? ""} alt="" />
+            ) : null}
+            {saved ? (
+              <div className="desktop-browser-screenshot-result" aria-label="Saved screenshot" role="group"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") { event.stopPropagation(); setSaved(null); }
+                }}>
+                <div><CircleCheck size={16} /><span role="status">Screenshot saved</span>
+                  <button type="button" className="desktop-sidebar-tab-action" aria-label="Dismiss saved screenshot"
+                    onClick={() => setSaved(null)}><X size={14} /></button>
+                </div>
+                <div>
+                  <button type="button" onClick={() => {
+                    void window.desktop.browser({ operation: "copy-screenshot-path", id }).then(
+                      () => setScreenshotStatus("Path copied."), () => setScreenshotStatus("Couldn’t copy the path."),
+                    );
+                  }}>Copy path</button>
+                  <button type="button" onClick={() => {
+                    void window.desktop.browser({ operation: "reveal-screenshot", id }).catch(
+                      () => setScreenshotStatus("Couldn’t reveal the screenshot."),
+                    );
+                  }}>{navigator.platform.startsWith("Mac") ? "Reveal in Finder" : "Show in folder"}</button>
+                  <button type="button" className="desktop-browser-attach"
+                    disabled={!browserImageDraft || saved.scope !== browserDraft.scope || attaching}
+                    title={!browserImageDraft ? "Open a chat that accepts image attachments." : undefined}
+                    onClick={() => void attachScreenshot()}>Attach to chat</button>
+                </div>
+                {screenshotStatus ? <p role="status">{screenshotStatus}</p> : null}
+              </div>
+            ) : null}
+          </div>
+          {device && !floating && !browserPaused && !saved && !optionsOpen ? (
+            <DesktopBrowserResizeHandles device={device} scale={previewScale} linked={linked} onDevice={setDevice} />
           ) : null}
         </div>
       </div>

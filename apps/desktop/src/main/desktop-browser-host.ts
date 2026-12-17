@@ -249,7 +249,9 @@ class BrowserTab {
       return;
     }
     const viewSize = { width: this.device.width, height: this.device.height };
-    const scale = Math.min(1, width / viewSize.width, height / viewSize.height);
+    const scale = this.device.scalePercent === undefined
+      ? Math.min(1, width / viewSize.width, height / viewSize.height)
+      : this.device.scalePercent / 100 * this.window.webContents.getZoomFactor();
     const key = JSON.stringify([this.device, scale]);
     if (this.appliedDevice === key) return;
     contents.enableDeviceEmulation({
