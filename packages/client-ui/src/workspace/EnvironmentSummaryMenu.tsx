@@ -342,11 +342,11 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
     <div className="divide-y divide-white/[0.08] [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
       <section aria-label={local ? "Computer" : "Cloud environment"}>
         {!local && <SectionHeading>Cloud environment</SectionHeading>}
-        <div className={summaryRowClass}>
+        {local && location.actions ? location.actions : <div className={summaryRowClass}>
           <Icon className={summaryIconClass} aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate" title={location.name}>{location.name}</span>
-        </div>
-        {local ? location.actions : props.onOpenEnvironment && (
+        </div>}
+        {!local && props.onOpenEnvironment && (
           <SummaryButton icon={<Cloud size={16} />} label="Environment settings" onClick={props.onOpenEnvironment} />
         )}
       </section>

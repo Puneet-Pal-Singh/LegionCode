@@ -1,3 +1,4 @@
+import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
 import { DesktopProjectSources } from "./DesktopProjectSources";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
@@ -953,7 +954,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       <EnvironmentSummaryMenu
         key={reviewSourceKey}
         enableKeyboardShortcut
-        location={{ kind: "local", name: localMachine.name }}
+        location={{ kind: "local", name: localMachine.name, actions: (
+          <DesktopFileOpenActions key={workspace.workspaceId} computer={localMachine.name} file={{ workspaceId: workspace.workspaceId, path: "." }} />
+        ) }}
         repo={{ default_branch: workspace.branch ?? "" }}
         branch={workspace.branch ?? ""}
         readOnlyBranch={Boolean(workspace.branch)}

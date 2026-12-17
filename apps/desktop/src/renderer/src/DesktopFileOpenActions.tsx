@@ -1,4 +1,4 @@
-import { ChevronDown, FolderOpen } from "lucide-react";
+import { ChevronDown, FolderOpen, Laptop } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { useOutsideDismiss } from "@legioncode/client-ui";
 import type { DesktopOpenWorkspaceFile } from "../../shared/desktop-api";
@@ -11,7 +11,7 @@ function VSCodeIcon() {
   );
 }
 
-export function DesktopFileOpenActions({ file }: { file: Omit<DesktopOpenWorkspaceFile, "target"> }) {
+export function DesktopFileOpenActions({ file, computer }: { file: Omit<DesktopOpenWorkspaceFile, "target">; computer?: string }) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,12 +28,52 @@ export function DesktopFileOpenActions({ file }: { file: Omit<DesktopOpenWorkspa
     try {
       await window.desktop.openWorkspaceFile({ ...file, target });
     } catch {
+      if (file.path === ".") {
+        setError(target === "vscode" ? "Could not open project. Check that VS Code is installed." : "Could not open project in Finder.");
+        return;
+      }
       setError(target === "vscode"
         ? "Could not open this file in VS Code. Check that VS Code is installed and the file is still available."
         : "Could not reveal this file in Finder.");
     } finally {
       setPending(false);
     }
+  }
+
+  if (computer) {
+    const action = "flex min-h-9 items-center gap-3 rounded-lg px-2 hover:bg-white/[0.07] disabled:opacity-50";
+    return (
+      <div ref={menu} className="-mx-2 text-[length:var(--lc-text-meta)] text-neutral-200"
+        onKeyDown={event => {
+          if (open && event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+            trigger.current?.focus();
+          }
+        }}>
+        <div className="flex items-center gap-3 pl-2 text-neutral-400">
+          <Laptop size={16} className="w-5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate" title={computer}>{computer}</span>
+          <button type="button" title="Open project in Finder" aria-label="Open project in Finder"
+            className={action} disabled={pending} onClick={() => void openFile("finder")}><FolderOpen size={16} /></button>
+        </div>
+        <div className="flex rounded-lg hover:bg-white/[0.04]">
+          <button type="button" className={action + " flex-1"} disabled={pending} onClick={() => void openFile("vscode")}>
+            <span className="grid w-5 place-items-center"><VSCodeIcon /></span> Open in VS Code
+          </button>
+          <button type="button" ref={trigger} className={action} disabled={pending}
+            aria-label="Open project with" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <ChevronDown size={16} />
+          </button>
+        </div>
+        {open && <div role="group" aria-label="Open project with" className="mt-1 grid rounded-xl border border-white/10 p-1 shadow-lg">
+          <button type="button" className={action} onClick={() => void openFile("vscode")}><VSCodeIcon /> VS Code</button>
+          <button type="button" className={action} onClick={() => void openFile("finder")}><FolderOpen size={16} /> Finder</button>
+        </div>}
+        {error && <p className="px-2 py-1 text-red-400" role="alert">{error}</p>}
+      </div>
+    );
   }
 
   return (
