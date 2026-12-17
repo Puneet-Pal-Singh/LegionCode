@@ -157,7 +157,7 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
           truncated: result.truncated || raw.length > maximum,
         } };
         if (result.exitCode !== 0 || result.signal !== null || result.timedOut) return { kind: "failed",
-          disposition: result.timedOut ? "terminal" : "recoverable", failure: {
+          disposition: "recoverable", failure: {
             code: result.timedOut ? "command_timed_out" : "command_failed", message: "The local project command did not succeed",
             retryable: false, correlationId: null, details: output,
           } };

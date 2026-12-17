@@ -13,7 +13,7 @@ import {
   formatLocalDirectory,
   LOCAL_DIRECTORY_ENTRY_LIMIT,
 } from "./LocalDirectoryOutput.js";
-import { NativeFileNotFoundError, type NativeFilesystemBridge } from "./NativeFilesystemBridge.js";
+import { NativeFilesystemError, NativeFileNotFoundError, type NativeFilesystemBridge } from "./NativeFilesystemBridge.js";
 import { toPublicProtocolError } from "@repo/platform-protocol";
 
 /** Read-only adapter for NativeFilesystemBridge bound to the host's held root FD.
@@ -116,19 +116,19 @@ export function createNativeReadExecutionService(options: {
         }
         return result.content;
       };
-      if (route.id === "glob" || route.id === "grep") {
-        const result = await searchLocalWorkspace(route.id, payload, list, read);
-        // Even a partial search must finish under the original grant.
-        await binding.assertCurrent();
-        signal.throwIfAborted();
-        return result;
-      }
-      if (route.id === "list_files")
-        return formatLocalDirectory(
-          await list(LIST_FILES_TOOL_INPUT_SCHEMA.parse(payload).path || "."),
-        );
-      const input = READ_FILE_TOOL_INPUT_SCHEMA.parse(payload);
       try {
+        if (route.id === "glob" || route.id === "grep") {
+          const result = await searchLocalWorkspace(route.id, payload, list, read);
+          // Even a partial search must finish under the original grant.
+          await binding.assertCurrent();
+          signal.throwIfAborted();
+          return result;
+        }
+        if (route.id === "list_files")
+          return formatLocalDirectory(
+            await list(LIST_FILES_TOOL_INPUT_SCHEMA.parse(payload).path || "."),
+          );
+        const input = READ_FILE_TOOL_INPUT_SCHEMA.parse(payload);
         return formatLocalReadFile({
           path: input.path,
           content: await read(input.path),
@@ -136,10 +136,14 @@ export function createNativeReadExecutionService(options: {
           limit: input.limit,
         });
       } catch (error) {
-        if (!(error instanceof NativeFileNotFoundError)) throw error;
+        // A closed read can reject a missing parent, symlink or unsupported target.
+        // Never report an inaccessible path as proof that it does not exist.
+        if (!(error instanceof NativeFilesystemError) || error.code !== 5) throw error;
         await binding.assertCurrent();
         signal.throwIfAborted();
-        const runtimeFailure = toPublicProtocolError({ code: "file_not_found" });
+        const runtimeFailure = toPublicProtocolError({
+          code: error instanceof NativeFileNotFoundError ? "file_not_found" : "path_denied",
+        });
         return { output: runtimeFailure.message, metadata: { success: false, runtimeFailure } };
       }
     },

@@ -1,3 +1,4 @@
+import { toPublicProtocolError } from "@repo/platform-protocol";
 import { formatLocalReadFile } from "./LocalReadFileOutput.js";
 import { readLocalDirectory } from "./LocalReadOnlyDirectory.js";
 import { isReservedNativeWorkspacePath } from "./NativeFilesystemBridge.js";
@@ -40,10 +41,15 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
     } catch (error) {
       if (error && typeof error === "object" && "code" in error) {
         const code = error.code;
-        if (code === "ENOENT")
-          throw new Error("Requested workspace file was not found");
-        if (code === "ELOOP")
-          throw new Error("Workspace symbolic links are unavailable");
+        if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") {
+          await this.options.binding.assertCurrent();
+          this.options.binding.signal.throwIfAborted();
+          options?.signal?.throwIfAborted();
+          const runtimeFailure = toPublicProtocolError({
+            code: code === "ELOOP" ? "path_denied" : "file_not_found",
+          });
+          return { output: runtimeFailure.message, metadata: { success: false, runtimeFailure } };
+        }
         if (typeof code === "string" && code.startsWith("E")) {
           throw new Error("Workspace read could not be completed safely");
         }
