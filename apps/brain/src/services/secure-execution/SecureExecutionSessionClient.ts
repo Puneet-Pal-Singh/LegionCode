@@ -1,3 +1,4 @@
+import { parseNativeCommandClosure, type NativeCommandClosure } from "@repo/shared-types/native-command-closure";
 import {
   ExecutionDomainDigestSchema,
   executionDomainDigest,
@@ -73,6 +74,8 @@ export interface SecureExecutionSessionPort {
   acquire(): Promise<SecureExecutionSessionHandle>;
   recoverAfterSandboxLoss(): Promise<SecureExecutionSessionHandle>;
   cancelTask(taskId: string): Promise<boolean>;
+  cancelTaskWithNativeClosure?(taskId: string): Promise<{ cancelled: boolean; nativeCommandClosure: NativeCommandClosure | null }>;
+  parseNativeClosure?(value: unknown, taskId: string): Promise<NativeCommandClosure | null>;
   release(): Promise<void>;
 }
 
@@ -243,20 +246,26 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   }
 
   async cancelTask(taskId: string): Promise<boolean> {
+    return (await this.cancelTaskRequest(taskId, "observed")).cancelled;
+  }
+
+  async cancelTaskWithNativeClosure(taskId: string): Promise<{ cancelled: boolean; nativeCommandClosure: NativeCommandClosure | null }> {
+    return await this.cancelTaskRequest(taskId, "retained");
+  }
+
+  private async cancelTaskRequest(taskId: string, lifetime: "observed" | "retained"): Promise<{ cancelled: boolean; nativeCommandClosure: NativeCommandClosure | null }> {
     const session = await this.acquire();
-    const response = await fetchWithTimeout(
-      this.env.SECURE_API,
-      `http://internal/api/v1/cancel?session=${encodeURIComponent(this.brainSessionId)}`,
-      {
+    const url = `http://internal/api/v1/cancel?session=${encodeURIComponent(this.brainSessionId)}`;
+    const init = {
         method: "POST",
         headers: {
           Authorization: `Bearer ${session.token}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ sessionId: session.sessionId, taskId }),
-      },
-      DEFAULT_EXECUTION_TIMEOUT_MS,
-    );
+    };
+    const response = lifetime === "retained" ? await this.env.SECURE_API.fetch(url, init)
+      : await fetchWithTimeout(this.env.SECURE_API, url, init, DEFAULT_EXECUTION_TIMEOUT_MS);
     const body = await parseJsonResponse(response);
     if (!response.ok) {
       const error = SecureExecutionSessionErrorResponseSchema.safeParse(body);
@@ -266,7 +275,27 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         ),
       );
     }
-    return z.object({ cancelled: z.boolean() }).parse(body).cancelled;
+    const parsed = z.object({ cancelled: z.boolean(), nativeCommandClosure: z.unknown().optional() }).parse(body);
+    return { cancelled: parsed.cancelled, nativeCommandClosure: await this.parseNativeClosure(parsed.nativeCommandClosure, taskId) };
+  }
+
+  /** Private evidence is checked against the originally acquired authenticated
+   * session. Reading a response never provisions or recovers a replacement. */
+  async parseNativeClosure(value: unknown, taskId: string): Promise<NativeCommandClosure | null> {
+    if (this.executionDomain?.domain !== "legioncode_native") return null;
+    const pending = this.sessionPromise;
+    if (!pending) return null;
+    const session = await pending;
+    const reference = this.reference;
+    if (!reference || reference.secureSessionId !== session.sessionId || reference.leaseId !== session.lease.leaseId ||
+      reference.sandboxId !== session.lease.sandboxId || reference.generation !== session.lease.generation) return null;
+    return parseNativeCommandClosure(value, {
+      executionDomainDigest: await executionDomainDigest(this.executionDomain),
+      sessionId: session.sessionId, leaseId: session.lease.leaseId, sandboxId: session.lease.sandboxId,
+      generation: session.lease.generation, taskId, workspaceId: this.workspaceScope.workspaceId,
+      workspaceRoot: this.workspaceScope.root, runId: this.runId, threadId: this.workspaceScope.threadId,
+      turnId: this.workspaceScope.turnId, runAttemptId: this.workspaceScope.runAttemptId,
+    });
   }
 
   private async validateReferenceDomain(): Promise<string | undefined> {
