@@ -46,11 +46,11 @@ type OpenCodeZenModelPayload = z.infer<typeof OpenCodeZenModelSchema>;
 export class OpenCodeZenModelCatalogAdapter implements ProviderModelCatalogPort {
   async fetchAll(
     providerId: string,
-    credentialContext: ProviderModelCredentialContext,
+    _credentialContext: ProviderModelCredentialContext,
   ): Promise<BYOKDiscoveredProviderModel[]> {
     assertOpenCodeZenProvider(providerId);
 
-    const response = await requestOpenCodeZenModels(credentialContext.apiKey);
+    const response = await requestOpenCodeZenModels();
     const models = await parseOpenCodeZenModels(response);
     return models.map(normalizeOpenCodeZenModel);
   }
@@ -84,7 +84,7 @@ function assertOpenCodeZenProvider(providerId: string): void {
   );
 }
 
-async function requestOpenCodeZenModels(apiKey: string): Promise<Response> {
+async function requestOpenCodeZenModels(): Promise<Response> {
   const abortController = new AbortController();
   const timeoutId = setTimeout(
     () => abortController.abort(),
@@ -93,9 +93,8 @@ async function requestOpenCodeZenModels(apiKey: string): Promise<Response> {
   try {
     const response = await fetch(OPENCODE_ZEN_MODELS_ENDPOINT, {
       method: "GET",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
+      // Inventory is public. An expired inference key must not hide models.
+      headers: { Accept: "application/json" },
       signal: abortController.signal,
     });
     if (!response.ok) {
