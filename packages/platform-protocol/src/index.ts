@@ -628,3 +628,12 @@ export {
   type HostedWorkspaceListItem,
   type HostedWorkspaceListResponse,
 } from "./hosted-workspaces.js";
+
+export {
+  TurnArtifactCommitSelectionSchema,
+  type TurnArtifactCommitSelection,
+  CommitTurnArtifactRequestSchema,
+  CommitTurnArtifactResponseSchema,
+  type CommitTurnArtifactRequest,
+  type CommitTurnArtifactResponse,
+} from "./git-artifact-operations.js";
