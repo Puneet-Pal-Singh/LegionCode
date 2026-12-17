@@ -2,6 +2,7 @@ import { GitBranch } from "lucide-react";
 import { ComposerWorkspaceBar, composerWorkspaceChipClass, ProjectChooser, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
 
 export interface LocalProjectChoices {
+  onNoProject?: () => void;
   onClone?: () => void;
   onOpenFolder?: () => void;
   onWorktrees?: () => void;

@@ -255,6 +255,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const launchAgent = useCallback<OpenLocalAgent>((...args) => agentLauncher.current?.(...args) ?? false, []);
   const pickerHarnesses = useDesktopPickerHarnesses(harnessScope, active && sdkReady, providerRevision, launchAgent);
 
+  const [unboundGrant, setUnboundGrant] = useState<typeof workspace>(null);
+  const projectless = Boolean(unboundGrant && !selectedThread && unboundGrant.workspaceId === workspace?.workspaceId &&
+    unboundGrant.grantedAt === workspace.grantedAt);
+  useEffect(() => { if (!projectless) setUnboundGrant(null); }, [projectless]);
   const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;
   const draftScope = boundDraft ? `${boundDraft.workspaceId}:${workspace.grantedAt}:${boundDraft.id}` : "welcome";
   const reviewDraftScope = !boundDraft && workspace?.readiness === "ready"
@@ -372,7 +376,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       !active || !sdkReady ||
       workspace?.readiness !== "ready" ||
       threadLoadState !== "ready" ||
-      selectedThread ||
+      selectedThread || projectless ||
       threadError ||
       pendingThreadSelections > 0 ||
       projects.intent ||
@@ -404,7 +408,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     browserDrafts.draft.entries.length,
     imageDraft.attachments.length,
     imageDraft.isReading,
-    newDraftRequested,
+    newDraftRequested, projectless,
     pendingThreadSelections,
     projects.intent,
     workspacePickerOpen,
@@ -937,10 +941,19 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       : undefined;
 
   const projectChoices = {
+    onNoProject: () => {
+      if (!active || projectChangeUnavailableReason || creatingThread.current || workspaceCommand.current) return;
+      selectionRequest.current += 1;
+      projects.clear();
+      setUnboundGrant(workspace);
+      setSelectedThread(null);
+      setRightPanelOpen(false);
+      setThreadError(null);
+    },
     onClone: () => setProjectSourcesOpen("git-url"),
     onOpenFolder: () => void chooseWorkspace(),
-    onWorktrees: canBrowseWorktrees ? () => setWorktreePickerScope(threadScope.current) : undefined,
-    currentProject: projects.intent?.workspaceId ?? workspace?.workspaceId,
+    onWorktrees: !projectless && canBrowseWorktrees ? () => setWorktreePickerScope(threadScope.current) : undefined,
+    currentProject: projectless ? undefined : projects.intent?.workspaceId ?? workspace?.workspaceId,
     projects: (projects.navigation?.projects ?? [])
       .filter(item => item.association === "known")
       .map(item => ({ id: item.workspaceId, label: item.displayName ?? "Local folder" })),
@@ -1046,8 +1059,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           }
           topBar={
             <WorkspaceTopBar
-              title={selectedThread?.title}
-              projectName={workspace && workspace.workspaceId === selectedThread?.workspaceId ? workspace.displayName : undefined}
+              title={selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread"}
+              projectName={!projectless && !projects.intent ? workspace?.displayName ?? null : null}
               actions={<>
                 {environmentSummary(() => {
                   setRightPanelOpen(true);
@@ -1227,7 +1240,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           ) : (
             <DesktopWorkspaceBootstrapHero
               showProjectChip={false}
-              workspace={workspace}
+              workspace={projectless ? null : workspace}
               state={workspaceBootstrapState}
               threadLoadState={threadLoadState}
               threadError={threadError}
@@ -1244,7 +1257,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                     active={active}
                     onPlacementChange={onPlacementChange}
                     scopeKey={`unbound:${workspace?.workspaceId ?? "none"}:${workspace?.grantedAt ?? "none"}:${projects.intent?.workspaceId ?? "none"}`}
-                    projectName={!projects.intent ? workspace?.displayName : undefined}
+                    projectName={projectless ? "No project" : !projects.intent ? workspace?.displayName : undefined}
                     choices={projectChoices}
                     onChooseProject={openComposerProjectPicker}
                     disabledReason={projectChangeUnavailableReason}
@@ -1253,8 +1266,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 client={appServerClient}
                 isHidden={!active}
                 viewActive={active}
-                workspaceId={!projects.intent && workspace?.readiness === "ready" ? workspace.workspaceId : null}
-                grantedAt={!projects.intent && workspace?.readiness === "ready" ? workspace.grantedAt : null}
+                workspaceId={!projectless && !projects.intent && workspace?.readiness === "ready" ? workspace.workspaceId : null}
+                grantedAt={!projectless && !projects.intent && workspace?.readiness === "ready" ? workspace.grantedAt : null}
                 threadId={null}
                 providerReady={sdkReady}
                 unboundDraft={drafts.unbound}
@@ -1263,7 +1276,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 fileAvailability={{ available: false, reason: "Restore project access to browse files." }}
                 busy={false}
                 layout="hero"
-                submissionUnavailableReason={workspace?.readiness === "ready"
+                submissionUnavailableReason={projectless ? "Choose a project to send your draft." : workspace?.readiness === "ready"
                   ? workspaceAvailability.execution.available
                     ? "Open or create a task to send your message."
                     : workspaceAvailability.execution.reason

@@ -333,6 +333,7 @@ function SelectedConversation({
       threadId={thread.id}
       runAttemptId={admission?.runAttemptId ?? null}
       projectName={projectName}
+      onNoProject={projectChangeUnavailableReason ? undefined : projectChoices?.onNoProject}
       showProjectChip={false}
       onProjectClick={onProjectClick ? chooseProject : undefined}
       outgoingMessage={conversation.outgoing ?? undefined}

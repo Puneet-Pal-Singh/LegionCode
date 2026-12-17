@@ -169,6 +169,7 @@ export function AgentSetup({
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
           <ConversationHero
             projectName={repo?.name}
+            onNoProject={onNoProject && (() => onNoProject(currentDraft()))}
             showProjectChip={false}
             renderProjectTrigger={renderProjectTrigger}
           >

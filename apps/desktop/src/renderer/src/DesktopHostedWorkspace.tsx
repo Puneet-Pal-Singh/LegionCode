@@ -286,7 +286,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           pullRequestUnavailableReason="Open the task to see its pull requests."
           onOpenSettings={(section = "general") => { closeCompactSidebar(); setSettings(section); }}
           onClose={() => setSidebarOpen(false)} />}
-        topBar={<WorkspaceTopBar projectName={session ? session.workspaceId ? projectName : null : undefined} title={session?.title ?? "New task"} actions={<>
+        topBar={<WorkspaceTopBar projectName={workspaceId ? projectName ?? null : null} title={session?.title ?? "New thread"} actions={<>
           {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
               || session.repository || "Cloud" }}
@@ -361,7 +361,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     return handoff.submit(controller, session, outgoing, selection);
                   }} />
               </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
-              <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openSources}>
+              <ConversationHero projectName={projectName}
+                onNoProject={!sessions.mutating && !sessions.pendingCreation ? () => navigate(() => sessions.selectNewChat({ clearProject: true })) : undefined}
+                showProjectChip={false} onProjectClick={openSources}>
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
                   configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}
