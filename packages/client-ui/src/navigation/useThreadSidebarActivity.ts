@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type {
   ThreadSidebarItem,
   ThreadSidebarReadModel,
@@ -78,18 +78,8 @@ export function useThreadSidebarActivity(
 ) {
   const groups = useMemo(() => groupsFor(model, enabled), [model, enabled]);
   const [pendingId, setPendingId] = useState<string | null>(null);
-  const [undoTarget, setUndoTarget] = useState<{
-    selectionId: string;
-    turnId: string;
-  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
-
-  useEffect(() => {
-    if (!undoTarget) return;
-    const timeout = window.setTimeout(() => setUndoTarget(null), 10_000);
-    return () => window.clearTimeout(timeout);
-  }, [undoTarget]);
 
   const updateReview = async (item: ThreadSidebarItem, settled: boolean) => {
     const terminalTurnId = item.activityRun?.id;
@@ -97,14 +87,8 @@ export function useThreadSidebarActivity(
     pending.current = true;
     setPendingId(item.selectionId);
     setError(null);
-    setUndoTarget(null);
     try {
       await onReview(item.selectionId, terminalTurnId, settled);
-      if (settled)
-        setUndoTarget({
-          selectionId: item.selectionId,
-          turnId: terminalTurnId,
-        });
     } catch {
       setError(
         settled
@@ -117,21 +101,10 @@ export function useThreadSidebarActivity(
     }
   };
 
-  const undoItem =
-    undoTarget &&
-    groups.settled.find(
-      (item) =>
-        item.selectionId === undoTarget.selectionId &&
-        item.activityRun?.id === undoTarget.turnId,
-    );
-
   return {
     groups,
     settle: (item: ThreadSidebarItem) => void updateReview(item, true),
     restore: (item: ThreadSidebarItem) => void updateReview(item, false),
-    undo:
-      undoItem && !pendingId ? () => void updateReview(undoItem, false) : null,
-    dismissUndo: () => setUndoTarget(null),
     pendingId,
     error,
   };
