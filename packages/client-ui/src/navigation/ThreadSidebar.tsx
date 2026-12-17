@@ -38,6 +38,7 @@ type ActivityExpansion = Partial<Record<SidebarActivitySection, boolean>>;
 
 export interface ThreadSidebarProps {
   model: ThreadSidebarReadModel;
+  localMachineName?: string;
   /** Review the latest terminal turn for the selected chat. */
   onActivityReview?: (selectionId: string, terminalTurnId: string, settled: boolean) => Promise<void>;
   /** Controlled frame visibility; hidden navigation must not own body portals. */
@@ -76,6 +77,7 @@ export interface ThreadSidebarProps {
 
 export function ThreadSidebar({
   model,
+  localMachineName,
   onActivityReview,
   visible = true,
   recentWorkspaceSelectionId,
@@ -295,6 +297,7 @@ export function ThreadSidebar({
     rowRefs: rowRefs.current,
     pendingAction,
     compactRows,
+    localMachineName,
     requestAction: (action, selectionId) => {
       if (action === "archive" ? confirmArchive : confirmUnpin) {
         setPendingAction({ action, selectionId });
