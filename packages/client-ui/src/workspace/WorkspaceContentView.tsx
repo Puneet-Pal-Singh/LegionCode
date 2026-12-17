@@ -75,7 +75,7 @@ export function WorkspaceContentView({
         }
       />
       <div className="flex min-h-0 flex-1">
-        <div className="min-w-0 flex-1 overflow-y-auto bg-[#111113]">
+        <div className="min-w-0 flex-1 overflow-y-auto bg-[var(--lc-workspace-view-bg,#111113)]">
           {isLoading ? (
             <div className="flex h-full items-center justify-center">
               <Loader2 size={24} className="animate-spin text-zinc-600" />
@@ -106,7 +106,7 @@ export function WorkspaceContentView({
           )}
         </div>
         {filesOpen && railPlacement === "inline" ? (
-          <ResizableWorkspaceRail placement="right" className="bg-[#111113]">
+          <ResizableWorkspaceRail placement="right" className="bg-[var(--lc-workspace-view-bg,#111113)]">
             {filesRail}
           </ResizableWorkspaceRail>
         ) : null}

@@ -28,7 +28,7 @@ export function ArtifactView({
 
   if (richPreview && isMarkdown(title)) {
     return (
-      <div className="h-full overflow-auto bg-black px-6 py-5 text-zinc-200 scrollbar-hide">
+      <div className="h-full overflow-auto bg-[var(--lc-workspace-view-bg,#000)] px-6 py-5 text-zinc-200 scrollbar-hide">
         <article
           className={cn(
             "max-w-none break-words text-sm leading-7",
@@ -51,7 +51,7 @@ export function ArtifactView({
   }
 
   return (
-    <div className="flex h-full flex-col bg-black">
+    <div className="flex h-full flex-col bg-[var(--lc-workspace-view-bg,#000)]">
       <div className="flex-1 overflow-auto scrollbar-hide">
         <SyntaxHighlighter
           language={language ?? getLanguage(title)}

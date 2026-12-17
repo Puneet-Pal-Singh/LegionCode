@@ -42,7 +42,7 @@ export function WorkspaceTabStrip({
       id={id}
       role="tablist"
       aria-label={ariaLabel}
-      className="flex min-w-0 flex-1 items-stretch overflow-x-auto scrollbar-hide"
+      className="flex min-w-0 items-stretch overflow-x-auto scrollbar-hide"
     >
       <WorkspaceTab
         label="Review"
@@ -104,11 +104,11 @@ function WorkspaceTab({
   return (
     <div
       className={cn(
-        "group flex max-w-56 shrink-0 items-center rounded-xl",
+        "group flex max-w-52 shrink-0 items-center rounded-lg",
         size === "fullscreen" ? "my-1.5 h-9" : "my-1 h-8",
-        leading ? (size === "fullscreen" ? "ml-1" : "ml-4") : "ml-1",
+        leading ? (size === "fullscreen" ? "ml-1" : "ml-2") : "ml-1",
         active
-          ? "bg-[#242426] text-zinc-100"
+          ? "bg-zinc-800/80 text-zinc-100"
           : "text-zinc-500 hover:bg-zinc-900/60",
       )}
     >
@@ -117,6 +117,7 @@ function WorkspaceTab({
         role="tab"
         aria-selected={active}
         onClick={onSelect}
+        title={label}
         className="flex min-w-0 flex-1 items-center gap-2 px-3 text-sm transition-colors hover:text-zinc-100"
       >
         <span className="shrink-0">{icon}</span>
@@ -126,7 +127,7 @@ function WorkspaceTab({
         <button
           type="button"
           onClick={onClose}
-          className="mr-1 flex size-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-0 transition-all duration-150 hover:bg-zinc-700 hover:text-zinc-100 group-hover:opacity-100 focus:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
+          className="mr-1 flex size-6 shrink-0 items-center justify-center rounded-md text-zinc-500 opacity-75 transition-colors hover:bg-zinc-700 hover:text-zinc-100 group-hover:opacity-100 focus:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
           aria-label={`Close ${label} tab`}
         >
           <X size={14} strokeWidth={1.75} />
