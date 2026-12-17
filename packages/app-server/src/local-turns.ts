@@ -6,6 +6,7 @@ import {
   type LocalTurnConfigurationOptions,
 } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
+import { EventStoreError } from "@repo/event-store/errors";
 import type {
   TurnAdmission,
   Thread,
@@ -279,9 +280,22 @@ export class LocalTurnService {
     const page = await this.options.persistence.turnAdmissions.listByThread({
       threadId: thread.id,
       afterCursor: params.afterCursor ?? null,
-      limit: params.limit ?? 50,
+      limit: params.limit ?? (params.latest ? 25 : 50),
+      latest: params.latest,
+    }).catch((error: unknown) => {
+      if (error instanceof EventStoreError && error.code === "history_row_too_large") {
+        throw new AppServerOperationError(503, "server_unavailable", "The next history Turn exceeds the supported response size", "history_row_too_large", false);
+      }
+      throw error;
     });
-    return { admissions: [...page.admissions], nextCursor: page.nextCursor };
+    const current = await this.options.threads.get(thread.id);
+    if (current.workspaceId !== params.workspaceId) {
+      throw new AppServerOperationError(404, "not_found", "Local thread was not found in the granted workspace");
+    }
+    return {
+      admissions: [...page.admissions], nextCursor: page.nextCursor,
+      ...(params.latest ? { hasEarlier: page.hasEarlier } : {}),
+    };
   }
 
   async replayLifecycleEvents(params: ReplayLifecycleEventsRequest) {
