@@ -25,28 +25,28 @@ export function assertTrustedDesktopFrame(facts: TrustedFrameFacts): void {
   }
 }
 
-export class WorkspaceSelectionTokens {
+export class WorkspaceSelectionTokens<Selection = string> {
   private readonly selections = new Map<
     string,
-    { path: string; senderId: number; expiresAt: number }
+    { value: Selection; senderId: number; expiresAt: number }
   >();
 
   issue(
     token: string,
-    path: string,
+    value: Selection,
     senderId: number,
     expiresAt: number,
   ): void {
     this.clearForSender(senderId);
-    this.selections.set(token, { path, senderId, expiresAt });
+    this.selections.set(token, { value, senderId, expiresAt });
   }
 
-  consume(token: string, senderId: number, now = Date.now()): string | null {
+  consume(token: string, senderId: number, now = Date.now()): Selection | null {
     const selection = this.selections.get(token);
     if (!selection || selection.senderId !== senderId) return null;
     this.selections.delete(token);
     if (selection.expiresAt <= now) return null;
-    return selection.path;
+    return selection.value;
   }
 
   clearForSender(senderId: number): void {
