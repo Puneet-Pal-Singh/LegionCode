@@ -1,0 +1,201 @@
+import { net, type Session } from "electron";
+import { createHmac, randomBytes } from "node:crypto";
+import { z } from "zod";
+import type { HostedRequestScope } from "../shared/hosted-request";
+import type { DesktopHostedAccount } from "./hosted-account";
+import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
+import {
+  PublicationCredentialClosureUnconfirmed,
+  type LocalGitHubPublishTarget,
+} from "./local-github-publish-operation";
+
+const issuerUrl = `${DESKTOP_HOSTED_TARGET.brainOrigin}/desktop/local-publication/installation-token`;
+const revokeUrl = "https://api.github.com/installation/token";
+const maxResponseBytes = 8 * 1024;
+const requestDeadlineMs = 25_000;
+const handoffDeadlineMs = 10_000;
+const tokenSchema = z.string().regex(/^[A-Za-z0-9_.-]{8,1024}(?![\s\S])/u);
+const availabilitySchema = z.object({ available: z.literal(true) }).strict();
+const timestamp = z.string().datetime({ offset: true });
+const issuedTokenSchema = z.object({
+  token: tokenSchema,
+  expiresAt: timestamp,
+  ackBy: timestamp,
+  accountId: z.number().safe().int().positive(),
+  repositoryId: z.number().safe().int().positive(),
+  owner: z.string().min(1).max(39),
+  name: z.string().min(1).max(100),
+}).strict();
+const armedSchema = z.object({ armed: z.literal(true), useUntil: timestamp }).strict();
+const closedSchema = z.object({ closed: z.literal(true) }).strict();
+
+/** Main owns the issued token through revocation. Its caller only receives the operation result. */
+export class LocalPublicationCredentials {
+  constructor(private readonly account: Pick<DesktopHostedAccount, "currentScope" | "run">) {}
+
+  currentScope(): HostedRequestScope | null {
+    return this.account.currentScope();
+  }
+
+  async available(scope: HostedRequestScope, signal: AbortSignal): Promise<boolean> {
+    try {
+      return await this.account.run(scope, async (session) => availabilitySchema.safeParse(
+        await requestIssuer(session, { operation: "status", userId: scope.accountId },
+          AbortSignal.any([signal, AbortSignal.timeout(requestDeadlineMs)])),
+      ).success);
+    } catch {
+      return false;
+    }
+  }
+
+  borrow<T>(
+    scope: HostedRequestScope,
+    operationId: string,
+    target: LocalGitHubPublishTarget,
+    signal: AbortSignal,
+    use: (token: string, credentialSignal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    return this.account.run(scope, async (session, assertCurrent) => {
+      signal.throwIfAborted();
+      const requestKey = randomBytes(32).toString("hex");
+      const identity = { userId: scope.accountId, operationId, requestKey };
+      let token: string | undefined;
+      try {
+        // The server retains the credential until an acknowledged handoff or reclaim.
+        // Settle this one response even if the initiating window closes.
+        const response = await requestIssuer(session, { operation: "mint", ...identity, ...target },
+          AbortSignal.timeout(requestDeadlineMs));
+        const candidate = z.object({ token: tokenSchema }).safeParse(response);
+        if (!candidate.success) throw unavailable();
+        token = candidate.data.token;
+
+        const issued = issuedTokenSchema.safeParse(response);
+        if (!issued.success || issued.data.accountId !== target.accountId ||
+            issued.data.repositoryId !== target.repositoryId ||
+            issued.data.owner !== target.owner || issued.data.name !== target.name) throw unavailable();
+        const expiresAt = Date.parse(issued.data.expiresAt);
+        const ackBy = Date.parse(issued.data.ackBy);
+        const now = Date.now();
+        const remaining = expiresAt - now;
+        if (!Number.isFinite(remaining) || remaining < 60_000 || remaining > 3_660_000 ||
+            !Number.isFinite(ackBy) || ackBy <= now || ackBy >= expiresAt) throw unavailable();
+        assertCurrent();
+        signal.throwIfAborted();
+        const proof = createHmac("sha256", token)
+          .update(`legioncode:desktop-publish:ack:v1\n${operationId}\n${requestKey}`)
+          .digest("hex");
+        const armed = armedSchema.safeParse(await requestIssuer(session, { operation: "ack", ...identity, proof },
+          AbortSignal.any([signal, AbortSignal.timeout(handoffDeadlineMs)])));
+        if (!armed.success) throw unavailable();
+        const useUntil = Date.parse(armed.data.useUntil);
+        const duration = useUntil - Date.now();
+        if (!Number.isFinite(duration) || duration <= 0 || useUntil > expiresAt) throw unavailable();
+        assertCurrent();
+        signal.throwIfAborted();
+        return await use(token, AbortSignal.timeout(duration));
+      } finally {
+        try {
+          const closed = closedSchema.safeParse(await requestIssuer(session, { operation: "close", ...identity },
+            AbortSignal.timeout(handoffDeadlineMs)));
+          if (!closed.success) throw unavailable();
+        } catch {
+          // Close does not depend on the caller's cancelled operation. If the
+          // issuer cannot confirm it, retire any bearer this process received.
+          if (!token) throw new PublicationCredentialClosureUnconfirmed();
+          await revokeInstallationCredential(token).catch(() => {
+            throw new PublicationCredentialClosureUnconfirmed();
+          });
+        }
+      }
+    });
+  }
+}
+
+function requestIssuer(session: Session, payload: object, signal: AbortSignal): Promise<unknown> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const request = net.request({
+      method: "POST", url: issuerUrl, session, useSessionCookies: true,
+      redirect: "error", cache: "no-store", bypassCustomProtocolHandlers: true,
+    });
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (complete: boolean) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", fail);
+      let body: Buffer | undefined;
+      try {
+        if (!complete || signal.aborted) throw unavailable();
+        body = Buffer.concat(chunks, total);
+        resolve(JSON.parse(body.toString("utf8")));
+      } catch {
+        reject(unavailable());
+      } finally {
+        body?.fill(0);
+        for (const chunk of chunks) chunk.fill(0);
+      }
+    };
+    const fail = () => {
+      if (settled) return;
+      finish(false);
+      request.abort();
+    };
+
+    signal.addEventListener("abort", fail, { once: true });
+    request.on("login", (_authInfo, callback) => callback());
+    request.on("error", fail);
+    request.on("abort", () => finish(false));
+    request.once("response", (response) => {
+      const contentType = response.headers["content-type"];
+      const type = Array.isArray(contentType) ? contentType[0] : contentType;
+      if (response.statusCode !== 200 || !/^application\/json(?:\s*;|$)/i.test(type ?? "")) {
+        fail();
+        return;
+      }
+      response.on("error", fail);
+      response.on("aborted", fail);
+      response.on("data", (chunk: Buffer) => {
+        if (settled || total + chunk.length > maxResponseBytes) {
+          chunk.fill(0);
+          fail();
+          return;
+        }
+        total += chunk.length;
+        chunks.push(chunk);
+      });
+      // ClientRequest is also the upload stream. Its close does not prove the
+      // response arrived, so wait for the response body itself to finish.
+      response.once("end", () => finish(true));
+    });
+    try {
+      request.setHeader("Content-Type", "application/json");
+      request.setHeader("X-LegionCode-Desktop-Publication", "1");
+      request.end(JSON.stringify(payload));
+    } catch {
+      fail();
+    }
+  });
+}
+
+async function revokeInstallationCredential(token: string): Promise<void> {
+  const response = await net.fetch(revokeUrl, {
+    method: "DELETE",
+    credentials: "omit",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+  }).catch(() => { throw unavailable(); });
+  await response.body?.cancel();
+  if (response.status !== 204) throw unavailable();
+}
+
+function unavailable(): Error {
+  return new Error("The GitHub publication credential is unavailable");
+}
