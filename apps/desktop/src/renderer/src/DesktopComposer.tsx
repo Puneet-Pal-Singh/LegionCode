@@ -1,3 +1,4 @@
+import { useDesktopHandoff } from "./useDesktopHandoff";
 import { resolveImageInputSupport } from "@repo/shared-types";
 import { ComposerCommandDialog, type ComposerPanel } from "./ComposerCommandDialog";
 import { loadMcpTools, DesktopMcpPicker, McpDraftChips, validateAttachments } from "./DesktopMcpPicker";
@@ -281,7 +282,17 @@ function ThreadComposer({
     setError(null);
   };
   const hasBrowserChips = browserDraft?.entries.some(entry => entry.kind === "browser");
+  const editVersion = useRef(0);
+  const changeInput = (value: string) => {
+    editVersion.current += 1;
+    updateDraft(current => ({ ...current, input: value }));
+    setError(null);
+  };
+  const handoff = useDesktopHandoff("local", workspaceId, threadId ?? inputDomId,
+    viewActive && !isHidden && !localChoice && !configurationLocked && !submitting && !deliveryPending,
+    layout === "hero", input, changeInput);
   const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
+  if (handoff.command) commands.push(handoff.command);
   if (onSideChat && !submitting && !pendingConfiguration) {
     commands.push({ name: "side", description: "Open a side chat in this workspace", run: onSideChat },
       { name: "btw", description: "Open a side chat", run: onSideChat });
@@ -331,7 +342,6 @@ function ThreadComposer({
     (pendingSelection ? undefined : modelPicker.unavailableReason) ??
     (reasoningNeedsConfirmation ? "Confirm the reasoning effort for this model before sending." : undefined);
 
-  const editVersion = useRef(0);
   async function submit(attachments?: ChatSubmitAttachments, delivery?: ComposerDelivery) {
     const images = attachments?.imageAttachments.map(
       ({ dataUrl, name, mediaType }) => ({ dataUrl, name, mediaType }),
@@ -431,6 +441,7 @@ function ThreadComposer({
           onOpenToolSettings("mcp");
         } : undefined}
       />}
+      {handoff.panel}
       <ChatInputBar
         composerCommands={commands}
         loadMcpTools={build && openPicker ? availableMcpTools : undefined}
@@ -468,11 +479,7 @@ function ThreadComposer({
         sessionId={threadId ?? inputDomId}
         input={deliveryPending ? "" : input}
         inputReadOnly={deliveryPending}
-        onChange={(value) => {
-          editVersion.current += 1;
-          updateDraft((current) => ({ ...current, input: value }));
-          setError(null);
-        }}
+        onChange={changeInput}
         mode={configuration.mode}
         permissionEnvironment="local"
         availableModes={configurationOptions?.modes ?? []}

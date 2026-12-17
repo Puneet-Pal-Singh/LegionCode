@@ -1,3 +1,4 @@
+import type { ReviewedHandoff } from "./useDesktopHandoff";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ThreadSidebar, useSessionPullRequests, type ThreadSidebarProps } from "@legioncode/client-ui";
 import { desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
@@ -10,6 +11,8 @@ type Actions = Omit<ThreadSidebarProps, "model">;
 export function useDesktopProjectNavigationShell(
   cloud: DesktopCloudProjects, location: Location, change: (location: Location) => void,
 ) {
+  const [transfer, setTransfer] = useState<ReviewedHandoff | null>(null);
+  useLayoutEffect(() => { setTransfer(null); }, [cloud.accountKey]);
   const [local, setLocal] = useState<LocalProjects | null>(null);
   const localActions = useRef<Actions | null>(null);
   const { sessions } = cloud;
@@ -32,7 +35,7 @@ export function useDesktopProjectNavigationShell(
       open(next, { kind: "picker" });
     } else open(next);
   };
-  return { cloud, lists, setLocal, localActions, location, pending, open, switchLocation };
+  return { cloud, lists, transfer, setTransfer, setLocal, localActions, location, pending, open, switchLocation };
 }
 
 export const DesktopNavigation = createContext<ReturnType<typeof useDesktopProjectNavigationShell> | null>(null);

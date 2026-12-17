@@ -1,3 +1,4 @@
+import { useDesktopHandoff } from "./useDesktopHandoff";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -63,6 +64,7 @@ export interface DesktopHostedComposerProps {
   readonly browserDraft?: BrowserDraftBinding;
   readonly onDraftChange: (patch: Partial<DesktopHostedComposerDraft>) => void;
   readonly controls: ReturnType<typeof useDesktopHostedProviderSettings>;
+  readonly workspaceId: string | null;
   /** Actual account/generation/workspace/session view identity; never a new runtime ID. */
   readonly scopeKey: string;
   readonly active: boolean;
@@ -85,7 +87,7 @@ const availablePermissionModes = Object.values(PRODUCT_MODES);
 
 /** Shared composer presentation; the host owns draft persistence, admission and retry identity. */
 export function DesktopHostedComposer({
-  draft, imageDraft, browserDraft, onDraftChange, controls, scopeKey, active, layout, workspaceBar, isHidden = false,
+  draft, imageDraft, browserDraft, onDraftChange, controls, workspaceId, scopeKey, active, layout, workspaceBar, isHidden = false,
   configurationLocked = false, busy, canStop, onStop, onConnectProvider, onManageAgents, onManageModels,
   unavailableReason, onSubmit, onFollowUpSubmit,
 }: DesktopHostedComposerProps) {
@@ -109,6 +111,9 @@ export function DesktopHostedComposer({
   }, [scopeKey, active, isHidden]);
   const hidden = !active || isHidden;
   const locked = configurationLocked || busy || preparing;
+  const changeInput = (input: string) => { if (!hidden) { onDraftChange({ input }); setError(null); } };
+  const handoff = useDesktopHandoff("cloud", workspaceId, scopeKey, !locked && !hidden,
+    layout === "hero", draft.input, changeInput);
   const selection = controls.selection;
   const selectedModel = selection && controls.picker.pages[selection.providerId]?.models
     .find((model) => model.id === selection.modelId);
@@ -175,10 +180,11 @@ export function DesktopHostedComposer({
       remediation={error.provider ? "Reconnect or select a hosted provider and model, then try again."
         : "Check the task status before retrying. Your existing draft has been kept."}
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
+    {handoff.panel}
     <ChatInputBar
-      composerCommands={!locked && controls.provider.status === "ready" ? [
+      composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked && controls.provider.status === "ready" ? [
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
-      ] : []}
+      ] : [])]}
       imageDraft={imageDraft}
       attachmentsAvailable={!selection || acceptsImages}
       attachmentsUnavailableReason="Choose a cloud model with confirmed image support or remove the attachments."
@@ -187,7 +193,7 @@ export function DesktopHostedComposer({
       onRemoveReviewComment={(id) => browserDraft?.remove([id])}
       workspaceBar={workspaceBar}
       input={draft.input}
-      onChange={(input) => { if (!hidden) { onDraftChange({ input }); setError(null); } }}
+      onChange={changeInput}
       sessionId={`${scopeKey}:${inputDomId}`}
       layout={layout}
       isHidden={hidden}

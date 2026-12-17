@@ -28,6 +28,8 @@ export {
   type ModelPickerPopoverProps,
   type ModelPickerReasoning,
 } from "./provider/ModelPickerPopover.js";
+export { HandoffHistory } from "./harness/handoffHistory.js";
+export { HandoffPreview, useHandoffPreview } from "./harness/HandoffPreview.js";
 export { LocalAgentButton } from "./harness/LocalAgentHandoff.js";
 export { CloudAgentProvider } from "./harness/CloudAgentProvider.js";
 export { harnessCatalog } from "./harness/providerConnectionCatalog.js";
