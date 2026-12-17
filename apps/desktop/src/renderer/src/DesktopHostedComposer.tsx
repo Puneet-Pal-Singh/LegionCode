@@ -1,4 +1,4 @@
-import { browserDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
+import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChatErrorNotice,
@@ -102,7 +102,7 @@ export function DesktopHostedComposer({
       if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
       resolved = true;
       const outgoing = captureHostedNativeDraft({
-        id: messageId, prompt: browserDraftPrompt(captured.input, annotations),
+        id: messageId, prompt: desktopDraftPrompt(captured.input, annotations),
         ...(capturedImages.length > 0 ? { imageAttachments: capturedImages } : {}),
         configuration: Object.freeze({ providerId: selection.providerId, modelId: selection.modelId,
           mode: captured.mode, productMode: captured.productMode,
@@ -132,7 +132,9 @@ export function DesktopHostedComposer({
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
     <ChatInputBar
       imageDraft={imageDraft}
-      draftContext={browserDraft?.entries.length ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
+      draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
+      reviewComments={browserDraft?.reviewComments}
+      onRemoveReviewComment={(id) => browserDraft?.remove([id])}
       workspaceBar={workspaceBar}
       input={draft.input}
       onChange={(input) => { if (!hidden) { onDraftChange({ input }); setError(null); } }}
