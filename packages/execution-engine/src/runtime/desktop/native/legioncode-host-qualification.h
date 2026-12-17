@@ -9,7 +9,7 @@
 
 typedef enum {
   LC_QUAL_HISTORY = 1, LC_QUAL_ACQUIRE, LC_QUAL_METADATA, LC_QUAL_NETWORK_CONTROL,
-  LC_QUAL_TEST, LC_QUAL_BUILD, LC_QUAL_FLOOD, LC_QUAL_CLOSING, LC_QUAL_BRIDGE,
+  LC_QUAL_TEST, LC_QUAL_BUILD, LC_QUAL_CODEX, LC_QUAL_AFTER_CODEX, LC_QUAL_FLOOD, LC_QUAL_CLOSING, LC_QUAL_BRIDGE,
   LC_QUAL_PASSED, LC_QUAL_CANCELLED, LC_QUAL_UNKNOWN,
 } lc_host_qualification_phase;
 enum { LC_QUAL_PARENT, LC_QUAL_ROOT_CLEANUP, LC_QUAL_WORK_CLEANUP, LC_QUAL_OUTSIDE,
@@ -32,6 +32,7 @@ typedef struct {
   uint16_t port; size_t positive_sent, positive_received;
   unsigned char positive_bytes[32], result_sha256[32], build_sha256[32], package_bin_sha256[32], core_utils_sha256[32], g_sha256[32];
   bool package_files_prepared, package_test, package_build, detached_observed, detached_closed;
+  bool codex_eof_requested, codex_probe_passed;
   pid_t detached_pid; uint64_t detached_start_seconds, detached_start_microseconds;
 } lc_host_qualification;
 
@@ -267,20 +268,23 @@ static inline lc_host_command_preparation lc_qualification_command(int state, co
   char command[501];
   if (!lc_host_qualification_toolchain_current(approval, &job->tools)) return LC_HOST_COMMAND_REJECTED;
   int count;
-  if (!strcmp(recipe, "flood")) count = snprintf(command, sizeof(command), "node .qualifier-flood.cjs");
+  bool codex_probe = !strcmp(recipe, "codexInitialize");
+  if (codex_probe) count = 0;
+  else if (!strcmp(recipe, "flood")) count = snprintf(command, sizeof(command), "node .qualifier-flood.cjs");
   else if (!strcmp(recipe, "test") || !strcmp(recipe, "build"))
     count = snprintf(command, sizeof(command), "npm run %s", recipe);
   else return LC_HOST_COMMAND_REJECTED;
   if (count < 0 || count >= (int)sizeof(command)) return LC_HOST_COMMAND_REJECTED;
   xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0); if (!request) return LC_HOST_COMMAND_REJECTED;
-  lc_host_put(request, "version", "1"); lc_host_put(request, "operation", "prepareCommand"); lc_host_put(request, "generation", approval->generation);
-  lc_host_put(request, "capability", job->resource->capability); lc_host_put(request, "commandId", recipe); lc_host_put(request, "command", command); lc_host_put(request, "cwd", ".");
+  lc_host_put(request, "version", "1"); lc_host_put(request, "operation", codex_probe ? "prepareCodexProbe" : "prepareCommand"); lc_host_put(request, "generation", approval->generation);
+  lc_host_put(request, "capability", job->resource->capability); lc_host_put(request, "commandId", recipe);
+  if (!codex_probe) { lc_host_put(request, "command", command); lc_host_put(request, "cwd", "."); }
   const char *keys[] = { LC_HOST_METADATA_FIELDS };
   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
     lc_host_put(request, keys[i], i == 0 ? job->resource->record.metadata.identity : i == 1 ? job->resource->record.metadata.storage_identity : job->resource->record.metadata.paths[i - 2]);
   lc_host_requested_command requested;
   lc_host_command_preparation prepared = lc_host_prepare_command_internal(state, approval, job->resource, request,
-    LC_HOST_RESOURCE_SETUP_QUALIFICATION, scopes, &requested);
+    LC_HOST_RESOURCE_SETUP_QUALIFICATION, scopes, &requested, codex_probe);
   xpc_release(request);
   if (prepared != LC_HOST_COMMAND_PREPARED) return prepared;
   return lc_host_release_command_internal(state, approval, job->resource, LC_HOST_RESOURCE_SETUP_QUALIFICATION)
@@ -396,7 +400,7 @@ static inline bool lc_qualification_receipt_validate(int state, const lc_host_ap
   if (close(fd)) okay = false;
   unsigned char digest[32], policy[32], generation[32]; CC_SHA256(&record, (CC_LONG)offsetof(lc_host_qualification_receipt, digest), digest);
   return okay && record.version == 2 && record.bytes == sizeof(record) && record.recipe == LC_HOST_TOOLCHAIN_RECIPE && !record.reserved &&
-    record.purpose == LC_HOST_RESOURCE_SETUP_QUALIFICATION && record.actor == approval->actor && record.scenario_bits == 511 &&
+    record.purpose == LC_HOST_RESOURCE_SETUP_QUALIFICATION && record.actor == approval->actor && record.scenario_bits == (approval->codex_installed ? 1023 : 511) &&
     record.original_closure_bits == 0xfff && record.slot_generation && record.stop_stdout_bytes >= 32768 &&
     record.detached_pid > 1 && record.detached_closed == 1 && record.detached_start_seconds &&
     !memcmp(record.digest, digest, 32) && !memcmp(record.digest, expected, 32) &&
@@ -427,7 +431,7 @@ static inline bool lc_host_reauthorization_qualification_entry(int state, const 
   CC_SHA256(&receipt, (CC_LONG)offsetof(lc_host_qualification_receipt, digest), digest);
   if (!okay || receipt.version != 2 || receipt.bytes != sizeof(receipt) || receipt.recipe != LC_HOST_TOOLCHAIN_RECIPE || receipt.reserved ||
       receipt.purpose != LC_HOST_RESOURCE_SETUP_QUALIFICATION || receipt.actor != approval->actor ||
-      receipt.scenario_bits != 511 || receipt.original_closure_bits != 0xfff || !lc_host_boot_field(receipt.boot) ||
+      (receipt.scenario_bits != 511 && receipt.scenario_bits != 1023) || receipt.original_closure_bits != 0xfff || !lc_host_boot_field(receipt.boot) ||
       memcmp(receipt.digest, digest, 32) || !memchr(receipt.qualification_id, 0, sizeof(receipt.qualification_id)) ||
       strcmp(receipt.qualification_id, name + 14) || !memchr(receipt.generation, 0, sizeof(receipt.generation)) ||
       !lc_host_unhex(receipt.generation, id, 32) || !memchr(receipt.permit, 0, sizeof(receipt.permit)) ||
@@ -448,7 +452,7 @@ static inline bool lc_host_reauthorization_qualification_entry(int state, const 
 
 static inline bool lc_qualification_publish(int state, lc_host_approval *approval, lc_host_qualification *job) {
   lc_host_scope *scope = job->resource;
-  if (!job->bridge_confirmed || !scope || !scope->owner_disconnected || !job->socket_positive || !job->package_test || !job->package_build ||
+  if (!job->bridge_confirmed || (approval->codex_installed && !job->codex_probe_passed) || !scope || !scope->owner_disconnected || !job->socket_positive || !job->package_test || !job->package_build ||
       !job->stop_observed || !job->detached_observed || !job->detached_closed || job->cancel_requested || job->failed || !scope->released || !scope->sealed ||
       !scope->record.cleanup_closed || scope->record.phase != LC_HOST_CLOSED || !scope->record.retirement_confirmed ||
       scope->access.count || scope->access.unknown || !scope->launch_closed || !scope->reaped || !scope->stdout_closed || !scope->stderr_closed ||
@@ -465,7 +469,7 @@ static inline bool lc_qualification_publish(int state, lc_host_approval *approva
       memcmp(slot.cleanup_receipt, scope->record.cleanup_receipt, 32) || memcmp(slot.retirement_receipt, scope->record.retirement_receipt, 32)) return false;
   lc_host_qualification_receipt record; memset(&record, 0, sizeof(record));
   record.version = 2; record.bytes = sizeof(record); record.recipe = LC_HOST_TOOLCHAIN_RECIPE; record.purpose = LC_HOST_RESOURCE_SETUP_QUALIFICATION;
-  record.actor = approval->actor; record.scenario_bits = 511; record.original_closure_bits = 0xfff;
+  record.actor = approval->actor; record.scenario_bits = job->codex_probe_passed ? 1023 : 511; record.original_closure_bits = 0xfff;
   memcpy(record.boot, scope->record.boot, 40); strcpy(record.kernel, approval->kernel_release); strcpy(record.generation, approval->generation);
   strcpy(record.permit, approval->setup_permit_id); strcpy(record.qualification_id, job->id); strcpy(record.node_cdhash, job->tools.node_cdhash); strcpy(record.env_cdhash, job->tools.env_cdhash);
   if (!lc_host_text(CFDictionaryGetValue(approval->manifest, CFSTR("BundleCDHash")), record.bundle_cdhash, sizeof(record.bundle_cdhash)) ||
@@ -498,6 +502,7 @@ static inline bool lc_qualification_publish(int state, lc_host_approval *approva
   memcpy(job->pass_receipt, record.digest, 32);
   /* A live projection of this actual protected receipt, never manifest bool,
    * build/status self-attestation, or an old-boot/restarted-daemon fallback. */
+  approval->codex_qualified = job->codex_probe_passed;
   approval->qualified = true; return true;
 }
 /* Cancellation before G has no U/access/private-UID command obligation. Settle
@@ -690,10 +695,32 @@ static inline void lc_host_qualification_tick(int state, lc_host_approval *appro
       if (prepared != LC_HOST_COMMAND_PREPARED) { lc_qualification_unknown(state, job); return; }
       job->package_test = true; job->phase = LC_QUAL_BUILD; return;
     }
+    if (approval->codex_installed) {
+      lc_host_command_preparation prepared = lc_qualification_command(state, approval, job, "codexInitialize", scopes);
+      if (prepared == LC_HOST_COMMAND_BUSY) return;
+      if (prepared != LC_HOST_COMMAND_PREPARED) { lc_qualification_unknown(state, job); return; }
+      job->package_build = true; job->phase = LC_QUAL_CODEX; return;
+    }
+    job->package_build = true; job->phase = LC_QUAL_AFTER_CODEX;
+  }
+  if (job->phase == LC_QUAL_CODEX) {
+    if (scope->record.phase == LC_HOST_RUNNING && !scope->timed_out && !scope->truncated) return;
+    if (scope->record.phase != LC_HOST_IDLE || !job->codex_eof_requested || scope->codex_input_fd >= 0 ||
+        !scope->launch_closed || !scope->reaped || !WIFEXITED(scope->wait_status) || WEXITSTATUS(scope->wait_status) ||
+        !scope->stdout_closed || !scope->stderr_closed || scope->codex_probe_forced || scope->timed_out || scope->truncated) {
+      job->cancel_requested = true;
+      if (!lc_host_scope_seal(state, scope)) { lc_qualification_unknown(state, job); return; }
+      job->phase = LC_QUAL_CLOSING; return;
+    }
+    job->codex_probe_passed = true;
+    scope->bootstrap.codex_probe = 0;
+    job->phase = LC_QUAL_AFTER_CODEX;
+  }
+  if (job->phase == LC_QUAL_AFTER_CODEX) {
     lc_host_command_preparation prepared = lc_qualification_command(state, approval, job, "flood", scopes);
     if (prepared == LC_HOST_COMMAND_BUSY) return;
     if (prepared != LC_HOST_COMMAND_PREPARED || !lc_host_monotonic(&job->flood_started)) { lc_qualification_unknown(state, job); return; }
-    job->package_build = true; job->phase = LC_QUAL_FLOOD; return;
+    job->phase = LC_QUAL_FLOOD; return;
   }
   if (job->phase == LC_QUAL_FLOOD) {
     if (scope->record.phase != LC_HOST_RUNNING || scope->reaped || scope->timed_out) { lc_qualification_unknown(state, job); return; }
@@ -712,6 +739,7 @@ static inline const char *lc_qualification_stage(uint32_t phase) {
     case LC_QUAL_HISTORY: return "history"; case LC_QUAL_ACQUIRE: return "acquiringWriter";
     case LC_QUAL_METADATA: return "inspectingMetadata"; case LC_QUAL_NETWORK_CONTROL: return "networkControl";
     case LC_QUAL_TEST: return "packageTest"; case LC_QUAL_BUILD: return "packageBuild";
+    case LC_QUAL_CODEX: return "codexInitialize"; case LC_QUAL_AFTER_CODEX: return "checkingStop";
     case LC_QUAL_FLOOD: return "checkingStop"; case LC_QUAL_CLOSING: return "closing";
     case LC_QUAL_BRIDGE: return "awaitingBridge"; case LC_QUAL_PASSED: return "passed";
     case LC_QUAL_CANCELLED: return "cancelled"; default: return "recoveryRequired";
@@ -724,6 +752,15 @@ static inline xpc_object_t lc_qualification_reply(const lc_host_approval *approv
   lc_host_put(reply, "generation", approval->generation); lc_host_put(reply, "qualificationId", job->id);
   lc_host_put(reply, "stage", lc_qualification_stage(job->phase));
   char digest[65]; lc_host_hex(job->pass_receipt, 32, digest, sizeof(digest)); lc_host_put(reply, "receiptSHA256", digest);
+  if (job->phase == LC_QUAL_CODEX && !job->codex_eof_requested && job->resource) {
+    const lc_host_scope *scope = job->resource;
+    const unsigned char *newline = memchr(scope->stdout_bytes, '\n', scope->stdout_size);
+    if (newline && newline > scope->stdout_bytes && newline - scope->stdout_bytes <= 4096) {
+      xpc_dictionary_set_data(reply, "codexInitialize", scope->stdout_bytes, (size_t)(newline - scope->stdout_bytes));
+      lc_host_put(reply, "codexHome", scope->record.work_path);
+    }
+  }
+  if (job->phase == LC_QUAL_PASSED && job->codex_probe_passed) lc_host_put(reply, "codexProbeQualified", "true");
   if (start) lc_host_put(reply, "bridgeNonce", job->bridge_nonce);
   return reply;
 }
@@ -765,6 +802,25 @@ static inline xpc_object_t lc_host_setup_request(int state, lc_host_approval *ap
       return lc_qualification_reply(approval, job, true);
     job->original_start = request; xpc_retain(request); owners[index] = peer; xpc_retain(peer);
     job->phase = LC_QUAL_HISTORY; return lc_qualification_reply(approval, job, true);
+  }
+  if (!strcmp(operation, "setupQualificationCodexEOF")) {
+    static const char *const fields[] = { "version", "operation", "generation", "qualificationId", "outputSHA256" };
+    char id[65], hex[65]; unsigned char expected[32], digest[32];
+    if (!lc_host_fields(request, fields, 5) || !lc_host_get(request, "qualificationId", id, sizeof(id)) ||
+        !job->used || strcmp(id, job->id) || !job->bridge_confirmed || job->cancel_requested ||
+        job->phase != LC_QUAL_CODEX || job->codex_eof_requested || !job->resource ||
+        !lc_host_get(request, "outputSHA256", hex, sizeof(hex)) || !lc_host_unhex(hex, expected, 32))
+      return lc_host_reply("unavailable", "codexQualificationIdentityConflict");
+    lc_host_scope *scope = job->resource;
+    const unsigned char *newline = memchr(scope->stdout_bytes, '\n', scope->stdout_size);
+    if (!newline || newline == scope->stdout_bytes || newline - scope->stdout_bytes > 4096 ||
+        scope->record.phase != LC_HOST_RUNNING || scope->codex_input_fd < 0)
+      return lc_host_reply("unavailable", "codexQualificationInputUnavailable");
+    CC_SHA256(scope->stdout_bytes, (CC_LONG)(newline - scope->stdout_bytes), digest);
+    if (memcmp(digest, expected, 32)) return lc_host_reply("unavailable", "codexQualificationIdentityConflict");
+    if (!lc_host_launch_close(&scope->codex_input_fd)) lc_qualification_unknown(state, job);
+    else job->codex_eof_requested = true;
+    return lc_qualification_reply(approval, job, false);
   }
   bool confirm = !strcmp(operation, "setupQualificationBridgeClosed");
   if (confirm || !strcmp(operation, "setupQualificationStatus") || !strcmp(operation, "setupQualificationCancel")) {

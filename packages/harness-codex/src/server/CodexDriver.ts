@@ -78,7 +78,7 @@ export class CodexDriver implements HarnessDriver {
   ): Promise<HarnessLiveSession> {
     const { command, host, signal, observe } = input;
     const { selection } = command;
-    const settleProtectedProcess = host.settleProtectedProcess;
+    const settleProtectedProcess = host.settleProtectedProcess?.bind(host);
     if (!settleProtectedProcess)
       throw new Error("Codex protected settlement authority unavailable");
     const assertHostDispatch = () => {
@@ -572,6 +572,9 @@ export class CodexDriver implements HarnessDriver {
       await child.ready;
       if (stopped) throw new Error("Codex opening interrupted");
       assertHostDispatch();
+      const awaitPipes = child.awaitOutputClosure?.bind(child);
+      if (!awaitPipes)
+        throw new Error("Codex protected output closure authority unavailable");
       const initialized = await initializeCodex(
         transport,
         "0.0.0",
@@ -641,8 +644,6 @@ export class CodexDriver implements HarnessDriver {
         if (settlement) return settlement;
         if (!terminal || !externalTurnId)
           return Promise.resolve(unproven("work_still_running"));
-        const awaitPipes = child.awaitOutputClosure?.bind(child);
-        if (!awaitPipes) return Promise.resolve(unproven("unsupported"));
 
         const interrupted = terminal === "interrupted";
         const nativeTurnId = externalTurnId;
