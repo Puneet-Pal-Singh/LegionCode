@@ -1089,6 +1089,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               key={`${workspace.workspaceId}:${workspace.grantedAt}:${workspace.readiness}`}
               client={appServerClient}
               thread={selectedThread}
+              environmentId={initialization?.client === appServerClient ? initialization.environmentId : null}
+              hasGitWorkspace={workspace.capabilities.includes("git")}
               draftHandoff={drafts.handoffFor(selectedThread)}
               providerReady={sdkReady}
               workspaceGrantAt={workspace.grantedAt}
