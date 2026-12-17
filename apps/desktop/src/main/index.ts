@@ -1,3 +1,6 @@
+import { provisionLocalGitProject } from "@legioncode/app-server/local-project-provision";
+import { execFile } from "node:child_process";
+import { hostname } from "node:os";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
@@ -19,6 +22,7 @@ import {
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
+  WorkspacePickRequestSchema,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopGitHubPullRequestUrlSchema,
@@ -200,18 +204,53 @@ handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
   if (nativeHostSetup?.running) throw new Error("Local execution setup is still running");
   await restartLocalRuntime();
 });
-handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event) => {
+handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
+  const request = WorkspacePickRequestSchema.default("open-folder").parse(value);
   const requestGeneration = environmentGeneration;
-  const result = await dialog.showOpenDialog({
-    properties: ["openDirectory"],
-    title: "Choose a local Git workspace",
-  });
-  assertTrustedDesktopFrame(event);
-  if (requestGeneration !== environmentGeneration) {
-    throw new Error("Workspace selection was interrupted");
+  const assertCurrent = () => {
+    assertTrustedDesktopFrame(event);
+    if (requestGeneration !== environmentGeneration) {
+      throw new Error("Workspace selection was interrupted");
+    }
+  };
+  const parent = BrowserWindow.fromWebContents(event.sender);
+  if (!parent) throw new Error("Desktop window is unavailable");
+  let path: string;
+  if (request === "open-folder") {
+    const result = await dialog.showOpenDialog(parent, {
+      properties: ["openDirectory"],
+      title: "Choose a local project folder",
+      buttonLabel: "Open project",
+    });
+    assertCurrent();
+    if (result.canceled || !result.filePaths[0]) return null;
+    path = result.filePaths[0];
+  } else {
+    const source = request.mode === "new-project"
+      ? { kind: "new" as const }
+      : { kind: "clone" as const, url: request.url };
+    const suggestedName = request.mode === "new-project" ? request.name : (
+      basename(new URL(request.url).pathname).replace(/\.git$/i, "")
+        .replace(/[^a-z0-9._-]+/gi, "-").replace(/^\.+/, "").slice(0, 120) || "Cloned project"
+    );
+    const result = await dialog.showSaveDialog(parent, {
+      title: source.kind === "new" ? "Create Git project" : "Clone Git project",
+      defaultPath: join(app.getPath("documents"), suggestedName),
+      buttonLabel: source.kind === "new" ? "Create project" : "Clone here",
+      properties: ["createDirectory"],
+    });
+    assertCurrent();
+    if (result.canceled || !result.filePath) return null;
+    const configuration = await resolveLocalHostConfiguration?.();
+    if (!configuration) throw new Error("The local project environment is unavailable");
+    assertCurrent();
+    path = await provisionLocalGitProject({
+      source,
+      selectedPath: result.filePath,
+      protectedHostRoots: configuration.protectedHostRoots,
+    });
+    assertCurrent();
   }
-  const path = result.filePaths[0];
-  if (result.canceled || !path) return null;
   const selectionToken = randomBytes(32).toString("base64url");
   pendingWorkspaceSelections.issue(
     selectionToken,
@@ -342,14 +381,27 @@ function createWindow(): void {
     pendingWorkspaceSelections.clearForSender(webContents.id);
   });
   window.once("ready-to-show", () => window.show());
-  void window.loadURL(rendererUrl);
+  void window.loadURL(rendererUrl).then(() => {
+    if (developmentUrl && !window.isDestroyed() && !window.isVisible()) window.show();
+  });
 }
 
-handleNativeInvoke(BUILD_INFO_CHANNEL, () => ({
+function getMachineName(): Promise<string> {
+  const fallback = hostname().trim().slice(0, 255) || "This computer";
+  if (process.platform !== "darwin") return Promise.resolve(fallback);
+  return new Promise((resolve) => {
+    execFile("/usr/sbin/scutil", ["--get", "ComputerName"], { timeout: 1500, maxBuffer: 4096 },
+      (error, stdout) => resolve(error ? fallback : stdout.trim().slice(0, 255) || fallback));
+  });
+}
+
+const machineName = getMachineName();
+handleNativeInvoke(BUILD_INFO_CHANNEL, async () => ({
   version: app.getVersion(),
   platform: process.platform,
   arch: process.arch,
   packaged: app.isPackaged,
+  machineName: await machineName,
 }));
 
 desktopStartup = app.whenReady().then(async () => {

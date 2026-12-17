@@ -17,13 +17,16 @@
     "test:packaged": "playwright test tests/packaged-app.spec.ts --workers=1"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "5.3.0",
     "@legioncode/app-server": "workspace:*",
     "@legioncode/execution-engine": "workspace:*",
     "@legioncode/client-ui": "workspace:*",
     "@legioncode/sdk": "workspace:*",
+    "@pierre/trees": "1.1.1",
     "@repo/platform-protocol": "workspace:*",
     "@repo/shared-types": "workspace:*",
     "better-sqlite3": "12.8.0",
+    "lucide-react": "0.563.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "zod": "^3.25.0"
