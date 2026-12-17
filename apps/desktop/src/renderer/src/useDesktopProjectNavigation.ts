@@ -21,7 +21,7 @@ export function useDesktopProjectNavigation(input: {
   const context = useRef(input);
   context.current = input;
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const refresh = useCallback(async (quiet = false): Promise<void> => {
     if (!input.client || !input.enabled) return;
     const id = ++request.current;
     try {
@@ -31,7 +31,7 @@ export function useDesktopProjectNavigation(input: {
       setStatus("ready");
     } catch {
       if (id !== request.current || context.current.client !== input.client || !context.current.enabled) return;
-      setStatus("error");
+      if (!quiet) setStatus("error");
     }
   }, [input.client, input.enabled]);
 
@@ -42,6 +42,21 @@ export function useDesktopProjectNavigation(input: {
   }, [input.client, input.enabled]);
 
   useEffect(() => { void refresh(); }, [refresh, input.revision]);
+
+  const hasWorkingChats = navigation?.threads.some((thread) => thread.activity && "blocking" in thread.activity);
+  useEffect(() => {
+    if (!hasWorkingChats) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      timer = setTimeout(async () => {
+        await refresh(true);
+        if (active) schedule();
+      }, 2000);
+    };
+    schedule();
+    return () => { active = false; clearTimeout(timer); };
+  }, [hasWorkingChats, refresh]);
 
   const capture = useCallback((next: DesktopProjectIntent) => {
     currentIntent.current = next;
