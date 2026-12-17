@@ -16,7 +16,7 @@ import {
   buildConversationTurns,
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
-import type { Thread, TurnAdmission } from "@repo/platform-protocol";
+import type { HarnessKind, Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer } from "./DesktopComposer";
@@ -25,6 +25,7 @@ import {
   useDesktopImagePreviews,
 } from "./useDesktopImagePreviews";
 import { useDesktopConversation } from "./useDesktopConversation";
+import { useDesktopHarnessSelection } from "./useDesktopHarnessSelection";
 import type { DesktopSavedReviewTurn } from "./useDesktopSavedReviewSelection";
 import { useDesktopThreadComposerDraft, type DesktopComposerDraftHandoff } from "./useDesktopComposerDraft";
 
@@ -37,6 +38,8 @@ interface Props {
   onPlacementChange?: (placement: "local" | "cloud") => void;
   client: AppServerClient;
   thread: Thread;
+  environmentId: string | null;
+  hasGitWorkspace: boolean;
   execution: DesktopExecutionAvailability;
   onConnectProvider: () => void;
   onManageModels: () => void;
@@ -54,6 +57,12 @@ interface Props {
   providerReady?: boolean;
 }
 
+const harnessNames: Record<HarnessKind, string> = {
+  codex: "Codex",
+  opencode: "OpenCode",
+  claude: "Claude Code",
+};
+
 export function DesktopConversation(props: Props) {
   return (
     <SelectedConversation
@@ -68,6 +77,8 @@ function SelectedConversation({
   onPlacementChange,
   client,
   thread,
+  environmentId,
+  hasGitWorkspace,
   execution,
   onConnectProvider,
   onManageModels,
@@ -84,6 +95,17 @@ function SelectedConversation({
   draftHandoff,
   providerReady = true,
 }: Props) {
+  const showAgentSelection = hasGitWorkspace && active && execution.available && thread.status === "active";
+  const agent = useDesktopHarnessSelection(client, thread, environmentId, showAgentSelection);
+  const selectedHarness = agent.selection?.selection;
+  const nativeRouteAvailable = !hasGitWorkspace || (agent.state === "ready" && selectedHarness === null);
+  const routeUnavailable = agent.changing
+    ? "Saving the agent selection…"
+    : selectedHarness
+      ? `${harnessNames[selectedHarness.harness]} is unavailable on This Mac.`
+      : agent.state === "loading"
+        ? "Loading the saved agent selection…"
+        : "The saved agent selection is unavailable.";
   // The current local history owner is composed with turn execution. Do not issue
   // unsupported history requests or fabricate an empty saved transcript.
   const conversation = useDesktopConversation(
@@ -91,6 +113,7 @@ function SelectedConversation({
     thread,
     execution.available,
     onAdmissionConfirmed,
+    agent.refresh,
   );
   const imagePreviews = useDesktopImagePreviews(
     client,
@@ -112,7 +135,7 @@ function SelectedConversation({
       ? "Unarchive this task before sending a message."
       : !execution.available
         ? execution.reason
-        : conversation.submissionUnavailableReason);
+        : conversation.submissionUnavailableReason ?? (!nativeRouteAvailable ? routeUnavailable : undefined));
 
   const admittedConfiguration =
     admission?.userMessage.type === "user_message" &&
@@ -168,7 +191,7 @@ function SelectedConversation({
   const { admissions, projections } = conversation;
   const canReadLatestSavedReview = active && conversation.historyReady && !conversation.loading &&
     !conversation.historyError && !conversation.hasNewerPages && !conversation.awaitingActiveReplay;
-  useImperativeHandle(latestSavedReviewRef, (): DesktopSavedReviewTurn | null => {
+  useImperativeHandle<DesktopSavedReviewTurn | null, DesktopSavedReviewTurn | null>(latestSavedReviewRef, () => {
     if (!canReadLatestSavedReview) return null;
 
     for (let index = admissions.length - 1; index >= 0; index--) {
@@ -302,6 +325,26 @@ function SelectedConversation({
             />
           ) : null}
           <div hidden={isApprovalVisible}>
+            {showAgentSelection && (!nativeRouteAvailable || agent.changeError) ? (
+              <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                {!nativeRouteAvailable ? <span role="status">{routeUnavailable}</span> : null}
+                {selectedHarness ? (
+                  <button
+                    type="button"
+                    className="rounded border border-zinc-700 px-2 py-1"
+                    disabled={agent.changing || conversation.executionActive || conversation.deliveryPending || conversation.pendingConfiguration !== null}
+                    onClick={() => void agent.selectNative()}
+                  >
+                    Use LegionCode Native
+                  </button>
+                ) : agent.state === "unavailable" && environmentId !== null ? (
+                  <button type="button" className="underline underline-offset-2" onClick={agent.refresh}>
+                    Refresh agent selection
+                  </button>
+                ) : null}
+                {agent.changeError ? <span role="alert">{agent.changeError}</span> : null}
+              </div>
+            ) : null}
             <DesktopComposer
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar
@@ -325,9 +368,10 @@ function SelectedConversation({
               draft={draft}
               imageDraft={imageDraft}
               providerReady={providerReady}
+              showNativeRoute={!showAgentSelection || nativeRouteAvailable}
               busy={execution.available && conversation.executionActive}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={conversation.submit}
+              onSubmit={nativeRouteAvailable ? conversation.submit : undefined}
               onStop={
                 !isApprovalVisible && conversation.canStop
                   ? conversation.stop
