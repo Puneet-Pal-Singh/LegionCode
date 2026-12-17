@@ -421,6 +421,7 @@ function SelectedConversation({
             ) : null}
             {inputs.panel}
             <DesktopComposer
+              machineName={localMachine?.name}
               canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar

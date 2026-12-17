@@ -958,7 +958,7 @@ function ChatInputBarView({
             }
           />
         </div>
-        {!isHidden && layout === "hero" && workspaceBar ? <div className="lc-composer-workspace-row min-w-0">{workspaceBar}</div> : null}
+        {!isHidden && workspaceBar ? <div className="lc-composer-workspace-row min-w-0">{workspaceBar}</div> : null}
       </form>
       {providerDialog}
     </>
