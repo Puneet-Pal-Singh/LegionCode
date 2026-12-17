@@ -1,8 +1,9 @@
 import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
 import { normalizeUserInputResponse, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
-import { ChevronDown, ChevronLeft, ChevronUp, LoaderCircle, Square, X } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle, MessageCircleQuestion, Pencil, Square } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { ICON_BUTTON, REQUEST_BUTTON, REQUEST_PANEL } from "./approvalStyles.js";
+import { cn } from "../../classnames.js";
+import { ICON_BUTTON, PRIMARY_BUTTON, REQUEST_PANEL, SECONDARY_BUTTON } from "./approvalStyles.js";
 
 interface Props {
   client: Pick<AppServerClient, "submitUserInputResponse">;
@@ -75,7 +76,7 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
     const selected = draft.selected.includes(id)
       ? draft.selected.filter((current) => current !== id)
       : question.multiple ? [...draft.selected, id] : [id];
-    update({ ...draft, selected });
+    update({ selected, custom: multipleCustom ? draft.custom : "" });
   }
 
   useEffect(() => {
@@ -87,7 +88,7 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
           (document.activeElement !== document.body && !dock.contains(document.activeElement))) return;
       // Option+digit on macOS produces a symbol in event.key.
       const index = /^Digit([1-9])$/.exec(event.code)?.[1];
-      const choice = index && dock.querySelector<HTMLInputElement>(`input[data-choice="${index}"]`);
+      const choice = index && dock.querySelector<HTMLButtonElement>(`button[data-choice="${index}"]`);
       if (!choice) return;
       event.preventDefault();
       if (!event.repeat) {
@@ -145,72 +146,77 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
 
   if (delivery === "sent") return <div role="status" className={REQUEST_PANEL}>Reply sent</div>;
   return (
-    <section ref={panel} aria-label="Question" aria-busy={busy}
-      className="lc-request-panel mx-auto flex max-h-[min(60dvh,36rem)] min-w-0 flex-col overflow-y-auto overscroll-contain text-sm text-zinc-300">
-      <div className="mx-[min(5%,1.25rem)] -mb-4 flex min-h-16 flex-col rounded-t-2xl border border-b-0 border-white/[0.065] bg-[rgb(var(--lc-composer-rgb))] px-[min(5%,1.4rem)] pt-1.5 pb-6">
-        <header className="flex shrink-0 items-center gap-1 text-xs text-zinc-400">
-          <span className="min-w-0 flex-1 truncate">Question{summary ? " · " + summary : ""}</span>
-          {form.questions.length > 1 && <span aria-live="polite" className="tabular-nums">{index + 1}/{form.questions.length}</span>}
-          <button className={ICON_BUTTON} type="button" aria-expanded={!collapsed} aria-controls={label + "-body"}
-            aria-label={collapsed ? "Expand question" : "Collapse question"} onClick={() => setCollapsed(!collapsed)}>
-            {collapsed ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-          </button>
-          {!question.required && <button type="button" className={ICON_BUTTON} aria-label="Skip question" title="Skip question"
-            disabled={busy} onClick={() => void advance(true)}><X size={15} /></button>}
-        </header>
-        <div hidden={collapsed} id={label + "-body"} key={question.id}
-          className="min-h-0 overflow-y-auto overscroll-contain py-1.5 [overflow-wrap:anywhere]">
-          {form.prompt && form.prompt !== question.question &&
-            <p className="mb-1.5 whitespace-pre-wrap text-zinc-400">{form.prompt}</p>}
-          <p id={label} aria-live="polite" className="whitespace-pre-wrap leading-relaxed">{question.question}</p>
-          {question.multiple && <p className="mt-1 text-xs text-zinc-400">Select all that apply</p>}
-          {question.options.length > 0 &&
-            <div role={question.multiple ? "group" : "radiogroup"} aria-labelledby={label} className="mt-1">
-              {question.options.map((option, i) => (
-                <label key={option.id} className="flex min-h-8 cursor-pointer items-center gap-2.5 py-1 text-zinc-400 hover:text-zinc-100 has-checked:text-zinc-100">
-                  <input type={question.multiple ? "checkbox" : "radio"} name={label} disabled={busy}
-                    className="size-4 shrink-0 cursor-pointer accent-blue-500 [color-scheme:dark]"
-                    checked={draft.selected.includes(option.id)} onChange={() => toggle(option.id)}
-                    data-choice={i + 1} aria-keyshortcuts={i < 9 ? "Alt+" + (i + 1) : undefined} />
-                  <span className="min-w-0 flex-1">{option.label}
-                    {option.description && <span className="block text-xs text-zinc-400">{option.description}</span>}
-                  </span>
-                  {i < 9 && <kbd aria-hidden="true" className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 font-sans text-xs tabular-nums text-zinc-400">
-                    {optionKey}{i + 1}
-                  </kbd>}
-                </label>
-              ))}
-            </div>}
-        </div>
+    <section ref={panel} aria-label="Question" className={REQUEST_PANEL} aria-busy={busy}>
+      <header className="flex shrink-0 items-center gap-2 text-xs font-medium text-zinc-400">
+        <MessageCircleQuestion size={16} aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{summary || "Question"}</span>
+        {form.questions.length > 1 && <>
+          <button className={ICON_BUTTON} type="button" aria-label="Previous question" disabled={busy || index === 0}
+            onClick={() => { setIndex(index - 1); setError(null); }}><ChevronLeft size={16} /></button>
+          <span>{index + 1} of {form.questions.length}</span>
+          <button className={ICON_BUTTON} type="button" aria-label="Next question" disabled={busy || last}
+            onClick={() => { setIndex(index + 1); setError(null); }}><ChevronRight size={16} /></button>
+        </>}
+        <button type="button" className={ICON_BUTTON} aria-expanded={!collapsed} aria-controls={label + "-body"}
+          aria-label={collapsed ? "Expand question" : "Collapse question"} onClick={() => setCollapsed(!collapsed)}>
+          {collapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </button>
+        {onStop && <button type="button" className={ICON_BUTTON} aria-label="Stop task" title="Stop task"
+          disabled={busy} onClick={() => {
+            if (canRespond()) void Promise.resolve().then(onStop).catch(() => setError("Couldn’t confirm stop. Check the task status."));
+          }}><Square size={12} fill="currentColor" /></button>}
+      </header>
+      <div hidden={collapsed} id={label + "-body"} key={question.id} className="min-h-10 overflow-y-auto overscroll-contain [overflow-wrap:anywhere]">
+        {form.prompt && form.prompt !== question.question &&
+          <p className="mb-1.5 whitespace-pre-wrap text-zinc-400">{form.prompt}</p>}
+        <p id={label} aria-live="polite" className="whitespace-pre-wrap leading-relaxed">{question.question}</p>
+        {question.multiple && <p className="mt-1 text-xs text-zinc-400">Select all that apply</p>}
+        {question.options.length > 0 && <div className="mt-2 grid gap-0.5">
+          {question.options.map((option, i) => {
+            const selected = draft.selected.includes(option.id);
+            return (
+              <button key={option.id} type="button" aria-pressed={selected} disabled={busy}
+                className={cn("group flex min-h-9 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-white/5 focus-visible:outline-offset-[-2px] focus-visible:outline-zinc-300",
+                  selected && "bg-white/10 hover:bg-white/10")}
+                data-choice={i + 1} aria-keyshortcuts={i < 9 ? "Alt+" + (i + 1) : undefined}
+                title={i < 9 ? optionKey + (i + 1) : undefined} onClick={() => toggle(option.id)}>
+                <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-md border border-white/10 bg-white/5 text-xs text-zinc-300">
+                  {selected ? <Check size={13} /> : i + 1}
+                </span>
+                <span className="min-w-0 flex-1">{option.label}
+                  {option.description && <span className="block text-xs text-zinc-400">{option.description}</span>}
+                </span>
+                <ArrowRight aria-hidden="true" size={15} className="shrink-0 text-zinc-400 opacity-0 group-hover:opacity-100" />
+              </button>
+            );
+          })}
+        </div>}
       </div>
-      <div className="composer-surface relative shrink-0 focus-within:border-white/15">
-        {question.allowCustom && <textarea key={question.id} aria-label="Your answer" aria-describedby={label}
-          disabled={busy} rows={2} maxLength={question.maxAnswerLength}
-          className="mb-2 max-h-[min(22dvh,8rem)] min-h-12 w-full resize-none bg-transparent text-zinc-100 outline-none [field-sizing:content]"
-          value={draft.custom} placeholder={!question.options.length ? "Type your answer"
-            : multipleCustom ? "Add your own answer" : "Type your own answer, or leave this blank to use your selection"}
-          onChange={(event) => update({ ...draft, custom: event.target.value })}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            if (!event.repeat && answered) void advance(false);
-          }} />}
-        {error && <p role="alert" className="mb-2 text-xs text-red-300">{error}</p>}
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {onStop && <button type="button" className={ICON_BUTTON + " mr-auto"} aria-label="Stop task" title="Stop task"
-            disabled={busy} onClick={() => {
-              if (canRespond()) void Promise.resolve().then(onStop).catch(() => setError("Couldn’t confirm stop. Check the task status."));
-            }}><Square size={13} fill="currentColor" /></button>}
-          {index > 0 && <button type="button" className={REQUEST_BUTTON + " text-zinc-400 hover:text-zinc-100"}
-            disabled={busy} onClick={() => { setCollapsed(false); setIndex(index - 1); setError(null); }}>
-            <ChevronLeft size={14} /> Back
-          </button>}
-          <button type="button" className={REQUEST_BUTTON + " bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60"}
-            disabled={busy || !answered} onClick={() => void advance(false)}>
-            {busy && <LoaderCircle className="motion-safe:animate-spin" size={14} />}
-            {last ? "Submit" : "Next"}
-          </button>
-        </div>
+      {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
+      <div className={cn("flex shrink-0 flex-wrap items-end justify-end gap-2", question.options.length && "items-center")}>
+        {question.allowCustom && (
+          <label className={cn("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 focus-within:border-zinc-600",
+            question.options.length ? "flex-[1_1_14rem] border-transparent" : "basis-full border-white/15")}>
+            {question.options.length > 0 && <Pencil size={14} aria-hidden="true" className="shrink-0 text-zinc-400" />}
+            <textarea aria-label="Reply" aria-describedby={collapsed ? undefined : label} key={question.id} disabled={busy}
+              rows={question.options.length ? 1 : 2} maxLength={question.maxAnswerLength}
+              className="max-h-28 min-w-0 flex-1 resize-none bg-transparent leading-5 outline-none [field-sizing:content] placeholder:text-zinc-400"
+              value={draft.custom} placeholder={question.options.length ? "Or write your own response" : "Reply…"}
+              onChange={(event) => update({ custom: event.target.value, selected: multipleCustom ? draft.selected : [] })}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                if (!event.repeat && answered) void advance(false);
+              }} />
+          </label>
+        )}
+        {!question.required && <button type="button" className={SECONDARY_BUTTON} disabled={busy}
+          onClick={() => void advance(true)}>Skip</button>}
+        <button type="button" className={PRIMARY_BUTTON} disabled={busy || !answered}
+          onClick={() => void advance(false)}>
+          {busy && <LoaderCircle className="motion-safe:animate-spin" size={14} />}
+          {last ? "Send" : "Next"}
+        </button>
       </div>
     </section>
   );
