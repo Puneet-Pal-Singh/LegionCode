@@ -34,6 +34,7 @@ export function TopNavBar(props: TopNavBarProps) {
     >
       <WorkspaceTopBar
         title={props.taskTitle ?? props.threadTitle}
+        projectName={props.activeSession ? props.activeSession.repository?.split("/").at(-1) ?? props.environmentSummary?.repo?.name ?? null : undefined}
         leading={<TopNavSessionActions {...props} />}
         actions={<TopNavActions {...props} />}
       />

@@ -1027,6 +1027,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           topBar={
             <WorkspaceTopBar
               title={selectedThread?.title}
+              projectName={workspace && workspace.workspaceId === selectedThread?.workspaceId ? workspace.displayName : undefined}
               actions={<>
                 {environmentSummary(() => {
                   setRightPanelOpen(true);
