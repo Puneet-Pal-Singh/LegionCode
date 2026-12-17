@@ -12,7 +12,7 @@ import {
   Plug,
   ChevronRight,
   Bot,
-  KeyRound,
+  Plus,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -308,15 +308,15 @@ export function ModelPickerPopover({
   );
   const needsProvider = connectedProviderIds.size === 0 &&
     (policy.isByokFirstProduction || !providerModels[AXIS_PROVIDER_ID]?.length);
-  const firstRun = needsProvider && !isLoading && !openCloudDraft && !harnesses.length && !harnessChoice;
+  const firstRun = needsProvider && !isLoading && !harnesses.length && !harnessChoice;
   const availableKeys = deviceKeys && deviceKeys.providers.length > 0 && <>
-    <p className={firstRun ? "px-3 py-2 text-xs text-zinc-400" : "hidden px-2 pt-3 text-xs text-zinc-400 @[38rem]:block"}>
+    <p className="px-3 py-2 text-xs text-zinc-400">
       Saved on this device
     </p>
     {deviceKeys.providers.map(({ providerId, displayName }) => <button key={providerId} type="button"
       data-cloud-key={providerId} data-cloud-workspace={deviceKeys.workspaceId}
           aria-label={"Use " + displayName + " device key in Cloud"}
-      className={firstRun ? "ui-popover-item gap-3 py-3!" : "ui-popover-item w-auto! shrink-0 gap-2 @[38rem]:shrink"}
+      className="ui-popover-item gap-3"
       disabled={disabled || selecting || Boolean(deviceKeys.pendingProviderId)}
       onClick={() => openSettings(() => deviceKeys.requestCopy(providerId))}>
       <ProviderIcon providerId={providerId} className="size-4!" />
@@ -329,7 +329,7 @@ export function ModelPickerPopover({
       <Cloud size={14} aria-hidden="true" />
     </button>)}
   </>;
-  const pickerWidth = firstRun ? 392 : 696;
+  const pickerWidth = firstRun ? 328 : 540;
   const popoverPosition = useViewportPopoverPosition(
     isOpen && !disabled,
     triggerButtonRef,
@@ -529,6 +529,7 @@ export function ModelPickerPopover({
     action();
   }
 
+  const railButton = "relative grid size-9 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-white/5 hover:text-white aria-pressed:text-white aria-pressed:after:absolute aria-pressed:after:right-0 aria-pressed:after:h-5 aria-pressed:after:w-0.5 aria-pressed:after:rounded-full aria-pressed:after:bg-blue-500";
   return (
     <div ref={popoverRef} className="relative min-w-0 max-w-full">
       {local.dialog}
@@ -567,7 +568,7 @@ export function ModelPickerPopover({
               {deviceKeys?.error && <p role="alert" className="px-3 py-2 text-xs text-red-300">{deviceKeys.error}</p>}
               {firstRun ? <div className="overflow-auto p-2">
                 {availableKeys}
-                <p className="px-3 py-2 text-xs font-medium text-zinc-400">Choose a model source</p>
+
                 <button type="button" className="ui-popover-item gap-3 py-3!" onClick={() => openSettings(onConnectProvider)}>
                   <LegionCodeMark className="size-5 shrink-0" />
                   <span className="flex-1 text-left">
@@ -576,6 +577,10 @@ export function ModelPickerPopover({
                   </span>
                   <ChevronRight size={15} />
                 </button>
+                {openCloudDraft && <button type="button" className="ui-popover-item gap-3"
+                  onClick={() => openSettings(() => openCloudDraft(snapshot(), history(), onManageAgents))}>
+                  <Cloud size={18} /> Cloud agents
+                </button>}
                 {onManageAgents && <button type="button" className="ui-popover-item gap-3 py-3!" onClick={() => openSettings(onManageAgents)}>
                   <Bot size={18} className="shrink-0" />
                   <span className="flex-1 text-left">
@@ -590,46 +595,36 @@ export function ModelPickerPopover({
                   </button>
                 </div>
               </div> : <>
-              <div className="grid min-h-0 grid-cols-1 overflow-y-auto @[38rem]:grid-cols-[11rem_minmax(0,1fr)_11rem] @[38rem]:overflow-hidden">
-                <nav aria-label="Model sources" className="flex gap-1 bg-white/[0.018] overflow-auto border-b ui-muted-divider p-2 @[38rem]:flex-col @[38rem]:border-b-0 @[38rem]:border-r">
-                  <button
-                    type="button"
-                    aria-pressed={!browsedHarness && !selectedSource}
-                    disabled={selecting} onClick={() => browse(null)}
-                    className="ui-popover-item w-auto! shrink-0 gap-2 aria-pressed:bg-white/10 aria-pressed:text-white @[38rem]:shrink"
-                  >
-                    <LegionCodeMark className="size-4 shrink-0" />
-                    <span className="text-left">LegionCode<small className="hidden text-xs text-zinc-400 @[38rem]:block">API keys</small></span>
+              <div className="grid min-h-0 grid-cols-1 overflow-y-auto @[30rem]:grid-cols-[3.25rem_minmax(0,1fr)_11.5rem] @[30rem]:overflow-hidden">
+                <nav aria-label="Model sources" className="flex gap-1 overflow-auto border-b ui-muted-divider p-1 @[30rem]:flex-col @[30rem]:border-b-0 @[30rem]:border-r">
+                  <button type="button" className={railButton} aria-label="Favorites only" title="Favorites only"
+                    aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}>
+                    <Star size={18} fill={favoritesOnly ? "currentColor" : "none"} />
                   </button>
-                  {sources.map(source => <button key={source.providerId} type="button"
-                    className="ui-popover-item w-auto! shrink-0 gap-2 aria-pressed:bg-white/10 aria-pressed:text-white @[38rem]:shrink"
-                    disabled={selecting} aria-pressed={!browsedHarness && selectedSource === source}
+                  {sources.length > 1 && <button type="button" className={railButton} aria-label="All providers" title="All providers"
+                    disabled={selecting} aria-pressed={!browsedHarness && !selectedSource} onClick={() => browse(null)}>
+                    <LegionCodeMark className="size-5" />
+                  </button>}
+                  {sources.map(source => <button key={source.providerId} type="button" className={railButton}
+                    title={source.displayName} aria-label={source.displayName} disabled={selecting}
+                    aria-pressed={!browsedHarness && (selectedSource === source || sources.length === 1)}
                     onClick={() => browse(null, source.providerId)}>
-                    <ProviderIcon providerId={source.providerId} className="size-4!" />
-                    <span className="truncate" title={source.displayName}>{source.displayName}</span>
+                    <ProviderIcon providerId={source.providerId} className="size-5!" />
                   </button>)}
-                  {availableKeys}
-                  {(openCloudDraft || harnesses.length > 0) && <p className="hidden px-2 pb-1 pt-3 text-xs font-medium text-zinc-400 @[38rem]:block">Coding agents</p>}
-                  {openCloudDraft && (
-                    <button type="button" disabled={selecting} aria-haspopup="dialog"
-                      className="ui-popover-item w-auto! shrink-0 gap-2 disabled:opacity-50 @[38rem]:shrink"
-                      onClick={() => openSettings(() => openCloudDraft(snapshot(), history(), onManageAgents))}>
-                      <Cloud size={16} aria-hidden="true" />
-                      Cloud agents
-                    </button>
-                  )}
-                  {harnesses.slice().sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)).map((harness) => (
-                    <button
-                      key={harness.id}
-                      type="button"
-                      aria-pressed={browsedHarness?.id === harness.id}
-                      disabled={selecting} onClick={() => browse(harness.id)}
-                      className="ui-popover-item w-auto! shrink-0 gap-2 aria-pressed:bg-white/10 aria-pressed:text-white @[38rem]:shrink"
-                    >
-                      <ProviderIcon providerId={harness.icon} className="size-4!" />
-                      <span className="truncate" title={harness.label}>{harness.label}</span>
+                  {openCloudDraft && <button type="button" disabled={selecting} aria-haspopup="dialog" className={railButton}
+                    title="Cloud agents" aria-label="Cloud agents" onClick={() => openSettings(() => openCloudDraft(snapshot(), history(), onManageAgents))}>
+                    <Cloud size={18} />
+                  </button>}
+                  {harnesses.slice().sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)).map(harness => (
+                    <button key={harness.id} type="button" aria-pressed={browsedHarness?.id === harness.id}
+                      title={harness.label} aria-label={harness.label} className={railButton}
+                      disabled={selecting} onClick={() => browse(harness.id)}>
+                      <ProviderIcon providerId={harness.icon} className="size-5!" />
                     </button>
                   ))}
+                  <button type="button" className={railButton + " ml-auto @[30rem]:mt-auto"} disabled={selecting}
+                    onClick={() => openSettings(onConnectProvider)} aria-label={hasSavedProviders ? "Manage saved providers" : "Connect provider"}
+                    title={hasSavedProviders ? "Manage saved providers" : "Connect provider"}><Plus size={18} /></button>
                 </nav>
 
                 {browsedHarness ? (
@@ -652,11 +647,9 @@ export function ModelPickerPopover({
                         className="min-w-0 flex-1 bg-transparent outline-none" value={searchQuery}
                         onKeyDown={event => { if (event.key === "ArrowDown") { event.preventDefault(); modelButtons()[0]?.focus(); } }}
                         onChange={event => setSearchQuery(event.target.value)} />
-                      {(favoritesOnly || favorites.size > 0 || browsedHarness.toggleFavorite) && <button type="button" className="lc-model-star" aria-label="Favorites only" title="Favorites only" aria-pressed={favoritesOnly}
-                        onClick={() => setFavoritesOnly(!favoritesOnly)}><Star size={15} fill={favoritesOnly ? "currentColor" : "none"} /></button>}
                     </div>
                     {selectionError && <p role="alert" className="px-3 pt-2 text-zinc-300">{selectionError}</p>}
-                    <div ref={modelListRef} className="max-h-48 @[38rem]:max-h-none min-h-24 overflow-y-auto overscroll-contain p-2">
+                    <div ref={modelListRef} className="max-h-48 @[30rem]:max-h-none min-h-24 overflow-y-auto overscroll-contain p-2">
                       {matchingHarnessModels?.map(model => (
                         <div key={model.id} className="flex items-center gap-1">
                         <button type="button" data-model-choice disabled={!onHarnessChoice || selecting}
@@ -695,13 +688,13 @@ export function ModelPickerPopover({
                   </section>
                 ) : (
                   <section aria-label="Models" className="flex min-h-0 min-w-0 flex-col">
-                    <div className="flex shrink-0 items-center gap-2 border-b ui-muted-divider px-3 focus-within:border-zinc-500">
+                    <div className="flex shrink-0 items-center gap-2 border-b ui-muted-divider px-3 focus-within:border-blue-500">
                       <Search size={16} aria-hidden="true" className="shrink-0 text-zinc-500" />
                       <input
                         ref={searchInputRef}
                         type="search"
                         aria-label="Search models"
-                        placeholder="Search models or providers"
+                        placeholder="Search models…"
                         value={searchQuery}
                         onChange={(event) => setSearchQuery(event.target.value)}
                         onKeyDown={(event) => {
@@ -712,16 +705,12 @@ export function ModelPickerPopover({
                         }}
                         className="h-11 min-w-0 flex-1 bg-transparent text-zinc-100 outline-none placeholder:text-zinc-500"
                       />
-                      <button type="button" className="lc-model-star" aria-label="Favorites only" title="Favorites only"
-                        aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}>
-                        <Star size={15} fill={favoritesOnly ? "currentColor" : "none"} />
-                      </button>
                     </div>
                     {selectionError ? <p role="alert" className="px-3 pt-2 text-zinc-300">{selectionError}</p> : null}
                     <div
                       ref={modelListRef}
                       data-testid="model-picker-model-list"
-                      className="max-h-48 min-h-24 flex-1 overflow-y-auto overscroll-contain p-2 @[38rem]:max-h-none"
+                      className="max-h-48 min-h-24 flex-1 overflow-y-auto overscroll-contain p-2 @[30rem]:max-h-none"
                       aria-busy={isLoading || selecting || filteredGroups.some(group => group.busy) || isHydratingVisibleModels}
                     >
                       {isLoading || isHydratingVisibleModels ? (
@@ -797,6 +786,7 @@ export function ModelPickerPopover({
                                 className="ui-popover-item min-w-0 flex-1 gap-1.5 disabled:opacity-45 aria-disabled:cursor-wait aria-pressed:bg-white/10 aria-pressed:text-white"
                                 title={available ? `${modelLabel} · ${group.displayName} (${model.id})` : model.unavailableReason ?? "Unavailable"}
                               >
+                                <ProviderIcon providerId={group.providerId} className="size-4! shrink-0 text-zinc-400" />
                                 <span className="min-w-0 truncate">{modelLabel}</span>
                                 {!available && <span className="text-xs text-zinc-500">Unavailable</span>}
                                 {active ? <Check size={15} aria-hidden="true" className="ml-auto shrink-0 text-white" /> : null}
@@ -813,7 +803,7 @@ export function ModelPickerPopover({
                             <button type="button" className="ui-popover-item mt-1 w-full disabled:opacity-50"
                               aria-label={"Load more " + group.displayName + " models"}
                               onClick={() => void loadMore(group)} disabled={group.busy || selecting}>
-                              {group.busy ? "Loading more…" : "Load more"}
+                              {group.busy ? "Loading more…" : "Show more"}
                             </button>
                           ) : group.models.length === 0 ? (
                             <p className="px-2 py-2 text-zinc-400">
@@ -829,16 +819,16 @@ export function ModelPickerPopover({
                 <section
                   ref={reasoningRef}
                   aria-label="Reasoning"
-                  className="min-w-0 overflow-y-auto border-t ui-muted-divider @[38rem]:border-l @[38rem]:border-t-0"
+                  className="min-w-0 overflow-y-auto border-t ui-muted-divider @[30rem]:border-l @[30rem]:border-t-0"
                 >
-                  <div className="border-b ui-muted-divider px-3 py-3">
-                    <p className="font-medium">Reasoning</p>
+                  <div className="flex h-11 items-center justify-between gap-2 border-b ui-muted-divider px-3 text-zinc-400">
+                    <p>Reasoning</p>
                     {browsingSelection && activeModelLabel ? (
-                      <p className="mt-0.5 truncate text-zinc-400" title={activeModelLabel}>{activeModelLabel}</p>
+                      <p className="truncate text-xs text-zinc-400" title={activeModelLabel}>{activeModelLabel}</p>
                     ) : null}
                   </div>
                   {browsingSelection && activeModelLabel && reasoning?.efforts.length ? (
-                    <div className="grid grid-cols-2 gap-0.5 p-2 @[38rem]:grid-cols-1">
+                    <div className="grid grid-cols-2 gap-0.5 p-2 @[30rem]:grid-cols-1">
                       {(["default", ...reasoning.efforts] as const).map((option) => (
                         <button
                           key={option}
@@ -891,17 +881,6 @@ export function ModelPickerPopover({
                   >
                     <SlidersHorizontal size={15} aria-hidden="true" />
                     Manage models
-                  </button>
-                  <button
-                    type="button"
-                    className="ui-popover-item w-auto! gap-2 disabled:opacity-50"
-                    disabled={selecting}
-                    onClick={() => openSettings(onConnectProvider)}
-                    aria-label={hasSavedProviders ? "Manage saved providers" : "Connect provider"}
-                    title={hasSavedProviders ? "Manage saved providers" : "Connect an API provider"}
-                  >
-                    <KeyRound size={15} aria-hidden="true" />
-                    API providers
                   </button>
                 </div>
               </footer>
