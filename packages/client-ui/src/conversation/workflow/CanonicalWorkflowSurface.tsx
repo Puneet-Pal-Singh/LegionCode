@@ -32,14 +32,14 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const expanded = override ?? expandWorkflow;
   const now = useWorkflowClock(Boolean(terminal));
   const showActivity = !terminal || expanded;
-  const segments = useMemo(() => {
-    if (showActivity) return groupToolActivity(projection.items, projection.turnDiff, activityStart);
-    // A reply is part of the conversation even when the work is collapsed.
-    // Earlier activity is already rendered before its steering message.
-    return groupToolActivity(projection.items.filter((item, index) =>
-      index >= activityStart && item.kind === "user_input_request" && item.request?.state === "answered",
-    ));
-  }, [showActivity, projection.items, projection.turnDiff, activityStart]);
+  const activity = useMemo(() => groupToolActivity(projection.items, projection.turnDiff, activityStart),
+    [projection.items, projection.turnDiff, activityStart]);
+  // Answered questions remain in chat. Only offer a toggle for rows it can hide.
+  const answers = useMemo(() => activity.filter(segment => segment.children.length === 1 &&
+    segment.children[0]?.kind === "user_input_request" && segment.children[0].request?.state === "answered"),
+    [activity]);
+  const segments = showActivity ? activity : answers;
+  const showLive = !terminal && !projection.assistantText.trim();
   const duration = formatTurnDuration(
     projection.startedAt,
     projection.settledAt,
@@ -59,11 +59,11 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         expanded={expanded}
         phase={projection.phase}
         title={title}
-        collapsible={Boolean(terminal)}
+        collapsible={Boolean(terminal) && activity.length > answers.length}
         onToggle={() => setOverride(!expanded)}
       />
       {imageActivity}
-      {showActivity || segments.length > 0 ? (
+      {showLive || segments.length > 0 ? (
         <WorkflowDisclosure
           projection={projection}
           segments={segments}
