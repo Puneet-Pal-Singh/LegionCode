@@ -48,7 +48,7 @@ export function useProjectNavigation() {
 
 /** Activate a view before invoking its commands so grant and draft checks
  * run against the destination controller, never a stale hidden callback. */
-export function DesktopProjectSidebar({ location, ...actions }: Actions & { location: Location }) {
+export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Actions & { location: Location; onNewProject?: () => void }) {
   const { cloud, lists, location: active, localActions, pending, open } = useProjectNavigation();
   const { sessions } = cloud;
   useLayoutEffect(() => {
@@ -106,7 +106,7 @@ export function DesktopProjectSidebar({ location, ...actions }: Actions & { loca
     } else if (location === next) actions.onCreate?.(target ?? workspaceId);
     else open(next, { kind: "project", id: target ?? workspaceId });
   };
-  return <ThreadSidebar {...actions} model={lists.model} collapsibleProjects retainWorkspaceGroups
+  return <ThreadSidebar {...actions} onAddWorkspace={onNewProject ?? actions.onAddWorkspace} model={lists.model} collapsibleProjects retainWorkspaceGroups
     pullRequestsBySessionId={requests.pullRequestsBySessionId}
     onVisibleSelectionChange={requests.handleVisibleSessionChange}
     onPreviewSelectionChange={requests.prioritizeSession}

@@ -11,7 +11,8 @@ import { RunIdSchema } from "@legioncode/sdk";
 import type { HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
-import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import { DesktopProjectSources } from "./DesktopProjectSources";
+import type { DesktopBuildInfo, WorkspacePickRequest } from "../../shared/desktop-api";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { DesktopHostedComposer, type DesktopHostedComposerDraft } from "./DesktopHostedComposer";
 import {
@@ -29,7 +30,8 @@ import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: "ask_always" };
 
 /** Hosted metadata and SDK commands adapt the same shared workspace used by Web. */
-export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacementChange }: {
+export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacementChange, onOpenLocal }: {
+  onOpenLocal: (request: WorkspacePickRequest) => void;
   active: boolean;
   build: DesktopBuildInfo;
   account: DesktopHostedAccountControls;
@@ -216,13 +218,16 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
     active, account, canOpen: Boolean(binding && !sessions.pendingCreation && !sessions.mutating), settings, setSettings,
   });
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const openSources = () => setSourcesOpen(true);
+  useEffect(() => setSourcesOpen(false), [active, accountKey]);
   const renderWorkspaceBar = () => <ComposerWorkspaceBar scopeKey={viewKey}
     renderProjectTrigger={trigger => (
       <ProjectChooser key={viewKey} currentProject={workspaceId ?? undefined}
         projects={sessions.workspaces.filter(item => item.workspace.status === "active")
           .map(({ workspace }) => ({ id: workspace.id, label: workspace.name }))}
         onSelect={id => { if (id !== workspaceId) createNewChat(id); }}
-        onNewProject={openPicker}
+        onNewProject={openSources}
         onNoProject={() => navigate(() => sessions.selectNewChat({ clearProject: true }))}>
         {trigger}
       </ProjectChooser>
@@ -274,7 +279,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           mutationError={actionError === sessions.error ? undefined : actionError ?? undefined}
           onSelect={(id) => navigate(() => sessions.selectSession(id))}
           onCreate={binding ? createNewChat : undefined}
-          onAddWorkspace={binding ? openPicker : undefined}
+          onAddWorkspace={binding ? openPicker : undefined} onNewProject={openSources}
           pullRequestUnavailableReason="Open the task to see its pull requests."
           onOpenSettings={(section = "general") => { closeCompactSidebar(); setSettings(section); }}
           onClose={() => setSidebarOpen(false)} />}
@@ -353,7 +358,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     return handoff.submit(controller, session, outgoing, selection);
                   }} />
               </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
-              <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openPicker}>
+              <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openSources}>
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
                   configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}
@@ -376,6 +381,13 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       </WorkspaceFrame>
     </ClientShell>
     </CloudAgentProvider>
+    {active && sourcesOpen && <DesktopProjectSources
+      onClose={() => setSourcesOpen(false)}
+      onNewProject={name => onOpenLocal({ mode: "new-project", name })}
+      onOpenFolder={() => onOpenLocal("open-folder")}
+      onCloneUrl={url => onOpenLocal({ mode: "clone-url", url })}
+      onOpenGitHub={binding && !sessions.pendingCreation && !sessions.mutating ? openPicker : undefined}
+    />}
     {active && pickerOpen && metadataClient && binding ? <PickerModal>
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}
         onManageGitHubAccess={manageGitHubAccess}

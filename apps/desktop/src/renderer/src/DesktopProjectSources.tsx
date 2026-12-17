@@ -56,7 +56,7 @@ export function DesktopProjectSources({
     ...(onCloneUrl ? [
       { label: "Git URL", description: "Clone from a public HTTPS repository", Icon: Link, select: () => setPage("git-url") },
     ] : []),
-    ...(onOpenGitHub ? [{ label: "Cloud workspace", description: "Switch to Cloud to choose a GitHub repository", Icon: Github, select: selectAndClose(onOpenGitHub) }] : []),
+    ...(onOpenGitHub ? [{ label: "GitHub repository", description: "Choose a repository in Cloud", Icon: Github, select: selectAndClose(onOpenGitHub) }] : []),
   ];
   const term = query.trim().toLocaleLowerCase();
   const matches = sources.filter(({ label, description }) =>

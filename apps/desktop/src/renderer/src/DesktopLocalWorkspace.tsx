@@ -23,6 +23,7 @@ import type { Thread } from "@repo/platform-protocol";
 
 import type {
   DesktopBuildInfo,
+  WorkspacePickRequest,
   WorkspaceSelection,
 } from "../../shared/desktop-api";
 import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
@@ -95,15 +96,15 @@ function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: st
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
 
-export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
+export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onPlacementChange, nativeOpenRequest }: {
   build: DesktopBuildInfo | null;
   hostedAccount: DesktopHostedAccountControls;
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
-  nativeOpenRequestId?: number;
+  nativeOpenRequest?: { request: WorkspacePickRequest } | null;
 }): React.JSX.Element {
   const navigation = useProjectNavigation();
-  const lastNativeOpenRequest = useRef(0);
+  const lastNativeOpenRequest = useRef<typeof nativeOpenRequest>(null);
   const selectionRequest = useRef(0);
   const openingThread = useRef<AbortController | null>(null);
   useEffect(() => () => openingThread.current?.abort(), []);
@@ -899,10 +900,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
 
   useEffect(() => {
-    if (!active || !sdkReady || workspaceBusy || workspacePickerOpen || nativeOpenRequestId <= lastNativeOpenRequest.current) return;
-    lastNativeOpenRequest.current = nativeOpenRequestId;
-    void chooseWorkspace();
-  }, [active, sdkReady, workspaceBusy, workspacePickerOpen, nativeOpenRequestId, chooseWorkspace]);
+    if (!active || !sdkReady || workspaceBusy || workspacePickerOpen || !nativeOpenRequest || nativeOpenRequest === lastNativeOpenRequest.current) return;
+    lastNativeOpenRequest.current = nativeOpenRequest;
+    void chooseWorkspace(false, nativeOpenRequest.request);
+  }, [active, sdkReady, workspaceBusy, workspacePickerOpen, nativeOpenRequest, chooseWorkspace]);
 
   const commandExecution =
     sdkReady && initialization?.client === appServerClient &&
@@ -947,10 +948,14 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   };
   const openComposerProjectPicker = () => {
     if (!active || projectChangeUnavailableReason || workspaceCommand.current || workspacePickerActive.current) return;
-    if (canBrowseWorktrees && !projects.currentIntent.current && readDevicePreferences().projectPicker === "worktrees") {
+    setProjectSourcesOpen(true);
+  };
+
+  const openLocalFolder = () => {
+    if (canBrowseWorktrees && readDevicePreferences().projectPicker === "worktrees") {
       setWorktreePickerScope(threadScope.current);
     } else {
-      void chooseWorkspace(Boolean(projects.currentIntent.current));
+      void chooseWorkspace();
     }
   };
 
@@ -1224,7 +1229,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               threadLoadState={threadLoadState}
               threadError={threadError}
               onRetryThreads={() => { if (sdkReady) void refreshThreads(); }}
-              onChoose={openComposerProjectPicker}
+              onChoose={projects.intent ? () => void chooseWorkspace(true) : openComposerProjectPicker}
               onRetry={retryWorkspaceRead}
               onRetryRetainedSelection={retryRetainedSelection}
               canRetry={environment.status === "ready" && !workspaceBusy && !workspacePickerOpen}
@@ -1314,7 +1319,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       {active && sdkReady && projectSourcesOpen && (
         <DesktopProjectSources
           onClose={() => setProjectSourcesOpen(false)}
-          onOpenFolder={() => void chooseWorkspace()}
+          onOpenFolder={openLocalFolder}
           onNewProject={name => void chooseWorkspace(false, { mode: "new-project", name })}
           onCloneUrl={url => void chooseWorkspace(false, { mode: "clone-url", url })}
           onOpenGitHub={() => navigation.open("cloud", { kind: "picker" })}
