@@ -17,7 +17,7 @@ import {
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
 import type { Thread, TurnAdmission } from "@repo/platform-protocol";
-import { useMemo, useRef, useState } from "react";
+import { useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
@@ -48,6 +48,7 @@ interface Props {
   onProjectClick?: () => void;
   projectChangeUnavailableReason?: string;
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
+  latestSavedReviewRef?: Ref<DesktopSavedReviewTurn | null>;
   onAdmissionConfirmed?: (admission: TurnAdmission) => void;
   draftHandoff?: DesktopComposerDraftHandoff | null;
   providerReady?: boolean;
@@ -75,6 +76,7 @@ function SelectedConversation({
   workspaceGrantAt,
   fileAvailability,
   onReviewTurn,
+  latestSavedReviewRef,
   onAdmissionConfirmed,
   projectName,
   onProjectClick,
@@ -163,6 +165,34 @@ function SelectedConversation({
     projection ?? null,
     admission?.userMessage.id ?? null,
   );
+  const { admissions, projections } = conversation;
+  const canReadLatestSavedReview = active && conversation.historyReady && !conversation.loading &&
+    !conversation.historyError && !conversation.hasNewerPages && !conversation.awaitingActiveReplay;
+  useImperativeHandle(latestSavedReviewRef, (): DesktopSavedReviewTurn | null => {
+    if (!canReadLatestSavedReview) return null;
+
+    for (let index = admissions.length - 1; index >= 0; index--) {
+      const admission = admissions[index]!;
+      const { id: turnId, threadId } = admission.turn;
+      const { workspaceId } = admission.run;
+      const saved = projections[turnId];
+      const attempt = saved?.runtimeAttempt;
+      if (workspaceId !== thread.workspaceId || threadId !== thread.id ||
+          !saved || saved.turnId !== turnId || saved.lastSequence === 0 ||
+          !attempt || attempt.threadId !== threadId || attempt.runAttemptId !== admission.runAttemptId)
+        return null;
+
+      if (saved.executionCapability === "conversation") continue;
+      // A former live projection may still be waiting for its historical replay.
+      if (!saved.terminal || (saved.turnDiff && saved.turnDiff.turnId !== turnId))
+        return null;
+      if (saved.workspaceSnapshotState !== "captured" || !saved.turnDiff?.files.length)
+        continue;
+
+      return { workspaceId, threadId, turnId, terminalState: saved.terminal.state };
+    }
+    return null;
+  }, [admissions, canReadLatestSavedReview, projections, thread.workspaceId, thread.id]);
   const messages = useMemo(() => convertConversationHistoryMessages(projectConversationHistoryMessages(
     conversation.messages.map((message) => ({ ...message, data: { metadata: {
       ...message.data?.metadata,
