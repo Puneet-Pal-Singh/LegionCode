@@ -48,7 +48,7 @@ export function ApprovalActions({
     const option = id === "allow_persistent_rule" ? matchingInChatOption : null;
     return (
       <button key={id} type="button" disabled={busy} onClick={() => resolve(id)}
-        className="block w-full rounded-xl px-3 py-2 text-left text-sm text-zinc-100 hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-sky-400 disabled:opacity-50">
+        className="block w-full rounded-xl px-3 py-2 text-left text-sm text-zinc-100 hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-zinc-300 disabled:opacity-50">
         {option?.label ?? formatApprovalDecisionLabel(id)}
         {option?.description ? <span className="mt-1 block text-xs text-zinc-400">{option.description}</span> : null}
       </button>
@@ -76,7 +76,7 @@ export function ApprovalActions({
           {grants.length > 0 && (
             <button type="button" ref={trigger} disabled={busy} aria-expanded={open} aria-controls={open ? popupId : undefined}
               aria-label="More approval options" onClick={() => setExpanded(!open)}
-              className={cn(PRIMARY_BUTTON, "w-9 rounded-l-none border-l border-black/10 px-0")}>
+              className={cn(PRIMARY_BUTTON, "w-9 rounded-l-none border-l border-black/10 !px-0 [&>svg]:shrink-0")}>
               <ChevronDown size={16} aria-hidden="true" />
             </button>
           )}
@@ -94,7 +94,7 @@ export function ApprovalActions({
               trigger.current?.focus();
             }
           }}
-          className="fixed z-50 w-80 overflow-y-auto rounded-2xl border border-white/10 bg-[#303030] p-1.5 shadow-xl">
+          className="ui-surface-popover fixed z-50 w-80 overflow-y-auto p-1.5">
           {grantChoices}
         </div>, document.body,
       )}

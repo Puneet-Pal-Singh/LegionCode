@@ -132,7 +132,7 @@ export function PermissionModeControl({
   }, [disabled, fullAccessAvailable, isConfirmationOpen]);
 
   useEffect(() => {
-    if (!isMenuOpen) return;
+    if (!isMenuOpen || menuStyle.visibility === "hidden") return;
     const menu = menuRef.current;
     const selected = menu?.querySelector<HTMLButtonElement>(
       'button[aria-checked="true"]:enabled',
@@ -140,7 +140,7 @@ export function PermissionModeControl({
     (
       selected ?? menu?.querySelector<HTMLButtonElement>("button:enabled")
     )?.focus({ preventScroll: true });
-  }, [isMenuOpen]);
+  }, [isMenuOpen, menuStyle.visibility]);
 
   const closeConfirmation = () => {
     setIsConfirmationOpen(false);
