@@ -1,4 +1,7 @@
 import { z } from "zod";
+import type { Env } from "../index";
+import { isQualificationEnvironment } from "../qualification/NativeBoundaryQualificationAuth";
+import { NativeContainerPlacementReader } from "./NativeContainerPlacementReader";
 import { encodeNativeDeploymentClaims, NATIVE_DEPLOYMENT_MAX_LIFETIME_MS } from "./NativeDeploymentWire.mjs";
 
 const MAX_RECEIPT_BYTES = 16 * 1024;
@@ -53,6 +56,15 @@ type NativeDeploymentReceiptEnvironment = {
   readonly NATIVE_PLACEMENT_ACCOUNT_ID?: string;
   readonly NATIVE_PLACEMENT_APPLICATION_ID?: string;
 };
+
+/** Read-only release preconditions. The original checkout owner still proves
+ * actual guest placement and physical materialization before admitting tools. */
+export async function readNativeCheckoutDeployment(env: Env) {
+  if (!env.NativeSandbox || isQualificationEnvironment(env)) throw unavailable();
+  const placementReader = new NativeContainerPlacementReader(env);
+  const deployment = await readNativeContainerDeploymentEvidence(env);
+  return { deployment, placementReader };
+}
 
 /** Canonical bytes shared by the release signer and the Secure reader. */
 export function nativeContainerDeploymentReceiptSigningBytes(

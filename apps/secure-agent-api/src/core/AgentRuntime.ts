@@ -1,4 +1,3 @@
-import { NativeContainerPlacementReader } from "./NativeContainerPlacementReader";
 import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { selectNativeSandboxBinding, resolveNativeSandbox } from "./OriginalSandboxResolver";
 import { CloudflareArtifactStoreAdapter } from "../adapters/CloudflareArtifactStoreAdapter";
@@ -53,7 +52,7 @@ import {
 } from "../ports/SandboxExecutionLease";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import { OwnedNativeCommandSession, hasUnsettledNativeCommand, nativeClosureEvidence, nativeCommandScope, sameExecutionLease, type NativeSessionFields } from "./OwnedNativeCommandSession";
-import { readNativeContainerDeploymentEvidence, type NativeContainerDeploymentEvidence } from "./NativeContainerDeploymentReader";
+import { readNativeCheckoutDeployment, readNativeContainerDeploymentEvidence, type NativeContainerDeploymentEvidence } from "./NativeContainerDeploymentReader";
 import type { NativeBootstrapObservation, OwnedNativeSandboxPort } from "../toolbox/contracts/OwnedSandboxCommand";
 import { assertExecutionDomainAdmission, isRetiredExecutionSession, retiredExecutionBinding, validExecutionDomain, hasExecutionDomain,
   type ExecutionDomainSessionFields, type RetiredExecutionSessionRecord } from "./ExecutionSessionDomain";
@@ -315,8 +314,7 @@ export class AgentRuntime extends DurableObject<Env> {
 
   async bootstrapNativeCheckout(sessionId: string, lease: SandboxExecutionLease, gitToken?: string) {
     this.assertProductPlane();
-    const deployment = await readNativeContainerDeploymentEvidence(this.env);
-    const placementReader = new NativeContainerPlacementReader(this.env);
+    const { deployment, placementReader } = await readNativeCheckoutDeployment(this.env);
     const runtime = await this.ctx.blockConcurrencyWhile(async () => {
       const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
       if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) || row.cleanupInProgress ||

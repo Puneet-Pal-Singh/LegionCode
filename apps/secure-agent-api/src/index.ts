@@ -123,9 +123,13 @@
 
 // solid compliant
 // apps/secure-agent-api/src/index.ts
+import {
+  NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
+} from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { AgentRuntime } from "./core/AgentRuntime";
 import { Sandbox } from "./core/OwnedNativeSandbox";
 import { NativeSandbox } from "./core/NativeSandbox";
+import { readNativeCheckoutDeployment } from "./core/NativeContainerDeploymentReader";
 import { LaunchRateLimiter } from "./runtime/LaunchRateLimiter";
 import {
   handleCreateSession,
@@ -254,6 +258,11 @@ export default {
     const preflightResponse = handleCorsPreflight(request, env);
     if (preflightResponse) {
       return preflightResponse;
+    }
+    if (url.pathname === NATIVE_CHECKOUT_PREFLIGHT_PATH && request.method === "GET") {
+      const result = await handleNativeCheckoutPreflight(request, env);
+      logger.info("http.request.completed", { status: result.status });
+      return result;
     }
 
     // 2. Identify the Session (Multi-Agent Support)
@@ -483,6 +492,20 @@ export default {
     }
   },
 };
+
+async function handleNativeCheckoutPreflight(request: Request, env: Env): Promise<Response> {
+  const unauthorized = enforceInternalServiceBinding(request, env);
+  if (unauthorized) return unauthorized;
+  const headers = new Headers({ "Cache-Control": "no-store" });
+  if (getEmergencyShutoffMode(env) !== "off") return new Response(null, { status: 503, headers });
+  try {
+    await readNativeCheckoutDeployment(env);
+    headers.set(NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_VERSION);
+    return new Response(null, { status: 204, headers });
+  } catch {
+    return new Response(null, { status: 503, headers });
+  }
+}
 
 function createRuntimeEventClient(env: Env): InternalRuntimeEventClient {
   const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();

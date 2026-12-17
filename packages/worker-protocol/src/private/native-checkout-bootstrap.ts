@@ -2,6 +2,10 @@ import { z } from "zod";
 import { NativeSandboxPhysicalBindingSchema } from "./native-sandbox-binding.js";
 import { ExecutionDomainDigestSchema } from "./execution-domain.js";
 
+export const NATIVE_CHECKOUT_PREFLIGHT_PATH = "/api/v1/native-checkout/preflight";
+export const NATIVE_CHECKOUT_PREFLIGHT_HEADER = "X-LegionCode-Native-Deployment-Preflight";
+export const NATIVE_CHECKOUT_PREFLIGHT_VERSION = "1";
+
 const sha = ExecutionDomainDigestSchema;
 const id = z.string().regex(/^[A-Za-z0-9_.:-]{1,256}$/);
 const artifactId = z.string().regex(/^artifacts\/[A-Za-z0-9_.:-]+\/[A-Za-z0-9_.:-]+$/).max(1024);
