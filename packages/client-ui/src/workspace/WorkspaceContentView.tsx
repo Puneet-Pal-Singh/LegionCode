@@ -20,11 +20,16 @@ interface WorkspaceContentViewProps {
   filesOpen: boolean;
   onToggleFiles: () => void;
   openActions?: ReactNode;
+  primaryFileActions?: ReactNode;
+  workspaceName?: string;
   filesRail?: ReactNode;
   filesRailMinWidth?: number;
   railPlacement?: "inline" | "overlay";
   contentOverride?: ReactNode;
   pathOverride?: string;
+  inlineFileActions?: boolean;
+  keepFilesRailMounted?: boolean;
+  renderCodePreview?: (file: SelectedFile, wordWrap: boolean) => ReactNode;
 }
 
 export function WorkspaceContentView({
@@ -35,11 +40,16 @@ export function WorkspaceContentView({
   filesOpen,
   onToggleFiles,
   openActions,
+  primaryFileActions,
+  workspaceName,
   filesRail,
   filesRailMinWidth,
   railPlacement = "overlay",
   contentOverride,
   pathOverride,
+  inlineFileActions = false,
+  keepFilesRailMounted = false,
+  renderCodePreview,
 }: WorkspaceContentViewProps) {
   const [wordWrap, setWordWrap] = useState(true);
   const [richPreviewByPath, setRichPreviewByPath] = useState<
@@ -65,6 +75,9 @@ export function WorkspaceContentView({
         onWordWrapChange={setWordWrap}
         onOpenFiles={onToggleFiles}
         openActions={openActions}
+        primaryFileActions={primaryFileActions}
+        workspaceName={workspaceName}
+        inlineFileActions={inlineFileActions}
         richPreview={richPreview}
         onRichPreviewChange={
           markdownPath
@@ -86,6 +99,8 @@ export function WorkspaceContentView({
             <FileLoadError message={error} />
           ) : contentOverride !== undefined ? (
             contentOverride
+          ) : selectedFile && renderCodePreview && !richPreview ? (
+            renderCodePreview(selectedFile, wordWrap)
           ) : selectedFile ? (
             <ArtifactView
               isOpen
@@ -107,8 +122,8 @@ export function WorkspaceContentView({
             <EmptyFilePreview />
           )}
         </div>
-        {filesOpen && railPlacement === "inline" ? (
-          <ResizableWorkspaceRail placement="right" minWidth={filesRailMinWidth} className="bg-[#111113]">
+        {(filesOpen || keepFilesRailMounted) && railPlacement === "inline" ? (
+          <ResizableWorkspaceRail placement="right" minWidth={filesRailMinWidth} className={`bg-[#111113]${filesOpen ? "" : " hidden"}`}>
             {filesRail}
           </ResizableWorkspaceRail>
         ) : null}
