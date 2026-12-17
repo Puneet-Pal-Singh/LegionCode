@@ -1,5 +1,7 @@
 import { decryptToken } from "@legioncode/github-bridge";
 import { z } from "zod";
+import { userIdFromExternalId } from "@repo/platform-protocol";
+import { digestGitHubSnapshotAuthorization } from "../../runtime/task-workspaces/AuthorizedWorkspaceSnapshotCaptureService";
 import type { Env } from "../../types/ai";
 import {
   DesktopGitHubPublicationDestinationSchema,
@@ -54,11 +56,39 @@ const pullRequestSchema = pullRequestSummarySchema.extend({
 
 type ReadInput = z.infer<typeof desktopGitHubPublicationReadSchema>;
 
+/** Resolve the original numeric repository and unchanged base for a verified
+ * saved checkout. This grants no installation credential or write authority. */
+export async function readOriginalGitHubPublicationSource(
+  source: {
+    owner: string; name: string; baseBranch: string; baseSha: string; authorizationContextDigest: string;
+  },
+  request: Request,
+  session: UserSessionRecord,
+  env: Env,
+  options: { signal?: AbortSignal; observeMovedBase?: true } = {},
+) {
+  const signal = AbortSignal.any([request.signal, options.signal ?? request.signal, AbortSignal.timeout(5_000)]);
+  if (!session.encryptedToken) throw new GitHubPublicationAccessDenied();
+  const oauthToken = await decryptToken(session.encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY);
+  const { target, identity } = await readAuthorizedGitHubPublicationRepository({
+    destination: DesktopGitHubPublicationDestinationSchema.parse({ owner: source.owner, name: source.name }),
+    oauthToken, sessionScopes: session.githubScopes, signal,
+  });
+  if (!identity || await digestGitHubSnapshotAuthorization(userIdFromExternalId(session.userId), identity) !==
+      source.authorizationContextDigest) throw new GitHubPublicationAccessDenied();
+  const baseBranch = branch.parse(source.baseBranch);
+  const baseSha = objectId.parse(source.baseSha);
+  const observedBaseSha = await readPublicationRef(target, baseBranch, oauthToken, signal, options.observeMovedBase === true);
+  if (!options.observeMovedBase && observedBaseSha !== baseSha) throw new GitHubPublicationAccessDenied();
+  await requireCurrentReadSession(request, session, env, signal);
+  return { ...target, baseBranch, baseSha, observedBaseSha };
+}
+
 /** These read ports never create, borrow, or return a publication credential. */
 export async function readDesktopGitHubPublication(
-  input: ReadInput, request: Request, session: UserSessionRecord, env: Env,
+  input: ReadInput, request: Request, session: UserSessionRecord, env: Env, operationSignal = request.signal,
 ): Promise<object> {
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
+  const signal = AbortSignal.any([request.signal, operationSignal, AbortSignal.timeout(25_000)]);
   if (!session.encryptedToken) throw new GitHubPublicationAccessDenied();
   const oauthToken = await decryptToken(session.encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY);
   const repository = await readAuthorizedGitHubPublicationRepository({
@@ -73,19 +103,11 @@ export async function readDesktopGitHubPublication(
       result = { ...target, writable: true };
       break;
     case "read-branch": {
-      const readRef = async (name: string, allowNotFound = false) => {
-        const path = repoPath + "/git/ref/heads/" + name.split("/").map(encodeURIComponent).join("/");
-        const response = await readGitHubPublicationJson(path, oauthToken, signal, { allowNotFound });
-        if (response.status === 404) return null;
-        const ref = refSchema.parse(response.body);
-        if (ref.ref !== "refs/heads/" + name) throw new GitHubPublicationAccessDenied();
-        return ref.object.sha;
-      };
-      const sha = await readRef(input.branch, true);
+      const sha = await readPublicationRef(target, input.branch, oauthToken, signal, true);
       if (sha === null) {
         // Check a known ref with the same grant before treating a masked 404 as absence.
         const defaultBranch = branch.parse(repository.defaultBranch);
-        if (input.branch === defaultBranch || !await readRef(defaultBranch))
+        if (input.branch === defaultBranch || !await readPublicationRef(target, defaultBranch, oauthToken, signal))
           throw new GitHubPublicationAccessDenied();
       }
       result = { sha };
@@ -131,15 +153,35 @@ export async function readDesktopGitHubPublication(
     }
   }
 
+  await requireCurrentReadSession(request, session, env, signal);
+  return result;
+}
+
+async function readPublicationRef(
+  target: Pick<z.infer<typeof DesktopGitHubPublicationTargetSchema>, "owner" | "name">,
+  name: string,
+  oauthToken: string,
+  signal: AbortSignal,
+  allowNotFound = false,
+) {
+  const path = "/repos/" + target.owner + "/" + target.name + "/git/ref/heads/" +
+    name.split("/").map(encodeURIComponent).join("/");
+  const response = await readGitHubPublicationJson(path, oauthToken, signal, { allowNotFound });
+  if (response.status === 404) return null;
+  const ref = refSchema.parse(response.body);
+  if (ref.ref !== "refs/heads/" + name) throw new GitHubPublicationAccessDenied();
+  return ref.object.sha;
+}
+
+async function requireCurrentReadSession(request: Request, session: UserSessionRecord, env: Env, signal: AbortSignal) {
   const current = await getAuthenticatedUserSession(request, env, { warnOnMissingCookie: false });
   const saved = current?.session.encryptedToken;
   const original = session.encryptedToken;
-  if (!current || current.userId !== session.userId || !saved ||
+  if (!current || current.userId !== session.userId || !saved || !original ||
       saved.ciphertext !== original.ciphertext || saved.iv !== original.iv || saved.tag !== original.tag ||
       !current.cloudAccess)
     throw new GitHubPublicationAccessDenied();
   signal.throwIfAborted();
-  return result;
 }
 
 function isBranch(name: string): boolean {

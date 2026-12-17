@@ -36,10 +36,16 @@ const closeSchema = z.object({ ...requestIdentity, operation: z.literal("close")
 export const desktopGitHubCustodyRequestSchema = z.discriminatedUnion("operation", [
   mintSchema, ackSchema, closeSchema,
 ]);
+export const hostedDraftDispatchRequestSchema = z.object({
+  ...requestIdentity, operation: z.literal("mark-draft-dispatch"), draftSha256: hex256,
+}).strict();
 export const desktopGitHubCustodyStatusSchema = z.object({
   userId, operation: z.literal("status"),
 }).strict();
 export const desktopGitHubCustodyBodyLimit = inputLimit;
+export const hostedGitHubPublicationClosureRequestSchema = DesktopGitHubPublicationTargetSchema.extend({
+  userId, operationId: hex256,
+}).strict();
 
 type Target = z.infer<typeof DesktopGitHubPublicationTargetSchema>;
 type Identity = {
@@ -52,7 +58,11 @@ type Identity = {
 type SealedToken = { iv: string; ciphertext: string; tag: string };
 type Timed = { dueAt: number };
 type Bearer = { sealed: SealedToken; expiresAt: number };
-type Binding = { identity: Identity; target: Target };
+type Binding = {
+  identity: Identity;
+  target: Target;
+  hostedDraft?: { dispatch: "waiting" } | { dispatch: "started"; draftSha256: string };
+};
 type BearerState = Binding & Timed & Bearer & { phase: "held" | "offered" | "armed" | "revoking" };
 type RecordState =
   | (Binding & Timed & { phase: "reserved" | "minting" })
@@ -67,15 +77,21 @@ export function desktopGitHubCustodyReady(env: Env): boolean {
 
 /** One durable owner for the original publication. A response never retires its alarm. */
 export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
-  private revocation: Promise<boolean> | undefined;
+  private revocation: { identity: Identity; result: Promise<boolean> } | undefined;
 
   async fetch(request: Request): Promise<Response> {
     const signal = AbortSignal.timeout(requestTimeoutMs);
     try {
-      if (request.method !== "POST" || new URL(request.url).pathname !== "/dispatch") return desktopGitHubPublicationResponse(404, {error: "not_found"});
-      const input = desktopGitHubCustodyRequestSchema.parse(
-        await readBoundedGitHubPublicationJson(request.body, inputLimit, signal),
-      );
+      if (request.method !== "POST") return desktopGitHubPublicationResponse(404, { error: "not_found" });
+      const route = new URL(request.url).pathname;
+      if (route === "/hosted-closure") return await this.readHostedClosure(request, signal);
+      const draftMint = route === "/hosted-draft-credential";
+      const draftDispatch = route === "/hosted-draft-dispatch";
+      if (route !== "/dispatch" && !draftMint && !draftDispatch)
+        return desktopGitHubPublicationResponse(404, { error: "not_found" });
+      const payload = await readBoundedGitHubPublicationJson(request.body, inputLimit, signal);
+      const input = draftMint ? mintSchema.parse(payload) : draftDispatch
+        ? hostedDraftDispatchRequestSchema.parse(payload) : desktopGitHubCustodyRequestSchema.parse(payload);
       const cookie = extractSessionToken(request);
       const auth = await getAuthenticatedUserSession(request, this.env, { warnOnMissingCookie: false });
       if (!auth || !cookie) return desktopGitHubPublicationResponse(401, { error: "authentication_required" });
@@ -89,16 +105,45 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
         requestKeyHash: await hashSessionToken(input.requestKey),
         grantHash: await hashSessionToken(JSON.stringify(auth.session.encryptedToken)),
       };
-      if (input.operation === "mint") return await this.mint(input, identity, request, auth, signal);
+      if (input.operation === "mint") return await this.mint(input, identity, request, auth, signal, draftMint);
+      if (input.operation === "mark-draft-dispatch") {
+        signal.throwIfAborted();
+        const admitted = await this.change((old) => old?.phase === "armed" && old.hostedDraft?.dispatch === "waiting" &&
+          old.dueAt > Date.now() && sameIdentity(old.identity, identity)
+          ? { ...old, hostedDraft: { dispatch: "started", draftSha256: input.draftSha256 } } : null);
+        return admitted ? desktopGitHubPublicationResponse(200, { dispatched: true })
+          : desktopGitHubPublicationResponse(409, { error: "loan_unavailable" });
+      }
 
       const original = await this.ctx.storage.get<RecordState>(recordKey);
       if (!original || !sameIdentity(original.identity, identity)) return desktopGitHubPublicationResponse(404, { error: "loan_not_found" });
       if (input.operation === "ack") return await this.acknowledge(original, input);
-      return await this.reclaim(true) ? desktopGitHubPublicationResponse(200, { closed: true }) : desktopGitHubPublicationResponse(503, { error: "closure_unconfirmed" });
+      return await this.reclaim(true, identity) ? desktopGitHubPublicationResponse(200, { closed: true }) : desktopGitHubPublicationResponse(503, { error: "closure_unconfirmed" });
     } catch (error) {
       if (error instanceof GitHubPublicationAccessDenied) return desktopGitHubPublicationResponse(403, { error: "access_denied" });
       return desktopGitHubPublicationResponse(503, { error: "issuer_unavailable" });
     }
+  }
+
+  /** Private Brain-only receipt. This route never changes the original loan. */
+  private async readHostedClosure(request: Request, signal: AbortSignal): Promise<Response> {
+    const input = hostedGitHubPublicationClosureRequestSchema.parse(
+      await readBoundedGitHubPublicationJson(request.body, inputLimit, signal),
+    );
+    const auth = await getAuthenticatedUserSession(request, this.env, { warnOnMissingCookie: false });
+    if (!auth || auth.userId !== input.userId || !auth.cloudAccess || !auth.session.encryptedToken)
+      return desktopGitHubPublicationResponse(403, { error: "access_denied" });
+    const original = await this.ctx.storage.get<RecordState>(recordKey);
+    signal.throwIfAborted();
+    if (!original) return desktopGitHubPublicationResponse(200, { state: "unused" });
+    if (original.identity.userId !== input.userId || original.identity.operationId !== input.operationId ||
+        !sameTarget(original.target, input))
+      return desktopGitHubPublicationResponse(404, { error: "loan_not_found" });
+    if (original.phase !== "closed") return desktopGitHubPublicationResponse(200, { state: "active" });
+    if (original.hostedDraft?.dispatch === "waiting") return desktopGitHubPublicationResponse(200, { state: "retryable" });
+    return desktopGitHubPublicationResponse(200, {
+      state: "closed", ...(original.hostedDraft ? { draftSha256: original.hostedDraft.draftSha256 } : {}),
+    });
   }
 
   async alarm(): Promise<void> {
@@ -107,16 +152,21 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
 
   private async mint(
     input: z.infer<typeof mintSchema>, identity: Identity, request: Request,
-    auth: NonNullable<Awaited<ReturnType<typeof getAuthenticatedUserSession>>>, signal: AbortSignal,
+    auth: NonNullable<Awaited<ReturnType<typeof getAuthenticatedUserSession>>>, signal: AbortSignal, hostedDraft: boolean,
   ): Promise<Response> {
     const configuration = readGitHubPublicationConfiguration(this.env);
     const key = custodyKey(this.env);
     if (!configuration || !key) return desktopGitHubPublicationResponse(503, { error: "issuer_unavailable" });
     const { accountId, repositoryId, owner, name } = input;
     const target = { accountId, repositoryId, owner, name };
-    const binding = { identity, target };
-    const reserved = await this.change((old) => old ? null : {
-      ...binding, phase: "reserved", dueAt: Date.now() + preflightMs,
+    const binding: Binding = { identity, target, ...(hostedDraft ? { hostedDraft: { dispatch: "waiting" } } : {}) };
+    const reserved = await this.change((old) => {
+      // Only an exact closed draft loan with positive pre-dispatch evidence can
+      // be borrowed again. Each admission below fixes its own request identity.
+      if (old && (!hostedDraft || old.phase !== "closed" || old.hostedDraft?.dispatch !== "waiting" ||
+          old.identity.userId !== identity.userId || old.identity.operationId !== identity.operationId ||
+          old.identity.requestKeyHash === identity.requestKeyHash || !sameTarget(old.target, target))) return null;
+      return { ...binding, phase: "reserved", dueAt: Date.now() + preflightMs };
     });
     if (!reserved) return desktopGitHubPublicationResponse(409, { error: "publication_already_reserved" });
 
@@ -137,14 +187,14 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
         configuration, target, oauthToken, sessionScopes: auth.session.githubScopes, signal,
         requireCurrentSession,
         beforeMint: async () => {
-          if (!await this.change((old) => old?.phase === "reserved" && old.dueAt > Date.now() ? {
+          if (!await this.change((old) => old?.phase === "reserved" && sameBinding(old, binding) && old.dueAt > Date.now() ? {
             ...binding, phase: "minting", dueAt: Date.now() + mintWatchdogMs,
           } : null)) throw new GitHubPublicationAccessDenied();
         },
         retainMinted: async (token, expiresAt) => {
           const sealed = sealToken(key, binding, token);
           if (!await this.change((old) => {
-            if (old?.phase !== "minting" && old?.phase !== "mint_unknown") return null;
+            if (!old || !sameBinding(old, binding) || (old.phase !== "minting" && old.phase !== "mint_unknown")) return null;
             return {
               ...binding, sealed, expiresAt,
               phase: old.phase === "minting" && old.dueAt > Date.now() ? "held" : "revoking",
@@ -154,7 +204,7 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
         },
         retainForCleanup: (token, expiresAt) => this.retainForCleanup(binding, key, token, expiresAt),
       });
-      const offered = await this.change((old) => old?.phase === "held" && old.dueAt > Date.now() && !signal.aborted ? {
+      const offered = await this.change((old) => old?.phase === "held" && sameBinding(old, binding) && old.dueAt > Date.now() && !signal.aborted ? {
         ...old, phase: "offered",
         dueAt: Math.min(old.expiresAt, Date.now() + acknowledgementMs),
       } : null);
@@ -166,7 +216,7 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
         offerChallenge: offerChallenge(credential.token, input.operationId, input.requestKey),
       });
     } catch (error) {
-      await this.reclaim(true);
+      await this.reclaim(true, identity);
       throw error;
     }
   }
@@ -222,11 +272,12 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
     return desktopGitHubPublicationResponse(200, { armed: true, useUntil: new Date(armed.dueAt).toISOString(), token });
   }
 
-  private async reclaim(force: boolean): Promise<boolean> {
+  private async reclaim(force: boolean, expected?: Identity): Promise<boolean> {
     const candidate = await this.change((old) => {
-      if (!old || old.phase === "closed" || old.phase === "mint_unknown") return null;
+      if (!old || (expected && !sameIdentity(old.identity, expected)) ||
+          old.phase === "closed" || old.phase === "mint_unknown") return null;
       if (!force && old.dueAt > Date.now()) return old;
-      const binding = { identity: old.identity, target: old.target };
+      const binding = custodyBinding(old);
       if (!("sealed" in old)) return { ...binding, phase: old.phase === "reserved" ? "closed" : "mint_unknown" };
       if (Date.now() >= old.expiresAt + expirySkewMs)
         return { ...binding, phase: "closed" };
@@ -234,13 +285,16 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
     });
     if (candidate?.phase === "revoking") return this.revoke(candidate);
     if (candidate?.phase === "closed") return true;
-    if (!candidate) return (await this.ctx.storage.get<RecordState>(recordKey))?.phase === "closed";
+    if (!candidate) {
+      const current = await this.ctx.storage.get<RecordState>(recordKey);
+      return current?.phase === "closed" && (!expected || sameIdentity(current.identity, expected));
+    }
     return false;
   }
 
   private async revoke(candidate: BearerState): Promise<boolean> {
-    if (this.revocation) return this.revocation;
-    this.revocation = (async () => {
+    if (this.revocation) return sameIdentity(this.revocation.identity, candidate.identity) ? this.revocation.result : false;
+    const result = (async () => {
       const key = custodyKey(this.env);
       if (!key) return false;
       try {
@@ -249,13 +303,14 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
         // The durable alarm retains custody and retries only revocation.
         return false;
       }
-      const closed = await this.change((current) => current?.phase === "revoking" ? {
-        phase: "closed", identity: current.identity, target: current.target,
+      const closed = await this.change((current) => current?.phase === "revoking" && sameBinding(current, candidate) ? {
+        ...custodyBinding(current), phase: "closed",
       } : null);
       return closed?.phase === "closed";
     })();
+    this.revocation = { identity: candidate.identity, result };
     try {
-      return await this.revocation;
+      return await result;
     } finally {
       this.revocation = undefined;
     }
@@ -291,9 +346,17 @@ function sameIdentity(left: Identity, right: Identity): boolean {
 }
 
 function sameBinding(left: Binding, right: Binding): boolean {
-  return sameIdentity(left.identity, right.identity) &&
-    left.target.accountId === right.target.accountId && left.target.repositoryId === right.target.repositoryId &&
-    left.target.owner === right.target.owner && left.target.name === right.target.name;
+  return sameIdentity(left.identity, right.identity) && sameTarget(left.target, right.target);
+}
+
+function sameTarget(left: Target, right: Target): boolean {
+  return left.accountId === right.accountId && left.repositoryId === right.repositoryId &&
+    left.owner === right.owner && left.name === right.name;
+}
+
+function custodyBinding(record: RecordState): Binding {
+  const { identity, target, hostedDraft } = record;
+  return { identity, target, ...(hostedDraft ? { hostedDraft } : {}) };
 }
 
 function custodyKey(env: Env): Buffer | null {
