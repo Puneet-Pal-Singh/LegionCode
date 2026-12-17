@@ -88,7 +88,7 @@ export function FullAccessConfirmation({
             >
               {environmentKind === "local"
                 ? "Let the agent edit files and run local commands without individual approvals."
-                : "Give the agent broader control of this hosted workspace."}
+                : "Allow file changes and commands in this Cloud workspace without individual approvals."}
             </p>
           </div>
         </div>
@@ -131,7 +131,7 @@ export function FullAccessConfirmation({
                 Network and integrations
               </span>
               <span className="mt-0.5 block text-xs text-zinc-500">
-                Use services available to this workspace
+                Tool-specific approvals still apply to integrations and web searches.
               </span>
             </span>
           </li>
@@ -157,7 +157,7 @@ export function FullAccessConfirmation({
             onClick={onConfirm}
             className="rounded-full border border-rose-700/70 bg-rose-950/80 px-4 py-2 text-sm font-semibold text-rose-100 transition hover:border-rose-600 hover:bg-rose-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
           >
-            Confirm
+            Turn on Full access
           </button>
         </div>
       </section>
