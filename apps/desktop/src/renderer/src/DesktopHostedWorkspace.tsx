@@ -272,7 +272,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
             location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
               || session.repository || "Cloud" }}
             onOpenEnvironment={() => setSettings("environment")}
-            branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
+            branch={branch} readOnlyBranch reviewFiles={summaryReview?.files}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}
             onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)} /> : null}

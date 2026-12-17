@@ -960,7 +960,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         repo={{ default_branch: workspace.branch ?? "" }}
         branch={workspace.branch ?? ""}
         readOnlyBranch={Boolean(workspace.branch)}
-        changedFileCount={savedScopeActive && savedReview.read.status === "ready" ? savedReview.read.diff?.files.length : undefined}
+        reviewFiles={savedScopeActive ? (savedReview.read.status === "ready" ? savedReview.read.diff?.files ?? [] : []) : undefined}
         onOpenChanges={(workspace.capabilities.includes("git") && savedReview.selection) || workspaceAvailability.gitReads ? onOpenChanges : undefined}
         onOpenCommit={
           savedScopeActive &&
