@@ -312,9 +312,9 @@ function AppContent() {
     activeSessionIdRef.current = activeSessionId;
     repoFullNameRef.current = repo?.full_name ?? null;
   }, [activeSessionId, repo?.full_name]);
-  const hasRepositoryAccess = user?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo");
+  const githubLinked = user?.providers.includes("github");
   const [showRepoPicker, setShowRepoPicker] = useState(() =>
-    Boolean(hasRepositoryAccess) && new URLSearchParams(location.search).get("repositoryAccess") === "connected",
+    Boolean(githubLinked) && new URLSearchParams(location.search).get("repositoryAccess") === "connected",
   );
   useEffect(() => {
     const url = new URL(location.href);
@@ -625,7 +625,7 @@ function AppContent() {
       return;
     }
 
-    if (!hasRepositoryAccess) {
+    if (!githubLinked) {
       openSettingsDialog("git");
       return;
     }

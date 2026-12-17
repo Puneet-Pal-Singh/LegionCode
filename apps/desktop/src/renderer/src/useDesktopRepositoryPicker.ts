@@ -19,20 +19,20 @@ function ownerOf(snapshot: HostedAccountSnapshot | null) {
     ? JSON.stringify([snapshot.target, snapshot.account.id]) : null;
 }
 
-function hasAccess(snapshot: HostedAccountSnapshot | null) {
-  return snapshot?.account?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo") ?? false;
+function githubLinked(snapshot: HostedAccountSnapshot | null) {
+  return snapshot?.account?.providers.includes("github") ?? false;
 }
 
 /** Resume an explicit project choice only while its Cloud view and owner are current. */
 export function useDesktopRepositoryPicker({ active, account, canOpen, settings, setSettings }: Options) {
   const [intent, setIntent] = useState<Intent | null>(null);
   const owner = ownerOf(account.snapshot);
-  const granted = hasAccess(account.snapshot);
+  const linked = githubLinked(account.snapshot);
 
   const openPicker = () => {
     if (!active || !owner || !canOpen) return;
-    setIntent({ owner, phase: granted ? "picker" : "access" });
-    setSettings(granted ? null : "git");
+    setIntent({ owner, phase: linked ? "picker" : "access" });
+    setSettings(linked ? null : "git");
   };
   const closePicker = () => setIntent(null);
   const closeSettings = () => {
@@ -47,14 +47,14 @@ export function useDesktopRepositoryPicker({ active, account, canOpen, settings,
       if (intent.phase === "access") setSettings(null);
     } else if (intent.phase === "access") {
       if (settings !== "git") setIntent(null);
-      else if (granted && canOpen) {
+      else if (linked && canOpen) {
         setSettings(null);
         setIntent({ owner, phase: "picker" });
       }
-    } else if (intent.phase === "picker" && !granted) {
+    } else if (intent.phase === "picker" && !linked) {
       setIntent(null);
     }
-  }, [active, canOpen, granted, intent, owner, settings, setSettings]);
+  }, [active, canOpen, linked, intent, owner, settings, setSettings]);
 
   const manageGitHubAccess = async () => {
     if (!active || !owner || intent?.phase !== "picker" || intent.owner !== owner) return;
@@ -62,9 +62,9 @@ export function useDesktopRepositoryPicker({ active, account, canOpen, settings,
     setIntent(pending);
     const next = await account.perform("reauthorize");
     setIntent(current => current !== pending ? current :
-      ownerOf(next) === owner && hasAccess(next) ? { owner, phase: "picker" } : null);
+      ownerOf(next) === owner && githubLinked(next) ? { owner, phase: "picker" } : null);
   };
 
-  const pickerOpen = active && granted && intent?.phase === "picker" && intent.owner === owner;
+  const pickerOpen = active && linked && intent?.phase === "picker" && intent.owner === owner;
   return { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings };
 }

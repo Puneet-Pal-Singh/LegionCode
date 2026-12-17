@@ -23,7 +23,14 @@ export interface AuthorizedRepositoryPickerProps {
   onClose?: () => void;
 }
 
-type LoadState = "loading" | "ready" | "error";
+type LoadState = "loading" | "ready" | "error" | "denied";
+
+function repositoryFailure(error: unknown): LoadState {
+  if (error && typeof error === "object" &&
+      (("statusCode" in error && (error.statusCode === 401 || error.statusCode === 403)) ||
+       ("code" in error && (error.code === "unauthorized" || error.code === "forbidden")))) return "denied";
+  return "error";
+}
 
 export function AuthorizedRepositoryPicker({
   accountId,
@@ -77,8 +84,8 @@ export function AuthorizedRepositoryPicker({
       setRepositoryScope({ accountId: currentAccountId, readPort });
       setRepos(nextRepos);
       setRepoState("ready");
-    } catch {
-      if (requestId === repositoryRequestRef.current) setRepoState("error");
+    } catch (error) {
+      if (requestId === repositoryRequestRef.current) setRepoState(repositoryFailure(error));
     }
   };
 
@@ -96,7 +103,7 @@ export function AuthorizedRepositoryPicker({
         setRepos(nextRepos);
         setRepoState("ready");
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (requestId !== repositoryRequestRef.current) return;
         setRepos([]);
         setSelectedRepo(null);
@@ -105,7 +112,7 @@ export function AuthorizedRepositoryPicker({
         setBranchState("ready");
         setOpenError(null);
         setRepositoryScope({ accountId: currentAccountId, readPort });
-        setRepoState("error");
+        setRepoState(repositoryFailure(error));
       });
     return () => {
       if (repositoryRequestRef.current === requestId) {
@@ -220,6 +227,13 @@ export function AuthorizedRepositoryPicker({
             <StatusRow
               label="Loading authorized repositories…"
             />
+          ) : visibleRepoState === "denied" ? (
+            <StatusRow
+              icon={<Github size={17} />}
+              label="Allow GitHub repository access to choose a project."
+              action="Manage GitHub access"
+              onAction={onManageGitHubAccess}
+            />
           ) : visibleRepoState === "error" ? (
             <StatusRow
               icon={<AlertCircle size={17} />}
@@ -308,7 +322,7 @@ export function AuthorizedRepositoryPicker({
             </p>
           ) : null}
           <div className="flex items-center justify-between text-sm">
-            {visibleRepoState === "ready" && visibleRepos.length > 0 ? (
+            {(visibleRepoState === "ready" && visibleRepos.length > 0) || visibleRepoState === "error" ? (
               <button
                 type="button"
                 onClick={onManageGitHubAccess}
