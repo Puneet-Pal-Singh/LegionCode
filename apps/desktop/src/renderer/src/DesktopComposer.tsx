@@ -54,6 +54,7 @@ export interface DesktopComposerProps {
   browserDraft?: BrowserDraftBinding;
   workspaceBar?: ReactNode;
   busy: boolean;
+  deliveryPending?: boolean;
   layout?: "hero" | "docked";
   isHidden?: boolean;
   showNativeRoute?: boolean;
@@ -115,6 +116,7 @@ function ThreadComposer({
   browserDraft,
   workspaceBar,
   busy,
+  deliveryPending = false,
   layout,
   isHidden = false,
   showNativeRoute = true,
@@ -141,7 +143,7 @@ function ThreadComposer({
   const preferences = useComposerPreferences();
   const scopeReady = Boolean(client && providerReady && workspaceId && grantedAt && threadId);
   const updateDraft = draft.update;
-  const outstanding = useRef<{ sent: string; raw: string; annotationIds: string[] } | null>(null);
+  const outstanding = draft.outstanding;
   const removeImage = imageDraft?.remove;
   const recoveredId = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -149,8 +151,8 @@ function ThreadComposer({
     recoveredId.current = recoveredPrompt.clientRequestId;
     // Goals, tool-only requests and annotations change the prompt on the wire.
     // Clear only the original draft when history confirms a delayed send.
-    const sent = outstanding.current?.sent === recoveredPrompt.prompt ? outstanding.current : null;
-    outstanding.current = null;
+    const sent = outstanding?.current?.sent === recoveredPrompt.prompt ? outstanding.current : null;
+    if (outstanding) outstanding.current = null;
     updateDraft(current => {
       if (!sent && current.input !== recoveredPrompt.prompt) return current;
       return {
@@ -162,7 +164,7 @@ function ThreadComposer({
     });
     if (sent?.annotationIds.length) browserDraft?.remove(sent.annotationIds);
     for (const id of recoveredPrompt.imageIds) removeImage?.(id);
-  }, [recoveredPrompt, updateDraft, browserDraft, removeImage]);
+  }, [recoveredPrompt, updateDraft, browserDraft, removeImage, outstanding]);
   const initialMode = initialConfiguration?.mode ?? (configurationOptions
     ? configurationOptions.modes.includes("build") ? "build" : "plan"
     : undefined);
@@ -362,7 +364,7 @@ function ThreadComposer({
       const message = !prompt.trim() && attached?.length && !annotations.length && !images?.length
         ? "Use the attached MCP tools. Ask for any missing details before calling them." : prompt;
       const sent = desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + message : message, annotations);
-      if (!delivery && !pendingConfiguration) {
+      if (outstanding && !delivery && !pendingConfiguration) {
         outstanding.current = { sent, raw: prompt, annotationIds: annotations.map(entry => entry.id) };
       }
       const accepted = await onSubmit(
@@ -378,7 +380,7 @@ function ThreadComposer({
         attachments?.imageAttachments.map((item) => item.id),
       );
       if (accepted) {
-        outstanding.current = null;
+        if (outstanding) outstanding.current = null;
         updateDraft(current => ({
           ...current,
           input: editVersion.current === version && current.input === prompt ? "" : current.input,
@@ -464,7 +466,8 @@ function ThreadComposer({
         onFileMentionQueryChange={setMentionQuery}
         layout={layout}
         sessionId={threadId ?? inputDomId}
-        input={input}
+        input={deliveryPending ? "" : input}
+        inputReadOnly={deliveryPending}
         onChange={(value) => {
           editVersion.current += 1;
           updateDraft((current) => ({ ...current, input: value }));
@@ -516,7 +519,7 @@ function ThreadComposer({
         showContextWindowUsage={preferences.showContextWindowUsage}
         submissionUnavailableReason={canReviewHandoff ? undefined : unavailable}
         showSubmissionUnavailableNotice={false}
-        attachmentsAvailable={attachmentsAvailable}
+        attachmentsAvailable={!deliveryPending && attachmentsAvailable}
         attachmentsUnavailableReason={attachmentsUnavailableReason}
         renderModelPicker={
           isHidden || (!showNativeRoute && !harnesses?.length)

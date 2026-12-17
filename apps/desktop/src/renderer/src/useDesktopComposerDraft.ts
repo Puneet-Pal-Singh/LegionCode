@@ -16,8 +16,11 @@ export interface DesktopComposerDraftValue {
   readonly reasoning?: { readonly modelKey: string; readonly effort: NonNullable<LocalTurnConfiguration["reasoningEffort"]> };
 }
 
+type SubmittedDraft = { sent: string; raw: string; annotationIds: string[] };
+
 export interface DesktopComposerDraftBinding {
   readonly value: DesktopComposerDraftValue;
+  readonly outstanding?: { current: SubmittedDraft | null };
   update(update: (current: DesktopComposerDraftValue) => DesktopComposerDraftValue): void;
 }
 
@@ -130,6 +133,7 @@ export function useDesktopThreadComposerDraft(input: {
   const [value, setValue] = useState<DesktopComposerDraftValue>(() => matchingHandoff?.value ??
     createDesktopComposerDraft(LocalTurnConfigurationSchema.parse({ mode: initialMode ?? "plan" })));
   const current = useRef(value);
+  const outstanding = useRef<SubmittedDraft | null>(null);
   const active = useRef(true);
   const edited = useRef(false);
   const adoptedHandoff = useRef(matchingHandoff?.id ?? null);
@@ -165,5 +169,5 @@ export function useDesktopThreadComposerDraft(input: {
     current.current = next;
     setValue(next);
   }, [initialMode]);
-  return useMemo(() => ({ value, update }), [value, update]);
+  return useMemo(() => ({ value, update, outstanding }), [value, update]);
 }

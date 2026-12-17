@@ -33,6 +33,8 @@ import {
   useCompletedTurnReview,
   type CompletedTurnReview,
 } from "./useCompletedTurnReview.js";
+import { ChatImageGallery } from "../ChatImageGallery.js";
+import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
@@ -56,6 +58,13 @@ export interface ChatInterfaceViewProps {
   runAttemptId: string | null;
   artifactIdentity?: EditArtifactIdentity | null;
   showHeroComposer: boolean;
+  /** Transient presentation only. Excluded from history, editing and agent handoffs. */
+  outgoingMessage?: {
+    clientRequestId: string;
+    prompt: string;
+    images?: readonly { dataUrl: string; mediaType: string; name: string }[];
+    pending: boolean;
+  };
   showProjectChip?: boolean;
   projectName?: string;
   onProjectClick?: () => void;
@@ -291,8 +300,21 @@ function Transcript(props: ChatInterfaceViewProps) {
           </Fragment>
         );
       })}
+      {props.outgoingMessage && <OutgoingMessage key={props.outgoingMessage.clientRequestId} {...props.outgoingMessage} />}
       {props.pendingWorkflow ? <PendingWorkflowSurface /> : null}
     </>
+  );
+}
+
+function OutgoingMessage({ prompt, images, pending }: NonNullable<ChatInterfaceViewProps["outgoingMessage"]>) {
+  return (
+    <div className="ml-auto flex w-fit max-w-[92%] flex-col items-end gap-2 sm:max-w-[62%]">
+      {images?.length ? <ChatImageGallery className="justify-end" images={images.map((image, index) => ({
+        id: String(index), name: image.name, mediaType: image.mediaType, src: image.dataUrl,
+      }))} /> : null}
+      <MessageContent content={prompt} isUser />
+      <span role="status" className="text-xs text-zinc-400">{pending ? "Sending…" : "Sent"}</span>
+    </div>
   );
 }
 
