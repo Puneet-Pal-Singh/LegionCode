@@ -1,4 +1,5 @@
 import type {
+  HarnessConnectionsListRequest, HarnessConnectionsListResponse,
   HarnessSetupRequest, HarnessSetupResponse,
   HarnessStatusRequest, HarnessStatusResponse,
   HarnessModelsRequest, HarnessModelsResponse,
@@ -14,6 +15,7 @@ import type {
  * A changed next selection never changes an admitted Run Attempt.
  */
 export interface HarnessOperations {
+  listConnections?(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse>;
   setup(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   status(params: HarnessStatusRequest): Promise<HarnessStatusResponse>;
   models(params: HarnessModelsRequest): Promise<HarnessModelsResponse>;

@@ -1,6 +1,6 @@
 import { HarnessUsageObservationSchema } from "./usage.js";
 import { z } from "zod";
-import { ModelIdSchema, ThreadIdSchema, WorkspaceIdSchema } from "../ids.js";
+import { ModelIdSchema, ProviderIdSchema, ThreadIdSchema, WorkspaceIdSchema } from "../ids.js";
 import { WorkspaceScopeIdSchema } from "../turn-scope-bootstrap.js";
 import { HarnessCapabilitiesSchema, HarnessKindSchema } from "./index.js";
 import { HarnessNextSelectionSchema } from "./selection.js";
@@ -17,6 +17,41 @@ export const HarnessScopeSchema = z.object({
   workspaceId: z.union([WorkspaceScopeIdSchema, WorkspaceIdSchema]),
   environmentId: Reference,
 }).strict();
+/** Saved metadata only; availability never attests credential or runtime health. */
+const InventoryReference = z.string().min(1).max(256)
+  .refine((value) => value.trim() === value, "Stored identities must not be normalized")
+  .pipe(Reference);
+export const HarnessConnectionsListRequestSchema = z.object({
+  environmentId: InventoryReference,
+  workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
+  harness: HarnessKindSchema.optional(),
+}).strict();
+export const HarnessConnectionMetadataSchema = z.object({
+  connectionId: InventoryReference,
+  providerId: ProviderIdSchema,
+  credentialKind: z.literal("api_key"),
+  label: z.string().min(1).max(160),
+  status: z.enum(["saved", "unavailable"]),
+}).strict();
+export const HarnessConnectionsListResponseSchema = z.object({
+  environmentId: InventoryReference,
+  workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
+  harness: HarnessKindSchema.nullable(),
+  connections: z.array(HarnessConnectionMetadataSchema).max(200),
+  availability: z.enum(["available", "unavailable"]),
+  reason: z.string().min(1).max(300).nullable(),
+  observedAt: z.string().datetime(),
+}).strict().superRefine((result, context) => {
+  if ((result.availability === "available" && result.reason !== null) ||
+      (result.availability === "unavailable" && (!result.reason || result.connections.length > 0)) ||
+      new Set(result.connections.map((entry) => entry.connectionId)).size !== result.connections.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid saved connection inventory" });
+  }
+});
+export type HarnessConnectionsListRequest = z.infer<typeof HarnessConnectionsListRequestSchema>;
+export type HarnessConnectionsListResponse = z.infer<typeof HarnessConnectionsListResponseSchema>;
+export type HarnessConnectionMetadata = z.infer<typeof HarnessConnectionMetadataSchema>;
+
 export const HarnessInstanceScopeSchema = HarnessScopeSchema.extend({ instanceId: Reference }).strict();
 /** Omit instanceId to create a server-issued instance. A supplied reference is
  * reconnect-only; unknown references must not silently create replacements.
