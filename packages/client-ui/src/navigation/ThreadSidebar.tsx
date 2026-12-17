@@ -41,7 +41,7 @@ export interface ThreadSidebarProps {
   onUnarchive?: (selectionId: string) => void | Promise<void>;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
   /** Optional host scope gate. Opening a row remains available for access recovery. */
-  threadMutationUnavailableReason?: (selectionId: string) => string | undefined;
+  threadMutationUnavailableReason?: (selectionId: string, action: "rename" | "organize") => string | undefined;
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
   /** Explicitly unavailable host reader; omitted preserves asynchronous lookup behavior. */
   pullRequestUnavailableReason?: string;
@@ -250,7 +250,7 @@ export function ThreadSidebar({
 
   return (
     <aside className="lc-thread-sidebar ui-sidebar-surface !text-zinc-100 flex h-full flex-col overflow-hidden border-r" style={{ width }} aria-label="Workspace navigation">
-      <div className="flex h-14 shrink-0 items-center px-4">
+      <div className="lc-thread-sidebar-header flex h-14 shrink-0 items-center px-4">
         <div className="min-w-0 flex-1">{brand}</div>
         {onClose ? (
           <button

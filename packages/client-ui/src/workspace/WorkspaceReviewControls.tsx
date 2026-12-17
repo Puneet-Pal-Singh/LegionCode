@@ -10,7 +10,7 @@ export function WorkspaceReviewControls({
   toggleButtonRef?: Ref<HTMLButtonElement>;
 }) {
   return (
-    <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 p-0.5">
+    <div className="lc-workspace-review-controls flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/70 p-0.5">
       <motion.button
         type="button"
         ref={toggleButtonRef}
