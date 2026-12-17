@@ -31,9 +31,7 @@ import type {
 } from "@legioncode/sdk";
 import type {
   HostedSessionPullRequest,
-  LocalTurnConfigurationOptions,
 } from "@repo/platform-protocol";
-import { LocalExecutionDetails } from "../environment/LocalExecutionDetails.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 import { cn } from "../classnames.js";
@@ -65,7 +63,7 @@ export interface EnvironmentSummaryMenuProps {
   pullRequestResult?: HostedSessionPullRequestsResponse | null;
   onRetryPullRequests?: () => void;
   savedSources?: EnvironmentSavedSources;
-  commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
+  location: { kind: "local"; name: string; actions?: ReactNode } | { kind: "cloud"; name: string };
   onBranchChange?: (branch: string) => void;
   onOpenChanges?: () => void;
   onOpenCommit?: () => void;
@@ -337,11 +335,21 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
     onOpenChanges || (repo && (branchEnabled || props.readOnlyBranch)) ||
     (changedFileCount && onOpenCommit),
   );
-  const hasExecutionDetails = Boolean(
-    props.commandExecution?.plan || props.commandExecution?.build,
-  );
+  const { location } = props;
+  const local = location.kind === "local";
+  const Icon = local ? Laptop : Cloud;
   return (
     <div className="divide-y divide-white/[0.08] [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+      <section aria-label={local ? "Computer" : "Cloud environment"}>
+        {!local && <SectionHeading>Cloud environment</SectionHeading>}
+        <div className={summaryRowClass}>
+          <Icon className={summaryIconClass} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate" title={location.name}>{location.name}</span>
+        </div>
+        {local ? location.actions : props.onOpenEnvironment && (
+          <SummaryButton icon={<Cloud size={16} />} label="Environment settings" onClick={props.onOpenEnvironment} />
+        )}
+      </section>
       {hasEnvironmentActions ? (
         <section aria-label="Repository">
           <SectionHeading>Changes</SectionHeading>
@@ -368,21 +376,6 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
         onRetry={props.onRetryPullRequests}
       />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
-      <section aria-label="Environment">
-        <SectionHeading>Environment</SectionHeading>
-        {hasExecutionDetails && (
-          <details className="group">
-            <summary className={cn(summaryRowClass, summaryActionClass, "cursor-pointer list-none")}>
-              <Laptop size={16} className={summaryIconClass} />
-              <span className="flex-1">Local execution</span>
-              <ChevronDown size={15} className="group-open:rotate-180" />
-            </summary>
-            <LocalExecutionDetails commandExecution={props.commandExecution} />
-          </details>
-        )}
-        {props.onOpenEnvironment && <SummaryButton icon={<Cloud size={16} />}
-          label="Environment settings" onClick={props.onOpenEnvironment} />}
-      </section>
     </div>
   );
 }

@@ -787,6 +787,10 @@ function AppContent() {
           ? pullRequestsBySessionId.get(activeSession.id)
           : { status: "unavailable" as const, sessionId: activeSession.id },
         savedSources: activeSavedSources,
+        cloudName: workspaceSelectionIsResolved && ownedWorkspaceSelection &&
+          ownedWorkspaceSelection.workspaceId === activeSession.workspaceId
+          ? ownedWorkspaceSelection.workspaceName.trim() || activeSession.repository
+          : activeSession.repository,
         onOpen: () => prioritizeSession(activeSession.id, true),
         onOpenChanges: () => handleOpenReviewSidebar(),
         onOpenSources:

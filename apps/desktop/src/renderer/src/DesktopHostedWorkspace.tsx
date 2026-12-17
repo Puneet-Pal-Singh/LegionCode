@@ -269,6 +269,8 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar projectName={session ? session.workspaceId ? projectName : null : undefined} title={session?.title ?? "New task"} actions={<>
           {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
+            location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
+              || session.repository || "Cloud" }}
             onOpenEnvironment={() => setSettings("environment")}
             branch={branch} readOnlyBranch changedFileCount={summaryReview?.files.length}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
