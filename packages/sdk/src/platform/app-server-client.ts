@@ -29,6 +29,12 @@ import {
   type LocalTurnInterruptParams,
   type LocalThreadHistoryParams,
   type LocalThreadHistoryResult,
+  HostedSavedCommitRequestSchema,
+  HostedSavedCommitTargetRequestSchema,
+  type HostedSavedCommitRequest,
+  type HostedSavedCommitTargetRequest,
+  type HostedSavedCommitResult,
+  type HostedSavedCommitTarget,
   APP_SERVER_PROTOCOL_VERSION,
   AppServerRequestSchema,
   AppServerResponseSchema,
@@ -260,6 +266,9 @@ export type AppServerClient = {
   getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params']): Promise<DiffContent>;
   stageGitFiles(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
   commitTurnArtifact(params: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
+  getHostedSavedCommitTarget?(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
+  commitHostedSavedArtifact?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+  lookupHostedSavedCommit?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
   readTurnArtifactCommit(params: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
   commitGitChanges(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
   createGitBranch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
@@ -557,6 +566,15 @@ export function createAppServerClient(
     readTurnArtifactCommit: (params) => request(options, {
       method: "git/readTurnArtifactCommit", params: ReadTurnArtifactCommitRequestSchema.parse(params),
     }, ReadTurnArtifactCommitResponseSchema),
+    getHostedSavedCommitTarget: (params) => request(options, {
+      method: "git/hostedSavedCommitTarget", params: HostedSavedCommitTargetRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/hostedSavedCommitTarget"]),
+    commitHostedSavedArtifact: (params) => request(options, {
+      method: "git/commitHostedSavedArtifact", params: HostedSavedCommitRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/commitHostedSavedArtifact"]),
+    lookupHostedSavedCommit: (params) => request(options, {
+      method: "git/lookupHostedSavedCommit", params: HostedSavedCommitRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/lookupHostedSavedCommit"]),
     commitGitChanges: (params) => requestGitMutation(options, {
       method: "git/commit", params,
     }, AppServerResultSchemas["git/commit"]),
