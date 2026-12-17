@@ -59,9 +59,7 @@ export function ChatImageGallery({
               data-chat-image-source={image.sourceId ?? image.id}
               data-chat-image-pinned={index >= 0 ? "true" : undefined}
               title={label}
-              className={cn("relative min-w-0 max-w-full", viewed ? "w-80" : compact ? "size-7" : onRemove
-                ? "w-[clamp(64px,calc((100%_-_30px)/4),96px)]"
-                : images.length === 1 ? "w-56" : "w-32")}
+              className={cn("relative min-w-0 max-w-full", viewed ? "w-80" : compact ? "size-7" : "w-20")}
             >
               <button
                 type="button"
@@ -72,11 +70,11 @@ export function ChatImageGallery({
                 onClick={() => setOpenId(image.id)}
                 className={cn(
                   "flex w-full items-center justify-center overflow-hidden border border-white/10 bg-black/20 enabled:cursor-zoom-in enabled:hover:border-white/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-300",
-                  viewed ? "rounded-xl" : compact ? "h-full rounded-md" : "aspect-[4/3] rounded-xl",
+                  viewed ? "rounded-xl" : compact ? "h-full rounded-md" : "aspect-square rounded-xl",
                 )}
               >
                 {hasPreview ? (
-                  <img src={image.src} alt={image.name} className={viewed ? "h-auto max-h-80 w-full object-contain" : "size-full object-contain"} decoding="async" />
+                  <img src={image.src} alt={image.name} className={viewed ? "h-auto max-h-80 w-full object-contain" : "size-full object-cover"} decoding="async" />
                 ) : (
                   <span className="flex min-w-0 flex-col items-center gap-1 px-1 text-zinc-400">
                     <ImageIcon size={16} aria-hidden="true" />
