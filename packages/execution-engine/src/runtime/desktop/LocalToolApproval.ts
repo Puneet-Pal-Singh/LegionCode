@@ -107,13 +107,18 @@ export async function assertLocalToolApproved(options: LocalToolApprovalOptions)
   input.signal?.throwIfAborted();
 }
 
+/** Only workers which recheck the same policy at execution can reuse a grant. */
+export function supportsLocalToolAuthorization(toolId: string): boolean {
+  return ["write_file", "edit_file", "bash", "run_executable"].includes(toolId);
+}
+
 /** Recheck the admitted mode with the same policy owner as dispatch. An
  * existing approval request always requires its real decision receipt. */
 export async function assertLocalToolAuthorized(
   options: LocalToolApprovalOptions & { readonly toolAuthorization: ToolAuthorizationPort },
 ): Promise<void> {
   const { admission, input, schema } = options;
-  if (!["write_file", "edit_file", "bash", "run_executable"].includes(input.toolCall.toolName)) {
+  if (!supportsLocalToolAuthorization(input.toolCall.toolName)) {
     throw new Error("Automatic authorization is restricted to workspace edits and commands");
   }
   if (input.approval !== null) return assertLocalToolApproved(options);
