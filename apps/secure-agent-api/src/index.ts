@@ -125,6 +125,7 @@
 // apps/secure-agent-api/src/index.ts
 import {
   NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
+  NATIVE_CHECKOUT_SNAPSHOT_PATH,
 } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { AgentRuntime } from "./core/AgentRuntime";
 import { Sandbox } from "./core/OwnedNativeSandbox";
@@ -134,6 +135,7 @@ import { LaunchRateLimiter } from "./runtime/LaunchRateLimiter";
 import {
   handleCreateSession,
   handleNativeCheckoutBootstrap,
+  handleNativeCheckoutSnapshot,
   handleNativeArtifactCommit,
   handleNativeArtifactCommitLookup,
   handleNativeRetainedArtifactReceipt,
@@ -300,6 +302,11 @@ export default {
         const authResponse = enforceInternalServiceBinding(request, env);
         const safetyResponse = authResponse ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");
         response = safetyResponse ?? await handleNativeCheckoutBootstrap(request, stub);
+      } else if (url.pathname === NATIVE_CHECKOUT_SNAPSHOT_PATH && request.method === "POST") {
+        const authResponse = enforceInternalServiceBinding(request, env);
+        response = authResponse ?? await handleNativeCheckoutSnapshot(
+          request, stub, () => enforceLaunchSafetyForRoute(request, env, "execute_task"),
+        );
       } else if (url.pathname === "/api/v1/session/native-artifact-commit" && request.method === "POST") {
         const authResponse = enforceInternalServiceBinding(request, env);
         const safetyResponse = authResponse ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");

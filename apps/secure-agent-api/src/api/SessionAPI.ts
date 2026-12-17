@@ -1,8 +1,9 @@
 import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitLookupResultSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
-  NativeRetainedArtifactLookupResultSchema,
+  NativeCheckoutSnapshotResultSchema, NativeRetainedArtifactLookupResultSchema,
   type NativeArtifactGitReceipt, type NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
-import { SessionNativeArtifactCommitRequestSchema, SessionNativeBootstrapRequestSchema, SessionNativeReviewedPackRequestSchema,
+import { SessionNativeArtifactCommitRequestSchema, SessionNativeBootstrapRequestSchema, SessionNativeCheckoutSnapshotRequestSchema,
+  SessionNativeReviewedPackRequestSchema,
   SessionNativeRetainedArtifactPackRequestSchema, SessionNativeRetainedArtifactReceiptRequestSchema } from "../schemas/http-api";
 /**
  * Session API Handlers
@@ -696,12 +697,15 @@ function isExactBorrowableSession(
   session: SessionRecord | null,
   expected: SessionBorrowRequest,
 ): session is SessionRecord {
-  if (!session || session.cleanupInProgress || !session.token) return false;
+  return !!session && !session.cleanupInProgress && !!session.token &&
+    session.expiresAt > Date.now() && session.lease.expiresAt > Date.now() &&
+    matchesBorrowedSessionIdentity(session, expected);
+}
+
+function matchesBorrowedSessionIdentity(session: SessionRecord, expected: SessionBorrowRequest): boolean {
   const lease = session.lease;
   return (
     session.runId === expected.runId &&
-    session.expiresAt > Date.now() &&
-    lease.expiresAt > Date.now() &&
     lease.leaseId === expected.lease.leaseId &&
     lease.sandboxId === expected.lease.sandboxId &&
     lease.generation === expected.lease.generation &&
@@ -723,6 +727,63 @@ export async function handleNativeCheckoutBootstrap(request: Request, runtime: R
     const receipt = await runtime.bootstrapNativeCheckout.call(runtime, validation.data.sessionId, auth.session.lease, validation.data.gitToken);
     return jsonResponse({ receipt }, 200);
   } catch { return errorResponse("Original Native bootstrap requires reconciliation", "NATIVE_BOOTSTRAP_ORIGINAL_UNKNOWN", 409); }
+}
+
+/** The private route checks the service binding before this handler. The actor
+ * owns snapshot execution and closure for the original Native lease. */
+export async function handleNativeCheckoutSnapshot(
+  request: Request,
+  runtime: RuntimeStub,
+  enforceExecutionSafety: () => Promise<Response | null>,
+): Promise<Response> {
+  const validation = await validateRequestBody(request, SessionNativeCheckoutSnapshotRequestSchema);
+  if (!validation.valid) return errorResponse("Invalid Native checkout snapshot request", "INVALID_REQUEST", 400);
+  const { sessionId, original, operation } = validation.data;
+  const domain = original.executionDomain;
+  const stopping = operation.kind === "stop";
+  const unavailable = () => errorResponse("Original Native checkout snapshot unavailable", "NATIVE_CHECKOUT_SNAPSHOT_UNAVAILABLE", 409);
+  if (domain?.domain !== "legioncode_native" || !original.nativeSandboxBinding || original.requireNativeBootstrap !== undefined ||
+      original.observeNativeGitIdentity !== undefined || typeof runtime.executeNativeCheckoutSnapshot !== "function") return unavailable();
+  try {
+    const auth = await authorizeSessionRequest(request, runtime, sessionId);
+    if (!auth.ok) return auth.response;
+    if (auth.session.lease.owner !== sessionId || !await matchesStoredDomain(request, auth.session, domain) ||
+        !samePhysicalBinding(auth.session.nativeSandboxBinding, original.nativeSandboxBinding)) return unavailable();
+    if (stopping) {
+      // A pending snapshot can still settle without qualifying the checkout again.
+      if (!matchesBorrowedSessionIdentity(auth.session, original)) return unavailable();
+    } else {
+      if (!isExactBorrowableSession(auth.session, original) || request.signal.aborted) return unavailable();
+      const safetyResponse = await enforceExecutionSafety();
+      if (safetyResponse) return safetyResponse;
+      if (request.signal.aborted) return unavailable();
+    }
+    const result = NativeCheckoutSnapshotResultSchema.parse(await runtime.executeNativeCheckoutSnapshot.call(
+      runtime, sessionId, auth.session.lease, operation,
+    ));
+    if (result.kind !== operation.kind) return unavailable();
+    if (result.kind === "capture" && operation.kind === "capture") {
+      const { receipt } = result;
+      const binding = receipt.binding;
+      const scope = original.workspaceScope;
+      if (receipt.operationId !== operation.dispatch.operationId || receipt.phase !== operation.dispatch.phase ||
+          binding.sessionId !== sessionId || binding.leaseId !== original.lease.leaseId ||
+          binding.sandboxId !== original.lease.sandboxId || binding.generation !== original.lease.generation ||
+          binding.executionDomainDigest !== auth.session.lease.executionDomainDigest || binding.workspaceId !== scope.workspaceId ||
+          binding.runId !== scope.runId || binding.threadId !== scope.threadId || binding.turnId !== scope.turnId ||
+          binding.runAttemptId !== scope.runAttemptId) return unavailable();
+    }
+    if (!stopping) {
+      const current = await authorizeSessionRequest(request, runtime, sessionId);
+      if (!current.ok || current.session.lease.owner !== sessionId || !isExactBorrowableSession(current.session, original) ||
+          !await matchesStoredDomain(request, current.session, domain) ||
+          !samePhysicalBinding(current.session.nativeSandboxBinding, original.nativeSandboxBinding) ||
+          request.signal.aborted) return unavailable();
+    }
+    return jsonResponse(result, 200, { "Cache-Control": "no-store" });
+  } catch {
+    return unavailable();
+  }
 }
 
 /** The authenticated Brain service supplies the approved saved turn and the

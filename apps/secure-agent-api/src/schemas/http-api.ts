@@ -1,6 +1,6 @@
 import { NativeSandboxPhysicalBindingSchema } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitAuthorizationSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
-  NativeRetainedArtifactReadAuthorizationSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+  NativeCheckoutSnapshotOperationSchema, NativeRetainedArtifactReadAuthorizationSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 /**
  * HTTP API Schemas
  * Zod validation for all HTTP endpoints
@@ -130,6 +130,12 @@ export const SessionBorrowRequestSchema = z.object({
 export const SessionNativeBootstrapRequestSchema = z.object({
   sessionId: z.string().min(1),
   gitToken: z.string().min(1).max(8192).optional(),
+}).strict();
+
+export const SessionNativeCheckoutSnapshotRequestSchema = z.object({
+  sessionId: z.string().min(1).max(160),
+  original: SessionBorrowRequestSchema,
+  operation: NativeCheckoutSnapshotOperationSchema,
 }).strict();
 
 export const SessionNativeArtifactCommitRequestSchema = z.object({
