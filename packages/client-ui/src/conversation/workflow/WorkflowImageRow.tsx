@@ -19,7 +19,7 @@ export function WorkflowImageRow({
   if (images.length === 0) return null;
 
   return (
-    <div className="min-w-0">
+    <div className="mt-3 min-w-0 pb-1">
       <button
         type="button"
         aria-expanded={expanded}

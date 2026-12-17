@@ -14,7 +14,6 @@ export type ChatInterfaceEntry =
       kind: "message";
       message: Message;
       projection?: LifecycleProjection;
-      processedAttachmentInput?: boolean;
       precedingActivity?: LifecycleProjection["items"];
       editTargetTurnId?: string;
       editTargetTerminal?: boolean;
@@ -27,6 +26,7 @@ export type ChatInterfaceEntry =
       turnId: string;
       projection: LifecycleProjection;
       assistantMessage?: Message;
+      processedAttachmentInput?: Message;
       activityStart?: number;
       workflowHistory?: Extract<ChatInterfaceEntry, { kind: "workflow" }>[];
       historyStatus?: "revised" | "edited";
@@ -140,15 +140,6 @@ export function buildChatEntries(
       turnEntries.push({
         kind: "message",
         message: conversationTurn.userMessage,
-        // A usage snapshot accounts for the provider request, unlike a
-        // preflight budget. Never apply it to a later steer or a queued draft.
-        processedAttachmentInput: Boolean(
-          turnId && !boundary && rootPromptByTurnId.get(turnId) === conversationTurn.userMessage.id &&
-          projection?.turnId === turnId && projection.terminal?.state === "completed" &&
-          (projection.usage?.inputTokens ?? 0) > 0 &&
-          (projection.usage?.requestEstimate?.attachmentTokens ?? 0) > 0 &&
-          readCanonicalTurnId(conversationTurn.userMessage) === turnId
-        ),
         ...(precedingActivity ? { precedingActivity } : {}),
         ...(projection ? { projection } : {}),
         ...(projection?.revisionOfTurnId ? { historyStatus: "edited" } : {}),
@@ -166,8 +157,18 @@ export function buildChatEntries(
       const assistantMessage = representativeAssistant(
         repeated.get(turnId) ?? conversationTurn.assistantMessages ?? [],
       );
+      // Anchor the image to this workflow's original prompt even when a
+      // later steer moved the workflow below another user message.
+      const root = firstByTurnId.get(turnId);
+      const prompt = root?.userMessage;
+      const processedAttachmentInput = prompt && !root.steer &&
+        rootPromptByTurnId.get(turnId) === prompt.id && readCanonicalTurnId(prompt) === turnId &&
+        projection.turnId === turnId && projection.terminal?.state === "completed" &&
+        (projection.usage?.inputTokens ?? 0) > 0 &&
+        (projection.usage?.requestEstimate?.attachmentTokens ?? 0) > 0 ? prompt : undefined;
       turnEntries.push({
         kind: "workflow",
+        ...(processedAttachmentInput ? { processedAttachmentInput } : {}),
         key: `workflow:${turnId}`,
         turnId,
         projection,
