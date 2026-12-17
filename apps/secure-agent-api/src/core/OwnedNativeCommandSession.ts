@@ -522,6 +522,8 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
       });
       this.original = undefined;
       return {
+        ...(receipt.state === "closed" && receipt.admission && !receipt.reason && !receipt.outputLimited &&
+          receipt.exitCode !== undefined && receipt.exitCode >= 0 ? { confirmedExit: true as const } : {}),
         exitCode: receipt.exitCode ?? (receipt.admission ? 1 : 126),
         stdout: decodeOutput(receipt.stdout), stderr: decodeOutput(receipt.stderr),
       };

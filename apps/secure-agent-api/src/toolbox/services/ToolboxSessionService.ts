@@ -52,6 +52,7 @@ export class ToolboxSessionService {
         toolName: handle.toolName,
         callId: handle.callId,
         status,
+        ...(result.confirmedExit ? { confirmedExit: true } : {}),
         exitCode: result.exitCode,
         stdout: result.stdout,
         stderr: result.stderr,
@@ -110,6 +111,7 @@ export class ToolboxSessionService {
       status: "failed",
       exitCode: 1,
       stdout: "",
+      policyDenied: true,
       stderr: reason,
       durationMs: 0,
     };
