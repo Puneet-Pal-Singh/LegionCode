@@ -26,6 +26,14 @@
         "sandbox": { "dockerfile": "./Dockerfile" }
       },
     },
+    {
+      "name": "legioncode-api-native-sandbox-dev",
+      "class_name": "NativeSandbox",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "sandbox": { "dockerfile": "./Dockerfile" }
+      },
+    },
   ],
   "durable_objects": {
     "bindings": [
@@ -40,6 +48,10 @@
       {
         "name": "SANDBOX_CAPACITY",
         "class_name": "SandboxCapacity"
+      },
+      {
+        "name": "NativeSandbox",
+        "class_name": "NativeSandbox",
       },
       {
         "name": "LAUNCH_RATE_LIMITER",
@@ -60,6 +72,10 @@
       "tag": "v5-sandbox-capacity",
       "new_sqlite_classes": ["SandboxCapacity"]
     },
+    {
+      "tag": "v6-native-sandbox-basic",
+      "new_sqlite_classes": ["NativeSandbox"],
+    },
   ],
   "r2_buckets": [
     {
@@ -74,6 +90,9 @@
       "service": "legioncode-brain-dev",
     },
   ],
+  "version_metadata": {
+    "binding": "CF_VERSION_METADATA",
+  },
   "vars": {
     "SANDBOX_MAX_INSTANCES": "3",
     "ENVIRONMENT": "development",
