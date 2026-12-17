@@ -3,7 +3,6 @@ import {
   canShowProviderInPrimaryUi,
   isLaunchSupportedProvider,
   type BYOKCredential,
-  type ProviderConnectionConfig,
   type ProviderRegistryEntry,
 } from "@repo/shared-types";
 import {
@@ -21,7 +20,7 @@ import {
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import type { SettingsSection } from "../../lib/settings-dialog-events.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
-import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
+import { ProviderDialog } from "../provider/ProviderDialog.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { Switch } from "../ui/Switch.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
@@ -46,8 +45,6 @@ interface SettingsDialogProps {
   onUnarchiveSession?: (sessionId: string) => Promise<void>;
   onClose: () => void;
 }
-
-type ConnectView = "overview" | "connect";
 
 interface DisconnectToast {
   id: number;
@@ -74,7 +71,6 @@ export function SettingsDialog({
     error,
     catalog,
     credentials,
-    connectCredential,
     disconnectCredential,
     manageProviderModels,
     visibleModelIds,
@@ -86,12 +82,9 @@ export function SettingsDialog({
 
   const [activeSection, setActiveSection] =
     useState<SettingsSection>(initialSection);
-  const [connectView, setConnectView] = useState<ConnectView>("overview");
-  const [connectError, setConnectError] = useState<string | null>(null);
-  const [connectSuccess, setConnectSuccess] = useState<string | null>(null);
-  const [selectedProviderIdForConnect, setSelectedProviderIdForConnect] =
-    useState<string | null>(null);
-  const [isConnecting, setIsConnecting] = useState(false);
+  const [connectionDialog, setConnectionDialog] = useState<{
+    providerId?: string;
+  } | null>(null);
   const [disconnectingCredentialId, setDisconnectingCredentialId] = useState<
     string | null
   >(null);
@@ -105,16 +98,11 @@ export function SettingsDialog({
       return;
     }
     setActiveSection(initialSection);
-    if (initialSection === "connect") {
-      setConnectView("overview");
-      setSelectedProviderIdForConnect(null);
-    }
-    setConnectError(null);
-    setConnectSuccess(null);
+    setConnectionDialog(null);
   }, [initialSection, isOpen]);
 
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || connectionDialog) {
       return;
     }
 
@@ -127,10 +115,10 @@ export function SettingsDialog({
 
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, connectionDialog]);
 
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || connectionDialog) {
       return;
     }
 
@@ -164,10 +152,10 @@ export function SettingsDialog({
 
     window.addEventListener("keydown", handleTabKey);
     return () => window.removeEventListener("keydown", handleTabKey);
-  }, [isOpen]);
+  }, [isOpen, connectionDialog]);
 
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || connectionDialog) {
       return;
     }
 
@@ -179,7 +167,7 @@ export function SettingsDialog({
     });
 
     return () => window.cancelAnimationFrame(frameId);
-  }, [isOpen]);
+  }, [isOpen, connectionDialog]);
 
   const connectedProviders = useMemo(
     () => buildConnectedProviderRows(catalog, credentials),
@@ -205,23 +193,11 @@ export function SettingsDialog({
   );
 
   const openConnectView = useCallback((providerId?: string) => {
-    setConnectError(null);
-    setConnectSuccess(null);
-    setSelectedProviderIdForConnect(providerId ?? null);
-    setConnectView("connect");
+    setConnectionDialog({ providerId });
   }, []);
 
   const handleSectionSelect = useCallback((section: SettingsSection): void => {
     setActiveSection(section);
-    setConnectView("overview");
-    setSelectedProviderIdForConnect(null);
-    setConnectError(null);
-    setConnectSuccess(null);
-  }, []);
-
-  const handleBackToConnectOverview = useCallback((): void => {
-    setConnectView("overview");
-    setSelectedProviderIdForConnect(null);
   }, []);
 
   const showDisconnectToast = useCallback((providerName: string): void => {
@@ -251,39 +227,6 @@ export function SettingsDialog({
     [disconnectCredential, showDisconnectToast],
   );
 
-  const handleConnect = useCallback(
-    async (
-      providerId: string,
-      secret: string,
-      label?: string,
-      config?: ProviderConnectionConfig,
-    ): Promise<void> => {
-      setConnectError(null);
-      setConnectSuccess(null);
-      setIsConnecting(true);
-      try {
-        await connectCredential({
-          providerId,
-          secret,
-          label,
-          config,
-        });
-        setConnectSuccess("API key saved and provider connected.");
-        setConnectView("overview");
-        setSelectedProviderIdForConnect(null);
-      } catch (connectErr) {
-        setConnectError(
-          connectErr instanceof Error
-            ? connectErr.message
-            : "Failed to connect provider key",
-        );
-      } finally {
-        setIsConnecting(false);
-      }
-    },
-    [connectCredential],
-  );
-
   const dismissDisconnectToast = (toastId: number): void => {
     setDisconnectToasts((previous) =>
       previous.filter((toast) => toast.id !== toastId),
@@ -292,6 +235,20 @@ export function SettingsDialog({
 
   if (!isOpen) {
     return null;
+  }
+
+  if (connectionDialog) {
+    return (
+      <ProviderDialog
+        isOpen={true}
+        runId={runId}
+        mode="settings"
+        variant="connect-only"
+        initialSelectedProviderId={connectionDialog.providerId}
+        onConnected={() => setConnectionDialog(null)}
+        onClose={() => setConnectionDialog(null)}
+      />
+    );
   }
 
   return (
@@ -407,20 +364,11 @@ export function SettingsDialog({
 
               {activeSection === "connect" ? (
                 <SettingsConnectPanel
-                  connectView={connectView}
-                  connectError={connectError}
-                  connectSuccess={connectSuccess}
-                  catalog={catalog}
                   connectedProviders={connectedProviders}
                   disconnectingCredentialId={disconnectingCredentialId}
                   availableProviders={availableProviders}
-                  isConnecting={isConnecting}
-                  selectedProviderIdForConnect={selectedProviderIdForConnect}
                   onOpenConnectView={openConnectView}
-                  onBackToOverview={handleBackToConnectOverview}
-                  onConnect={handleConnect}
                   onDisconnect={handleDisconnect}
-                  onClearConnectError={() => setConnectError(null)}
                 />
               ) : null}
 
@@ -680,74 +628,21 @@ function SettingCard({
 }
 
 function SettingsConnectPanel({
-  connectView,
-  connectError,
-  connectSuccess,
-  catalog,
   connectedProviders,
   disconnectingCredentialId,
   availableProviders,
-  isConnecting,
-  selectedProviderIdForConnect,
   onOpenConnectView,
-  onBackToOverview,
-  onConnect,
   onDisconnect,
-  onClearConnectError,
 }: {
-  connectView: ConnectView;
-  connectError: string | null;
-  connectSuccess: string | null;
-  catalog: ProviderRegistryEntry[];
   connectedProviders: ConnectedProviderRow[];
   disconnectingCredentialId: string | null;
   availableProviders: ProviderRegistryEntry[];
-  isConnecting: boolean;
-  selectedProviderIdForConnect: string | null;
   onOpenConnectView: (providerId?: string) => void;
-  onBackToOverview: () => void;
-  onConnect: (
-    providerId: string,
-    secret: string,
-    label?: string,
-  ) => Promise<void>;
   onDisconnect: (
     credential: BYOKCredential,
     providerName: string,
   ) => Promise<void>;
-  onClearConnectError: () => void;
 }): React.ReactElement {
-  if (connectView === "connect") {
-    return (
-      <div className="ui-surface-section p-4">
-        <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-base font-semibold text-zinc-100">
-            Connect Provider
-          </h3>
-          <button
-            type="button"
-            onClick={onBackToOverview}
-            className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 transition hover:bg-zinc-800"
-          >
-            Back
-          </button>
-        </div>
-        <ConnectProviderChooser
-          key={selectedProviderIdForConnect ?? "provider-list"}
-          catalog={catalog}
-          error={connectError}
-          success={connectSuccess}
-          isConnecting={isConnecting}
-          presentation="plain"
-          showTitle={false}
-          initialSelectedProviderId={selectedProviderIdForConnect ?? undefined}
-          onConnect={onConnect}
-          onErrorClear={onClearConnectError}
-        />
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-8">
       <section>

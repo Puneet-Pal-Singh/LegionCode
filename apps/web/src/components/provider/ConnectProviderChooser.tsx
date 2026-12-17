@@ -358,8 +358,12 @@ export function ConnectProviderChooser({
               Connect {selectedProvider.displayName}
             </h4>
             <p className="mt-3 text-sm text-neutral-400">
-              {selectedProvider.keyFormat?.description ??
-                `Enter your ${selectedProvider.displayName} API key to connect this provider.`}
+              {isCloudflareSelected
+                ? isGatewayRoute
+                  ? "Connect an existing AI Gateway with your Account ID, Gateway ID, and API token."
+                  : "Connect directly to Workers AI with your Account ID and API token. No Gateway ID is needed."
+                : selectedProvider.keyFormat?.description ??
+                  `Enter your ${selectedProvider.displayName} API key to connect this provider.`}
             </p>
           </div>
 
@@ -417,10 +421,14 @@ export function ConnectProviderChooser({
                     }
                   }}
                   placeholder="1234567890abcdef1234567890abcdef"
+                  aria-describedby="cloudflare-account-id-help"
                   required
                   disabled={isConnecting}
                   className="w-full rounded-lg border border-neutral-700 bg-neutral-800/80 px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
+                <p id="cloudflare-account-id-help" className="mt-2 text-xs text-neutral-400">
+                  Find your Account ID in the Cloudflare dashboard.
+                </p>
               </div>
 
               {isGatewayRoute && (
@@ -429,7 +437,7 @@ export function ConnectProviderChooser({
                     htmlFor="cloudflare-gateway-id"
                     className="mb-2 block text-sm font-medium text-neutral-200"
                   >
-                    AI Gateway name
+                    Cloudflare Gateway ID
                   </label>
                   <input
                     id="cloudflare-gateway-id"
@@ -442,10 +450,14 @@ export function ConnectProviderChooser({
                       }
                     }}
                     placeholder="my-gateway"
+                    aria-describedby="cloudflare-gateway-id-help"
                     required
                     disabled={isConnecting}
                     className="w-full rounded-lg border border-neutral-700 bg-neutral-800/80 px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
+                  <p id="cloudflare-gateway-id-help" className="mt-2 text-xs text-neutral-400">
+                    The gateway name you created in Cloudflare → AI → AI Gateway, for example my-gateway.
+                  </p>
                 </div>
               )}
             </div>
@@ -456,7 +468,7 @@ export function ConnectProviderChooser({
               htmlFor={keyInputId}
               className="mb-2 block text-sm font-medium text-neutral-200"
             >
-              {selectedProvider.displayName} API key
+              {selectedProvider.displayName} {isCloudflareSelected ? "API token" : "API key"}
             </label>
             <input
               id={keyInputId}
@@ -468,7 +480,7 @@ export function ConnectProviderChooser({
                   onErrorClear();
                 }
               }}
-              placeholder="API key"
+              placeholder={isCloudflareSelected ? "API token" : "API key"}
               required
               disabled={isConnecting}
               className={`

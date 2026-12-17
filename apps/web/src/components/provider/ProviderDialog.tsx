@@ -23,6 +23,7 @@ import {
 import { type ProviderModelOption } from "../../services/api/providerClient.js";
 import { getProviderRecoveryAdvice } from "../../lib/provider-recovery.js";
 import { ConnectProviderChooser } from "./ConnectProviderChooser.js";
+import { ProviderConnectionDialog } from "./ProviderConnectionDialog.js";
 import { ManageModelsDialog } from "./ManageModelsDialog.js";
 
 /**
@@ -30,6 +31,9 @@ import { ManageModelsDialog } from "./ManageModelsDialog.js";
  */
 export interface ProviderDialogProps {
   isOpen: boolean;
+  runId?: string;
+  initialSelectedProviderId?: string;
+  onConnected?: () => void;
   onClose: () => void;
   mode?: "settings" | "composer";
   initialTab?: "connected" | "available" | "preferences" | "session";
@@ -42,6 +46,9 @@ export interface ProviderDialogProps {
  */
 export function ProviderDialog({
   isOpen,
+  runId,
+  initialSelectedProviderId,
+  onConnected,
   onClose,
   mode = "settings",
   initialTab,
@@ -70,7 +77,7 @@ export function ProviderDialog({
     applySessionSelection,
     toggleModelVisibility,
     setProviderVisibleModels,
-  } = useProviderStore();
+  } = useProviderStore(runId);
 
   const [activeTab, setActiveTab] = useState<
     "connected" | "available" | "preferences" | "session"
@@ -172,6 +179,11 @@ export function ProviderDialog({
         config,
       });
 
+      if (onConnected) {
+        onConnected();
+        return;
+      }
+
       const providerName =
         catalog.find((entry) => entry.providerId === providerId)?.displayName ??
         providerId;
@@ -264,71 +276,25 @@ export function ProviderDialog({
     loadingModelsForProviderId === selectedProviderId;
   const statusRecovery = getProviderRecoveryAdvice(error);
 
-  const renderConnectProviderDialog = (
-    handleClose: () => void,
-  ): React.ReactElement => (
-    <div
-      data-testid="provider-dialog-overlay"
-      className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-6"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          handleClose();
-        }
-      }}
-      role="presentation"
-    >
-      <div
-        className="ui-surface-modal flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden"
-        onClick={(event) => event.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="connect-provider-dialog-title"
-      >
-        <div className="flex items-center justify-between px-7 pb-4 pt-6">
-          <h2
-            id="connect-provider-dialog-title"
-            className="text-xl font-semibold tracking-tight"
-          >
-            Connect provider
-          </h2>
-          <button
-            onClick={handleClose}
-            className="flex size-9 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-800 hover:text-neutral-300"
-            aria-label="Close"
-          >
-            ✕
-          </button>
-        </div>
-
-        <div className="overflow-auto px-7 pb-7">
-          {status === "error" && error && (
-            <div className="mb-4 bg-red-950/40 border border-red-800 px-4 py-3 text-red-200 text-sm space-y-1 rounded-lg">
-              <p>{statusRecovery.message}</p>
-              <p className="text-xs text-red-300">
-                {statusRecovery.remediation}
-              </p>
-            </div>
-          )}
-          <ConnectProviderChooser
-            catalog={catalog}
-            error={connectError}
-            success={connectSuccess}
-            isConnecting={isConnecting}
-            presentation="plain"
-            showTitle={false}
-            onConnect={async (providerId, secret, label, config) => {
-              await doConnect(providerId, secret, label || "", config);
-            }}
-            onErrorClear={() => setConnectError(null)}
-          />
-        </div>
-      </div>
-    </div>
+  const renderConnectProviderDialog = (): React.ReactElement => (
+    <ProviderConnectionDialog
+      onClose={onClose}
+      statusError={status === "error" ? error : null}
+      catalog={catalog}
+      error={connectError}
+      success={connectSuccess}
+      isConnecting={isConnecting}
+      initialSelectedProviderId={initialSelectedProviderId}
+      onConnect={(providerId, secret, label, config) =>
+        doConnect(providerId, secret, label || "", config)
+      }
+      onErrorClear={() => setConnectError(null)}
+    />
   );
 
   if (variant === "manage-models-only") {
     if (manageOnlyView === "connect") {
-      return renderConnectProviderDialog(onClose);
+      return renderConnectProviderDialog();
     }
 
     return (
@@ -380,7 +346,7 @@ export function ProviderDialog({
 
     return (
       <>
-        {renderConnectProviderDialog(onClose)}
+        {renderConnectProviderDialog()}
         <ProviderConnectToastStack
           toasts={connectToasts}
           onDismiss={(toastId) =>
