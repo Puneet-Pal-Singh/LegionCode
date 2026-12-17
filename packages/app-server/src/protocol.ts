@@ -13,6 +13,7 @@ import {
   RepositoryTreeRequestSchema, RepositoryTreeResponseSchema,
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
+  ChatImageAttachmentRefSchema,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -25,6 +26,8 @@ import {
   LocalWorkspaceGrantSchema,
   ProviderIdSchema,
   ModelIdSchema,
+  ThreadInputImageSchema,
+  ThreadInputContentSchema,
   ThreadIdSchema,
   WorkspaceIdSchema,
   EventCursorSchema,
@@ -41,6 +44,8 @@ import {
   ReplayLifecycleEventsResponseSchema,
   GetTurnDiffRequestSchema,
   GetTurnDiffResponseSchema,
+  CommitTurnArtifactRequestSchema,
+  CommitTurnArtifactResponseSchema,
   SubmitLifecycleApprovalRequestSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
@@ -76,6 +81,7 @@ import { z } from "zod";
 
 // A 24k UTF-16 prompt can use six JSON bytes per code unit before envelope metadata.
 export const MAX_LOCAL_APP_SERVER_REQUEST_BYTES = 256 * 1024;
+export const MAX_LOCAL_APP_SERVER_IMAGES = 4;
 export const LOCAL_APP_SERVER_IMAGE_REQUEST_HEADER = "x-legioncode-image-request";
 // Four images, at most 5 MiB each and 10 MiB decoded in total. Base64 is ASCII;
 // the normal request budget separately covers text and escaped image metadata.
@@ -87,7 +93,7 @@ export const MAX_LOCAL_APP_SERVER_IMAGE_REQUEST_BYTES =
 export function isLocalAppServerImageRequest(request: AppServerRequest): boolean {
   return request.method === "turn/start" && "images" in request.params &&
     Array.isArray(request.params.images) && request.params.images.length > 0 &&
-    request.params.images.length <= 4;
+    request.params.images.length <= MAX_LOCAL_APP_SERVER_IMAGES;
 }
 export function localAppServerRequestByteLimit(request: AppServerRequest): number {
   return isLocalAppServerImageRequest(request)
@@ -191,14 +197,24 @@ export const LocalTurnStartParamsSchema = z.object({
   workspaceId: WorkspaceIdSchema,
   threadId: ThreadIdSchema,
   clientRequestId: EventIdempotencyKeySchema,
-  prompt: z.string().min(1).max(24_000).refine((value) => value.trim().length > 0),
+  prompt: z.string().max(24_000),
+  images: z.array(ThreadInputImageSchema).max(MAX_LOCAL_APP_SERVER_IMAGES).optional(),
   mode: LocalTurnConfigurationSchema.shape.mode.optional(),
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
   expectedSelection: z.object({
     providerId: ProviderIdSchema,
     modelId: ModelIdSchema,
   }).strict().optional(),
-}).strict();
+}).strict().superRefine((value, context) => {
+  // Local field bounds above stay stricter; the shared content owner decides
+  // whether text/image input is present, including image-only submissions.
+  const content = ThreadInputContentSchema.safeParse({ text: value.prompt, images: value.images ?? [] });
+  if (!content.success) {
+    for (const issue of content.error.issues) {
+      if (issue.path.length === 0) context.addIssue({ ...issue, path: ["prompt"] });
+    }
+  }
+});
 export type LocalTurnStartParams = z.infer<typeof LocalTurnStartParamsSchema>;
 export const LocalThreadHistoryParamsSchema = z.object({
   workspaceId: WorkspaceIdSchema,
@@ -337,6 +353,31 @@ export type LocalWorkspaceListFilesResult = z.infer<typeof LocalWorkspaceListFil
 export type LocalWorkspaceListFilesParams = z.infer<typeof LocalWorkspaceListFilesParamsSchema>;
 export type LocalWorkspaceReadFileParams = z.infer<typeof LocalWorkspaceReadFileParamsSchema>;
 
+/** Original image preview bytes are transferred in chunks beneath the existing
+ * response-body cap; no filesystem path or durable data URL crosses this port. */
+export const LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES = 256 * 1024;
+export const LocalChatImageReadParamsSchema = z.object({
+  turnId: TurnIdSchema,
+  attachmentId: ChatImageAttachmentRefSchema.shape.attachmentId,
+  offset: z.number().int().min(0).max(5 * 1024 * 1024),
+  limit: z.number().int().min(1).max(LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES).optional(),
+}).strict();
+export const LocalChatImageReadResultSchema = z.object({
+  reference: ChatImageAttachmentRefSchema,
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  offset: z.number().int().min(0).max(5 * 1024 * 1024),
+  byteLength: z.number().int().min(1).max(LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES),
+  dataBase64: z.string().min(4).max(4 * Math.ceil(LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES / 3)).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u),
+  nextOffset: z.number().int().positive().max(5 * 1024 * 1024).nullable(),
+}).strict().refine((chunk) =>
+  chunk.dataBase64.length === 4 * Math.ceil(chunk.byteLength / 3) &&
+  chunk.offset + chunk.byteLength <= chunk.reference.byteSize &&
+  chunk.nextOffset === (chunk.offset + chunk.byteLength < chunk.reference.byteSize ? chunk.offset + chunk.byteLength : null),
+  "Image chunk must preserve its exact byte range and immutable reference",
+);
+export type LocalChatImageReadParams = z.infer<typeof LocalChatImageReadParamsSchema>;
+export type LocalChatImageReadResult = z.infer<typeof LocalChatImageReadResultSchema>;
+
 
 const GitStatusParamsSchema = GitRequestContextSchema;
 const GitDiffParamsSchema = GitRequestContextSchema.extend({
@@ -406,6 +447,7 @@ export const AppServerMethodSchema = z.enum([
   "git/diff",
   "git/stage",
   "git/commit",
+  "git/commitTurnArtifact",
   "git/branch",
   "git/push",
   "git/pullRequest",
@@ -418,6 +460,7 @@ export const AppServerMethodSchema = z.enum([
   "repository/tree",
   "repository/contents",
   "workspace/listFiles",
+  "media/readImage",
   "workspace/readFile",
   "workspace/current",
   "workspace/grant",
@@ -499,6 +542,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("git/diff"), params: GitDiffParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/stage"), params: GitStageParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/commit"), params: GitCommitParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/commitTurnArtifact"), params: CommitTurnArtifactRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/branch"), params: GitBranchParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/push"), params: GitPushParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/pullRequest"), params: GitPullRequestParamsSchema }).strict(),
@@ -507,6 +551,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("session/history"), params: ConversationHistoryRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("initialize"), params: z.object({ client: ClientSchema, requestedCapabilities: z.array(z.string().min(1).max(120)).max(100) }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/listFiles"), params: LocalWorkspaceListFilesParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("media/readImage"), params: LocalChatImageReadParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/readFile"), params: LocalWorkspaceReadFileParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/current"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/grant"), params: WorkspaceGrantSourceSchema }).strict(),
@@ -584,6 +629,7 @@ export const AppServerResultSchemas = {
   "git/diff": GitDiffResponseSchema,
   "git/stage": GitMutationSuccessSchema,
   "git/commit": GitMutationSuccessSchema,
+  "git/commitTurnArtifact": CommitTurnArtifactResponseSchema,
   "git/branch": GitBranchResultSchema,
   "git/push": GitPushResultSchema,
   "git/pullRequest": GitPullRequestResultSchema,
@@ -592,6 +638,7 @@ export const AppServerResultSchemas = {
   "session/history": ConversationHistoryResponseSchema,
   initialize: AppServerInitializeResponseSchema,
   "workspace/listFiles": LocalWorkspaceListFilesResultSchema,
+  "media/readImage": LocalChatImageReadResultSchema,
   "workspace/readFile": LocalWorkspaceReadFileResultSchema,
   "workspace/current": LocalWorkspaceGrantResponseSchema,
   "workspace/grant": LocalWorkspaceGrantResponseSchema,
@@ -669,6 +716,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("git/diff", AppServerResultSchemas["git/diff"]),
   success("git/stage", AppServerResultSchemas["git/stage"]),
   success("git/commit", AppServerResultSchemas["git/commit"]),
+  success("git/commitTurnArtifact", AppServerResultSchemas["git/commitTurnArtifact"]),
   success("git/branch", AppServerResultSchemas["git/branch"]),
   success("git/push", AppServerResultSchemas["git/push"]),
   success("git/pullRequest", AppServerResultSchemas["git/pullRequest"]),
@@ -677,6 +725,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("session/history", AppServerResultSchemas["session/history"]),
   success("initialize", AppServerResultSchemas.initialize),
   success("workspace/listFiles", AppServerResultSchemas["workspace/listFiles"]),
+  success("media/readImage", AppServerResultSchemas["media/readImage"]),
   success("workspace/readFile", AppServerResultSchemas["workspace/readFile"]),
   success("workspace/current", AppServerResultSchemas["workspace/current"]),
   success("workspace/grant", AppServerResultSchemas["workspace/grant"]),
