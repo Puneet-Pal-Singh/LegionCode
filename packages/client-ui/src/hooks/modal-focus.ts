@@ -23,11 +23,12 @@ export function getVisibleFocusTargets(root: ParentNode): HTMLElement[] {
 export function useModalFocus<Element extends HTMLElement>(input: {
   isOpen: boolean;
   modalRef: RefObject<Element | null>;
+  initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
 }): void {
   const onClose = useRef(input.onClose);
   onClose.current = input.onClose;
-  const { isOpen, modalRef } = input;
+  const { isOpen, modalRef, initialFocusRef } = input;
   useEffect(() => {
     const modal = modalRef.current;
     if (!isOpen || !modal) return;
@@ -42,7 +43,7 @@ export function useModalFocus<Element extends HTMLElement>(input: {
     };
     const frameId = view.requestAnimationFrame(() => {
       if (!modal.isConnected || (document.activeElement !== opener && differentDialogOwnsFocus())) return;
-      (getVisibleFocusTargets(modal)[0] ?? modal).focus();
+      (initialFocusRef?.current ?? getVisibleFocusTargets(modal)[0] ?? modal).focus();
     });
     const handleKeyDown = (event: KeyboardEvent) => {
       if (shouldIgnoreGlobalKeyDown(event) || differentDialogOwnsFocus()) return;
@@ -80,5 +81,5 @@ export function useModalFocus<Element extends HTMLElement>(input: {
       if (!focusWasOwned || differentDialogOwnsFocus()) return;
       if (opener?.isConnected && !opener.matches(":disabled") && isVisibleFocusTarget(opener)) opener.focus();
     };
-  }, [isOpen, modalRef]);
+  }, [isOpen, modalRef, initialFocusRef]);
 }
