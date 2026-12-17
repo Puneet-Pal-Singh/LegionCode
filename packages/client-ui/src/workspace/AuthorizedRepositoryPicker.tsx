@@ -9,6 +9,7 @@ import {
   Lock,
   Search,
 } from "lucide-react";
+import { AppServerClientError, AppServerTransportError } from "@legioncode/sdk";
 import type { AppServerClient, RepositoryReadBranch as Branch, RepositoryReadRepository as Repository } from "@legioncode/sdk";
 import { readDevicePreferences } from "../settings/devicePreferences.js";
 import { WorkspaceBranchField } from "./WorkspaceBranchField.js";
@@ -26,10 +27,10 @@ export interface AuthorizedRepositoryPickerProps {
 type LoadState = "loading" | "ready" | "error";
 
 function repositoryFailure(error: unknown): "error" | "denied" {
-  if (error && typeof error === "object" &&
-      (("statusCode" in error && (error.statusCode === 401 || error.statusCode === 403)) ||
-       ("code" in error && (error.code === "unauthorized" || error.code === "forbidden")))) return "denied";
-  return "error";
+  if (!(error instanceof AppServerClientError)) return "error";
+  if (error.serverCode === "unauthorized" || error.serverCode === "forbidden") return "denied";
+  const status = error.cause instanceof AppServerTransportError ? error.cause.statusCode : undefined;
+  return status === 401 || status === 403 ? "denied" : "error";
 }
 
 export function AuthorizedRepositoryPicker({
