@@ -1,12 +1,14 @@
 import { NativeSandboxPhysicalBindingSchema, snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitLookupResultSchema, NativeArtifactGitPlanSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
   NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
+  NATIVE_CHECKOUT_SNAPSHOT_PATH, NativeCheckoutSnapshotOperationSchema, NativeCheckoutSnapshotResultSchema,
   NativeCheckoutBootstrapReceiptSchema, nativeArtifactGitAuthorizationBytes, parseNativeCheckoutReadyEvidence,
   parseNativeCheckoutGitIdentity, NativeReviewedPackReferenceSchema, readVerifiedNativeReviewedPack,
   NativeRetainedArtifactLookupResultSchema, NativeRetainedArtifactSelectorSchema, nativeRetainedArtifactReadAuthorizationBytes,
   type NativeArtifactGitLookupResult, type NativeArtifactGitPlan, type NativeArtifactGitProofPurpose, type NativeCheckoutBootstrapIntent,
   type NativeArtifactGitReceipt, type NativeCheckoutGitIdentity, type NativeRetainedArtifactLookupResult,
-  type NativeRetainedArtifactSelector } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+  type NativeRetainedArtifactSelector, type NativeCheckoutSnapshotOperation, type NativeCheckoutSnapshotResult,
+} from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import {
   ExecutionDomainDigestSchema,
   executionDomainDigest,
@@ -34,6 +36,8 @@ const LOCAL_DEV_SESSION_RETRY_ATTEMPTS = 10;
 const LOCAL_DEV_SESSION_RETRY_DELAY_MS = 500;
 const EXECUTION_SESSION_REPO_PATH = ".";
 const CHECKOUT_PREFLIGHT_TIMEOUT_MS = 10_000;
+const CHECKOUT_SNAPSHOT_RECEIPT_MAX_BYTES = 64 * 1024;
+const CHECKOUT_SNAPSHOT_DIFF_MAX_BYTES = 5_000_000;
 
 /** A deployment precondition only. A positive result cannot attest a checkout
  * or authorize tools, and never returns a session or deployment identifier. */
@@ -99,6 +103,10 @@ export interface SecureExecutionSessionHandle {
   };
 }
 
+export type NativeCheckoutSnapshotClient = (
+  operation: NativeCheckoutSnapshotOperation,
+) => Promise<NativeCheckoutSnapshotResult>;
+
 export interface SecureExecutionSessionPort {
   acquire(): Promise<SecureExecutionSessionHandle>;
   recoverAfterSandboxLoss(): Promise<SecureExecutionSessionHandle>;
@@ -108,6 +116,8 @@ export interface SecureExecutionSessionPort {
   release(): Promise<void>;
   bootstrapNativeCheckout?(gitToken?: string): Promise<void>;
   verifyNativeCheckoutReady?(intent: NativeCheckoutBootstrapIntent): Promise<void>;
+  verifyNativeCheckoutBuildBase?(intent: NativeCheckoutBootstrapIntent): Promise<SecureExecutionSessionHandle>;
+  bindNativeCheckoutSnapshots?(intent: NativeCheckoutBootstrapIntent): Promise<NativeCheckoutSnapshotClient>;
 }
 
 export interface PersistedSecureExecutionSessionReference {
@@ -376,9 +386,68 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   }
 
   async borrowQualifiedNativeGitOriginal(intent: NativeCheckoutBootstrapIntent) {
-    const { session, identity } = await this.readQualifiedNativeOriginal(intent, true);
+    const { session, identity } = await this.readQualifiedNativeOriginal(intent, { observeGit: true });
     if (!identity) throw new Error("NATIVE_GIT_IDENTITY_UNAVAILABLE");
     return { session, identity };
+  }
+
+  async verifyNativeCheckoutBuildBase(intent: NativeCheckoutBootstrapIntent): Promise<SecureExecutionSessionHandle> {
+    const expectedTip = intent.authorizedCommitId;
+    const { session, identity } = await this.readQualifiedNativeOriginal(intent, {
+      observeGit: true,
+      allowGitHubRepositoryCaseDifference: true,
+    });
+    if (identity?.tipSha !== expectedTip) throw new Error("NATIVE_BUILD_BASE_MISMATCH");
+    return session;
+  }
+
+  async bindNativeCheckoutSnapshots(intent: NativeCheckoutBootstrapIntent): Promise<NativeCheckoutSnapshotClient> {
+    const expected = NativeCheckoutBootstrapIntentSchema.parse(intent);
+    const { session, identity } = await this.readQualifiedNativeOriginal(expected, {
+      observeGit: true,
+      allowGitHubRepositoryCaseDifference: true,
+    });
+    const executionDomain = this.executionDomain;
+    const nativeSandboxBinding = session.nativeSandboxBinding;
+    if (executionDomain?.domain !== "legioncode_native" || !nativeSandboxBinding ||
+        !identity || identity.tipSha !== expected.authorizedCommitId)
+      throw new Error("NATIVE_SNAPSHOT_ORIGINAL_UNAVAILABLE");
+    const lease = {
+      leaseId: session.lease.leaseId,
+      sandboxId: session.lease.sandboxId,
+      generation: session.lease.generation,
+    };
+    const original = { runId: this.runId, workspaceScope: this.workspaceScope, executionDomain, nativeSandboxBinding, lease };
+    const headers = { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json",
+      "X-Internal-Runtime-Secret": this.requireInternalSecret() };
+    const url = `http://internal${NATIVE_CHECKOUT_SNAPSHOT_PATH}?session=${encodeURIComponent(this.brainSessionId)}`;
+    const expectedBinding = JSON.stringify(identity.binding);
+    return async input => {
+      const operation = NativeCheckoutSnapshotOperationSchema.parse(input);
+      const reference = this.reference;
+      const now = Date.now();
+      const leaseExpiry = (session.lease as { expiresAt?: unknown }).expiresAt;
+      if (!reference || reference.secureSessionId !== session.sessionId ||
+          reference.leaseId !== lease.leaseId || reference.sandboxId !== lease.sandboxId ||
+          reference.generation !== lease.generation || reference.executionDomainDigest !== session.lease.executionDomainDigest ||
+          JSON.stringify(reference.nativeSandboxBinding) !== JSON.stringify(nativeSandboxBinding) ||
+          (operation.kind !== "stop" && (session.expiresAt <= now || typeof leaseExpiry !== "number" || leaseExpiry <= now)))
+        throw new Error("NATIVE_SNAPSHOT_ORIGINAL_UNAVAILABLE");
+
+      // Stop has its own operation on this same loan. Do not cancel or replace
+      // the capture fetch, because its response owns the original settlement.
+      const response = await this.env.SECURE_API.fetch(url, {
+        method: "POST", redirect: "manual", headers,
+        body: JSON.stringify({ sessionId: session.sessionId, original, operation }),
+      });
+      const result = await readNativeCheckoutSnapshotResult(response, operation.kind);
+      if (operation.kind === "capture" && result.kind === "capture" &&
+          (result.receipt.operationId !== operation.dispatch.operationId || result.receipt.phase !== operation.dispatch.phase ||
+            result.receipt.checkoutId !== expected.checkoutId || result.receipt.headSha !== expected.authorizedCommitId ||
+            JSON.stringify(result.receipt.binding) !== expectedBinding))
+        throw new Error("NATIVE_SNAPSHOT_RECEIPT_MISMATCH");
+      return result;
+    };
   }
 
   /** This private call consumes the same handle used to observe the exact
@@ -672,19 +741,26 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     return { secret, proof: binaryHex(signature) };
   }
 
-  private async readQualifiedNativeOriginal(intent: NativeCheckoutBootstrapIntent, readGit?: true) {
+  private async readQualifiedNativeOriginal(intent: NativeCheckoutBootstrapIntent,
+    options?: { observeGit: true; allowGitHubRepositoryCaseDifference?: true }) {
     if (this.executionDomain?.domain !== "legioncode_native") throw new Error("NATIVE_BOOTSTRAP_SCOPE_REQUIRED");
     const expected = NativeCheckoutBootstrapIntentSchema.parse(intent);
-    const original = await this.readOriginal(true, readGit);
+    const original = await this.readOriginal(true, options?.observeGit);
     const evidence = parseNativeCheckoutReadyEvidence(original.nativeCheckoutReady);
     const binding = evidence.bootstrap.observation.binding;
-    if (JSON.stringify(evidence.bootstrap.physicalBinding) !== JSON.stringify(original.nativeSandboxBinding) || JSON.stringify(evidence.bootstrap.intent) !== JSON.stringify(expected) ||
+    const observed = evidence.bootstrap.intent;
+    // GitHub repository names are case-insensitive. The receipt's entire remaining intent is exact.
+    const comparableIntent = options?.allowGitHubRepositoryCaseDifference && expected.repositoryUrl.startsWith("https://github.com/") &&
+      observed.repositoryUrl.toLowerCase() === expected.repositoryUrl.toLowerCase()
+      ? { ...observed, repositoryUrl: expected.repositoryUrl }
+      : observed;
+    if (JSON.stringify(evidence.bootstrap.physicalBinding) !== JSON.stringify(original.nativeSandboxBinding) || JSON.stringify(comparableIntent) !== JSON.stringify(expected) ||
       binding.sessionId !== original.sessionId || binding.leaseId !== original.lease.leaseId || binding.sandboxId !== original.lease.sandboxId ||
       binding.generation !== original.lease.generation || binding.executionDomainDigest !== await executionDomainDigest(this.executionDomain) ||
       binding.workspaceId !== this.workspaceScope.workspaceId || binding.runId !== this.runId || binding.threadId !== this.workspaceScope.threadId ||
       binding.turnId !== this.workspaceScope.turnId || binding.runAttemptId !== this.workspaceScope.runAttemptId)
       throw new Error("NATIVE_BOOTSTRAP_PROVENANCE_MISMATCH");
-    const identity = readGit ? parseNativeCheckoutGitIdentity(original.nativeGitIdentity, evidence) : undefined;
+    const identity = options?.observeGit ? parseNativeCheckoutGitIdentity(original.nativeGitIdentity, evidence) : undefined;
     const leaseExpiry = (original.lease as { expiresAt?: unknown }).expiresAt;
     const now = Date.now();
     if (original.expiresAt <= now || typeof leaseExpiry !== "number" || leaseExpiry <= now)
@@ -955,6 +1031,34 @@ async function parseJsonResponse(
       }`,
     );
   }
+}
+
+async function readNativeCheckoutSnapshotResult(
+  response: Awaited<ReturnType<Env["SECURE_API"]["fetch"]>>,
+  kind: NativeCheckoutSnapshotOperation["kind"],
+): Promise<NativeCheckoutSnapshotResult> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("NATIVE_SNAPSHOT_RESPONSE_UNAVAILABLE");
+  const limit = kind === "diff" ? CHECKOUT_SNAPSHOT_DIFF_MAX_BYTES : CHECKOUT_SNAPSHOT_RECEIPT_MAX_BYTES;
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (chunk.value.byteLength !== 0 && bytes <= limit) chunks.push(chunk.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (response.status !== 200 || response.redirected || bytes > limit)
+    throw new Error("NATIVE_SNAPSHOT_RESPONSE_UNAVAILABLE");
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+  const text = chunks.map(chunk => decoder.decode(chunk, { stream: true })).join("") + decoder.decode();
+  const result = NativeCheckoutSnapshotResultSchema.safeParse(parseJsonText(text));
+  if (!result.success || result.data.kind !== kind) throw new Error("NATIVE_SNAPSHOT_RESPONSE_UNAVAILABLE");
+  return result.data;
 }
 
 function binaryHex(bytes: ArrayBuffer): string {
