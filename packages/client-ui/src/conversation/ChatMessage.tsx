@@ -24,6 +24,7 @@ export interface ChatMessageProps {
   changedFilesSummary?: ChangedFilesSummary;
   hookAudits?: readonly HookInvocationAuditEvent[];
   onEdit?: (content: string) => Promise<boolean>;
+  editSubmitLabel?: string;
   resolveHydratedImageSource?: (source: string) => string | undefined;
   loadArtifactContent?: (key: string, signal?: AbortSignal) => Promise<string>;
   historyStatus?: "revised" | "edited";
@@ -37,13 +38,14 @@ export function ChatMessage({
   changedFilesSummary,
   hookAudits = [],
   onEdit,
+  editSubmitLabel = "Send",
   resolveHydratedImageSource,
   loadArtifactContent,
   historyStatus,
 }: ChatMessageProps) {
   const isUser = message.role === "user";
   const [isEditing, setIsEditing] = useState(false);
-  const [editedContent, setEditedContent] = useState(message.content);
+  const [editedContent, setEditedContent] = useState("");
   const displayContent = useMessageDisplayContent(
     message,
     isUser,
@@ -91,7 +93,6 @@ export function ChatMessage({
               <button
                 type="button"
                 onClick={() => {
-                  setEditedContent(message.content);
                   setIsEditing(false);
                 }}
                 className="rounded-md px-2.5 py-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
@@ -108,7 +109,7 @@ export function ChatMessage({
                 }}
                 className="rounded-md bg-zinc-100 px-2.5 py-1.5 font-medium text-zinc-950 disabled:opacity-50"
               >
-                Send
+                {editSubmitLabel}
               </button>
             </div>
           </div>
@@ -140,7 +141,10 @@ export function ChatMessage({
           metadata={metadata}
           isUser={isUser}
           hookAudits={hookAudits}
-          onEdit={onEdit ? () => setIsEditing(true) : undefined}
+          onEdit={onEdit && visibleContent.trim() && !isEditing ? () => {
+            setEditedContent(visibleContent);
+            setIsEditing(true);
+          } : undefined}
         />
       </div>
     </div>

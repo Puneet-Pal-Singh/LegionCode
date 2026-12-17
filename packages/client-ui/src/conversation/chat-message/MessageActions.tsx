@@ -1,4 +1,4 @@
-import { Anchor } from "lucide-react";
+import { Anchor, Pencil } from "lucide-react";
 import { useCallback, useState } from "react";
 import { cn } from "../../classnames.js";
 import type { HookInvocationAuditEvent } from "@legioncode/sdk";
@@ -24,7 +24,7 @@ export function MessageActions({
           .filter((value): value is string => Boolean(value?.trim()))
           .join(" · ")
     : "";
-  if (isUser && !metadataText && !onEdit) return null;
+  if (isUser && !content && !metadataText && !onEdit) return null;
   return (
     <MessageActionRow
       content={content}
@@ -62,22 +62,14 @@ function MessageActionRow({
     <div
       className={cn(
         "mt-2 flex items-center gap-2 text-xs text-zinc-500",
-        isUser ? "justify-end" : "justify-start",
+        isUser
+          ? "justify-end opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+          : "justify-start",
       )}
     >
       {!isUser && canCopy && <CopyButton onCopy={handleCopy} />}
       {!isUser && hookAudits.length > 0 ? (
         <HookAuditAction audits={hookAudits} />
-      ) : null}
-      {isUser && onEdit ? (
-        <button
-          type="button"
-          onClick={onEdit}
-          className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
-          aria-label="Edit prompt"
-        >
-          Edit
-        </button>
       ) : null}
       {metadataText ? (
         <span
@@ -91,6 +83,17 @@ function MessageActionRow({
         </span>
       ) : null}
       {isUser && canCopy && <CopyButton onCopy={handleCopy} />}
+      {isUser && onEdit ? (
+        <button
+          type="button"
+          onClick={onEdit}
+          className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-100 focus-visible:text-zinc-100"
+          aria-label="Edit prompt"
+          title="Edit prompt"
+        >
+          <Pencil size={14} aria-hidden="true" />
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -155,6 +158,7 @@ function CopyButton({ onCopy }: { onCopy: () => Promise<void> }) {
       onClick={() => void onCopy()}
       className="rounded p-1 text-zinc-500 hover:text-zinc-300"
       aria-label="Copy message"
+      title="Copy message"
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
