@@ -23,6 +23,10 @@ export const LocalWorkspaceGrantSchema = z
     workspaceId: WorkspaceIdSchema,
     displayName: z.string().min(1).max(255),
     repositoryIdentity: z.string().min(1).max(2_048).nullable(),
+    /** Navigation hint from an explicit GitHub origin. Never authorizes checkout or publication. */
+    githubRepository: z.string().regex(
+      /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i,
+    ).nullable().optional(),
     branch: z.string().min(1).max(240).nullable(),
     readiness: LocalWorkspaceReadinessSchema,
     capabilities: z.array(LocalWorkspaceCapabilitySchema).max(10),
@@ -64,6 +68,7 @@ export const LocalWorkspaceProjectSchema = z.discriminatedUnion("association", [
     workspaceId: WorkspaceIdSchema,
     displayName: LocalWorkspaceGrantSchema.shape.displayName,
     repositoryIdentity: z.null(),
+    githubRepository: LocalWorkspaceGrantSchema.shape.githubRepository,
     lastOpenedAt: ProtocolTimestampSchema,
   }).strict(),
   z.object({

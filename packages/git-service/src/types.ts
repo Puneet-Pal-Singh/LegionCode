@@ -154,6 +154,7 @@ export interface GitWorktreeExecutionOwner {
 export interface GitRepositoryProbeResult {
   readonly repositoryRoot: string;
   readonly repositoryIdentity: string | null;
+  readonly githubRepository?: string | null;
   readonly branch: string | null;
   readonly isDirty: boolean;
 }
