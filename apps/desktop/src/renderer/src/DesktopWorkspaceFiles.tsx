@@ -1,5 +1,4 @@
 import {
-  SharedFileExplorer,
   WorkspaceContentView,
   WorkspaceTreeDrawer,
   type FileExplorerReadPort,
@@ -8,7 +7,12 @@ import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import type { ReactNode } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { WorkspaceId } from "@repo/platform-protocol";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+
+const DesktopWorkspaceTree = lazy(async () => {
+  const { DesktopWorkspaceTree } = await import("./DesktopWorkspaceTree");
+  return { default: DesktopWorkspaceTree };
+});
 
 type FilesClient = Pick<
   AppServerClient,
@@ -95,13 +99,9 @@ function WorkspaceFiles({
       filesOpen={filesOpen}
       onToggleFiles={toggleFiles}
       tree={
-        <SharedFileExplorer
-          scopeKey={workspaceId}
-          enabled
-          listFiles={listFiles}
-          onFileClick={controls.onSelectFile}
-          showFilter
-        />
+        <Suspense fallback={<p role="status" className="p-3 text-xs text-zinc-400">Loading files…</p>}>
+          <DesktopWorkspaceTree listFiles={listFiles} onFileClick={controls.onSelectFile} />
+        </Suspense>
       }
     />
   );
