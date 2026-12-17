@@ -1,3 +1,6 @@
+import { NativeSandboxPhysicalBindingSchema } from "@repo/worker-protocol/private/native-sandbox-binding";
+import { NativeArtifactGitAuthorizationSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
+  NativeRetainedArtifactReadAuthorizationSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 /**
  * HTTP API Schemas
  * Zod validation for all HTTP endpoints
@@ -7,6 +10,7 @@
  */
 
 import { z } from "zod";
+import { NativeCommandClosureSchema } from "@repo/shared-types/native-command-closure";
 import { ServerExecutionDomainBindingSchema, ExecutionDomainDigestSchema } from "@repo/worker-protocol/private/execution-domain";
 
 /**
@@ -41,6 +45,7 @@ export const SessionCreateRequestSchema = z
       ),
     workspaceScope: WorkspaceScopeSchema,
     executionDomain: ServerExecutionDomainBindingSchema.optional(),
+    nativeCheckoutIntent: NativeCheckoutBootstrapIntentSchema.optional(),
     metadata: z.record(z.unknown()).optional(),
   })
   .superRefine((value, context) => {
@@ -56,6 +61,7 @@ export const SessionCreateRequestSchema = z
 export type SessionCreateRequest = z.infer<typeof SessionCreateRequestSchema>;
 
 export const SessionCreateResponseSchema = z.object({
+  nativeSandboxBinding: NativeSandboxPhysicalBindingSchema.optional(),
   sessionId: z.string().min(1),
   token: z.string().min(1),
   expiresAt: z.number().int().positive(),
@@ -77,6 +83,7 @@ export type SessionCreateResponse = z.infer<typeof SessionCreateResponseSchema>;
 
 export const SessionResumeRequestSchema = z
   .object({
+    nativeSandboxBinding: NativeSandboxPhysicalBindingSchema.optional(),
     executionDomain: ServerExecutionDomainBindingSchema.optional(),
     workspaceScope: WorkspaceScopeSchema,
     lease: z
@@ -92,8 +99,11 @@ export const SessionResumeRequestSchema = z
 export type SessionResumeRequest = z.infer<typeof SessionResumeRequestSchema>;
 
 export const SessionBorrowRequestSchema = z.object({
+  nativeSandboxBinding: NativeSandboxPhysicalBindingSchema.optional(),
   executionDomain: ServerExecutionDomainBindingSchema.optional(),
   runId: z.string().min(1),
+  requireNativeBootstrap: z.boolean().optional(),
+  observeNativeGitIdentity: z.literal(true).optional(),
   workspaceScope: WorkspaceScopeSchema,
   lease: z.object({
     leaseId: z.string().min(1),
@@ -101,6 +111,13 @@ export const SessionBorrowRequestSchema = z.object({
     generation: z.number().int().nonnegative(),
   }).strict(),
 }).strict().superRefine((value, context) => {
+  if (value.observeNativeGitIdentity && (!value.requireNativeBootstrap || value.executionDomain?.domain !== "legioncode_native")) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["observeNativeGitIdentity"],
+      message: "The Git identity read requires an exact Native bootstrap qualification request",
+    });
+  }
   if (value.workspaceScope.runId !== value.runId) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -108,6 +125,30 @@ export const SessionBorrowRequestSchema = z.object({
       message: "workspaceScope.runId must match runId",
     });
   }
+});
+
+export const SessionNativeBootstrapRequestSchema = z.object({
+  sessionId: z.string().min(1),
+  gitToken: z.string().min(1).max(8192).optional(),
+}).strict();
+
+export const SessionNativeArtifactCommitRequestSchema = z.object({
+  sessionId: z.string().min(1).max(160),
+  original: SessionBorrowRequestSchema,
+  authorization: NativeArtifactGitAuthorizationSchema,
+}).strict();
+
+export const SessionNativeReviewedPackRequestSchema = SessionNativeArtifactCommitRequestSchema.extend({
+  commitSha: NativeArtifactGitReceiptSchema.innerType().shape.candidateSha,
+});
+
+export const SessionNativeRetainedArtifactReceiptRequestSchema = SessionNativeArtifactCommitRequestSchema.extend({
+  authorization: NativeRetainedArtifactReadAuthorizationSchema,
+});
+
+export const SessionNativeRetainedArtifactPackRequestSchema = SessionNativeRetainedArtifactReceiptRequestSchema.extend({
+  operationId: NativeArtifactGitReceiptSchema.innerType().shape.operationId,
+  commitSha: NativeArtifactGitReceiptSchema.innerType().shape.candidateSha,
 });
 
 export type SessionBorrowRequest = z.infer<typeof SessionBorrowRequestSchema>;
@@ -142,6 +183,7 @@ export const CancelTaskRequestSchema = z
 export type CancelTaskRequest = z.infer<typeof CancelTaskRequestSchema>;
 
 export const ExecuteTaskResponseSchema = z.object({
+  nativeCommandClosure: NativeCommandClosureSchema.optional(),
   taskId: z.string().min(1),
   leaseId: z.string().min(1),
   correlationId: z.string().min(1),
