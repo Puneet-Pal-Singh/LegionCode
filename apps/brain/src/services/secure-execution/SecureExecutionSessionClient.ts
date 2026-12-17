@@ -1,6 +1,6 @@
 import { NativeSandboxPhysicalBindingSchema, snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeCheckoutBootstrapIntentSchema, NativeCheckoutBootstrapReceiptSchema, parseNativeCheckoutReadyEvidence,
-  type NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+  parseNativeCheckoutGitIdentity, type NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import {
   ExecutionDomainDigestSchema,
   executionDomainDigest,
@@ -170,7 +170,9 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     return handle;
   }
 
-  private async readOriginal(requireNativeBootstrap = false): Promise<SecureExecutionSessionHandle & { nativeCheckoutReady?: unknown }> {
+  private async readOriginal(requireNativeBootstrap = false, observeNativeGitIdentity?: true): Promise<
+    SecureExecutionSessionHandle & { nativeCheckoutReady?: unknown; nativeGitIdentity?: unknown }
+  > {
     const reference = this.reference;
     if (!reference) {
       throw new Error(
@@ -190,6 +192,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         body: JSON.stringify({
           runId: this.runId,
           ...(requireNativeBootstrap ? { requireNativeBootstrap: true } : {}),
+          ...(observeNativeGitIdentity ? { observeNativeGitIdentity: true } : {}),
           workspaceScope: this.workspaceScope,
           ...(reference.nativeSandboxBinding ? { nativeSandboxBinding: reference.nativeSandboxBinding } : {}),
           ...(this.executionDomain ? { executionDomain: this.executionDomain } : {}),
@@ -339,17 +342,46 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   }
 
   async verifyNativeCheckoutReady(intent: NativeCheckoutBootstrapIntent): Promise<void> {
+    await this.borrowQualifiedNativeOriginal(intent);
+  }
+
+  /** The physical owner verifies qualification and issues the same original
+   * handle in one response. Never use a prior borrowed handle for this check. */
+  async borrowQualifiedNativeOriginal(intent: NativeCheckoutBootstrapIntent): Promise<SecureExecutionSessionHandle> {
+    return (await this.readQualifiedNativeOriginal(intent)).session;
+  }
+
+  async borrowQualifiedNativeGitOriginal(intent: NativeCheckoutBootstrapIntent) {
+    const { session, identity } = await this.readQualifiedNativeOriginal(intent, true);
+    if (!identity) throw new Error("NATIVE_GIT_IDENTITY_UNAVAILABLE");
+    return { session, identity };
+  }
+
+  private async readQualifiedNativeOriginal(intent: NativeCheckoutBootstrapIntent, readGit?: true) {
     if (this.executionDomain?.domain !== "legioncode_native") throw new Error("NATIVE_BOOTSTRAP_SCOPE_REQUIRED");
-    // Fresh read; the original borrowed handle cache is not a readiness cache.
-    const original = await this.readOriginal(true);
+    const expected = NativeCheckoutBootstrapIntentSchema.parse(intent);
+    const original = await this.readOriginal(true, readGit);
     const evidence = parseNativeCheckoutReadyEvidence(original.nativeCheckoutReady);
     const binding = evidence.bootstrap.observation.binding;
-    if (JSON.stringify(evidence.bootstrap.physicalBinding) !== JSON.stringify(original.nativeSandboxBinding) || JSON.stringify(evidence.bootstrap.intent) !== JSON.stringify(NativeCheckoutBootstrapIntentSchema.parse(intent)) ||
+    if (JSON.stringify(evidence.bootstrap.physicalBinding) !== JSON.stringify(original.nativeSandboxBinding) || JSON.stringify(evidence.bootstrap.intent) !== JSON.stringify(expected) ||
       binding.sessionId !== original.sessionId || binding.leaseId !== original.lease.leaseId || binding.sandboxId !== original.lease.sandboxId ||
       binding.generation !== original.lease.generation || binding.executionDomainDigest !== await executionDomainDigest(this.executionDomain) ||
       binding.workspaceId !== this.workspaceScope.workspaceId || binding.runId !== this.runId || binding.threadId !== this.workspaceScope.threadId ||
       binding.turnId !== this.workspaceScope.turnId || binding.runAttemptId !== this.workspaceScope.runAttemptId)
       throw new Error("NATIVE_BOOTSTRAP_PROVENANCE_MISMATCH");
+    const identity = readGit ? parseNativeCheckoutGitIdentity(original.nativeGitIdentity, evidence) : undefined;
+    const leaseExpiry = (original.lease as { expiresAt?: unknown }).expiresAt;
+    const now = Date.now();
+    if (original.expiresAt <= now || typeof leaseExpiry !== "number" || leaseExpiry <= now)
+      throw new Error("The original secure checkout lease is unavailable for Git borrowing");
+    const session: SecureExecutionSessionHandle = Object.freeze({
+      sessionId: original.sessionId,
+      token: original.token,
+      expiresAt: original.expiresAt,
+      lease: original.lease,
+      nativeSandboxBinding: snapshotNativeSandboxPhysicalBinding(original.nativeSandboxBinding),
+    });
+    return { session, identity };
   }
 
   private async validateReferenceDomain(): Promise<string | undefined> {

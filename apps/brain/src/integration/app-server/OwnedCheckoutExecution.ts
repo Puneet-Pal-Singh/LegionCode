@@ -1,6 +1,7 @@
 import { snapshotExecutionDomain, executionDomainDigest } from "@repo/worker-protocol/private/execution-domain";
+import type { NativeCheckoutGitIdentity } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { AppServerOperationError } from "@legioncode/app-server/server";
-import { RunAttemptIdSchema, RunIdSchema, workspaceIdFromExternalId } from "@repo/platform-protocol";
+import { RunAttemptIdSchema, RunIdSchema, userIdFromExternalId, workspaceIdFromExternalId } from "@repo/platform-protocol";
 import { PostgresTaskWorkspaceRepository, type TaskCheckoutIssuanceRepository } from "@repo/persistence";
 import { resolveExecutionScope } from "../../controllers/chat-runtime-helpers";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
@@ -8,6 +9,7 @@ import { withTurnAdmissionRepository } from "../../services/turn-admissions/Turn
 import { withBrainPersistenceRepository } from "../../services/persistence/BrainPersistenceRepositoryFactory";
 import { SecureExecutionSessionClient, validateNativeOriginalSessionReference, type SecureExecutionSessionHandle } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { SecureTaskCheckoutRootCapability } from "../../runtime/task-workspaces/TaskCheckoutExecutionOrchestrator";
+import { nativeCheckoutBootstrapIntent } from "../../runtime/task-workspaces/NativeCheckoutBootstrap";
 import { toSecureExecutionWorkspaceScope, type SecureExecutionWorkspaceScope } from "../../runtime/RuntimeWorkspaceScope";
 import type { Env } from "../../types/ai";
 
@@ -16,6 +18,7 @@ export interface OwnedCheckoutExecution {
   readonly brainSessionId: string;
   readonly workspaceScope: SecureExecutionWorkspaceScope;
   readonly session: SecureExecutionSessionHandle;
+  readonly nativeGitIdentity?: NativeCheckoutGitIdentity;
 }
 
 /** Authorize and borrow the exact original checkout; never create, renew or recover it. */
@@ -117,24 +120,45 @@ export async function resolveOwnedCheckoutExecution(
     }
     const expectedOriginal = { secureSessionId: checkout.secureSessionId, leaseId: checkout.leaseId,
       sandboxId: checkout.sandboxId, generation: checkout.generation };
-    const originalReference = executionDomain?.domain === "legioncode_native"
-      ? validateNativeOriginalSessionReference(await withBrainPersistenceRepository(
-          env, env.AUTH_TASK_WORKSPACE_REPOSITORY, (client) => new PostgresTaskWorkspaceRepository(client),
-          async (repository) => {
-            const custody = repository as typeof repository & Partial<TaskCheckoutIssuanceRepository>;
-            if (!custody.getCheckoutOriginalReference) throw checkoutUnavailable(
-              "The original checkout execution binding is unavailable.",
-            );
-            return await custody.getCheckoutOriginalReference(checkout.checkoutId);
-          },
-        ), { ...expectedOriginal, executionDomainDigest: persistedDomain!.digest })
-      : { ...expectedOriginal, ...(persistedDomain ? { executionDomainDigest: persistedDomain.digest } : {}) };
+    if (executionDomain?.domain === "legioncode_native") {
+      if (!persistedDomain) throw checkoutUnavailable("The original checkout execution binding is unavailable.");
+      const { originalReference, intent } = await withBrainPersistenceRepository(
+        env,
+        env.AUTH_TASK_WORKSPACE_REPOSITORY,
+        (client) => new PostgresTaskWorkspaceRepository(client),
+        async (repository) => {
+          const custody = repository as typeof repository & Partial<TaskCheckoutIssuanceRepository>;
+          if (!custody.getCheckoutOriginalReference) throw checkoutUnavailable(
+            "The original checkout execution binding is unavailable.",
+          );
+          const originalReference = validateNativeOriginalSessionReference(
+            await custody.getCheckoutOriginalReference(checkout.checkoutId),
+            { ...expectedOriginal, executionDomainDigest: persistedDomain.digest },
+          );
+          const snapshot = await repository.getBySnapshotId(checkout.snapshotId);
+          if (!snapshot || snapshot.snapshotId !== checkout.snapshotId ||
+              snapshot.workspaceId !== checkout.workspaceId || snapshot.authorizedTreeId !== checkout.startTreeId ||
+              snapshot.repository.provider !== "github" ||
+              snapshot.provenance.kind !== "authorized_repository" ||
+              snapshot.provenance.authorizedByUserId !== userIdFromExternalId(userId))
+            throw checkoutUnavailable("The original checkout snapshot is unavailable.");
+          const intent = nativeCheckoutBootstrapIntent(snapshot, checkout.checkoutId, checkout.filesystemRoot);
+          if (intent.workingBranch !== checkout.workingBranch)
+            throw checkoutUnavailable("The original checkout branch is unavailable.");
+          return { originalReference, intent };
+        },
+      );
+      const { session, identity: nativeGitIdentity } = await new SecureExecutionSessionClient(
+        env, run.sessionId, runId, workspaceScope, originalReference, executionDomain,
+      ).borrowQualifiedNativeGitOriginal(intent);
+      return { runId, brainSessionId: run.sessionId, workspaceScope, session, nativeGitIdentity };
+    }
     const sessionClient = new SecureExecutionSessionClient(
       env,
       run.sessionId,
       run.id,
       workspaceScope,
-      originalReference,
+      { ...expectedOriginal, ...(persistedDomain ? { executionDomainDigest: persistedDomain.digest } : {}) },
       executionDomain,
     );
     return {
