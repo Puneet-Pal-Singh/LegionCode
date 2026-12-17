@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronRight, Hand, ListChecks } from "lucide-react";
-import type { WorkflowItem } from "@legioncode/sdk";
+import type { WorkflowItem, WorkflowRequest } from "@legioncode/sdk";
 import { cn } from "../../classnames.js";
 
 const REQUEST_STATE_LABELS = {
@@ -23,8 +23,14 @@ export function WorkflowRequestRow({
   const [expanded, setExpanded] = useState(false);
   const approval = item.kind === "approval_request";
   const Icon = approval ? Hand : ListChecks;
-  const label = approval ? "Requested permission" : "Asked questions";
   const request = item.request;
+  const count = request?.questions.length;
+  const label = approval
+    ? "Requested permission"
+    : count
+      ? `Asked ${count} ${count === 1 ? "question" : "questions"}`
+      : "Asked questions";
+  const answered = !approval && request?.state === "answered";
 
   return (
     <div data-item-id={item.itemId} data-item-status={item.status}>
@@ -50,25 +56,8 @@ export function WorkflowRequestRow({
       </button>
       {expanded ? (
         <div className="ml-6 space-y-2 py-1 text-sm leading-5 text-zinc-400">
-          {request?.questions.map((question) => (
-            <div key={question.id}>
-              <p className="whitespace-pre-wrap break-words">
-                {question.question}
-              </p>
-              {request.answers
-                .filter((answer) => answer.questionId === question.id)
-                .map((answer, index) => (
-                  <p
-                    key={index}
-                    className="mt-1 whitespace-pre-wrap break-words text-zinc-500"
-                  >
-                    {answer.value}
-                  </p>
-                ))}
-            </div>
-          ))}
-          {!request ? <p>{item.text || item.detail}</p> : null}
-          {request && request.answers.length === 0 ? (
+          {request ? <RequestDetails request={request} /> : <p>{item.text || item.detail}</p>}
+          {request && !answered && request.answers.length === 0 ? (
             <p className="text-zinc-500">
               {request.state === "pending"
                 ? approval
@@ -79,6 +68,44 @@ export function WorkflowRequestRow({
           ) : null}
         </div>
       ) : null}
+      {answered ? (
+        <div
+          aria-label="Your answers"
+          role="group"
+          className="ml-auto mt-3 w-fit max-w-[92%] rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-left leading-relaxed text-[var(--lc-color-text-primary)] sm:max-w-[62%]"
+        >
+          <RequestDetails request={request} reply />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RequestDetails({
+  request,
+  reply = false,
+}: {
+  request: WorkflowRequest;
+  reply?: boolean;
+}) {
+  return (
+    <div className="space-y-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+      {request.questions.map((question) => {
+        const answers = request.answers.filter((answer) => answer.questionId === question.id);
+        return (
+          <div key={question.id}>
+            <p className={reply ? "text-sm leading-5 text-[var(--lc-color-text-secondary)]" : undefined}>
+              {question.question}
+            </p>
+            {answers.map((answer, index) => (
+              <p key={index} className={cn("mt-1", !reply && "text-zinc-500")}>
+                {answer.value}
+              </p>
+            ))}
+            {!answers.length && request.state === "answered" ? <p className="mt-1">No answer</p> : null}
+          </div>
+        );
+      })}
     </div>
   );
 }
