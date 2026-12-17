@@ -27,6 +27,14 @@ export async function createDesktopNativeComposition(
   const files = createWorkspaceFileComposition(config);
   const discovery = {
     ...files,
+    connectionInventory: {
+      listConnections: async (params: import("@repo/platform-protocol").HarnessConnectionsListRequest) => {
+        const result = await credentials.listHarnessConnectionMetadata(params.harness);
+        return { environmentId: params.environmentId, harness: params.harness ?? null,
+          connections: result.connections, availability: result.availability,
+          reason: result.reason, observedAt: result.observedAt };
+      },
+    },
     providerModelCatalog: createLocalProviderModelDiscovery({
       resolveCredential: (providerId) => credentials.resolveRuntimeCredential(ProviderIdSchema.parse(providerId)),
     }),
