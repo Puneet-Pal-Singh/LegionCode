@@ -4,7 +4,8 @@ import { encodeNativeRuntimePolicy, NATIVE_PRODUCT_RUNTIME_POLICY } from "./Nati
 import { snapshotNativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeCheckoutBootstrapIntentSchema, NativeCheckoutBootstrapReceiptSchema, freezeBootstrap,
   NativeRuntimeObservationSchema, NativeArtifactGitPreRefClosureSchema, NativeArtifactGitReceiptSchema, parseNativeCheckoutReadyEvidence, parseNativeCheckoutGitIdentity,
-  type NativeArtifactGitDispatch, type NativeArtifactGitPreRefClosure, type NativeArtifactGitReceipt, type NativeRuntimeObservation, type NativeCheckoutBootstrapIntent, type NativeCheckoutBootstrapReceipt, type NativeCheckoutReadyEvidence } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+  type NativeArtifactGitDispatch, type NativeArtifactGitPreRefClosure, type NativeArtifactGitReceipt, type NativeRuntimeObservation, type NativeCheckoutBootstrapIntent, type NativeCheckoutBootstrapReceipt, type NativeCheckoutReadyEvidence,
+  type NativeCheckoutGitSnapshotReceipt, type NativeCheckoutSnapshotOperation } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import path from "node:path";
 import { z } from "zod";
 import { NativeRuntimePreparationSchema, type NativeRuntimePreparation } from "../qualification/contracts";
@@ -56,6 +57,17 @@ export interface NativeCheckoutState {
     rawStarted?: true;
     receipt?: NativeArtifactGitReceipt;
     preRefClosure?: NativeArtifactGitPreRefClosure;
+  };
+  snapshotGit?: {
+    start?: NativeCheckoutGitSnapshotReceipt;
+    terminal?: NativeCheckoutGitSnapshotReceipt;
+    completedDiff?: string;
+    stopped?: string;
+    active?: {
+      operation: Exclude<NativeCheckoutSnapshotOperation, { kind: "stop" }>;
+      phase: "reserved" | "running" | "unknown";
+      expiresAt: number;
+    };
   };
 
   rawStarted?: true;
@@ -704,6 +716,7 @@ function unsettledNativeCommand(session: NativeSessionFields & { lease?: Sandbox
   if (session.nativeCheckout?.runtimeQualificationNonce !== undefined ||
     (session.nativeCheckout && ["dispatching", "unknown"].includes(session.nativeCheckout.phase))) return true;
   const checkout = session.nativeCheckout;
+  if (checkout?.snapshotGit?.active) return true;
   const publication = checkout?.artifactGit;
   if (publication?.phase === "closed_before_ref") {
     const proof = NativeArtifactGitPreRefClosureSchema.safeParse(publication.preRefClosure);

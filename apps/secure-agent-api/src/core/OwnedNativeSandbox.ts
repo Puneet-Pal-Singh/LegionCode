@@ -1,15 +1,22 @@
 import { snapshotNativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
-import { gitCommandRunnerArgs, gitCommandRunnerEnvironment, gitReviewedPackRunnerArgs, parseGitIndexTransactionResult, type GitCommandExecutionInput } from "@repo/git-service/executor";
-import { NativeCheckoutBootstrapIntentSchema, NativeCheckoutGitIdentitySchema, NativeArtifactGitDispatchSchema, freezeBootstrap,
-  type NativeCheckoutBootstrapReceipt, type NativeCheckoutGitIdentity, type NativeArtifactGitDispatch, type NativeArtifactGitStepResult } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { gitCommandRunnerArgs, gitCommandRunnerEnvironment, gitProtectedWorktreeDiffRunnerArgs,
+  gitProtectedWorktreeSnapshotRunnerArgs, gitReviewedPackRunnerArgs, parseGitIndexTransactionResult,
+  type GitCommandExecutionInput } from "@repo/git-service/executor";
+import { NativeCheckoutBootstrapIntentSchema, NativeCheckoutGitIdentitySchema, NativeArtifactGitDispatchSchema,
+  NativeCheckoutGitSnapshotReceiptSchema, NativeCheckoutSnapshotOperationSchema, freezeBootstrap,
+  type NativeCheckoutBootstrapReceipt, type NativeCheckoutGitIdentity, type NativeArtifactGitDispatch,
+  type NativeArtifactGitStepResult, type NativeCheckoutSnapshotOperation } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { materializeNativeCheckout } from "./NativeCheckoutMaterialization";
 import { executeNativeArtifactGitStep } from "./NativeArtifactGitSteps";
+import { captureNativeCheckoutSnapshot } from "./NativeCheckoutSnapshotCapture";
+import { diffNativeCheckoutSnapshots } from "./NativeCheckoutSnapshotDiff";
 import { retainNativeReviewedGitPack } from "./NativeReviewedGitPack";
 import { Sandbox as CloudflareSandbox } from "@cloudflare/sandbox";
 import {
   NativeCommandBindingSchema, NativeCommandReceiptSchema, NativeCommandRequestSchema,
   NativeWorkspacePreparationSchema, NativeWorkspaceWriteReceiptSchema, sameNativeBinding,
-  type NativeBootstrapObservation, type NativeCommandOriginal, type NativeCommandRequest, type NativeCommandBinding, type OwnedNativeSandboxPort,
+  type NativeBootstrapObservation, type NativeCheckoutSnapshotExecutionResult, type NativeCheckoutSnapshotPair,
+  type NativeCommandOriginal, type NativeCommandRequest, type NativeCommandBinding, type OwnedNativeSandboxPort,
 } from "../toolbox/contracts/OwnedSandboxCommand";
 
 import { authorizeQualification, type QualificationAuthorization } from "../qualification/NativeBoundaryQualificationAuth";
@@ -23,6 +30,12 @@ import type { Env } from "../index";
 const helper = "/usr/local/libexec/legioncode-command-supervisor";
 const enterControl = `printf '%s' "$$" > /sys/fs/cgroup/legioncode-native/control/cgroup.procs && exec ${helper} --serve`;
 const encoder = new TextEncoder();
+const snapshotTreeSchema = NativeCheckoutGitSnapshotReceiptSchema.innerType().pick({ headSha: true, treeSha: true });
+type SnapshotExecution = NonNullable<OwnedNativeSandboxPort["executeNativeCheckoutSnapshot"]>;
+type ProtectedGitCreator = { readonly onBegin: () => void } & (
+  { readonly artifactGit: NativeArtifactGitDispatch }
+  | { readonly snapshot: Exclude<NativeCheckoutSnapshotOperation, { kind: "stop" }> }
+);
 
 /** Same configured Sandbox DO and backend. AgentRuntime retains durable intent. */
 export class Sandbox extends CloudflareSandbox implements OwnedNativeSandboxPort {
@@ -35,6 +48,7 @@ export class Sandbox extends CloudflareSandbox implements OwnedNativeSandboxPort
   private nativeBootstrapCreator?: <T>(binding: NativeCommandBinding, effect: (deadline: number) => Promise<T>, readOnly?: NativeBootstrapObservation) => Promise<T>;
   private nativeRuntimeObserver?: (binding: NativeCommandBinding, preparation: unknown, mode: "candidate" | "ready" | "git") => Promise<NativeCheckoutGitIdentity | undefined>;
   private nativeArtifactGitStep?: (binding: NativeCommandBinding, dispatch: NativeArtifactGitDispatch) => Promise<NativeArtifactGitStepResult>;
+  private nativeCheckoutSnapshot?: SnapshotExecution;
   private nativeBootstrap?: { binding: NativeCommandBinding; sealed: boolean; creators: Set<Promise<unknown>> };
 
   constructor(state: DurableObjectState<Record<string, never>>, env: unknown) {
@@ -225,6 +239,26 @@ export class Sandbox extends CloudflareSandbox implements OwnedNativeSandboxPort
     return await this.nativeArtifactGitStep(NativeCommandBindingSchema.parse(binding), dispatch);
   }
 
+  async executeNativeCheckoutSnapshot(
+    bindingValue: NativeCommandBinding,
+    operationValue: Exclude<NativeCheckoutSnapshotOperation, { kind: "stop" }>,
+    snapshots?: NativeCheckoutSnapshotPair,
+  ): Promise<NativeCheckoutSnapshotExecutionResult> {
+    const execute = this.nativeCheckoutSnapshot;
+    if (!execute || this.nativeOriginal || this.nativeExec) throw unavailable();
+    const binding = freezeBootstrap(NativeCommandBindingSchema.parse(bindingValue));
+    const operation = freezeBootstrap(NativeCheckoutSnapshotOperationSchema.parse(operationValue));
+    if (operation.kind === "stop" || (operation.kind === "diff" ? !snapshots : snapshots !== undefined)) throw unavailable();
+    const retained = snapshots && freezeBootstrap({
+      start: NativeCheckoutGitSnapshotReceiptSchema.parse(snapshots.start),
+      terminal: NativeCheckoutGitSnapshotReceiptSchema.parse(snapshots.terminal),
+    });
+    const original = Promise.resolve().then(() => execute(binding, operation, retained));
+    this.nativeOriginal = original;
+    try { return await original; }
+    finally { if (this.nativeOriginal === original) this.nativeOriginal = undefined; }
+  }
+
   async sealNativeBootstrap(value: NativeCommandBinding): Promise<void> {
     const binding = NativeCommandBindingSchema.parse(value);
     const current = this.nativeBootstrap;
@@ -277,16 +311,18 @@ export class Sandbox extends CloudflareSandbox implements OwnedNativeSandboxPort
       physicalAdmission(deadline);
     };
     const create = async <T>(creatorBinding: NativeCommandBinding, effect: (deadline: number) => Promise<T>, readOnly: NativeBootstrapObservation = false,
-      publication?: { readonly dispatch: NativeArtifactGitDispatch; readonly onBegin: () => void }): Promise<T> => {
+      protectedGit?: ProtectedGitCreator): Promise<T> => {
       // Register the entire pending authorization/creator before any effect.
       const creator = Promise.resolve().then(async () => {
-        const admission = publication
-          ? await owner.continueNativeArtifactGit(creatorBinding, this.nativeState.id.toString(), intent, publication.dispatch, true)
+        const admission = protectedGit
+          ? "artifactGit" in protectedGit
+            ? await owner.continueNativeArtifactGit(creatorBinding, this.nativeState.id.toString(), intent, protectedGit.artifactGit, true)
+            : await owner.continueNativeCheckoutSnapshot(creatorBinding, this.nativeState.id.toString(), intent, protectedGit.snapshot, true)
           : await owner.continueNativeBootstrap(creatorBinding, this.nativeState.id.toString(), intent, readOnly);
         if (!admission) throw unavailable();
-        const deadline = publication || readOnly === true
+        const deadline = protectedGit || readOnly === true
           ? admission.expiresAt : Math.min(admission.expiresAt, expectedDeploymentExpiresAt);
-        publication?.onBegin();
+        protectedGit?.onBegin();
         await assertPhysical(deadline);
         // Keep the final admission synchronous with the actual effect.
         physicalAdmission(deadline);
@@ -439,11 +475,79 @@ export class Sandbox extends CloudflareSandbox implements OwnedNativeSandboxPort
                 refMutation,
               ),
             });
-          }, false, { dispatch, onBegin: () => { began = true; } });
+          }, false, { artifactGit: dispatch, onBegin: () => { began = true; } });
         } catch (error) {
           // A refused begin may belong to a duplicate while the original is still running.
           if (!began || transportOutstanding || refDispatched) throw error;
           return { phase: "closed_before_ref", operationId: dispatch.operationId, originalTransportSettled: true };
+        }
+      };
+      this.nativeCheckoutSnapshot = async (commandBinding, snapshot, snapshots) => {
+        let began = false;
+        let transportOutstanding = false;
+        try {
+          return await create<NativeCheckoutSnapshotExecutionResult>(commandBinding, async (dispatchDeadline) => {
+            const runScoped = async <T>(
+              args: (remainingMs: number) => string[],
+              body: unknown,
+              verifyClosure: (original: NativeCommandOriginal) => T,
+            ): Promise<T> => {
+              await assertPhysical(dispatchDeadline);
+              const admission = await owner.continueNativeCheckoutSnapshot(commandBinding,
+                this.nativeState.id.toString(), intent, snapshot, false);
+              if (!admission) throw unavailable();
+              const expiresAt = Math.min(dispatchDeadline, admission.expiresAt);
+              const argv = args(Math.min(30_000, expiresAt - Date.now()));
+              physicalAdmission(expiresAt);
+              // A previously admitted observer can still own the raw transport.
+              // If so, this invocation has not started an original to drain.
+              if (this.nativeExec) throw unavailable();
+              // Once this admission is consumed, only its original can finish.
+              // Stop denies subsequent permits rather than abandoning the pipes.
+              transportOutstanding = true;
+              const original = await this.runOriginal(argv, body, 64 * 1024, expiresAt, { cwd: intent.root, env: {} });
+              const result = verifyClosure(original);
+              transportOutstanding = false;
+              return result;
+            };
+            const observe = () => readIdentity(commandBinding, (argv, body) =>
+              runScoped(() => argv, body, original => original));
+            const runGit = (args: (remainingMs: number) => string[]) =>
+              runScoped(timeout => ["/usr/local/bin/node", ...args(timeout)], {}, original => {
+                if (original.exitCode !== 0 || original.stderr !== "") throw unavailable();
+                const result = parseGitIndexTransactionResult(original.stdout);
+                if (!Number.isSafeInteger(result.exitCode) || result.exitCode < 0 || result.exitCode > 255 ||
+                    result.indexPublication !== undefined || result.artifactConflict !== undefined ||
+                    result.commitSha !== undefined || result.branchName !== undefined) throw unavailable();
+                return { ...result, originalTransportSettled: true as const };
+              });
+            if (snapshot.kind === "capture") {
+              const receipt = await captureNativeCheckoutSnapshot({ intent, binding: commandBinding, dispatch: snapshot.dispatch }, {
+                readIdentity: observe,
+                captureTree: async expectedHead => {
+                  const result = await runGit(timeoutMs => gitProtectedWorktreeSnapshotRunnerArgs({ cwd: intent.root, expectedHead, timeoutMs }));
+                  if (result.exitCode !== 0 || result.stderr !== "") throw unavailable();
+                  const tree = snapshotTreeSchema.parse(JSON.parse(result.stdout));
+                  return { ...tree, originalTransportSettled: result.originalTransportSettled };
+                },
+              });
+              return { kind: "capture", receipt };
+            }
+            if (!snapshots) throw unavailable();
+            const diff = await diffNativeCheckoutSnapshots({ intent, ...snapshots }, {
+              readIdentity: observe,
+              execute: command => {
+                if (command.cwd !== intent.root || command.readOnlyProbe !== true) throw unavailable();
+                return runGit(timeoutMs => gitProtectedWorktreeDiffRunnerArgs({ cwd: intent.root, args: command.args, timeoutMs }));
+              },
+            });
+            return { kind: "diff", diff };
+          }, false, { snapshot, onBegin: () => { began = true; } });
+        } catch (error) {
+          // A refused begin cannot disprove a different in-flight original.
+          // A failed outer or nested drain likewise cannot retire ownership.
+          if (!began || transportOutstanding) throw error;
+          return { kind: "failed", originalTransportSettled: true };
         }
       };
       return { ...materialized, runtimePreparation };

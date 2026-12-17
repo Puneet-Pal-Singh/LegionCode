@@ -5,10 +5,11 @@ import { NativeCheckoutBootstrapIntentSchema, parseNativeCheckoutReadyEvidence, 
   NativeArtifactGitAuthorizationSchema, NativeArtifactGitDispatchSchema, NativeArtifactGitStepResultSchema,
   NativeArtifactGitPreRefClosureSchema, NativeArtifactGitReceiptSchema, nativeArtifactGitAuthorizationBytes,
   NativeRetainedArtifactReadAuthorizationSchema, nativeRetainedArtifactReadAuthorizationBytes,
+  NativeCheckoutGitSnapshotReceiptSchema, NativeCheckoutSnapshotOperationSchema, NativeCheckoutSnapshotResultSchema,
   type NativeArtifactGitDispatch, type NativeArtifactGitLookupResult, type NativeArtifactGitPreRefClosure,
   type NativeArtifactGitProofPurpose,
   type NativeArtifactGitReceipt, type NativeCheckoutBootstrapIntent,
-  type NativeRetainedArtifactLookupResult } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+  type NativeRetainedArtifactLookupResult, type NativeCheckoutSnapshotOperation, type NativeCheckoutSnapshotResult } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { NativeCommandBindingSchema, NativeWorkspaceStateSchema, sameNativeBinding } from "../toolbox/contracts/OwnedSandboxCommand";
 import { readRetainedNativeReviewedGitPack } from "./NativeReviewedGitPack";
 // apps/secure-agent-api/src/core/AgentRuntime.ts
@@ -126,6 +127,13 @@ interface RuntimeSessionLogEntry {
 }
 
 const EXECUTION_SESSION_KEY_PREFIX = "execution:session:";
+type NativeSnapshotOperation = Exclude<NativeCheckoutSnapshotOperation, { kind: "stop" }>;
+function snapshotOperationId(operation: NativeSnapshotOperation): string {
+  return operation.kind === "capture" ? operation.dispatch.operationId : operation.operationId;
+}
+function nativeSnapshotUnavailable(): Error {
+  return new Error("NATIVE_CHECKOUT_SNAPSHOT_ORIGINAL_UNAVAILABLE");
+}
 const EXECUTION_LOG_KEY_PREFIX = "execution:logs:";
 const CLEANUP_RETRY_BASE_MS = 15_000;
 const CLEANUP_RETRY_MAX_MS = 5 * 60_000;
@@ -134,6 +142,7 @@ const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
 export class AgentRuntime extends DurableObject<Env> {
   private qualificationAuthority?: NativeBoundaryQualificationOwner;
   private readonly nativeCommands = new Map<string, OwnedNativeCommandSession>();
+  private readonly nativeSnapshotOperations = new Map<string, Promise<NativeCheckoutSnapshotResult>>();
   private readonly workspaceRuntimes = new Map<string, WorkspaceRuntimeEntry>();
   private readonly workspaceRuntimePromises = new Map<string, Promise<WorkspaceRuntimeEntry>>();
   private stream = new StreamHandler();
@@ -369,6 +378,7 @@ export class AgentRuntime extends DurableObject<Env> {
       const binding = NativeCommandBindingSchema.parse(value);
       const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(binding.sessionId));
       if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) || row.nativeCheckout?.rawStarted !== true ||
+        (readOnly === true && row.nativeCheckout.snapshotGit?.active) ||
         !await this.nativeBootstrapMatches(row, binding, sandboxObjectId, intentValue, readOnly)) return null;
       return { expiresAt: Math.min(row.expiresAt, row.lease.expiresAt) };
     });
@@ -396,6 +406,176 @@ export class AgentRuntime extends DurableObject<Env> {
       });
       return { expiresAt };
     });
+  }
+
+  async continueNativeCheckoutSnapshot(bindingValue: unknown, sandboxObjectId: string, intentValue: unknown,
+    operationValue: unknown, begin: boolean): Promise<{ expiresAt: number } | null> {
+    this.assertProductPlane();
+    const binding = NativeCommandBindingSchema.parse(bindingValue);
+    const operation = NativeCheckoutSnapshotOperationSchema.parse(operationValue);
+    if (operation.kind === "stop") return null;
+    return await this.ctx.blockConcurrencyWhile(async () => {
+      const key = this.getExecutionSessionKey(binding.sessionId);
+      const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+      if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row)) return null;
+      const checkout = row.nativeCheckout;
+      const snapshots = checkout?.snapshotGit;
+      const active = snapshots?.active;
+      if (!checkout || !snapshots || !active || snapshots.stopped ||
+          active.phase !== (begin ? "reserved" : "running") ||
+          JSON.stringify(active.operation) !== JSON.stringify(operation) ||
+          !await this.nativeBootstrapMatches(row, binding, sandboxObjectId, intentValue, true)) return null;
+      const expiresAt = Math.min(active.expiresAt, row.expiresAt, row.lease.expiresAt);
+      if (expiresAt <= Date.now()) return null;
+      if (begin) await this.ctx.storage.put(key, {
+        ...row, nativeCheckout: { ...checkout, snapshotGit: { ...snapshots, active: { ...active, phase: "running" } } },
+      });
+      return { expiresAt };
+    });
+  }
+
+  /** Private Brain capture, scoped to the checkout that already owns this turn. */
+  async executeNativeCheckoutSnapshot(sessionId: string, lease: SandboxExecutionLease,
+    operationValue: unknown): Promise<NativeCheckoutSnapshotResult> {
+    this.assertProductPlane();
+    const operation = NativeCheckoutSnapshotOperationSchema.parse(operationValue);
+    if (operation.kind === "stop") return await this.stopNativeCheckoutSnapshot(sessionId, lease, operation.operationId);
+    const key = this.getExecutionSessionKey(sessionId);
+    const original = await this.readNativeSnapshotOwner(sessionId, lease);
+    const existing = original.nativeCheckout.snapshotGit;
+    if (existing?.stopped || existing?.active) throw nativeSnapshotUnavailable();
+    if (operation.kind === "capture") {
+      const prior = existing?.[operation.dispatch.phase];
+      if (prior) {
+        const receipt = NativeCheckoutGitSnapshotReceiptSchema.parse(prior);
+        if (receipt.operationId !== operation.dispatch.operationId) throw nativeSnapshotUnavailable();
+        return { kind: "capture", receipt };
+      }
+      if (operation.dispatch.phase === "terminal" &&
+          (!existing?.start || existing.start.operationId === operation.dispatch.operationId))
+        throw nativeSnapshotUnavailable();
+    } else if (!existing?.start || !existing.terminal || existing.completedDiff) {
+      throw nativeSnapshotUnavailable();
+    } else if (operation.operationId === existing.start.operationId || operation.operationId === existing.terminal.operationId) {
+      throw nativeSnapshotUnavailable();
+    }
+    const { evidence: { runtime }, deploymentExpiresAt } = await this.observeNativeCheckoutOriginal(sessionId, lease);
+    const sandbox = this.workspaceRuntimes.get(workspaceLeaseKey(lease))?.sandbox as unknown as OwnedNativeSandboxPort | undefined;
+    if (!sandbox?.executeNativeCheckoutSnapshot) throw nativeSnapshotUnavailable();
+    const invoke = sandbox.executeNativeCheckoutSnapshot.bind(sandbox);
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const row = await this.readNativeSnapshotOwner(sessionId, lease);
+      const expiresAt = Math.min(Date.now() + 30_000, row.expiresAt, row.lease.expiresAt, deploymentExpiresAt);
+      if (JSON.stringify(row) !== JSON.stringify(original) || expiresAt <= Date.now() || row.cleanupInProgress)
+        throw nativeSnapshotUnavailable();
+      const sessions = await this.ctx.storage.list<PhysicalExecutionSessionRecord>({ prefix: EXECUTION_SESSION_KEY_PREFIX });
+      if ([...sessions.values()].some((session) =>
+        !isQualificationRecord(session) && !isRetiredExecutionSession(session) &&
+        session.lease.sandboxId === lease.sandboxId && (hasUnsettledNativeCommand(session) ||
+          [...this.nativeCommands.keys()].some(command => command.startsWith(`${session.lease.leaseId}:`)))))
+        throw nativeSnapshotUnavailable();
+      await this.ctx.storage.put(key, { ...row, nativeCheckout: { ...row.nativeCheckout, snapshotGit: {
+        ...row.nativeCheckout.snapshotGit, active: { operation, phase: "reserved", expiresAt },
+      } } });
+    });
+
+    const work = (async (): Promise<NativeCheckoutSnapshotResult> => {
+      let result: NativeCheckoutSnapshotResult | undefined;
+      let closed = false;
+      try {
+        const originals = operation.kind === "diff" && existing?.start && existing.terminal
+          ? { start: existing.start, terminal: existing.terminal } : undefined;
+        const raw = await invoke(runtime.commandBinding, operation, originals);
+        if (raw.kind === "failed") {
+          closed = raw.originalTransportSettled === true;
+        } else {
+          const parsed = NativeCheckoutSnapshotResultSchema.parse(raw);
+          if (parsed.kind !== operation.kind) throw nativeSnapshotUnavailable();
+          if (parsed.kind === "capture" && operation.kind === "capture" &&
+              (parsed.receipt.operationId !== operation.dispatch.operationId || parsed.receipt.phase !== operation.dispatch.phase ||
+              !sameNativeBinding(parsed.receipt.binding, runtime.commandBinding) ||
+              parsed.receipt.checkoutId !== original.nativeCheckout.intent.checkoutId ||
+              parsed.receipt.headSha !== original.nativeCheckout.intent.authorizedCommitId ||
+              (parsed.receipt.phase === "start" && parsed.receipt.treeSha !== original.nativeCheckout.intent.authorizedTreeId)))
+            throw nativeSnapshotUnavailable();
+          // Only the exact validated physical return retires the writer fence.
+          closed = true;
+          result = parsed;
+        }
+      } catch { /* A lost original keeps its durable writer fence. */ }
+      const accepted = await this.ctx.blockConcurrencyWhile(async () => {
+        const row = await this.readNativeSnapshotOwner(sessionId, lease);
+        const { nativeCheckout: checkout } = row;
+        const snapshots = checkout.snapshotGit;
+        const active = snapshots?.active;
+        if (!snapshots || !active || JSON.stringify(active.operation) !== JSON.stringify(operation))
+          throw nativeSnapshotUnavailable();
+        if (active.phase === "unknown") throw nativeSnapshotUnavailable();
+        if (!closed && active.phase !== "reserved") {
+          await this.ctx.storage.put(key, { ...row, nativeCheckout: { ...checkout, snapshotGit: {
+            ...snapshots, active: { ...active, phase: "unknown" },
+          } } });
+          return false;
+        }
+        const next = { ...snapshots };
+        delete next.active;
+        const current = active.phase === "running" && !snapshots.stopped && !row.cleanupInProgress &&
+          Math.min(active.expiresAt, row.expiresAt, row.lease.expiresAt) > Date.now();
+        if (current && result?.kind === "capture") next[result.receipt.phase] = result.receipt;
+        if (current && result?.kind === "diff") next.completedDiff = snapshotOperationId(operation);
+        await this.ctx.storage.put(key, { ...row, nativeCheckout: { ...checkout, snapshotGit: next } });
+        return current;
+      });
+      if (!result || !accepted) throw nativeSnapshotUnavailable();
+      return result;
+    })();
+    this.nativeSnapshotOperations.set(sessionId, work);
+    try { return await work; }
+    finally { if (this.nativeSnapshotOperations.get(sessionId) === work) this.nativeSnapshotOperations.delete(sessionId); }
+  }
+
+  private async stopNativeCheckoutSnapshot(sessionId: string, lease: SandboxExecutionLease,
+    operationId: string): Promise<NativeCheckoutSnapshotResult> {
+    const resume = await this.ctx.blockConcurrencyWhile(async () => {
+      const row = await this.readNativeSnapshotOwner(sessionId, lease);
+      const { nativeCheckout: checkout } = row;
+      const snapshots = checkout.snapshotGit;
+      const active = snapshots?.active;
+      const activeMatches = active && snapshotOperationId(active.operation) === operationId;
+      if (!activeMatches && (snapshots?.start?.operationId === operationId || snapshots?.terminal?.operationId === operationId ||
+          snapshots?.completedDiff === operationId)) return false;
+      if ((snapshots?.stopped && snapshots.stopped !== operationId) ||
+          (active && !activeMatches)) throw nativeSnapshotUnavailable();
+      if (!snapshots?.stopped) {
+        const next = { ...snapshots, stopped: operationId };
+        // A reserved operation never passed the physical owner's begin barrier.
+        if (active?.phase === "reserved") delete next.active;
+        await this.ctx.storage.put(this.getExecutionSessionKey(sessionId), {
+          ...row, nativeCheckout: { ...checkout, snapshotGit: next },
+        });
+      }
+      return active !== undefined && active.phase !== "reserved";
+    });
+    if (!resume) return { kind: "stop", state: "closed" };
+    // Do not wait under the storage lock: the original needs it to prove closure.
+    await this.nativeSnapshotOperations.get(sessionId)?.catch(() => undefined);
+    const current = await this.readNativeSnapshotOwner(sessionId, lease);
+    return { kind: "stop", state: current.nativeCheckout.snapshotGit?.active ? "pending" : "closed" };
+  }
+
+  private async readNativeSnapshotOwner(sessionId: string, lease: SandboxExecutionLease) {
+    const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
+    if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) || !row.nativeCheckout ||
+        row.lease.owner !== sessionId || !sameExecutionLease(row.lease, lease) ||
+        (await validExecutionDomain(row))?.domain !== "legioncode_native") throw nativeSnapshotUnavailable();
+    return { ...row, nativeCheckout: row.nativeCheckout };
+  }
+
+  private async hasNativeSnapshotWriter(sandboxId: string): Promise<boolean> {
+    const sessions = await this.ctx.storage.list<PhysicalExecutionSessionRecord>({ prefix: EXECUTION_SESSION_KEY_PREFIX });
+    return [...sessions.values()].some((session) =>
+      !isQualificationRecord(session) && !isRetiredExecutionSession(session) &&
+      session.lease.sandboxId === sandboxId && Boolean(session.nativeCheckout?.snapshotGit?.active));
   }
 
   /** Private service contract. The canonical Brain artifact owner signs only a
@@ -442,7 +622,8 @@ export class AgentRuntime extends DurableObject<Env> {
       const row = await readOriginal();
       if (isRetiredExecutionSession(row) || JSON.stringify(row) !== JSON.stringify(existing) ||
           !row.nativeCheckout || row.nativeCheckout.artifactGit || row.cleanupInProgress ||
-          Math.min(expiresAt, row.expiresAt, row.lease.expiresAt) <= Date.now() || hasUnsettledNativeCommand(row))
+          Math.min(expiresAt, row.expiresAt, row.lease.expiresAt) <= Date.now() || hasUnsettledNativeCommand(row) ||
+          await this.hasNativeSnapshotWriter(lease.sandboxId))
         throw new Error("NATIVE_ARTIFACT_GIT_ORIGINAL_UNAVAILABLE");
       await this.ctx.storage.put(key, { ...row,
         nativeCheckout: { ...row.nativeCheckout, artifactGit: { phase: "active", dispatch: candidate, permitExpiresAt: expiresAt } },
@@ -819,7 +1000,7 @@ export class AgentRuntime extends DurableObject<Env> {
     const fresh = await this.getExecutionSession(sessionId);
     if (!fresh || JSON.stringify(fresh) !== JSON.stringify(row) || fresh.cleanupInProgress || this.hasActiveNativeBootstrap(lease) || deployment.expiresAt <= Date.now() ||
       fresh.expiresAt <= Date.now() || fresh.lease.expiresAt <= Date.now()) throw new Error("NATIVE_RUNTIME_ORIGINAL_UNAVAILABLE");
-    return { evidence, gitIdentity };
+    return { evidence, gitIdentity, deploymentExpiresAt: deployment.expiresAt };
   }
 
   async executeTask(
@@ -869,6 +1050,8 @@ export class AgentRuntime extends DurableObject<Env> {
       }
       const nativeDomain = hasExecutionDomain(persisted);
       if (nativeDomain && qualifiedRow !== JSON.stringify(persisted)) return null;
+      if (persisted.executionDomain?.domain === "legioncode_native" && await this.hasNativeSnapshotWriter(input.lease.sandboxId))
+        return null;
       const runtime = await this.ensureWorkspaceRuntime(input.lease, !input.borrowedLease);
       return { runtime, nativeDomain };
     });

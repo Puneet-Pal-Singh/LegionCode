@@ -1,11 +1,12 @@
 import type { NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import type { NativeCheckoutBootstrapIntent, NativeCheckoutBootstrapReceipt, NativeCheckoutGitIdentity,
-  NativeArtifactGitDispatch, NativeArtifactGitStepResult } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+  NativeArtifactGitDispatch, NativeArtifactGitStepResult, NativeCheckoutGitSnapshotReceipt,
+  NativeCheckoutSnapshotOperation } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { z } from "zod";
 import type { NativeRuntimePreparation } from "../../qualification/contracts";
 import { NativePhysicalIdentitySchema, NativePhysicalIntegerSchema, type NativeCommandClosure } from "@repo/shared-types/native-command-closure";
 import type { ToolboxCommandResult } from "./ToolboxSession";
-import type { GitRepositoryMetadataPaths } from "@repo/git-service";
+import type { GitDiffResult, GitRepositoryMetadataPaths } from "@repo/git-service";
 
 const id = z.string().regex(/^[A-Za-z0-9_.:-]{1,256}$/);
 const nonce = z.string().regex(/^[a-f0-9]{64}$/);
@@ -99,12 +100,25 @@ export interface NativeCommandOriginal {
   exitCode: number;
 }
 export type NativeBootstrapObservation = boolean | "candidate";
+export interface NativeCheckoutSnapshotPair {
+  readonly start: NativeCheckoutGitSnapshotReceipt;
+  readonly terminal: NativeCheckoutGitSnapshotReceipt;
+}
+export type NativeCheckoutSnapshotExecutionResult =
+  | { readonly kind: "capture"; readonly receipt: NativeCheckoutGitSnapshotReceipt }
+  | { readonly kind: "diff"; readonly diff: GitDiffResult }
+  | { readonly kind: "failed"; readonly originalTransportSettled: true };
 export interface OwnedNativeSandboxPort {
   sealNativeBootstrap?(binding: NativeCommandBinding): Promise<void>;
   verifyNativeRuntimeCandidate?(binding: NativeCommandBinding, preparation: unknown): Promise<void>;
   verifyNativeRuntimeOriginal?(binding: NativeCommandBinding, preparation: unknown): Promise<void>;
   observeNativeCheckoutGitIdentity?(binding: NativeCommandBinding, preparation: unknown): Promise<NativeCheckoutGitIdentity>;
   executeNativeArtifactGitStep?(binding: NativeCommandBinding, dispatch: NativeArtifactGitDispatch): Promise<NativeArtifactGitStepResult>;
+  executeNativeCheckoutSnapshot?(
+    binding: NativeCommandBinding,
+    operation: Exclude<NativeCheckoutSnapshotOperation, { kind: "stop" }>,
+    snapshots?: NativeCheckoutSnapshotPair,
+  ): Promise<NativeCheckoutSnapshotExecutionResult>;
   materializeNativeCheckout?(input: { physicalOwnerId: string; physicalBinding: NativeSandboxPhysicalBinding; binding: NativeCommandBinding; intent: NativeCheckoutBootstrapIntent;
     expectedWorkerVersionId: string; expectedImageReference: string; expectedHelperSha256: string; expectedDeploymentExpiresAt: number;
     authEnvironment?: Readonly<Record<string, string>> }): Promise<{ receipt: NativeCheckoutBootstrapReceipt; workspace: NativeWorkspaceState; runtimePreparation: NativeRuntimePreparation }>;
