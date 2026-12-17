@@ -25,7 +25,11 @@ export function CanonicalWorkflowSurface({
   const [expanded, setExpanded] = useState(false);
   const now = useWorkflowClock(Boolean(terminal));
   const segments = useMemo(
-    () => groupToolActivity(projection.items, projection.turnDiff),
+    () => groupToolActivity(
+      projection.items.filter((item) => item.toolName !== "list_files" ||
+        item.status === "failed" || item.status === "declined" || item.status === "interrupted"),
+      projection.turnDiff,
+    ),
     [projection.items, projection.turnDiff],
   );
   const duration = formatTurnDuration(
@@ -47,7 +51,7 @@ export function CanonicalWorkflowSurface({
         expanded={expanded}
         phase={projection.phase}
         title={title}
-        collapsible={Boolean(terminal)}
+        collapsible={Boolean(terminal) && segments.length > 0}
         onToggle={() => setExpanded((current) => !current)}
       />
       {!terminal || expanded ? (
