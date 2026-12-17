@@ -152,6 +152,9 @@ export interface StartTurnResult {
 }
 
 export interface ProviderCallInput {
+  /** A provider can still choose a tool after sending visible prose. */
+  readonly onVisibleDelta?: (delta: string) => Promise<void>;
+  readonly discardPreview?: () => Promise<void>;
   readonly run: Run;
   readonly runAttemptId: RunAttemptId;
   readonly turn: Turn;
