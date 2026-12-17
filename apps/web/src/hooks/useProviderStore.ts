@@ -15,6 +15,7 @@
  */
 
 import { useEffect, useState, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useForegroundRefresh } from "@legioncode/client-ui";
 import {
   ProviderStore,
   ProviderStoreState,
@@ -113,6 +114,16 @@ export function useProviderStore(
       if (liveCredentialScope.current === credentialScope) liveCredentialScope.current = null;
     };
   }, [credentialScope]);
+
+  const refresh = useCallback(async () => {
+    if (!accountId || !workspaceIdOverride || store.getActiveWorkspaceId() !== workspaceIdOverride) return;
+    try {
+      await store.bootstrap(accountId);
+    } catch {
+      // The store publishes the scoped error to Settings and the composer.
+    }
+  }, [accountId, store, workspaceIdOverride]);
+  useForegroundRefresh({ enabled: Boolean(accountId && workspaceIdOverride), refresh });
 
   useEffect(() => {
     // Subscribe to store changes

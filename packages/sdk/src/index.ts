@@ -253,6 +253,7 @@ export {
 } from "./providers/client.js";
 export {
   deriveSelectionSnapshot,
+  sameHostedProviderSettings,
   getSelectableModelsForProvider,
   resolveConstrainedModelId,
   resolveModelForResolvedProvider,
