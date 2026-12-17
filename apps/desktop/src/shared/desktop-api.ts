@@ -1,3 +1,4 @@
+import type { DeviceKeyCloudInput, DeviceKeyCloudResult } from "./device-key-cloud";
 import type { AgentDiscovery } from "./mcpDiscovery";
 import type { ContentReply, ContentRequest, PickerRequest, PickerReply } from "./mcp-content";
 import type { WebMcpSummary } from "./web-mcp";
@@ -192,6 +193,7 @@ export type DesktopApi = {
   listInstalledHarnesses(): Promise<InstalledDesktopHarness[]>;
   saveLocalCodexConnection(scope: DesktopLocalCodexConnectionRequest): Promise<DesktopLocalCodexConnectionResult>;
   prepareCodexRuntime(): Promise<DesktopCodexRuntimePreparation>;
+  useDeviceKeyInCloud(request: DeviceKeyCloudInput): Promise<DeviceKeyCloudResult>;
   credential(command: DesktopCredentialCommand): Promise<DesktopCredentialResult>;
   hostedAccount(command: HostedAccountCommand): Promise<HostedAccountSnapshot>;
   cancelHostedDraft(request: Pick<HostedRequest, "scope" | "requestId">): Promise<void>;
