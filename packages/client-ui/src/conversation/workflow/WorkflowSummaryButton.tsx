@@ -21,7 +21,7 @@ export function WorkflowSummaryButton({
 }: WorkflowSummaryButtonProps) {
   const content = (
     <>
-      <span className="truncate font-medium text-zinc-300">{title}</span>
+      <span className="truncate">{title}</span>
       <span className="sr-only">{workflowPhaseLabel(phase)}</span>
     </>
   );
@@ -30,7 +30,7 @@ export function WorkflowSummaryButton({
     return (
       <div
         role="status"
-        className="flex w-full max-w-full items-center border-b border-zinc-800/90 py-2 text-left text-sm text-zinc-400"
+        className="flex min-h-7 max-w-full items-center text-left text-sm leading-6 text-zinc-400"
       >
         {content}
       </div>
@@ -40,7 +40,7 @@ export function WorkflowSummaryButton({
   return (
     <button
       type="button"
-      className="group flex w-full max-w-full items-center gap-2 border-b border-zinc-800/90 py-2 text-left text-sm text-zinc-400 transition-colors hover:text-zinc-200"
+      className="flex min-h-7 max-w-full items-center gap-2 rounded-sm text-left text-sm leading-6 text-zinc-400 transition-colors hover:text-white focus-visible:text-white"
       aria-expanded={expanded}
       onClick={onToggle}
     >
@@ -50,14 +50,14 @@ export function WorkflowSummaryButton({
           aria-hidden="true"
           data-testid="workflow-summary-chevron-down"
           size={15}
-          className="shrink-0 text-zinc-600 group-hover:text-zinc-400"
+          className="shrink-0"
         />
       ) : (
         <ChevronRight
           aria-hidden="true"
           data-testid="workflow-summary-chevron-right"
           size={15}
-          className="shrink-0 text-zinc-600 group-hover:text-zinc-400"
+          className="shrink-0"
         />
       )}
     </button>
