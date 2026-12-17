@@ -1,6 +1,10 @@
-import { ComposerWorkspaceBar, ProjectChooser, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
+import { GitBranch } from "lucide-react";
+import { ComposerWorkspaceBar, composerWorkspaceChipClass, ProjectChooser, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
 
 export interface LocalProjectChoices {
+  onClone?: () => void;
+  onOpenFolder?: () => void;
+  onWorktrees?: () => void;
   currentProject?: string;
   projects: { id: string; label: string }[];
   onSelect: (id: string) => void;
@@ -43,6 +47,10 @@ export function DesktopComposerWorkspaceBar({
         onOpen: onChooseProject,
         unavailableReason: projectUnavailableReason ?? disabledReason,
       }}
+      branchControl={choices?.onWorktrees && <button type="button" className={composerWorkspaceChipClass}
+        disabled={!active || Boolean(projectUnavailableReason ?? disabledReason)} onClick={choices.onWorktrees}>
+        <GitBranch size={14} /> Worktrees
+      </button>}
       placement="local"
       onPlacementChange={onPlacementChange}
       placementOptions={[

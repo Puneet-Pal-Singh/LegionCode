@@ -218,8 +218,8 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
     active, account, canOpen: Boolean(binding && !sessions.pendingCreation && !sessions.mutating), settings, setSettings,
   });
-  const [sourcesOpen, setSourcesOpen] = useState(false);
-  const openSources = () => setSourcesOpen(true);
+  const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
+  const openSources = () => setSourcesOpen("new-project");
   useEffect(() => setSourcesOpen(false), [active, accountKey]);
   const renderWorkspaceBar = () => <ComposerWorkspaceBar scopeKey={viewKey}
     renderProjectTrigger={trigger => (
@@ -228,6 +228,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           .map(({ workspace }) => ({ id: workspace.id, label: workspace.name }))}
         onSelect={id => { if (id !== workspaceId) createNewChat(id); }}
         onNewProject={openSources}
+        onGitHub={openPicker}
+        onClone={() => setSourcesOpen("git-url")}
+        onOpenFolder={() => onOpenLocal("open-folder")}
         onNoProject={() => navigate(() => sessions.selectNewChat({ clearProject: true }))}>
         {trigger}
       </ProjectChooser>
@@ -385,7 +388,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       </WorkspaceFrame>
     </ClientShell>
     </CloudAgentProvider>
-    {active && sourcesOpen && <DesktopProjectSources
+    {active && sourcesOpen && <DesktopProjectSources initialPage={sourcesOpen}
       onClose={() => setSourcesOpen(false)}
       onNewProject={name => onOpenLocal({ mode: "new-project", name })}
       onOpenFolder={() => onOpenLocal("open-folder")}

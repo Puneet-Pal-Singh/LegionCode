@@ -28,7 +28,7 @@ export interface ComposerWorkspaceBarProps {
 }
 
 const PLACEMENT_LABELS: Record<Placement, string> = {
-  local: "This computer",
+  local: "This device",
   cloud: "Cloud",
 };
 export const composerWorkspaceChipClass = "inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 text-base text-zinc-400 transition hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-50";
@@ -48,7 +48,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const closeMenu = useCallback(() => setOpenScope(null), []);
   const insideRefs = useMemo(() => [panelRef], []);
   const menuStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
-    align: "auto", placement: "auto", preferredWidth: 308,
+    align: "auto", placement: "auto", preferredWidth: 264,
   });
   useOutsideDismiss(rootRef, isOpen, closeMenu, {
     additionalRefs: insideRefs,
@@ -114,8 +114,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const placementReason = disabledReason ??
     (placementOptions.length === 0 ? "Execution locations are unavailable in this session." : undefined);
   const PlacementIcon = placement === "local" ? LaptopMinimal : Cloud;
-  const labelFor = (value: Placement) =>
-    value === "local" && props.localMachine ? props.localMachine.name : PLACEMENT_LABELS[value];
+  const labelFor = (value: Placement) => PLACEMENT_LABELS[value];
 
   return (
     <div ref={rootRef} role="group" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5" aria-label="Workspace and execution location">
@@ -161,21 +160,11 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
             const Icon = option.value === "local" ? LaptopMinimal : Cloud;
             return (
               <button key={option.value} type="button" role="menuitemradio" aria-checked={selected}
-                disabled={Boolean(reason)} title={reason}
+                disabled={Boolean(reason)} title={reason ?? (option.value === "local" ? props.localMachine?.name : undefined)}
                 onClick={() => selectPlacement(option.value)}
                 className="ui-popover-item min-h-10 gap-2 disabled:cursor-not-allowed disabled:opacity-50">
                 <Icon size={15} className="shrink-0 text-zinc-400" aria-hidden="true" />
-                <span className="min-w-0 flex-1 text-left">
-                  <span className="block truncate">{labelFor(option.value)}</span>
-                  <span className="mt-0.5 block whitespace-normal text-xs leading-4 text-zinc-400">
-                    {reason ?? (option.value === "local"
-                      ? "Chats and keys stay on this device."
-                      : "Cloud chats and keys are shared across Desktop and Web.")}
-                  </span>
-                </span>
-                {option.value === "local" && props.localMachine ? (
-                  <span className="shrink-0 text-xs text-zinc-400">{props.localMachine.platformLabel}</span>
-                ) : null}
+                <span className="min-w-0 flex-1 truncate text-left">{option.value === "local" ? "Local device" : "Cloud"}</span>
                 {selected ? <Check size={15} className="shrink-0 text-zinc-300" aria-hidden="true" /> : null}
               </button>
             );

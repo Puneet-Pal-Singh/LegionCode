@@ -731,7 +731,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     await refreshThreads();
   }
 
-  const [projectSourcesOpen, setProjectSourcesOpen] = useState(false);
+  const [projectSourcesOpen, setProjectSourcesOpen] = useState<false | "new-project" | "git-url">(false);
   useEffect(() => {
     if (!active || !sdkReady) setProjectSourcesOpen(false);
   }, [active, sdkReady]);
@@ -937,6 +937,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       : undefined;
 
   const projectChoices = {
+    onClone: () => setProjectSourcesOpen("git-url"),
+    onOpenFolder: () => void chooseWorkspace(),
+    onWorktrees: canBrowseWorktrees ? () => setWorktreePickerScope(threadScope.current) : undefined,
     currentProject: projects.intent?.workspaceId ?? workspace?.workspaceId,
     projects: (projects.navigation?.projects ?? [])
       .filter(item => item.association === "known")
@@ -948,7 +951,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   };
   const openComposerProjectPicker = () => {
     if (!active || projectChangeUnavailableReason || workspaceCommand.current || workspacePickerActive.current) return;
-    setProjectSourcesOpen(true);
+    setProjectSourcesOpen("new-project");
   };
 
   const openLocalFolder = () => {
@@ -1029,7 +1032,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               }}
               onCreate={startNewTask}
               onAddWorkspace={
-                sdkReady && !workspaceBusy && !workspacePickerOpen ? () => setProjectSourcesOpen(true) : undefined
+                sdkReady && !workspaceBusy && !workspacePickerOpen ? () => setProjectSourcesOpen("new-project") : undefined
               }
               onRenameSession={renameThread}
               threadMutationUnavailableReason={threadMutationUnavailableReason}
@@ -1317,7 +1320,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         />
       ) : null}
       {active && sdkReady && projectSourcesOpen && (
-        <DesktopProjectSources
+        <DesktopProjectSources initialPage={projectSourcesOpen}
           onClose={() => setProjectSourcesOpen(false)}
           onOpenFolder={openLocalFolder}
           onNewProject={name => void chooseWorkspace(false, { mode: "new-project", name })}
