@@ -1,6 +1,7 @@
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
+  QuestionDock,
   ConversationContinuationNotice,
   ChatInterfaceView,
   useCompletedTurnReview,
@@ -390,6 +391,9 @@ function SelectedConversation({
               refresh={conversation.retry}
             />
           ) : null}
+          {active && execution.available && !conversation.loading && !conversation.hasNewerPages &&
+            <QuestionDock client={client} projection={projection}
+              canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
           <div hidden={isApprovalVisible}>
             {showAgentSelection ? (
               <section aria-label="Agent for the next run" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">

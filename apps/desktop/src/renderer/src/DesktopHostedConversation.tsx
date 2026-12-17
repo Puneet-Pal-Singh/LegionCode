@@ -1,5 +1,6 @@
 import {
   ApprovalDock,
+  QuestionDock,
   ChatErrorNotice,
   ChatInterfaceView,
   ConversationContinuationNotice,
@@ -421,6 +422,10 @@ export function DesktopHostedConversation({
         onStop={stopFromApproval}
         canStop={mutationsAllowed && controller.canStop}
       /> : null}
+      {active && mutationsAllowed && controller.historyReady && !controller.loading &&
+        <QuestionDock client={client} projection={projection}
+          canRespond={() => current.current.active && current.current.scopeKey === scopeKey &&
+            current.current.controller.isMutationAllowed()} />}
       {renderComposer({ layout, controller, approvalVisible, ...queue })}
     </>}
     debugPanel={<>{controller.historicalReplayError ? <ChatErrorNotice
