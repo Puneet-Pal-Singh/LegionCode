@@ -39,6 +39,7 @@ export interface DesktopComposerProps {
   fileAvailability: { available: true } | { available: false; reason: string };
   threadId: ThreadId | null;
   providerReady?: boolean;
+  showNativeRoute?: boolean;
   unboundDraft?: DesktopComposerDraftBinding;
   draft?: DesktopComposerDraftBinding;
   imageDraft?: ChatImageAttachmentDraftBinding;
@@ -55,6 +56,7 @@ export interface DesktopComposerProps {
       Awaited<ReturnType<DesktopModelPickerClient["getProviderSelection"]>>
     >,
     images?: LocalTurnStartParams["images"],
+    settleRecoveredDraft?: () => void,
   ) => Promise<boolean>;
   onStop?: () => Promise<void>;
   onConnectProvider: () => void;
@@ -90,6 +92,7 @@ function ThreadComposer({
   fileAvailability,
   threadId,
   providerReady = true,
+  showNativeRoute = true,
   unboundDraft,
   draft,
   imageDraft,
@@ -158,7 +161,7 @@ function ThreadComposer({
     client,
     providerRevision,
     workspaceId && grantedAt ? { workspaceId, grantedAt } : null,
-    providerReady,
+    providerReady && showNativeRoute,
   );
   const selectedRoute = pendingSelection ?? modelPicker.selection;
   const selectedModel = selectedRoute
@@ -281,7 +284,7 @@ function ThreadComposer({
         attachmentsAvailable={attachmentsAvailable}
         attachmentsUnavailableReason={attachmentsUnavailableReason}
         renderModelPicker={
-          isHidden
+          isHidden || !showNativeRoute
             ? undefined
             : (onModelSwitchWarning) => (
                 <>
@@ -309,7 +312,7 @@ function ThreadComposer({
                 </>
               )
         }
-        providerNotice={pendingEffort && !showReasoningPicker ? (
+        providerNotice={!showNativeRoute ? undefined : pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
         ) : reasoningNeedsConfirmation ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
@@ -346,6 +349,11 @@ function ThreadComposer({
           )
             return false;
           const prompt = input;
+          const submittedDraft = draft.value;
+          let recovered = false;
+          const clearSubmittedText = () => updateDraft((current) =>
+            current === submittedDraft ? { ...current, input: "" } : current,
+          );
           submittingRequest.current = true;
           setSubmitting(true);
           setError(null);
@@ -361,10 +369,16 @@ function ThreadComposer({
               },
               expectedSelection,
               images,
+              () => {
+                recovered = true;
+                clearSubmittedText();
+                for (const attachment of attachments?.imageAttachments ?? []) {
+                  imageDraft?.remove(attachment.id);
+                }
+              },
             );
-            if (accepted)
-              updateDraft((current) => current.input === prompt ? { ...current, input: "" } : current);
-            return accepted;
+            if (accepted) clearSubmittedText();
+            return accepted || recovered;
           } catch (error) {
             setError(
               error instanceof Error
