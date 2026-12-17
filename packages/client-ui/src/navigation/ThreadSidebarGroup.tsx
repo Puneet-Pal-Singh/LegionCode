@@ -6,6 +6,9 @@ import {
   Check,
   CircleCheck,
   CircleStop,
+  Cloud,
+  Laptop,
+  GitPullRequestClosed,
   Edit2,
   Folder,
   FolderOpen,
@@ -106,6 +109,12 @@ function getRelativeTime(updatedAt: string): string {
   if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h`;
   if (seconds < 604_800) return `${Math.floor(seconds / 86_400)}d`;
   return `${Math.floor(seconds / 604_800)}w`;
+}
+
+function PullRequestMark({ state }: { state: "open" | "merged" | "closed" }) {
+  const Icon = state === "merged" ? GitMerge : state === "closed" ? GitPullRequestClosed : GitPullRequest;
+  const color = state === "merged" ? "text-violet-400" : state === "closed" ? "text-red-400" : "text-emerald-400";
+  return <Icon size={14} className={`shrink-0 ${color}`} aria-label={`${state} pull request`} />;
 }
 
 function StatusIndicator({ status, activity }: { status: RowStatus; activity: boolean }): React.ReactElement | null {
@@ -414,7 +423,7 @@ function ThreadSidebarRow({
   const detailsId = `thread-details-${item.selectionId}`;
   const metadataId = `thread-row-metadata-${item.selectionId}`;
   const pullRequestStates = pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available"
-    ? Array.from(new Set(pullRequestResult.pullRequests.map((pullRequest) => pullRequest.state))).filter((state) => state !== "closed")
+    ? Array.from(new Set(pullRequestResult.pullRequests.map((pullRequest) => pullRequest.state)))
     : [];
   const indicatorSlots = Number(item.isUnread) + pullRequestStates.length;
 
@@ -558,15 +567,19 @@ function ThreadSidebarRow({
     const updatePosition = (): void => {
       const rect = rowRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const width = Math.min(360, window.innerWidth - 16);
-      const height = detailsRef.current?.getBoundingClientRect().height ?? 72;
-      const left = rect.right + 8 + width <= window.innerWidth - 8
-        ? rect.right + 8
-        : Math.max(8, rect.left - width - 8);
-      const top = Math.max(8, Math.min(rect.top, window.innerHeight - height - 8));
-      setDetailsPosition({ left, top });
+      const bounds = detailsRef.current?.getBoundingClientRect();
+      if (!bounds) return;
+      const beside = rect.right + 4 + bounds.width <= window.innerWidth - 8;
+      const left = beside ? rect.right + 4 : Math.max(8, window.innerWidth - bounds.width - 8);
+      const anchor = beside ? rect.top : rect.bottom + 4 + bounds.height <= window.innerHeight - 8
+        ? rect.bottom + 4 : rect.top - bounds.height - 4;
+      const top = Math.max(8, Math.min(anchor, window.innerHeight - bounds.height - 8));
+      setDetailsPosition(previous => previous?.left === left && previous.top === top ? previous : { left, top });
     };
     updatePosition();
+    const observer = new ResizeObserver(updatePosition);
+    if (detailsRef.current) observer.observe(detailsRef.current);
+    if (rowRef.current) observer.observe(rowRef.current);
     window.addEventListener("resize", updatePosition);
     window.addEventListener("scroll", updatePosition, true);
     const closeOnEscape = (event: globalThis.KeyboardEvent): void => {
@@ -583,6 +596,7 @@ function ThreadSidebarRow({
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => {
+      observer.disconnect();
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
       document.removeEventListener("keydown", closeOnEscape);
@@ -694,7 +708,7 @@ function ThreadSidebarRow({
             ) : null}
             {pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available" ? (
               pullRequestStates.map((state) => (
-                <span key={state} className={`inline-flex size-4 items-center justify-center ${state === "merged" ? "text-violet-400" : "text-emerald-400"}`} aria-label={state === "merged" ? "Merged pull request" : "Open pull request"} title={state === "merged" ? "Merged pull request" : "Open pull request"}>
+                <PullRequestMark key={state} state={state} />
                   {state === "merged" ? <GitMerge size={14} aria-hidden="true" /> : <GitPullRequest size={14} aria-hidden="true" />}
                 </span>
               ))
@@ -799,7 +813,7 @@ function ThreadSidebarRow({
               role="dialog"
               aria-label={`${item.title} details`}
               tabIndex={-1}
-              className="ui-surface-popover fixed z-[120] w-[360px] max-w-[calc(100vw-16px)] p-3 shadow-2xl shadow-black/50 outline-none focus:outline-none"
+              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-96 max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#242424] p-2.5 text-zinc-200 shadow-xl shadow-black/30 outline-none"
               onMouseEnter={keepPreviewOpen}
               onMouseLeave={handlePreviewMouseLeave}
               onFocusCapture={keepPreviewOpen}
@@ -858,8 +872,9 @@ function ThreadSidebarRow({
                     ) : null}
                   </form>
                 ) : (
-                  <div className="min-w-0 flex-1 whitespace-normal break-words text-sm font-medium text-zinc-100">
-                    {item.title}
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-sm font-medium" title={item.title}>{item.title}</span>
+                    {item.placement === "local" && <Laptop size={15} className="shrink-0 text-zinc-400" aria-label="Local" />}
                   </div>
                 )}
                 <div className="flex shrink-0 items-center gap-1">
@@ -872,33 +887,29 @@ function ThreadSidebarRow({
                       disabled={Boolean(mutationUnavailableReason)}
                       aria-describedby={mutationReasonId}
                       onClick={beginRename}
-                      className="rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
+                      className="rounded p-1 text-zinc-400 opacity-0 transition-opacity hover:bg-white/10 hover:text-zinc-100 group-hover/details:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
                     >
                       <Pencil size={13} aria-hidden="true" />
                     </button>
                   ) : null}
-                  <span className="shrink-0 text-xs text-zinc-400">
-                    {relativeTime === "now" ? "just now" : `${relativeTime} ago`}
-                  </span>
+                  <span className="shrink-0 text-xs tabular-nums text-zinc-400">{relativeTime}</span>
+                  {item.isUnread && <span className="size-2 rounded-full bg-sky-500" aria-label="Unread" />}
                 </div>
               </div>
-              <div className="mt-2 flex min-w-0 items-center gap-2 text-xs text-zinc-400">
-                <FolderOpen size={14} className="shrink-0" aria-hidden="true" />
+              <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[13px] text-zinc-300">
+                {item.placement === "hosted"
+                  ? <Cloud size={16} className="shrink-0 text-zinc-400" aria-label="Cloud" />
+                  : <Folder size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />}
                 <span className="truncate">{workspaceLabel}</span>
-                {placementLabel && <span className="shrink-0">· {placementLabel}</span>}
               </div>
-              {pullRequestUnavailableReason !== undefined ? (
-                <p className="mt-3 border-t border-zinc-800 pt-2 text-xs text-zinc-500">{pullRequestUnavailableReason}</p>
-              ) : pullRequestResult?.status === "available" && pullRequestResult.pullRequests.length > 0 ? (
-                <div className="mt-3 space-y-1 border-t border-zinc-800 pt-2">
+              {pullRequestUnavailableReason !== undefined ? null : pullRequestResult?.status === "available" && pullRequestResult.pullRequests.length > 0 ? (
+                <div className="-mx-1 mt-2 space-y-1">
                   {pullRequestResult.pullRequests.map((pullRequest) => (
-                    <a key={`${pullRequest.url}`} href={pullRequest.url} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-2 rounded-md px-1 py-1 text-xs text-zinc-300 hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500">
-                      {pullRequest.state === "merged" ? <GitMerge size={14} className="shrink-0 text-violet-400" aria-hidden="true" /> : <GitPullRequest size={14} className={`shrink-0 ${pullRequest.state === "open" ? "text-emerald-400" : "text-zinc-500"}`} aria-hidden="true" />}
-                      <span className="min-w-0 flex-1 truncate">{pullRequest.title}</span>
-                      <span className="shrink-0 text-zinc-500">#{pullRequest.number}</span>
-                      <span className={`shrink-0 ${pullRequest.state === "merged" ? "text-violet-400" : pullRequest.state === "open" ? "text-emerald-400" : "text-zinc-500"}`}>
-                        {pullRequest.state === "merged" ? "Merged" : pullRequest.state === "closed" ? "Closed" : pullRequest.draft ? "Draft" : "Open"}
-                      </span>
+                    <a key={`${pullRequest.url}`} href={pullRequest.url} target="_blank" rel="noreferrer" title={`#${pullRequest.number} · ${pullRequest.title}`}
+                      className="flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-[13px] text-zinc-300 hover:bg-white/10 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-zinc-500">
+                      <PullRequestMark state={pullRequest.state} />
+                      <span className="truncate">{pullRequest.title}</span>
+                      <span className="sr-only">#{pullRequest.number}{pullRequest.draft ? " Draft" : ""}</span>
                     </a>
                   ))}
                 </div>
