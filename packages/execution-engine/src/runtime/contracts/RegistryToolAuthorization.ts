@@ -22,9 +22,11 @@ import type {
 } from "@repo/runtime-kernel";
 import {
   codingToolRegistry,
+  MULTI_EDIT_TOOL_INPUT_SCHEMA,
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
+import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import { MCP_CALL_SIZE_HINT } from "../tools/McpCallTool.js";
@@ -333,6 +335,26 @@ function buildApprovalExecutionPresentation(
   definition: ToolDefinition,
   input: Record<string, unknown>,
 ) {
+  if (definition.id === "bash" && typeof input.command === "string") {
+    return ApprovalExecutionPresentationSchema.parse({
+      kind: "shell",
+      title: definition.title,
+      command: sanitizeRuntimeEventText(input.command),
+      cwd: sanitizeRuntimeEventText(readString(input.cwd) ?? "."),
+    });
+  }
+  if (definition.sandboxClass === "write") {
+    const paths = definition.id === "multi_edit"
+      ? MULTI_EDIT_TOOL_INPUT_SCHEMA.parse(input).edits.map((edit) => edit.path)
+      : typeof input.path === "string" ? [input.path] : [];
+    if (paths.length) {
+      return ApprovalExecutionPresentationSchema.parse({
+        kind: "files",
+        title: definition.title,
+        paths: paths.map(sanitizeRuntimeEventText),
+      });
+    }
+  }
   if (definition.id !== "run_executable") return null;
   const parsed = RUN_EXECUTABLE_TOOL_INPUT_SCHEMA.parse(input);
   return ApprovalExecutionPresentationSchema.parse({

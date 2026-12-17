@@ -409,7 +409,7 @@ export function DesktopHostedConversation({
       {approvalVisible && approval && approvalKey ? <ApprovalDock
         key={approvalKey}
         question={approval.question}
-        categoryLabel="Cloud action"
+        categoryLabel={presentation?.available ? presentation.execution.kind === "files" ? "File change" : "Terminal" : "Cloud action"}
         title={presentation?.title}
         command={presentation?.command}
         matchingInChatOption={approval.options.find((option) => option.id === "allow_matching_in_chat") ?? null}
