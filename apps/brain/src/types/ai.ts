@@ -34,6 +34,7 @@ export interface Env {
   // Existing bindings
   AI: Ai;
   SECURE_API: Fetcher;
+  NATIVE_CHECKOUT_MODE?: "signed";
 
   EDIT_ARTIFACTS?: R2Bucket;
   CHAT_IMAGE_AUTO_RESIZE?: "true" | "false";

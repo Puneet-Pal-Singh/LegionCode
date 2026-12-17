@@ -66,6 +66,22 @@ type CodexDriverOptions = {
   }>;
 };
 
+const nativeTerminalEvent = z.object({
+  threadId: z.string(),
+  turn: z.object({
+    id: z.string().min(1),
+    status: z.enum(["completed", "interrupted", "failed"]),
+    completedAt: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(8_640_000_000_000)
+      .nullish(),
+  }),
+});
+
+type PendingRequest<T> = T & { readonly background: boolean };
+
 /** Concrete native loop driver; the shared host owns launch policy, delivery journal and process cleanup. */
 export class CodexDriver implements HarnessDriver {
   readonly kind = "codex" as const;
@@ -188,11 +204,13 @@ export class CodexDriver implements HarnessDriver {
     let externalTurnId: string | null = null;
     let startIssued = false;
     let terminal: "completed" | "interrupted" | "failed" | null = null;
+    let foregroundRepliesFenced = false;
     let terminalPayloadFingerprint: string | null = null;
     let fenceAccountUpdates = selection.billingSource === "api_key";
     let initialSubscriptionRead = false;
     let subscriptionReadInvalidated = false;
     let finalOutput = "";
+    const completedAssistantItems = new Map<string, string>();
     let executing = false;
     let pendingBytes = 0;
     let pendingCount = 0;
@@ -214,11 +232,11 @@ export class CodexDriver implements HarnessDriver {
     void done.catch(() => undefined);
     const pendingQuestions = new Map<
       string,
-      ReturnType<typeof codexQuestion>
+      PendingRequest<ReturnType<typeof codexQuestion>>
     >();
     const pendingReplies = new Map<
       string,
-      ReturnType<typeof codexPermission>
+      PendingRequest<ReturnType<typeof codexPermission>>
     >();
     const processLifetime = new AbortController();
     const fail = () => {
@@ -375,40 +393,35 @@ export class CodexDriver implements HarnessDriver {
         ].includes(method)
       )
         return;
+      const terminalFrame =
+        method === "turn/completed" ? nativeTerminalEvent.safeParse(raw) : null;
+      // Native foreground requests are no longer actionable once their terminal
+      // arrives. Keep their origins for later serverRequest/resolved notifications.
+      if (
+        terminalFrame?.success &&
+        terminalFrame.data.threadId === session?.externalSessionId &&
+        terminalFrame.data.turn.id === externalTurnId
+      )
+        foregroundRepliesFenced = true;
       enqueue(raw, async () => {
-        const identity =
-          method === "turn/completed"
-            ? (() => {
-                const value = z
-                  .object({
-                    threadId: z.string(),
-                    turn: z.object({ id: z.string() }),
-                  })
-                  .parse(raw);
-                return { threadId: value.threadId, turnId: value.turn.id };
-              })()
-            : nativeIdentity.parse(raw);
+        if (terminalFrame && !terminalFrame.success)
+          throw new Error("Invalid Codex terminal event");
+        const identity = terminalFrame
+          ? {
+              threadId: terminalFrame.data.threadId,
+              turnId: terminalFrame.data.turn.id,
+            }
+          : nativeIdentity.parse(raw);
         if (
           !session ||
           identity.threadId !== session.externalSessionId ||
           identity.turnId !== externalTurnId
         )
           throw new Error("Codex event identity mismatch");
-        if (method === "turn/completed") {
-          const turn = z
-            .object({
-              turn: z.object({
-                id: z.string().min(1),
-                status: z.enum(["completed", "interrupted", "failed"]),
-                completedAt: z
-                  .number()
-                  .int()
-                  .nonnegative()
-                  .max(8_640_000_000_000)
-                  .nullish(),
-              }),
-            })
-            .parse(raw).turn;
+        if (terminalFrame) {
+          // The start response and terminal can arrive in the same stdout chunk.
+          foregroundRepliesFenced = true;
+          const { turn } = terminalFrame.data;
           const status = turn.status;
           const payload = HarnessObservationPayloadSchema.parse({
             kind: "external_terminal",
@@ -464,8 +477,6 @@ export class CodexDriver implements HarnessDriver {
           // deduplication receipt and is never retried by this driver.
           terminalPayloadFingerprint = fingerprint;
           terminal = status;
-          pendingReplies.clear();
-          pendingQuestions.clear();
           resolveDone();
           return;
         }
@@ -475,17 +486,38 @@ export class CodexDriver implements HarnessDriver {
           selection.runAttemptId,
           selection.modelId,
         );
-        if (!terminal && payload?.kind === "assistant_text") {
+        if (payload?.kind === "assistant_text") {
           const item = z
             .object({
-              item: z.object({ phase: z.string().nullable().optional() }),
+              item: z.object({
+                id: z.string().min(1),
+                phase: z.string().nullable().optional(),
+              }),
             })
             .parse(raw).item;
-          if (item.phase !== "commentary") {
-            if (finalOutput.length + payload.text.length > 1_048_576)
-              throw new Error("Codex final output overflow");
-            finalOutput += payload.text;
+          // The queue has already verified the original thread and turn. Retain
+          // only fingerprints of their committed items so a replay cannot append twice.
+          const itemFingerprint = createHash("sha256")
+            .update(JSON.stringify([item.phase ?? null, payload.text]))
+            .digest("hex");
+          const previous = completedAssistantItems.get(item.id);
+          if (previous !== undefined) {
+            if (previous !== itemFingerprint)
+              throw new Error("Conflicting Codex assistant item completion");
+            return;
           }
+          if (completedAssistantItems.size >= 4096)
+            throw new Error("Codex assistant item limit exceeded");
+          const contributesToFinal = !terminal && item.phase !== "commentary";
+          if (
+            contributesToFinal &&
+            finalOutput.length + payload.text.length > 1_048_576
+          )
+            throw new Error("Codex final output overflow");
+          await emit(payload);
+          completedAssistantItems.set(item.id, itemFingerprint);
+          if (contributesToFinal) finalOutput += payload.text;
+          return;
         }
         if (payload) await emit(payload);
       });
@@ -512,7 +544,7 @@ export class CodexDriver implements HarnessDriver {
             pendingQuestions.size + pendingReplies.size >= 64
           )
             throw new Error("Codex request overflow");
-          pendingQuestions.set(key, mapped);
+          pendingQuestions.set(key, { ...mapped, background: terminal !== null });
           await emit(mapped.payload);
         });
         return;
@@ -542,7 +574,7 @@ export class CodexDriver implements HarnessDriver {
           pendingQuestions.size + pendingReplies.size >= 64
         )
           throw new Error("Codex request overflow");
-        pendingReplies.set(key, mapped);
+        pendingReplies.set(key, { ...mapped, background: terminal !== null });
         await emit(mapped.payload);
       });
     };
@@ -956,14 +988,16 @@ export class CodexDriver implements HarnessDriver {
               const handle = pendingQuestions.get(
                 control.reply.replyTo.requestId,
               );
-              if (!handle) throw new Error("Codex question reply unavailable");
+              if (!handle || (foregroundRepliesFenced && !handle.background))
+                throw new Error("Codex question reply unavailable");
               handle.reply(control.reply);
               pendingQuestions.delete(control.reply.replyTo.requestId);
             } else {
               const handle = pendingReplies.get(
                 control.reply.replyTo.requestId,
               );
-              if (!handle) throw new Error("Codex reply unavailable");
+              if (!handle || (foregroundRepliesFenced && !handle.background))
+                throw new Error("Codex reply unavailable");
               handle.reply(control.reply);
               pendingReplies.delete(control.reply.replyTo.requestId);
             }

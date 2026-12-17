@@ -29,6 +29,7 @@ interface Snapshot {
   readonly sessions: HostedSession[];
   readonly workspaces: HostedWorkspaceListItem[];
   readonly workspaceSelection: HostedWorkspaceSelection | null;
+  readonly explicitlySelectedWorkspace: boolean;
   readonly selectedSessionId: string | null;
   readonly initialized: boolean;
   readonly loading: boolean;
@@ -36,6 +37,11 @@ interface Snapshot {
   readonly pendingCreation: boolean;
   readonly error: string | null;
   readonly navigationError: string | null;
+}
+export interface HostedSessionCreationInput {
+  readonly title?: string;
+  readonly mode?: string;
+  readonly workspace?: { readonly workspaceId: string; readonly repositoryFullName: string };
 }
 interface PendingCreation {
   readonly owner: Connection;
@@ -57,6 +63,7 @@ interface TitleProjection {
 }
 const emptySnapshot: Snapshot = {
   owner: null, sessions: [], workspaces: [], workspaceSelection: null,
+  explicitlySelectedWorkspace: false,
   selectedSessionId: null, initialized: false, loading: false,
   mutating: false, pendingCreation: false, error: null, navigationError: null,
 };
@@ -106,7 +113,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
     publish(owner, { loading: true, mutating: mutation.current?.owner === owner, error: null });
     try {
       const [sessions, result] = await Promise.all([
-        owner.client.listSessions(), owner.client.listHostedWorkspaces(),
+        owner.client.listSessions({ includeActivity: true }), owner.client.listHostedWorkspaces(),
       ]);
       if (!current(owner, lifetime) || version !== readVersion.current || revision !== mutationVersion.current) return;
       if (sessions.some((session) => session.userId !== owner.accountId) ||
@@ -114,6 +121,8 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
         throw new Error("Hosted records do not belong to the connected account.");
       }
       const previous = state.current.owner === owner ? state.current : emptySnapshot;
+      const workspaceSelection = previous.explicitlySelectedWorkspace
+        ? retainExplicitSelection(previous.workspaceSelection, result.workspaces) : result.selection;
       let selectedSessionId = previous.selectedSessionId;
       let navigationError = previous.navigationError;
       const pending = creation.current?.owner === owner ? creation.current : null;
@@ -136,7 +145,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
           navigationError = preference.kind === "invalid" ? "The saved cloud task selection is unavailable. Choose a task or start a new chat." : null;
         } else {
           const available = sessions.filter((session) => session.archivedAt === null);
-          const inWorkspace = available.filter((session) => session.workspaceId === result.selection?.workspaceId);
+          const inWorkspace = available.filter((session) => session.workspaceId === workspaceSelection?.workspaceId);
           selectedSessionId = newestSession(inWorkspace.length ? inWorkspace : available)?.id ?? null;
         }
       }
@@ -145,7 +154,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
           ? null : "The previously selected cloud task is unavailable or archived. Choose a task or start a new chat.";
       }
       publish(owner, {
-        sessions, workspaces: result.workspaces, workspaceSelection: result.selection,
+        sessions, workspaces: result.workspaces, workspaceSelection,
         selectedSessionId, navigationError, initialized: true, pendingCreation: creation.current?.owner === owner,
       });
       setContextReload((value) => value + 1);
@@ -227,7 +236,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
       navigation.current += 1;
       writeNavigationPreference(owner, "welcome");
     }
-    publish(owner, { workspaceSelection: selection, initialized: true,
+    publish(owner, { workspaceSelection: selection, explicitlySelectedWorkspace: true, initialized: true,
       ...(stillSelected ? { selectedSessionId: null, navigationError: null } : {}) });
     return selection;
   }), [current, perform, publish]);
@@ -257,21 +266,24 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
     return promise;
   }, [current, perform, publish, requireConnection]);
 
-  const createSession = useCallback((input: { title?: string; mode?: string } = {}): Promise<HostedSession> => {
+  const createSession = useCallback((input: HostedSessionCreationInput = {}): Promise<HostedSession> => {
     const owner = requireConnection();
     const existing = creation.current?.owner === owner ? creation.current : null;
-    const workspace = state.current.owner === owner ? state.current.workspaceSelection : null;
+    const selected = state.current.owner === owner ? state.current.workspaceSelection : null;
+    const workspace = input.workspace ?? (selected && {
+      workspaceId: selected.workspaceId, repositoryFullName: selected.repository.fullName,
+    });
     if (!workspace) return Promise.reject(new Error("Choose a hosted repository before creating a cloud task."));
     const title = input.title?.trim() || "New task";
     const mode = input.mode?.trim() ?? "build";
     if (existing && (existing.request.title !== title || existing.request.mode !== mode ||
-        existing.request.workspaceId !== workspace.workspaceId || existing.request.repository !== workspace.repository.fullName)) {
+        existing.request.workspaceId !== workspace.workspaceId || existing.request.repository !== workspace.repositoryFullName)) {
       return Promise.reject(new Error("Reload or retry the unchanged pending cloud task before creating another."));
     }
     return sendCreation(existing ?? {
       owner, navigation: navigation.current,
       request: Object.freeze({ sessionId: crypto.randomUUID(), runId: `run_${crypto.randomUUID().replaceAll("-", "")}`,
-        workspaceId: workspace.workspaceId, repository: workspace.repository.fullName, title, mode }),
+        workspaceId: workspace.workspaceId, repository: workspace.repositoryFullName, title, mode }),
       promise: null,
     });
   }, [requireConnection, sendCreation]);
@@ -296,7 +308,12 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
       const session = await operation(owner.client);
       if (!current(owner, lifetime)) throw new Error("The hosted account changed during the task update.");
       if (session.id !== id || session.userId !== owner.accountId) throw new Error("The updated cloud task belongs to another account or conversation.");
-      publish(owner, { sessions: state.current.sessions.map((item) => item.id === id ? session : item),
+      publish(owner, { sessions: state.current.sessions.map((item) => item.id === id ? {
+        ...session,
+        lastTerminalTurn: item.lastTerminalTurn,
+        activityReview: item.activityReview,
+        waitingForInputTurnId: item.waitingForInputTurnId,
+      } : item),
         ...(session.archivedAt !== null && state.current.selectedSessionId === id ? { selectedSessionId: null } : {}) });
       return session;
     }), [current, perform, publish]);
@@ -305,8 +322,50 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
   const unpinSession = useCallback((id: string) => updateSession(id, (api) => api.unpinSession(id)), [updateSession]);
   const archiveSession = useCallback((id: string) => updateSession(id, (api) => api.archiveSession(id)), [updateSession]);
   const unarchiveSession = useCallback((id: string) => updateSession(id, (api) => api.unarchiveSession(id)), [updateSession]);
+  const setActivityReview = useCallback((id: string, terminalTurnId: string, settled: boolean) =>
+    perform(async (owner, lifetime) => {
+      if (state.current.owner !== owner || !state.current.sessions.some((session) => session.id === id)) {
+        throw new Error("Reload cloud tasks before changing this conversation.");
+      }
+      const receipt = await owner.client.setSessionActivityReview(id, terminalTurnId, settled);
+      if (!current(owner, lifetime)) throw new Error("The hosted account changed during the task update.");
+      if (receipt.sessionId !== id) throw new Error("The activity review did not match this conversation.");
+      publish(owner, { sessions: state.current.sessions.map((item) => item.id === id
+        ? { ...item, activityReview: receipt.activityReview }
+        : item) });
+    }), [current, perform, publish]);
 
   const visible = snapshot.owner === connection ? snapshot : emptySnapshot;
+  const hasWorkingChats = visible.sessions.some((session) =>
+    session.status === "running" || session.status === "waiting_for_approval");
+  useEffect(() => {
+    if (!enabled || !connection || !hasWorkingChats) return;
+    const owner = connection;
+    const lifetime = live.current.lifetime;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      timer = setTimeout(async () => {
+        const version = readVersion.current;
+        const revision = mutationVersion.current;
+        if (!state.current.loading && mutation.current?.owner !== owner) {
+          try {
+            const sessions = await owner.client.listSessions({ includeActivity: true });
+            if (active && current(owner, lifetime) && version === readVersion.current &&
+                revision === mutationVersion.current && sessions.every((item) => item.userId === owner.accountId)) {
+              publish(owner, { sessions });
+            }
+          } catch {
+            // Keep the last confirmed list during transient refresh failures.
+          }
+        }
+        if (active) schedule();
+      }, 2000);
+    };
+    schedule();
+    return () => { active = false; clearTimeout(timer); };
+  }, [connection, current, enabled, hasWorkingChats, publish]);
+
   const readTitleProjection = useCallback(async (): Promise<TitleProjection> => {
     const owner = requireConnection();
     const lifetime = live.current.lifetime;
@@ -372,8 +431,16 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
     error: visible.error ?? visible.navigationError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
     contextLoading: visibleContext?.loading ?? false, contextError: visibleContext?.error ?? null,
     reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
-    renameSession, pinSession, unpinSession, archiveSession, unarchiveSession,
+    renameSession, pinSession, unpinSession, archiveSession, unarchiveSession, setActivityReview,
   };
+}
+
+function retainExplicitSelection(selection: HostedWorkspaceSelection | null, workspaces: HostedWorkspaceListItem[]): HostedWorkspaceSelection | null {
+  if (!selection) return null;
+  const active = workspaces.find(({ workspace, repository }) => workspace.id === selection.workspaceId &&
+    workspace.status === "active" && workspace.repoId === selection.repoId && repository.id === selection.repoId &&
+    repository.providerRepoId === selection.repository.providerRepoId);
+  return active ? { ...selection, repository: active.repository, workspaceName: active.workspace.name } : null;
 }
 
 function titleProjectionRecords(projection: TitleProjection): HostedSession[] { return projection.sessions; }

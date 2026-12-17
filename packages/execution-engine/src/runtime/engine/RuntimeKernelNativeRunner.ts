@@ -992,8 +992,8 @@ function describeRuntimeErrorCause(error: unknown): string | null {
 
 class KernelToolWorker implements WorkerProtocolPort {
   private readonly preExecutionRejections = new Set<string>();
-  private readonly activeToolOperations = new Map<Turn["id"], Set<Promise<unknown>>>();
   private readonly uncertainCancelledTurns = new Set<Turn["id"]>();
+  private readonly activeToolOperations = new Map<Turn["id"], Set<Promise<unknown>>>();
   constructor(
     private readonly options: {
       runEventRecorder: RunEventRecorder;
@@ -1007,18 +1007,19 @@ class KernelToolWorker implements WorkerProtocolPort {
     readonly turnId: Turn["id"];
     readonly timeoutMs: number;
   }): Promise<boolean> {
-    if (this.uncertainCancelledTurns.has(input.turnId)) return false;
+    // Seal the real executor before waiting for observer promises. An empty
+    // observer set cannot prove that its original Secure request/body settled.
+    const originalClosure = this.options.toolGateway.awaitQuiescence(input, this.uncertainCancelledTurns.has(input.turnId)).catch(() => false);
     const pending = [...(this.activeToolOperations.get(input.turnId) ?? [])];
-    if (pending.length === 0) return true;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        Promise.allSettled(pending),
+      const settled = await Promise.race([
+        Promise.allSettled(pending).then(() => originalClosure),
         new Promise<never>((_, reject) => {
           timeout = setTimeout(() => reject(new Error("Tool quiescence timed out")), input.timeoutMs);
         }),
       ]);
-      return (this.activeToolOperations.get(input.turnId)?.size ?? 0) === 0;
+      return settled && (this.activeToolOperations.get(input.turnId)?.size ?? 0) === 0;
     } catch {
       return false;
     } finally {
