@@ -48,7 +48,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const closeMenu = useCallback(() => setOpenScope(null), []);
   const insideRefs = useMemo(() => [panelRef], []);
   const menuStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
-    align: "auto", placement: "auto", preferredWidth: 248,
+    align: "auto", placement: "auto", preferredWidth: 308,
   });
   useOutsideDismiss(rootRef, isOpen, closeMenu, {
     additionalRefs: insideRefs,
@@ -167,7 +167,11 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
                 <Icon size={15} className="shrink-0 text-zinc-400" aria-hidden="true" />
                 <span className="min-w-0 flex-1 text-left">
                   <span className="block truncate">{labelFor(option.value)}</span>
-                  {reason ? <span className="mt-0.5 block text-xs leading-4 text-zinc-500">{reason}</span> : null}
+                  <span className="mt-0.5 block whitespace-normal text-xs leading-4 text-zinc-400">
+                    {reason ?? (option.value === "local"
+                      ? "Chats and keys stay on this device."
+                      : "Cloud chats and keys are shared across Desktop and Web.")}
+                  </span>
                 </span>
                 {option.value === "local" && props.localMachine ? (
                   <span className="shrink-0 text-xs text-zinc-400">{props.localMachine.platformLabel}</span>
