@@ -178,6 +178,7 @@ export {
   ThreadInputImageSchema,
   ThreadInputQueueItemSchema,
   ThreadInputQueueSnapshotSchema,
+  ThreadInputWorkspaceIdSchema,
   ThreadInputReceiptSchema,
   UpdateThreadInputCommandSchema,
   type ResumeTurnReceipt,

@@ -10,7 +10,7 @@ import {
   RunAttemptIdSchema,
   ThreadIdSchema,
   TurnIdSchema,
-  WorkspaceScopeIdSchema,
+  ThreadInputWorkspaceIdSchema,
   type ThreadInputQueueSnapshot,
   type ThreadInputReceipt,
   type PlatformClient,
@@ -103,7 +103,7 @@ export function useThreadInputQueue(
       const next = await client.listThreadInputs({
         operation: "thread.input.list",
         threadId: ThreadIdSchema.parse(threadId),
-        workspaceId: WorkspaceScopeIdSchema.parse(workspaceId),
+        workspaceId: ThreadInputWorkspaceIdSchema.parse(workspaceId),
         ...(snapshotRef.current?.binding === capturedBinding
           ? { knownRevision: snapshotRef.current.value.revision }
           : {}),
@@ -224,7 +224,7 @@ export function useThreadInputQueue(
         client.updateThreadInput({
           operation: "thread.input.update",
           threadId: ThreadIdSchema.parse(scope.threadId),
-          workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+          workspaceId: ThreadInputWorkspaceIdSchema.parse(scope.workspaceId),
           itemId,
           expectedVersion,
           content: { text },
@@ -242,7 +242,7 @@ export function useThreadInputQueue(
         client.removeThreadInput({
           operation: "thread.input.remove",
           threadId: ThreadIdSchema.parse(scope.threadId),
-          workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+          workspaceId: ThreadInputWorkspaceIdSchema.parse(scope.workspaceId),
           itemId,
           expectedVersion,
         }),
@@ -258,7 +258,7 @@ export function useThreadInputQueue(
         client.steerQueuedThreadInput({
           operation: "thread.input.steer",
           threadId: ThreadIdSchema.parse(scope.threadId),
-          workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+          workspaceId: ThreadInputWorkspaceIdSchema.parse(scope.workspaceId),
           itemId,
           expectedVersion,
           expectedTurnId: TurnIdSchema.parse(activeTarget.turnId),
@@ -282,7 +282,7 @@ export function useThreadInputQueue(
         client.startQueuedThreadInput({
           operation: "thread.input.start",
           threadId: ThreadIdSchema.parse(scope.threadId),
-          workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+          workspaceId: ThreadInputWorkspaceIdSchema.parse(scope.workspaceId),
           itemId,
           expectedVersion,
           expectedThreadRevision,

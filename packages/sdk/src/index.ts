@@ -150,6 +150,7 @@ export {
   ThreadInputImageSchema,
   ThreadInputQueueItemSchema,
   ThreadInputQueueSnapshotSchema,
+  ThreadInputWorkspaceIdSchema,
   ThreadInputReceiptSchema,
   ThreadInputUpdateContentSchema,
   UpdateThreadInputCommandSchema,
