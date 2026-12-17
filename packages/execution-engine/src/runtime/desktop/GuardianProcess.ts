@@ -100,7 +100,8 @@ export class GuardianProcess {
         "pack-objects", "--stdout", "--revs", "--threads=1", "--window=0",
         "--no-sparse", "--no-use-bitmap-index", "--no-reuse-delta",
       ];
-      gitStdin = `${commitSha}\n^${parentSha}\n`;
+      // The publishing receiver only has the approved parent's snapshot.
+      gitStdin = `--shallow ${parentSha}\n${commitSha}\n^${parentSha}\n`;
     }
     if (
       !isAbsolute(input.executable) ||
