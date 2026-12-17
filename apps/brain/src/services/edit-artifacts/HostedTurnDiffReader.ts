@@ -1,6 +1,8 @@
-import type { LifecycleEventStore } from "@repo/persistence";
+import type { R2Object } from "@cloudflare/workers-types";
+import { PostgresTaskWorkspaceRepository, type LifecycleEventStore } from "@repo/persistence";
 import {
   ArtifactMetadataSchema,
+  ContentDigestSchema,
   RunAttemptIdSchema,
   ThreadIdSchema,
   TurnDiffPayloadSchema,
@@ -15,6 +17,7 @@ import {
   type TurnWorkspaceSnapshot,
 } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
+import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
 import { withRunRepository } from "../runs/RunPersistenceFactory";
 import { withTurnAdmissionRepository } from "../turn-admissions/TurnAdmissionPersistenceFactory";
 import { MAX_RUNTIME_TURN_ARTIFACT_BYTES, runtimeTurnArtifactKey } from "./EditArtifactObjectStore";
@@ -58,6 +61,13 @@ type AuthorizedScope = Extract<
   { kind: "admitted" }
 >["scope"];
 
+interface SnapshotCapture {
+  readonly snapshot: TurnWorkspaceSnapshot;
+  readonly artifact: ArtifactMetadata;
+}
+
+type CapturedSnapshots = Readonly<Record<TurnWorkspaceSnapshot["phase"], SnapshotCapture>>;
+
 const NATIVE_START_EVENTS = ["turn.queued", "turn.started", "run_attempt.started"];
 
 export async function readLatestTurnDiff(
@@ -72,9 +82,12 @@ export async function readLatestTurnDiff(
   const scope = authority.kind === "admitted" ? authority.scope : null;
   const diffId = scope ? await artifactId(scope, "turn_diff") : null;
   let legacyIdentity: Pick<LifecycleEvent, "threadId" | "runAttemptId"> | undefined;
-  let canonicalSnapshotSeen = false;
-  let terminalSnapshot: TurnWorkspaceSnapshot | undefined;
-  let selected: { diff: TurnDiffPayload; expectsRef: boolean; artifact?: ArtifactMetadata } | undefined;
+  const captures: Partial<Record<TurnWorkspaceSnapshot["phase"], SnapshotCapture>> = {};
+  let selected: {
+    diff: TurnDiffPayload;
+    captures?: CapturedSnapshots;
+    artifact?: ArtifactMetadata;
+  } | undefined;
   let cursor = 0;
   let checkedPendingTail = false;
   for (let page = 0; page < MAX_PAGES; page++) {
@@ -93,8 +106,10 @@ export async function readLatestTurnDiff(
         if (admission) throw unavailable();
         return { diff: selected.diff };
       }
-      if (selected.artifact) return { diff: await readArtifact(env, scope, selected.diff, selected.artifact) };
-      if (!selected.expectsRef) return { diff: selected.diff };
+      if (selected.artifact && selected.captures) {
+        return { diff: await readArtifact(env, scope, selected.diff, selected.artifact, selected.captures) };
+      }
+      if (!selected.captures) return { diff: selected.diff };
       // The writer appends the diff and its reference separately.
       // Recheck the same tail once, then withhold the diff until the ref exists.
       if (checkedPendingTail) throw unavailable();
@@ -128,21 +143,36 @@ export async function readLatestTurnDiff(
           const snapshot = TurnWorkspaceSnapshotSchema.parse(capture?.snapshot);
           const role = snapshot.phase === "start" ? "snapshot_start" : "snapshot_terminal";
           const marker = validateArtifact(artifact, scope, await artifactId(scope, role), role);
-          if (snapshot.turnId !== turnId || snapshot.snapshotKey !== turnId || marker.createdAt !== snapshot.capturedAt) {
+          const serialized = JSON.stringify(snapshot);
+          if (
+            snapshot.turnId !== turnId || snapshot.snapshotKey !== turnId ||
+            marker.createdAt !== snapshot.capturedAt || marker.changedFiles.length !== 0 ||
+            marker.payloadRef.sizeBytes !== new TextEncoder().encode(serialized).byteLength ||
+            marker.payloadRef.sha256 !== await sha256Hex(serialized)
+          ) {
             throw unavailable();
           }
-          canonicalSnapshotSeen = true;
-          if (snapshot.phase === "terminal") terminalSnapshot = snapshot;
+          const current = captures[snapshot.phase];
+          if (current && (
+            JSON.stringify(current.snapshot) !== JSON.stringify(snapshot) ||
+            JSON.stringify(current.artifact) !== JSON.stringify(marker)
+          )) throw unavailable();
+          captures[snapshot.phase] = { snapshot, artifact: marker };
         }
       }
       if (event.type === "turn.diff_updated") {
-        if (selected?.expectsRef && !selected.artifact) throw unavailable();
+        if (selected?.captures && !selected.artifact) throw unavailable();
         const diff = TurnDiffPayloadSchema.parse(event.payload.diff);
-        if (diff.turnId !== turnId ||
-            (canonicalSnapshotSeen && JSON.stringify(terminalSnapshot) !== JSON.stringify(diff.terminalSnapshot))) {
-          throw unavailable();
+        if (diff.turnId !== turnId) throw unavailable();
+        const { start, terminal } = captures;
+        if (start || terminal) {
+          if (!start || !terminal ||
+              JSON.stringify(start.snapshot) !== JSON.stringify(diff.startSnapshot) ||
+              JSON.stringify(terminal.snapshot) !== JSON.stringify(diff.terminalSnapshot)) throw unavailable();
+          selected = { diff, captures: { start, terminal } };
+        } else {
+          selected = { diff };
         }
-        selected = { diff, expectsRef: canonicalSnapshotSeen };
       }
       if (event.type === "artifact.created") {
         const artifact = record(event.payload.artifact);
@@ -151,7 +181,7 @@ export async function readLatestTurnDiff(
           record(artifact.metadata)?.role === "turn_diff" ||
           (event.itemId === undefined && (artifact.kind === "diff" || (!scope && "payloadRef" in artifact)))
         )) {
-          if (!scope || !diffId || !selected || selected.artifact || event.itemId !== undefined) throw unavailable();
+          if (!scope || !diffId || !selected?.captures || selected.artifact || event.itemId !== undefined) throw unavailable();
           selected.artifact = validateArtifact(artifact, scope, diffId, "turn_diff");
         }
       }
@@ -192,18 +222,47 @@ async function readArtifact(
   scope: AuthorizedScope,
   frozen: TurnDiffPayload,
   artifact: ArtifactMetadata,
+  captures: CapturedSnapshots,
 ): Promise<TurnDiffPayload> {
+  const bucket = env.EDIT_ARTIFACTS;
+  if (!bucket) throw unavailable();
+  const original = await withBrainPersistenceRepository(
+    env,
+    env.AUTH_TASK_WORKSPACE_REPOSITORY,
+    (client) => new PostgresTaskWorkspaceRepository(client),
+    async (repository) => {
+      const checkout = await repository.getByRunAttemptId(scope.runAttemptId);
+      if (!checkout || checkout.workspaceId !== scope.workspaceId || checkout.threadId !== scope.threadId ||
+          checkout.turnId !== scope.turnId || checkout.runAttemptId !== scope.runAttemptId) throw unavailable();
+      const snapshot = await repository.getBySnapshotId(checkout.snapshotId);
+      if (!snapshot || snapshot.snapshotId !== checkout.snapshotId || snapshot.workspaceId !== checkout.workspaceId ||
+          snapshot.authorizedTreeId !== checkout.startTreeId || snapshot.repository.provider !== "github" ||
+          snapshot.provenance.kind !== "authorized_repository" || snapshot.provenance.authorizedByUserId !== scope.userId)
+        throw unavailable();
+      return checkout;
+    },
+  );
+
+  const [startObject, terminalObject] = await Promise.all([
+    bucket.head(runtimeTurnArtifactKey(captures.start.artifact.artifactId)),
+    bucket.head(runtimeTurnArtifactKey(captures.terminal.artifact.artifactId)),
+  ]);
+  const checkoutGeneration = startObject?.customMetadata?.checkoutGeneration;
+  const scopeSha256 = startObject?.customMetadata?.scopeSha256;
+  // A historical artifact can remain readable after a legacy lease replacement.
+  // Matching this recorded binding grants no authority to borrow the newer lease.
+  if (!checkoutGeneration || !/^(0|[1-9][0-9]*)$/u.test(checkoutGeneration) ||
+      !Number.isSafeInteger(Number(checkoutGeneration)) || Number(checkoutGeneration) > original.generation ||
+      !scopeSha256 || !ContentDigestSchema.safeParse(scopeSha256).success) throw unavailable();
+  const metadata = { ...scope, checkoutId: original.checkoutId, checkoutGeneration, scopeSha256 };
+  if (!matchesArtifactObject(startObject, captures.start.artifact, "snapshot_start", metadata) ||
+      !matchesArtifactObject(terminalObject, captures.terminal.artifact, "snapshot_terminal", metadata)) throw unavailable();
+
   const ref = artifact.payloadRef;
   const key = runtimeTurnArtifactKey(artifact.artifactId);
-  const object = await env.EDIT_ARTIFACTS?.get(key);
+  const object = await bucket.get(key);
   if (!object) throw unavailable();
-
-  const metadata = { ...scope, artifactId: artifact.artifactId, role: "turn_diff", sha256: ref.sha256 };
-  if (
-    object.key !== key || object.size !== ref.sizeBytes ||
-    object.httpMetadata?.contentType !== ref.contentType ||
-    Object.entries(metadata).some(([name, value]) => object.customMetadata?.[name] !== value)
-  ) {
+  if (!matchesArtifactObject(object, artifact, "turn_diff", metadata)) {
     await object.body.cancel();
     throw unavailable();
   }
@@ -241,6 +300,19 @@ async function readArtifact(
     diff.startSnapshot.snapshotKey !== scope.turnId || diff.terminalSnapshot.snapshotKey !== scope.turnId
   ) throw unavailable();
   return diff;
+}
+
+function matchesArtifactObject(
+  object: R2Object | null,
+  artifact: ArtifactMetadata,
+  role: ArtifactRole,
+  checkoutMetadata: Record<string, string | null>,
+): boolean {
+  const ref = artifact.payloadRef;
+  const metadata = { ...checkoutMetadata, artifactId: artifact.artifactId, role, sha256: ref.sha256 };
+  return !!object && object.key === ref.objectKey && object.size === ref.sizeBytes &&
+    object.httpMetadata?.contentType === ref.contentType &&
+    Object.entries(metadata).every(([name, value]) => object.customMetadata?.[name] === value);
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
