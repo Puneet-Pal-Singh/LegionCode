@@ -21,6 +21,7 @@
     "@legioncode/execution-engine": "workspace:*",
     "@legioncode/client-ui": "workspace:*",
     "@legioncode/sdk": "workspace:*",
+    "@pierre/diffs": "1.7.3",
     "@pierre/trees": "1.1.1",
     "@repo/platform-protocol": "workspace:*",
     "@repo/shared-types": "workspace:*",
