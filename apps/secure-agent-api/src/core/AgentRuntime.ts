@@ -53,7 +53,8 @@ import {
 } from "../ports/SandboxExecutionLease";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import { OwnedNativeCommandSession, hasUnsettledNativeCommand, nativeClosureEvidence, nativeCommandScope, sameExecutionLease, type NativeSessionFields } from "./OwnedNativeCommandSession";
-import type { OwnedNativeSandboxPort } from "../toolbox/contracts/OwnedSandboxCommand";
+import { readNativeContainerDeploymentEvidence, type NativeContainerDeploymentEvidence } from "./NativeContainerDeploymentReader";
+import type { NativeBootstrapObservation, OwnedNativeSandboxPort } from "../toolbox/contracts/OwnedSandboxCommand";
 import { assertExecutionDomainAdmission, isRetiredExecutionSession, retiredExecutionBinding, validExecutionDomain, hasExecutionDomain,
   type ExecutionDomainSessionFields, type RetiredExecutionSessionRecord } from "./ExecutionSessionDomain";
 import { parseNativeCommandClosure } from "@repo/shared-types/native-command-closure";
@@ -62,6 +63,15 @@ import { executionDomainDigest, sameExecutionDomain, snapshotExecutionDomain, ty
 import { NativeBoundaryQualificationOwner } from "../qualification/NativeBoundaryQualificationOwner";
 import { isQualificationEnvironment, type QualificationAuthorization } from "../qualification/NativeBoundaryQualificationAuth";
 import { isQualificationRecord, type QualificationRecord, type QualificationCommand, type ResourceSetupBinding, type QualificationRawAction } from "../qualification/contracts";
+
+function matchesNativeDeployment(
+  original: NativeContainerDeploymentEvidence | undefined,
+  current: NativeContainerDeploymentEvidence,
+): boolean {
+  if (!original) return false;
+  const fields = Object.keys(current) as Array<keyof NativeContainerDeploymentEvidence>;
+  return fields.every((field) => field === "issuedAt" || field === "expiresAt" || original[field] === current[field]);
+}
 
 interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessionFields {
   nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
@@ -305,8 +315,7 @@ export class AgentRuntime extends DurableObject<Env> {
 
   async bootstrapNativeCheckout(sessionId: string, lease: SandboxExecutionLease, gitToken?: string) {
     this.assertProductPlane();
-    // Validate protected server configuration before any composition, physical
-    // bootstrap or Git effect. This reader supplies observations, never Ready.
+    const deployment = await readNativeContainerDeploymentEvidence(this.env);
     const placementReader = new NativeContainerPlacementReader(this.env);
     const runtime = await this.ctx.blockConcurrencyWhile(async () => {
       const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
@@ -326,20 +335,22 @@ export class AgentRuntime extends DurableObject<Env> {
       // provider credential or arbitrary environment enters the bootstrap port.
       const git = runtime.plugins.get("git");
       if (!(git instanceof GitPlugin)) throw new Error("NATIVE_BOOTSTRAP_GIT_OWNER_REQUIRED");
-      const receipt = await original.materializeCheckout(git.nativeBootstrapAuthEnvironment(gitToken));
+      const receipt = await original.materializeCheckout(git.nativeBootstrapAuthEnvironment(gitToken), deployment);
       const settlement = original.bootstrapTransportSettlement();
       if (!settlement || settlement.receipt !== receipt) throw new Error("NATIVE_BOOTSTRAP_TRANSPORT_UNKNOWN");
       await original.produceNativeRuntimeObservation();
       await original.observeNativeContainerPlacement(placementReader);
-      await original.drainOriginalOperations();
-      if (!await original.awaitClosure()) throw new Error("NATIVE_RUNTIME_CLOSURE_UNKNOWN");
-      // inspect().image is only a provider START reference. The actual resource,
-      // namespace and closure observations above cannot manufacture its missing
-      // deployment/source association. Keep Ready blocked until that real owner
-      // supplies verifiable evidence; never promote expected pins or labels.
-      throw new Error("NATIVE_RUNTIME_DEPLOYMENT_BINDING_UNAVAILABLE");
-    } catch (error) {
-      if (error instanceof Error && error.message === "NATIVE_RUNTIME_DEPLOYMENT_BINDING_UNAVAILABLE") throw error;
+      const currentDeployment = await readNativeContainerDeploymentEvidence(this.env);
+      if (!matchesNativeDeployment(deployment, currentDeployment)) throw new Error("NATIVE_DEPLOYMENT_RECEIPT_UNAVAILABLE");
+      const ready = await original.qualifyNativeRuntime(deployment);
+      if (this.nativeCommands.get(key) !== original) throw new Error("NATIVE_BOOTSTRAP_ORIGINAL_UNKNOWN");
+      this.nativeCommands.delete(key);
+      return ready.bootstrap;
+    } catch {
+      try {
+        if (await original.stop() && await original.awaitClosure() && this.nativeCommands.get(key) === original)
+          this.nativeCommands.delete(key);
+      } catch { /* Preserve custody for recovery when closure cannot be confirmed. */ }
       throw new Error("NATIVE_BOOTSTRAP_ORIGINAL_UNKNOWN");
     }
   }
@@ -354,7 +365,8 @@ export class AgentRuntime extends DurableObject<Env> {
       return true;
     });
   }
-  async continueNativeBootstrap(value: unknown, sandboxObjectId: string, intentValue: unknown, readOnly = false): Promise<{ expiresAt: number } | null> {
+  async continueNativeBootstrap(value: unknown, sandboxObjectId: string, intentValue: unknown, readOnly: NativeBootstrapObservation = false): Promise<{ expiresAt: number } | null> {
+    if (readOnly !== false && readOnly !== true && readOnly !== "candidate") return null;
     return this.ctx.blockConcurrencyWhile(async () => {
       const binding = NativeCommandBindingSchema.parse(value);
       const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(binding.sessionId));
@@ -707,13 +719,20 @@ export class AgentRuntime extends DurableObject<Env> {
       throw new Error("NATIVE_ARTIFACT_GIT_AUTHORIZATION_REQUIRED");
   }
 
-  private async nativeBootstrapMatches(row: RuntimeSessionRecord, binding: Parameters<typeof sameNativeBinding>[0], sandboxObjectId: string, intentValue: unknown, readOnly = false) {
+  private async nativeBootstrapMatches(row: RuntimeSessionRecord, binding: Parameters<typeof sameNativeBinding>[0], sandboxObjectId: string, intentValue: unknown, readOnly: NativeBootstrapObservation = false) {
     const intent = NativeCheckoutBootstrapIntentSchema.parse(intentValue);
     if ((await validExecutionDomain(row))?.domain !== "legioncode_native") return false;
     const fresh = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(binding.sessionId));
     if (!fresh || JSON.stringify(fresh) !== JSON.stringify(row)) return false;
-    const continuation = readOnly
-      ? row.nativeCheckout?.phase === "materialized" && !!row.nativeCheckout.runtime &&
+    const continuation = readOnly === "candidate"
+      ? this.hasActiveNativeBootstrap(row.lease) && row.nativeCheckout?.phase === "materialized" && !row.nativeCheckout.runtime &&
+        row.nativeCheckout.runtimeQualificationNonce === binding.nonce &&
+        !!row.nativeCheckout.placementObservation && !!row.nativeCheckout.runtimeObservation &&
+        row.nativeCommand?.phase === "settled" && row.nativeCommand.originalTransportSettled === true &&
+        sameNativeBinding(row.nativeCommand.binding, binding) &&
+        sameNativeBinding(row.nativeCheckout.runtimeObservation.evidence.commandBinding, binding)
+      : readOnly === true
+      ? !this.hasActiveNativeBootstrap(row.lease) && row.nativeCheckout?.phase === "materialized" && !!row.nativeCheckout.runtime &&
         sameNativeBinding(row.nativeCheckout.runtime.commandBinding, binding)
       : !!row.nativeCommand && sameNativeBinding(row.nativeCommand.binding, binding) &&
         (row.nativeCheckout?.phase === "dispatching" || (row.nativeCheckout?.phase === "materialized" && !row.nativeCheckout.runtime &&
@@ -740,13 +759,19 @@ export class AgentRuntime extends DurableObject<Env> {
   private async observeNativeCheckoutOriginal(sessionId: string, lease: SandboxExecutionLease, readGit?: true) {
     this.assertProductPlane();
     const row = await this.getExecutionSession(sessionId);
-    if (!row || !sameExecutionLease(row.lease, lease) || row.cleanupInProgress ||
+    if (!row || !sameExecutionLease(row.lease, lease) || row.cleanupInProgress || this.hasActiveNativeBootstrap(lease) ||
       row.nativeCheckout?.phase !== "materialized" || hasUnsettledNativeCommand(row) || row.expiresAt <= Date.now() ||
       row.lease.expiresAt <= Date.now() || (await validExecutionDomain(row))?.domain !== "legioncode_native") throw new Error("NATIVE_BOOTSTRAP_UNAVAILABLE");
     // Ready requires actual same-session image/resource/namespace evidence;
     // materialization or expected deployment pins alone cannot satisfy it.
     const evidence = parseNativeCheckoutReadyEvidence({ bootstrap: row.nativeCheckout.receipt,
       artifact: row.nativeCheckout.artifact, runtime: row.nativeCheckout.runtime });
+    if (row.nativeCommand?.stopRequested && sameNativeBinding(row.nativeCommand.binding, evidence.runtime.commandBinding))
+      throw new Error("NATIVE_RUNTIME_ORIGINAL_UNAVAILABLE");
+    const deployment = await readNativeContainerDeploymentEvidence(this.env);
+    if (!matchesNativeDeployment(row.nativeCheckout.deploymentEvidence, deployment) ||
+      evidence.runtime.imageDigest !== deployment.imageDigest || evidence.runtime.helperSha256 !== deployment.helperSha256 ||
+      evidence.runtime.policySha256 !== deployment.policySha256) throw new Error("NATIVE_DEPLOYMENT_RECEIPT_UNAVAILABLE");
     const binding = evidence.bootstrap.observation.binding;
     if (JSON.stringify(snapshotNativeSandboxPhysicalBinding(row.nativeSandboxBinding)) !== JSON.stringify(evidence.bootstrap.physicalBinding))
       throw new Error("NATIVE_SANDBOX_ORIGINAL_BINDING_UNAVAILABLE");
@@ -794,7 +819,7 @@ export class AgentRuntime extends DurableObject<Env> {
     // Artifact/physical I/O is not a lasting Ready grant. Recheck the same row
     // after it, with no lifecycle mutation or restart on this read-only path.
     const fresh = await this.getExecutionSession(sessionId);
-    if (!fresh || JSON.stringify(fresh) !== JSON.stringify(row) || fresh.cleanupInProgress ||
+    if (!fresh || JSON.stringify(fresh) !== JSON.stringify(row) || fresh.cleanupInProgress || this.hasActiveNativeBootstrap(lease) || deployment.expiresAt <= Date.now() ||
       fresh.expiresAt <= Date.now() || fresh.lease.expiresAt <= Date.now()) throw new Error("NATIVE_RUNTIME_ORIGINAL_UNAVAILABLE");
     return { evidence, gitIdentity };
   }
@@ -818,11 +843,20 @@ export class AgentRuntime extends DurableObject<Env> {
         },
       };
     }
-    let nativeDomain = false;
-    const runtime = await this.ctx.blockConcurrencyWhile(async () => {
-      const persisted = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(
-        this.getExecutionSessionKey(sessionId),
-      );
+    const key = this.getExecutionSessionKey(sessionId);
+    const before = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+    let qualifiedRow: string | undefined;
+    if (before && !isQualificationRecord(before) && !isRetiredExecutionSession(before) &&
+      before.executionDomain?.domain === "legioncode_native" && !input.borrowedLease && this.matchesLease(before.lease, input.lease)) {
+      // The original Sandbox observation calls back into this actor. Verify it
+      // before taking the storage lock, then compare the exact row under lock.
+      try {
+        await this.getNativeCheckoutReadyEvidence(sessionId, input.lease);
+        qualifiedRow = JSON.stringify(before);
+      } catch { /* A missing current proof leaves this lease unavailable. */ }
+    }
+    const execution = await this.ctx.blockConcurrencyWhile(async () => {
+      const persisted = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
       if (
         !persisted ||
         isQualificationRecord(persisted) ||
@@ -835,21 +869,12 @@ export class AgentRuntime extends DurableObject<Env> {
       ) {
         return null;
       }
-      // Keep the actual runtime fail-closed independently of the HTTP adapter.
-      // Readonly Ready evidence cannot activate an incomplete qualified owner.
-      if (hasExecutionDomain(persisted)) return null;
-      const domain = await validExecutionDomain(persisted);
-      nativeDomain = domain?.domain === "legioncode_native";
-      if (nativeDomain) {
-        try { await this.getNativeCheckoutReadyEvidence(sessionId, input.lease); }
-        catch { return null; }
-      }
-      return await this.ensureWorkspaceRuntime(
-        input.lease,
-        !input.borrowedLease,
-      );
+      const nativeDomain = hasExecutionDomain(persisted);
+      if (nativeDomain && qualifiedRow !== JSON.stringify(persisted)) return null;
+      const runtime = await this.ensureWorkspaceRuntime(input.lease, !input.borrowedLease);
+      return { runtime, nativeDomain };
     });
-    if (!runtime) {
+    if (!execution) {
       return {
         taskId: input.taskId,
         leaseId: input.lease.leaseId,
@@ -862,6 +887,7 @@ export class AgentRuntime extends DurableObject<Env> {
         },
       };
     }
+    const { runtime, nativeDomain } = execution;
     const commandKey = `${input.lease.leaseId}:${input.taskId}`;
     if (nativeDomain && !input.borrowedLease && this.nativeCommands.has(commandKey)) {
       throw new Error("Native command execution already has an owner");
@@ -1380,7 +1406,12 @@ export class AgentRuntime extends DurableObject<Env> {
 
   private hasPositiveNativeClosure(session: RuntimeSessionRecord): boolean {
     const taskId = session.nativeCommand?.binding.taskId;
-    return !!taskId && nativeClosureEvidence(session.lease.owner, session.lease, taskId, session)?.state === "settled";
+    return !this.hasActiveNativeBootstrap(session.lease) && !hasUnsettledNativeCommand(session) && !!taskId &&
+      nativeClosureEvidence(session.lease.owner, session.lease, taskId, session)?.state === "settled";
+  }
+
+  private hasActiveNativeBootstrap(lease: SandboxExecutionLease): boolean {
+    return this.nativeCommands.has(`${lease.leaseId}:bootstrap-${lease.owner}`);
   }
 
   private async retireExecutionSessionRecord(sessionId: string, session: RuntimeSessionRecord): Promise<void> {

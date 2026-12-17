@@ -1,4 +1,5 @@
 import type { NativeContainerPlacementReader, NativeContainerPlacementObservation } from "./NativeContainerPlacementReader";
+import type { NativeContainerDeploymentEvidence } from "./NativeContainerDeploymentReader";
 import { snapshotNativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeCheckoutBootstrapIntentSchema, NativeCheckoutBootstrapReceiptSchema, freezeBootstrap,
   NativeRuntimeObservationSchema, NativeArtifactGitPreRefClosureSchema, NativeArtifactGitReceiptSchema, parseNativeCheckoutReadyEvidence, parseNativeCheckoutGitIdentity,
@@ -41,6 +42,8 @@ export interface NativeCheckoutState {
   receipt?: NativeCheckoutBootstrapReceipt;
   artifact?: { id: string; sha256: string; size: number };
   runtime?: NativeCheckoutReadyEvidence["runtime"];
+  deploymentEvidence?: NativeContainerDeploymentEvidence;
+  runtimeQualificationNonce?: string;
   runtimePreparation?: NativeRuntimePreparation;
   runtimeCommandReceipt?: NativeCommandReceipt;
   runtimeObservation?: { evidence: NativeRuntimeObservation; artifact: { id: string; sha256: string } };
@@ -74,12 +77,18 @@ export interface NativeBootstrapTransportSettlement {
   readonly artifact: Readonly<{ id: string; sha256: string; size: number }>;
 }
 const prefix = "execution:session:";
+const runtimePayload = ["/usr/local/libexec/legioncode-command-supervisor", "--native-runtime-payload"] as const;
+const maxRuntimeProofBytes = 128 * 1024;
 
 /** Same persisted execution session and physical writer; no parallel lifecycle. */
 export class OwnedNativeCommandSession implements NativeCommandCapability {
   private original: Promise<unknown> | undefined;
   private readonly operations = new Set<Promise<unknown>>();
   private stopped = false;
+  private stopRequested = false;
+  private materializedDeployment?: NativeContainerDeploymentEvidence;
+  private readySettlement?: Promise<NativeCheckoutReadyEvidence>;
+  private qualificationTransportUnconfirmed = false;
   private settledBootstrap?: NativeBootstrapTransportSettlement;
   // Evidence belongs to this retained original task, never to whichever task
   // later occupies the session's current command slot. Keep its immutable R2
@@ -96,8 +105,10 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
 
   /** One-shot materialization of the plan admitted by the original session API.
    * The Git credential owner supplies only its private canonical Git environment. */
-  materializeCheckout(authEnvironment?: Readonly<Record<string, string>>) {
+  materializeCheckout(authEnvironment?: Readonly<Record<string, string>>, deployment?: NativeContainerDeploymentEvidence) {
+    const claim = deployment && Object.freeze({ ...deployment });
     return this.track(async () => {
+      if (!claim || !isCurrentDeployment(claim, Date.now())) throw unavailable();
       const session = await this.read();
       const checkout = session.nativeCheckout;
       const materialize = this.input.sandbox.materializeNativeCheckout;
@@ -111,8 +122,14 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
         return { ...current, nativeCheckout: { intent, phase: "dispatching" } };
       });
       try {
-        if (this.stopped || (await this.read()).nativeCommand?.stopRequested) throw unavailable();
-        const original = materialize.call(this.input.sandbox, { binding: command.binding, physicalBinding: snapshotNativeSandboxPhysicalBinding(session.nativeSandboxBinding), intent, authEnvironment, physicalOwnerId: this.input.state.id.toString() });
+        const current = await this.read();
+        if (this.stopped || current.nativeCommand?.stopRequested || !isCurrentDeployment(claim, Date.now())) throw unavailable();
+        const original = materialize.call(this.input.sandbox, {
+          binding: command.binding, physicalBinding: snapshotNativeSandboxPhysicalBinding(session.nativeSandboxBinding),
+          intent, authEnvironment, physicalOwnerId: this.input.state.id.toString(),
+          expectedImageReference: claim.imageReference, expectedHelperSha256: claim.helperSha256,
+          expectedWorkerVersionId: claim.workerVersionId, expectedDeploymentExpiresAt: claim.expiresAt,
+        });
         this.original = original;
         const completed = await original;
         if (this.stopped || (await this.read()).nativeCommand?.stopRequested) throw unavailable();
@@ -121,6 +138,8 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
         const runtimePreparation = NativeRuntimePreparationSchema.parse(completed.runtimePreparation);
         if (JSON.stringify(receipt.physicalBinding) !== JSON.stringify(session.nativeSandboxBinding) ||
           JSON.stringify(runtimePreparation.physicalBinding) !== JSON.stringify(session.nativeSandboxBinding) ||
+          runtimePreparation.imageReference !== claim.imageReference || runtimePreparation.imageDigest !== claim.imageDigest ||
+          runtimePreparation.observation.helperSha256 !== claim.helperSha256 || receipt.observation.helperSha256 !== claim.helperSha256 ||
           !sameNativeBinding(receipt.observation.binding, command.binding) || JSON.stringify(receipt.intent) !== JSON.stringify(intent) ||
           workspace.root.device !== receipt.observation.root.device || workspace.root.inode !== receipt.observation.root.inode ||
           workspace.sandboxBootId !== receipt.observation.sandboxBootId || workspace.metadata.identity !== receipt.metadataIdentity) throw unavailable();
@@ -130,16 +149,19 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
         if (!stored || stored.byteLength !== bytes.byteLength || await digest(stored) !== sha256) throw unavailable();
         const artifact = { id: uploaded.id, sha256, size: bytes.byteLength };
         await this.update(command.binding.nonce, current => {
+          const now = Date.now();
           // Recheck after artifact I/O, inside the same serialized write that
           // publishes materialization. Never overwrite a concurrent Stop fence.
           if (this.stopped || current.cleanupInProgress || current.nativeCommand?.stopRequested ||
             current.nativeCommand?.phase !== "dispatching" || current.nativeCheckout?.phase !== "dispatching" ||
             JSON.stringify(current.nativeCheckout.intent) !== JSON.stringify(intent) ||
-            current.expiresAt === undefined || current.expiresAt <= Date.now() || current.lease.expiresAt <= Date.now()) throw unavailable();
+            !isCurrentDeployment(claim, now) || current.expiresAt === undefined ||
+            current.expiresAt <= now || current.lease.expiresAt <= now) throw unavailable();
           return { ...current, nativeWorkspace: workspace,
             nativeCheckout: { ...current.nativeCheckout, phase: "materialized", receipt, artifact, runtimePreparation },
             nativeCommand: { ...current.nativeCommand, phase: "settled", originalTransportSettled: true } };
         });
+        this.materializedDeployment = claim;
         this.settledBootstrap = freezeBootstrap({ kind: "bootstrap_transport", receipt, artifact });
         this.original = undefined;
         return receipt;
@@ -179,22 +201,18 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     return this.track(async () => {
       const before = await this.read();
       const checkout = before.nativeCheckout;
-      if (!checkout?.receipt || !checkout.artifact || checkout.phase !== "materialized" || checkout.runtime || checkout.runtimeObservation) throw unavailable();
+      const deployment = this.materializedDeployment;
+      if (!checkout?.receipt || !checkout.artifact || checkout.phase !== "materialized" || checkout.runtime || checkout.runtimeObservation ||
+        !deployment || before.expiresAt === undefined) throw unavailable();
       const preparation = NativeRuntimePreparationSchema.parse(checkout.runtimePreparation);
       if (!sameNativeBinding(preparation.observation.binding.native, checkout.receipt.observation.binding) ||
         preparation.observation.sandboxBootId !== checkout.receipt.observation.sandboxBootId ||
         preparation.observation.helperSha256 !== checkout.receipt.observation.helperSha256) throw unavailable();
-      const result = await this.executeOwned({ argv: ["/usr/local/libexec/legioncode-command-supervisor", "--native-runtime-payload"], timeoutMs: 30_000 });
+      const timeoutMs = Math.min(deployment.expiresAt, before.expiresAt, before.lease.expiresAt) - Date.now();
+      if (timeoutMs < 100) throw unavailable();
+      const result = await this.executeOwned({ argv: [...runtimePayload], timeoutMs: Math.min(30_000, timeoutMs) });
       if (result.exitCode !== 0 || result.stderr !== "") throw unavailable();
-      const policy = z.object({ policy: z.object({ profile: z.literal("linux-pid-namespace-cgroup-v2-512m-v1"), uid: z.literal(1), gid: z.literal(1),
-        observed: z.object({ CapInh: z.literal("0000000000000000"), CapPrm: z.literal("0000000000000000"), CapEff: z.literal("0000000000000000"),
-          CapBnd: z.literal("0000000000000000"), CapAmb: z.literal("0000000000000000"), NoNewPrivs: z.literal("1"), Seccomp: z.literal("2") }).strict() }).strict(),
-        policySha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(JSON.parse(result.stdout));
-      // Go's struct field order and sorted map keys are part of this measured
-      // policy wire representation, not an expected qualification pin.
-      const policyBytes = new TextEncoder().encode(JSON.stringify({ ...policy.policy,
-        observed: Object.fromEntries(Object.entries(policy.policy.observed).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) }));
-      if (await digest(policyBytes) !== policy.policySha256) throw unavailable();
+      const observedPolicySha256 = await readObservedPolicySha(result.stdout);
       const current = await this.read();
       const command = current.nativeCommand;
       if (!this.settledOriginal || command?.phase !== "settled" || !command.identity || !command.receiptArtifact) throw unavailable();
@@ -213,7 +231,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
       const resourceArtifact = await uploadVerified(preparation);
       const identity = command.identity, binding = checkout.receipt.observation.binding;
       const proof = { physicalBinding: preparation.physicalBinding, providerImageReference: preparation.imageReference, providerImageDigestReference: preparation.imageDigest, helperSha256: preparation.observation.helperSha256,
-        observedPolicySha256: policy.policySha256, sandboxObjectId: preparation.sandboxObjectId,
+        observedPolicySha256, sandboxObjectId: preparation.sandboxObjectId,
         binding, commandBinding: command.binding, resourceArtifactId: resourceArtifact.id, resourceSha256: resourceArtifact.sha256,
         commandArtifactId: command.receiptArtifact.id, commandSha256: command.receiptArtifact.sha256,
         sandboxBootId: identity.bootId, kernelRelease: checkout.receipt.observation.kernelRelease,
@@ -284,6 +302,120 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
       });
       return observation;
     }, "observation");
+  }
+
+  qualifyNativeRuntime(deployment: NativeContainerDeploymentEvidence): Promise<NativeCheckoutReadyEvidence> {
+    if (this.readySettlement) return Promise.reject(unavailable());
+    const settlement = this.qualifyNativeRuntimeOriginal(deployment);
+    this.readySettlement = settlement;
+    const settled = () => { if (this.readySettlement === settlement) this.readySettlement = undefined; };
+    void settlement.then(settled, settled);
+    return settlement;
+  }
+
+  private async qualifyNativeRuntimeOriginal(deployment: NativeContainerDeploymentEvidence): Promise<NativeCheckoutReadyEvidence> {
+    const claim = this.materializedDeployment;
+    if (!claim || JSON.stringify(deployment) !== JSON.stringify(claim)) throw unavailable();
+    const { evidence, assertUnchanged } = await this.track(async () => {
+      const before = await this.read();
+      const checkout = before.nativeCheckout;
+      const command = before.nativeCommand;
+      const original = this.settledOriginal;
+      const verifyCandidate = this.input.sandbox.verifyNativeRuntimeCandidate;
+      if (!checkout?.receipt || !checkout.artifact || checkout.phase !== "materialized" || checkout.runtime || checkout.deploymentEvidence ||
+        checkout.runtimeQualificationNonce !== undefined ||
+        !checkout.runtimeObservation || !checkout.placementObservation || !checkout.runtimeCommandReceipt ||
+        !command?.identity || !command.receiptArtifact || !original || !verifyCandidate ||
+        JSON.stringify(command.request?.argv) !== JSON.stringify(runtimePayload)) throw unavailable();
+      const { receipt: bootstrap, artifact, runtimeObservation, placementObservation } = checkout;
+      const closure = nativeClosureEvidence(this.input.sessionId, this.input.lease, this.input.taskId, before);
+      if (closure?.state !== "settled" || JSON.stringify(closure) !== JSON.stringify(original.closure) ||
+        JSON.stringify(command.receiptArtifact) !== JSON.stringify(original.artifact)) throw unavailable();
+
+      let originalRow = JSON.stringify(before);
+      const assertUnchanged = (row: Session) => {
+        if (this.materializedDeployment !== claim || this.settledOriginal !== original ||
+          JSON.stringify(row) !== originalRow) throw unavailable();
+        this.assertReadyLifetime(row, claim);
+      };
+      // Persist the exact original obligation before any qualifying I/O. A
+      // restarted owner cannot infer that the candidate observation closed.
+      await this.update(command.binding.nonce, row => {
+        assertUnchanged(row);
+        const marked = { ...row, nativeCheckout: { ...checkout, runtimeQualificationNonce: command.binding.nonce } };
+        originalRow = JSON.stringify(marked);
+        this.qualificationTransportUnconfirmed = true;
+        return marked;
+      });
+      assertUnchanged(await this.read());
+      const preparation = NativeRuntimePreparationSchema.parse(checkout.runtimePreparation);
+      const physical = snapshotNativeSandboxPhysicalBinding(before.nativeSandboxBinding);
+      const placement = placementObservation.observation;
+      const guest = NativeRuntimeObservationSchema.parse(await this.readVerifiedRuntimeArtifact(runtimeObservation.artifact));
+      const { providerImageReference, providerImageDigestReference, observedPolicySha256, sandboxObjectId, ...guestProof } = guest;
+      const { binding, commandBinding, sandboxBootId, helperSha256 } = guestProof;
+      if (JSON.stringify(guest) !== JSON.stringify(NativeRuntimeObservationSchema.parse(runtimeObservation.evidence)) ||
+        JSON.stringify(guest.physicalBinding) !== JSON.stringify(physical) ||
+        JSON.stringify(preparation.physicalBinding) !== JSON.stringify(physical) ||
+        !sameNativeBinding(binding, bootstrap.observation.binding) ||
+        !sameNativeBinding(binding, preparation.observation.binding.native) || !sameNativeBinding(commandBinding, command.binding) ||
+        sandboxObjectId !== physical.sandboxObjectId || preparation.sandboxObjectId !== sandboxObjectId ||
+        sandboxBootId !== closure.sandboxBootId || sandboxBootId !== preparation.observation.sandboxBootId ||
+        helperSha256 !== claim.helperSha256 || helperSha256 !== preparation.observation.helperSha256 ||
+        providerImageReference !== claim.imageReference || preparation.imageReference !== claim.imageReference ||
+        providerImageDigestReference !== claim.imageDigest || preparation.imageDigest !== claim.imageDigest ||
+        observedPolicySha256 !== claim.policySha256 || placement.accountId !== claim.accountId ||
+        placement.applicationId !== claim.applicationId || placement.actorId !== sandboxObjectId ||
+        placement.status.state !== "running" || placement.imageReference !== claim.imageReference ||
+        placement.requestedAt < claim.issuedAt || placement.completedAt < placement.requestedAt ||
+        placement.completedAt > Date.now()) throw unavailable();
+
+      const receipt = NativeCommandReceiptSchema.parse(await this.readVerifiedRuntimeArtifact(original.artifact));
+      if (JSON.stringify(receipt) !== JSON.stringify(NativeCommandReceiptSchema.parse(checkout.runtimeCommandReceipt)) ||
+        !sameNativeBinding(receipt.binding, commandBinding) || !receipt.identity || !sameNativeIdentity(receipt.identity, command.identity) ||
+        receipt.state !== "closed" || !receipt.gateClosed || !receipt.admission || receipt.outputLimited || receipt.exitCode !== 0 ||
+        decodeOutput(receipt.stderr) !== "" || guest.commandArtifactId !== original.artifact.id ||
+        guest.commandSha256 !== original.artifact.sha256 || await readObservedPolicySha(decodeOutput(receipt.stdout)) !== observedPolicySha256)
+        throw unavailable();
+      const identity = receipt.identity;
+      if (!sameNativeIdentity(identity, { bootId: sandboxBootId, root: guest.root, metadataIdentity: guest.metadataIdentity,
+        namespaceDevice: guest.namespace.device, namespaceInode: guest.namespace.inode, initHostPid: guest.namespace.initHostPid,
+        cgroup: guest.cgroup, limits: guest.limits })) throw unavailable();
+
+      const runtimeProof = { ...guestProof, imageDigest: claim.imageDigest, policySha256: observedPolicySha256 };
+      const bytes = new TextEncoder().encode(JSON.stringify(runtimeProof));
+      if (bytes.byteLength > maxRuntimeProofBytes) throw unavailable();
+      const sha256 = await digest(bytes);
+      assertUnchanged(await this.read());
+      const uploaded = await this.input.artifacts.upload({ sessionId: this.input.sessionId, contentType: "application/json", data: bytes });
+      if (uploaded.sessionId !== this.input.sessionId || uploaded.size !== bytes.byteLength) throw unavailable();
+      await this.readVerifiedRuntimeArtifact({ id: uploaded.id, sha256, size: bytes.byteLength });
+      const evidence = parseNativeCheckoutReadyEvidence({ bootstrap, artifact,
+        runtime: { ...runtimeProof, receiptArtifactId: uploaded.id, receiptSha256: sha256 } });
+      assertUnchanged(await this.read());
+      await verifyCandidate.call(this.input.sandbox, commandBinding, preparation);
+      this.qualificationTransportUnconfirmed = false;
+      assertUnchanged(await this.read());
+      return { evidence, assertUnchanged };
+    }, "observation");
+
+    await this.drainOriginalOperations();
+    if (!await this.awaitClosure()) throw unavailable();
+    let readyRow: string | undefined;
+    await this.update(evidence.runtime.commandBinding.nonce, row => {
+      assertUnchanged(row);
+      if (!row.nativeCheckout) throw unavailable();
+      const nativeCheckout = { ...row.nativeCheckout, runtime: evidence.runtime, deploymentEvidence: claim };
+      delete nativeCheckout.runtimeQualificationNonce;
+      const next = { ...row, nativeCheckout };
+      readyRow = JSON.stringify(next);
+      return next;
+    });
+    const current = await this.read();
+    this.assertReadyLifetime(current, claim);
+    if (JSON.stringify(current) !== readyRow || current.lease.executionDomainDigest !== evidence.runtime.executionDomainDigest)
+      throw unavailable();
+    return evidence;
   }
 
   execute(spec: NativeCommandSpec) { return this.track(() => this.executeOwned(spec)); }
@@ -428,11 +560,27 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
   }
 
   async stop(): Promise<boolean> {
+    this.stopRequested = true;
     this.stopped = true;
-    if (this.settledOriginal && !this.original && this.operations.size === 0) return true;
+    // The payload may already be closed while its original placement, proof
+    // reread, or final Ready write is still draining under this owner.
+    const settlement = this.readySettlement;
+    if (settlement) await Promise.allSettled([settlement]);
+    if (!this.materializedDeployment && this.settledOriginal && !this.original && this.operations.size === 0) return true;
     const session = await this.read(true);
     const intent = session.nativeCommand;
-    if (!intent || intent.phase === "settled") return true;
+    const closure = this.settledOriginal?.closure;
+    if (this.materializedDeployment && closure?.state === "settled" && intent?.binding.nonce === closure.nonce) {
+      // Stop may arrive after the Ready write begins. Wait for that write, then
+      // record Stop against the same original without reopening its lease.
+      await this.patch(closure.nonce, { stopRequested: true });
+    }
+    if (session.nativeCheckout?.runtimeQualificationNonce !== undefined) return false;
+    if (!intent || intent.phase === "settled") {
+      if (!this.materializedDeployment) return true;
+      await this.drainOriginalOperations();
+      return !this.original;
+    }
     if (intent.binding.taskId !== this.input.taskId) return false;
     await this.patch(intent.binding.nonce, { stopRequested: true });
     let bootstrapSeal: Promise<boolean> | undefined;
@@ -455,11 +603,12 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
   }
 
   async awaitClosure(): Promise<boolean> {
-    return this.stopped && !this.original && this.operations.size === 0 && this.settledOriginal?.closure.state === "settled";
+    return this.stopped && !this.original && !this.qualificationTransportUnconfirmed && this.operations.size === 0 &&
+      this.settledOriginal?.closure.state === "settled";
   }
 
   async closureEvidence(): Promise<NativeCommandClosure | undefined> {
-    if (this.stopped && !this.original && this.operations.size === 0 && this.settledOriginal) return this.settledOriginal.closure;
+    if (await this.awaitClosure()) return this.settledOriginal?.closure;
     // Without the exact retained original snapshot, a different task's latest
     // session slot is not evidence for this task. Recovery stays unknown.
     return nativeClosureEvidence(this.input.sessionId, this.input.lease, this.input.taskId, await this.read(true));
@@ -517,6 +666,23 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     return this.update(nonce, session => ({ ...session, nativeCommand: { ...session.nativeCommand!, ...patch } }));
   }
   private markUnknown(nonce: string): Promise<void> { return this.patch(nonce, { phase: "unknown" }); }
+  private assertReadyLifetime(row: Session, claim: NativeContainerDeploymentEvidence): void {
+    const now = Date.now();
+    if (this.stopRequested || row.cleanupInProgress || row.nativeCommand?.stopRequested ||
+      row.expiresAt === undefined || row.expiresAt <= now || row.lease.expiresAt <= now ||
+      !isCurrentDeployment(claim, now)) throw unavailable();
+  }
+  private async readVerifiedRuntimeArtifact(reference: { id: string; sha256: string; size?: number }): Promise<unknown> {
+    const { id, sha256, size } = reference;
+    if (!id.startsWith(`artifacts/${this.input.sessionId}/`)) throw unavailable();
+    const metadata = await this.input.artifacts.getMetadata(id, this.input.sessionId);
+    if (!metadata || metadata.id !== id || metadata.sessionId !== this.input.sessionId ||
+      !Number.isSafeInteger(metadata.size) || metadata.size <= 0 || metadata.size > maxRuntimeProofBytes ||
+      (size !== undefined && size !== metadata.size)) throw unavailable();
+    const bytes = await this.input.artifacts.download(id, this.input.sessionId);
+    if (!bytes || bytes.byteLength !== metadata.size || await digest(bytes) !== sha256) throw unavailable();
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+  }
   private async control(intent: NativeCommandIntent, action: "status" | "start" | "stop" | "ack") {
     const receipt = await this.input.sandbox.controlNativeCommand({
       action, binding: intent.binding, controlToken: intent.controlToken, identity: intent.identity,
@@ -534,7 +700,8 @@ export function hasUnsettledNativeCommand(session: NativeSessionFields & { lease
   try { return unsettledNativeCommand(session); } catch { return true; }
 }
 function unsettledNativeCommand(session: NativeSessionFields & { lease?: SandboxExecutionLease }): boolean {
-  if (session.nativeCheckout && ["dispatching", "unknown"].includes(session.nativeCheckout.phase)) return true;
+  if (session.nativeCheckout?.runtimeQualificationNonce !== undefined ||
+    (session.nativeCheckout && ["dispatching", "unknown"].includes(session.nativeCheckout.phase))) return true;
   const checkout = session.nativeCheckout;
   const publication = checkout?.artifactGit;
   if (publication?.phase === "closed_before_ref") {
@@ -630,6 +797,22 @@ function sameWorkspaceScope(actual: SandboxExecutionLease["workspaceScope"], exp
 }
 function randomHex(): string { return [...crypto.getRandomValues(new Uint8Array(32))].map(value => value.toString(16).padStart(2, "0")).join(""); }
 async function digest(value: Uint8Array): Promise<string> { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", value))].map(byte => byte.toString(16).padStart(2, "0")).join(""); }
+function isCurrentDeployment(deployment: NativeContainerDeploymentEvidence, now: number): boolean {
+  return deployment.version === 1 && Number.isSafeInteger(deployment.issuedAt) && deployment.issuedAt > 0 &&
+    Number.isSafeInteger(deployment.expiresAt) && deployment.issuedAt <= now && now < deployment.expiresAt;
+}
+async function readObservedPolicySha(output: string): Promise<string> {
+  const policy = z.object({ policy: z.object({ profile: z.literal("linux-pid-namespace-cgroup-v2-512m-v1"), uid: z.literal(1), gid: z.literal(1),
+    observed: z.object({ CapInh: z.literal("0000000000000000"), CapPrm: z.literal("0000000000000000"), CapEff: z.literal("0000000000000000"),
+      CapBnd: z.literal("0000000000000000"), CapAmb: z.literal("0000000000000000"), NoNewPrivs: z.literal("1"), Seccomp: z.literal("2") }).strict() }).strict(),
+    policySha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(JSON.parse(output));
+  // Go's wire digest uses the struct order and sorted keys of the observed map.
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...policy.policy,
+    observed: Object.fromEntries(Object.entries(policy.policy.observed).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) }));
+  const observed = await digest(bytes);
+  if (observed !== policy.policySha256) throw unavailable();
+  return observed;
+}
 function decodeOutput(value: string | undefined): string {
   if (!value) return "";
   const binary = atob(value);

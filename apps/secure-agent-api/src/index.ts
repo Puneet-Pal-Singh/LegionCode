@@ -181,6 +181,7 @@ export interface Env {
   NATIVE_PLACEMENT_READ_TOKEN?: string;
   NATIVE_PLACEMENT_ACCOUNT_ID?: string;
   NATIVE_PLACEMENT_APPLICATION_ID?: string;
+  NATIVE_DEPLOYMENT_RECEIPT_PUBLIC_KEY?: string;
   ARTIFACTS: R2Bucket;
   CORS_ALLOWED_ORIGINS?: string;
   CORS_ALLOW_DEV_ORIGINS?: "true" | "false";
@@ -343,6 +344,7 @@ export default {
             request,
             stub,
             createRuntimeEventClient(env),
+            () => enforceInternalServiceBinding(request, env),
           );
         }
       } else if (
