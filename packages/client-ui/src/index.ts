@@ -7,6 +7,7 @@ export { EnvironmentStatus } from "./environment/EnvironmentStatus.js";
 export type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 export { ClientShell } from "./shell/ClientShell.js";
 export { ClientShellLoading } from "./shell/ClientShellLoading.js";
+export { useForegroundRefresh } from "./shell/useForegroundRefresh.js";
 export { Github as GitHubIcon, RotateCw as RetryIcon } from "lucide-react";
 export { WorkspaceFrame, type WorkspaceFrameProps } from "./workspace/WorkspaceFrame.js";
 export { WorkspaceSummaryLayout } from "./workspace/WorkspaceSummaryLayout.js";
