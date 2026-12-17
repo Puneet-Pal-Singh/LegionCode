@@ -1,10 +1,12 @@
+import { HarnessConnectionMetadataSchema, type HarnessConnectionMetadata } from "@repo/platform-protocol";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { DesktopCredentialStatus } from "../shared/desktop-api";
-import { RuntimeCredentialReferenceSchema, sameRuntimeCredentialReference, type RuntimeCredentialLease, type RuntimeCredentialReference } from "./runtime-credentials";
+import { RuntimeCredentialReferenceSchema, sameRuntimeCredentialReference, type RuntimeConnectionInventoryLease, type RuntimeCredentialLease, type RuntimeCredentialReference } from "./runtime-credentials";
 
 import {
+  findBuiltinProvider,
   ProviderConnectionConfigSchema,
   ProviderIdSchema,
   type ProviderConnectionConfig,
@@ -65,6 +67,36 @@ export class DesktopCredentialVault implements CredentialVault {
     } catch {
       return "unavailable";
     }
+  }
+
+  /** Safe V2 envelope metadata only. Never probes protected storage or migrates V1. */
+  async listHarnessConnectionMetadata(signal?: AbortSignal): Promise<RuntimeConnectionInventoryLease> {
+    const revision = this.mutationRevision;
+    this.assertDurable();
+    if (signal?.aborted || this.pendingMutations !== 0) throw unavailable();
+    const file = await this.loadRaw();
+    this.assertCurrentSnapshot(file, revision, signal);
+    if (file.version !== 2) throw unavailable();
+    const provider = findBuiltinProvider("openai");
+    if (provider?.providerId !== "openai" || provider.launchStage !== "supported" ||
+        !provider.authModes.includes("api_key")) throw unavailable();
+    const entry = file.credentials.openai;
+    const connections: HarnessConnectionMetadata[] = entry ? [Object.freeze(HarnessConnectionMetadataSchema.parse({
+      connectionId: entry.connectionId,
+      providerId: provider.providerId,
+      credentialKind: "api_key",
+      label: provider.displayName,
+      status: "saved",
+    }))] : [];
+    const canDeliver = () => {
+      try {
+        this.assertCurrentSnapshot(file, revision, signal);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    return Object.freeze({ connections: Object.freeze(connections), canDeliver });
   }
 
   async listConnectedProviders(): Promise<ProviderId[]> {
