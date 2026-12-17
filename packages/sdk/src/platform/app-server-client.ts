@@ -1,4 +1,4 @@
-import { HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
+import { HarnessConnectionsListRequestSchema, type HarnessConnectionsListRequest, type HarnessConnectionsListResponse, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse, type HarnessModelsRequest, type HarnessModelsResponse, type HarnessSelectionReadRequest, type HarnessSelectionResponse, type HarnessSelectRequest } from "@repo/platform-protocol";
 import { CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
 import type { CheckoutListFilesResult, CheckoutReadFileResult } from "@legioncode/app-server/protocol";
@@ -197,6 +197,7 @@ const GitMutationMetadataSchema = z.object({
 
 export type AppServerClient = {
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
+  listHarnessConnections?(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse>;
   getHarnessStatus(params: HarnessStatusRequest): Promise<HarnessStatusResponse>;
   getHarnessModels(params: HarnessModelsRequest): Promise<HarnessModelsResponse>;
   readHarnessSelection(params: HarnessSelectionReadRequest): Promise<HarnessSelectionResponse>;
@@ -304,6 +305,7 @@ export function createAppServerClient(
   options: AppServerClientOptions,
 ): AppServerClient {
   return {
+    listHarnessConnections: (params) => request(options, { method: "harness/connections/list", params: HarnessConnectionsListRequestSchema.parse(params) }, AppServerResultSchemas["harness/connections/list"]),
     setupHarness: (params) => request(options, { method: "harness/setup", params: HarnessSetupRequestSchema.parse(params) }, AppServerResultSchemas["harness/setup"]),
     getHarnessStatus: (params) => request(options, { method: "harness/status", params: HarnessStatusRequestSchema.parse(params) }, AppServerResultSchemas["harness/status"]),
     getHarnessModels: (params) => request(options, { method: "harness/models", params: HarnessModelsRequestSchema.parse(params) }, AppServerResultSchemas["harness/models"]),
