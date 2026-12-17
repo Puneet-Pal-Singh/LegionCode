@@ -1,31 +1,42 @@
-import { useEffect, useMemo, useState } from "react";
-import { Check, GitBranch, Github, Sparkles, Upload, X } from "lucide-react";
+import { useEffect, useMemo, useState, useRef, type SetStateAction } from "react";
+import { Github, Sparkles, Upload } from "lucide-react";
+import {
+  GitCommitDialogView,
+  pullRequestDefaults,
+  readDevicePreferences,
+  type CommitNextStep,
+  type GitFlowSuccessState,
+} from "@legioncode/client-ui";
 import { useGitReview } from "./useGitReview";
 import { useAuth } from "../../contexts/AuthContext";
 import { useGitHub } from "../github/GitHubContextProvider";
 import { useRunContext } from "../../hooks/useRunContext";
-import { SessionStateService } from "../../services/SessionStateService";
-import { createGitPullRequest } from "../../lib/git-client";
-import type { GitCommitIdentity } from "@repo/shared-types";
+import { selectWorkspace } from "../../services/api/workspaceSelection";
+import { saveSessionBranchPreference } from "../../lib/session-branch-preference";
+import { createGitPullRequest } from "../../services/api/gitOperations";
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const DEFAULT_PR_BODY = ["## Summary", "-", "", "## Testing", "-"].join("\n");
 
 interface GitCommitDialogProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-type CommitNextStep = "commit" | "commit-and-push" | "commit-and-pr";
-
-interface GitFlowSuccessState {
-  kind: CommitNextStep;
-  branch: string;
-  pullRequestUrl?: string;
-  pullRequestNumber?: number;
+export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
+  const { repo } = useGitHub();
+  return isOpen ? <OpenGitCommitDialog key={repo?.full_name} onClose={onClose} /> : null;
 }
 
-export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
+// Follow suggestions until the field has an explicit value, including a deliberate blank.
+function useSuggestedText(suggestion: string) {
+  const [edited, setEdited] = useState<string>();
+  const change = (value: SetStateAction<string>) => {
+    setEdited(previous => typeof value === "function" ? value(previous ?? suggestion) : value);
+  };
+  return [edited ?? suggestion, change] as const;
+}
+
+function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">) {
   const {
     status,
     stagedFiles,
@@ -43,14 +54,19 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
   const { user } = useAuth();
   const { repo, switchBranch } = useGitHub();
   const { runId, sessionId } = useRunContext();
+  const sessionIdRef = useRef(sessionId);
+  const runIdRef = useRef(runId);
+  const repoFullNameRef = useRef(repo?.full_name ?? null);
+  const isMountedRef = useRef(false);
+  sessionIdRef.current = sessionId;
+  runIdRef.current = runId;
+  repoFullNameRef.current = repo?.full_name ?? null;
   const [includeUnstaged, setIncludeUnstaged] = useState(false);
   const [nextStep, setNextStep] = useState<CommitNextStep>("commit");
   const [useCustomAuthor, setUseCustomAuthor] = useState(false);
   const [authorName, setAuthorName] = useState("");
   const [authorEmail, setAuthorEmail] = useState("");
-  const [branchName, setBranchName] = useState("");
-  const [pullRequestTitle, setPullRequestTitle] = useState("");
-  const [pullRequestBody, setPullRequestBody] = useState(DEFAULT_PR_BODY);
+  const [preferences] = useState(readDevicePreferences);
   const [flowError, setFlowError] = useState<string | null>(null);
   const [flowSuccess, setFlowSuccess] = useState<GitFlowSuccessState | null>(
     null,
@@ -58,19 +74,20 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
   const [submittingFlow, setSubmittingFlow] = useState(false);
 
   useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
+    isMountedRef.current = true;
+    return () => { isMountedRef.current = false; };
+  }, []);
 
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !submittingFlow) {
         onClose();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [onClose, submittingFlow]);
 
   const totalChanges = status?.files.length ?? 0;
   const stagedCount = stagedFiles.size;
@@ -115,6 +132,13 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
       SIMPLE_EMAIL_PATTERN.test(authorEmail.trim()));
   const defaultBranch = repo?.default_branch?.trim() || "main";
   const currentBranch = status?.branch?.trim() || defaultBranch;
+  const fallbackMessage = resolveFlowMessage(commitMessage, totalChanges);
+  const defaults = pullRequestDefaults(preferences, fallbackMessage, "web");
+  const [branchName, setBranchName] = useSuggestedText(
+    buildSuggestedBranchName(currentBranch, defaultBranch, fallbackMessage, preferences.branchPrefix),
+  );
+  const [pullRequestTitle, setPullRequestTitle] = useSuggestedText(defaults.title);
+  const [pullRequestBody, setPullRequestBody] = useSuggestedText(defaults.body);
   const normalizedBranchName = branchName.trim();
   const requiresBranchInput = nextStep !== "commit";
   const requiresPullRequestInput = nextStep === "commit-and-pr";
@@ -123,45 +147,16 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
   const hasValidPullRequestInput =
     !requiresPullRequestInput ||
     (repo !== null && pullRequestTitle.trim().length > 0);
-  const canContinue =
-    !submittingFlow &&
-    (stagedCount > 0 ||
-      (includeUnstaged && unstagedCount > 0) ||
-      flowSuccess) &&
-    hasValidAuthorOverride &&
-    hasValidBranchInput &&
-    hasValidPullRequestInput;
+  const canContinue = !submittingFlow && (flowSuccess !== null || (
+    (stagedCount > 0 || (includeUnstaged && unstagedCount > 0)) &&
+    hasValidAuthorOverride && hasValidBranchInput && hasValidPullRequestInput
+  ));
 
   useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-
-    const fallbackMessage = resolveFlowMessage(
-      commitMessage,
-      status?.files.length ?? 0,
-    );
     setUseCustomAuthor(requiresAuthorInput);
     setAuthorName(suggestedAuthorName);
     setAuthorEmail(suggestedAuthorEmail);
-    setBranchName(
-      buildSuggestedBranchName(currentBranch, defaultBranch, fallbackMessage),
-    );
-    setPullRequestTitle(fallbackMessage);
-    setPullRequestBody(DEFAULT_PR_BODY);
-    setFlowError(null);
-    setFlowSuccess(null);
-    setSubmittingFlow(false);
-  }, [
-    commitMessage,
-    currentBranch,
-    defaultBranch,
-    isOpen,
-    requiresAuthorInput,
-    status?.files.length,
-    suggestedAuthorEmail,
-    suggestedAuthorName,
-  ]);
+  }, [requiresAuthorInput, suggestedAuthorEmail, suggestedAuthorName]);
 
   const stepOptions = useMemo(
     () => [
@@ -197,16 +192,22 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
     [defaultBranch, includeUnstaged, repo, unstagedCount, user],
   );
 
-  if (!isOpen) {
-    return null;
-  }
-
   const handleContinue = async () => {
     if (flowSuccess) {
       onClose();
       return;
     }
 
+    if (includeUnstaged && unstagedCount > 0 && readDevicePreferences().confirmUnstaged &&
+        !window.confirm("Stage all remaining changes and include them in this commit?")) return;
+
+    // A successful commit clears the editor before the push finishes.
+    // Preserve the exact branch and PR fields the user reviewed.
+    if (requiresBranchInput) setBranchName(branchName);
+    if (requiresPullRequestInput) {
+      setPullRequestTitle(pullRequestTitle);
+      setPullRequestBody(pullRequestBody);
+    }
     setFlowError(null);
     setFlowSuccess(null);
     setSubmittingFlow(true);
@@ -245,7 +246,13 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
       }
 
       activeBranch = await pushBranch(activeBranch);
-      persistSessionBranch(sessionId, repo, activeBranch, switchBranch);
+      await persistSessionBranch(
+        sessionId,
+        repo,
+        activeBranch,
+        switchBranch,
+        () => isMountedRef.current && sessionIdRef.current === sessionId && runIdRef.current === runId && repoFullNameRef.current === repo?.full_name,
+      );
 
       if (nextStep === "commit-and-push") {
         setFlowSuccess({
@@ -294,337 +301,34 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
   };
 
   return (
-    <div className="ui-overlay absolute inset-0 z-30 flex items-center justify-center px-4 py-4 sm:px-6 sm:py-6">
-      <button
-        type="button"
-        className="absolute inset-0"
-        aria-label="Close commit dialog"
-        onClick={onClose}
-      />
-
-      <div className="ui-surface-modal relative flex max-h-full w-full max-w-xl flex-col overflow-hidden">
-        <div className="flex items-start justify-between px-6 py-5">
-          <div className="space-y-3">
-            <h2 className="text-[1.8rem] font-semibold tracking-tight text-white">
-              Commit your changes
-            </h2>
-            <div className="flex flex-wrap items-center gap-5 text-sm text-zinc-300">
-              <div className="space-y-1">
-                <div className="text-xs uppercase tracking-[0.16em] text-zinc-500">
-                  Branch
-                </div>
-                <div className="flex items-center gap-2 text-base text-white">
-                  <GitBranch size={16} className="text-emerald-400" />
-                  <span>{status?.branch || "No branch"}</span>
-                </div>
-              </div>
-              <div className="space-y-1">
-                <div className="text-xs uppercase tracking-[0.16em] text-zinc-500">
-                  Changes
-                </div>
-                <div className="flex items-center gap-3 text-base">
-                  <span className="text-white">{totalChanges} files</span>
-                  <span className="text-emerald-400">+{additions}</span>
-                  <span className="text-red-400">-{deletions}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-2.5 text-zinc-400 transition-colors hover:border-zinc-700 hover:text-white"
-            title="Close commit dialog"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="min-h-0 space-y-5 overflow-y-auto border-t border-zinc-800 px-6 py-5">
-          <div className="ui-surface-section flex items-center justify-between px-4 py-3.5">
-            <div>
-              <div className="text-base font-medium text-white">
-                Include unstaged
-              </div>
-              <div className="text-xs text-zinc-500">
-                Stage remaining changes before committing
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={includeUnstaged}
-              onClick={() => setIncludeUnstaged((previous) => !previous)}
-              className={`relative inline-flex h-8 w-14 items-center rounded-full border border-zinc-700 transition-colors ${
-                includeUnstaged ? "bg-blue-500" : "bg-zinc-700"
-              }`}
-            >
-              <span
-                className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform ${
-                  includeUnstaged ? "translate-x-7" : "translate-x-1"
-                }`}
-              />
-            </button>
-          </div>
-
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-base font-medium text-white">
-                  Commit author
-                </div>
-                <div className="text-xs text-zinc-500">
-                  {resolvedCommitIdentity && !authorFormVisible
-                    ? `Using ${formatCommitIdentitySource(resolvedCommitIdentity.source)}`
-                    : "LegionCode needs a name and email for this commit"}
-                </div>
-              </div>
-              {!requiresAuthorInput && resolvedCommitIdentity ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUseCustomAuthor((current) => !current);
-                    setAuthorName(resolvedCommitIdentity.authorName);
-                    setAuthorEmail(resolvedCommitIdentity.authorEmail);
-                  }}
-                  className="text-xs font-medium text-zinc-400 transition-colors hover:text-white"
-                >
-                  {authorFormVisible
-                    ? "Use resolved author"
-                    : "Use different author"}
-                </button>
-              ) : null}
-            </div>
-
-            {resolvedCommitIdentity && !authorFormVisible ? (
-              <div className="ui-surface-section px-4 py-3 text-sm text-zinc-200">
-                <div className="font-medium text-white">
-                  {resolvedCommitIdentity.authorName}
-                </div>
-                <div className="text-zinc-400">
-                  {resolvedCommitIdentity.authorEmail}
-                </div>
-              </div>
-            ) : (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-2">
-                  <span className="text-xs uppercase tracking-[0.16em] text-zinc-500">
-                    Author name
-                  </span>
-                  <input
-                    value={authorName}
-                    onChange={(event) => setAuthorName(event.target.value)}
-                    placeholder="Your name"
-                    className="ui-input w-full px-4 py-3 text-sm"
-                  />
-                </label>
-                <label className="space-y-2">
-                  <span className="text-xs uppercase tracking-[0.16em] text-zinc-500">
-                    Author email
-                  </span>
-                  <input
-                    value={authorEmail}
-                    onChange={(event) => setAuthorEmail(event.target.value)}
-                    placeholder="name@example.com"
-                    className="ui-input w-full px-4 py-3 text-sm"
-                  />
-                </label>
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <label
-                htmlFor="git-commit-message"
-                className="text-base font-medium text-white"
-              >
-                Commit message
-              </label>
-              <span className="text-xs text-zinc-500">Custom instructions</span>
-            </div>
-            <textarea
-              id="git-commit-message"
-              value={commitMessage}
-              onChange={(event) => setCommitMessage(event.target.value)}
-              placeholder="Leave blank to autogenerate a commit message"
-              className="ui-input min-h-28 w-full px-4 py-3 text-sm"
-            />
-          </div>
-
-          <div className="ui-surface-section space-y-3 p-3.5">
-            <div className="text-base font-medium text-white">Next steps</div>
-            <div className="overflow-hidden rounded-xl border border-zinc-800">
-              {stepOptions.map((option, index) => {
-                const Icon = option.icon;
-                const isActive = nextStep === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => option.enabled && setNextStep(option.id)}
-                    disabled={!option.enabled}
-                    className={`flex w-full items-center justify-between px-3.5 py-3.5 text-left transition-colors ${
-                      index > 0 ? "border-t border-zinc-800" : ""
-                    } ${
-                      option.enabled
-                        ? "bg-transparent hover:bg-zinc-900/60"
-                        : "cursor-not-allowed bg-black/30 text-zinc-600"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <Icon
-                        size={18}
-                        className={
-                          option.enabled ? "text-zinc-300" : "text-zinc-700"
-                        }
-                      />
-                      <div>
-                        <div
-                          className={
-                            option.enabled ? "text-sm text-white" : "text-sm"
-                          }
-                        >
-                          {option.label}
-                        </div>
-                        <div className="text-xs text-zinc-500">
-                          {option.detail}
-                        </div>
-                      </div>
-                    </div>
-                    {isActive && option.enabled ? (
-                      <Check size={18} className="text-white" />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {requiresBranchInput ? (
-            <div className="ui-surface-section space-y-3 p-3.5">
-              <div>
-                <div className="text-base font-medium text-white">
-                  Branch target
-                </div>
-                <div className="text-xs text-zinc-500">
-                  {currentBranch === defaultBranch
-                    ? `Current branch is ${defaultBranch}. LegionCode will create a branch before pushing.`
-                    : `Current branch is ${currentBranch}. You can keep it or push a new branch.`}
-                </div>
-              </div>
-              <label className="space-y-2">
-                <span className="text-xs uppercase tracking-[0.16em] text-zinc-500">
-                  Branch name
-                </span>
-                <input
-                  value={branchName}
-                  onChange={(event) => setBranchName(event.target.value)}
-                  placeholder="feat/my-change"
-                  className="ui-input w-full px-4 py-3 text-sm"
-                />
-              </label>
-            </div>
-          ) : null}
-
-          {requiresPullRequestInput ? (
-            <div className="ui-surface-section space-y-3 p-3.5">
-              <div>
-                <div className="text-base font-medium text-white">
-                  Pull request
-                </div>
-                <div className="text-xs text-zinc-500">
-                  {repo
-                    ? `PR base branch: ${defaultBranch}`
-                    : "A GitHub repository context is required before creating a PR."}
-                </div>
-              </div>
-              <label className="space-y-2">
-                <span className="text-xs uppercase tracking-[0.16em] text-zinc-500">
-                  PR title
-                </span>
-                <input
-                  value={pullRequestTitle}
-                  onChange={(event) => setPullRequestTitle(event.target.value)}
-                  placeholder="Describe the change"
-                  className="ui-input w-full px-4 py-3 text-sm"
-                />
-              </label>
-              <label className="space-y-2">
-                <span className="text-xs uppercase tracking-[0.16em] text-zinc-500">
-                  PR body
-                </span>
-                <textarea
-                  value={pullRequestBody}
-                  onChange={(event) => setPullRequestBody(event.target.value)}
-                  className="ui-input min-h-28 w-full px-4 py-3 text-sm"
-                />
-              </label>
-            </div>
-          ) : null}
-
-          {flowSuccess ? (
-            <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-3 text-sm text-emerald-200">
-              <div className="font-medium text-white">
-                {flowSuccess.kind === "commit-and-pr"
-                  ? "Branch pushed and pull request created."
-                  : "Branch pushed successfully."}
-              </div>
-              <div className="mt-1 text-emerald-300">
-                Branch:{" "}
-                <span className="font-medium text-white">
-                  {flowSuccess.branch}
-                </span>
-              </div>
-              {flowSuccess.pullRequestUrl ? (
-                <a
-                  href={flowSuccess.pullRequestUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2 inline-flex text-sm font-medium text-emerald-200 underline underline-offset-4 transition-colors hover:text-white"
-                >
-                  Open PR #{flowSuccess.pullRequestNumber}
-                </a>
-              ) : null}
-            </div>
-          ) : null}
-
-          {errorMessage ? (
-            <div className="rounded-2xl border border-red-500/25 bg-red-500/5 px-4 py-3 text-sm text-red-300">
-              {errorMessage}
-            </div>
-          ) : null}
-
-          <div className="flex items-center justify-end gap-4">
-            <button
-              type="button"
-              onClick={handleContinue}
-              disabled={!canContinue}
-              className="shrink-0 rounded-full bg-white px-7 py-2.5 text-base font-medium text-black transition-colors hover:bg-zinc-200 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
-            >
-              {getPrimaryActionLabel(nextStep, submittingFlow, flowSuccess)}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <GitCommitDialogView
+      controlsDisabled={submittingFlow || flowSuccess !== null}
+      onClose={() => { if (!submittingFlow) onClose(); }}
+      branchLabel={status?.branch || "No branch"}
+      totalChanges={totalChanges}
+      additions={additions}
+      deletions={deletions}
+      includeUnstaged={includeUnstaged}
+      setIncludeUnstaged={setIncludeUnstaged}
+      resolvedCommitIdentity={resolvedCommitIdentity}
+      authorFormVisible={authorFormVisible}
+      requiresAuthorInput={requiresAuthorInput}
+      setUseCustomAuthor={setUseCustomAuthor}
+      authorName={authorName} authorEmail={authorEmail}
+      setAuthorName={setAuthorName} setAuthorEmail={setAuthorEmail}
+      commitMessage={commitMessage} setCommitMessage={setCommitMessage}
+      stepOptions={stepOptions} nextStep={nextStep} setNextStep={setNextStep}
+      requiresBranchInput={requiresBranchInput}
+      currentBranch={currentBranch} defaultBranch={defaultBranch}
+      branchName={branchName} setBranchName={setBranchName}
+      requiresPullRequestInput={requiresPullRequestInput} repo={Boolean(repo)}
+      pullRequestTitle={pullRequestTitle} setPullRequestTitle={setPullRequestTitle}
+      pullRequestBody={pullRequestBody} setPullRequestBody={setPullRequestBody}
+      flowSuccess={flowSuccess} errorMessage={errorMessage}
+      handleContinue={handleContinue} canContinue={Boolean(canContinue)}
+      submittingFlow={submittingFlow}
+    />
   );
-}
-
-function formatCommitIdentitySource(
-  source: GitCommitIdentity["source"],
-): string {
-  switch (source) {
-    case "workspace_git_config":
-      return "workspace git config";
-    case "github_profile":
-      return "your GitHub profile";
-    case "user_input":
-      return "manual author input";
-    default:
-      return "resolved author identity";
-  }
 }
 
 function normalizeOptionalText(value: string): string | undefined {
@@ -656,13 +360,15 @@ function buildSuggestedBranchName(
   currentBranch: string,
   defaultBranch: string,
   message: string,
+  prefix: ReturnType<typeof readDevicePreferences>["branchPrefix"],
 ): string {
   if (currentBranch && currentBranch !== defaultBranch) {
     return currentBranch;
   }
 
   const slug = slugifyBranchSegment(message || "legioncode-update");
-  return `feat/${slug}`;
+  const suggestion = prefix === "none" ? slug : `${prefix}/${slug}`;
+  return suggestion === defaultBranch ? `${suggestion}-update` : suggestion;
 }
 
 function slugifyBranchSegment(value: string): string {
@@ -675,7 +381,7 @@ function slugifyBranchSegment(value: string): string {
   return normalized.length > 0 ? normalized : "legioncode-update";
 }
 
-function persistSessionBranch(
+async function persistSessionBranch(
   sessionId: string | null,
   repo: {
     owner: { login: string };
@@ -684,42 +390,11 @@ function persistSessionBranch(
   } | null,
   branch: string,
   switchBranch: (branchName: string) => void,
-): void {
+  isCurrentTarget: () => boolean,
+): Promise<void> {
+  if (!isCurrentTarget()) return;
+  if (repo) await selectWorkspace(repo, branch);
+  if (!isCurrentTarget()) return;
+  if (sessionId && repo) saveSessionBranchPreference(sessionId, repo.full_name, branch);
   switchBranch(branch);
-
-  if (!sessionId || !repo) {
-    return;
-  }
-
-  SessionStateService.saveSessionGitHubContext(sessionId, {
-    repoOwner: repo.owner.login,
-    repoName: repo.name,
-    fullName: repo.full_name,
-    branch,
-  });
-}
-
-function getPrimaryActionLabel(
-  nextStep: CommitNextStep,
-  submittingFlow: boolean,
-  flowSuccess: GitFlowSuccessState | null,
-): string {
-  if (submittingFlow) {
-    return "Working...";
-  }
-
-  if (flowSuccess) {
-    return "Close";
-  }
-
-  switch (nextStep) {
-    case "commit":
-      return "Commit";
-    case "commit-and-push":
-      return "Commit and push";
-    case "commit-and-pr":
-      return "Commit and create PR";
-    default:
-      return "Continue";
-  }
 }

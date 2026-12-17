@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,21 +11,21 @@ import {
 } from "react";
 import type { ApprovalDecisionKind, ApprovalRequest } from "@repo/shared-types";
 import { RiskyActionCategorySchema } from "@repo/shared-types";
-import { ApprovalIdSchema } from "@repo/platform-client-sdk";
-import {
-  createLifecycleClient,
-  type LifecycleClient,
-} from "../../../services/api/lifecycleClient";
+import { ApprovalIdSchema, projectApprovalPresentation } from "@legioncode/sdk";
+import { createWebPlatformClient } from "../../../services/api/platformClient";
 import type {
   LifecycleProjection,
   LifecycleProjectionApproval,
-} from "../../../services/lifecycle/LifecycleProjection";
-import { getDisplayedApprovalDecisions } from "../approval/approvalDecisions.js";
+  PlatformClient,
+} from "@legioncode/sdk";
+import { getDisplayedApprovalDecisions } from "@legioncode/client-ui";
+import { CONVERSATION_RECOVERY_REASON } from "../../../hooks/chat/useConversationMutationAvailability";
 
 interface ApprovalControllerInput {
   lifecycleProjection: LifecycleProjection | null;
   sessionId: string;
-  lifecycleClient?: LifecycleClient;
+  lifecycleClient?: Pick<PlatformClient, "submitLifecycleApproval">;
+  isMutationAllowed: () => boolean;
 }
 
 type PendingApprovalState = {
@@ -36,7 +37,7 @@ type PendingApprovalState = {
 
 export function useApprovalController(input: ApprovalControllerInput) {
   const lifecycleClient = useMemo(
-    () => input.lifecycleClient ?? createLifecycleClient(),
+    () => input.lifecycleClient ?? createWebPlatformClient(),
     [input.lifecycleClient],
   );
   const [busyDecision, setBusyDecision] = useState<ApprovalDecisionKind | null>(
@@ -47,6 +48,8 @@ export function useApprovalController(input: ApprovalControllerInput) {
     null,
   );
   const submittingRef = useRef(false);
+  const current = useRef(input);
+  useLayoutEffect(() => { current.current = input; }, [input]);
   const pendingApprovalState = useMemo(
     () =>
       buildPendingApprovalState({
@@ -69,8 +72,13 @@ export function useApprovalController(input: ApprovalControllerInput) {
   );
 
   const resolve = useCallback(
-    (decision: ApprovalDecisionKind) =>
-      resolveDecision({
+    (decision: ApprovalDecisionKind) => {
+      if (!input.isMutationAllowed() || !current.current.isMutationAllowed() ||
+          current.current.sessionId !== input.sessionId ||
+          current.current.lifecycleProjection?.turnId !== pendingApprovalState?.turnId ||
+          current.current.lifecycleProjection?.pendingApproval?.approvalId !== pendingApprovalState?.approval.approvalId)
+        return Promise.resolve();
+      return resolveDecision({
         decision,
         lifecycleClient,
         pendingApprovalState,
@@ -79,19 +87,21 @@ export function useApprovalController(input: ApprovalControllerInput) {
         setError,
         setResolvedRequestId,
         resolvedApprovalIdentity: approvalIdentity,
-      }),
-    [approvalIdentity, lifecycleClient, pendingApprovalState],
+      });
+    },
+    [approvalIdentity, input, lifecycleClient, pendingApprovalState],
   );
+  const mutationAllowed = input.isMutationAllowed();
 
   return {
     pendingApproval,
-    decisions: getDisplayedApprovalDecisions(pendingApproval),
+    decisions: mutationAllowed ? getDisplayedApprovalDecisions(pendingApproval) : [],
     matchingInChatOption:
       pendingApprovalState?.approval.options.find(
         (option) => option.id === "allow_matching_in_chat",
       ) ?? null,
     busyDecision,
-    error,
+    error: mutationAllowed ? error : CONVERSATION_RECOVERY_REASON,
     resolve,
   };
 }
@@ -109,6 +119,7 @@ function buildLifecycleApprovalState(
   if (!projection || !approval || approval.decision) {
     return null;
   }
+  const presentation = projectApprovalPresentation(approval);
   return {
     source: "lifecycle",
     approval,
@@ -125,8 +136,10 @@ function buildLifecycleApprovalState(
       category: RiskyActionCategorySchema.catch("shell_command").parse(
         approval.metadata?.category,
       ),
-      title: approval.question,
+      title: presentation.title ?? approval.question,
       reason: approval.question,
+      command: presentation.command,
+      ...(presentation.available ? { cwd: presentation.cwd } : {}),
       actionFingerprint: `${projection.turnId}:${approval.approvalId}`,
       availableDecisions: getCanonicalApprovalDecisions(approval),
       createdAt: approval.requestedAt,
@@ -173,7 +186,7 @@ function useApprovalLifecycle(
 
 interface ResolveDecisionInput {
   readonly decision: ApprovalDecisionKind;
-  readonly lifecycleClient: LifecycleClient;
+  readonly lifecycleClient: Pick<PlatformClient, "submitLifecycleApproval">;
   readonly pendingApprovalState: PendingApprovalState | null;
   readonly submittingRef: MutableRefObject<boolean>;
   readonly setBusyDecision: Dispatch<
@@ -194,7 +207,7 @@ async function resolveDecision(input: ResolveDecisionInput): Promise<void> {
   try {
     if (input.pendingApprovalState.source === "lifecycle") {
       const grantScope = mapApprovalGrantScope(input.decision);
-      await input.lifecycleClient.submitApproval({
+      await input.lifecycleClient.submitLifecycleApproval({
         turnId: input.pendingApprovalState.turnId,
         approvalId: ApprovalIdSchema.parse(
           input.pendingApprovalState.approval.approvalId,

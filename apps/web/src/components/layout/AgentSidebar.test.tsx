@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../types/session";
 import { AgentSidebar } from "./AgentSidebar";
 
-function createSession(overrides?: Partial<AgentSession>): AgentSession {
+function createSession(overrides: Partial<AgentSession> = {}): AgentSession {
   return {
     id: "session-1",
     name: "Draft task",
@@ -21,394 +21,213 @@ function createSession(overrides?: Partial<AgentSession>): AgentSession {
   };
 }
 
-describe("AgentSidebar", () => {
-  it("prioritizes creating tasks and uses project language", () => {
+function renderSidebar(
+  overrides: Partial<React.ComponentProps<typeof AgentSidebar>> = {},
+) {
+  return render(
+    <AgentSidebar
+      sessions={[createSession()]}
+      repositories={["legioncode/legioncode"]}
+      activeSessionId="session-1"
+      onSelect={vi.fn()}
+      onCreate={vi.fn()}
+      onArchive={vi.fn()}
+      onAddRepository={vi.fn()}
+      onOpenSettings={vi.fn()}
+      {...overrides}
+    />,
+  );
+}
+
+describe("AgentSidebar adapter", () => {
+  it("routes selection and grouped creation back to existing Web actions", () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
     const onCreate = vi.fn();
-    const onAddRepository = vi.fn();
+    renderSidebar({ onSelect, onClose, onCreate });
+    expect(screen.getByRole("button", { name: "Toggle Recents" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Chats without a project appear here")).toBeInTheDocument();
 
-    render(
-      <AgentSidebar
-        sessions={[]}
-        repositories={[]}
-        activeSessionId={null}
-        onSelect={vi.fn()}
-        onCreate={onCreate}
-        onRemove={vi.fn()}
-        onAddRepository={onAddRepository}
-        onOpenSettings={vi.fn()}
-      />,
+    fireEvent.click(screen.getByRole("option", { name: "Draft task" }));
+    expect(onSelect).toHaveBeenCalledWith("session-1");
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close sidebar" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    fireEvent.click(
+      screen.getByRole("button", { name: "New task in legioncode" }),
     );
+    expect(onCreate).toHaveBeenCalledWith("legioncode/legioncode");
+  });
 
-    expect(
-      screen.getByRole("button", { name: "Add project" }).className,
-    ).not.toContain("opacity-0");
-    expect(screen.getByRole("region", { name: "Recents" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
-    expect(onCreate).toHaveBeenCalledWith();
-    expect(screen.getByText("Projects")).toBeInTheDocument();
+  it("routes a UUID selection back to Web unchanged", () => {
+    const sessionId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+    const onSelect = vi.fn();
+    renderSidebar({
+      sessions: [createSession({ id: sessionId })],
+      activeSessionId: sessionId,
+      onSelect,
+    });
+
+    fireEvent.click(screen.getByRole("option", { name: "Draft task" }));
+    expect(onSelect).toHaveBeenCalledWith(sessionId);
+  });
+
+  it("uses shared search and archive confirmation callbacks", async () => {
+    const onArchive = vi.fn();
+    renderSidebar({
+      sessions: [
+        createSession(),
+        createSession({ id: "session-2", name: "Other task" }),
+      ],
+      onArchive,
+    });
+
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "other" },
+    });
     expect(
-      screen.getByPlaceholderText("Search tasks and projects"),
-    ).toBeVisible();
+      screen.queryByRole("option", { name: "Draft task" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Archive Other task" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm archive for Other task" }),
+    );
+    await waitFor(() => expect(onArchive).toHaveBeenCalledWith("session-2"));
+  });
+
+  it("preserves the authenticated account footer actions", () => {
+    const onOpenSettings = vi.fn();
+    const onClose = vi.fn();
+    renderSidebar({ onClose, onOpenSettings });
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+  });
+
+  it("closes the sidebar before opening workspace selection", () => {
+    const onAddRepository = vi.fn();
+    const onClose = vi.fn();
+    renderSidebar({ onClose, onAddRepository });
+
     fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+
+    expect(onClose).not.toHaveBeenCalled();
     expect(onAddRepository).toHaveBeenCalledOnce();
   });
 
-  it("opens the account menu and logs out the authenticated user", async () => {
-    const onLogout = vi.fn().mockResolvedValue(undefined);
-
-    render(
-      <AgentSidebar
-        sessions={[]}
-        repositories={[]}
-        activeSessionId={null}
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-        accountUser={{
-          login: "puneet",
-          name: "Puneet Pal Singh",
-          avatar: "https://avatars.example/puneet.png",
-        }}
-        onLogout={onLogout}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Puneet Pal Singh" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Log out" }));
-
-    await waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
-  });
-
-  it("renders awaiting approval status from canonical session state", () => {
-    render(
-      <AgentSidebar
-        sessions={[createSession({ status: "waiting_for_approval" })]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-1"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
+  it("routes colliding repository workspace actions to their raw repository identities", () => {
+    const firstRepository = "acme/foo_bar";
+    const secondRepository = "acme_foo/bar";
+    const onCreate = vi.fn();
+    const onRenameRepository = vi.fn();
+    const onRemoveRepository = vi.fn();
+    renderSidebar({
+      sessions: [
+        createSession({
+          id: "session-a",
+          name: "First repository task",
+          repository: firstRepository,
+        }),
+        createSession({
+          id: "session-b",
+          name: "Second repository task",
+          repository: secondRepository,
+        }),
+      ],
+      repositories: [firstRepository, secondRepository],
+      onCreate,
+      onRenameRepository,
+      onRemoveRepository,
+    });
 
     expect(
-      screen.queryByTestId("task-status-needs_approval"),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.getByTestId("task-status-label-needs_approval"),
-    ).toHaveTextContent("Awaiting approval");
-  });
-
-  it("projects a server waiting-for-approval status into the task title", () => {
-    render(
-      <AgentSidebar
-        sessions={[createSession({ status: "waiting_for_approval" })]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-1"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    expect(
-      screen.getByTestId("task-status-label-needs_approval"),
-    ).toHaveTextContent("Awaiting approval");
-  });
-
-  it("uses the project folder as the only disclosure control", () => {
-    render(
-      <AgentSidebar
-        sessions={[createSession()]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-1"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    expect(
-      screen.getByRole("button", { name: "Toggle legioncode" }),
-    ).toHaveAttribute("aria-expanded", "true");
-    expect(
-      screen.queryByRole("button", { name: "Collapse legioncode" }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("shows the awaiting approval filter option in the sidebar menu", () => {
-    render(
-      <AgentSidebar
-        sessions={[createSession({ status: "waiting_for_approval" })]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-1"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Filter tasks" }));
-    expect(
-      screen.getByRole("menuitemradio", { name: "Awaiting approval" }),
+      screen.getByRole("option", { name: "First repository task" }),
     ).toBeInTheDocument();
-  });
-
-  it("renders a spinner for a running task in another chat", () => {
-    render(
-      <AgentSidebar
-        sessions={[createSession()]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="different-session"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    const indicator = screen.getByTestId("task-status-running");
-    expect(indicator).toHaveAttribute("data-status-kind", "spinner");
-    expect(indicator.getAttribute("class")).toContain("animate-spin");
-  });
-
-  it("does not show a spinner only because an idle title is generating", () => {
-    render(
-      <AgentSidebar
-        sessions={[createSession({ status: "idle", titleStatus: "pending" })]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-1"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
     expect(
-      screen.queryByTestId("task-title-generating"),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByTestId("task-status-running")).not.toBeInTheDocument();
-  });
-
-  it("renders paused sessions without marking them failed", () => {
-    render(
-      <AgentSidebar
-        sessions={[createSession({ status: "paused" })]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-1"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByTestId("task-status-paused")).toHaveAttribute(
-      "data-status-kind",
-      "icon",
-    );
-    expect(screen.queryByTestId("task-status-failed")).not.toBeInTheDocument();
-  });
-
-  it("shows the paused filter option in the sidebar menu", () => {
-    render(
-      <AgentSidebar
-        sessions={[createSession({ status: "paused" })]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-1"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Filter tasks" }));
-    expect(
-      screen.getByRole("menuitemradio", { name: "Paused" }),
+      screen.getByRole("option", { name: "Second repository task" }),
     ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "New task in bar" }));
+    expect(onCreate).toHaveBeenCalledWith(secondRepository);
+    fireEvent.click(screen.getByRole("button", { name: "Workspace actions for bar" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Rename bar" }), {
+      target: { value: "renamed" },
+    });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Rename bar" }), {
+      key: "Enter",
+    });
+    expect(onRenameRepository).toHaveBeenCalledWith(
+      secondRepository,
+      "renamed",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Workspace actions for bar" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(onRemoveRepository).toHaveBeenCalledWith(secondRepository);
   });
 
-  it("shows recently completed non-active sessions as blue completed status", () => {
-    render(
-      <AgentSidebar
-        sessions={[
-          createSession({
-            id: "session-2",
-            status: "completed",
-            updatedAt: new Date().toISOString(),
-            lastTerminalTurnId: "turn-completed",
-            lastAcknowledgedTerminalTurnId: null,
-          }),
-        ]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="different-session"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
+  it("keeps create and selection for No repository without showing manage actions", () => {
+    const onSelect = vi.fn();
+    const onCreate = vi.fn();
+    const onRenameRepository = vi.fn();
+    const onRemoveRepository = vi.fn();
+    renderSidebar({
+      sessions: [
+        createSession({ id: "project", name: "Project task" }),
+        createSession({
+          id: "unscoped",
+          name: "Unscoped task",
+          repository: null,
+        }),
+      ],
+      repositories: [],
+      activeSessionId: "unscoped",
+      onSelect,
+      onCreate,
+      onRenameRepository,
+      onRemoveRepository,
+    });
 
-    expect(screen.getByTestId("task-status-completed")).toBeInTheDocument();
-  });
-
-  it("does not show terminal notifications without a durable terminal turn", () => {
-    render(
-      <AgentSidebar
-        sessions={[
-          createSession({
-            status: "failed",
-            updatedAt: new Date().toISOString(),
-            lastTerminalTurnId: null,
-          }),
-        ]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="different-session"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByTestId("task-status-failed")).not.toBeInTheDocument();
-  });
-
-  it("hides status decoration for completed active sessions", () => {
-    render(
-      <AgentSidebar
-        sessions={[
-          createSession({
-            status: "completed",
-            updatedAt: new Date().toISOString(),
-          }),
-        ]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-1"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByTestId("task-status-idle")).not.toBeInTheDocument();
     expect(
-      screen.queryByTestId("task-status-completed"),
-    ).not.toBeInTheDocument();
-  });
-
-  it("hides status decoration after the completed highlight window", () => {
-    const staleDate = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-
-    render(
-      <AgentSidebar
-        sessions={[
-          createSession({
-            id: "session-3",
-            status: "completed",
-            updatedAt: staleDate,
-          }),
-        ]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="different-session"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByTestId("task-status-idle")).not.toBeInTheDocument();
+      screen.getByRole("button", { name: "Toggle Recents" }),
+    ).toBeInTheDocument();
     expect(
-      screen.queryByTestId("task-status-completed"),
+      screen.queryByRole("button", { name: "Workspace actions for Recents" }),
     ).not.toBeInTheDocument();
-  });
-
-  it("orders tasks by recent activity regardless of status", () => {
-    render(
-      <AgentSidebar
-        sessions={[
-          createSession({
-            id: "session-old-running",
-            name: "Old running",
-            status: "running",
-            updatedAt: "2026-04-14T12:00:00.000Z",
-          }),
-          createSession({
-            id: "session-mid-idle",
-            repository: null,
-            name: "Mid idle",
-            status: "idle",
-            updatedAt: "2026-04-14T12:05:00.000Z",
-          }),
-          createSession({
-            id: "session-new-completed",
-            name: "New completed",
-            status: "completed",
-            updatedAt: "2026-04-14T12:10:00.000Z",
-          }),
-        ]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-old-running"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={vi.fn()}
-      />,
-    );
-
-    const taskRows = screen.getAllByRole("option");
-    expect(taskRows[0]).toHaveTextContent("New completed");
-    expect(taskRows[1]).toHaveTextContent("Old running");
-    expect(taskRows[2]).toHaveTextContent("Mid idle");
-    expect(screen.getByRole("region", { name: "Recents" })).toContainElement(
-      taskRows[2] ?? null,
-    );
     expect(
-      screen.queryByRole("button", { name: "Toggle No repository" }),
+      screen.queryByRole("button", { name: "Workspace actions for No repository" }),
     ).not.toBeInTheDocument();
-  });
-
-  it("opens settings from the footer action", () => {
-    const onOpenSettings = vi.fn();
-
-    render(
-      <AgentSidebar
-        sessions={[createSession()]}
-        repositories={["legioncode/legioncode"]}
-        activeSessionId="session-1"
-        onSelect={vi.fn()}
-        onCreate={vi.fn()}
-        onRemove={vi.fn()}
-        onAddRepository={vi.fn()}
-        onOpenSettings={onOpenSettings}
-      />,
+    fireEvent.click(
+      screen.getByRole("button", { name: "New chat" }),
     );
-
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(onCreate).toHaveBeenCalledWith(undefined);
+    const projectTask = screen.getByRole("option", { name: "Project task" });
+    act(() => projectTask.focus());
+    fireEvent.keyDown(projectTask, { key: "ArrowDown" });
+    expect(screen.getByRole("option", { name: "Unscoped task" })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole("option", { name: "Unscoped task" }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "Unscoped task" }));
+    expect(onSelect).toHaveBeenCalledWith("unscoped");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Projects" }));
+    expect(screen.queryByRole("option", { name: "Project task" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Unscoped task" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Recents" }));
+    expect(screen.queryByRole("option", { name: "Unscoped task" })).not.toBeInTheDocument();
+    expect(screen.queryByText("No matching tasks or projects")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Projects" }));
+    expect(screen.getByRole("option", { name: "Project task" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Recents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "unscoped" } });
+    expect(screen.queryByRole("option", { name: "Project task" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Unscoped task" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Filter tasks" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Completed" }));
+    expect(screen.getByRole("button", { name: "Toggle Recents" })).toBeInTheDocument();
+    expect(screen.getByText("No matching chats")).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Unscoped task" })).not.toBeInTheDocument();
+    expect(onRenameRepository).not.toHaveBeenCalled();
+    expect(onRemoveRepository).not.toHaveBeenCalled();
   });
 });

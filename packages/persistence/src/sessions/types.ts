@@ -145,6 +145,54 @@ export interface AppendExistingTranscriptMessageInput {
   }>;
 }
 
+export interface LegacyHistoryImportMessage {
+  role: TranscriptMessageRole;
+  sourceMessageId: string | null;
+  createdAt: Date | null;
+  parts: Array<{
+    type: TranscriptMessagePartType;
+    content: JsonValue;
+    sourcePartId: string | null;
+    sourceToolCallId: string | null;
+  }>;
+}
+
+export interface LegacyHistoryImportRecord {
+  sourceKind: "durable_object_export" | "local_wrangler_sqlite";
+  sourceDoId: string | null;
+  sourceInstance: string;
+  sourceConversationId: string | null;
+  sourceStorageKey: string;
+  sourceSha256: string;
+  sourceCreatedAt: Date | null;
+  sourceRaw: Uint8Array;
+  messages: LegacyHistoryImportMessage[];
+}
+
+export interface LegacyHistoryImportInput {
+  sourceEnvironment: string;
+  sourceNamespace: string;
+  inventorySha256: string;
+  inventoryCutoff: Date;
+  githubSubject: string;
+  userId: string;
+  sessionTitle: string;
+  records: LegacyHistoryImportRecord[];
+}
+
+export interface LegacyHistoryImportResult {
+  importedRecords: number;
+  duplicateRecords: number;
+  importedMessages: number;
+  importedParts: number;
+  sessions: Array<{
+    sourceKind: LegacyHistoryImportRecord["sourceKind"];
+    sourceInstance: string;
+    sourceConversationId: string | null;
+    sessionId: string;
+  }>;
+}
+
 export interface ListTranscriptInput {
   sessionId: string;
   userId?: string | null;
@@ -167,7 +215,14 @@ export interface ListSessionsResult {
   sessions: SessionRecord[];
 }
 
+export type SessionScopeLookup =
+  | { sessionId: string; includeArchived?: boolean }
+  | { threadId: string };
+export type SessionScope = Pick<SessionRecord,
+  "id" | "userId" | "workspaceId" | "threadId" | "taskId" | "repository" | "activeRunId">;
+
 export interface TranscriptRepository {
+  findSessionScope(userId: string, lookup: SessionScopeLookup): Promise<SessionScope | null>;
   ensureSession(input: EnsureTranscriptSessionInput): Promise<SessionRecord>;
   updateSessionStatus(input: {
     userId: string;
@@ -210,14 +265,23 @@ export interface TranscriptRepository {
     input: AppendExistingTranscriptMessageInput,
   ): Promise<TranscriptMessageRecord>;
   listTranscript(input: ListTranscriptInput): Promise<ListTranscriptResult>;
+  /** Verifies an imported transcript part against its immutable server receipt. */
+  hasLegacyHistoryArtifactReference?(input: {
+    sessionId: string;
+    userId: string;
+    messageId: string;
+    partId: string;
+    toolCallId: string;
+  }): Promise<boolean>;
   getCanonicalAssistantMessageId?(input: {
     sessionId: string;
     userId: string;
     turnId: string;
     phase: "commentary" | "final_answer";
   }): Promise<string | null>;
-  listSessions(userId: string): Promise<ListSessionsResult>;
-  listArchivedSessions(userId: string): Promise<SessionRecord[]>;
+  /** A session filter limits the result to that session and its parent task. */
+  listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult>;
+  listArchivedSessions(userId: string, sessionId?: string): Promise<SessionRecord[]>;
   transaction<T>(
     callback: (repository: TranscriptRepository) => Promise<T>,
   ): Promise<T>;

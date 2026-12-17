@@ -1,8 +1,10 @@
 import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findLifecycleAuthorityViolations } from "./lifecycle-authority-rules.mjs";
 import {
   APP_IMPORT_POLICY,
+  APP_PRIVATE_IMPORT_POLICY,
   CANONICAL_AUTHORITIES,
   DIRECT_GIT_COMMAND_POLICY,
   HARNESS_PRODUCT_PATH_GUARDS,
@@ -29,6 +31,8 @@ const IMPORT_SPECIFIER_PATTERN =
 export async function validateArchitecture(root) {
   const violations = [];
   await validatePackageDependencies(root, violations);
+  await validateLocalPersistenceImports(root, violations);
+  await validateSdkAppServerImports(root, violations);
   await validateAppImports(root, violations);
   await validateCanonicalAuthorities(root, violations);
   await validateUniqueActionRegistries(root, violations);
@@ -37,7 +41,69 @@ export async function validateArchitecture(root) {
   await validateHarnessProductPathGuards(root, violations);
   await validateClientSideTurnIdDerivation(root, violations);
   await validateActiveStateRunSummaryAuthority(root, violations);
+  violations.push(...findLifecycleAuthorityViolations(root));
   return violations;
+}
+
+async function validateLocalPersistenceImports(root, violations) {
+  const sourceFiles = await listSourceFiles(join(root, "apps"), join(root, "packages"));
+  for (const file of sourceFiles) {
+    const source = await readFile(file, "utf8");
+    const path = relative(root, file);
+    const runtimeSource = source.replace(
+      /\bimport\s+type\s+[\s\S]*?\s+from\s+["'][^"']+["'];?/g,
+      "",
+    );
+    const imports = findImportSpecifiers(runtimeSource);
+    const isTest = isTestSourcePath(path);
+    if (
+      imports.includes("@repo/event-store/local") &&
+      path !== "packages/app-server/src/local-process.ts" &&
+      !isTest
+    ) {
+      violations.push(
+        `${path}: local persistence is private to the local App Server process entry; native storage imports are forbidden from hosted App Server, protocol, SDK, renderer, and root barrels.`,
+      );
+    }
+    if (imports.includes("better-sqlite3") && path !== "packages/event-store/src/local.ts" && !isTest) {
+      violations.push(
+        `${path}: better-sqlite3 is private to packages/event-store/src/local.ts; clients and hosted runtime may not load the native driver.`,
+      );
+    }
+    if (
+      path === "packages/event-store/src/index.ts" &&
+      imports.some((specifier) => /^\.\/local(?:\.js)?$/.test(specifier))
+    ) {
+      violations.push(
+        `${path}: local persistence must not be re-exported from the event-store root barrel.`,
+      );
+    }
+    if (
+      path === "packages/app-server/src/index.ts" &&
+      imports.some((specifier) => /^\.\/local-process(?:\.js)?$/.test(specifier))
+    ) {
+      violations.push(
+        `${path}: the App Server root barrel must not load the local process or its native persistence dependency.`,
+      );
+    }
+  }
+}
+
+async function validateSdkAppServerImports(root, violations) {
+  const sdkRoot = await findPackageRoot(root, "packages", "@legioncode/sdk");
+  for (const file of await listSourceFiles(sdkRoot)) {
+    const source = await readFile(file, "utf8");
+    for (const specifier of findImportSpecifiers(source)) {
+      if (
+        specifier.startsWith("@legioncode/app-server") &&
+        specifier !== "@legioncode/app-server/protocol"
+      ) {
+        violations.push(
+          `${relative(root, file)}: SDK may depend on App Server only through @legioncode/app-server/protocol; received ${specifier}.`,
+        );
+      }
+    }
+  }
 }
 
 async function validatePackageDependencies(root, violations) {
@@ -73,6 +139,13 @@ async function validateAppImports(root, violations) {
 
       for (const importedPackage of findRepoImports(source)) {
         if (!allowedImports.includes(importedPackage)) {
+          const specifiers = findImportSpecifiers(source).filter((specifier) =>
+            specifier === importedPackage || specifier.startsWith(`${importedPackage}/`),
+          );
+          const privateEdges = APP_PRIVATE_IMPORT_POLICY[appName];
+          if (specifiers.length > 0 && specifiers.every((specifier) =>
+            privateEdges?.[specifier]?.includes(relative(root, file)),
+          )) continue;
           violations.push(
             `${relative(root, file)}: ${appName} must not import ${importedPackage}; allowed canonical imports: ${allowedImports.join(", ") || "none"}.`,
           );

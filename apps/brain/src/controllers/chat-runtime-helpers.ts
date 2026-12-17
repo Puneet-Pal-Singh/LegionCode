@@ -1,5 +1,6 @@
 import type { CoreMessage } from "ai";
 import {
+  RunIdSchema,
   type ResumeWorkspaceSnapshotRef,
   TurnScopeBootstrapSchema,
   type TurnScopeBootstrap,
@@ -21,12 +22,14 @@ import {
   DomainError,
   PolicyError,
   ValidationError,
-  isDomainError,
 } from "../domain/errors";
 import type { SerializableToolDefinition } from "../types/tools";
 import { parseOptionalScopeIdentifier } from "./chat-request-helpers";
-import { extractSessionToken } from "../services/AuthService";
-import { resolveAuthorizedProviderScope } from "./provider/ProviderAuthScopeService";
+import {
+  getAuthenticatedUserSession,
+  type UserSessionRecord,
+} from "../services/AuthService";
+import { resolveHostedResourceScope } from "../integration/app-server/HostedResourceScope";
 import { createTraceContext, formatTraceparent } from "@repo/observability";
 
 type RuntimeHarnessId = "cloudflare-sandbox" | "local-sandbox";
@@ -42,6 +45,8 @@ export interface ExecutionScope {
 }
 
 export interface RunEngineExecutionPayload {
+  /** Server-built ownership only; never copied from the chat request body. */
+  admissionLease?: import("../runtime/RunAdmissionLimiterClient").RunAdmissionLease;
   runId: string;
   userId?: string;
   workspaceId?: string;
@@ -145,51 +150,17 @@ export async function resolveExecutionScope(
   env: Env,
   runId: string,
   correlationId: string,
+  verifiedPrincipal?: { userId: string; session: UserSessionRecord },
+  sessionId?: string,
 ): Promise<ExecutionScope> {
-  const sessionToken = extractSessionToken(req);
-  if (!sessionToken) {
-    throw new DomainError(
-      "AUTH_FAILED",
-      "Unauthorized: missing authentication token.",
-      401,
-      false,
-      correlationId,
-    );
+  const principal = verifiedPrincipal ?? await getAuthenticatedUserSession(req, env);
+  if (!principal) {
+    throw new DomainError("AUTH_FAILED", "Unauthorized: missing authentication token.", 401, false, correlationId);
   }
-
-  const scopeHeaders = new Headers(req.headers);
-  scopeHeaders.set("X-Run-Id", runId);
-  const scopeUrl = new URL(req.url);
-  scopeUrl.searchParams.delete("runId");
-  scopeUrl.searchParams.delete("userId");
-  scopeUrl.searchParams.delete("workspaceId");
-  const scopedRequest = new Request(scopeUrl, {
-    method: req.method,
-    headers: scopeHeaders,
-  });
-
-  try {
-    const scope = await resolveAuthorizedProviderScope(
-      scopedRequest,
-      env,
-      correlationId,
-    );
-    return {
-      userId: scope.userId,
-      workspaceId: scope.workspaceId,
-    };
-  } catch (error) {
-    if (isDomainError(error)) {
-      throw error;
-    }
-    throw new DomainError(
-      "AUTH_FAILED",
-      "Failed to resolve authenticated execution scope.",
-      401,
-      false,
-      correlationId,
-    );
-  }
+  const scope = await resolveHostedResourceScope(
+    req, env, principal.userId, correlationId, RunIdSchema.parse(runId), sessionId,
+  );
+  return { userId: scope.userId, workspaceId: scope.workspaceId };
 }
 
 export async function executeViaRunEngineDurableObject(
@@ -309,6 +280,7 @@ export async function fetchRunRuntimeRoute(
     path: string;
     body?: string;
     headers?: Record<string, string>;
+    signal?: Request["signal"];
   },
 ): Promise<Response> {
   const runtimeTarget = resolveRuntimeTarget(env, requestedBackend);
@@ -337,6 +309,7 @@ async function fetchViaRunEngineDurableObject(
     path: string;
     body?: string;
     headers?: Record<string, string>;
+    signal?: Request["signal"];
   },
 ): Promise<Response> {
   if (!env.RUN_ENGINE_RUNTIME) {
@@ -351,6 +324,9 @@ async function fetchViaRunEngineDurableObject(
       method: requestInit.method,
       headers: requestInit.headers,
       body: requestInit.body,
+      // Cloudflare's Worker AbortSignal declaration differs from the DOM lib type
+      // used by Request.signal; both refer to the same runtime signal object.
+      signal: requestInit.signal as never,
     },
   );
   return runtimeResponse as unknown as Response;

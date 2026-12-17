@@ -1,8 +1,4 @@
-export interface ProviderSelectionSnapshot {
-  selectedProviderId: string | null;
-  selectedCredentialId: string | null;
-  selectedModelId: string | null;
-}
+import type { ProviderSelectionSnapshot } from "@legioncode/sdk";
 
 const SESSION_SCOPED_SELECTION_STORAGE_KEY_PREFIX =
   "provider:session-scoped-selection:";
@@ -30,7 +26,7 @@ export function readSessionScopedSelection(
   const key = buildSessionScopedSelectionStorageKey(sessionId);
   try {
     const serialized = localStorage.getItem(key);
-    if (serialized) {
+    if (serialized !== null) {
       const parsed: unknown = JSON.parse(serialized);
       if (isProviderSelectionSnapshot(parsed)) return parsed;
     }
@@ -46,7 +42,6 @@ export function readSessionScopedSelection(
     if (!serialized) return null;
     const parsed: unknown = JSON.parse(serialized);
     if (!isProviderSelectionSnapshot(parsed)) return null;
-    writeSessionScopedSelection(sessionId, parsed);
     return parsed;
   } catch (error) {
     console.warn(
@@ -59,33 +54,6 @@ export function readSessionScopedSelection(
 
 function buildSessionScopedSelectionStorageKey(sessionId: string): string {
   return `${SESSION_SCOPED_SELECTION_STORAGE_KEY_PREFIX}${sessionId}`;
-}
-
-export function clearPersistedSessionScopedSelections(): void {
-  clearSessionScopedSelections(() => localStorage);
-  clearSessionScopedSelections(() => sessionStorage);
-}
-
-function clearSessionScopedSelections(getStorage: () => Storage): void {
-  try {
-    const storage = getStorage();
-    const keysToRemove: string[] = [];
-    for (let index = 0; index < storage.length; index += 1) {
-      const key = storage.key(index);
-      if (key && key.startsWith(SESSION_SCOPED_SELECTION_STORAGE_KEY_PREFIX)) {
-        keysToRemove.push(key);
-      }
-    }
-
-    for (const key of keysToRemove) {
-      storage.removeItem(key);
-    }
-  } catch (error) {
-    console.warn(
-      "[provider/store] failed to clear persisted session-scoped selections",
-      error,
-    );
-  }
 }
 
 function isProviderSelectionSnapshot(

@@ -1,21 +1,18 @@
-import { useCallback, useRef, type MutableRefObject } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import {
-  RunAttemptIdSchema,
-  ThreadIdSchema,
-  ThreadInputConfigurationSchema,
-  TurnIdSchema,
-  WorkspaceScopeIdSchema,
-} from "@repo/platform-client-sdk";
+  createConversationInputCommands,
+  createChatThreadInputConfiguration,
+} from "@legioncode/sdk";
 import type { ProductMode, RunMode, ReasoningEffort } from "@repo/shared-types";
-import type { ThreadInputReceipt } from "@repo/platform-client-sdk";
-import type { LifecycleClient } from "../../services/api/lifecycleClient";
-import type { ChatImageAttachment } from "../../components/chat/chatImageAttachments";
+import type { ThreadInputReceipt } from "@legioncode/sdk";
+import type { PlatformClient } from "@legioncode/sdk";
+import type { ChatImageAttachment } from "@legioncode/client-ui";
 import { resolveReasoningEffortForRequest } from "../../lib/model-reasoning-preferences";
 import { resolveRuntimeHarnessId } from "../../lib/chat-request";
 import {
   createConversationScope,
-  type ConversationScope,
 } from "../conversationScope";
+import type { ConversationScope } from "@legioncode/sdk";
 
 export function useConversationInputCommands(input: {
   sessionId: string;
@@ -26,7 +23,7 @@ export function useConversationInputCommands(input: {
   selectedProviderId?: string | null;
   selectedModelId?: string | null;
   selectedModelEfforts?: readonly ReasoningEffort[];
-  lifecycleClient: LifecycleClient;
+  lifecycleClient: Pick<PlatformClient, "steerTurn" | "enqueueThreadInput" | "resumeTurn">;
   scopeRef: MutableRefObject<ConversationScope | null>;
   runScopeRef: MutableRefObject<string>;
   generationRef: MutableRefObject<number>;
@@ -36,30 +33,11 @@ export function useConversationInputCommands(input: {
   clearInput: () => void;
   setError: (error: string | null) => void;
   commitScope: (scope: ConversationScope) => void;
+  isMutationAllowed: (scope?: ConversationScope | null) => boolean;
 }) {
-  const pendingDeliveryRef = useRef(
-    new Map<
-      string,
-      {
-        fingerprint: string;
-        clientInputId: string;
-        content: {
-          text: string;
-          images: Array<{
-            dataUrl: string;
-            name: string;
-            mediaType: ChatImageAttachment["mediaType"];
-          }>;
-        };
-        configuration: ReturnType<typeof ThreadInputConfigurationSchema.parse>;
-      }
-    >(),
-  );
-  const pendingResumeRef = useRef<{
-    fingerprint: string;
-    clientCommandId: string;
-    configuration: ReturnType<typeof ThreadInputConfigurationSchema.parse>;
-  } | null>(null);
+  const commands = useMemo(() => createConversationInputCommands(), []);
+  const current = useRef(input);
+  useLayoutEffect(() => { current.current = input; }, [input]);
   const submitFollowUp = useCallback(
     async (
       text: string,
@@ -76,11 +54,12 @@ export function useConversationInputCommands(input: {
         name: image.name,
         mediaType: image.mediaType,
       }));
-      if (!capturedScope || (!capturedText.trim() && images.length === 0)) {
+      if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope) ||
+          !capturedScope || (!capturedText.trim() && images.length === 0)) {
         return false;
       }
 
-      let configuration: ReturnType<typeof ThreadInputConfigurationSchema.parse>;
+      let configuration: ReturnType<typeof createChatThreadInputConfiguration>;
       try {
         configuration = buildInputConfiguration(input);
       } catch {
@@ -104,75 +83,38 @@ export function useConversationInputCommands(input: {
           mediaType: image.mediaType,
         })),
       });
-      let pending = pendingDeliveryRef.current.get(fingerprint);
-      if (!pending) {
-        pending = {
+      try {
+        if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
+        const receipt = await commands.submitFollowUp(input.lifecycleClient, {
           fingerprint,
-          clientInputId: crypto.randomUUID(),
+          scope: capturedScope,
+          delivery,
           content: { text: capturedText, images },
           configuration,
-        };
-        pendingDeliveryRef.current.set(fingerprint, pending);
-      }
-      try {
-        const receipt =
-          delivery === "steer"
-            ? await input.lifecycleClient.steerTurn({
-                operation: "turn.steer",
-                clientInputId: pending.clientInputId,
-                threadId: ThreadIdSchema.parse(capturedScope.threadId),
-                workspaceId: WorkspaceScopeIdSchema.parse(
-                  capturedScope.workspaceId,
-                ),
-                expectedTurnId: TurnIdSchema.parse(capturedScope.turnId),
-                expectedRunAttemptId: RunAttemptIdSchema.parse(
-                  capturedScope.runAttemptId,
-                ),
-                content: pending.content,
-              })
-            : await input.lifecycleClient.enqueueThreadInput({
-                operation: "thread.input.enqueue",
-                clientInputId: pending.clientInputId,
-                threadId: ThreadIdSchema.parse(capturedScope.threadId),
-                workspaceId: WorkspaceScopeIdSchema.parse(
-                  capturedScope.workspaceId,
-                ),
-                content: pending.content,
-                configuration: pending.configuration,
-              });
-        pendingDeliveryRef.current.delete(fingerprint);
-        if (
-          !input.isActiveRunInvocation(capturedRunScope, capturedGeneration) ||
-          input.scopeRef.current?.sessionId !== capturedScope.sessionId ||
-          input.scopeRef.current?.runId !== capturedScope.runId ||
-          input.scopeRef.current?.threadId !== capturedScope.threadId ||
-          input.scopeRef.current?.workspaceId !== capturedScope.workspaceId ||
-          input.scopeRef.current?.turnId !== capturedScope.turnId ||
-          input.scopeRef.current?.runAttemptId !== capturedScope.runAttemptId
-        ) {
-          return false;
-        }
+        });
+        const live = current.current;
+        const scope = live.scopeRef.current;
+        const sameThread = live.sessionId === capturedScope.sessionId && (!scope ||
+          (scope.sessionId === capturedScope.sessionId && scope.threadId === capturedScope.threadId &&
+            scope.workspaceId === capturedScope.workspaceId));
+        const sameAttempt = sameThread && live.isActiveRunInvocation(capturedRunScope, capturedGeneration) &&
+          scope?.runId === capturedScope.runId && scope.turnId === capturedScope.turnId &&
+          scope.runAttemptId === capturedScope.runAttemptId;
         if (receipt.status === "conflict") {
-          pendingDeliveryRef.current.delete(fingerprint);
-          input.setError(receipt.message);
+          if (sameAttempt) live.setError(receipt.message);
           return false;
         }
-        if (
-          (delivery === "steer" &&
-            receipt.status !== "accepted" &&
-            receipt.status !== "applied" &&
-            receipt.status !== "unconfirmed") ||
-          (delivery === "queue" &&
-            receipt.status !== "pending" &&
-            receipt.status !== "started")
-        ) {
-          pendingDeliveryRef.current.delete(fingerprint);
-          input.setError(
-            "The server returned an unexpected follow-up receipt.",
-          );
+        const accepted = delivery === "queue"
+          ? receipt.status === "pending" || receipt.status === "started"
+          : (receipt.status === "accepted" || receipt.status === "applied" || receipt.status === "unconfirmed") &&
+            receipt.targetTurnId === capturedScope.turnId && receipt.targetRunAttemptId === capturedScope.runAttemptId;
+        if (!accepted) {
+          if (sameAttempt) live.setError("The server returned an unexpected follow-up receipt.");
           return false;
         }
-        if (receipt.status === "started") {
+        // The queue poll can observe the successor before this response arrives.
+        // A valid receipt still settles the captured draft, never the new run.
+        if (sameAttempt && receipt.status === "started") {
           const nextScope = createConversationScope({
             workspaceId: capturedScope.workspaceId,
             threadId: capturedScope.threadId,
@@ -181,14 +123,12 @@ export function useConversationInputCommands(input: {
             sessionId: capturedScope.sessionId,
             runId: receipt.runId,
           });
-          input.onRunIdChange?.(receipt.runId);
-          input.commitScope(nextScope);
+          live.onRunIdChange?.(receipt.runId);
+          live.commitScope(nextScope);
         }
-        if (
-          input.inputVersionRef.current === capturedDraftVersion &&
-          input.latestInputRef.current === capturedText
-        ) {
-          input.clearInput();
+        if (sameThread && live.inputVersionRef.current === capturedDraftVersion &&
+            live.latestInputRef.current === capturedText) {
+          live.clearInput();
         }
         return true;
       } catch (submitError) {
@@ -202,7 +142,7 @@ export function useConversationInputCommands(input: {
         return false;
       }
     },
-    [input],
+    [commands, input],
   );
 
   const resumeInterruptedTurn = useCallback(
@@ -210,8 +150,8 @@ export function useConversationInputCommands(input: {
       const capturedScope = input.scopeRef.current;
       const capturedRunScope = input.runScopeRef.current;
       const capturedGeneration = input.generationRef.current;
-      if (!capturedScope) return false;
-      let configuration: ReturnType<typeof ThreadInputConfigurationSchema.parse>;
+      if (!capturedScope || !input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
+      let configuration: ReturnType<typeof createChatThreadInputConfiguration>;
       try {
         configuration = buildInputConfiguration(input);
       } catch {
@@ -228,31 +168,14 @@ export function useConversationInputCommands(input: {
         expectedTerminalSequence,
         configuration,
       });
-      let pendingResume = pendingResumeRef.current;
-      if (!pendingResume || pendingResume.fingerprint !== fingerprint) {
-        pendingResume = {
-          fingerprint,
-          clientCommandId: crypto.randomUUID(),
-          configuration,
-        };
-        pendingResumeRef.current = pendingResume;
-      }
       try {
-        const receipt = await input.lifecycleClient.resumeTurn({
-          operation: "turn.resume",
-          clientCommandId: pendingResume.clientCommandId,
-          threadId: ThreadIdSchema.parse(capturedScope.threadId),
-          workspaceId: WorkspaceScopeIdSchema.parse(capturedScope.workspaceId),
-          expectedTurnId: TurnIdSchema.parse(capturedScope.turnId),
-          expectedRunAttemptId: RunAttemptIdSchema.parse(
-            capturedScope.runAttemptId,
-          ),
+        if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
+        const receipt = await commands.resumeInterruptedTurn(input.lifecycleClient, {
+          fingerprint,
+          scope: capturedScope,
           expectedTerminalSequence,
-          configuration: pendingResume.configuration,
+          configuration,
         });
-        if (pendingResumeRef.current?.fingerprint === fingerprint) {
-          pendingResumeRef.current = null;
-        }
         if (
           !input.isActiveRunInvocation(capturedRunScope, capturedGeneration) ||
           input.scopeRef.current?.threadId !== capturedScope.threadId ||
@@ -264,7 +187,6 @@ export function useConversationInputCommands(input: {
           return false;
         }
         if (receipt.status === "conflict") {
-          pendingResumeRef.current = null;
           input.setError(receipt.message);
           return false;
         }
@@ -273,6 +195,8 @@ export function useConversationInputCommands(input: {
           threadId: capturedScope.threadId,
           turnId: receipt.turnId,
           runAttemptId: receipt.runAttemptId,
+          continuationOfTurnId: receipt.continuationOfTurnId,
+          originalPromptId: receipt.originalPromptId,
           sessionId: capturedScope.sessionId,
           runId: receipt.runId,
         });
@@ -290,7 +214,7 @@ export function useConversationInputCommands(input: {
         return false;
       }
     },
-    [input],
+    [commands, input],
   );
 
   const applyStartedQueueReceipt = useCallback(
@@ -336,8 +260,8 @@ function buildInputConfiguration(input: {
   selectedModelId?: string | null;
   selectedModelEfforts?: readonly ReasoningEffort[];
 }) {
-  return ThreadInputConfigurationSchema.parse({
-    mode: input.mode === "build" ? "auto_edit" : input.mode,
+  return createChatThreadInputConfiguration({
+    mode: input.mode,
     ...(input.productMode ? { productMode: input.productMode } : {}),
     harnessId: resolveRuntimeHarnessId(input.sessionId),
     ...(input.selectedProviderId && input.selectedModelId

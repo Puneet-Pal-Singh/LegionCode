@@ -1,3 +1,4 @@
+export { workspaceConfigurationVersionMigration } from "./migrations/0041-workspace-configuration-version.js";
 export type { SqlClient, SqlQueryResult, SqlRow, SqlValue } from "./sql.js";
 export {
   PgSqlClient,
@@ -61,11 +62,35 @@ export { MemoryIdentitySessionRepository } from "./identity/MemoryIdentitySessio
 export { PostgresIdentitySessionRepository } from "./identity/PostgresIdentitySessionRepository.js";
 export { MemoryWorkspaceRepository } from "./workspaces/MemoryWorkspaceRepository.js";
 export { PostgresWorkspaceRepository } from "./workspaces/PostgresWorkspaceRepository.js";
+export { InvalidTranscriptSnapshotError } from "./sessions/types.js";
 export { MemoryTranscriptRepository } from "./sessions/MemoryTranscriptRepository.js";
 export { PostgresTranscriptRepository } from "./sessions/PostgresTranscriptRepository.js";
-export { InvalidTranscriptSnapshotError } from "./sessions/types.js";
-export { PostgresTurnAdmissionRepository, TurnAdmissionConflictError } from "./turn-admissions/PostgresTurnAdmissionRepository.js";
 export type {
+  LegacyHistoryImportInput,
+  LegacyHistoryImportMessage,
+  LegacyHistoryImportRecord,
+  LegacyHistoryImportResult,
+} from "./sessions/types.js";
+export { PostgresHarnessControlPlaneRepository, HarnessControlPlaneConflictError } from "./harness/PostgresHarnessControlPlaneRepository.js";
+export type {
+  HarnessControlPlaneScope, StoredHarnessInstance, ResolveHarnessAdmissionSelectionInput,
+  ResolvedHarnessAdmissionSelection, HarnessAdmissionCredentialMetadata,
+} from "./harness/PostgresHarnessControlPlaneRepository.js";
+export { PostgresTurnAdmissionRepository, TurnAdmissionConflictError } from "./turn-admissions/PostgresTurnAdmissionRepository.js";
+export {
+  NativeProviderBindingScopeSchema,
+  NativeProviderBindingSchema,
+  NativeProviderAdmissionRouteSchema,
+  parseNativeProviderBindingForAdmission,
+  type NativeProviderBindingScope,
+  type NativeProviderBinding,
+  type NativeProviderAdmissionRoute,
+  type NativeProviderAdmissionCaptureInput,
+  type NativeProviderAdmissionCapture,
+} from "./turn-admissions/native-provider-binding.js";
+export type {
+  HarnessAdmissionReceipt,
+  NativeRootAdmissionGuardInput,
   AdmitContinuationInput,
   AdmitTurnWithPromptInput,
   InterruptedTurnTarget,
@@ -78,6 +103,7 @@ export type {
 } from "./turn-admissions/types.js";
 export { MemoryRunRepository } from "./runs/MemoryRunRepository.js";
 export { PostgresRunRepository } from "./runs/PostgresRunRepository.js";
+export { buildThreadTitlePreview, sanitizePromptForTitle } from "./thread-titles/ThreadTitlePreview.js";
 export { MemoryThreadTitleRepository } from "./thread-titles/MemoryThreadTitleRepository.js";
 export { PostgresThreadTitleRepository } from "./thread-titles/PostgresThreadTitleRepository.js";
 export type {
@@ -92,7 +118,7 @@ export {
   PostgresLifecycleApprovalGrantReader,
   type MatchingInChatApprovalGrantQuery,
 } from "./lifecycle-events/PostgresLifecycleApprovalGrantReader.js";
-export { MemoryEventStore, MemoryLifecycleEventStore } from "@repo/event-store";
+export { MemoryEventStore, MemoryLifecycleEventStore, withLiveLifecycleReads } from "@repo/event-store";
 export type {
   LifecycleEventStore,
   ReplayLifecycleEventsInput,
@@ -104,6 +130,7 @@ export { canonicalWorkspaceManifestMigration } from "./migrations/0021-canonical
 export { threadTitleReadReceiptsMigration } from "./migrations/0023-thread-title-read-receipts.js";
 export { chatDurabilityMigration } from "./migrations/0032-chat-durability.js";
 export { threadInputsAndContinuationsMigration } from "./migrations/0033-thread-inputs-and-continuations.js";
+export { legacyHistoryImportReceiptsMigration } from "./migrations/0034-legacy-history-import-receipts.js";
 export { PostgresThreadInputRepository, ThreadInputConflictError } from "./thread-inputs/PostgresThreadInputRepository.js";
 export type {
   CreateThreadInput,
@@ -175,6 +202,9 @@ export {
   TaskWorkspacePersistenceError,
   type SettleTaskCheckoutInput,
   type TaskCheckoutBinding,
+  type TaskCheckoutIssuanceRepository,
+  type TaskCheckoutIssuanceReservation,
+  type PersistedTaskCheckoutExecutionDomain,
   type TaskCheckoutRepository,
   type TaskWorkspaceRepository,
   type WorkspaceSnapshotRepository,
@@ -197,11 +227,14 @@ export {
 } from "./providers/index.js";
 export type {
   EncryptedOAuthToken,
+  AccountSignIn, ProviderIdentity, IdentityProvider,
   GitHubIdentitySessionInput,
   IdentitySessionRecord,
   IdentitySessionRepository,
 } from "./identity/types.js";
 export type {
+  CredentialConnectionStore,
+  CreateCredentialConnectionInput,
   CredentialStore,
   ProviderAuditEvent,
   ProviderAuditLog,
@@ -227,6 +260,9 @@ export {
 export type {
   RepositoryRecord,
   SelectWorkspaceInput,
+  WorkspaceConfigurationRecord,
+  UpdateWorkspaceConfigurationInput,
+  WorkspaceConfigurationUpdateResult,
   WorkspaceBootstrapRecord,
   WorkspaceListItem,
   WorkspaceRecord,
@@ -234,6 +270,7 @@ export type {
   WorkspaceSelectionRecord,
   WorkspaceStatus,
 } from "./workspaces/types.js";
+export { RepositoryIdentityConflictError } from "./workspaces/types.js";
 export { WORKSPACE_STATUSES } from "./workspaces/types.js";
 export type {
   AppendExistingTranscriptMessageInput,
@@ -362,3 +399,13 @@ export {
   canonicalToolCallProjections,
   canonicalApprovalProjections,
 } from "./schema/index.js";
+
+export { sessionReadReceiptsMigration } from "./migrations/0033-session-read-receipts.js";
+export { PostgresSessionReadReceiptRepository } from "./session-read-receipts/PostgresSessionReadReceiptRepository.js";
+export { SessionReadReceiptError } from "./session-read-receipts/types.js";
+export type { SessionReadState, SessionReadReceipt, SessionReadReceiptRepository } from "./session-read-receipts/types.js";
+
+export { PostgresCredentialDefaultFence } from "./providers/PostgresCredentialDefaultFence.js";
+export type { CredentialDefaultScope, CredentialDefaultWriteResult } from "./providers/PostgresCredentialDefaultFence.js";
+export { providerCredentialDefaultEpochs } from "./schema/credential-default-epochs.js";
+export { providerConnectionCustodyMigration } from "./migrations/0037-provider-connection-custody.js";

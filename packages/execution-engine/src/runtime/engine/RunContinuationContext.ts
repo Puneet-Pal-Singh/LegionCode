@@ -1,7 +1,6 @@
 import type {
   AgenticLoopToolLifecycleEvent,
   RepositoryContext,
-  RunGitTaskStrategyState,
   RunContinuationState,
   RunWorkspaceBootstrapState,
 } from "../types.js";
@@ -127,11 +126,9 @@ export function buildAgenticLoopWorkspaceContext(input: {
   prompt: string;
   continuation?: RunContinuationState;
   workspaceBootstrap?: RunWorkspaceBootstrapState;
-  gitTaskStrategy?: RunGitTaskStrategyState;
 }): string | undefined {
   const lines = buildRepositoryContextLines(input.repositoryContext);
   appendWorkspaceBootstrapLines(lines, input.workspaceBootstrap);
-  appendGitTaskStrategyLines(lines, input.gitTaskStrategy);
   const continuation = shouldApplyContinuationContext(
     input.prompt,
     input.continuation,
@@ -159,12 +156,12 @@ export function buildAgenticLoopWorkspaceContext(input: {
     }
 
     if (continuation.activeBranch) {
-      lines.push(`Resume on branch: ${continuation.activeBranch}`);
+      lines.push(`Previous branch: ${continuation.activeBranch}`);
     }
 
     if (continuation.failedToolName && continuation.failedToolDetail) {
       lines.push(
-        `Last failed step: ${continuation.failedToolName} - ${summarizeLine(
+        `Previous failure: ${summarizeLine(
           continuation.failedToolDetail,
         )}`,
       );
@@ -176,33 +173,12 @@ export function buildAgenticLoopWorkspaceContext(input: {
       );
     }
 
-    if (isGitShellFailure(continuation)) {
-      lines.push(
-        "Prefer shell/bash for local git recovery by default. Use typed git tools only when they simplify a structured step like stage/commit/push.",
-      );
-    }
-
-    if (isPullRequestShellFailure(continuation)) {
-      lines.push(
-        "For pull-request metadata and checks, prefer connector reads first. Use github_pr_list to discover the active PR and avoid gh shell commands unless the user explicitly requested gh.",
-      );
-    }
-
-    if (isNonFastForwardPushFailure(continuation)) {
-      lines.push(
-        "The previous push failed after the changes were already committed locally. A clean working tree does not mean the edits were lost.",
-      );
-      lines.push(
-        "Do not recreate or recommit files. Sync the branch with git_pull and retry git_push. If the pull cannot fast-forward, stop and explain that manual branch reconciliation is needed.",
-      );
-    }
-
     if (
       isLocalDiffScopeDecisionFailure(continuation) &&
       !hasExplicitScopeResponse(input.prompt)
     ) {
       lines.push(
-        "Local diff scope decision is still required. Ask the user once which exact files or target scope should be staged/committed/pushed before continuing git mutations.",
+        "Clarify which files are in scope before making changes.",
       );
     }
 
@@ -238,10 +214,6 @@ function buildRepositoryContextLines(
   if (repositoryContext.branch) {
     lines.push(`Branch: ${repositoryContext.branch}`);
   }
-
-  lines.push(
-    "The checked-out workspace is the source of truth. Inspect the real tree and answer from observed files or git state.",
-  );
 
   return lines;
 }
@@ -297,54 +269,6 @@ function appendWorkspaceBootstrapLines(
   if (workspaceBootstrap.message) {
     lines.push(`Latest bootstrap detail: ${summarizeLine(workspaceBootstrap.message)}`);
   }
-}
-
-function appendGitTaskStrategyLines(
-  lines: string[],
-  gitTaskStrategy: RunGitTaskStrategyState | undefined,
-): void {
-  if (!gitTaskStrategy) {
-    return;
-  }
-
-  const fallbackSuffix = gitTaskStrategy.fallbackLane
-    ? ` (fallback: ${gitTaskStrategy.fallbackLane})`
-    : "";
-  lines.push(
-    `Git/GitHub strategy hint: ${gitTaskStrategy.classification} -> ${gitTaskStrategy.preferredLane}${fallbackSuffix}.`,
-  );
-  lines.push(`Strategy rationale: ${gitTaskStrategy.rationale}`);
-}
-
-function isGitShellFailure(continuation: RunContinuationState): boolean {
-  return (
-    continuation.failedToolName === "bash" &&
-    typeof continuation.failedCommand === "string" &&
-    /\bgit\b/.test(continuation.failedCommand)
-  );
-}
-
-function isPullRequestShellFailure(
-  continuation: RunContinuationState,
-): boolean {
-  return (
-    continuation.failedToolName === "bash" &&
-    typeof continuation.failedCommand === "string" &&
-    /\bgh\s+pr\s+create\b/.test(continuation.failedCommand)
-  );
-}
-
-function isNonFastForwardPushFailure(
-  continuation: RunContinuationState,
-): boolean {
-  if (continuation.failedToolName !== "git_push") {
-    return false;
-  }
-
-  const detail = continuation.failedToolDetail ?? "";
-  return /non-fast-forward|tip of your current branch is behind|newer commits|already committed locally/i.test(
-    detail,
-  );
 }
 
 function isLocalDiffScopeDecisionFailure(

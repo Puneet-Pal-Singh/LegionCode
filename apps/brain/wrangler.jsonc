@@ -3,7 +3,7 @@
   "name": "legioncode-brain",
   "main": "src/index.ts",
   "compatibility_date": "2025-05-06",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
   "limits": {
     "cpu_ms": 20000,
   },
@@ -91,7 +91,7 @@
   // ACTIVE_EXPENSIVE_RUNS_PER_SESSION_MAX=1
   // ACTIVE_EXPENSIVE_RUNS_PER_USER_MAX=3
   // ACTIVE_EXPENSIVE_RUNS_PER_WORKSPACE_MAX=3
-  // CLOUDFLARE_SANDBOX_MAX_CONCURRENT_RUNS=3 (must remain below secure-api max_instances)
+  // CLOUDFLARE_SANDBOX_MAX_CONCURRENT_RUNS=3 (must remain below secure-api SANDBOX_MAX_INSTANCES)
   // ACTIVE_EXPENSIVE_RUNS_ANONYMOUS_MAX=1
   // ACTIVE_EXPENSIVE_RUN_LEASE_TTL_SECONDS=900
   "vars": {

@@ -1,4 +1,8 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  APP_SERVER_PROTOCOL_VERSION,
+  ReplayLifecycleEventsRequestSchema,
+} from "@legioncode/sdk";
 
 const TURN_ID = "trn_run_browsergolden1";
 const NOW = "2026-07-01T10:00:00.000Z";
@@ -112,18 +116,40 @@ test("SDK replay/live lifecycle projection survives browser refresh", async ({
     releaseLiveReplay = resolve;
   });
 
-  await page.route("**/turns/**", async (route) => {
-    const url = new URL(route.request().url());
-    const afterSequence = Number(url.searchParams.get("afterSequence") ?? 0);
+  await page.route("**/auth/session", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({
+      authenticated: true,
+      user: { id: "github_browser_golden", login: "browser-golden", avatar: "", email: null, name: null },
+    }),
+  }));
+
+  await page.route("**/app-server/request", async (route) => {
+    const request = route.request();
+    const envelope = request.postDataJSON() as Record<string, unknown>;
+    if (envelope.method !== "turn/lifecycleEvents") {
+      await route.continue();
+      return;
+    }
+
+    expect(request.method()).toBe("POST");
+    expect(envelope.protocolVersion).toBe(APP_SERVER_PROTOCOL_VERSION);
+    const replayRequest = ReplayLifecycleEventsRequestSchema.parse(
+      envelope.params,
+    );
+    expect(replayRequest.turnId).toBe(TURN_ID);
+    const afterSequence = replayRequest.afterSequence ?? 0;
     if (replayMode === "initial" && afterSequence > 0) {
       await liveReplayGate;
     }
+    const initialSnapshot = replayMode === "initial" && afterSequence === 0;
     const source =
-      replayMode === "initial" && afterSequence === 0
+      initialSnapshot
         ? LIFECYCLE_EVENTS.slice(0, 5)
         : LIFECYCLE_EVENTS;
     const events = source.filter((event) => event.sequence > afterSequence);
-    await fulfillReplay(route, events);
+    // The gated later events are live, not another page of this saved snapshot.
+    await fulfillReplay(route, events, initialSnapshot);
   });
 
   await page.goto("/agents/runtime-lifecycle-golden.html");
@@ -150,14 +176,20 @@ test("SDK replay/live lifecycle projection survives browser refresh", async ({
 async function fulfillReplay(
   route: Route,
   events: readonly unknown[],
+  snapshotComplete = false,
 ): Promise<void> {
   await route.fulfill({
     contentType: "application/json",
     body: JSON.stringify({
-      events,
-      nextSequence: events.length
-        ? (events.at(-1) as { readonly sequence: number }).sequence
-        : null,
+      protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+      method: "turn/lifecycleEvents",
+      ok: true,
+      result: {
+        events,
+        nextSequence: events.length && !snapshotComplete
+          ? (events.at(-1) as { readonly sequence: number }).sequence
+          : null,
+      },
     }),
   });
 }

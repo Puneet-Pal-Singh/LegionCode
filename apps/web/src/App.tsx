@@ -1,10 +1,24 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { McpProvider } from "./components/mcp/McpProvider";
+import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
+import {
+  ClientShell,
+  CloudAgentProvider,
+  ClientShellLoading,
+  ChatErrorNotice,
+  WorkspaceFrame,
+  getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
+  type AppServerEnvironmentSnapshot,
+} from "@legioncode/client-ui";
+import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
 import { useSessionManager } from "./hooks/useSessionManager";
+import { useSessionPullRequests } from "./hooks/useSessionPullRequests";
+import type { SavedChatSourcesProjection } from "./lib/saved-chat-sources";
 import { AgentSidebar } from "./components/layout/AgentSidebar";
 import { Workspace } from "./components/layout/Workspace";
-import { SessionConversationSurface } from "./components/layout/SessionConversationSurface";
-import { TabType } from "./components/layout/workspace/useWorkspaceState";
+import {
+  SessionConversationSurface,
+  type SessionSummaryContext,
+} from "./components/layout/SessionConversationSurface";
 import { AgentSetup } from "./components/agent/AgentSetup";
 import {
   copySetupDraft,
@@ -17,20 +31,12 @@ import {
   GitHubContextProvider,
   useGitHub,
 } from "./components/github/GitHubContextProvider";
-import { RepositoryPickerModal } from "./components/github/RepositoryPickerModal";
-import type {
-  Repository,
-  WorkspaceListItem,
-  WorkspaceListResponse,
-  WorkspaceRepositoryRecord,
-} from "./services/GitHubService";
-import * as GitHubService from "./services/GitHubService";
+import type { Repository } from "./services/GitHubService";
+import * as WorkspaceSelection from "./services/api/workspaceSelection";
 import { Resizer } from "./components/ui/Resizer";
-import { uiShellStore } from "./store/uiShellStore";
-import type { RunInboxItem } from "./components/run/RunInbox";
-import { SessionStateService } from "./services/SessionStateService";
 import { RunContextProvider } from "./hooks/useRunContext";
 import { useProviderStore } from "./hooks/useProviderStore";
+import { useSessionProductMode } from "./components/agent/hooks/useSessionProductMode";
 import { ProviderStore } from "./services/provider/ProviderStore";
 import {
   isSessionContextPending,
@@ -38,80 +44,52 @@ import {
 } from "./lib/startup-shell-state";
 import { doesSessionContextMatchRepository } from "./lib/repository-context-match";
 import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
-import { AuthShellLoading } from "./components/startup/AuthShellLoading";
-import type { SetupSessionState } from "./types/session";
-import { GitHubSignInPage } from "./components/onboarding/GitHubSignInPage";
-import { SettingsDialog } from "./components/settings/SettingsDialog";
+import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
+import { Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
+import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
 } from "./lib/settings-dialog-events";
-import type { HookSettingsAuditReadModel } from "./services/api/lifecycleClient.js";
+import { WorkspaceScopeIdSchema, type AppServerClient, type HookSettingsAuditReadModel, type HostedSessionWorkspaceContext } from "@legioncode/sdk";
+import { createHostedAppServerClient } from "./services/api/appServerClient";
+import { useSessionWorkspaceContext } from "./hooks/useSessionWorkspaceContext";
+import { useOwnedWorkspaceSelection } from "./hooks/useOwnedWorkspaceSelection";
+import { saveSessionBranchPreference } from "./lib/session-branch-preference";
 import {
   createInitialPromptSubmissionId,
   type InitialPromptSubmission,
   type InitialPromptSubmissionId,
   type InitialPromptSubmissionStatus,
 } from "./lib/initial-prompt-submission";
-import { repositoryFromWorkspaceSelection } from "./lib/workspace-repository";
 import { useWorkspaceViewport } from "./hooks/useWorkspaceViewport";
-import { isSessionPersistenceReady } from "./lib/session-persistence";
 import {
   retireSessionSubmissionAttempts,
   retireSubmissionIntent,
-} from "./hooks/chat/submissionAttemptRegistry";
+} from "@legioncode/sdk";
+import { isSessionPersistenceReady } from "./lib/session-persistence";
 
 const DEFAULT_LEFT_SIDEBAR_WIDTH = 320;
-const MIN_RIGHT_SIDEBAR_WIDTH = 420;
-const MAX_RIGHT_SIDEBAR_WIDTH = 720;
+
+const RepositoryPickerModal = lazy(async () => ({
+  default: (await import("./components/github/RepositoryPickerModal")).RepositoryPickerModal,
+}));
+const SettingsDialog = lazy(async () => ({
+  default: (await import("./components/settings/SettingsDialog")).SettingsDialog,
+}));
+
+const HOSTED_ENVIRONMENT: AppServerEnvironmentSnapshot = {
+  kind: "hosted",
+  status: "starting",
+  protocolVersion: null,
+  serverVersion: null,
+  capabilities: [],
+  unavailableCapabilities: [],
+  reason: "Checking hosted App Server",
+};
 
 function getInitialRightSidebarWidth(): number {
-  const availableWidth = window.innerWidth - DEFAULT_LEFT_SIDEBAR_WIDTH;
-  return Math.max(
-    MIN_RIGHT_SIDEBAR_WIDTH,
-    Math.min(MAX_RIGHT_SIDEBAR_WIDTH, Math.round(availableWidth * 0.42)),
-  );
-}
-
-function findWorkspaceForRepository(
-  repository: string | null,
-  workspaceState: WorkspaceListResponse,
-): { repository: WorkspaceRepositoryRecord; branch: string } | null {
-  const expectedRepository = repository?.trim();
-  if (!expectedRepository) {
-    return null;
-  }
-
-  if (
-    workspaceState.selection &&
-    doesSessionContextMatchRepository(expectedRepository, {
-      fullName: workspaceState.selection.repository.fullName,
-      repoName: workspaceState.selection.repository.name,
-    })
-  ) {
-    return {
-      repository: workspaceState.selection.repository,
-      branch: workspaceState.selection.selectedBranch,
-    };
-  }
-
-  const workspace = workspaceState.workspaces.find((item: WorkspaceListItem) =>
-    doesSessionContextMatchRepository(expectedRepository, {
-      fullName: item.repository.fullName,
-      repoName: item.repository.name,
-    }),
-  );
-  if (!workspace) {
-    return null;
-  }
-
-  return {
-    repository: workspace.repository,
-    branch:
-      workspace.workspace.lastSelectedBranch ||
-      workspace.workspace.defaultBranch ||
-      workspace.repository.defaultBranch,
-  };
+  return getInitialSharedRightSidebarWidth(window.innerWidth);
 }
 
 /**
@@ -146,9 +124,7 @@ function App() {
 
   return (
     <AuthProvider>
-      <GitHubContextProvider>
-        <AppContent />
-      </GitHubContextProvider>
+      <AccountGate />
     </AuthProvider>
   );
 }
@@ -157,9 +133,102 @@ function App() {
  * App Content - Contains the main application logic
  * Separated to allow useAuth hook access within AuthProvider
  */
+function AccountGate() {
+  const { user, isLoading, sessionCheckError, refreshSession, logout, deleteAccount } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState(() => new URLSearchParams(window.location.search).get("accountError"));
+  function dismissError() {
+    setFailure(null);
+    const url = new URL(location.href);
+    url.searchParams.delete("accountError");
+    window.history.replaceState(history.state, "", url);
+  }
+  useEffect(() => {
+    const reset = () => setBusy(false);
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
+  const message = failure === "cancelled" ? "Sign-in was cancelled." :
+    failure === "github-mismatch" ? "Choose the GitHub account linked to your LegionCode sign-in." :
+    failure === "repository-denied" ? "GitHub repository access was cancelled." :
+    failure === "repository-failed" ? "Couldn’t connect your GitHub repositories. Try again from Settings → Git." :
+    failure === "conflict" ? "That login belongs to another account. Use your original sign-in or contact support." :
+    failure ? "Sign-in could not be completed. Please try again." : null;
+  if (isLoading) return <ClientShellLoading label="Checking account" />;
+  if (!user || sessionCheckError) return <Welcome busy={busy} error={sessionCheckError
+    ? "Connect to the internet to verify your account." : message}
+    retry={() => { dismissError(); void refreshSession(); }}
+    login={provider => { setBusy(true); beginSignIn(provider); }} />;
+  return <AccountProvider key={user.id} actions={{
+    user, refresh: refreshSession, logout, deleteAccount,
+    link: provider => beginSignIn(provider, "link"),
+    remove: async method => { await removeConnection(user.id, method); await refreshSession(); },
+    connectGit: initiateGitHubReauthorization,
+    cloudClient: () => createHostedAppServerClient(),
+  }}>
+    {message && <div className="lc-account-alert" role="alert">
+      {message}
+      {failure === "github-mismatch" && <button onClick={chooseGitHubAccount}>Switch GitHub account</button>}
+      <button onClick={dismissError}>Dismiss</button>
+    </div>}
+    {user.cloudAccess ? <GitHubContextProvider><AppContent /></GitHubContextProvider>
+      : <CloudPending waitlistUrl={user.waitlistUrl} refresh={() => void refreshSession()}><PendingMenu /></CloudPending>}
+  </AccountProvider>;
+}
+
 function AppContent() {
-  const { isAuthenticated, isLoading, login, logout, refreshSession, user } =
-    useAuth();
+  const {
+    isAuthenticated,
+    isLoading,
+    hasVerifiedSession,
+    sessionCheckError,
+    login,
+    user,
+  } = useAuth();
+  const verifiedUserId = isAuthenticated && hasVerifiedSession && !isLoading && !sessionCheckError
+    ? user?.id
+    : undefined;
+  const hostedContext = useMemo(() => verifiedUserId
+    ? { userId: verifiedUserId, client: createHostedAppServerClient() }
+    : null, [verifiedUserId]);
+  const currentHostedContext = useRef(hostedContext);
+  const [hostedInitialization, setHostedInitialization] = useState<{
+    context: NonNullable<typeof hostedContext>;
+    handshake: Awaited<ReturnType<AppServerClient["initialize"]>> | null;
+  } | null>(null);
+  useLayoutEffect(() => {
+    currentHostedContext.current = hostedContext;
+    return () => { currentHostedContext.current = null; };
+  }, [hostedContext]);
+  useEffect(() => {
+    if (!hostedContext) return;
+    let current = true;
+    const isCurrent = () => current && currentHostedContext.current === hostedContext;
+    void hostedContext.client.initialize().then((handshake) => {
+      if (!isCurrent()) return;
+      setHostedInitialization({ context: hostedContext,
+        handshake: handshake.environment === "hosted" ? handshake : null });
+    }).catch(() => {
+      if (isCurrent()) setHostedInitialization({ context: hostedContext, handshake: null });
+    });
+    return () => { current = false; };
+  }, [hostedContext]);
+  const initialized = hostedContext && hostedInitialization?.context === hostedContext
+    ? hostedInitialization : null;
+  const handshake = initialized?.handshake;
+  const environment: AppServerEnvironmentSnapshot = handshake ? {
+    kind: handshake.environment,
+    status: "ready",
+    protocolVersion: handshake.protocolVersion,
+    serverVersion: handshake.server.version,
+    capabilities: handshake.capabilities,
+    unavailableCapabilities: handshake.unavailableCapabilities,
+    reason: null,
+  } : initialized ? {
+    ...HOSTED_ENVIRONMENT,
+    status: "degraded",
+    reason: "Hosted App Server status is unavailable",
+  } : HOSTED_ENVIRONMENT;
   const {
     sessions,
     activeSessionId,
@@ -167,7 +236,6 @@ function AppContent() {
     setActiveSessionId,
     createSession,
     retrySessionPersistence,
-    removeSession,
     renameSession,
     refreshSessionProjection,
     pinSession,
@@ -175,22 +243,108 @@ function AppContent() {
     archiveSession,
     unarchiveSession,
     acknowledgeSession,
-    updateSession,
+    setSessionMode,
+    recordSessionRun,
+    applyCanonicalSessionStatus,
+    applySessionWorkspaceProjection,
     repositories,
+    repositoryFolderPreferences,
     removeRepository,
     renameRepository,
   } = useSessionManager({
     hydrateFromServer: isAuthenticated && !isLoading,
+    accountId: verifiedUserId,
   });
-  const {
-    repo,
-    branch,
-    switchBranch,
-    setContext,
-    clearContext,
-    saveSessionContext,
-  } = useGitHub();
-  const [showRepoPicker, setShowRepoPicker] = useState(false);
+  const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
+  const currentSessions = useRef(sessions);
+  useLayoutEffect(() => { currentSessions.current = sessions; }, [sessions]);
+  const canFinishSubmission = useCallback((context: HostedSessionWorkspaceContext, runId: string) => {
+    if (!hostedContext || currentHostedContext.current !== hostedContext) return false;
+    const saved = currentSessions.current.find((item) => item.id === context.sessionId);
+    if (!saved || saved.archivedAt || !isSessionPersistenceReady(saved.persistenceStatus)) return false;
+    const knownRun = saved.activeRunId ?? saved.latestRunId;
+    return (!knownRun || knownRun === runId) && (saved.workspaceId ?? null) === context.workspaceId &&
+      (!context.threadId || saved.threadId === context.threadId);
+  }, [hostedContext]);
+  const hiddenRepositoryIds = new Set(
+    repositoryFolderPreferences.hiddenRepositoryIds,
+  );
+  const visibleRepositories = repositories.filter(
+    (repository) => !hiddenRepositoryIds.has(repository),
+  );
+  const activeSummaryKey = activeSessionId
+    ? `${user?.id ?? "anonymous-account"}\0${activeSessionId}`
+    : null;
+  const [summarySnapshot, setSummarySnapshot] = useState<{
+    key: string;
+    context: SessionSummaryContext;
+  } | null>(null);
+  const handleSummaryContextChange = useCallback(
+    (context: SessionSummaryContext) => {
+      if (!activeSummaryKey) return;
+      const key = activeSummaryKey;
+      setSummarySnapshot((current) =>
+        current?.key === key && current.context.savedSources === context.savedSources &&
+        current.context.hasConversationActivity === context.hasConversationActivity
+          ? current
+          : { key, context },
+      );
+    },
+    [activeSummaryKey],
+  );
+  const activeSummaryContext = summarySnapshot?.key === activeSummaryKey
+    ? summarySnapshot.context : null;
+  const activeSavedSources: SavedChatSourcesProjection =
+    activeSummaryContext?.savedSources ?? { images: [], status: "loading", error: null };
+  const [visibleSessionIds, setVisibleSessionIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const requestedPullRequestSessionIds = useMemo(() => {
+    const requested = new Set(visibleSessionIds);
+    if (activeSessionId) requested.add(activeSessionId);
+    return requested;
+  }, [activeSessionId, visibleSessionIds]);
+  const { pullRequestsBySessionId, prioritizeSession } = useSessionPullRequests(
+    sessions,
+    requestedPullRequestSessionIds,
+    user?.id ?? null,
+  );
+  const handleVisibleSessionChange = useCallback(
+    (selectionId: string, visible: boolean) => {
+      setVisibleSessionIds((current) => {
+        if (current.has(selectionId) === visible) return current;
+        const next = new Set(current);
+        if (visible) next.add(selectionId);
+        else next.delete(selectionId);
+        return next;
+      });
+    },
+    [],
+  );
+  const handlePreviewSessionChange = useCallback(
+    (selectionId: string | null) => {
+      prioritizeSession(selectionId ?? activeSessionId, selectionId !== null);
+    },
+    [activeSessionId, prioritizeSession],
+  );
+  const { repo, branch, switchBranch, setContext, clearContext } = useGitHub();
+  const activeSessionIdRef = useRef(activeSessionId);
+  const repoFullNameRef = useRef(repo?.full_name ?? null);
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId;
+    repoFullNameRef.current = repo?.full_name ?? null;
+  }, [activeSessionId, repo?.full_name]);
+  const hasRepositoryAccess = user?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo");
+  const [showRepoPicker, setShowRepoPicker] = useState(() =>
+    Boolean(hasRepositoryAccess) && new URLSearchParams(location.search).get("repositoryAccess") === "connected",
+  );
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has("repositoryAccess")) {
+      url.searchParams.delete("repositoryAccess");
+      history.replaceState(history.state, "", url);
+    }
+  }, []);
   const [setupDrafts, setSetupDrafts] = useState<
     Record<string, AgentSetupDraft>
   >({});
@@ -200,23 +354,17 @@ function AppContent() {
   const [gitReviewSessionId, setGitReviewSessionId] = useState<string | null>(
     null,
   );
-  const [reviewSidebarFocusRequest, setReviewSidebarFocusRequest] = useState(0);
+  const [panelTarget, setPanelTarget] = useState<HTMLDivElement | null>(null);
   const [summaryActionRequest, setSummaryActionRequest] = useState<{
+    sessionId: string;
     id: number;
-    action: "changes" | "commit";
+    action: "changes" | "commit" | "sources";
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<TabType>(() => {
-    try {
-      const stored = localStorage.getItem("legioncode_active_tab");
-      if (stored === "review" || stored === "changes" || stored === "files") {
-        return stored as TabType;
-      }
-    } catch (error) {
-      console.warn("[App] Failed to read active tab state:", error);
-    }
-    return "files";
-  });
-  const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState(false);
+  if (summaryActionRequest && summaryActionRequest.sessionId !== activeSessionId) {
+    setSummaryActionRequest(null);
+  }
+  // Retain in-flight harness setup after the first visit.
+  const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState<boolean>();
   const [settingsInitialSection, setSettingsInitialSection] =
     useState<SettingsSection>("general");
   const [hookSettingsContext, setHookSettingsContext] = useState<{
@@ -237,383 +385,85 @@ function AppContent() {
     },
     [activeSessionId],
   );
-  const [isWorkspaceContextRepairing, setIsWorkspaceContextRepairing] =
-    useState(false);
-  const workspaceContextRepairGenerationRef = useRef(0);
-  const scheduleWorkspaceContextRepairState = useCallback(
-    (nextValue: boolean): void => {
-      const generation = workspaceContextRepairGenerationRef.current + 1;
-      workspaceContextRepairGenerationRef.current = generation;
-
-      window.setTimeout(() => {
-        if (workspaceContextRepairGenerationRef.current !== generation) {
-          return;
-        }
-        setIsWorkspaceContextRepairing(nextValue);
-      }, 0);
-    },
-    [],
-  );
-  const lastSyncedGitHubSessionIdRef = useRef<string | null>(null);
+  const {
+    context: sessionWorkspaceContext,
+    isLoading: isWorkspaceContextRepairing,
+    isResolved: isWorkspaceContextResolved,
+    setContext: setSessionWorkspaceContext,
+  } = useSessionWorkspaceContext({
+    authenticated: isAuthenticated,
+    sessionId: activeSession?.id ?? null,
+    persistenceReady: Boolean(
+      activeSession &&
+        isSessionPersistenceReady(activeSession.persistenceStatus),
+    ),
+    applySessionWorkspaceProjection,
+  });
 
   const openSettingsDialog = useCallback(
     (section: SettingsSection = "general") => {
       setSettingsInitialSection(section);
       setIsSettingsDialogOpen(true);
     },
-    [],
+    [setSettingsInitialSection, setIsSettingsDialogOpen],
   );
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
-  const setupSession = useMemo<SetupSessionState | null>(() => {
-    if (!isAuthenticated || sessions.length > 0) {
-      return null;
-    }
 
-    return (
-      SessionStateService.loadSetupSession() ??
-      SessionStateService.createSetupSession()
-    );
-  }, [isAuthenticated, sessions.length]);
   const providerScopeSession = activeSession ?? sessions[0] ?? null;
   const providerScopeRunId =
     providerScopeSession?.activeRunId ??
     providerScopeSession?.latestRunId ??
-    setupSession?.activeRunId;
+    undefined;
+  const authenticatedUserId = user?.id;
   const {
-    bootstrap: bootstrapProviderStore,
-    credentials,
-    reset: resetProviderStore,
-  } = useProviderStore(isAuthenticated ? providerScopeRunId : undefined);
+    selection: ownedWorkspaceSelection,
+    isResolved: workspaceSelectionIsResolved,
+    isLoading: workspaceSelectionIsLoading,
+    error: workspaceSelectionError,
+    recordSelection: recordOwnedWorkspaceSelection,
+    retry: retryOwnedWorkspaceSelection,
+  } = useOwnedWorkspaceSelection(isAuthenticated ? authenticatedUserId : undefined);
+  const harnessWorkspace = WorkspaceScopeIdSchema.safeParse(ownedWorkspaceSelection?.workspaceId);
+  const harnessScope = verifiedUserId && hostedContext && handshake?.environmentId &&
+    workspaceSelectionIsResolved && !workspaceSelectionIsLoading && !workspaceSelectionError && harnessWorkspace.success
+    ? { workspaceId: harnessWorkspace.data, environmentId: handshake.environmentId }
+    : null;
 
-  // Convert sessions to run inbox items for shell navigation
-  // This supports the run-centric UI model and will be passed to AppShell in future PRs
-  // TODO: Use this in AppShell integration (PR 04)
-  // @ts-expect-error - intentionally unused, will be used in next PR
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const convertSessionsToRuns = (): RunInboxItem[] => {
-    return sessions.flatMap((session) => {
-      if (!session.activeRunId) return [];
-      let status:
-        | "idle"
-        | "queued"
-        | "running"
-        | "waiting"
-        | "paused"
-        | "failed"
-        | "complete" = "idle";
-      if (session.status === "running") status = "running";
-      else if (session.status === "waiting_for_approval") status = "waiting";
-      else if (session.status === "completed") status = "complete";
-      else if (session.status === "paused") {
-        status = "paused";
-      } else if (session.status === "failed") {
-        status = "failed";
-      }
-
-      // Get session's last update time from localStorage or use current time
-      const sessionUpdateKey = `session_updated_at_${session.id}`;
-      const savedUpdateTime = localStorage.getItem(sessionUpdateKey);
-      const updatedAt = savedUpdateTime || new Date().toISOString();
-
-      return [
-        {
-          runId: session.activeRunId,
-          sessionId: session.id,
-          title: session.name,
-          status,
-          updatedAt,
-          repository: session.repository ?? "No repository",
-        },
-      ];
-    });
-  };
-
-  // Sync UI shell store with active session
-  useEffect(() => {
-    if (!activeSessionId) return;
-
-    const storeState = uiShellStore.getState();
-
-    if (storeState.activeSessionId !== activeSessionId) {
-      uiShellStore.setActiveSessionId(activeSessionId);
-    }
-
-    // Keep the selected run in sync when resume or queue admission creates a new run.
-    if (activeSession && storeState.activeRunId !== activeSession.activeRunId) {
-      uiShellStore.setActiveRunId(activeSession.activeRunId);
-    }
-  }, [activeSessionId, activeSession]);
-
-  // Sync GitHub context with active session
-  // Uses SessionStateService for session-scoped storage
-  useEffect(() => {
-    if (!activeSessionId || !activeSession) {
-      scheduleWorkspaceContextRepairState(false);
-      return;
-    }
-    const sessionChanged =
-      lastSyncedGitHubSessionIdRef.current !== activeSessionId;
-    lastSyncedGitHubSessionIdRef.current = activeSessionId;
-
-    if (!activeSession.repository) {
-      scheduleWorkspaceContextRepairState(false);
-      SessionStateService.clearSessionGitHubContext(activeSessionId);
-      if (repo) clearContext();
-      return;
-    }
-
-    const sessionContext =
-      SessionStateService.loadSessionGitHubContext(activeSessionId);
-
-    if (sessionContext) {
-      if (
-        !doesSessionContextMatchRepository(activeSession.repository, {
-          fullName: sessionContext.fullName,
-          repoName: sessionContext.repoName,
-        })
-      ) {
-        console.warn(
-          `[App] Invalid session context for ${activeSessionId}. Expected ${activeSession.repository}, found ${sessionContext.fullName}. Clearing stale context.`,
-        );
-        SessionStateService.clearSessionGitHubContext(activeSessionId);
-        if (repo) {
-          clearContext();
-        }
-        return;
-      }
-
-      scheduleWorkspaceContextRepairState(false);
-      // Reconstruct Repository object from stored context
-      // Only include fields actually needed; others should be loaded on demand
-      const storedRepo: Repository = {
-        id: 0,
-        name: sessionContext.repoName,
-        full_name: sessionContext.fullName,
-        owner: {
-          login: sessionContext.repoOwner,
-          avatar_url: "", // Not stored; can be fetched from GitHub API if needed
-        },
-        description: null,
-        private: false,
-        html_url: `https://github.com/${sessionContext.fullName}`,
-        clone_url: `https://github.com/${sessionContext.fullName}.git`,
-        default_branch: sessionContext.branch,
-        stargazers_count: 0,
-        language: null,
-        updated_at: new Date().toISOString(),
-      };
-
-      const hasCurrentBranch = branch.trim().length > 0;
-      const shouldHydrateFromSession =
-        sessionChanged ||
-        repo?.full_name !== sessionContext.fullName ||
-        !hasCurrentBranch;
-
-      if (shouldHydrateFromSession) {
-        setContext(storedRepo, sessionContext.branch);
-      } else if (branch !== sessionContext.branch) {
-        SessionStateService.saveSessionGitHubContext(activeSessionId, {
-          ...sessionContext,
-          branch,
-        });
-      }
-    } else {
-      const activeRepository = activeSession.repository?.trim() ?? "";
-
-      if (
-        repo &&
-        doesSessionContextMatchRepository(activeRepository, {
-          fullName: repo.full_name,
-          repoName: repo.name,
-        })
-      ) {
-        scheduleWorkspaceContextRepairState(false);
-        const repairedBranch = branch.trim() || repo.default_branch || "main";
-        SessionStateService.saveSessionGitHubContext(activeSessionId, {
-          repoOwner: repo.owner.login,
-          repoName: repo.name,
-          fullName: repo.full_name,
-          branch: repairedBranch,
-        });
-        if (!branch.trim()) {
-          setContext(repo, repairedBranch);
-        }
-        return;
-      }
-
-      if (!activeRepository) {
-        scheduleWorkspaceContextRepairState(false);
-        if (repo) {
-          clearContext();
-        }
-        return;
-      }
-
-      let cancelled = false;
-      scheduleWorkspaceContextRepairState(true);
-
-      const repairSessionContextFromWorkspace = async (): Promise<void> => {
-        try {
-          const workspaceState = await GitHubService.listWorkspaces();
-          if (cancelled) {
-            return;
-          }
-
-          const workspaceContext = findWorkspaceForRepository(
-            activeRepository,
-            workspaceState,
-          );
-          if (!workspaceContext) {
-            scheduleWorkspaceContextRepairState(false);
-            if (repo) {
-              clearContext();
-            }
-            return;
-          }
-
-          const repairedRepo = repositoryFromWorkspaceSelection({
-            repository: workspaceContext.repository,
-            selectedBranch: workspaceContext.branch,
-          });
-          SessionStateService.saveSessionGitHubContext(activeSessionId, {
-            repoOwner: repairedRepo.owner.login,
-            repoName: repairedRepo.name,
-            fullName: repairedRepo.full_name,
-            branch: workspaceContext.branch,
-          });
-          setContext(repairedRepo, workspaceContext.branch);
-          scheduleWorkspaceContextRepairState(false);
-        } catch (error) {
-          console.warn(
-            "[App] Failed to repair session GitHub context from workspace state:",
-            error,
-          );
-          if (!cancelled && repo) {
-            clearContext();
-          }
-          if (!cancelled) {
-            scheduleWorkspaceContextRepairState(false);
-          }
-        }
-      };
-
-      void repairSessionContextFromWorkspace();
-
-      return () => {
-        cancelled = true;
-      };
-    }
-  }, [
-    activeSessionId,
-    activeSession,
-    repo,
-    branch,
-    setContext,
-    clearContext,
-    scheduleWorkspaceContextRepairState,
-  ]);
-
-  const lastPersistedWorkspaceSelectionRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    const selectedBranch = branch.trim();
-    if (
-      isLoading ||
-      !isAuthenticated ||
-      !user ||
-      !repo ||
-      selectedBranch.length === 0
-    ) {
-      return;
-    }
-
-    const selectionKey = `${user.id}:${repo.full_name}:${selectedBranch}`;
-    if (lastPersistedWorkspaceSelectionRef.current === selectionKey) {
-      return;
-    }
-
-    let cancelled = false;
-    lastPersistedWorkspaceSelectionRef.current = selectionKey;
-
-    const persistActiveWorkspaceSelection = async (): Promise<void> => {
-      try {
-        await GitHubService.selectWorkspace(repo, selectedBranch);
-        if (cancelled) {
-          return;
-        }
-        await refreshSession();
-        if (cancelled || !providerScopeRunId) {
-          return;
-        }
-        await bootstrapProviderStore();
-      } catch (error) {
-        if (cancelled) {
-          return;
-        }
-        lastPersistedWorkspaceSelectionRef.current = null;
-        console.error(
-          "[workspace/select] Failed to reconcile selection:",
-          error,
-        );
-        window.dispatchEvent(
-          new CustomEvent("legioncode:workspace-selection-persist-failed", {
-            detail: {
-              repository: repo.full_name,
-              branch: selectedBranch,
-            },
-          }),
-        );
-      }
-    };
-
-    void persistActiveWorkspaceSelection();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    bootstrapProviderStore,
-    branch,
-    isAuthenticated,
-    isLoading,
-    providerScopeRunId,
-    refreshSession,
-    repo,
-    user,
-  ]);
-
-  const clearSetupSessionState = useCallback(() => {
-    SessionStateService.clearSetupSession();
-  }, []);
-
-  useEffect(() => {
-    if (isLoading) {
-      return;
-    }
-
-    if (!isAuthenticated) {
-      clearSetupSessionState();
-      resetProviderStore();
-      return;
-    }
-
-    if (sessions.length > 0) {
-      clearSetupSessionState();
-      return;
-    }
-
-    if (setupSession) {
-      SessionStateService.saveSetupSession(setupSession);
-    }
-  }, [
-    clearSetupSessionState,
-    isAuthenticated,
-    isLoading,
-    resetProviderStore,
+  const providerScopeWorkspaceId = providerScopeSession
+    ? providerScopeSession.id === activeSession?.id &&
+      sessionWorkspaceContext?.sessionId === providerScopeSession.id
+      ? sessionWorkspaceContext.workspaceStatus === "active"
+        ? sessionWorkspaceContext.workspaceId
+        : null
+      : providerScopeSession.workspaceId
+    : workspaceSelectionIsResolved
+      ? (ownedWorkspaceSelection?.workspaceId ?? null)
+      : undefined;
+  // Agent setup and handoffs must agree on the selected workspace, even while a session is changing.
+  const settingsScope = harnessScope?.workspaceId === providerScopeWorkspaceId ? harnessScope : null;
+  // Keep a valid editor mounted while its acknowledged save refreshes the project list.
+  const settingsProject = hostedContext && handshake?.environmentId && workspaceSelectionIsResolved &&
+    !workspaceSelectionError && harnessWorkspace.success && harnessWorkspace.data === providerScopeWorkspaceId
+    ? { client: hostedContext.client, workspaceId: harnessWorkspace.data,
+        scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection }
+    : undefined;
+  const setupSession = useSetupPreferenceScope(
+    isAuthenticated ? authenticatedUserId : undefined,
+    providerScopeWorkspaceId,
     sessions.length,
-    setupSession,
-  ]);
+  );
+  const {
+    productMode: setupProductMode,
+    setProductMode: setSetupProductMode,
+  } = useSessionProductMode(setupSession?.id);
+  const { credentials } = useProviderStore(
+    isAuthenticated ? providerScopeRunId : undefined,
+    isAuthenticated
+      ? (providerScopeSession?.id ?? setupSession?.id)
+      : undefined,
+    isAuthenticated ? providerScopeWorkspaceId : undefined,
+  );
+
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const { isCompact, isMobile } = useWorkspaceViewport();
@@ -718,10 +568,6 @@ function AppContent() {
     return () => cancelAnimationFrame(frame);
   }, [isCompact]);
 
-  useEffect(() => {
-    localStorage.setItem("legioncode_active_tab", activeTab);
-  }, [activeTab]);
-
   const hasProviderConnection = isAuthenticated && credentials.length > 0;
   const hasRealSession = sessions.length > 0;
   const hasRepoContext =
@@ -730,17 +576,18 @@ function AppContent() {
   const hasMatchingActiveWorkspaceContext = Boolean(
     repo?.full_name &&
     activeSession &&
+    sessionWorkspaceContext?.sessionId === activeSession.id &&
+    sessionWorkspaceContext.workspaceId &&
+    sessionWorkspaceContext.workspaceStatus === "active" &&
     doesSessionContextMatchRepository(activeSession.repository, {
       fullName: repo.full_name,
       repoName: repo.name,
     }),
   );
-  const hasSetupRun = Boolean(setupSession?.activeRunId);
   const shellStartupState = useMemo(
     () =>
       resolveShellStartupState({
         isAuthenticated,
-        hasSetupRun,
         hasProviderConnection,
         hasRepoContext,
         hasRealSession,
@@ -749,7 +596,6 @@ function AppContent() {
       hasProviderConnection,
       hasRealSession,
       hasRepoContext,
-      hasSetupRun,
       isAuthenticated,
     ],
   );
@@ -764,14 +610,11 @@ function AppContent() {
   const taskTitle = activeSession?.name;
   const threadTitle = activeSession?.name;
 
-  const handleRenameActiveSession = useCallback(
-    async (title: string): Promise<void> => {
-      if (!activeSessionId) {
-        return;
-      }
-      await renameSession(activeSessionId, title);
+  const handleRenameSession = useCallback(
+    async (sessionId: string, title: string): Promise<void> => {
+      await renameSession(sessionId, title);
     },
-    [activeSessionId, renameSession],
+    [renameSession],
   );
 
   const handlePinActiveSession = useCallback(async (): Promise<void> => {
@@ -788,9 +631,11 @@ function AppContent() {
 
   const handleArchiveActiveSession = useCallback(async (): Promise<void> => {
     if (activeSessionId) {
-      await archiveSession(activeSessionId);
+      if (await archiveSession(activeSessionId)) {
+        retireSessionInitialPrompt(activeSessionId);
+      }
     }
-  }, [activeSessionId, archiveSession]);
+  }, [activeSessionId, archiveSession, retireSessionInitialPrompt]);
 
   const handleOpenRepositoryPicker = (draft?: AgentSetupDraft) => {
     const currentDraft = draft ?? setupDraftReaderRef.current?.getDraft();
@@ -802,6 +647,10 @@ function AppContent() {
       return;
     }
 
+    if (!hasRepositoryAccess) {
+      openSettingsDialog("git");
+      return;
+    }
     setShowRepoPicker(true);
   };
 
@@ -811,7 +660,10 @@ function AppContent() {
     });
   }, [openSettingsDialog]);
 
-  const handleNewTask = (repositoryName?: string, draft?: AgentSetupDraft) => {
+  const handleNewTask = async (
+    repositoryName?: string,
+    draft?: AgentSetupDraft,
+  ) => {
     if (!isAuthenticated) {
       login();
       return;
@@ -828,48 +680,66 @@ function AppContent() {
 
     if (targetRepo) {
       setShowRepoPicker(false);
-      clearSetupSessionState();
-      // Create a session for this specific repository
-      const sessionName = `New Task`;
-      const sessionId = createSession(sessionName, targetRepo);
-      if (draft) inheritComposerSelection(sessionId);
-      if (draft)
-        setSetupDrafts((current) => ({
-          ...current,
-          [sessionId]: copySetupDraft(draft),
-        }));
-
-      // Sync GitHub context with new session
-      // Use SessionStateService for session-scoped storage
-      const otherSessionWithRepo = sessions.find(
-        (s) => s.repository === targetRepo,
-      );
-
-      if (otherSessionWithRepo) {
-        const sessionContext = SessionStateService.loadSessionGitHubContext(
-          otherSessionWithRepo.id,
+      let workspaceId =
+        sessionWorkspaceContext?.sessionId === activeSessionId &&
+        sessionWorkspaceContext.workspaceStatus === "active" &&
+        doesSessionContextMatchRepository(targetRepo, {
+          fullName: sessionWorkspaceContext.repository?.fullName,
+          repoName: sessionWorkspaceContext.repository?.name,
+        })
+          ? (sessionWorkspaceContext.workspaceId ?? undefined)
+          : undefined;
+      if (!workspaceId) {
+        const workspaces = await WorkspaceSelection.listWorkspaces();
+        const matches = workspaces.workspaces.filter(
+          (item) =>
+            item.workspace.status === "active" &&
+            doesSessionContextMatchRepository(targetRepo, {
+              fullName: item.repository.fullName,
+              repoName: item.repository.name,
+            }),
         );
-        if (sessionContext) {
-          SessionStateService.saveSessionGitHubContext(
-            sessionId,
-            sessionContext,
-          );
+        if (matches.length === 1) workspaceId = matches[0]!.workspace.id;
+      }
+      if (!workspaceId) {
+        handleOpenRepositoryPicker(draft);
+        return;
+      }
+      // Create the durable conversation before exposing setup/submit controls.
+      const sessionName = `New Task`;
+      try {
+        const sessionId = await createSession(
+          sessionName,
+          targetRepo,
+          undefined,
+          workspaceId,
+        );
+        if (draft) {
+          inheritComposerSelection(sessionId);
+          setSetupDrafts((current) => ({
+            ...current,
+            [sessionId]: copySetupDraft(draft),
+          }));
         }
-      } else if (repo && repo.full_name === targetRepo) {
-        // Copy current GitHub context to new session
-        saveSessionContext(sessionId);
+      } catch (error) {
+        console.warn("[session/create] Failed to persist session:", error);
+        return;
       }
     } else {
       setShowRepoPicker(false);
       clearContext();
-      clearSetupSessionState();
-      createSession("New chat", null);
+      try {
+        await createSession("New chat", null);
+      } catch (error) {
+        console.warn("[session/create] Failed to persist session:", error);
+      }
     }
   };
 
   const inheritComposerSelection = (sessionId: string) => {
     const sourceId = activeSession?.id ?? setupSession?.id;
-    if (sourceId) ProviderStore.getInstance().copySessionSelection(sourceId, sessionId);
+    if (sourceId)
+      ProviderStore.getInstance().copySessionSelection(sourceId, sessionId);
   };
 
   const handleChooseExistingProject = (
@@ -879,12 +749,11 @@ function AppContent() {
     handleNewTask(repository, draft);
   };
 
-  const handleChooseNoProject = (draft: AgentSetupDraft) => {
+  const handleChooseNoProject = async (draft: AgentSetupDraft) => {
+    if (activeSession?.repository === null) return;
+    const sessionId = await createSession("New chat", null);
     setShowRepoPicker(false);
     clearContext();
-    if (activeSession?.repository === null) return;
-    clearSetupSessionState();
-    const sessionId = createSession("New chat", null);
     inheritComposerSelection(sessionId);
     setSetupDrafts((current) => ({
       ...current,
@@ -892,27 +761,86 @@ function AppContent() {
     }));
   };
 
-  const focusReviewSidebar = () => {
-    setReviewSidebarFocusRequest((previous) => previous + 1);
-  };
+  const handleExplicitBranchSelect = useCallback(
+    async (nextBranch: string) => {
+      if (!repo) return;
+      const sessionId = activeSessionId;
+      const fullName = repo.full_name;
+      const selection = await WorkspaceSelection.selectWorkspace(
+        repo,
+        nextBranch,
+      );
+      recordOwnedWorkspaceSelection(selection);
+      if (
+        activeSessionIdRef.current !== sessionId ||
+        repoFullNameRef.current !== fullName
+      )
+        return;
+      switchBranch(nextBranch);
+      if (sessionId)
+        saveSessionBranchPreference(sessionId, fullName, nextBranch);
+      setSessionWorkspaceContext((current) =>
+        current?.sessionId === sessionId
+          ? { ...current, selectedBranch: nextBranch }
+          : current,
+      );
+    },
+    [
+      activeSessionId,
+      repo,
+      switchBranch,
+      setSessionWorkspaceContext,
+      recordOwnedWorkspaceSelection,
+    ],
+  );
+
+  const environmentSummary = activeSession &&
+    (activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity)
+    ? {
+        repo:
+          !isWorkspaceContextRepairing && hasMatchingActiveWorkspaceContext
+            ? repo
+            : null,
+        branch:
+          !isWorkspaceContextRepairing && hasMatchingActiveWorkspaceContext
+            ? branch
+            : "",
+        pullRequestResult: user?.id
+          ? pullRequestsBySessionId.get(activeSession.id)
+          : { status: "unavailable" as const, sessionId: activeSession.id },
+        savedSources: activeSavedSources,
+        onOpen: () => prioritizeSession(activeSession.id, true),
+        onOpenChanges: () => handleOpenReviewSidebar(),
+        onOpenSources:
+          isSessionPersistenceReady(activeSession.persistenceStatus) &&
+          (activeSavedSources.images.length > 0 ||
+            activeSavedSources.status !== "ready")
+            ? () =>
+                setSummaryActionRequest({
+                  sessionId: activeSession.id,
+                  id: Date.now(),
+                  action: "sources",
+                })
+            : undefined,
+        ...(!isWorkspaceContextRepairing && hasMatchingActiveWorkspaceContext
+          ? {
+              onBranchChange: (nextBranch: string) => {
+                void handleExplicitBranchSelect(nextBranch);
+              },
+            }
+          : {}),
+      }
+    : undefined;
 
   const handleOpenReviewSidebar = () => {
-    if (isRightSidebarOpen && activeTab === "review") {
-      setIsRightSidebarOpen(false);
-    } else {
-      setIsGitReviewOpen(false);
-      setGitReviewSessionId(null);
-      setIsRightSidebarOpen(true);
-      focusReviewSidebar();
-    }
+    setIsGitReviewOpen(false);
+    setGitReviewSessionId(null);
+    setIsRightSidebarOpen(true);
+    if (activeSession) setSummaryActionRequest({ sessionId: activeSession.id, id: Date.now(), action: "changes" });
   };
 
   const handleToggleRightSidebar = () => {
     setIsRightSidebarOpen((previous) => !previous);
-  };
-
-  const handleToggleSidebar = () => {
-    setIsSidebarOpen(!isSidebarOpen);
   };
 
   const handleSelectSession = (sessionId: string) => {
@@ -933,8 +861,13 @@ function AppContent() {
     selectedRepo: Repository,
     selectedBranch: string,
   ): Promise<void> => {
+    let selection: WorkspaceSelection.WorkspaceSelection;
     try {
-      await GitHubService.selectWorkspace(selectedRepo, selectedBranch);
+      selection = await WorkspaceSelection.selectWorkspace(
+        selectedRepo,
+        selectedBranch,
+      );
+      recordOwnedWorkspaceSelection(selection);
     } catch (error) {
       console.error("[workspace/select] Failed to persist selection:", error);
       window.dispatchEvent(
@@ -950,27 +883,28 @@ function AppContent() {
 
     setIsGitReviewOpen(false);
     setGitReviewSessionId(null);
+
+    // Publish setup only after the owned conversation exists.
+    const sessionName = `New Task`;
+    const sessionId = await createSession(
+      sessionName,
+      selectedRepo.full_name,
+      undefined,
+      selection.workspaceId,
+    );
     setContext(selectedRepo, selectedBranch);
     setShowRepoPicker(false);
-    clearSetupSessionState();
-
-    // Create a session immediately for this repository so it shows in sidebar
-    const sessionName = `New Task`;
-    const sessionId = createSession(sessionName, selectedRepo.full_name);
+    saveSessionBranchPreference(
+      sessionId,
+      selectedRepo.full_name,
+      selectedBranch,
+    );
     if (projectPickerDraftRef.current) {
       inheritComposerSelection(sessionId);
       const draft = projectPickerDraftRef.current;
       setSetupDrafts((current) => ({ ...current, [sessionId]: draft }));
       projectPickerDraftRef.current = undefined;
     }
-
-    // Store GitHub context for the session using SessionStateService
-    SessionStateService.saveSessionGitHubContext(sessionId, {
-      repoOwner: selectedRepo.owner.login,
-      repoName: selectedRepo.name,
-      fullName: selectedRepo.full_name,
-      branch: selectedBranch,
-    });
   };
 
   const isSessionContextLoading = isSessionContextPending({
@@ -982,59 +916,68 @@ function AppContent() {
 
   // Show loading state while auth, session, or workspace context is settling.
   if (isShellContextLoading) {
-    return <AuthShellLoading />;
+    return <ClientShellLoading label="Checking session" />;
   }
 
-  if (!isAuthenticated) {
-    return <GitHubSignInPage onLogin={login} />;
-  }
-
+  const panel = {
+    target: panelTarget,
+    visible: isRightSidebarOpen && Boolean(activeSession || (showShellSetupSurface && setupSession)),
+    onResize: setRightSidebarWidth,
+    onClose: () => setIsRightSidebarOpen(false),
+  };
   return (
-    <div className="h-dvh w-screen bg-background text-zinc-400 flex overflow-hidden font-sans">
-      {/* Sidebar - Independent */}
-      {isSidebarOpen && (
-        <>
-          {isCompact ? (
-            <button
-              type="button"
-              aria-label="Close sidebar overlay"
-              onClick={() => setIsSidebarOpen(false)}
-              className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-[2px]"
-            />
-          ) : null}
-          <div
-            className={
-              isCompact
-                ? "fixed inset-y-0 left-0 z-[80] flex max-w-[calc(100vw-3rem)] shadow-[24px_0_70px_rgba(0,0,0,0.65)]"
-                : "relative flex shrink-0"
-            }
-            style={{
-              width: isCompact ? Math.min(sidebarWidth, 360) : sidebarWidth,
-            }}
-          >
+    <McpProvider account={verifiedUserId}>
+    <CloudAgentProvider
+      sessionId={activeSessionId}
+      client={settingsScope ? hostedContext?.client ?? null : null}
+      workspaceId={settingsScope?.workspaceId}
+    >
+    <ClientShell
+      environment={environment.status === "ready" ? undefined : environment}
+    >
+      <WorkspaceFrame
+        rightPanel={<div ref={setPanelTarget} className="flex min-h-0" />}
+        rightPanelVisible={panel.visible}
+        rightPanelWidth={rightSidebarWidth}
+        rightPanelLabel="Right sidebar"
+        sidebar={
+          <div className="flex h-full">
             <AgentSidebar
               sessions={sessions}
+              visible={isSidebarOpen}
               repositories={repositories}
+              repositoryLabels={repositoryFolderPreferences.labels}
+              hiddenRepositoryIds={repositoryFolderPreferences.hiddenRepositoryIds}
               activeSessionId={activeSessionId}
+              hydrationStatus={sessionHydrationStatus}
               onSelect={handleSelectSession}
               onCreate={handleNewTask}
-              onRemove={(sessionId) => {
-                removeSession(sessionId);
-                retireSessionInitialPrompt(sessionId);
+              onPin={pinSession}
+              onUnpin={unpinSession}
+              onArchive={async (sessionId) => {
+                if (await archiveSession(sessionId)) {
+                  retireSessionInitialPrompt(sessionId);
+                }
               }}
-              onRemoveRepository={(repository) => {
-                sessions
-                  .filter((session) => session.repository === repository)
-                  .forEach((session) => retireSessionInitialPrompt(session.id));
-                removeRepository(repository);
-              }}
+              onUnarchive={unarchiveSession}
+              onRenameSession={handleRenameSession}
+              onRemoveRepository={removeRepository}
               onRenameRepository={renameRepository}
-              onClose={handleToggleSidebar}
-              onAddRepository={() => handleOpenRepositoryPicker()}
-              onOpenSettings={() => openSettingsDialog("general")}
-              accountUser={user}
-              onLogout={logout}
-              width={sidebarWidth}
+              pullRequestsBySessionId={pullRequestsBySessionId}
+              onVisibleSelectionChange={handleVisibleSessionChange}
+              onPreviewSelectionChange={handlePreviewSessionChange}
+              onClose={() => {
+                setIsSidebarOpen(false);
+              }}
+              onAddRepository={() => {
+                if (isCompact) setIsSidebarOpen(false);
+                handleOpenRepositoryPicker();
+              }}
+              onOpenSettings={(section = "general") => {
+                if (isCompact) setIsSidebarOpen(false);
+                openSettingsDialog(section);
+              }}
+              width={isCompact ? Math.min(sidebarWidth, 360) : sidebarWidth}
             />
             {!isCompact ? (
               <Resizer
@@ -1047,92 +990,62 @@ function AppContent() {
               />
             ) : null}
           </div>
-        </>
-      )}
-
-      {/* Main Content Area with Top NavBar */}
-      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-        {activeSession?.persistenceStatus === "saving" ||
-        activeSession?.persistenceStatus === "failed" ? (
-          <div
-            role={
-              activeSession.persistenceStatus === "failed" ? "alert" : "status"
-            }
-            data-testid="session-persistence-state"
-            className="flex items-center justify-between gap-3 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-sm text-amber-100"
-          >
-            <span>
-              {activeSession.persistenceStatus === "failed"
-                ? "This conversation is an unsaved draft. It remains available in this tab."
-                : "Saving conversation…"}
-            </span>
-            {activeSession.persistenceStatus === "failed" ? (
-              <button
-                type="button"
-                className="rounded-md border border-amber-200/30 px-3 py-1 font-medium hover:bg-amber-500/15"
-                onClick={() => void retrySessionPersistence(activeSession.id)}
-              >
-                Retry save
-              </button>
+        }
+        topBar={
+          <>
+            {!providerScopeSession && workspaceSelectionError ? (
+              <div className="border-b border-amber-500/20 bg-amber-500/10 px-4 py-2">
+                <ChatErrorNotice
+                  message="Workspace setup could not be loaded."
+                  remediation="Retry the workspace selection read to continue provider setup."
+                  technicalDetails={workspaceSelectionError}
+                  actionLabel="Retry workspace setup"
+                  onOpen={retryOwnedWorkspaceSelection}
+                />
+              </div>
             ) : null}
-          </div>
-        ) : null}
-        {/* Top Navigation Bar - Only in content area */}
-        <TopNavBar
-          onReview={
-            isAuthenticated && activeSessionId && activeSession
-              ? handleOpenReviewSidebar
-              : undefined
-          }
-          isSidebarOpen={isSidebarOpen}
-          onToggleSidebar={handleToggleSidebar}
-          isRightSidebarOpen={Boolean(
-            isAuthenticated &&
-            activeSessionId &&
-            activeSession &&
-            isRightSidebarOpen,
-          )}
-          rightSidebarWidth={rightSidebarWidth}
-          onToggleRightSidebar={handleToggleRightSidebar}
-          threadTitle={threadTitle}
-          taskTitle={taskTitle}
-          activeSession={activeSession}
-          onRenameSession={handleRenameActiveSession}
-          onPinSession={handlePinActiveSession}
-          onUnpinSession={handleUnpinActiveSession}
-          onArchiveSession={handleArchiveActiveSession}
-          isAuthenticated={isAuthenticated}
-          onConnectGitHub={login}
-          environmentSummary={
-            isAuthenticated &&
-            activeSessionId &&
-            activeSession &&
-            !isWorkspaceContextRepairing &&
-            hasMatchingActiveWorkspaceContext
-              ? {
-                  repo,
-                  branch,
-                  onBranchChange: switchBranch,
-                  onOpenChanges: () =>
-                    setSummaryActionRequest({
-                      id: Date.now(),
-                      action: "changes",
-                    }),
-                  onOpenCommit: () =>
-                    setSummaryActionRequest({
-                      id: Date.now(),
-                      action: "commit",
-                    }),
-                }
-              : undefined
-          }
-          isCompact={isCompact}
-          isMobile={isMobile}
-        />
-
+            {activeSession?.persistenceStatus === "failed" ? (
+              <div
+                role="alert"
+                data-testid="session-persistence-state"
+                className="flex items-center justify-between gap-3 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-sm text-amber-100"
+              >
+                <span>
+                  This conversation is an unsaved draft. It remains available in
+                  this tab.
+                </span>
+                <button
+                  type="button"
+                  className="rounded-md border border-amber-200/30 px-3 py-1 font-medium hover:bg-amber-500/15"
+                  onClick={() => void retrySessionPersistence(activeSession.id)}
+                >
+                  Retry save
+                </button>
+              </div>
+            ) : null}
+            <TopNavBar
+              isRightSidebarOpen={panel.visible}
+              onToggleRightSidebar={handleToggleRightSidebar}
+              threadTitle={threadTitle}
+              taskTitle={taskTitle}
+              activeSession={activeSession}
+              onRenameSession={handleRenameSession}
+              onPinSession={handlePinActiveSession}
+              onUnpinSession={handleUnpinActiveSession}
+              onArchiveSession={handleArchiveActiveSession}
+              isAuthenticated={isAuthenticated}
+              onConnectGitHub={login}
+              environmentSummary={environmentSummary}
+              isMobile={isMobile}
+            />
+          </>
+        }
+        sidebarOpen={isSidebarOpen}
+        onSidebarOpenChange={setIsSidebarOpen}
+      >
         {/* Main Workspace Layer */}
-        <div className="flex-1 flex overflow-hidden relative bg-black">
-          <AnimatePresence initial={false} mode="wait">
+        <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
+          <SessionSubmissionContext.Provider value={canFinishSubmission}>
             {activeSessionId && activeSession ? (
               <SessionConversationSurface
                 key={activeSessionId}
@@ -1141,6 +1054,21 @@ function AppContent() {
                   activeSession.activeRunId ?? activeSession.latestRunId ?? ""
                 }
                 mode={activeSession.mode}
+                initialProductMode={setupDrafts[activeSessionId]?.productMode}
+                onInitialProductModeConsumed={(mode) => {
+                  setSetupDrafts((current) => {
+                    const draft = current[activeSessionId];
+                    if (draft?.productMode !== mode) return current;
+                    const consumed = { ...draft };
+                    delete consumed.productMode;
+                    return { ...current, [activeSessionId]: consumed };
+                  });
+                }}
+                workspaceContext={
+                  sessionWorkspaceContext?.sessionId === activeSession.id
+                    ? sessionWorkspaceContext
+                    : null
+                }
                 isSessionPersistenceReady={isSessionPersistenceReady(
                   activeSession.persistenceStatus,
                 )}
@@ -1150,35 +1078,30 @@ function AppContent() {
                 onServerProjectionAvailable={() =>
                   void refreshSessionProjection(activeSessionId)
                 }
+                onSummaryContextChange={handleSummaryContextChange}
                 onRunIdChange={(runId) => {
-                  if (!activeSession) return;
-                  updateSession(activeSessionId, {
-                    activeRunId: runId,
-                    runIds: Array.from(
-                      new Set([...activeSession.runIds, runId]),
-                    ),
-                  });
+                  recordSessionRun(activeSessionId, runId);
                 }}
               >
                 {({
                   chat,
                   productMode,
                   setProductMode,
+                  savedSources,
                   showWorkspace,
                   registerFileCreatedRefresh,
                 }) =>
                   showWorkspace ? (
-                    <motion.div
+                    <div
                       key={`conversation-${activeSessionId}`}
-                      initial={false}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 1 }}
-                      transition={{ duration: 0 }}
                       className="absolute inset-0 flex"
                     >
                       <Workspace
                         sessionId={activeSessionId}
                         chat={chat}
+                        savedReviewAccountId={isAuthenticated && hasVerifiedSession && !isLoading && !sessionCheckError && user
+                          ? String(user.id)
+                          : null}
                         productMode={productMode}
                         setProductMode={setProductMode}
                         registerFileCreatedRefresh={registerFileCreatedRefresh}
@@ -1189,18 +1112,18 @@ function AppContent() {
                         mode={activeSession.mode}
                         isSessionRunning={activeSession.status === "running"}
                         hasStartedSession
+                        isWorkspaceContextReady={Boolean(
+                          isWorkspaceContextResolved &&
+                          activeSessionId === activeSession.id,
+                        )}
                         sessionPersistenceStatus={
                           activeSession.persistenceStatus
                         }
                         onModeChange={(mode) =>
-                          updateSession(activeSessionId, { mode })
+                          setSessionMode(activeSessionId, mode)
                         }
-                        onSessionStatusChange={(status) => {
-                          updateSession(
-                            activeSessionId,
-                            { status },
-                            { preserveActivityTimestamp: true },
-                          );
+                        onSessionStatusChange={(runId, status) => {
+                          applyCanonicalSessionStatus(activeSessionId, runId, status);
                           if (status === "completed" || status === "failed") {
                             void refreshSessionProjection(activeSessionId);
                           }
@@ -1220,20 +1143,11 @@ function AppContent() {
                         onInitialPromptHandled={(id) =>
                           settleInitialPrompt(activeSessionId, id)
                         }
-                        onPromptSubmitted={(prompt) => {
-                          if (prompt.trim())
-                            updateSession(activeSessionId, {
-                              status: "running",
-                            });
-                        }}
                         onHookSettingsContextChange={
                           handleHookSettingsContextChange
                         }
-                        isRightSidebarOpen={isRightSidebarOpen}
+                        panel={panel}
                         setIsRightSidebarOpen={setIsRightSidebarOpen}
-                        rightSidebarWidth={rightSidebarWidth}
-                        setRightSidebarWidth={setRightSidebarWidth}
-                        reviewSidebarFocusRequest={reviewSidebarFocusRequest}
                         isGitReviewOpen={
                           isGitReviewOpen &&
                           gitReviewSessionId === activeSessionId
@@ -1242,20 +1156,14 @@ function AppContent() {
                           setIsGitReviewOpen(open);
                           setGitReviewSessionId(open ? activeSessionId : null);
                         }}
-                        onTabChange={setActiveTab}
                         summaryActionRequest={summaryActionRequest}
-                        onOpenRepositoryPicker={() =>
-                          handleOpenRepositoryPicker()
-                        }
+                        savedSources={savedSources}
+                        onOpenRepositoryPicker={handleOpenRepositoryPicker}
                       />
-                    </motion.div>
+                    </div>
                   ) : (
-                    <motion.div
+                    <div
                       key={`setup-${activeSessionId}`}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.2 }}
                       className="absolute inset-0 flex"
                     >
                       <RunContextProvider
@@ -1265,25 +1173,21 @@ function AppContent() {
                         <AgentSetup
                           draftRef={setupDraftReaderRef}
                           sessionId={activeSessionId}
+                          productMode={productMode}
+                          onProductModeChange={setProductMode}
                           initialDraft={setupDrafts[activeSessionId]}
                           mode={activeSession.mode}
                           onModeChange={(mode) =>
-                            updateSession(activeSessionId, { mode })
+                            setSessionMode(activeSessionId, mode)
                           }
-                          isRightSidebarOpen={isRightSidebarOpen}
-                          rightSidebarWidth={rightSidebarWidth}
-                          setRightSidebarWidth={setRightSidebarWidth}
-                          onCloseRightSidebar={() => setIsRightSidebarOpen(false)}
-                          reviewSidebarFocusRequest={reviewSidebarFocusRequest}
+                          panel={panel}
                           onRepoClick={handleOpenRepositoryPicker}
-                          projects={repositories}
+                          projects={visibleRepositories}
                           onProjectSelect={handleChooseExistingProject}
+                          onBranchSelect={handleExplicitBranchSelect}
                           onNoProject={handleChooseNoProject}
                           onStart={(config) => {
-                            updateSession(activeSessionId, {
-                              status: "running",
-                              mode: config.mode,
-                            });
+                            setSessionMode(activeSessionId, config.mode);
                             const submission: InitialPromptSubmission = {
                               id: createInitialPromptSubmissionId(
                                 crypto.randomUUID(),
@@ -1309,44 +1213,41 @@ function AppContent() {
                           }}
                         />
                       </RunContextProvider>
-                    </motion.div>
+                    </div>
                   )
                 }
               </SessionConversationSurface>
             ) : showShellSetupSurface && setupSession ? (
-              <motion.div
+              <div
                 key={`setup-shell-${setupSession.id}`}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
                 className="absolute inset-0 flex"
               >
                 <RunContextProvider
-                  runId={setupSession.activeRunId}
+                  runId={null}
                   sessionId={setupSession.id}
                 >
                   <AgentSetup
                     draftRef={setupDraftReaderRef}
                     sessionId={setupSession.id}
-                    isRightSidebarOpen={isRightSidebarOpen}
-                    rightSidebarWidth={rightSidebarWidth}
-                    setRightSidebarWidth={setRightSidebarWidth}
-                    onCloseRightSidebar={() => setIsRightSidebarOpen(false)}
-                    reviewSidebarFocusRequest={reviewSidebarFocusRequest}
+                    productMode={setupProductMode}
+                    onProductModeChange={setSetupProductMode}
+                    panel={panel}
                     onRepoClick={handleOpenRepositoryPicker}
-                    projects={repositories}
+                    projects={visibleRepositories}
                     onProjectSelect={handleChooseExistingProject}
                     onNoProject={handleChooseNoProject}
-                    onStart={(config) => {
-                      const sessionId = createSession(
+                    onStart={async (config) => {
+                      const sessionId = await createSession(
                         "New chat",
                         null,
                         config.mode,
                       );
                       inheritComposerSelection(sessionId);
                       clearContext();
-                      clearSetupSessionState();
+                      setSetupDrafts((current) => ({
+                        ...current,
+                        [sessionId]: { task: "", imageAttachments: [], productMode: config.productMode },
+                      }));
                       updateInitialPromptSubmissions((current) => ({
                         ...current,
                         [sessionId]: {
@@ -1361,60 +1262,65 @@ function AppContent() {
                     }}
                   />
                 </RunContextProvider>
-              </motion.div>
+              </div>
             ) : isPreparingSetupShell ? (
-              <motion.div
+              <div
                 key="preparing-setup-shell"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
+                role="status"
                 className="flex-1 flex flex-col items-center justify-center gap-3 text-zinc-500 text-sm"
               >
-                <div className="animate-spin h-8 w-8 rounded-full border-2 border-zinc-700 border-t-zinc-100" />
                 Preparing setup workspace...
-              </motion.div>
+              </div>
             ) : (
-              <motion.div
+              <div
                 key="empty"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
                 className="flex-1 flex items-center justify-center text-zinc-600 italic text-sm"
               >
                 Select or create a task to get started
-              </motion.div>
+              </div>
             )}
-          </AnimatePresence>
+          </SessionSubmissionContext.Provider>
 
           {showRepoPicker && isAuthenticated ? (
-            <RepositoryPickerModal
-              onRepoSelect={handleRepoSelect}
-              onClose={() => setShowRepoPicker(false)}
-            />
+            <Suspense fallback={null}>
+              <RepositoryPickerModal
+                onRepoSelect={handleRepoSelect}
+                onClose={() => setShowRepoPicker(false)}
+              />
+            </Suspense>
           ) : null}
 
-          <SettingsDialog
-            isOpen={isSettingsDialogOpen}
-            runId={
-              isAuthenticated
-                ? (activeSessionId ?? providerScopeRunId)
-                : undefined
-            }
-            workspaceId={
-              hookSettingsContext?.sessionId === activeSessionId
-                ? hookSettingsContext.workspaceId
-                : null
-            }
-            hookAudits={
-              hookSettingsContext?.sessionId === activeSessionId
-                ? hookSettingsContext.audits
-                : []
-            }
-            initialSection={settingsInitialSection}
-            onUnarchiveSession={unarchiveSession}
-            onClose={() => setIsSettingsDialogOpen(false)}
-          />
+          {isSettingsDialogOpen !== undefined && <Suspense fallback={null}>
+            <SettingsDialog
+              isOpen={isSettingsDialogOpen}
+              environment={{ kind: "cloud", status: environment, project: settingsProject,
+                chooseProject: verifiedUserId ? () => handleOpenRepositoryPicker() : undefined }}
+              harnessClient={settingsScope ? hostedContext?.client ?? null : null}
+              harnessScope={settingsScope}
+              harnessAccountId={verifiedUserId ?? null}
+              runId={
+                isAuthenticated
+                  ? providerScopeRunId
+                  : undefined
+              }
+              workspaceId={providerScopeWorkspaceId ?? null}
+              hookAudits={
+                hookSettingsContext &&
+                hookSettingsContext.sessionId === activeSessionId &&
+                hookSettingsContext.workspaceId === providerScopeWorkspaceId
+                  ? hookSettingsContext.audits
+                  : []
+              }
+              initialSection={settingsInitialSection}
+              onUnarchiveSession={unarchiveSession}
+              onClose={() => setIsSettingsDialogOpen(false)}
+            />
+          </Suspense>}
         </div>
-      </div>
-    </div>
+      </WorkspaceFrame>
+    </ClientShell>
+    </CloudAgentProvider>
+    </McpProvider>
   );
 }
 

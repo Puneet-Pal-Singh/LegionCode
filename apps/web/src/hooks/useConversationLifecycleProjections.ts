@@ -1,22 +1,27 @@
-import { useEffect, useMemo, useState } from "react";
-import { TurnIdSchema } from "@repo/platform-client-sdk";
-import type { ConversationTurn } from "../components/chat/messageMetadata";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { TurnIdSchema } from "@legioncode/sdk";
+import type { ConversationTurn, PlatformClient, TurnId } from "@legioncode/sdk";
+import { useAuthenticatedConversationLifecycleClient } from "./useAuthenticatedConversationLifecycleClient";
+import { useAuth } from "../contexts/AuthContext";
 import {
-  createLifecycleClient,
-  type LifecycleClient,
-  type TurnId,
-} from "../services/api/lifecycleClient";
-import {
-  applyLifecycleEvent,
-  createLifecycleProjection,
+  replayConversationLifecycleProjection,
+  settledTurnCache,
   type LifecycleProjection,
-} from "../services/lifecycle/LifecycleProjection";
+} from "@legioncode/sdk";
 
+const REPLAY_CONCURRENCY = 3;
 type ProjectionMap = Readonly<Record<string, LifecycleProjection>>;
+const EMPTY_PROJECTIONS: ProjectionMap = Object.freeze({});
 
 interface ConversationLifecycleProjectionState {
-  readonly key: string;
+  readonly scope: HistoricalReadScope;
   readonly projections: ProjectionMap;
+  readonly complete: boolean;
+}
+
+interface HistoricalReadScope {
+  readonly client: Pick<PlatformClient, "replayLifecycleEvents">;
+  readonly turnIdsKey: string;
 }
 
 export interface ConversationLifecycleProjections {
@@ -34,78 +39,88 @@ export interface ConversationLifecycleProjections {
 export function useConversationLifecycleProjections(
   turns: readonly ConversationTurn[],
   activeTurnId: string | null | undefined,
-  injectedClient?: LifecycleClient,
+  injectedClient?: Pick<PlatformClient, "replayLifecycleEvents">,
+  sessionId?: string,
 ): ConversationLifecycleProjections {
-  const client = useMemo(
-    () => injectedClient ?? createLifecycleClient(),
-    [injectedClient],
+  const { user } = useAuth();
+  // The authenticated client changes when the account changes. A refreshed
+  // profile object for that same account must not restart the replay loop.
+  const account = useRef(user);
+  useLayoutEffect(() => { account.current = user; }, [user]);
+  const { client, hasAuthenticatedOwner } = useAuthenticatedConversationLifecycleClient(injectedClient);
+  const turnIdsKey = useMemo(() => [...new Set(turns.flatMap((turn) => {
+    const parsed = TurnIdSchema.safeParse(turn.turnId);
+    return parsed.success && parsed.data !== activeTurnId ? [parsed.data] : [];
+  }))].join("\u0000"), [activeTurnId, turns]);
+  const ownedReadScope = useMemo<HistoricalReadScope>(
+    () => Object.freeze({ client, turnIdsKey }),
+    [client, turnIdsKey],
   );
-  const turnIds = useMemo(
-    () => [
-      ...new Set(
-        turns
-          .map((turn) => TurnIdSchema.safeParse(turn.turnId))
-          .filter((result) => result.success)
-          .map((result) => result.data)
-          .filter((turnId) => turnId !== activeTurnId),
-      ),
-    ],
-    [activeTurnId, turns],
-  );
-  const turnIdsKey = turnIds.join("\u0000");
   const [state, setState] =
     useState<ConversationLifecycleProjectionState | null>(null);
+  const previous = useRef<ConversationLifecycleProjectionState | null>(null);
 
   useEffect(() => {
+    if (!hasAuthenticatedOwner || !turnIdsKey) {
+      previous.current = null;
+      return;
+    }
     const abortController = new AbortController();
-    void Promise.all(
-      turnIds.map((turnId) =>
-        replaySettledTurn(client, turnId, abortController),
-      ),
-    ).then((replayed) => {
-      if (abortController.signal.aborted) return;
-      setState({
-        key: turnIdsKey,
-        projections: Object.fromEntries(
-          replayed
-            .filter(
-              (projection): projection is LifecycleProjection =>
-                projection !== null,
-            )
-            .map((projection) => [projection.turnId, projection]),
-        ),
-      });
+    const owner = account.current;
+    const completed = owner && sessionId && !injectedClient
+      ? settledTurnCache(owner, JSON.stringify([owner.id, sessionId])) : null;
+    const ids = turnIdsKey.split("\u0000").map((id) => TurnIdSchema.parse(id)).reverse();
+    // Reuse only immutable terminal snapshots still in this account's transcript.
+    const retained = previous.current?.scope.client === client ? previous.current.projections : {};
+    const projections: Record<string, LifecycleProjection> = {};
+    const pending = ids.filter((id) => {
+      const saved = retained[id] ?? completed?.read(id);
+      if (!saved?.terminal) return true;
+      projections[id] = saved;
+      return false;
     });
+    const publish = (complete: boolean) => {
+      const next = { scope: ownedReadScope, projections: { ...projections }, complete };
+      previous.current = next;
+      setState(next);
+    };
+    void (async () => {
+      if (pending.length !== ids.length) publish(pending.length === 0);
+      for (let i = 0; i < pending.length; i += REPLAY_CONCURRENCY) {
+        const batch = pending.slice(i, i + REPLAY_CONCURRENCY);
+        const replayed = await Promise.all(batch.map((id) => replaySettledTurn(client, id, abortController)));
+        if (abortController.signal.aborted) return;
+        for (const projection of replayed) {
+          if (!projection) continue;
+          completed?.remember(projection);
+          projections[projection.turnId] = projection;
+        }
+        publish(i + batch.length === pending.length);
+      }
+    })();
     return () => abortController.abort();
-  }, [client, turnIds, turnIdsKey]);
+  }, [client, hasAuthenticatedOwner, ownedReadScope, turnIdsKey, sessionId, injectedClient]);
 
-  const isCurrent = state?.key === turnIdsKey;
+  // Before cleanup runs, an old completion can only write its captured scope.
+  // Identical turn IDs never make another account's historical state visible.
+  const isCurrent = hasAuthenticatedOwner && state?.scope === ownedReadScope;
   return {
-    projections: isCurrent ? state.projections : {},
-    isLoading: turnIds.length > 0 && !isCurrent,
+    projections: isCurrent ? state.projections : EMPTY_PROJECTIONS,
+    isLoading: hasAuthenticatedOwner && Boolean(turnIdsKey) && (!isCurrent || !state.complete),
   };
 }
 
 async function replaySettledTurn(
-  client: LifecycleClient,
+  client: Pick<PlatformClient, "replayLifecycleEvents">,
   turnId: TurnId,
   abortController: AbortController,
 ): Promise<LifecycleProjection | null> {
-  let projection = createLifecycleProjection(turnId);
   try {
-    let afterSequence = null;
-    do {
-      const replay = await client.replayLifecycleEvents(
-        { turnId, afterSequence, limit: 1_000 },
-        { signal: abortController.signal },
-      );
-      if (abortController.signal.aborted) return null;
-      for (const event of replay.events) {
-        projection = applyLifecycleEvent(projection, event);
-      }
-      afterSequence = replay.nextSequence;
-    } while (afterSequence !== null);
-    return projection;
+    return await replayConversationLifecycleProjection({
+      turnId,
+      lifecycleClient: client,
+      signal: abortController.signal,
+    });
   } catch (error) {
     // The transcript remains usable if an old lifecycle is unavailable.
     // Current-turn failures are surfaced by useActiveTurnProjection.

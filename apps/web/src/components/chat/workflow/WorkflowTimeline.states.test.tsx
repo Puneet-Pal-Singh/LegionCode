@@ -7,8 +7,8 @@ import {
   replayTurnWorkflowProjection,
   TurnIdSchema,
   type LifecycleEvent,
-} from "@repo/platform-client-sdk";
-import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
+} from "@legioncode/sdk";
+import { CanonicalWorkflowSurface } from "@legioncode/client-ui";
 
 const turnId = TurnIdSchema.parse("trn_status01");
 

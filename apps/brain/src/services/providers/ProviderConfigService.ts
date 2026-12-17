@@ -12,8 +12,8 @@
 
 import type { Env } from "../../types/ai";
 import type {
-  BYOKConnectRequest,
   BYOKConnectResponse,
+  BYOKDiscoveredProviderModel,
   BYOKDiscoveredProviderModelsQuery,
   BYOKDiscoveredProviderModelsRefreshResponse,
   BYOKDiscoveredProviderModelsResponse,
@@ -29,23 +29,30 @@ import type {
   ProviderId,
   ProviderRegistryEntry,
 } from "@repo/shared-types";
+import {
+  BYOKDisconnectRequestSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+  ProviderIdSchema,
+} from "@repo/shared-types";
 import type { CredentialStore } from "./stores/CredentialStore";
 import type { PreferenceStore } from "./stores/PreferenceStore";
-import type { ProviderModelCacheStore } from "./stores/ProviderModelCacheStore";
 import type { ProviderAuditLog } from "./stores/ProviderAuditLog";
 import type { ProviderQuotaStore } from "./stores/ProviderQuotaStore";
 import { CloudCredentialVault } from "./CloudCredentialVault";
 import { ProviderCredentialService } from "./ProviderCredentialService";
-import { ProviderCatalogService } from "./ProviderCatalogService";
 import { ProviderConnectionService } from "./ProviderConnectionService";
 import { ProviderRegistryService } from "./ProviderRegistryService";
-import { AXIS_DAILY_LIMIT } from "./axis";
+import { AXIS_DAILY_LIMIT, AXIS_PROVIDER_ID, getAxisDiscoveredModels } from "./axis";
 import {
   HttpModelDevCatalogSource,
+  ProviderCatalogService,
   ProviderModelDiscoveryService,
-} from "./model-discovery";
-import type { ProviderModelDiscoveryService as ProviderModelDiscoveryServiceType } from "./model-discovery";
-import { isDomainError } from "../../domain/errors";
+  type ProviderModelCacheStore,
+} from "@repo/provider-core/discovery";
+import { isDomainError, ValidationError } from "../../domain/errors";
+import { HostedProviderConnectRequestSchema, type HostedProviderConnectRequest } from "../../schemas/provider";
+import type { NativeProviderCredentialResolver } from "./NativeProviderCredentialResolver";
+import type { NativeAxisCredentialMaterial } from "./NativeAxisCredentialMaterial";
 
 export interface ProviderConfigServiceOptions {
   env: Env;
@@ -57,23 +64,35 @@ export interface ProviderConfigServiceOptions {
   auditLog: ProviderAuditLog;
   quotaStore: ProviderQuotaStore;
   ensureReady?: () => Promise<void>;
+  nativeCredentialResolver?: NativeProviderCredentialResolver;
 }
 
 export class ProviderConfigService {
+  private readonly nativeCredentialResolver: NativeProviderCredentialResolver | undefined;
   private credentialVault: CloudCredentialVault;
   private credentialService: ProviderCredentialService;
   private registryService: ProviderRegistryService;
   private catalogService: ProviderCatalogService | null = null;
-  private modelDiscoveryService: ProviderModelDiscoveryServiceType | null =
+  private modelDiscoveryService: ProviderModelDiscoveryService | null =
     null;
   private connectionService: ProviderConnectionService;
   private storageReadyPromise: Promise<void> | null = null;
 
   constructor(private options: ProviderConfigServiceOptions) {
+    this.nativeCredentialResolver = options.nativeCredentialResolver;
     this.registryService = new ProviderRegistryService();
     this.credentialVault = new CloudCredentialVault(
       options.credentialStore,
       options.userId,
+      async (providerId) => {
+        const preferences = await options.preferenceStore.getPreferences();
+        return preferences.defaultProviderId === providerId
+          ? preferences.defaultCredentialId
+          : undefined;
+      },
+      async (input, consent) => {
+        await options.credentialStore.reconnectCredential(input, options.preferenceStore, consent);
+      },
     );
     this.credentialService = new ProviderCredentialService(
       options.env,
@@ -91,32 +110,54 @@ export class ProviderConfigService {
     return this.getCatalogService().getCatalog();
   }
 
+  /** Submission metadata lookup: no provider API, credentials or catalog enrichment. */
+  async getCachedModel(providerId: string, modelId: string): Promise<BYOKDiscoveredProviderModel | null> {
+    await this.ensureStorageReady();
+    const selected = ProviderIdSchema.parse(providerId);
+    if (selected === AXIS_PROVIDER_ID)
+      return getAxisDiscoveredModels().find(model => model.id === modelId) ?? null;
+    const cached = await this.options.modelCacheStore.getModelCache(selected);
+    if (!cached || cached.providerId !== selected || Date.parse(cached.expiresAt) <= Date.now() || !Number.isFinite(Date.parse(cached.expiresAt))) return null;
+    const model = cached.models.find(model => model.id === modelId);
+    return model ? this.projectReasoningOptions(model) : null;
+  }
+
   async getConnections(): Promise<ProviderConnectionsResponse> {
     await this.ensureStorageReady();
     const connections = await this.connectionService.getConnections();
     return { connections };
   }
 
-  async connect(request: BYOKConnectRequest): Promise<BYOKConnectResponse> {
+  async connect(request: HostedProviderConnectRequest): Promise<BYOKConnectResponse> {
+    request = HostedProviderConnectRequestSchema.parse(request);
+    if (request.cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT) {
+      throw new ValidationError(
+        "Accept encrypted storage before saving a provider key for cloud runs.",
+        "VALIDATION_ERROR",
+      );
+    }
     await this.ensureStorageReady();
+    let response: BYOKConnectResponse;
     try {
-      const response = await this.credentialService.connect(request);
-      await this.options.auditLog.appendAuditEvent({
-        eventType: "connect",
-        status: response.status === "connected" ? "success" : "failure",
-        providerId: request.providerId,
-        message: response.errorMessage,
-      });
-      return response;
+      response = await this.credentialService.connect(request, request.cloudStorageConsent);
     } catch (error) {
+      await this.reportConnectFailure(request.providerId, toErrorCode(error));
+      throw error;
+    }
+    if (response.status === "failed") await this.reportConnectFailure(request.providerId);
+    return response;
+  }
+
+  private async reportConnectFailure(providerId: ProviderId, errorCode?: string): Promise<void> {
+    try {
       await this.options.auditLog.appendAuditEvent({
         eventType: "connect",
         status: "failure",
-        providerId: request.providerId,
-        errorCode: toErrorCode(error),
-        message: toErrorMessage(error),
+        providerId,
+        errorCode,
       });
-      throw error;
+    } catch {
+      console.warn("[provider/credential] Could not record failed Connect audit", { providerId });
     }
   }
 
@@ -147,6 +188,7 @@ export class ProviderConfigService {
   async disconnect(
     request: BYOKDisconnectRequest,
   ): Promise<{ status: "disconnected"; providerId: ProviderId }> {
+    request = BYOKDisconnectRequestSchema.parse(request);
     await this.ensureStorageReady();
     try {
       const response = await this.credentialService.disconnect(request);
@@ -234,7 +276,24 @@ export class ProviderConfigService {
     query: BYOKDiscoveredProviderModelsQuery,
   ): Promise<BYOKDiscoveredProviderModelsResponse> {
     await this.ensureStorageReady();
-    return this.getCatalogService().getDiscoveredModels(providerId, query);
+    const response = await this.getCatalogService().getDiscoveredModels(providerId, query);
+    return { ...response, models: response.models.map((model) => this.projectReasoningOptions(model)) };
+  }
+
+  private projectReasoningOptions(model: BYOKDiscoveredProviderModel): BYOKDiscoveredProviderModel {
+    const { capabilities } = model;
+    if (!capabilities?.reasoningEfforts) return model;
+
+    const transport = model.runtimeRoute?.transport;
+    const adapterFamily = transport === undefined
+      ? this.registryService.getProvider(model.providerId)?.adapterFamily
+      : undefined;
+    const supportsEffort = transport === undefined
+      ? adapterFamily !== "anthropic-native" && adapterFamily !== "google-native"
+      : transport === "openai-responses" || transport === "openai-chat-completions";
+    if (supportsEffort) return model;
+
+    return { ...model, capabilities: { ...capabilities, reasoningEfforts: undefined } };
   }
 
   async refreshDiscoveredModels(
@@ -244,8 +303,22 @@ export class ProviderConfigService {
     return this.getCatalogService().refreshDiscoveredModels(providerId);
   }
 
+  async resolveCredential(providerId: ProviderId): Promise<{
+    apiKey: string;
+    connectionConfig?: ProviderConnectionConfig;
+  } | null> {
+    await this.ensureStorageReady();
+    if (this.nativeCredentialResolver) {
+      return this.nativeCredentialResolver.resolveCredential(providerId);
+    }
+    return this.credentialService.resolveCredential(providerId);
+  }
+
   async getApiKey(providerId: ProviderId): Promise<string | null> {
     await this.ensureStorageReady();
+    if (this.nativeCredentialResolver) {
+      return (await this.nativeCredentialResolver.resolveCredential(providerId)).apiKey;
+    }
     return this.credentialVault.getApiKey(providerId);
   }
 
@@ -253,7 +326,24 @@ export class ProviderConfigService {
     providerId: ProviderId,
   ): Promise<ProviderConnectionConfig | undefined> {
     await this.ensureStorageReady();
+    if (this.nativeCredentialResolver) {
+      return (await this.nativeCredentialResolver.resolveCredential(providerId)).connectionConfig;
+    }
     return this.credentialVault.getConnectionConfig(providerId);
+  }
+
+  getNativeProviderSelection(): Readonly<{ providerId: ProviderId; modelId: string }> | null {
+    const resolver = this.nativeCredentialResolver;
+    return resolver ? Object.freeze({ providerId: resolver.providerId, modelId: resolver.modelId }) : null;
+  }
+
+  assertNativeProviderSelection(providerId: string, modelId: string): void {
+    this.nativeCredentialResolver?.assertSelection(providerId, modelId);
+  }
+
+  async resolveManagedAxisMaterial(providerId: ProviderId): Promise<NativeAxisCredentialMaterial | null> {
+    await this.ensureStorageReady();
+    return this.nativeCredentialResolver?.resolveManagedAxisMaterial(providerId) ?? null;
   }
 
   async isConnected(providerId: ProviderId): Promise<boolean> {
@@ -296,6 +386,11 @@ export class ProviderConfigService {
         this.getModelDiscoveryService(),
         async (provider: ProviderRegistryEntry) =>
           this.canExposeCatalogProvider(provider),
+        {
+          getModels: (providerId) => providerId === AXIS_PROVIDER_ID
+            ? getAxisDiscoveredModels()
+            : undefined,
+        },
       );
     }
     return this.catalogService;
@@ -305,7 +400,10 @@ export class ProviderConfigService {
     if (!this.modelDiscoveryService) {
       this.modelDiscoveryService = new ProviderModelDiscoveryService(
         this.options.modelCacheStore,
-        this.credentialService,
+        {
+          resolveCredential: (providerId) =>
+            this.credentialVault.resolveCredential(ProviderIdSchema.parse(providerId)),
+        },
         this.registryService,
         undefined,
         undefined,

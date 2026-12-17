@@ -1,20 +1,13 @@
 import type { CoreMessage } from "ai";
 import { TurnIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
-import type { TranscriptMessageRecord } from "@repo/persistence";
-import type {
-  ListTranscriptInput,
-  ListTranscriptResult,
-  ReplayLifecycleEventsInput,
-  ReplayLifecycleEventsResult,
-} from "@repo/persistence";
+import type { ReplayLifecycleEventsResult, TranscriptMessageRecord } from "@repo/persistence";
 import type { Env } from "../../types/ai";
 import {
   normalizeTaskToolSequence,
   projectLifecycleToolMessages,
   projectTaskContext,
 } from "@legioncode/execution-engine/runtime/engine";
-import { BrainLifecycleEventStore } from "../lifecycle/BrainLifecycleEventStore";
-import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
+import { withContextReaders, type ContextReaders } from "../sessions/TranscriptPersistenceFactory";
 import { projectActiveTranscriptBranch } from "./TranscriptBranchProjection";
 import {
   restoreTranscriptMessage,
@@ -33,35 +26,10 @@ const MAX_TOOL_OUTPUT_CHARS = 600;
 
 /** Builds model context from durable transcript and lifecycle truth. */
 export class DurableConversationContextAssembler {
-  private readonly readTranscriptPage: (
-    input: ListTranscriptInput,
-  ) => Promise<ListTranscriptResult>;
-  private readonly replayLifecyclePage: (
-    input: ReplayLifecycleEventsInput,
-  ) => Promise<ReplayLifecycleEventsResult>;
-
   constructor(
     private readonly env: Env,
-    dependencies: {
-      readTranscriptPage?: (
-        input: ListTranscriptInput,
-      ) => Promise<ListTranscriptResult>;
-      replayLifecyclePage?: (
-        input: ReplayLifecycleEventsInput,
-      ) => Promise<ReplayLifecycleEventsResult>;
-    } = {},
-  ) {
-    this.readTranscriptPage =
-      dependencies.readTranscriptPage ??
-      ((input) =>
-        withTranscriptRepository(this.env, (repository) =>
-          repository.listTranscript(input),
-        ));
-    const lifecycleStore = new BrainLifecycleEventStore(this.env);
-    this.replayLifecyclePage =
-      dependencies.replayLifecyclePage ??
-      ((input) => lifecycleStore.replay(input));
-  }
+    private readonly dependencies: Partial<ContextReaders> = {},
+  ) {}
 
   async assemble(input: {
     sessionId: string;
@@ -73,15 +41,16 @@ export class DurableConversationContextAssembler {
     originalPromptId?: string;
     imageModelMetadata?: ChatImageModelMetadata;
   }): Promise<CoreMessage[]> {
-    const { messages: durableTranscript, supersededTurnIds } = await this.readTranscript(
-      input.sessionId,
-      input.userId,
-    );
-    const lifecycleByTurn = await this.readLifecycleEvents(durableTranscript, [
-      input.currentTurnId,
-      ...(input.continuationOfTurnId ? [input.continuationOfTurnId] : []),
-      ...(input.revisionOfTurnId ? [input.revisionOfTurnId] : []),
-    ]);
+    const { messages: durableTranscript, supersededTurnIds, lifecycleByTurn } =
+      await withContextReaders(this.env, this.dependencies, async (readers) => {
+        const transcript = await this.readTranscript(readers, input.sessionId, input.userId);
+        const lifecycleByTurn = await this.readLifecycleEvents(readers, transcript.messages, [
+          input.currentTurnId,
+          ...(input.continuationOfTurnId ? [input.continuationOfTurnId] : []),
+          ...(input.revisionOfTurnId ? [input.revisionOfTurnId] : []),
+        ]);
+        return { ...transcript, lifecycleByTurn };
+      });
     const lifecycleEvents = [...lifecycleByTurn.values()].flat();
     const acceptedInputs = readAcceptedInputReceipts(lifecycleEvents);
     const transcript = projectActiveTranscriptBranch(
@@ -89,8 +58,13 @@ export class DurableConversationContextAssembler {
         const inputId = readCanonicalInputId(record);
         if (!inputId) return true;
         const turnId = readCanonicalTurnId(record);
-        const receipt = turnId ? acceptedInputs.get(turnId)?.get(inputId) : undefined;
-        return !!receipt && receipt.transcriptMessageId === (record.clientMessageId ?? record.id);
+        const receipt = turnId
+          ? acceptedInputs.get(turnId)?.get(inputId)
+          : undefined;
+        return (
+          !!receipt &&
+          receipt.transcriptMessageId === (record.clientMessageId ?? record.id)
+        );
       }),
       [
         ...supersededTurnIds,
@@ -155,42 +129,52 @@ export class DurableConversationContextAssembler {
     )) {
       if (group.mergeIntoMessageId) {
         const targetIndex = timeline.findIndex((entry) =>
-          entry.messages.some((message) => readMessageId(message) === group.mergeIntoMessageId),
+          entry.messages.some(
+            (message) => readMessageId(message) === group.mergeIntoMessageId,
+          ),
         );
         const target = timeline[targetIndex];
         const assistantAdditions = group.messages.find(
           (message) => message.role === "assistant",
         );
-        const toolResults = group.messages.find((message) => message.role === "tool");
+        const toolResults = group.messages.find(
+          (message) => message.role === "tool",
+        );
         if (target && targetIndex >= 0) {
           if (assistantAdditions) {
             target.messages = target.messages.map((message) =>
               readMessageId(message) === group.mergeIntoMessageId
-                ? {
+                ? ({
                     ...message,
                     content: [
-                      ...(Array.isArray(message.content) ? message.content : []),
+                      ...(Array.isArray(message.content)
+                        ? message.content
+                        : []),
                       ...(Array.isArray(assistantAdditions.content)
                         ? assistantAdditions.content
                         : []),
                     ],
-                  } as CoreMessage
+                  } as CoreMessage)
                 : message,
             );
           }
           if (toolResults) {
             const next = timeline[targetIndex + 1];
-            const existingTool = next?.messages.find((message) => message.role === "tool");
+            const existingTool = next?.messages.find(
+              (message) => message.role === "tool",
+            );
             if (next && existingTool && Array.isArray(existingTool.content)) {
               next.messages = next.messages.map((message) =>
                 message === existingTool
-                  ? {
+                  ? ({
                       ...message,
                       content: [
                         ...existingTool.content,
-                        ...(Array.isArray(toolResults.content) ? toolResults.content : []),
+                        ...(Array.isArray(toolResults.content)
+                          ? toolResults.content
+                          : []),
                       ],
-                    } as CoreMessage
+                    } as CoreMessage)
                   : message,
               );
             } else {
@@ -210,7 +194,11 @@ export class DurableConversationContextAssembler {
         messages: [...group.messages],
       });
     }
-    timeline.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.order - right.order);
+    timeline.sort(
+      (left, right) =>
+        left.createdAt.localeCompare(right.createdAt) ||
+        left.order - right.order,
+    );
     const normalizedMessages = normalizeTaskToolSequence(
       timeline.flatMap((entry) => entry.messages),
       { requireToolNameMatch: true },
@@ -230,7 +218,7 @@ export class DurableConversationContextAssembler {
               readCanonicalTurnIds(record).includes(input.currentTurnId),
           );
     const rootPromptId = currentRootPrompt
-      ? currentRootPrompt.clientMessageId ?? currentRootPrompt.id
+      ? (currentRootPrompt.clientMessageId ?? currentRootPrompt.id)
       : undefined;
     if (!rootPromptId) {
       throw new Error(
@@ -266,23 +254,23 @@ export class DurableConversationContextAssembler {
     if (currentUserIndex >= projection.messages.length) {
       return [...projection.messages, contextMessage];
     }
-    return [
-      ...projection.background,
-      contextMessage,
-      ...projection.activeTask,
-    ];
+    return [...projection.background, contextMessage, ...projection.activeTask];
   }
 
   private async readTranscript(
+    readers: ContextReaders,
     sessionId: string,
     userId: string,
-  ): Promise<{ messages: TranscriptMessageRecord[]; supersededTurnIds: string[] }> {
+  ): Promise<{
+    messages: TranscriptMessageRecord[];
+    supersededTurnIds: string[];
+  }> {
     const messages: TranscriptMessageRecord[] = [];
     const supersededTurnIds = new Set<string>();
     let cursor: number | null = 0;
     let snapshot: number | null = null;
     while (cursor !== null) {
-      const page = await this.readTranscriptPage({
+      const page = await readers.readTranscriptPage({
         sessionId,
         userId,
         cursor,
@@ -290,7 +278,8 @@ export class DurableConversationContextAssembler {
         limit: TRANSCRIPT_PAGE_SIZE,
       });
       if (snapshot === null) snapshot = page.snapshot;
-      for (const turnId of page.supersededTurnIds) supersededTurnIds.add(turnId);
+      for (const turnId of page.supersededTurnIds)
+        supersededTurnIds.add(turnId);
       messages.push(...page.messages);
       if (page.nextCursor !== null && page.nextCursor <= cursor) {
         throw new Error("Transcript pagination cursor did not advance");
@@ -301,6 +290,7 @@ export class DurableConversationContextAssembler {
   }
 
   private async readLifecycleEvents(
+    readers: ContextReaders,
     transcript: readonly TranscriptMessageRecord[],
     additionalTurnIds: readonly string[] = [],
   ): Promise<Map<string, LifecycleEvent[]>> {
@@ -310,42 +300,49 @@ export class DurableConversationContextAssembler {
     ]);
     const byTurn = new Map<string, LifecycleEvent[]>();
     while (pendingTurnIds.size > 0) {
-      const turnIds = [...pendingTurnIds].filter((turnId) => !byTurn.has(turnId));
-      pendingTurnIds.clear();
-      const pages = await Promise.all(
-        turnIds.map(async (turnId) => {
-        const parsedTurnId = TurnIdSchema.safeParse(turnId);
-        if (!parsedTurnId.success) {
-          return [turnId, [] as LifecycleEvent[]] as const;
-        }
-        const events = new Map<string, LifecycleEvent>();
-        let afterSequence: number | null = null;
-        do {
-          const page = await this.replayLifecyclePage({
-            turnId: parsedTurnId.data,
-            afterSequence,
-            limit: LIFECYCLE_PAGE_SIZE,
-          });
-          for (const event of page.events) {
-            if (event.turnId === parsedTurnId.data) {
-              events.set(event.eventId, event);
-            }
-          }
-          if (
-            page.nextSequence !== null &&
-            afterSequence !== null &&
-            page.nextSequence <= afterSequence
-          ) {
-            throw new Error("Lifecycle pagination cursor did not advance");
-          }
-          afterSequence = page.nextSequence;
-        } while (afterSequence !== null);
-        return [
-          turnId,
-          [...events.values()].sort((left, right) => left.sequence - right.sequence),
-        ] as const;
-        }),
+      const turnIds = [...pendingTurnIds].filter(
+        (turnId) => !byTurn.has(turnId),
       );
+      pendingTurnIds.clear();
+      const pages = new Map<string, LifecycleEvent[]>();
+      // Bulk reads only cover the first page. A full page still resumes from
+      // its own exact sequence, independently of shorter or empty streams.
+      for (let offset = 0; offset < turnIds.length; offset += 8) {
+        const group = turnIds.slice(offset, offset + 8).map((turnId) => ({
+          turnId, parsed: TurnIdSchema.safeParse(turnId),
+        }));
+        const validIds = group.flatMap(({ parsed }) => parsed.success ? [parsed.data] : []);
+        const starts = validIds.length > 1 ? await readers.replayStarts?.(validIds) : undefined;
+        for (const { turnId, parsed } of group) {
+          if (!parsed.success) {
+            pages.set(turnId, []);
+            continue;
+          }
+          const events = new Map<string, LifecycleEvent>();
+          let afterSequence: number | null = null;
+          do {
+            const first = afterSequence === null ? starts?.get(parsed.data) : undefined;
+            const page: ReplayLifecycleEventsResult = first ?? await readers.replayLifecyclePage({
+              turnId: parsed.data,
+              afterSequence,
+              limit: LIFECYCLE_PAGE_SIZE,
+              endAtTail: true,
+            });
+            for (const event of page.events) {
+              if (event.turnId === parsed.data) events.set(event.eventId, event);
+            }
+            if (
+              page.nextSequence !== null &&
+              afterSequence !== null &&
+              page.nextSequence <= afterSequence
+            ) {
+              throw new Error("Lifecycle pagination cursor did not advance");
+            }
+            afterSequence = page.nextSequence;
+          } while (afterSequence !== null);
+          pages.set(turnId, [...events.values()].sort((left, right) => left.sequence - right.sequence));
+        }
+      }
       for (const [turnId, events] of pages) {
         byTurn.set(turnId, events);
         for (const event of events) {
@@ -367,7 +364,10 @@ export class DurableConversationContextAssembler {
 function readAcceptedInputReceipts(
   events: readonly LifecycleEvent[],
 ): Map<string, Map<string, { transcriptMessageId: string }>> {
-  const receipts = new Map<string, Map<string, { transcriptMessageId: string }>>();
+  const receipts = new Map<
+    string,
+    Map<string, { transcriptMessageId: string }>
+  >();
   for (const event of events) {
     if (event.type !== "turn.input.accepted") continue;
     const turnReceipts = receipts.get(event.turnId) ?? new Map();
@@ -438,8 +438,8 @@ function formatFailedTurnRecordIfAny(
     } else if (event.type === "tool_call.completed") {
       const current = toolItems.get(itemId);
       if (current) current.completed = true;
+    }
   }
-}
   const failurePayload = readRecord(failure.payload);
   const outcome = readRecord(failurePayload?.outcome);
   const failureDetail = readRecord(outcome?.failure);
@@ -478,4 +478,3 @@ function redactContextDetail(value: string): string {
       "$1[redacted]",
     );
 }
-

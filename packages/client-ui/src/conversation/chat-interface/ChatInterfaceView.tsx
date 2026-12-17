@@ -1,0 +1,621 @@
+import { useSummaryConversation } from "../../workspace/SummaryContent.js";
+import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
+import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
+import { useDevicePreference } from "../../settings/devicePreferences.js";
+import {
+  ChatErrorNotice,
+  type ChatErrorNoticeProps,
+} from "../ChatErrorNotice.js";
+import { collectLifecycleTurnDiffFiles } from "@legioncode/sdk";
+import type { ChatMessageProps } from "../ChatMessage.js";
+import type { ChatMessageMetadata } from "../chat-message/types.js";
+
+import { conversationDateMarkers } from "./conversationDateMarkers.js";
+import { Fragment, forwardRef, useEffect, useMemo, type ReactNode } from "react";
+import { warmMarkdown } from "../../DeferredMarkdown.js";
+import {
+  ConversationTimeMarker,
+  ConversationTerminalMarker,
+} from "../workflow/ConversationMarker.js";
+
+import type {
+  DiffContent,
+  FileStatus,
+  PromptArtifactReviewSource,
+} from "@repo/shared-types";
+import { buildLifecycleMessageMetadata } from "./messageMetadata.js";
+import type { LifecycleTerminalViewModel } from "./LifecycleTerminalTypes.js";
+import type { TurnDiffPayload } from "@legioncode/sdk";
+import type { EditArtifactIdentity } from "@repo/shared-types";
+import type { LifecycleProjection } from "@legioncode/sdk";
+import { buildLifecycleTerminalViewModel } from "./LifecycleTerminalViewModel.js";
+import {
+  useCompletedTurnReview,
+  type CompletedTurnReview,
+} from "./useCompletedTurnReview.js";
+import { ChatMessage } from "../ChatMessage.js";
+import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
+import { HookAuditAction } from "../chat-message/MessageActions.js";
+import { WorkflowTimeline } from "../workflow/WorkflowTimeline.js";
+import { groupToolActivity, lifecyclePhaseLabel } from "@legioncode/sdk";
+import { CanonicalWorkflowSurface } from "../workflow/CanonicalWorkflowSurface.js";
+import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
+import {
+  resolveChangedFilesSummary,
+  resolveTerminalChangedFilesSummary,
+} from "./changedFiles.js";
+import type { ChatInterfaceEntry } from "./chatEntries.js";
+import type { ArtifactOpenHandler } from "../artifactOpen.js";
+import { ChevronDown, Folder } from "lucide-react";
+
+export interface ChatInterfaceViewProps {
+  summaryActive?: boolean;
+  workspaceId: string | null;
+  threadId: string | null;
+  runAttemptId: string | null;
+  artifactIdentity?: EditArtifactIdentity | null;
+  showHeroComposer: boolean;
+  showProjectChip?: boolean;
+  projectName?: string;
+  onProjectClick?: () => void;
+  projectUnavailableReason?: string;
+  showSessionPlaceholder: boolean;
+  placeholderError?: ChatErrorNoticeProps | null;
+  continuation?: {
+    status: "reconnecting" | "stopped";
+    onRetry: () => void;
+  } | null;
+  canStopPendingTurn?: boolean;
+  onStopPendingTurn?: () => void;
+  renderComposer: (layout: "docked" | "hero") => ReactNode;
+  debugPanel?: ReactNode;
+  resolveHydratedImageSource: ChatMessageProps["resolveHydratedImageSource"];
+  loadArtifactContent: ChatMessageProps["loadArtifactContent"];
+  chatEntries: ChatInterfaceEntry[];
+  hydrationStatus:
+    | "readable"
+    | "empty"
+    | "partial"
+    | "recovery-required"
+    | "failed"
+    | "cancelled"
+    | "loading"
+    | "idle";
+  hydrationError: string | null;
+  retryHydration?: () => void;
+  messageMetadataById: Record<string, ChatMessageMetadata>;
+  modeLabel: string;
+  resolveModelLabel: (modelId: string) => string;
+  onArtifactOpen?: ArtifactOpenHandler;
+  onReviewOpen?: () => void;
+  snapshots: Record<string, FileStatus[]>;
+  artifacts: Record<string, PromptArtifactReviewSource>;
+  loadChangedFileDiff: (
+    messageId: string,
+    file: FileStatus,
+  ) => Promise<DiffContent>;
+  selectPromptArtifactReview: (
+    artifactId: string,
+    messageId?: string,
+    identity?: EditArtifactIdentity,
+  ) => void;
+  selectCanonicalTurnReview: (source: {
+    readonly turnId: string;
+    readonly files: FileStatus[];
+    readonly loadFileDiff: (file: FileStatus) => Promise<DiffContent>;
+    readonly error: string | null;
+  }) => void;
+  terminalViewModel: LifecycleTerminalViewModel | null;
+  terminalReviewFiles: FileStatus[];
+  terminalTurnDiff: TurnDiffPayload | null;
+  loadArtifactChangedFileDiff: (
+    artifactId: string,
+    file: FileStatus,
+  ) => Promise<DiffContent>;
+  loadCompletedTurnFileDiff: (file: FileStatus) => Promise<DiffContent>;
+  completedTurnReview: CompletedTurnReview;
+  lifecycleProjection: LifecycleProjection | null;
+  onUserMessageEdit?: (turnId: string, content: string) => Promise<boolean>;
+  onCompact?: () => void;
+  pendingWorkflow: boolean;
+}
+
+export const ChatInterfaceView = forwardRef<
+  HTMLDivElement,
+  ChatInterfaceViewProps
+>(function ChatInterfaceView(props, scrollRef) {
+  useSummaryConversation(props.summaryActive === false ? null : props);
+  const handoffHistory = useMemo(() => {
+    const { chatEntries, hydrationStatus } = props;
+    return () => hydrationStatus === "readable" || hydrationStatus === "partial"
+      ? readHandoffHistory(chatEntries) : [];
+  }, [props.chatEntries, props.hydrationStatus]);
+  const preparingTranscript = props.hydrationStatus === "loading" || props.canStopPendingTurn;
+  useEffect(() => {
+    if (preparingTranscript) warmMarkdown();
+  }, [preparingTranscript]);
+  return (
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-color-background)]"
+      data-thread-surface={props.threadId ?? undefined}
+    >
+      {props.lifecycleProjection ? (
+        <span data-testid="lifecycle-terminal-settled" className="sr-only">
+          {lifecyclePhaseLabel(props.lifecycleProjection.phase)}
+        </span>
+      ) : null}
+      <div
+        ref={scrollRef}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4"
+      >
+        {props.showHeroComposer ? (
+          <HeroComposer
+            projectName={props.projectName}
+            onProjectClick={props.onProjectClick}
+            projectUnavailableReason={props.projectUnavailableReason}
+            showProjectChip={props.showProjectChip}
+          >
+            <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("hero")}</HandoffHistory.Provider>
+          </HeroComposer>
+        ) : (
+          <div className="mx-auto lc-chat-width space-y-5 sm:space-y-6">
+            {props.showSessionPlaceholder ? (
+              <div className="space-y-3">
+                {props.placeholderError ? (
+                  <ChatErrorNotice {...props.placeholderError} />
+                ) : null}
+                <span role="status" className="sr-only">Loading conversation</span>
+                {props.continuation?.status === "stopped" ? (
+                  <div
+                    role="status"
+                    className="flex items-center gap-3 text-sm text-zinc-400"
+                  >
+                    <span>Live updates stopped.</span>
+                    <button
+                      type="button"
+                      onClick={props.continuation.onRetry}
+                      className="text-zinc-200 underline underline-offset-2 hover:text-white"
+                    >
+                      Retry updates
+                    </button>
+                    {props.canStopPendingTurn && props.onStopPendingTurn ? (
+                      <button
+                        type="button"
+                        onClick={props.onStopPendingTurn}
+                        className="text-zinc-200 underline underline-offset-2 hover:text-white"
+                      >
+                        Stop
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {props.hydrationStatus === "recovery-required" ||
+            props.hydrationStatus === "failed" ||
+            props.hydrationStatus === "partial" ? (
+              <div
+                role="alert"
+                data-testid="chat-history-state"
+                className="flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100"
+              >
+                <span>
+                  {props.hydrationStatus === "partial"
+                    ? "Some saved messages could not be loaded."
+                    : props.hydrationStatus === "recovery-required"
+                      ? "Saved history needs recovery before it can be read."
+                      : "Saved history could not be loaded."}
+                  {props.hydrationError ? ` ${props.hydrationError}` : ""}
+                </span>
+                {props.retryHydration ? (
+                  <button
+                    type="button"
+                    onClick={props.retryHydration}
+                    className="shrink-0 rounded-md border border-amber-200/30 px-3 py-1.5 font-medium hover:bg-amber-500/15"
+                  >
+                    Retry history
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {props.debugPanel}
+            {!props.showSessionPlaceholder || props.chatEntries.length > 0 ? (
+              <Transcript {...props} />
+            ) : null}
+          </div>
+        )}
+      </div>
+      {props.showHeroComposer || props.showSessionPlaceholder ? null : (
+        <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4">
+          <div className="mx-auto lc-chat-width">
+            <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("docked")}</HandoffHistory.Provider>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+function Transcript(props: ChatInterfaceViewProps) {
+  const showTimeMarkers = useDevicePreference("showTimeMarkers");
+  const dateMarkers = useMemo(
+    () => showTimeMarkers ? conversationDateMarkers(props.chatEntries) : null,
+    [showTimeMarkers, props.chatEntries],
+  );
+  return (
+    <>
+      {props.chatEntries.map((entry) => {
+        if (entry.kind === "workflow") {
+          return (
+            <TurnWorkflowEntry
+              key={entry.key}
+              entry={entry}
+              props={props}
+            />
+          );
+        }
+        const hasArtifacts = Boolean(entry.message.toolInvocations?.length);
+        const changes = resolveMessageChangedFilesSummary(props, entry.message.id);
+        return (
+          <Fragment key={entry.message.id}>
+            {entry.precedingActivity ? (
+              <WorkflowTimeline
+                segments={groupToolActivity(entry.precedingActivity, entry.projection?.turnDiff)}
+                turnDiff={entry.projection?.turnDiff ?? null}
+                showThinkingState={false}
+                onArtifactOpen={props.onArtifactOpen}
+              />
+            ) : null}
+            {dateMarkers?.has(entry.message.id) ? (
+              <ConversationTimeMarker at={entry.message.createdAt} />
+            ) : null}
+            <ChatMessage
+              resolveHydratedImageSource={props.resolveHydratedImageSource}
+              loadArtifactContent={hasArtifacts ? props.loadArtifactContent : undefined}
+              message={entry.message}
+              metadata={props.messageMetadataById[entry.message.id]}
+              onArtifactOpen={hasArtifacts ? props.onArtifactOpen : undefined}
+              onReviewOpen={changes ? props.onReviewOpen : undefined}
+              changedFilesSummary={changes}
+              hookAudits={entry.projection?.hookAudits}
+              onEdit={resolveUserMessageEdit(props, entry)}
+              historyStatus={entry.historyStatus}
+            />
+          </Fragment>
+        );
+      })}
+      {props.pendingWorkflow ? <PendingWorkflowSurface /> : null}
+    </>
+  );
+}
+
+function resolveUserMessageEdit(
+  props: ChatInterfaceViewProps,
+  entry: Extract<ChatInterfaceEntry, { kind: "message" }>,
+) {
+  const hasContinuationTarget = entry.editTargetTurnId !== undefined;
+  if (
+    props.showSessionPlaceholder ||
+    !props.onUserMessageEdit ||
+    entry.editUnavailable ||
+    entry.message.role !== "user" ||
+    entry.historyStatus === "revised" ||
+    (hasContinuationTarget
+      ? !entry.editTargetTerminal
+      : !entry.projection?.terminal ||
+        (entry.projection.terminal.state !== "interrupted" &&
+          entry.projection.terminal.state !== "failed"))
+  ) {
+    return undefined;
+  }
+  const turnId = entry.editTargetTurnId ?? entry.projection?.turnId;
+  if (!turnId) return undefined;
+  return (content: string) => props.onUserMessageEdit!(turnId, content);
+}
+
+function TurnWorkflowEntry({
+  entry,
+  props,
+}: {
+  entry: Extract<ChatInterfaceEntry, { kind: "workflow" }>;
+  props: ChatInterfaceViewProps;
+}) {
+  const turnId = entry.projection.turnId;
+  const surfaceId = props.threadId
+    ? `thread-${props.threadId}-turn-${turnId}`
+    : null;
+  const isCurrentTurn = props.lifecycleProjection?.turnId === turnId;
+  const terminal = entry.projection.terminal;
+  const terminalViewModel = useMemo(
+    () => buildLifecycleTerminalViewModel(entry.projection),
+    [entry.projection],
+  );
+  const fallback = entry.assistantMessage
+    ? props.messageMetadataById[entry.assistantMessage.id]
+    : undefined;
+  const { resolveModelLabel, modeLabel } = props;
+  const metadata = useMemo(
+    () => terminalViewModel || entry.projection.assistantText
+      ? buildLifecycleMessageMetadata(entry.projection, fallback, resolveModelLabel, modeLabel)
+      : undefined,
+    [terminalViewModel, entry.projection, fallback, resolveModelLabel, modeLabel],
+  );
+  const continuationStartedAt = entry.projection.continuationOfTurnId
+    ? parseValidTimestamp(entry.projection.startedAt)
+    : null;
+  return (
+    <section
+      data-testid={surfaceId ?? undefined}
+      data-thread-id={props.threadId ?? undefined}
+      data-workspace-id={props.workspaceId ?? undefined}
+      data-turn-id={turnId}
+      data-run-attempt-id={
+        surfaceId && isCurrentTurn
+          ? (props.runAttemptId ?? undefined)
+          : undefined
+      }
+      className="space-y-3"
+    >
+      {entry.historyStatus === "revised" ? (
+        <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">
+          Earlier workflow · revised
+        </span>
+      ) : null}
+      {entry.workflowHistory?.length ? (
+        <div
+          aria-label={`Earlier workflow activity (${entry.workflowHistory.length} attempts)`}
+          className="space-y-5"
+        >
+          <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+            Earlier workflow activity
+          </p>
+          {entry.workflowHistory.map((historicalEntry) => (
+            <TurnWorkflowEntry
+              key={historicalEntry.key}
+              entry={historicalEntry}
+              props={props}
+            />
+          ))}
+        </div>
+      ) : null}
+      {continuationStartedAt ? (
+        <div className="my-2 flex items-center justify-center gap-3 text-xs text-zinc-500">
+          <span aria-hidden="true" className="h-px flex-1 bg-zinc-800" />
+          <time dateTime={continuationStartedAt}>
+            {formatContinuationTimestamp(continuationStartedAt)}
+          </time>
+          <span aria-hidden="true" className="h-px flex-1 bg-zinc-800" />
+        </div>
+      ) : null}
+      <CanonicalWorkflowSurface
+        activityStart={entry.activityStart}
+        projection={entry.projection}
+        onArtifactOpen={props.onArtifactOpen}
+      />
+      {terminal?.state !== "completed" &&
+      entry.projection.assistantText.trim() ? (
+        <ChatMessage
+          message={{
+            id: `canonical-assistant:${turnId}`,
+            role: "assistant",
+            content: entry.projection.assistantText,
+          }}
+          metadata={metadata}
+          onArtifactOpen={props.onArtifactOpen}
+          onReviewOpen={props.onReviewOpen}
+          hookAudits={entry.projection.hookAudits}
+          resolveHydratedImageSource={props.resolveHydratedImageSource}
+          loadArtifactContent={props.loadArtifactContent}
+        />
+      ) : null}
+      {terminal?.errorCode ? (
+        <span
+          data-testid={surfaceId ? `${surfaceId}-terminal-error` : undefined}
+          data-error-code={terminal.errorCode}
+          className="sr-only"
+        >
+          {terminal.errorCode}
+        </span>
+      ) : null}
+      {terminalViewModel ? (
+        <div data-testid={surfaceId ? `${surfaceId}-final` : undefined}>
+          <TerminalMessage
+            {...props}
+            terminalViewModel={terminalViewModel}
+            includeCurrentTurnReview={isCurrentTurn}
+            projection={entry.projection}
+            hookAudits={entry.projection.hookAudits}
+            metadata={metadata}
+          />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function parseValidTimestamp(value: string | null): string | null {
+  return value && Number.isFinite(Date.parse(value)) ? value : null;
+}
+
+let continuationFormatter: Intl.DateTimeFormat | undefined;
+function formatContinuationTimestamp(value: string): string {
+  continuationFormatter ??= new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  return continuationFormatter.format(new Date(value));
+}
+
+function resolveMessageChangedFilesSummary(
+  props: ChatInterfaceViewProps,
+  messageId: string,
+) {
+  return resolveChangedFilesSummary({
+    messageId,
+    snapshots: props.snapshots,
+    artifacts: props.artifacts,
+    loadFileDiff: (file) => props.loadChangedFileDiff(messageId, file),
+    onPromptArtifactReview: (artifactId) => {
+      props.selectPromptArtifactReview(
+        artifactId,
+        messageId,
+        props.artifactIdentity ?? undefined,
+      );
+      props.onReviewOpen?.();
+    },
+  });
+}
+
+function TerminalMessage(
+  props: ChatInterfaceViewProps & {
+    terminalViewModel: LifecycleTerminalViewModel;
+    includeCurrentTurnReview: boolean;
+    projection: LifecycleProjection;
+    hookAudits: LifecycleProjection["hookAudits"];
+    metadata?: ChatMessageMetadata;
+  },
+) {
+  const terminal = props.terminalViewModel;
+  const completedTurnReview = useCompletedTurnReview(props.projection, null);
+  const message = useMemo(
+    () => ({ id: terminal.id, role: "assistant" as const, content: terminal.content }),
+    [terminal.id, terminal.content],
+  );
+
+  const openCanonicalTurnReview = () => {
+    if (!completedTurnReview.turnId) return;
+    props.selectCanonicalTurnReview({
+      turnId: completedTurnReview.turnId,
+      files: completedTurnReview.files,
+      loadFileDiff: completedTurnReview.loadFileDiff,
+      error: completedTurnReview.error,
+    });
+    props.onReviewOpen?.();
+  };
+
+  if (terminal.state !== "completed") {
+    return (
+      <>
+        {terminal.state !== "interrupted" ? (
+          <ConversationTerminalMarker interrupted={false} content={terminal.content} />
+        ) : null}
+        {!props.projection.assistantText.trim() && props.hookAudits.length > 0 ? (
+          <div className="flex"><HookAuditAction audits={props.hookAudits} /></div>
+        ) : null}
+        {completedTurnReview.turnId && !completedTurnReview.error && completedTurnReview.files.length > 0 ? (
+          <ChangedFilesCard
+            files={completedTurnReview.files}
+            loadFileDiff={completedTurnReview.loadFileDiff}
+            onReviewOpen={openCanonicalTurnReview}
+          />
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <ChatMessage
+      message={message}
+      changedFilesSummary={
+        props.projection.workspaceSnapshotState === "unavailable"
+          ? undefined
+          : props.includeCurrentTurnReview
+            ? resolveTerminalChangedFilesSummary({
+                terminalViewModel: terminal,
+                files: props.terminalReviewFiles,
+                turnDiff: props.terminalTurnDiff,
+                loadCanonicalFileDiff: !completedTurnReview.error && completedTurnReview.turnId &&
+                  props.terminalTurnDiff === props.projection.turnDiff ? completedTurnReview.loadFileDiff : undefined,
+                loadArtifactFileDiff: (_artifactId, file) =>
+                  props.loadCompletedTurnFileDiff(file),
+                onPromptArtifactReview: (artifactId) => {
+                  props.selectPromptArtifactReview(
+                    artifactId,
+                    undefined,
+                    props.artifactIdentity ?? undefined,
+                  );
+                  props.onReviewOpen?.();
+                },
+                onReviewOpen: openCanonicalTurnReview,
+              })
+            : resolveTerminalChangedFilesSummary({
+                terminalViewModel: terminal,
+                files: completedTurnReview.turnId && !completedTurnReview.error
+                  ? completedTurnReview.files : collectLifecycleTurnDiffFiles(props.projection),
+                turnDiff: props.projection.turnDiff,
+                loadCanonicalFileDiff: completedTurnReview.turnId && !completedTurnReview.error
+                  ? completedTurnReview.loadFileDiff : undefined,
+                loadArtifactFileDiff: (artifactId, file) =>
+                  props.loadArtifactChangedFileDiff(artifactId, file),
+                onPromptArtifactReview: (artifactId) => {
+                  props.selectPromptArtifactReview(
+                    artifactId,
+                    undefined,
+                    props.artifactIdentity ?? undefined,
+                  );
+                  props.onReviewOpen?.();
+                },
+                onReviewOpen: openCanonicalTurnReview,
+              })
+      }
+      hookAudits={props.hookAudits}
+      metadata={props.metadata}
+    />
+  );
+}
+
+export function HeroComposer({
+  children,
+  projectName,
+  renderProjectTrigger,
+  onProjectClick,
+  projectUnavailableReason,
+  showProjectChip = true,
+}: {
+  children: ReactNode;
+  projectName?: string;
+  renderProjectTrigger?: ComposerWorkspaceBarProps["renderProjectTrigger"];
+  onProjectClick?: () => void;
+  projectUnavailableReason?: string;
+  showProjectChip?: boolean;
+}) {
+  const projectTrigger = projectName ? (
+    <button
+      type="button"
+      onClick={onProjectClick}
+      disabled={(!onProjectClick && !renderProjectTrigger) || Boolean(projectUnavailableReason)}
+      title={projectUnavailableReason}
+      className="inline-flex min-w-0 max-w-full items-center gap-2 transition hover:text-zinc-100"
+      aria-label={`Change project from ${projectName}`}
+    >
+      <span className="min-w-0 [overflow-wrap:anywhere]">{projectName}?</span>
+      <ChevronDown size={22} className="shrink-0" aria-hidden="true" />
+    </button>
+  ) : null;
+  return (
+    <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full lc-chat-width justify-center">
+      <div className="min-w-0 w-full">
+        <h1 className="lc-composer-hero-heading text-center">
+          What should we build{projectName ? " in " : "?"}
+          {renderProjectTrigger && projectTrigger ? renderProjectTrigger(projectTrigger) : projectTrigger}
+        </h1>
+        {projectName && showProjectChip ? (
+          <div className="mb-4 flex justify-center">
+            <button
+              type="button"
+              onClick={onProjectClick}
+              disabled={!onProjectClick || Boolean(projectUnavailableReason)}
+              title={projectUnavailableReason}
+              className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg bg-zinc-900 px-3 py-2 text-sm text-zinc-200 transition hover:bg-zinc-800"
+            >
+              <Folder size={15} className="shrink-0" aria-hidden="true" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{projectName}</span>
+              <ChevronDown size={14} className="shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+        {children}
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,9 @@
+import {
+  lockOwnedArchivedSession,
+  prepareOwnedSessionUnarchive,
+} from "./sessionArchive.js";
 import type { ChatTitleSource, JsonValue } from "@repo/shared-types";
+import { z } from "zod";
 
 import type { SqlClient, SqlRow, SqlValue } from "../sql.js";
 import type {
@@ -8,7 +13,13 @@ import type {
   ListSessionsResult,
   ListTranscriptInput,
   ListTranscriptResult,
+  LegacyHistoryImportInput,
+  LegacyHistoryImportMessage,
+  LegacyHistoryImportRecord,
+  LegacyHistoryImportResult,
   SessionRecord,
+  SessionScope,
+  SessionScopeLookup,
   TaskRecord,
   TranscriptMessagePartRecord,
   TranscriptMessagePartType,
@@ -62,7 +73,7 @@ interface TranscriptRow extends SqlRow {
   part_id?: string;
   part_type?: string;
   session_sequence?: number | string;
-  content_json?: JsonValue | string;
+  content_json?: string;
   part_created_at?: string | Date;
   last_sequence?: number | string;
   admission_turn_id?: string | null;
@@ -73,6 +84,54 @@ interface TranscriptRow extends SqlRow {
   canonical_run_attempt_id?: string | null;
   canonical_item_id?: string | null;
   canonical_phase?: string | null;
+}
+
+interface LegacyReceiptRow extends TranscriptRow {
+  source_kind?: string;
+  source_do_id?: string | null;
+  source_instance?: string;
+  source_sha256?: string;
+  inventory_sha256?: string;
+  inventory_cutoff?: string | Date;
+  github_subject?: string;
+  user_id?: string;
+  session_id?: string;
+  destination_refs?: JsonValue | string;
+  source_raw?: Uint8Array;
+}
+
+interface LegacyDestinationRow extends SqlRow {
+  message_id?: string;
+  message_session_id?: string;
+  message_role?: string;
+  message_client_message_id?: string | null;
+  message_dedupe_key?: string;
+  message_created_at?: string | Date;
+  part_id?: string | null;
+  part_session_id?: string | null;
+  part_message_id?: string | null;
+  part_type?: string | null;
+  part_session_sequence?: number | string;
+  part_content_json?: JsonValue;
+  part_created_at?: string | Date | null;
+}
+
+interface LegacyDestinationPartRef {
+  sourcePartId: string | null;
+  sourceToolCallId: string | null;
+  partId: string;
+}
+
+interface LegacyDestinationMessageRef {
+  sourceMessageId: string | null;
+  messageId: string;
+  parts: LegacyDestinationPartRef[];
+}
+
+interface LegacyDestinationRefs {
+  sourceProjectionSha256: string;
+  sourceConversationId: string | null;
+  messages: LegacyDestinationMessageRef[];
 }
 
 const systemClock: Clock = {
@@ -205,11 +264,12 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     userId: string,
     sessionId: string,
   ): Promise<SessionRecord | null> {
-    return await updateSessionWithClient(this.client, UNARCHIVE_SESSION_SQL, [
-      userId,
-      sessionId,
-      this.clock.now(),
-    ]);
+    const now = this.clock.now();
+    const restore = async (client: SqlClient): Promise<SessionRecord | null> => {
+      if (!await prepareOwnedSessionUnarchive(client, userId, sessionId, now)) return null;
+      return await updateSessionWithClient(client, UNARCHIVE_SESSION_SQL, [userId, sessionId, now]);
+    };
+    return this.skipTxWrap ? await restore(this.client) : await this.client.transaction(restore);
   }
 
   async deleteArchivedSession(
@@ -242,6 +302,159 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     return await this.client.transaction(async (tx) => {
       await assertSessionExists(tx, input.sessionId);
       return await appendMessageWithClient(tx, input, this.clock.now());
+    });
+  }
+
+  /** Operator-only path for one reviewed, fixed legacy inventory. */
+  async importLegacyHistoryInventory(
+    input: LegacyHistoryImportInput,
+  ): Promise<LegacyHistoryImportResult> {
+    validateLegacyImport(input);
+    for (const record of input.records) {
+      if (await hashBytes(record.sourceRaw) !== record.sourceSha256) {
+        throw new Error(`Legacy history source hash does not match original bytes: ${record.sourceStorageKey}`);
+      }
+    }
+    return await this.client.transaction(async (tx) => {
+      await assertLegacyGitHubOwner(tx, input.githubSubject, input.userId);
+      const result: LegacyHistoryImportResult = {
+        importedRecords: 0,
+        duplicateRecords: 0,
+        importedMessages: 0,
+        importedParts: 0,
+        sessions: [],
+      };
+      const sessionBySourceInstance = new Map<string, string>();
+      const destinationBySourceInstance = new Map<
+        string,
+        LegacyHistoryImportResult["sessions"][number]
+      >();
+
+      for (const record of input.records) {
+        const projectionSha256 = await hashBytes(
+          new TextEncoder().encode(JSON.stringify({
+            sourceConversationId: record.sourceConversationId,
+            messages: record.messages,
+          })),
+        );
+        const existing = await tx.query<LegacyReceiptRow>(
+          FIND_LEGACY_RECEIPT_SQL,
+          [
+            input.sourceEnvironment,
+            input.sourceNamespace,
+            record.sourceKind,
+            record.sourceInstance,
+            record.sourceStorageKey,
+          ],
+        );
+        const receipt = existing.rows[0];
+        if (receipt) {
+          const sameRaw = bytesEqual(receipt.source_raw, record.sourceRaw);
+          const refs = readLegacyDestinationRefs(receipt.destination_refs);
+          if (
+            !sameRaw ||
+            receipt.source_kind !== record.sourceKind ||
+            receipt.source_do_id !== record.sourceDoId ||
+            receipt.source_instance !== record.sourceInstance ||
+            receipt.source_sha256 !== record.sourceSha256 ||
+            receipt.inventory_sha256 !== input.inventorySha256 ||
+            !sameInstant(receipt.inventory_cutoff, input.inventoryCutoff) ||
+            receipt.github_subject !== input.githubSubject ||
+            receipt.user_id !== input.userId ||
+            refs?.sourceProjectionSha256 !== projectionSha256 ||
+            refs?.sourceConversationId !== record.sourceConversationId
+          ) {
+            throw new Error(
+              `Legacy history receipt conflict for ${record.sourceDoId}/${record.sourceStorageKey}`,
+            );
+          }
+          const sessionId = requireString(receipt.session_id, "legacy receipt session_id");
+          await assertLegacyDestinationMatches(tx, {
+            sessionId,
+            userId: input.userId,
+            sourceInstance: record.sourceInstance,
+            sourceStorageKey: record.sourceStorageKey,
+            messages: record.messages,
+            refs,
+          });
+          const sourceInstanceKey = legacySourceGroupKey(record);
+          const mappedSessionId = sessionBySourceInstance.get(sourceInstanceKey);
+          if (mappedSessionId && mappedSessionId !== sessionId) {
+            throw new Error(`Legacy history rows map to conflicting sessions for source ${record.sourceInstance}`);
+          }
+          sessionBySourceInstance.set(sourceInstanceKey, sessionId);
+          destinationBySourceInstance.set(sourceInstanceKey, {
+            sourceKind: record.sourceKind,
+            sourceInstance: record.sourceInstance,
+            sourceConversationId: record.sourceConversationId,
+            sessionId,
+          });
+          result.duplicateRecords += 1;
+          continue;
+        }
+
+        const sourceInstanceKey = legacySourceGroupKey(record);
+        let sessionId = sessionBySourceInstance.get(sourceInstanceKey);
+        if (!sessionId) {
+          sessionId = crypto.randomUUID();
+          await createLegacyRecoverySession(tx, {
+            sessionId,
+            userId: input.userId,
+            title: input.sessionTitle,
+            now: this.clock.now(),
+          });
+          sessionBySourceInstance.set(sourceInstanceKey, sessionId);
+        }
+
+        const destinationRefs = await insertLegacyMessages(tx, {
+          sessionId,
+          sourceInstance: record.sourceInstance,
+          sourceStorageKey: record.sourceStorageKey,
+          messages: record.messages,
+          now: this.clock.now(),
+        });
+        const receiptRefs = {
+          sourceProjectionSha256: projectionSha256,
+          sourceConversationId: record.sourceConversationId,
+          sourceAssociation: record.sourceKind === "local_wrangler_sqlite" ? "unknown" : "legacy_do",
+          messages: destinationRefs,
+        };
+        await tx.query(
+          INSERT_LEGACY_RECEIPT_SQL,
+          [
+            input.sourceEnvironment,
+            input.sourceNamespace,
+            record.sourceDoId,
+            record.sourceKind,
+            record.sourceInstance,
+            record.sourceStorageKey,
+            input.inventorySha256,
+            input.inventoryCutoff,
+            record.sourceSha256,
+            input.githubSubject,
+            input.userId,
+            sessionId,
+            JSON.stringify(receiptRefs),
+            record.sourceCreatedAt,
+            record.sourceRaw,
+          ],
+        );
+        result.importedRecords += 1;
+        result.importedMessages += record.messages.length;
+        result.importedParts += destinationRefs.reduce(
+          (total, message) => total + message.parts.length,
+          0,
+        );
+        destinationBySourceInstance.set(sourceInstanceKey, {
+          sourceKind: record.sourceKind,
+          sourceInstance: record.sourceInstance,
+          sourceConversationId: record.sourceConversationId,
+          sessionId,
+        });
+      }
+
+      result.sessions = Array.from(destinationBySourceInstance.values());
+      return result;
     });
   }
 
@@ -294,6 +507,20 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     };
   }
 
+  async hasLegacyHistoryArtifactReference(input: {
+    sessionId: string;
+    userId: string;
+    messageId: string;
+    partId: string;
+    toolCallId: string;
+  }): Promise<boolean> {
+    const result = await this.client.query<TranscriptRow>(
+      HAS_LEGACY_HISTORY_ARTIFACT_REFERENCE_SQL,
+      [input.userId, input.sessionId, input.messageId, input.partId, input.toolCallId],
+    );
+    return result.rows.length > 0;
+  }
+
   async getCanonicalAssistantMessageId(input: {
     sessionId: string;
     userId: string;
@@ -310,10 +537,29 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     return typeof id === "string" ? id : null;
   }
 
-  async listSessions(userId: string): Promise<ListSessionsResult> {
-    const result = await this.client.query<TranscriptRow>(LIST_SESSIONS_SQL, [
-      userId,
-    ]);
+  async findSessionScope(userId: string, lookup: SessionScopeLookup): Promise<SessionScope | null> {
+    const byId = "sessionId" in lookup;
+    if (byId && !sessionIdSchema.safeParse(lookup.sessionId).success) return null;
+    // Ownership checks need no sidebar status, title or lifecycle joins.
+    const result = await this.client.query<SessionScope>(`
+      SELECT s.id, s.user_id AS "userId", s.workspace_id AS "workspaceId", s.thread_id AS "threadId",
+             s.task_id AS "taskId", s.repository, s.active_run_id AS "activeRunId"
+      FROM sessions s JOIN tasks t ON t.id = s.task_id
+      WHERE s.user_id = $1 AND t.user_id = $1
+        AND ${byId ? "s.id" : "s.thread_id"} = $2
+        ${byId && lookup.includeArchived ? "" : "AND s.archived_at IS NULL AND t.archived_at IS NULL"}
+    `, [userId, byId ? lookup.sessionId : lookup.threadId]);
+    return result.rows[0] ?? null;
+  }
+
+  async listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult> {
+    if (sessionId !== undefined && !sessionIdSchema.safeParse(sessionId).success) {
+      return { tasks: [], sessions: [] };
+    }
+    const result = await this.client.query<TranscriptRow>(
+      listSessionsSql(sessionId !== undefined),
+      sessionId === undefined ? [userId] : [userId, sessionId],
+    );
 
     return {
       tasks: mapUniqueTasks(result.rows),
@@ -323,10 +569,11 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     };
   }
 
-  async listArchivedSessions(userId: string): Promise<SessionRecord[]> {
+  async listArchivedSessions(userId: string, sessionId?: string): Promise<SessionRecord[]> {
+    if (sessionId !== undefined && !sessionIdSchema.safeParse(sessionId).success) return [];
     const result = await this.client.query<TranscriptRow>(
-      LIST_ARCHIVED_SESSIONS_SQL,
-      [userId],
+      listArchivedSessionsSql(sessionId !== undefined),
+      sessionId === undefined ? [userId] : [userId, sessionId],
     );
     return result.rows.map((row) => mapSessionRow(row));
   }
@@ -342,14 +589,441 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
   }
 }
 
+function validateLegacyImport(input: LegacyHistoryImportInput): void {
+  assertNonEmpty(input.sourceEnvironment, "sourceEnvironment");
+  assertNonEmpty(input.sourceNamespace, "sourceNamespace");
+  assertNonEmpty(input.sessionTitle, "sessionTitle");
+  assertNonEmpty(input.userId, "userId");
+  if (input.githubSubject !== "46601256") {
+    throw new Error("Legacy history import is approved only for GitHub subject 46601256");
+  }
+  assertSha256(input.inventorySha256, "inventorySha256");
+  if (!(input.inventoryCutoff instanceof Date) || !Number.isFinite(input.inventoryCutoff.getTime())) {
+    throw new Error("inventoryCutoff must be a valid Date");
+  }
+  if (input.records.length === 0) {
+    throw new Error("Legacy history import requires a non-empty frozen inventory");
+  }
+  const sourceIdentities = new Set<string>();
+  for (const record of input.records) {
+    assertNonEmpty(record.sourceInstance, "sourceInstance");
+    if (record.sourceConversationId !== null) {
+      assertNonEmpty(record.sourceConversationId, "sourceConversationId");
+    }
+    if (record.sourceKind === "durable_object_export") {
+      if (!record.sourceDoId?.trim() || record.sourceInstance !== record.sourceDoId) {
+        throw new Error("Durable Object exports require the actual DO ID as sourceDoId and sourceInstance");
+      }
+    } else if (record.sourceKind === "local_wrangler_sqlite") {
+      if (record.sourceDoId !== null) {
+        throw new Error("Local Wrangler SQLite records must leave the logical sourceDoId unknown");
+      }
+    } else {
+      throw new Error("Unsupported legacy history source kind");
+    }
+    assertNonEmpty(record.sourceStorageKey, "sourceStorageKey");
+    assertSha256(record.sourceSha256, "sourceSha256");
+    if (!(record.sourceRaw instanceof Uint8Array)) {
+      throw new Error("Legacy history sourceRaw must be original bytes");
+    }
+    if (record.sourceRaw.byteLength === 0) {
+      throw new Error(`Legacy history source is empty: ${record.sourceStorageKey}`);
+    }
+    if (record.sourceCreatedAt !== null && !Number.isFinite(record.sourceCreatedAt.getTime())) {
+      throw new Error(`Legacy history source timestamp is invalid: ${record.sourceStorageKey}`);
+    }
+    if (!record.messages.length) {
+      throw new Error(`Legacy history record has no visible messages: ${record.sourceStorageKey}`);
+    }
+    const sourceIdentity = `${record.sourceKind}\u0000${record.sourceInstance}\u0000${record.sourceStorageKey}`;
+    if (sourceIdentities.has(sourceIdentity)) {
+      throw new Error(`Duplicate legacy source identity: ${record.sourceStorageKey}`);
+    }
+    sourceIdentities.add(sourceIdentity);
+    for (const message of record.messages) {
+      if (!isTranscriptRole(message.role) || !message.parts.length) {
+        throw new Error(`Legacy message has an unsupported role or no inspectable parts: ${record.sourceStorageKey}`);
+      }
+      if (message.createdAt !== null && !Number.isFinite(message.createdAt.getTime())) {
+        throw new Error(`Legacy message timestamp is invalid: ${record.sourceStorageKey}`);
+      }
+      for (const part of message.parts) {
+        if (!isTranscriptPartType(part.type)) {
+          throw new Error(`Legacy message has an unsupported part type: ${record.sourceStorageKey}`);
+        }
+      }
+    }
+  }
+}
+
+function legacySourceGroupKey(record: LegacyHistoryImportRecord): string {
+  const sourceConversationIdentity = record.sourceKind === "durable_object_export"
+    ? record.sourceDoId ?? record.sourceInstance
+    : record.sourceConversationId ?? `unknown-row:${record.sourceStorageKey}`;
+  return `${record.sourceKind}\u0000${record.sourceInstance}\u0000${sourceConversationIdentity}`;
+}
+
+async function assertLegacyGitHubOwner(
+  client: SqlClient,
+  githubSubject: string,
+  userId: string,
+): Promise<void> {
+  const result = await client.query<TranscriptRow>(
+    `SELECT accounts.user_id FROM accounts
+      JOIN users ON users.id = accounts.user_id
+      WHERE accounts.provider = 'github'
+        AND accounts.provider_account_id = $1
+      LIMIT 2`,
+    [githubSubject],
+  );
+  if (result.rows.length !== 1 || result.rows[0]?.user_id !== userId) {
+    throw new Error("GitHub subject 46601256 must resolve to exactly one selected target user");
+  }
+}
+
+async function createLegacyRecoverySession(
+  client: SqlClient,
+  input: { sessionId: string; userId: string; title: string; now: Date },
+): Promise<void> {
+  await client.query(
+    `INSERT INTO tasks (id, user_id, workspace_id, title, status, created_at, updated_at)
+      VALUES ($1, $2, NULL, $3, 'active', $4, $4)`,
+    [input.sessionId, input.userId, input.title, input.now],
+  );
+  await client.query(
+    `INSERT INTO sessions (
+        id, user_id, workspace_id, thread_id, thread_binding_source, task_id,
+        title, title_source, title_status, repository, active_run_id, mode,
+        status, last_sequence, created_at, updated_at
+      ) VALUES ($1, $2, NULL, NULL, 'legacy_recovery', $1, $3,
+        'preview', 'ready', NULL, NULL, 'build', 'idle', 0, $4, $4)`,
+    [input.sessionId, input.userId, input.title, input.now],
+  );
+}
+
+async function insertLegacyMessages(
+  client: SqlClient,
+  input: {
+    sessionId: string;
+    sourceInstance: string;
+    sourceStorageKey: string;
+    messages: LegacyHistoryImportMessage[];
+    now: Date;
+  },
+): Promise<Array<{ sourceMessageId: string | null; messageId: string; parts: Array<{
+  sourcePartId: string | null;
+  sourceToolCallId: string | null;
+  partId: string;
+}> }>> {
+  const refs: Array<{ sourceMessageId: string | null; messageId: string; parts: Array<{
+    sourcePartId: string | null;
+    sourceToolCallId: string | null;
+    partId: string;
+  }> }> = [];
+  for (const [messageIndex, message] of input.messages.entries()) {
+    const createdAt = message.createdAt ?? input.now;
+    const dedupeKey = `legacy:${await hashBytes(
+      new TextEncoder().encode(`${input.sourceInstance}\u0000${input.sourceStorageKey}\u0000${messageIndex}`),
+    )}`;
+    const inserted = await client.query<TranscriptRow>(
+      `INSERT INTO messages (session_id, run_id, role, client_message_id, dedupe_key, created_at)
+        VALUES ($1, NULL, $2, $3, $4, $5) RETURNING id AS message_id`,
+      [input.sessionId, message.role, message.sourceMessageId, dedupeKey, createdAt],
+    );
+    const messageId = requireString(inserted.rows[0]?.message_id, "imported message id");
+    const lastSequence = await incrementSessionSequence(
+      client,
+      input.sessionId,
+      message.parts.length,
+      input.now,
+    );
+    const first = lastSequence - message.parts.length + 1;
+    const parts: Array<{ sourcePartId: string | null; sourceToolCallId: string | null; partId: string }> = [];
+    for (const [partIndex, part] of message.parts.entries()) {
+      const created = await client.query<TranscriptRow>(
+        `INSERT INTO message_parts (
+            session_id, message_id, run_id, part_type, session_sequence, content_json, created_at
+          ) VALUES ($1, $2, NULL, $3, $4, $5::jsonb, $6) RETURNING id AS part_id`,
+        [input.sessionId, messageId, part.type, first + partIndex, JSON.stringify(part.content), createdAt],
+      );
+      parts.push({
+        sourcePartId: part.sourcePartId,
+        sourceToolCallId: part.sourceToolCallId,
+        partId: requireString(created.rows[0]?.part_id, "imported part id"),
+      });
+    }
+    refs.push({ sourceMessageId: message.sourceMessageId, messageId, parts });
+  }
+  return refs;
+}
+
+function isTranscriptRole(value: string): value is TranscriptMessageRole {
+  return value === "system" || value === "user" || value === "assistant" || value === "tool";
+}
+
+function isTranscriptPartType(value: string): value is TranscriptMessagePartType {
+  return value === "text" || value === "tool_call" || value === "tool_result" ||
+    value === "activity" || value === "compaction_summary" || value === "raw";
+}
+
+function assertNonEmpty(value: string, field: string): void {
+  if (!value.trim()) throw new Error(`${field} must not be empty`);
+}
+
+function assertSha256(value: string, field: string): void {
+  if (!/^[0-9a-f]{64}$/.test(value)) {
+    throw new Error(`${field} must be 64 lowercase hexadecimal characters`);
+  }
+}
+
+async function hashBytes(value: Uint8Array): Promise<string> {
+  const input = new ArrayBuffer(value.byteLength);
+  new Uint8Array(input).set(value);
+  const digest = await crypto.subtle.digest("SHA-256", input);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function bytesEqual(left: unknown, right: Uint8Array): boolean {
+  if (!(left instanceof Uint8Array) || left.byteLength !== right.byteLength) return false;
+  return left.every((value, index) => value === right[index]);
+}
+
+function readJsonRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value) as unknown; } catch { return null; }
+  }
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function readLegacyDestinationRefs(value: unknown): LegacyDestinationRefs | null {
+  const refs = readJsonRecord(value);
+  if (
+    !refs ||
+    typeof refs.sourceProjectionSha256 !== "string" ||
+    !(refs.sourceConversationId === null || typeof refs.sourceConversationId === "string") ||
+    !Array.isArray(refs.messages)
+  ) {
+    return null;
+  }
+  const messages: LegacyDestinationMessageRef[] = [];
+  for (const candidate of refs.messages) {
+    const message = readJsonRecord(candidate);
+    if (
+      !message ||
+      !(message.sourceMessageId === null || typeof message.sourceMessageId === "string") ||
+      typeof message.messageId !== "string" ||
+      !Array.isArray(message.parts)
+    ) {
+      return null;
+    }
+    const parts: LegacyDestinationPartRef[] = [];
+    for (const partCandidate of message.parts) {
+      const part = readJsonRecord(partCandidate);
+      if (
+        !part ||
+        !(part.sourcePartId === null || typeof part.sourcePartId === "string") ||
+        !(part.sourceToolCallId === null || typeof part.sourceToolCallId === "string") ||
+        typeof part.partId !== "string"
+      ) {
+        return null;
+      }
+      parts.push({
+        sourcePartId: part.sourcePartId,
+        sourceToolCallId: part.sourceToolCallId,
+        partId: part.partId,
+      });
+    }
+    messages.push({
+      sourceMessageId: message.sourceMessageId,
+      messageId: message.messageId,
+      parts,
+    });
+  }
+  return {
+    sourceProjectionSha256: refs.sourceProjectionSha256,
+    sourceConversationId: refs.sourceConversationId,
+    messages,
+  };
+}
+
+async function assertLegacyDestinationMatches(
+  client: SqlClient,
+  input: {
+    sessionId: string;
+    userId: string;
+    sourceInstance: string;
+    sourceStorageKey: string;
+    messages: LegacyHistoryImportMessage[];
+    refs: LegacyDestinationRefs;
+  },
+): Promise<void> {
+  const messageRefs = input.refs.messages;
+  if (messageRefs.length !== input.messages.length) {
+    throw legacyDestinationConflict(input.sourceStorageKey, "message reference count changed");
+  }
+
+  const messageIds = new Set<string>();
+  const partIds = new Set<string>();
+  for (const [messageIndex, message] of input.messages.entries()) {
+    const ref = messageRefs[messageIndex];
+    if (
+      !ref ||
+      ref.sourceMessageId !== message.sourceMessageId ||
+      !ref.messageId ||
+      messageIds.has(ref.messageId) ||
+      ref.parts.length !== message.parts.length
+    ) {
+      throw legacyDestinationConflict(input.sourceStorageKey, "message references changed");
+    }
+    messageIds.add(ref.messageId);
+    for (const [partIndex, part] of message.parts.entries()) {
+      const partRef = ref.parts[partIndex];
+      if (
+        !partRef ||
+        partRef.sourcePartId !== part.sourcePartId ||
+        partRef.sourceToolCallId !== part.sourceToolCallId ||
+        !partRef.partId ||
+        partIds.has(partRef.partId)
+      ) {
+        throw legacyDestinationConflict(input.sourceStorageKey, "part references changed");
+      }
+      partIds.add(partRef.partId);
+    }
+  }
+
+  const stored = await client.query<LegacyDestinationRow>(
+    READ_LEGACY_DESTINATION_SQL,
+    [Array.from(messageIds)],
+  );
+  const rowsByMessageId = new Map<string, LegacyDestinationRow[]>();
+  for (const row of stored.rows) {
+    const messageId = row.message_id;
+    if (!messageId || !messageIds.has(messageId)) {
+      throw legacyDestinationConflict(input.sourceStorageKey, "unexpected message reference");
+    }
+    rowsByMessageId.set(messageId, [
+      ...(rowsByMessageId.get(messageId) ?? []),
+      row,
+    ]);
+  }
+
+  let previousSequence = -1;
+  for (const [messageIndex, message] of input.messages.entries()) {
+    const ref = messageRefs[messageIndex]!;
+    const rows = rowsByMessageId.get(ref.messageId);
+    if (!rows || rows.length !== message.parts.length) {
+      throw legacyDestinationConflict(input.sourceStorageKey, "stored message or part count changed");
+    }
+    const firstRow = rows[0]!;
+    const expectedDedupeKey = `legacy:${await hashBytes(
+      new TextEncoder().encode(`${input.sourceInstance}\u0000${input.sourceStorageKey}\u0000${messageIndex}`),
+    )}`;
+    if (
+      firstRow.message_session_id !== input.sessionId ||
+      firstRow.message_role !== message.role ||
+      firstRow.message_client_message_id !== message.sourceMessageId ||
+      firstRow.message_dedupe_key !== expectedDedupeKey ||
+      (message.createdAt !== null && !sameInstant(firstRow.message_created_at, message.createdAt))
+    ) {
+      throw legacyDestinationConflict(input.sourceStorageKey, "stored message identity changed");
+    }
+
+    for (const [partIndex, part] of message.parts.entries()) {
+      const partRef = ref.parts[partIndex]!;
+      const row = rows[partIndex]!;
+      const sequence = toNumber(row.part_session_sequence);
+      if (
+        row.part_id !== partRef.partId ||
+        row.part_message_id !== ref.messageId ||
+        row.part_session_id !== input.sessionId ||
+        row.part_type !== part.type ||
+        canonicalJsonStringify(row.part_content_json) !== canonicalJsonStringify(part.content) ||
+        sequence <= previousSequence ||
+        (message.createdAt !== null && !sameInstant(row.part_created_at, message.createdAt))
+      ) {
+        throw legacyDestinationConflict(input.sourceStorageKey, "stored part identity or order changed");
+      }
+      previousSequence = sequence;
+    }
+  }
+}
+
+function legacyDestinationConflict(sourceStorageKey: string, reason: string): Error {
+  return new Error(`Legacy history destination conflict for ${sourceStorageKey}: ${reason}`);
+}
+
+function canonicalJsonStringify(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJsonStringify).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
+      left.localeCompare(right),
+    );
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJsonStringify(item)}`).join(",")}}`;
+  }
+  const serialized = JSON.stringify(value);
+  return serialized ?? "undefined";
+}
+
+function sameInstant(value: string | Date | null | undefined, expected: Date): boolean {
+  const actual = value instanceof Date ? value : value ? new Date(value) : null;
+  return Boolean(actual && Number.isFinite(actual.getTime()) && actual.getTime() === expected.getTime());
+}
+
+const FIND_LEGACY_RECEIPT_SQL = `
+  SELECT source_kind, source_do_id, source_instance, inventory_sha256, inventory_cutoff,
+    source_sha256, github_subject,
+    user_id::text AS user_id, session_id::text AS session_id,
+    destination_refs, source_raw
+  FROM legacy_history_import_receipts
+  WHERE source_environment = $1 AND source_namespace = $2 AND source_kind = $3
+    AND source_instance = $4 AND source_storage_key = $5
+`;
+
+const READ_LEGACY_DESTINATION_SQL = `
+  SELECT
+    m.id::text AS message_id,
+    m.session_id::text AS message_session_id,
+    m.role AS message_role,
+    m.client_message_id AS message_client_message_id,
+    m.dedupe_key AS message_dedupe_key,
+    m.created_at AS message_created_at,
+    p.id::text AS part_id,
+    p.session_id::text AS part_session_id,
+    p.message_id::text AS part_message_id,
+    p.part_type AS part_type,
+    p.session_sequence AS part_session_sequence,
+    p.content_json AS part_content_json,
+    p.created_at AS part_created_at
+  FROM messages m
+  JOIN message_parts p ON p.message_id = m.id
+  WHERE m.id::text = ANY($1::text[])
+  ORDER BY p.session_sequence ASC, p.id ASC
+  FOR SHARE OF m, p
+`;
+
+const INSERT_LEGACY_RECEIPT_SQL = `
+  INSERT INTO legacy_history_import_receipts (
+    source_environment, source_namespace, source_do_id, source_kind,
+    source_instance, source_storage_key,
+    inventory_sha256, inventory_cutoff, source_sha256, github_subject,
+    user_id, session_id, destination_refs, source_created_at, source_raw
+  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
+`;
+
 async function deleteArchivedSessionWithClient(
   client: SqlClient,
   userId: string,
   sessionId: string,
 ): Promise<boolean> {
+  const target = await lockOwnedArchivedSession(client, userId, sessionId);
+  if (!target) return false;
   const deleted = await client.query<TranscriptRow>(
     DELETE_ARCHIVED_SESSION_SQL,
-    [userId, sessionId],
+    [userId, sessionId, target.task_id],
   );
   const taskId = deleted.rows[0]?.task_id;
   if (!taskId) {
@@ -564,7 +1238,7 @@ async function insertMessageParts(
       run_id,
       part_type,
       session_sequence,
-      content_json,
+      content_json::text AS content_json,
       created_at AS part_created_at
   `;
 
@@ -785,11 +1459,11 @@ function mapPartType(type: string): TranscriptMessagePartType {
 }
 
 function parseContentJson(
-  value: JsonValue | string | undefined,
+  value: string | undefined,
   partId: unknown,
 ): JsonValue {
-  if (typeof value !== "string") {
-    return value ?? null;
+  if (value === undefined) {
+    throw new Error(`Missing content_json for message_part ${String(partId)}`);
   }
 
   try {
@@ -890,7 +1564,7 @@ const PART_COLUMNS = `
   p.id AS part_id,
   p.part_type,
   p.session_sequence,
-  p.content_json,
+  p.content_json::text AS content_json,
   p.created_at AS part_created_at
 `;
 
@@ -1010,6 +1684,8 @@ const PIN_SESSION_SQL = `
   WHERE user_id = $1
     AND id = $2
     AND archived_at IS NULL
+    AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = sessions.task_id
+      AND tasks.user_id = $1 AND tasks.archived_at IS NULL)
   RETURNING ${SESSION_COLUMNS}
 `;
 
@@ -1030,6 +1706,8 @@ const ARCHIVE_SESSION_SQL = `
   WHERE user_id = $1
     AND id = $2
     AND archived_at IS NULL
+    AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = sessions.task_id
+      AND tasks.user_id = $1 AND tasks.archived_at IS NULL)
   RETURNING ${SESSION_COLUMNS}
 `;
 
@@ -1039,7 +1717,6 @@ const UNARCHIVE_SESSION_SQL = `
       updated_at = $3
   WHERE user_id = $1
     AND id = $2
-    AND archived_at IS NOT NULL
   RETURNING ${SESSION_COLUMNS}
 `;
 
@@ -1047,7 +1724,7 @@ const DELETE_ARCHIVED_SESSION_SQL = `
   DELETE FROM sessions
   WHERE user_id = $1
     AND id = $2
-    AND archived_at IS NOT NULL
+    AND task_id = $3
   RETURNING task_id
 `;
 
@@ -1192,7 +1869,10 @@ const LIST_SUPERSEDED_TURNS_SQL = `
   WHERE branch.turn_id IS NOT NULL
 `;
 
-const LIST_SESSIONS_SQL = `
+// Non-UUID external IDs could never match a session returned by a list read.
+const sessionIdSchema = z.string().uuid();
+
+const listSessionsSql = (byId: boolean) => `
   SELECT
     ${JOINED_TASK_COLUMNS},
     s.id AS session_id,
@@ -1236,6 +1916,7 @@ const LIST_SESSIONS_SQL = `
     FROM canonical_lifecycle_events started
     WHERE started.thread_id = s.thread_id
       AND started.event_type = 'turn.started'
+      AND s.status = 'running'
       AND s.active_run_id IS NOT NULL
       AND left(
         started.turn_id,
@@ -1260,10 +1941,11 @@ const LIST_SESSIONS_SQL = `
   ) current_turn_event ON TRUE
   WHERE tasks.user_id = $1
     AND tasks.archived_at IS NULL
+    ${byId ? "AND s.id = $2 AND s.user_id = $1" : ""}
   ORDER BY tasks.updated_at DESC, s.updated_at DESC
 `;
 
-const LIST_ARCHIVED_SESSIONS_SQL = `
+const listArchivedSessionsSql = (byId: boolean) => `
   SELECT
     ${JOINED_TASK_COLUMNS},
     s.id AS session_id,
@@ -1280,12 +1962,27 @@ const LIST_ARCHIVED_SESSIONS_SQL = `
     s.mode,
     s.status AS session_status,
     s.pinned_at,
-    s.archived_at,
+    COALESCE(s.archived_at, tasks.archived_at) AS archived_at,
     s.created_at AS session_created_at,
     s.updated_at AS session_updated_at
   FROM sessions s
   JOIN tasks ON tasks.id = s.task_id
   WHERE s.user_id = $1
-    AND s.archived_at IS NOT NULL
-  ORDER BY s.archived_at DESC
+    AND tasks.user_id = $1
+    AND COALESCE(s.archived_at, tasks.archived_at) IS NOT NULL
+    ${byId ? "AND s.id = $2" : ""}
+  ORDER BY COALESCE(s.archived_at, tasks.archived_at) DESC
+`;
+
+const HAS_LEGACY_HISTORY_ARTIFACT_REFERENCE_SQL = `
+  SELECT 1
+  FROM legacy_history_import_receipts receipt,
+    LATERAL jsonb_array_elements(receipt.destination_refs->'messages') destination_message,
+    LATERAL jsonb_array_elements(destination_message->'parts') destination_part
+  WHERE receipt.user_id = $1
+    AND receipt.session_id = $2
+    AND destination_message->>'messageId' = $3
+    AND destination_part->>'partId' = $4
+    AND destination_part->>'sourceToolCallId' = $5
+  LIMIT 1
 `;

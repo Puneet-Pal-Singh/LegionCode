@@ -1,11 +1,19 @@
+import { LiveHookSession } from "./hooks/LiveHookSession.js";
+import { HarnessCommitAckSchema, type HarnessCommitAck, type HarnessObservation } from "@repo/worker-protocol";
+import { createStableEventFingerprint } from "@repo/event-store/fingerprint";
+import type { HarnessObservationCommitPort } from "./harness/DelegatedHarnessPort.js";
 import {
   EventIdSchema,
+  toPublicProtocolError,
+  type HarnessActivityMeasuredPayload,
+  type HarnessProviderLimitNotifiedPayload,
   JsonRecordSchema,
   type ApprovalId,
   type ItemId,
   type JsonRecord,
   type ProtocolError,
   type ResumeWorkspaceUnavailableReason,
+  type Run,
   type RunAttemptId,
   type ThreadId,
   type ToolCallId,
@@ -17,9 +25,10 @@ import {
   LifecycleEventSchema,
   LifecycleTransitionError,
   LIFECYCLE_SCHEMA_VERSION,
-  ItemKindSchema,
   assertTurnAcceptsLifecycleEvent,
   assertNextLifecycleSequence,
+  ItemKindSchema,
+  TurnBlockingStateSchema,
   transitionApprovalStatus,
   transitionItemStatus,
   transitionRunAttemptStatus,
@@ -40,9 +49,13 @@ import {
   type TurnBlockingState,
   type TurnStatus,
   type TurnTerminalOutcome,
-  TurnBlockingStateSchema,
 } from "@repo/platform-protocol/lifecycle";
-import { RuntimeLifecycleSettlementError } from "./errors.js";
+import { RuntimeLifecycleSettlementError, toProtocolError } from "./errors.js";
+import {
+  restoreRuntimeLifecycle,
+  compactionFailure,
+  type RestoredItemSettlement,
+} from "./RuntimeLifecycleRestoration.js";
 import type {
   RuntimeLifecycleEventStore,
   RuntimeKernelClock,
@@ -56,7 +69,7 @@ interface LifecycleIdentity {
 }
 
 export interface RuntimeLifecycleCoordinatorOptions extends LifecycleIdentity {
-  readonly sink: Pick<RuntimeLifecycleEventStore, "appendBatch">;
+  readonly sink: Pick<RuntimeLifecycleEventStore, "appendBatch"> & Partial<Pick<RuntimeLifecycleEventStore, "replay">>;
   readonly producerId: string;
   readonly clock: RuntimeKernelClock;
   readonly initialSequence?: number;
@@ -64,7 +77,7 @@ export interface RuntimeLifecycleCoordinatorOptions extends LifecycleIdentity {
   readonly revisionOfTurnId?: TurnId;
   readonly continuationOfTurnId?: TurnId;
   readonly originalPromptId?: string;
-  readonly executionCapability?: "repository" | "conversation";
+  readonly executionCapability?: Run["executionCapability"];
 }
 
 interface EventFields {
@@ -72,6 +85,7 @@ interface EventFields {
   readonly itemId?: ItemId;
   readonly toolCallId?: ToolCallId;
   readonly approvalId?: ApprovalId;
+  readonly requestId?: string;
   readonly payload: JsonRecord;
 }
 
@@ -106,15 +120,151 @@ export class RuntimeLifecycleCoordinator {
   private readonly toolCallItems: Record<string, ItemId> = {};
   private readonly approvalStatuses: Record<string, ApprovalStatus> = {};
   private readonly approvalItems: Record<string, ItemId> = {};
+  private readonly userInputItems: Record<string, ItemId> = {};
+  private readonly userInputStatuses: Record<string, "pending" | "responded" | "cancelled"> = {};
   private readonly approvalParents: Record<string, ItemId> = {};
+  private readonly pendingItemSettlements: Record<string, RestoredItemSettlement> = {};
+  private readonly activeCompactions: Record<string, ContextCompactionPayload> = {};
+  private processLossRestored = false;
   private accepted = false;
   private completionReserved = false;
+  private harnessFenced = false;
+  private terminalOutcome: TurnTerminalOutcome["status"] | null = null;
   private readonly acceptedInputSequences = new Map<string, number>();
+  private readonly appliedInputs = new Map<string, { acceptedSequence: number; modelStep: number; contextRevision: number; sequence: number }>();
   private sequence: number;
+  private liveHooks?: LiveHookSession;
+  private settlingHooks = false;
   private operationQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: RuntimeLifecycleCoordinatorOptions) {
     this.sequence = options.initialSequence ?? 0;
+  }
+
+  /** Serialize draft generation with ordinary lifecycle work. Only committed
+   * state is adopted; an append failure leaves the live coordinator unchanged. */
+  async commitHarnessObservation(
+    observation: HarnessObservation,
+    persistence: HarnessObservationCommitPort,
+    apply: (draft: RuntimeLifecycleCoordinator) => Promise<void>,
+  ): Promise<HarnessCommitAck> {
+    let acknowledgement: HarnessCommitAck | undefined;
+    await this.enqueue(async () => {
+      const existing = await persistence.lookup(observation);
+      if (existing) { acknowledgement = this.validateHarnessAck(existing, observation); return; }
+      const events: LifecycleEvent[] = [];
+      const draft = new RuntimeLifecycleCoordinator({
+        ...this.options,
+        sink: { appendBatch: async (batch) => { events.push(...batch); return batch; } },
+      });
+      draft.copyStateFrom(this);
+      await apply(draft);
+      try {
+        acknowledgement = this.validateHarnessAck(await persistence.commit({ observation, events }), observation);
+      } catch (error) {
+        // The durable transaction may have committed before transport failed.
+        // No further append may use this coordinator's now-uncertain sequence.
+        this.harnessFenced = true;
+        throw error;
+      }
+      this.copyStateFrom(draft);
+    });
+    if (!acknowledgement) throw new Error("Observation commit returned no acknowledgement");
+    return acknowledgement;
+  }
+
+  private validateHarnessAck(input: HarnessCommitAck, observation: HarnessObservation): HarnessCommitAck {
+    const ack = HarnessCommitAckSchema.parse(input);
+    const a = ack.session, b = observation.session;
+    if (ack.committedSequence !== observation.sequence || a.runAttemptId !== b.runAttemptId ||
+      a.instanceId !== b.instanceId || a.externalSessionId !== b.externalSessionId || a.processGeneration !== b.processGeneration) {
+      throw new Error("Canonical observation commit returned a mismatched acknowledgement");
+    }
+    return ack;
+  }
+
+  private copyStateFrom(source: RuntimeLifecycleCoordinator): void {
+    this.status = source.status;
+    this.blockingState = source.blockingState;
+    this.runAttemptStatus = source.runAttemptStatus;
+    this.accepted = source.accepted;
+    this.completionReserved = source.completionReserved;
+    this.terminalOutcome = source.terminalOutcome;
+    this.harnessFenced = source.harnessFenced;
+    this.sequence = source.sequence;
+    for (const key of ["itemStatuses", "itemKinds", "toolCallStatuses", "toolCallNames",
+      "toolCallBatches", "toolCallItems", "approvalStatuses", "approvalItems", "approvalParents", "userInputItems", "userInputStatuses"] as const) {
+      for (const existing of Object.keys(this[key])) delete this[key][existing];
+      Object.assign(this[key], source[key]);
+    }
+    this.appliedInputs.clear();
+    for (const [key, value] of source.appliedInputs) this.appliedInputs.set(key, { ...value });
+    this.acceptedInputSequences.clear();
+    for (const [key, value] of source.acceptedInputSequences) this.acceptedInputSequences.set(key, value);
+  }
+
+  get requiresHarnessRecovery(): boolean { return this.harnessFenced; }
+
+  async restoreHarnessHistory(history: readonly LifecycleEvent[]): Promise<void> {
+    await this.restoreHistory(history);
+  }
+
+  async restoreCompletedNativeHistory(history: readonly LifecycleEvent[]): Promise<void> {
+    if (this.options.executionCapability !== "conversation") {
+      throw new Error("Completed Native replay requires conversation execution");
+    }
+    await this.restoreHistory(history, "completed");
+  }
+
+  private async restoreHistory(
+    history: readonly LifecycleEvent[],
+    expectedTerminal?: "completed",
+  ): Promise<void> {
+    const events = history.map((event) => LifecycleEventSchema.parse(event));
+    // Recovery is the one explicit operation allowed to replace fenced state.
+    const recovery = this.operationQueue.then(async () => {
+      const restored = new RuntimeLifecycleCoordinator({ ...this.options, initialSequence: 0 });
+      restored.restoreApprovalWaitState(events, false);
+      if (expectedTerminal !== undefined && restored.terminalStatus !== expectedTerminal) {
+        throw new Error("Canonical replay does not prove the required terminal status");
+      }
+      this.copyStateFrom(restored);
+    });
+    this.operationQueue = recovery.catch(() => undefined);
+    await recovery;
+  }
+
+  /** Canonical failure settlement for an integrity-lost host stream. This does
+   * not prove physical quiescence or release a lease, and never repairs a gap. */
+  async resolveObservationIntegrity(input: {
+    readonly command: import("@repo/worker-protocol").HarnessStartCommand;
+    readonly session: import("@repo/worker-protocol").HarnessSession;
+    readonly signal: AbortSignal;
+    readonly persistence: HarnessObservationCommitPort;
+  }): Promise<import("./harness/DelegatedHarnessPort.js").HarnessObservationRecovery> {
+    input.signal.throwIfAborted();
+    const selection = input.command.selection;
+    if (selection.turnId !== this.options.turnId || selection.threadId !== this.options.threadId ||
+      selection.runAttemptId !== this.options.runAttemptId || selection.workspaceId !== this.options.workspaceId ||
+      input.session.runAttemptId !== selection.runAttemptId || input.session.instanceId !== selection.instanceId) throw new Error("Integrity resolution does not match canonical runtime ownership");
+    const recovered = await input.persistence.recover(input.session);
+    if (recovered.session.runAttemptId !== input.session.runAttemptId || recovered.session.instanceId !== input.session.instanceId ||
+      recovered.session.externalSessionId !== input.session.externalSessionId || recovered.session.processGeneration !== input.session.processGeneration) throw new Error("Integrity recovery replay has a stale process/session");
+    input.signal.throwIfAborted();
+    await this.restoreHarnessHistory(recovered.lifecycleEvents);
+    const terminal = recovered.lifecycleEvents.find((event) => ["turn.completed", "turn.failed", "turn.interrupted"].includes(event.type));
+    if (terminal?.type === "turn.completed") throw new Error("Integrity loss conflicts with committed success; stream must remain fenced");
+    if (!terminal) {
+      await this.markWorkspaceSnapshotUnavailable("observation_integrity_lost");
+      input.signal.throwIfAborted();
+      await this.fail({ code: "command_failed", message: "Harness observation integrity was lost; execution requires recovery.",
+        retryable: false, correlationId: null, details: { reason: "observation_integrity_lost" } });
+    }
+    const settled = await input.persistence.recover(input.session);
+    input.signal.throwIfAborted();
+    if (!settled.lifecycleEvents.some((event) => event.turnId === selection.turnId && event.runAttemptId === selection.runAttemptId &&
+      (event.type === "turn.failed" || event.type === "turn.interrupted"))) throw new Error("Canonical failure settlement was not confirmed by replay");
+    return settled;
   }
 
   static restoreForInterruption(
@@ -134,11 +284,81 @@ export class RuntimeLifecycleCoordinator {
       ...options,
       initialSequence: 0,
     });
-    coordinator.restoreApprovalWaitState(events);
+    Object.assign(
+      coordinator,
+      restoreRuntimeLifecycle(options, events, "approval_wait"),
+    );
     return coordinator;
   }
 
-  private restoreApprovalWaitState(events: readonly LifecycleEvent[]): void {
+  /** Restore canonical Native read-only history only for terminal reconciliation.
+   * The startup adapter proves sole persistence ownership and never resumes work. */
+  static restoreForProcessLoss(
+    options: RuntimeLifecycleCoordinatorOptions,
+    history: readonly unknown[],
+  ): RuntimeLifecycleCoordinator {
+    const coordinator = new RuntimeLifecycleCoordinator({
+      ...options,
+      initialSequence: 0,
+    });
+    Object.assign(
+      coordinator,
+      restoreRuntimeLifecycle(
+        options,
+        history.map((event) => LifecycleEventSchema.parse(event)),
+        "process_loss",
+      ),
+    );
+    coordinator.processLossRestored = true;
+    return coordinator;
+  }
+
+  /** Finish already-durable receipts, then fail remaining work through this
+   * coordinator. The startup adapter stages all events into ONE durable batch. */
+  async failAfterProcessLoss(failure: ProtocolError): Promise<void> {
+    await this.enqueue(async () => {
+      if (!this.processLossRestored)
+        throw new Error(
+          "Process-loss settlement requires restored canonical history",
+        );
+      const blocking = this.blockingState;
+      if (
+        blocking.kind === "waiting_for_approval" &&
+        this.approvalStatuses[blocking.approvalId] !== "pending"
+      ) {
+        await this.changeBlocking({ kind: "none" });
+      }
+      for (const [itemId, settlement] of Object.entries(
+        this.pendingItemSettlements,
+      )) {
+        if (this.itemStatuses[itemId] === "active") {
+          await this.settleItem(
+            itemId as ItemId,
+            settlement.status,
+            settlement.payload,
+          );
+        }
+      }
+      for (const [itemId, payload] of Object.entries(this.activeCompactions)) {
+        if (
+          this.itemStatuses[itemId] !== "active" ||
+          this.pendingItemSettlements[itemId]
+        )
+          continue;
+        const failed: ContextCompactionPayload = { ...payload, phase: "failed", error: failure.message };
+        await this.emit({
+          type: "context_compaction.failed",
+          itemId: itemId as ItemId,
+          payload: failed,
+        });
+        await this.settleItem(itemId as ItemId, "failed", { failure: compactionFailure(failed) });
+      }
+      await this.failNow(failure);
+      this.processLossRestored = false;
+    });
+  }
+
+  private restoreApprovalWaitState(events: readonly LifecycleEvent[], requireIsolatedApproval = true): void {
     let previousStatus: TurnStatus = "queued";
     let queued = false;
     let started = false;
@@ -166,7 +386,8 @@ export class RuntimeLifecycleCoordinator {
         event.type !== "turn.queued" &&
         event.type !== "turn.started" &&
         event.type !== "run_attempt.started" &&
-        (!started || this.runAttemptStatus !== "running")
+        (!started || this.runAttemptStatus !== "running") &&
+        (requireIsolatedApproval || !["turn.completed", "turn.failed", "turn.interrupted"].includes(event.type))
       ) {
         throw new LifecycleTransitionError(
           "turn",
@@ -237,7 +458,8 @@ export class RuntimeLifecycleCoordinator {
         );
         if (
           blocking.kind !== "none" &&
-          blocking.kind !== "waiting_for_approval"
+          blocking.kind !== "waiting_for_approval" &&
+          (requireIsolatedApproval || blocking.kind !== "waiting_for_user_input")
         ) {
           throw new LifecycleTransitionError(
             "turn",
@@ -258,13 +480,14 @@ export class RuntimeLifecycleCoordinator {
               "blocking approval does not match a pending approval request",
             );
           }
-          previousStatus = transitionTurnStatus(
-            previousStatus,
-            "awaiting_approval",
-          );
+          if (previousStatus !== "awaiting_approval")
+            previousStatus = transitionTurnStatus(previousStatus, "awaiting_approval");
         } else if (previousStatus === "awaiting_approval") {
           previousStatus = transitionTurnStatus(previousStatus, "in_progress");
         }
+        if ((blocking.kind !== "none" && !this.isPendingBlocking(blocking)) ||
+            (blocking.kind === "none" && this.selectPendingBlocking().kind !== "none"))
+          throw new LifecycleTransitionError("turn", previousStatus, blocking.kind, "Blocking focus does not match pending canonical requests");
         this.blockingState = blocking;
       } else if (event.type === "run_attempt.started") {
         if (!started) {
@@ -345,6 +568,8 @@ export class RuntimeLifecycleCoordinator {
           "active",
         );
         this.toolCallItems[event.toolCallId] = event.itemId;
+        if (event.payload.toolName) this.toolCallNames[event.toolCallId] = event.payload.toolName;
+        if (event.payload.callBatchId) this.toolCallBatches[event.toolCallId] = event.payload.callBatchId;
       } else if (
         event.type === "tool_call.input_delta" ||
         event.type === "tool_call.output_delta"
@@ -410,13 +635,28 @@ export class RuntimeLifecycleCoordinator {
           current,
           event.payload.status,
         );
-      } else if (
+      } else if (!requireIsolatedApproval && event.type === "user_input.requested") {
+        if (this.userInputItems[event.requestId] || this.itemStatuses[event.itemId] !== "active" || this.itemKinds[event.itemId] !== "user_input_request")
+          throw new LifecycleTransitionError("item", "inactive", "requested", "Recovered question has no fresh active request item");
+        this.userInputItems[event.requestId] = event.itemId;
+        this.userInputStatuses[event.requestId] = "pending";
+      } else if (!requireIsolatedApproval && (event.type === "user_input.responded" ||
+          (event.type === "request.resolved" && this.userInputItems[event.requestId]))) {
+        if (this.userInputItems[event.requestId] !== event.itemId || this.userInputStatuses[event.requestId] !== "pending" || this.itemStatuses[event.itemId] !== "active")
+          throw new LifecycleTransitionError("item", "inactive", "resolved", "Recovered question resolution has no pending canonical request");
+        this.userInputStatuses[event.requestId] = event.type === "user_input.responded" ? "responded" : "cancelled";
+      } else if (!requireIsolatedApproval && event.type === "turn.input.applied") {
+        if (this.acceptedInputSequences.get(event.payload.inputId) !== event.payload.acceptedSequence) throw new Error("Recovered input application has no matching canonical acceptance");
+        this.appliedInputs.set(event.payload.inputId, { ...event.payload, sequence: event.sequence });
+      } else if (!requireIsolatedApproval && event.type === "turn.input.accepted") {
+        this.acceptedInputSequences.set(event.payload.inputId, event.sequence);
+      } else if (requireIsolatedApproval && (
         event.type.startsWith("user_input.") ||
         event.type === "request.resolved" ||
         event.type === "context_compaction.requested" ||
         event.type === "context_compaction.started" ||
         event.type.startsWith("hook.invocation.")
-      ) {
+      )) {
         throw new LifecycleTransitionError(
           "turn",
           event.type,
@@ -425,20 +665,22 @@ export class RuntimeLifecycleCoordinator {
         );
       }
 
-      if (
-        event.type === "turn.completed" ||
-        event.type === "turn.failed" ||
-        event.type === "turn.interrupted"
-      ) {
-        throw new LifecycleTransitionError(
-          "turn",
-          event.type,
-          "awaiting_approval",
-          "terminal history cannot be restored for interruption",
-        );
+      if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted") {
+        if (requireIsolatedApproval) throw new LifecycleTransitionError("turn", event.type, "awaiting_approval", "terminal history cannot be restored for interruption");
+        const outcome = event.payload.outcome;
+        previousStatus = transitionTurnStatus(previousStatus, outcome.status);
+        this.terminalOutcome = outcome.status;
+        validateTerminalSettlement({ turnStatus: previousStatus, terminalOutcome: outcome,
+          blockingState: this.blockingState, itemStatuses: this.itemStatuses, approvalStatuses: this.approvalStatuses });
       }
       this.sequence = event.sequence;
       lastEvent = event;
+    }
+
+    if (!requireIsolatedApproval) {
+      if (!this.accepted || !started) throw new Error("Harness recovery requires canonical turn/start evidence");
+      this.status = previousStatus;
+      return;
     }
 
     const pendingApprovals = Object.entries(this.approvalStatuses).filter(
@@ -491,8 +733,16 @@ export class RuntimeLifecycleCoordinator {
     this.status = previousStatus;
   }
 
+  /** Terminal append is the linearization point. An ambiguous append keeps this
+   * outcome frozen for durable recovery rather than attempting a conflicting one. */
+  get isTerminalDecided(): boolean { return this.isTerminal || this.settlingHooks || this.terminalOutcome !== null; }
+
+  get terminalStatus(): "completed" | "interrupted" | "failed" | null {
+    return this.status === "completed" || this.status === "interrupted" || this.status === "failed" ? this.status : null;
+  }
+
   get isTerminal(): boolean {
-    return ["completed", "interrupted", "failed"].includes(this.status);
+    return this.terminalStatus !== null;
   }
 
   async start(): Promise<{
@@ -579,14 +829,7 @@ export class RuntimeLifecycleCoordinator {
   async appendAssistantCommentary(itemId: ItemId, text: string): Promise<void> {
     if (!text.trim()) return;
     await this.enqueue(async () => {
-      await this.startItem(itemId, "commentary", {});
-      for (const delta of splitLifecycleOutput(text)) {
-        await this.emit({
-          type: "assistant_message.delta",
-          itemId,
-          payload: { phase: "commentary", delta },
-        });
-      }
+      await this.publishAssistantText(itemId, text, "commentary");
       await this.settleItem(itemId, "completed", { result: {} });
     });
   }
@@ -618,6 +861,12 @@ export class RuntimeLifecycleCoordinator {
     callBatchId?: import("@repo/platform-protocol").ToolCallBatchId,
     display?: LifecycleToolDisplay,
   ): Promise<void> {
+    const current = this.toolCallStatuses[toolCallId];
+    if (current !== undefined) {
+      throw new LifecycleTransitionError(
+        "tool_call", current, "active", "Tool call identity was already started",
+      );
+    }
     await this.startItem(itemId, "tool_call", display ? { display } : {});
     const next = transitionToolCallStatus("not_started", "active");
     await this.emit({
@@ -684,6 +933,24 @@ export class RuntimeLifecycleCoordinator {
     );
   }
 
+  async attachHooks(
+    port: ConstructorParameters<typeof LiveHookSession>[0],
+    scope: ConstructorParameters<typeof LiveHookSession>[1],
+    start: ConstructorParameters<typeof LiveHookSession>[3],
+  ): Promise<void> {
+    await this.enqueue(async () => {
+      if (this.liveHooks || !this.accepted || this.isTerminalDecided ||
+          scope.turn.id !== this.options.turnId || scope.runAttemptId !== this.options.runAttemptId)
+        throw new Error("Hooks require a new live attempt");
+      // Already in the lifecycle queue. Re-enqueueing an audit here would deadlock.
+      const session = new LiveHookSession(port, scope, {
+        appendHookAudit: (type, payload) => this.emitHookAudit(type, payload),
+      }, start);
+      this.liveHooks = session;
+      await session.begin();
+    });
+  }
+
   /**
    * Appends a sanitized hook invocation through the same serialized sequence
    * owner as every other runtime event. Hook execution and outcome application
@@ -693,15 +960,12 @@ export class RuntimeLifecycleCoordinator {
     eventType: RuntimeHookAuditEventType,
     payload: JsonRecord,
   ): Promise<void> {
-    await this.enqueue(async () => {
-      if (!RUNTIME_HOOK_AUDIT_EVENT_TYPES.has(eventType)) {
-        throw new Error("Unsupported runtime hook audit event type.");
-      }
-      await this.emit({
-        type: eventType,
-        payload: JsonRecordSchema.parse(payload),
-      });
-    });
+    await this.enqueue(() => this.emitHookAudit(eventType, payload));
+  }
+
+  private async emitHookAudit(type: RuntimeHookAuditEventType, payload: JsonRecord): Promise<void> {
+    if (!RUNTIME_HOOK_AUDIT_EVENT_TYPES.has(type)) throw new Error("Unsupported runtime hook audit event type.");
+    await this.emit({ type, payload: JsonRecordSchema.parse(payload) });
   }
 
   async createTurnArtifact(artifact: unknown): Promise<void> {
@@ -729,6 +993,25 @@ export class RuntimeLifecycleCoordinator {
         payload: { snapshot },
       }),
     );
+  }
+
+  async recordHarnessActivity(payload: HarnessActivityMeasuredPayload): Promise<void> {
+    this.assertHarnessMeasurementScope(payload.measurement);
+    await this.enqueue(async () => this.emit({
+      type: "harness.activity_measured", payload,
+    }));
+  }
+
+  async recordHarnessProviderLimit(payload: HarnessProviderLimitNotifiedPayload): Promise<void> {
+    this.assertHarnessMeasurementScope(payload.notification);
+    await this.enqueue(async () => this.emit({
+      type: "harness.provider_limit_notified", payload,
+    }));
+  }
+
+  private assertHarnessMeasurementScope(value: { threadId: ThreadId; turnId: TurnId; runAttemptId: RunAttemptId }): void {
+    if (value.threadId !== this.options.threadId || value.turnId !== this.options.turnId || value.runAttemptId !== this.options.runAttemptId)
+      throw new Error("Harness measurement does not belong to this canonical attempt");
   }
 
   async updateUsage(usage: UsageCostSnapshot): Promise<void> {
@@ -764,6 +1047,12 @@ export class RuntimeLifecycleCoordinator {
   async settleContextCompaction(
     payload: ContextCompactionPayload,
   ): Promise<void> {
+    if (payload.phase === "failed") {
+      payload = {
+        ...payload,
+        error: toPublicProtocolError({ code: "command_failed" }).message,
+      };
+    }
     await this.enqueue(async () => {
       const terminal = payload.phase === "failed" ? "failed" : "completed";
       await this.emit({
@@ -775,7 +1064,7 @@ export class RuntimeLifecycleCoordinator {
         payload.itemId,
         terminal,
         terminal === "failed"
-          ? { reason: payload.error ?? "Context compaction failed" }
+          ? { failure: compactionFailure(payload) }
           : {
               result: {
                 preservedContextReference: payload.preservedContextReference,
@@ -809,12 +1098,16 @@ export class RuntimeLifecycleCoordinator {
     toolCallId: ToolCallId,
     failure: ProtocolError,
   ): Promise<void> {
+    const publicFailure = toPublicProtocolError(failure);
     await this.enqueue(async () =>
-      this.settleToolCall(toolCallId, "failed", { failure }),
+      this.settleToolCall(toolCallId, "failed", { failure: publicFailure }),
     );
   }
 
-  async declineToolCall(toolCallId: ToolCallId, reason: string): Promise<void> {
+  async declineToolCall(toolCallId: ToolCallId, _reason: string): Promise<void> {
+    // Caller diagnostics never become the public catalog reason.
+    void _reason;
+    const reason = toPublicProtocolError({ code: "policy_denied" }).message;
     await this.enqueue(async () =>
       this.settleToolCall(toolCallId, "declined", { reason }),
     );
@@ -842,6 +1135,12 @@ export class RuntimeLifecycleCoordinator {
     approvalItemId: ItemId,
     payload: JsonRecord,
   ): Promise<void> {
+    const current = this.approvalStatuses[approvalId];
+    if (current !== undefined) {
+      throw new LifecycleTransitionError(
+        "approval", current, "pending", "Approval identity was already requested",
+      );
+    }
     await this.startItem(approvalItemId, "approval_request", { parentItemId });
     await this.emit({
       type: "approval.requested",
@@ -851,11 +1150,7 @@ export class RuntimeLifecycleCoordinator {
     });
     this.approvalStatuses[approvalId] = "pending";
     this.approvalItems[approvalId] = approvalItemId;
-    await this.changeBlocking({
-      kind: "waiting_for_approval",
-      itemId: approvalItemId,
-      approvalId,
-    });
+    await this.changeBlocking(this.selectPendingBlocking());
   }
 
   async decideApproval(
@@ -882,7 +1177,7 @@ export class RuntimeLifecycleCoordinator {
       payload: { ...payload, status },
     });
     this.approvalStatuses[approvalId] = next;
-    await this.changeBlocking({ kind: "none" });
+    await this.changeBlocking(this.selectPendingBlocking());
     const itemId = this.requireApprovalItem(approvalId);
     await this.settleItem(
       itemId,
@@ -891,15 +1186,101 @@ export class RuntimeLifecycleCoordinator {
     );
   }
 
-  async complete(output: string, itemId: ItemId): Promise<void> {
-    await this.enqueue(async () => this.completeNow(output, itemId));
+  async requestUserInput(itemId: ItemId, requestId: string, payload: JsonRecord): Promise<void> {
+    await this.enqueue(async () => {
+      if (this.userInputItems[requestId]) {
+        throw new LifecycleTransitionError("item", "active", "requested", "User input request conflicts with an active request");
+      }
+      await this.startItem(itemId, "user_input_request", {});
+      await this.emit({ type: "user_input.requested", itemId, requestId, payload });
+      this.userInputItems[requestId] = itemId;
+      this.userInputStatuses[requestId] = "pending";
+      await this.changeBlocking(this.selectPendingBlocking());
+    });
+  }
+
+  /** Exact native withdrawal, staged inside the canonical observation transaction. */
+  async withdrawHarnessRequest(input: {
+    readonly requestType: "approval" | "user_input";
+    readonly itemId: ItemId;
+    readonly requestId: string;
+    readonly reason: "native_rejected" | "native_cancelled";
+  }, preserveSettled = false): Promise<void> {
+    await this.enqueue(async () => {
+      const itemStatus = this.itemStatuses[input.itemId];
+      if (input.requestType === "approval") {
+        const approvalId = input.requestId as ApprovalId;
+        const matches = this.approvalItems[approvalId] === input.itemId;
+        const status = this.approvalStatuses[approvalId];
+        if (
+          preserveSettled && matches && status && status !== "pending" &&
+          itemStatus === (status === "approved" ? "completed" : "declined")
+        ) return;
+        if (!matches || status !== "pending" || itemStatus !== "active")
+          throw new LifecycleTransitionError("item", "inactive", "cancelled", "Native withdrawal does not match a pending approval");
+        await this.emit({ type: "approval.decided", itemId: input.itemId, approvalId,
+          payload: { status: "cancelled", decidedBy: null, reason: "Native request withdrawn" } });
+        this.approvalStatuses[approvalId] = "cancelled";
+        await this.settleItem(input.itemId, "declined", { reason: "Native request withdrawn" });
+        await this.changeBlocking(this.selectPendingBlocking());
+      } else {
+        const matches = this.userInputItems[input.requestId] === input.itemId;
+        const status = this.userInputStatuses[input.requestId];
+        if (
+          preserveSettled && matches &&
+          ((status === "responded" && itemStatus === "completed") ||
+            (status === "cancelled" && (itemStatus === "interrupted" || itemStatus === "failed")))
+        ) return;
+        if (!matches || status !== "pending" || itemStatus !== "active")
+          throw new LifecycleTransitionError("item", "inactive", "cancelled", "Native withdrawal does not match a pending question");
+        await this.emit({ type: "request.resolved", itemId: input.itemId, requestId: input.requestId,
+          payload: { status: "cancelled", reason: input.reason } });
+        this.userInputStatuses[input.requestId] = "cancelled";
+        await this.settleItem(input.itemId, "interrupted", { reason: "Native request withdrawn" });
+        await this.changeBlocking(this.selectPendingBlocking());
+      }
+    });
+  }
+
+  async respondUserInput(requestId: string, response: JsonRecord, respondedBy: import("@repo/platform-protocol").UserId | null): Promise<void> {
+    await this.enqueue(async () => {
+      const itemId = this.userInputItems[requestId];
+      if (!itemId || this.itemStatuses[itemId] !== "active" || this.userInputStatuses[requestId] !== "pending") {
+        throw new LifecycleTransitionError("item", "inactive", "responded", "User input request is no longer pending");
+      }
+      await this.emit({ type: "user_input.responded", itemId, requestId, payload: { response, respondedBy } });
+      this.userInputStatuses[requestId] = "responded";
+      await this.settleItem(itemId, "completed", { result: {} });
+      await this.changeBlocking(this.selectPendingBlocking());
+    });
+  }
+
+  async complete(
+    output: string,
+    itemId: ItemId,
+    canComplete: () => boolean = () => true,
+    beforeSettlement?: () => Promise<void>,
+  ): Promise<void> {
+    if (beforeSettlement) {
+      // Leave the answer active while the workspace settles. Snapshot events
+      // and Stop need this same queue, so never hold it across that work.
+      await this.enqueue(() => this.publishAnswer(output, itemId, canComplete));
+      await beforeSettlement();
+    }
+    await this.enqueue(async () => {
+      if (!beforeSettlement) await this.publishAnswer(output, itemId, canComplete);
+      this.assertCompletionAllowed(canComplete);
+      await this.settleItem(itemId, "completed", { result: { output } });
+      this.assertCompletionAllowed(canComplete);
+      await this.settleTurn({ status: "completed" }, output);
+    });
   }
 
   async acceptThreadInput(input: {
     readonly inputId: string;
     readonly clientInputId: string;
     readonly transcriptMessageId: string;
-  }, afterAppend: (acceptedSequence: number) => void): Promise<number> {
+  }, afterAppend: (acceptedSequence: number) => void, canAccept: () => boolean = () => true, fenceOnAppendFailure = false): Promise<number> {
     let acceptedSequence: number | undefined;
     await this.enqueue(async () => {
       const existingSequence = this.acceptedInputSequences.get(input.inputId);
@@ -907,7 +1288,7 @@ export class RuntimeLifecycleCoordinator {
         acceptedSequence = existingSequence;
         return;
       }
-      if (this.completionReserved || this.isTerminal) {
+      if (this.completionReserved || this.isTerminalDecided || !canAccept()) {
         throw new LifecycleTransitionError(
           "turn",
           this.status,
@@ -915,7 +1296,12 @@ export class RuntimeLifecycleCoordinator {
           "the turn is already settling",
         );
       }
-      await this.emit({ type: "turn.input.accepted", payload: input });
+      try {
+        await this.emit({ type: "turn.input.accepted", payload: input });
+      } catch (error) {
+        if (fenceOnAppendFailure) this.harnessFenced = true;
+        throw error;
+      }
       acceptedSequence = this.sequence;
       this.acceptedInputSequences.set(input.inputId, this.sequence);
       afterAppend(this.sequence);
@@ -924,6 +1310,10 @@ export class RuntimeLifecycleCoordinator {
       throw new Error("Accepted thread input did not append a lifecycle event.");
     }
     return acceptedSequence;
+  }
+
+  hasPendingThreadInputs(): boolean {
+    return [...this.acceptedInputSequences.keys()].some((inputId) => !this.appliedInputs.has(inputId));
   }
 
   async reserveCompletion(hasPendingInputs: () => boolean): Promise<boolean> {
@@ -944,8 +1334,18 @@ export class RuntimeLifecycleCoordinator {
   }): Promise<number> {
     let appliedSequence: number | undefined;
     await this.enqueue(async () => {
+      if (this.acceptedInputSequences.get(input.inputId) !== input.acceptedSequence) {
+        throw new LifecycleTransitionError("turn", "input_not_accepted", "input_applied", "Input application does not match canonical acceptance");
+      }
+      const prior = this.appliedInputs.get(input.inputId);
+      if (prior) {
+        if (prior.modelStep !== input.modelStep || prior.contextRevision !== input.contextRevision) throw new LifecycleTransitionError("turn", "input_applied", "input_applied", "Conflicting input application evidence");
+        appliedSequence = prior.sequence;
+        return;
+      }
       await this.emit({ type: "turn.input.applied", payload: input });
       appliedSequence = this.sequence;
+      this.appliedInputs.set(input.inputId, { ...input, sequence: this.sequence });
     });
     if (appliedSequence === undefined) {
       throw new Error("Applied thread input did not append a lifecycle event.");
@@ -953,35 +1353,53 @@ export class RuntimeLifecycleCoordinator {
     return appliedSequence;
   }
 
-  private async completeNow(output: string, itemId: ItemId): Promise<void> {
-    await this.startItem(itemId, "assistant_message", {});
-    for (const delta of splitLifecycleOutput(output)) {
-      await this.emit({
-        type: "assistant_message.delta",
-        itemId,
-        payload: { phase: "final_answer", delta },
-      });
-    }
-    await this.settleItem(itemId, "completed", { result: { output } });
-    await this.settleTurn({ status: "completed" });
+  private async publishAnswer(output: string, itemId: ItemId, canComplete: () => boolean): Promise<void> {
+    this.assertCompletionAllowed(canComplete);
+    await this.publishAssistantText(itemId, output, "final_answer");
+  }
+
+  private async publishAssistantText(
+    itemId: ItemId,
+    output: string,
+    phase: "commentary" | "final_answer",
+  ): Promise<void> {
+    const kind = phase === "commentary" ? "commentary" : "assistant_message";
+    const chunks = splitLifecycleOutput(output);
+    // The first committed page should already contain displayable text.
+    // Keep later chunks bounded independently for long answers.
+    const message = (delta: string): EventFields => ({
+      type: "assistant_message.delta", itemId, payload: { phase, delta },
+    });
+    await this.startItem(itemId, kind, {}, message(chunks[0]!));
+    for (let i = 1; i < chunks.length; i++) await this.emit(message(chunks[i]!));
+  }
+
+  private assertCompletionAllowed(canComplete: () => boolean): void {
+    if (!canComplete()) throw new LifecycleTransitionError("turn", "interrupted", "completed", "Stop was accepted before terminal settlement");
   }
 
   async fail(failure: ProtocolError): Promise<void> {
-    await this.enqueue(async () => this.failNow(failure));
+    const publicFailure = toPublicProtocolError(failure);
+    await this.enqueue(async () => this.failNow(publicFailure));
   }
 
   private async failNow(failure: ProtocolError): Promise<void> {
     await this.cancelPendingApprovals("Turn failed before approval resolution");
+    await this.cancelPendingUserInput("Turn failed before user input");
     await this.settleOpenWork("failed", { failure });
     await this.settleTurn({ status: "failed", failure });
   }
 
-  async interrupt(reason: string): Promise<void> {
+  async interrupt(_reason: string): Promise<void> {
+    // Preserve the command signature without publishing caller diagnostics.
+    void _reason;
+    const reason = toPublicProtocolError({ code: "command_cancelled" }).message;
     await this.enqueue(async () => this.interruptNow(reason));
   }
 
   private async interruptNow(reason: string): Promise<void> {
     await this.cancelPendingApprovals(reason);
+    await this.cancelPendingUserInput(reason);
     await this.settleOpenWork("interrupted", { reason });
     await this.settleTurn({ status: "interrupted", reason });
   }
@@ -990,13 +1408,20 @@ export class RuntimeLifecycleCoordinator {
     itemId: ItemId,
     kind: ItemKind,
     payload: JsonRecord,
+    firstDelta?: EventFields,
   ): Promise<void> {
+    const current = this.itemStatuses[itemId];
+    if (current !== undefined) {
+      throw new LifecycleTransitionError(
+        "item", current, "active", "Item identity was already started",
+      );
+    }
     const next = transitionItemStatus("not_started", "active");
     await this.emit({
       type: "item.started",
       itemId,
       payload: { ...payload, kind },
-    });
+    }, firstDelta);
     this.itemStatuses[itemId] = next;
   }
 
@@ -1051,6 +1476,16 @@ export class RuntimeLifecycleCoordinator {
     }
   }
 
+  private async cancelPendingUserInput(reason: string): Promise<void> {
+    for (const [requestId, itemId] of Object.entries(this.userInputItems)) {
+      if (this.userInputStatuses[requestId] === "pending" && this.itemStatuses[itemId] === "active") {
+        await this.emit({ type: "request.resolved", itemId, requestId, payload: { status: "cancelled", reason } });
+        this.userInputStatuses[requestId] = "cancelled";
+      }
+    }
+    await this.changeBlocking(this.selectPendingBlocking());
+  }
+
   private async cancelPendingApprovals(reason: string): Promise<void> {
     for (const [approvalId, status] of Object.entries(this.approvalStatuses)) {
       if (status === "pending") {
@@ -1061,10 +1496,49 @@ export class RuntimeLifecycleCoordinator {
     }
   }
 
-  private async settleTurn(outcome: TurnTerminalOutcome): Promise<void> {
+  private async settleTurn(outcome: TurnTerminalOutcome, output = ""): Promise<void> {
     if (this.isTerminal) {
       return;
     }
+    if (this.liveHooks) {
+      const hooks = this.liveHooks;
+      this.liveHooks = undefined;
+      this.settlingHooks = true;
+      try {
+        await hooks.stop(outcome.status, output);
+      } finally {
+        this.settlingHooks = false;
+      }
+    }
+    const proposed = this.terminalBatch(outcome);
+    this.terminalOutcome = outcome.status;
+    try {
+      await this.appendTerminalBatch(proposed.events, outcome.status);
+    } catch (error) {
+      const original = await this.readTerminalBatch(proposed.events);
+      if (original !== "committed") {
+        if (original !== "absent" || outcome.status !== "completed") throw error;
+
+        // The canonical writer atomically arbitrates both candidates at the
+        // same stream sequences. A late original commit can win this race.
+        const fallback = this.terminalBatch({ status: "failed", failure: toProtocolError(error) });
+        try {
+          await this.appendTerminalBatch(fallback.events, "failed");
+        } catch {
+          // The append receipt cannot distinguish a rejected candidate from a
+          // committed candidate whose transport failed. Read the durable winner.
+        }
+        if (await this.readTerminalBatch(fallback.events) === "committed") {
+          this.applyTerminalBatch(fallback);
+          throw error;
+        }
+        if (await this.readTerminalBatch(proposed.events) !== "committed") throw error;
+      }
+    }
+    this.applyTerminalBatch(proposed);
+  }
+
+  private terminalBatch(outcome: TurnTerminalOutcome) {
     const nextTurn = transitionTurnStatus(this.status, outcome.status);
     const attemptStatus =
       outcome.status === "completed" ? "succeeded" : outcome.status;
@@ -1091,24 +1565,67 @@ export class RuntimeLifecycleCoordinator {
         2,
       ),
     ];
-    await this.appendTerminalBatch(events, outcome.status);
-    this.sequence += events.length;
-    this.runAttemptStatus = nextAttempt;
-    this.status = nextTurn;
+    return { status: outcome.status, nextTurn, nextAttempt, events };
   }
 
-  private async changeBlocking(
-    blockingState: TurnBlockingState,
-  ): Promise<void> {
-    await this.emit({
-      type: "turn.blocking_changed",
-      payload: { blockingState },
-    });
-    if (blockingState.kind === "waiting_for_approval") {
-      this.status = transitionTurnStatus(this.status, "awaiting_approval");
-    } else if (this.status === "awaiting_approval") {
-      this.status = transitionTurnStatus(this.status, "in_progress");
+  private applyTerminalBatch(batch: ReturnType<RuntimeLifecycleCoordinator["terminalBatch"]>): void {
+    this.terminalOutcome = batch.status;
+    this.sequence += batch.events.length;
+    this.runAttemptStatus = batch.nextAttempt;
+    this.status = batch.nextTurn;
+  }
+
+  private async readTerminalBatch(events: readonly LifecycleEvent[]): Promise<"committed" | "absent" | "unknown"> {
+    try {
+      const replay = await this.options.sink.replay?.({
+        turnId: this.options.turnId,
+        afterSequence: this.sequence,
+        limit: events.length + 1,
+      });
+      if (!replay) return "unknown";
+      if (replay.events.length === 0 && replay.nextSequence === null) return "absent";
+      return replay.nextSequence === events.at(-1)?.sequence && sameTerminalBatch(events, replay.events) ? "committed" : "unknown";
+    } catch {
+      return "unknown";
     }
+  }
+
+  /** Focus is a projection of canonical pending membership, never its owner. */
+  private isPendingBlocking(blocking: TurnBlockingState): boolean {
+    if (blocking.kind === "waiting_for_approval")
+      return this.approvalStatuses[blocking.approvalId] === "pending" &&
+        this.approvalItems[blocking.approvalId] === blocking.itemId && this.itemStatuses[blocking.itemId] === "active";
+    if (blocking.kind === "waiting_for_user_input")
+      return this.userInputStatuses[blocking.requestId] === "pending" &&
+        this.userInputItems[blocking.requestId] === blocking.itemId && this.itemStatuses[blocking.itemId] === "active";
+    return false;
+  }
+
+  private selectPendingBlocking(): TurnBlockingState {
+    if (this.isPendingBlocking(this.blockingState)) return this.blockingState;
+    for (const [approvalId, status] of Object.entries(this.approvalStatuses)) {
+      const itemId = this.approvalItems[approvalId];
+      if (status === "pending" && itemId && this.itemStatuses[itemId] === "active")
+        return { kind: "waiting_for_approval", approvalId: approvalId as ApprovalId, itemId };
+    }
+    for (const [requestId, itemId] of Object.entries(this.userInputItems)) {
+      if (this.userInputStatuses[requestId] === "pending" && this.itemStatuses[itemId] === "active")
+        return { kind: "waiting_for_user_input", requestId, itemId };
+    }
+    return { kind: "none" };
+  }
+
+  private async changeBlocking(blockingState: TurnBlockingState): Promise<void> {
+    if (JSON.stringify(blockingState) === JSON.stringify(this.blockingState)) return;
+    // Validate before append; focus-only updates do not transition turn status.
+    const nextStatus = blockingState.kind === "waiting_for_approval"
+      ? (this.status === "awaiting_approval" ? this.status : transitionTurnStatus(this.status, "awaiting_approval"))
+      : (this.status === "awaiting_approval" ? transitionTurnStatus(this.status, "in_progress") : this.status);
+    if ((blockingState.kind !== "none" && !this.isPendingBlocking(blockingState)) ||
+        (blockingState.kind === "none" && this.selectPendingBlocking().kind !== "none"))
+      throw new LifecycleTransitionError("turn", this.status, blockingState.kind, "Blocking focus does not match pending canonical requests");
+    await this.emit({ type: "turn.blocking_changed", payload: { blockingState } });
+    this.status = nextStatus;
     this.blockingState = blockingState;
   }
 
@@ -1119,7 +1636,8 @@ export class RuntimeLifecycleCoordinator {
     let failure: unknown;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        await this.options.sink.appendBatch(events);
+        const appended = await this.options.sink.appendBatch(events);
+        if (!sameTerminalBatch(events, appended)) throw new Error("Canonical terminal append returned different events");
         return;
       } catch (error) {
         failure = error;
@@ -1162,15 +1680,31 @@ export class RuntimeLifecycleCoordinator {
     return itemId;
   }
 
-  private async emit(fields: EventFields): Promise<void> {
+  private async emit(fields: EventFields, firstDelta?: EventFields): Promise<void> {
+    if (this.terminalOutcome !== null && !this.isTerminal) {
+      throw new LifecycleTransitionError(
+        "turn", this.status, fields.type, "terminal settlement is pending canonical reconciliation",
+      );
+    }
     assertTurnAcceptsLifecycleEvent(this.status, fields.type);
-    const event = this.createEvent(fields, 1);
-    await this.options.sink.appendBatch([event]);
-    this.sequence = event.sequence;
+    const events = [this.createEvent(fields, 1)];
+    if (firstDelta) {
+      assertTurnAcceptsLifecycleEvent(this.status, firstDelta.type);
+      events.push(this.createEvent(firstDelta, 2));
+    }
+    await this.options.sink.appendBatch(events);
+    this.sequence = events[events.length - 1]!.sequence;
+    if (this.liveHooks) {
+      for (const event of events) await this.liveHooks.committed(event);
+    }
   }
 
   private async enqueue(operation: () => Promise<void>): Promise<void> {
-    const result = this.operationQueue.then(operation, operation);
+    const guarded = async () => {
+      if (this.harnessFenced) throw new Error("Harness lifecycle is fenced pending canonical replay recovery");
+      return operation();
+    };
+    const result = this.operationQueue.then(guarded, guarded);
     this.operationQueue = result.catch(() => undefined);
     await result;
   }
@@ -1192,6 +1726,12 @@ export class RuntimeLifecycleCoordinator {
       ...fields,
     });
   }
+}
+
+function sameTerminalBatch(expected: readonly LifecycleEvent[], actual: readonly LifecycleEvent[]): boolean {
+  return expected.length === actual.length && expected.every((event, index) =>
+    createStableEventFingerprint(event) === createStableEventFingerprint(actual[index]),
+  );
 }
 
 function splitLifecycleOutput(output: string): string[] {

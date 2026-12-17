@@ -6,6 +6,7 @@
 import {
   SessionCreateRequestSchema,
   SessionResumeRequestSchema,
+  SessionBorrowRequestSchema,
   ExecuteTaskRequestSchema,
   CancelTaskRequestSchema,
   ExecuteTaskResponseSchema,
@@ -14,6 +15,7 @@ import {
   errorResponse,
   type ExecuteTaskRequest,
   type ExecuteTaskResponse,
+  type SessionBorrowRequest,
 } from "../schemas/http-api";
 import type {
   SandboxExecutionPort,
@@ -22,6 +24,16 @@ import type {
 } from "../ports/SandboxExecutionPort";
 import type { RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
 import type { JsonValue } from "@repo/shared-types";
+import {
+  snapshotExecutionDomain,
+  sameExecutionDomain,
+  type ServerExecutionDomainBinding,
+} from "@repo/worker-protocol/private/execution-domain";
+import {
+  validExecutionDomain,
+  matchesDomainWorkspace,
+  hasExecutionDomain,
+} from "../core/ExecutionSessionDomain";
 import {
   createSandboxLease,
   type SandboxExecutionLease,
@@ -37,6 +49,7 @@ const SESSION_TTL_MS = 3600000;
 const EXECUTION_NOT_IMPLEMENTED_CODE = "EXECUTION_NOT_IMPLEMENTED";
 
 interface SessionRecord {
+  executionDomain?: ServerExecutionDomainBinding;
   runId: string;
   taskId: string;
   repoPath: string;
@@ -46,6 +59,7 @@ interface SessionRecord {
   workspaceScope: WorkspaceScope;
   lease: SandboxExecutionLease;
   recoveryExhausted?: boolean;
+  cleanupInProgress?: boolean;
 }
 
 interface PublicSessionRecord {
@@ -90,12 +104,11 @@ interface RuntimeSessionStore {
     since?: number,
     taskId?: string,
   ) => Promise<SessionLogEntry[]>;
-  deleteExecutionSession: (sessionId: string) => Promise<void>;
+  deleteExecutionSession: (
+    sessionId: string,
+    expectedLease: SandboxExecutionLease,
+  ) => Promise<void>;
 }
-
-type LeaseRuntime = RuntimeStub & {
-  releaseLease?: (leaseId: string) => Promise<void>;
-};
 
 function generateSessionId(): string {
   const randomBytes = new Uint8Array(8);
@@ -181,7 +194,11 @@ async function storeSession(
   repoPath: string,
   token: string,
   workspaceScope: WorkspaceScope,
+  executionDomain?: ServerExecutionDomainBinding,
 ): Promise<{ expiresAt: number; lease: SandboxExecutionLease }> {
+  const domain = executionDomain
+    ? snapshotExecutionDomain(executionDomain)
+    : undefined;
   const sessionStore = getRuntimeSessionStore(runtime);
   if (!sessionStore) {
     throw new Error("Session storage is unavailable");
@@ -190,6 +207,7 @@ async function storeSession(
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
   const lease = await createSandboxLease({
+    executionDomain: domain,
     workspaceScope,
     owner: sessionId,
     correlationId: `secure-api:${sessionId}`,
@@ -204,6 +222,7 @@ async function storeSession(
     createdAt: now,
     workspaceScope,
     lease,
+    ...(domain ? { executionDomain: domain } : {}),
   });
   return { expiresAt, lease };
 }
@@ -223,11 +242,7 @@ async function getActiveSession(
   }
 
   if (Date.now() > session.expiresAt) {
-    const releaseLease = (runtime as LeaseRuntime).releaseLease;
-    if (typeof releaseLease === "function") {
-      await releaseLease(session.lease.leaseId);
-    }
-    await sessionStore.deleteExecutionSession(sessionId);
+    await sessionStore.deleteExecutionSession(sessionId, session.lease);
     return null;
   }
 
@@ -263,8 +278,9 @@ async function authorizeSessionRequest(
 ): Promise<
   { ok: true; session: SessionRecord } | { ok: false; response: Response }
 > {
-  const session = await getActiveSession(runtime, sessionId);
-  if (!session) {
+  const sessionStore = getRuntimeSessionStore(runtime);
+  const session = await sessionStore?.getExecutionSession(sessionId);
+  if (!session || session.expiresAt <= Date.now()) {
     return {
       ok: false,
       response: errorResponse(
@@ -281,6 +297,23 @@ async function authorizeSessionRequest(
       ok: false,
       response: errorResponse("Unauthorized", "UNAUTHORIZED", 401),
     };
+  }
+
+  if (hasExecutionDomain(session)) {
+    const domain = await validExecutionDomain(session);
+    if (
+      !domain ||
+      !requestMatchesDomain(request, domain, session.workspaceScope)
+    ) {
+      return {
+        ok: false,
+        response: errorResponse(
+          "Execution domain binding unavailable",
+          "UNAUTHORIZED",
+          401,
+        ),
+      };
+    }
   }
 
   return { ok: true, session };
@@ -302,8 +335,10 @@ async function fetchManifest(runtime: RuntimeStub): Promise<unknown> {
 
 function getRuntimeExecutionPort(
   runtime: RuntimeStub,
-): Pick<SandboxExecutionPort, "executeTask"> &
-  Partial<Pick<SandboxExecutionPort, "cancelTask">> | null {
+):
+  | (Pick<SandboxExecutionPort, "executeTask"> &
+      Partial<Pick<SandboxExecutionPort, "cancelTask">>)
+  | null {
   const candidate = runtime as Record<string, unknown>;
   const executionPort = candidate.executionPort;
   if (
@@ -334,7 +369,10 @@ function getRuntimeExecutionPort(
         return false;
       }
       return await (
-        cancelTask as (leaseIdArg: string, taskIdArg: string) => Promise<boolean>
+        cancelTask as (
+          leaseIdArg: string,
+          taskIdArg: string,
+        ) => Promise<boolean>
       )(leaseId, taskId);
     },
   };
@@ -347,6 +385,11 @@ function extractSessionIdFromPath(pathname: string): string | null {
 
 function extractResumedSessionIdFromPath(pathname: string): string | null {
   const match = pathname.match(/^\/api\/v1\/session\/([^/]+)\/resume$/);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
+}
+
+function extractBorrowedSessionIdFromPath(pathname: string): string | null {
+  const match = pathname.match(/^\/api\/v1\/session\/([^/]+)\/borrow$/);
   return match?.[1] ? decodeURIComponent(match[1]) : null;
 }
 
@@ -364,6 +407,7 @@ function toTaskExecutionInput(
     params: request.params,
     timeout: request.timeout,
     retryable: request.retryable,
+    borrowedLease: request.borrowedLease !== undefined,
   };
 }
 
@@ -413,6 +457,8 @@ async function replaceDeadLease(
 ): Promise<void> {
   const sessionStore = getRuntimeSessionStore(runtime);
   if (!sessionStore) return;
+  // Marked attempts require their canonical claim/recovery owner; never issue a replacement here.
+  if (hasExecutionDomain(session)) return;
   if (session.lease.generation >= 1) {
     await sessionStore.storeExecutionSession(sessionId, {
       ...session,
@@ -507,6 +553,16 @@ export async function handleCreateSession(
     }
 
     const { runId, taskId, repoPath, workspaceScope } = validation.data;
+    const domain = validation.data.executionDomain
+      ? snapshotExecutionDomain(validation.data.executionDomain)
+      : undefined;
+    if (domain && !requestMatchesDomain(request, domain, workspaceScope)) {
+      return errorResponse(
+        "Execution domain binding unavailable",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        409,
+      );
+    }
     const sessionId = generateSessionId();
     const token = generateToken();
     const storedSession = await storeSession(
@@ -517,6 +573,7 @@ export async function handleCreateSession(
       repoPath,
       token,
       workspaceScope,
+      domain,
     );
     const manifest = await fetchManifest(runtime);
 
@@ -539,6 +596,89 @@ export async function handleCreateSession(
     console.error(`[api/session] Unexpected error: ${sanitizeLogText(msg)}`);
     return errorResponse(msg, "INTERNAL_ERROR", 500);
   }
+}
+
+/** Returns an existing bearer only to the internal Brain service binding. */
+export async function handleBorrowSession(
+  request: Request,
+  runtime: RuntimeStub,
+): Promise<Response> {
+  try {
+    const sessionId = extractBorrowedSessionIdFromPath(
+      new URL(request.url).pathname,
+    );
+    if (!sessionId) {
+      return errorResponse("Invalid secure session ID", "INVALID_REQUEST", 400);
+    }
+    const validation = await validateRequestBody(
+      request,
+      SessionBorrowRequestSchema,
+    );
+    if (!validation.valid) {
+      return errorResponse(validation.error, "INVALID_REQUEST", 400);
+    }
+    const sessionStore = getRuntimeSessionStore(runtime);
+    if (!sessionStore) {
+      return errorResponse(
+        "Session storage unavailable",
+        "SESSION_STORAGE_UNAVAILABLE",
+        503,
+      );
+    }
+    const session = await sessionStore.getExecutionSession(sessionId);
+    const domain = validation.data.executionDomain
+      ? snapshotExecutionDomain(validation.data.executionDomain)
+      : undefined;
+    if (session && !(await matchesStoredDomain(request, session, domain))) {
+      return errorResponse(
+        "Execution domain binding unavailable",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        409,
+      );
+    }
+    if (!isExactBorrowableSession(session, validation.data)) {
+      return errorResponse(
+        "The original secure checkout session is unavailable for Git borrowing",
+        "SESSION_BORROW_UNAVAILABLE",
+        503,
+      );
+    }
+    return jsonResponse(
+      {
+        sessionId,
+        token: session.token,
+        expiresAt: session.expiresAt,
+        lease: session.lease,
+      },
+      200,
+    );
+  } catch (error) {
+    const message = sanitizeUnknownError(error);
+    console.error(`[api/session/borrow] Failed: ${sanitizeLogText(message)}`);
+    return errorResponse(
+      "The original secure checkout session is unavailable for Git borrowing",
+      "SESSION_BORROW_UNAVAILABLE",
+      503,
+    );
+  }
+}
+
+function isExactBorrowableSession(
+  session: SessionRecord | null,
+  expected: SessionBorrowRequest,
+): session is SessionRecord {
+  if (!session || session.cleanupInProgress || !session.token) return false;
+  const lease = session.lease;
+  return (
+    session.runId === expected.runId &&
+    session.expiresAt > Date.now() &&
+    lease.expiresAt > Date.now() &&
+    lease.leaseId === expected.lease.leaseId &&
+    lease.sandboxId === expected.lease.sandboxId &&
+    lease.generation === expected.lease.generation &&
+    workspaceScopesEqual(session.workspaceScope, expected.workspaceScope) &&
+    workspaceScopesEqual(lease.workspaceScope, expected.workspaceScope)
+  );
 }
 
 /**
@@ -567,7 +707,46 @@ export async function handleResumeSession(
     if (!validation.valid) {
       return errorResponse(validation.error, "INVALID_REQUEST", 400);
     }
-    const session = await getActiveSession(runtime, sessionId);
+    const domain = validation.data.executionDomain
+      ? snapshotExecutionDomain(validation.data.executionDomain)
+      : undefined;
+    if (
+      domain &&
+      !requestMatchesDomain(request, domain, validation.data.workspaceScope)
+    ) {
+      return errorResponse(
+        "Execution domain binding unavailable",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        409,
+      );
+    }
+    const rawSession =
+      await getRuntimeSessionStore(runtime)?.getExecutionSession(sessionId);
+    if (
+      rawSession &&
+      !(await matchesStoredDomain(request, rawSession, domain))
+    ) {
+      return errorResponse(
+        "Execution domain binding unavailable",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        409,
+      );
+    }
+    if (
+      domain &&
+      (!rawSession ||
+        rawSession.expiresAt <= Date.now() ||
+        rawSession.lease.expiresAt <= Date.now())
+    ) {
+      return errorResponse(
+        "The original marked execution session is unavailable",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        503,
+      );
+    }
+    const session = domain
+      ? rawSession
+      : await getActiveSession(runtime, sessionId);
     if (!session) {
       if (validation.data.lease.generation >= 1) {
         return errorResponse(
@@ -640,7 +819,7 @@ export async function handleResumeSession(
       session.lease.generation === validation.data.lease.generation;
     const pendingReplacement =
       session.lease.generation === validation.data.lease.generation + 1;
-    if (!exactLease && !pendingReplacement) {
+    if ((!exactLease && !pendingReplacement) || (domain && !exactLease)) {
       return errorResponse(
         "Persisted checkout lease generation does not match the secure session",
         "SESSION_SCOPE_MISMATCH",
@@ -681,6 +860,30 @@ export async function handleResumeSession(
   }
 }
 
+function requestMatchesDomain(
+  request: Request,
+  domain: ServerExecutionDomainBinding,
+  workspace: WorkspaceScope,
+): boolean {
+  return (
+    new URL(request.url).searchParams.get("session") ===
+      domain.scope.brainSessionId && matchesDomainWorkspace(domain, workspace)
+  );
+}
+async function matchesStoredDomain(
+  request: Request,
+  session: SessionRecord,
+  expected: ServerExecutionDomainBinding | undefined,
+): Promise<boolean> {
+  if (!expected) return !hasExecutionDomain(session);
+  const actual = await validExecutionDomain(session);
+  return (
+    !!actual &&
+    sameExecutionDomain(actual, expected) &&
+    requestMatchesDomain(request, actual, session.workspaceScope)
+  );
+}
+
 export async function handleExecuteTask(
   request: Request,
   runtime: RuntimeStub,
@@ -706,12 +909,37 @@ export async function handleExecuteTask(
     console.log(
       `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=validated`,
     );
+    const borrowedFilesystemRead = validation.data.action === "filesystem.execute" &&
+      (validation.data.params.action === "list_files" || validation.data.params.action === "read_file");
+    if (validation.data.borrowedLease && validation.data.action !== "git.execute" && !borrowedFilesystemRead) {
+      return errorResponse(
+        "Borrowed checkout leases only support server-selected Git operations and file reads",
+        "INVALID_REQUEST",
+        400,
+      );
+    }
     const auth = await authorizeSessionRequest(request, runtime, sessionId);
     if (!auth.ok) {
       console.warn(
         `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=unauthorized elapsedMs=${Date.now() - startedAt}`,
       );
       return auth.response;
+    }
+    const borrowedLease = validation.data.borrowedLease;
+    if (
+      borrowedLease &&
+      (auth.session.expiresAt <= Date.now() ||
+        auth.session.cleanupInProgress ||
+        auth.session.lease.expiresAt <= Date.now() ||
+        auth.session.lease.leaseId !== borrowedLease.leaseId ||
+        auth.session.lease.sandboxId !== borrowedLease.sandboxId ||
+        auth.session.lease.generation !== borrowedLease.generation)
+    ) {
+      return errorResponse(
+        "The borrowed secure checkout lease is unavailable",
+        "SESSION_BORROW_UNAVAILABLE",
+        503,
+      );
     }
     if (!hasMatchingWorkspaceScope(auth.session, validation.data.params)) {
       return errorResponse(
@@ -721,6 +949,23 @@ export async function handleExecuteTask(
       );
     }
 
+    if (
+      hasExecutionDomain(auth.session) &&
+      auth.session.lease.expiresAt <= Date.now()
+    ) {
+      return errorResponse(
+        "The original marked lease has expired",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        409,
+      );
+    }
+    if (hasExecutionDomain(auth.session)) {
+      return errorResponse(
+        "Marked execution requires its actual runtime owner",
+        "EXECUTION_DOMAIN_NOT_READY",
+        503,
+      );
+    }
     const executionPort = getRuntimeExecutionPort(runtime);
     if (!executionPort) {
       await recordLog(
@@ -784,7 +1029,7 @@ export async function handleExecuteTask(
       result: executionResult,
     });
 
-    if (executionResult.status === "sandbox_unavailable") {
+    if (executionResult.status === "sandbox_unavailable" && !borrowedLease) {
       await replaceDeadLease(runtime, sessionId, auth.session);
     }
 
@@ -800,7 +1045,10 @@ export async function handleExecuteTask(
     console.log(
       `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${executionResult.taskId} action=${validation.data.action} status=${executionResult.status} outputLength=${executionResult.output?.length ?? 0} durationMs=${executionResult.metrics?.duration ?? "none"} elapsedMs=${Date.now() - startedAt}`,
     );
-    return jsonResponse(executionResult, getExecutionHttpStatus(executionResult));
+    return jsonResponse(
+      executionResult,
+      getExecutionHttpStatus(executionResult),
+    );
   } catch (error) {
     const msg = sanitizeUnknownError(error);
     console.error(
@@ -899,11 +1147,7 @@ export async function handleDeleteSession(
       );
     }
 
-    const releaseLease = (runtime as LeaseRuntime).releaseLease;
-    if (typeof releaseLease === "function") {
-      await releaseLease(auth.session.lease.leaseId);
-    }
-    await sessionStore.deleteExecutionSession(sessionId);
+    await sessionStore.deleteExecutionSession(sessionId, auth.session.lease);
     console.log(
       `[api/delete-session] Session deleted: ${sessionId.substring(0, 8)}...`,
     );
@@ -976,8 +1220,16 @@ export async function getSession(
   if (!session) {
     return null;
   }
-  const { token: _token, ...publicSession } = session;
-  return publicSession;
+  const { executionDomainDigest: _digest, ...lease } = session.lease;
+  return {
+    runId: session.runId,
+    taskId: session.taskId,
+    repoPath: session.repoPath,
+    expiresAt: session.expiresAt,
+    createdAt: session.createdAt,
+    workspaceScope: session.workspaceScope,
+    lease,
+  };
 }
 
 export async function isSessionValid(

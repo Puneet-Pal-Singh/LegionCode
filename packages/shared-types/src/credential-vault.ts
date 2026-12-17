@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { RuntimeCredentialReferenceSchema } from "@repo/platform-protocol/private/runtime-credential-reference";
+export { RuntimeCredentialReferenceSchema, type RuntimeCredentialReference } from "@repo/platform-protocol/private/runtime-credential-reference";
 import {
   ProviderIdSchema,
   type ProviderConnectionConfig,
@@ -50,3 +52,37 @@ export class CredentialVaultUnsupportedOperationError extends Error {
     this.name = "CredentialVaultUnsupportedOperationError";
   }
 }
+
+/** Private credential-custody payloads. Never return these from public operations. */
+export const CredentialSecretSchema = z.discriminatedUnion("type", [
+  z
+    .object({ type: z.literal("api_key"), apiKey: z.string().min(1).max(4096) })
+    .strict(),
+  z
+    .object({
+      type: z.literal("oauth"),
+      accessToken: z.string().min(1).max(16384),
+      refreshToken: z.string().min(1).max(16384).optional(),
+      expiresAt: z.number().int().safe().nonnegative(),
+      accountId: z.string().min(1).max(512),
+      issuer: z.string().url(),
+      clientId: z.string().min(1).max(512),
+      scopes: z.array(z.string().min(1)).max(64),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("external_reference"),
+      authority: z.literal("provider_owned"),
+      referenceId: z.string().uuid(),
+    })
+    .strict(),
+]);
+export type CredentialSecret = z.infer<typeof CredentialSecretSchema>;
+
+export const CredentialAcquisitionSchema = RuntimeCredentialReferenceSchema
+  .extend({ userId: z.string().min(1) }).strict();
+export type CredentialAcquisition = z.infer<typeof CredentialAcquisitionSchema>;
+export type CredentialRefreshClaim = CredentialAcquisition & {
+  refreshClaimId: string;
+};

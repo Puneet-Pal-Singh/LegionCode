@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { providerConnectionCustodyMigration } from "./0037-provider-connection-custody.js";
+import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
+import { nativeProviderAdmissionBindingMigration } from "./0042-native-provider-admission-binding.js";
+import { taskCheckoutIssuanceMigration } from "./0043-task-checkout-issuance.js";
+import { harnessBindingsMigration } from "./0045-harness-bindings.js";
+import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
+import { antigravityHarnessMigration } from "./0047-antigravity-harness.js";
+
 import { PostgresMigrationRunner } from "./PostgresMigrationRunner.js";
 import { projectlessSessionRepositoryMigration } from "./0034-projectless-session-repository.js";
 import { artifactProvenanceMigration } from "./0024-artifact-provenance.js";
+import { legacyHistoryImportReceiptsMigration } from "./0034-legacy-history-import-receipts.js";
 import type { MigrationLedger, SqlMigration } from "./types.js";
 import type { SqlClient, SqlQueryResult, SqlRow } from "../sql.js";
 
@@ -25,7 +35,9 @@ class RecordingSqlClient implements SqlClient {
     return { rows: [], rowCount: 0 };
   }
 
-  async transaction<T>(callback: (client: SqlClient) => Promise<T>): Promise<T> {
+  async transaction<T>(
+    callback: (client: SqlClient) => Promise<T>,
+  ): Promise<T> {
     return callback(this);
   }
 }
@@ -37,7 +49,10 @@ class FakeLedger implements MigrationLedger {
 
   async ensureReady(): Promise<void> {}
 
-  async hasMigration(_client: SqlClient, migrationId: string): Promise<boolean> {
+  async hasMigration(
+    _client: SqlClient,
+    migrationId: string,
+  ): Promise<boolean> {
     return this.appliedIds.has(migrationId);
   }
 
@@ -74,21 +89,115 @@ describe("PostgresMigrationRunner", () => {
     const result = await runner.runPending([
       { id: "0001_done", description: "done", statements: ["SELECT 1"] },
       { id: "0002_pending", description: "pending", statements: ["SELECT 2"] },
+      legacyHistoryImportReceiptsMigration,
       projectlessSessionRepositoryMigration,
+      providerConnectionCustodyMigration,
+      workspaceConfigurationVersionMigration,
+      nativeProviderAdmissionBindingMigration,
+      taskCheckoutIssuanceMigration,
+      harnessBindingsMigration,
+      harnessControlPlaneMigration,
+      antigravityHarnessMigration,
     ]);
 
     expect(result).toEqual({
-      applied: ["0002_pending", "0034_projectless_session_repository"],
+      applied: [
+        "0002_pending",
+        "0034_legacy_history_import_receipts",
+        "0034_projectless_session_repository",
+        "0037_provider_connection_custody",
+        "0041_workspace_configuration_version",
+        "0042_native_provider_admission_binding",
+        "0043_task_checkout_issuance",
+        "0045_harness_bindings",
+        "0046_harness_control_plane",
+        "0047_antigravity_harness",
+      ],
       skipped: ["0001_done"],
     });
     expect(client.statements).toEqual([
       "SELECT pg_advisory_xact_lock(hashtext('legioncode:persistence:migrations')::bigint)",
       "SELECT 2",
-      "UPDATE sessions SET repository = NULL WHERE repository = 'New Project'",
+      ...legacyHistoryImportReceiptsMigration.statements,
+      ...projectlessSessionRepositoryMigration.statements,
+      ...providerConnectionCustodyMigration.statements,
+      ...workspaceConfigurationVersionMigration.statements,
+      ...nativeProviderAdmissionBindingMigration.statements,
+      ...taskCheckoutIssuanceMigration.statements,
+      ...harnessBindingsMigration.statements,
+      ...harnessControlPlaneMigration.statements,
+      ...antigravityHarnessMigration.statements,
+
     ]);
-    expect(ledger.recorded).toEqual(["0002_pending", "0034_projectless_session_repository"]);
-    const alreadyApplied = new PostgresMigrationRunner(client, new FakeLedger(new Set(ledger.recorded)));
-    expect(await alreadyApplied.runPending([projectlessSessionRepositoryMigration])).toEqual({ applied: [], skipped: ["0034_projectless_session_repository"] });
+    expect(ledger.recorded).toEqual([
+      "0002_pending",
+      "0034_legacy_history_import_receipts",
+      "0034_projectless_session_repository",
+      "0037_provider_connection_custody",
+      "0041_workspace_configuration_version",
+      "0042_native_provider_admission_binding",
+      "0043_task_checkout_issuance",
+      "0045_harness_bindings",
+      "0046_harness_control_plane",
+      "0047_antigravity_harness",
+    ]);
+    expect(legacyHistoryImportReceiptsMigration.statements[1]).toContain(
+      "FOREIGN KEY (session_id, user_id) REFERENCES sessions (id, user_id) ON DELETE RESTRICT",
+    );
+    expect(legacyHistoryImportReceiptsMigration.statements[2]).toContain(
+      "WHERE source_kind = 'durable_object_export'",
+    );
+    expect(legacyHistoryImportReceiptsMigration.statements[3]).toContain(
+      "WHERE source_kind = 'local_wrangler_sqlite'",
+    );
+    expect(workspaceConfigurationVersionMigration.statements).toEqual([
+      "ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS configuration_version INTEGER NOT NULL DEFAULT 1",
+      "ALTER TABLE workspaces ADD CONSTRAINT workspaces_configuration_version_positive_check CHECK (configuration_version > 0)",
+    ]);
+    expect(projectlessSessionRepositoryMigration.statements[0]).toContain(
+      "UPDATE sessions SET repository = NULL WHERE repository = 'New Project'",
+    );
+    const alreadyApplied = new PostgresMigrationRunner(
+      client,
+      new FakeLedger(new Set(ledger.recorded)),
+    );
+    expect(
+      await alreadyApplied.runPending([
+        projectlessSessionRepositoryMigration,
+        providerConnectionCustodyMigration,
+        workspaceConfigurationVersionMigration,
+        nativeProviderAdmissionBindingMigration,
+        taskCheckoutIssuanceMigration,
+        harnessBindingsMigration,
+        harnessControlPlaneMigration,
+        antigravityHarnessMigration,
+      ]),
+    ).toEqual({
+      applied: [],
+      skipped: [
+        "0034_projectless_session_repository",
+        "0037_provider_connection_custody",
+        "0041_workspace_configuration_version",
+        "0042_native_provider_admission_binding",
+        "0043_task_checkout_issuance",
+        "0045_harness_bindings",
+        "0046_harness_control_plane",
+        "0047_antigravity_harness",
+      ],
+    });
+
+    // The additive private column keeps historical rows unbound; migration must
+    // never choose today's credential or rewrite an existing admission payload.
+    const legacy = new PGlite();
+    try {
+      await legacy.exec("CREATE TABLE canonical_turn_admissions (turn_id TEXT PRIMARY KEY, request_fingerprint TEXT NOT NULL); INSERT INTO canonical_turn_admissions VALUES ('trn_legacy', 'original-fingerprint')");
+      for (const statement of nativeProviderAdmissionBindingMigration.statements) await legacy.exec(statement);
+      expect((await legacy.query("SELECT turn_id, request_fingerprint, native_provider_binding_json FROM canonical_turn_admissions")).rows)
+        .toEqual([{ turn_id: "trn_legacy", request_fingerprint: "original-fingerprint", native_provider_binding_json: null }]);
+      expect((await legacy.query("SELECT is_nullable, column_default FROM information_schema.columns WHERE table_name = 'canonical_turn_admissions' AND column_name = 'native_provider_binding_json'")).rows)
+        .toEqual([{ is_nullable: "YES", column_default: null }]);
+    } finally { await legacy.close(); }
+
   });
 
   it("adds migration context to statement failures", async () => {

@@ -1,4 +1,5 @@
-import type { Repository, WorkspaceSelection } from "../services/GitHubService";
+import type { Repository } from "../services/GitHubService";
+import type { WorkspaceSelection } from "../services/api/workspaceSelection";
 
 export function repositoryFromWorkspaceSelection(
   selection: Pick<WorkspaceSelection, "repository" | "selectedBranch"> &

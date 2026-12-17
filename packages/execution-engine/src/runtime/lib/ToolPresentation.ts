@@ -1,3 +1,5 @@
+import { McpTargetSchema } from "../tools/McpCallTool.js";
+import { presentRunExecutable } from "./RunExecutablePresentation.js";
 import {
   isCodingToolId,
   type CodingToolInputByName,
@@ -131,7 +133,27 @@ const TOOL_PRESENTERS: Record<
     presentApplyPatch(validateToolPresentationInput("apply_patch", input)),
   format_file: (input) =>
     presentFormatFile(validateToolPresentationInput("format_file", input)),
+  web_search: (input) => {
+    const { query } = validateToolPresentationInput("web_search", input);
+    return {
+      description: `Search the web for “${query}”`,
+      displayText: `Searching the web for “${query}”`,
+      summary: `Web search · ${query}`,
+    };
+  },
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
+  tool_discover: () => presentDefaultTool("tool_discover"),
+  mcp_call: (input) => {
+    // Historical activity needs only the target. Live execution separately
+    // requires the revision and exact approved arguments.
+    const { server, tool } = McpTargetSchema.parse(input);
+    const target = `${server} / ${tool}`;
+    return { description: `Call ${target}`, displayText: `Calling ${target}`, summary: `MCP · ${target}` };
+  },
+  run_executable: (input) =>
+    presentRunExecutable(
+      validateToolPresentationInput("run_executable", input),
+    ),
   git_stage: (input) =>
     presentGitStage(validateToolPresentationInput("git_stage", input)),
   git_commit: (input) =>

@@ -1,46 +1,23 @@
 @import "xterm/css/xterm.css";
 @import "tailwindcss";
+@import "@legioncode/client-ui/styles.css";
+@source "../../../packages/client-ui/src";
 
 /* Configuration for Tailwind v4 happens here */
 @theme {
-  --color-background: #000000;
-  --color-surface: #0c0c0e;
-  --color-surface-elevated: #171717;
-  --color-border: #1a1a1a;
-  --color-border-subtle: #262626;
-  --color-accent: #10b981;
-  --color-text-primary: #ffffff;
-  --color-text-secondary: #a1a1aa;
-  --color-text-tertiary: #71717a;
+  --color-background: var(--lc-color-background);
+  --color-surface: var(--lc-color-surface);
+  --color-surface-elevated: var(--lc-color-surface-elevated);
+  --color-border: var(--lc-color-border);
+  --color-border-subtle: var(--lc-color-border-subtle);
+  --color-accent: var(--lc-color-accent);
+  --color-text-primary: var(--lc-color-text-primary);
+  --color-text-secondary: var(--lc-color-text-secondary);
+  --color-text-tertiary: var(--lc-color-text-tertiary);
   --color-accent-purple: #8b5cf6;
   --color-accent-purple-hover: #7c3aed;
 
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
-}
-
-/* Reset and Global Styles */
-@layer base {
-  html {
-    font-size: 13px;
-  }
-
-  html,
-  body,
-  #root {
-    height: 100%;
-    margin: 0;
-    padding: 0;
-    background-color: #000000;
-    color: #fafafa;
-    overflow: hidden; /* Necessary for a desktop-app feel */
-  }
-
-  /* Fix the Vite "Center" bug */
-  body {
-    display: block;
-    min-width: 0;
-    min-height: 0;
-  }
 }
 
 /* Custom scrollbars for the dark theme */
@@ -103,37 +80,6 @@
   }
   100% {
     background-position: 200% 0;
-  }
-}
-
-@keyframes turn-lifecycle-shimmer {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
-  }
-}
-
-.turn-lifecycle-shimmer {
-  display: inline-block;
-  background-image: linear-gradient(
-    90deg,
-    rgba(113, 113, 122, 0.9) 28%,
-    rgba(244, 244, 245, 0.98) 50%,
-    rgba(113, 113, 122, 0.9) 72%
-  );
-  background-size: 320% 100%;
-  background-clip: text;
-  color: transparent;
-  animation: turn-lifecycle-shimmer 3.6s linear infinite;
-  will-change: background-position;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .turn-lifecycle-shimmer {
-    animation: none;
-    color: rgb(161 161 170);
   }
 }
 
@@ -200,66 +146,23 @@
     @apply hover:bg-surface/50 hover:border-border/50;
   }
 
-  .ui-overlay {
-    @apply bg-black/78 backdrop-blur-sm;
-  }
 
   .ui-center-surface {
     @apply bg-black text-zinc-100;
   }
 
-  .ui-sidebar-surface {
-    @apply border-[#1a1a1a] bg-[#0c0c0e] text-zinc-100;
-  }
 
-  .ui-surface-modal {
-    @apply rounded-2xl border border-zinc-800 bg-[#151516]/98 text-zinc-100 shadow-[0_28px_90px_rgba(0,0,0,0.62)];
-  }
 
-  .ui-surface-popover {
-    @apply rounded-xl border border-zinc-800 bg-[#111112]/98 text-zinc-100 shadow-[0_12px_30px_rgba(0,0,0,0.42)] backdrop-blur-md;
-  }
 
   .ui-popover-label {
     @apply px-3 py-2 text-sm font-medium text-zinc-500;
   }
 
-  .ui-popover-item {
-    @apply flex min-h-10 w-full items-center rounded-md px-3 py-2 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800/70;
-  }
 
-  .ui-surface-section {
-    @apply rounded-xl border border-zinc-800 bg-zinc-900/35;
-  }
 
-  .ui-control-surface {
-    @apply rounded-xl border border-zinc-800 bg-[#171717];
-  }
 
-  .composer-surface {
-    background: #171717;
-    border-color: rgb(63 63 70 / 0.9);
-    border-radius: 1rem;
-    box-shadow:
-      0 1px 0 rgb(255 255 255 / 0.025) inset,
-      0 16px 40px rgb(0 0 0 / 0.16);
-  }
 
-  .composer-surface-focused {
-    border-color: rgb(228 228 231 / 0.72);
-    box-shadow:
-      0 1px 0 rgb(255 255 255 / 0.04) inset,
-      0 0 0 1px rgb(255 255 255 / 0.06),
-      0 18px 50px rgb(0 0 0 / 0.24);
-  }
 
-  .ui-input {
-    @apply rounded-lg border border-zinc-700 bg-zinc-900/80 text-zinc-100 placeholder-zinc-500 focus:border-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-400;
-  }
-
-  .ui-muted-divider {
-    @apply border-zinc-800/80;
-  }
 
   /* Animation utilities */
   .animate-pulse-slow {
@@ -305,7 +208,7 @@
 
   /* Focus ring */
   .focus-ring {
-    @apply focus:outline-none focus:ring-2 focus:ring-emerald-500/50 focus:ring-offset-2 focus:ring-offset-black;
+    @apply focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black;
   }
 
   /* Hover lift effect */

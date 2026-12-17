@@ -1,6 +1,7 @@
 export const PACKAGE_DEPENDENCY_POLICY = {
   "@repo/artifact-store": ["@repo/platform-protocol"],
-  "@repo/event-store": ["@repo/platform-protocol"],
+  "@repo/chat-media": ["@repo/shared-types"],
+  "@repo/event-store": ["@repo/platform-protocol", "@repo/worker-protocol"],
   "@repo/git-service": ["@repo/platform-protocol"],
   "@repo/hook-protocol": ["@repo/platform-protocol"],
   "@repo/permission-policy": ["@repo/platform-protocol"],
@@ -10,7 +11,7 @@ export const PACKAGE_DEPENDENCY_POLICY = {
     "@repo/shared-types",
     "@repo/workspace-core",
   ],
-  "@repo/platform-client-sdk": [
+  "@legioncode/sdk": [
     "@repo/hook-protocol",
     "@repo/platform-protocol",
     "@repo/provider-core",
@@ -19,8 +20,10 @@ export const PACKAGE_DEPENDENCY_POLICY = {
   "@repo/platform-protocol": [],
   "@repo/runtime-kernel": [
     "@repo/event-store",
+    "@repo/hook-protocol",
     "@repo/platform-protocol",
     "@repo/workspace-core",
+    "@repo/worker-protocol",
   ],
   "@repo/worker-protocol": ["@repo/artifact-store", "@repo/platform-protocol"],
   "@repo/workspace-core": ["@repo/platform-protocol"],
@@ -28,6 +31,7 @@ export const PACKAGE_DEPENDENCY_POLICY = {
 
 export const APP_IMPORT_POLICY = {
   "@legioncode/brain": [
+    "@repo/chat-media",
     "@repo/hook-protocol",
     "@repo/observability",
     "@repo/persistence",
@@ -44,9 +48,23 @@ export const APP_IMPORT_POLICY = {
   ],
   "@legioncode/web": [
     "@repo/observability",
-    "@repo/platform-client-sdk",
+    "@legioncode/sdk",
     "@repo/shared-types",
   ],
+};
+
+// Server admission bridges share one Node-free private contract. This permits
+// neither worker-protocol barrels nor worker implementation imports in Brain.
+export const APP_PRIVATE_IMPORT_POLICY = {
+  "@legioncode/brain": {
+    "@repo/worker-protocol/private/execution-domain": [
+      "apps/brain/src/services/secure-execution/SecureExecutionSessionClient.ts",
+      "apps/brain/src/runtime/task-workspaces/TaskCheckoutIssuer.ts",
+      "apps/brain/src/runtime/RuntimeExecutionResources.ts",
+      "apps/brain/src/runtime/CloudDelegatedRunPreparation.ts",
+      "apps/brain/src/integration/app-server/OwnedCheckoutExecution.ts",
+    ],
+  },
 };
 
 export const CANONICAL_AUTHORITIES = [
@@ -246,7 +264,6 @@ export const HARNESS_PRODUCT_PATH_GUARDS = {
     forbiddenImportPattern:
       /\b(?:isRunEventActivityOpen|isApprovalRequiredRunStatus|isTerminalRunStatus|normalizeRunStatus)\b/,
     allowedFiles: [
-      "apps/web/src/hooks/useRunSummary.ts",
       "apps/web/src/lib/run-status.ts",
       "apps/web/src/services/activity/RunEventActivitySnapshot.ts",
       "apps/web/src/components/chat/chat-interface/useActivityPresentation.ts",

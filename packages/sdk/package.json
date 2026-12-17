@@ -1,0 +1,50 @@
+{
+  "name": "@legioncode/sdk",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./platform/client": "./src/platform/client.ts",
+    "./platform/app-server-client": "./src/platform/app-server-client.ts",
+    "./platform/repository-read-cache": "./src/platform/repository-read-cache.ts",
+    "./platform/app-server-http-transport": "./src/platform/app-server-http-transport.ts",
+    "./platform/errors": "./src/platform/errors.ts",
+    "./platform/http-transport": "./src/platform/http-transport.ts",
+    "./platform/hook-audit-projection": "./src/platform/hook-audit-projection.ts",
+    "./platform/lifecycle-continuation": "./src/platform/lifecycle-continuation.ts",
+    "./platform/lifecycle-ordering": "./src/platform/lifecycle-ordering.ts",
+    "./platform/lifecycle-types": "./src/platform/lifecycle-types.ts",
+    "./platform/conversation-input-types": "./src/platform/conversation-input-types.ts",
+    "./platform/types": "./src/platform/types.ts",
+    "./navigation/thread-sidebar-projection": "./src/navigation/thread-sidebar-projection.ts",
+    "./providers/client": "./src/providers/client.ts",
+    "./providers/app-server-transport": "./src/providers/app-server-transport.ts",
+    "./providers/cloud-transport": "./src/providers/cloud-transport.ts",
+    "./providers/types": "./src/providers/types.ts",
+    "./providers/errors": "./src/providers/errors.ts",
+    "./providers/state-machine": "./src/providers/state-machine.ts"
+  },
+  "scripts": {
+    "build": "tsc",
+    "lint": "eslint .",
+    "check-types": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@legioncode/app-server": "workspace:*",
+    "@repo/hook-protocol": "workspace:*",
+    "@repo/platform-protocol": "workspace:*",
+    "@repo/provider-core": "workspace:*",
+    "@repo/shared-types": "workspace:*",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@repo/contract-conformance": "workspace:*",
+    "@repo/typescript-config": "workspace:*",
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0"
+  }
+}

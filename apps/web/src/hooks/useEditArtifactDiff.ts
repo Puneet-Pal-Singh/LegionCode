@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ReviewPatchCache } from "@legioncode/client-ui";
 import type { DiffContent, EditArtifactIdentity } from "@repo/shared-types";
-import { getEditArtifactDiff } from "../lib/edit-artifacts-client.js";
+import { getEditArtifactDiff } from "../services/api/artifactReads.js";
 
 export interface UseEditArtifactDiffResult {
   diff: DiffContent | null;
@@ -16,34 +17,44 @@ export function useEditArtifactDiff(
   const [diff, setDiff] = useState<DiffContent | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const cacheRef = useRef<Record<string, DiffContent>>({});
-  const latestRequestIdRef = useRef(0);
+  const [cache] = useState(() => new ReviewPatchCache<DiffContent>());
+  const pending = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    cacheRef.current = {};
-    latestRequestIdRef.current += 1;
     setDiff(null);
     setLoading(false);
     setError(null);
-  }, [artifactId, identity]);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+      cache.clear();
+    };
+  }, [artifactId, identity, cache]);
 
   const fetchDiff = useCallback(
     async (path: string): Promise<void> => {
+      // Even a cache hit supersedes a slower read for the previous file.
+      pending.current?.abort();
+      pending.current = null;
       if (!artifactId || !identity) {
-        latestRequestIdRef.current += 1;
+        setDiff(null);
+        setLoading(false);
         setError("No edit artifact selected");
         return;
       }
 
-      const cacheKey = `${artifactId}:${path}`;
-      const cachedDiff = cacheRef.current[cacheKey];
+      const cacheKey = JSON.stringify([identity.workspaceId, identity.threadId, identity.turnId,
+        identity.runAttemptId, artifactId, path]);
+      const cachedDiff = cache.get(cacheKey);
       if (cachedDiff) {
         setDiff(cachedDiff);
+        setLoading(false);
         setError(null);
         return;
       }
 
-      const requestId = ++latestRequestIdRef.current;
+      const controller = new AbortController();
+      pending.current = controller;
       setDiff(null);
       setLoading(true);
       setError(null);
@@ -53,26 +64,27 @@ export function useEditArtifactDiff(
           artifactId,
           path,
           identity,
-        });
-        if (requestId !== latestRequestIdRef.current) {
+        }, controller.signal);
+        if (controller.signal.aborted) {
           return;
         }
-        cacheRef.current[cacheKey] = response.diff;
+        cache.set(cacheKey, response.diff, [response.diff]);
         setDiff(response.diff);
       } catch (err) {
-        if (requestId !== latestRequestIdRef.current) {
+        if (controller.signal.aborted) {
           return;
         }
         const message = err instanceof Error ? err.message : "Unknown error";
         setError(message);
         setDiff(null);
       } finally {
-        if (requestId === latestRequestIdRef.current) {
+        if (pending.current === controller) {
+          pending.current = null;
           setLoading(false);
         }
       }
     },
-    [artifactId, identity],
+    [artifactId, identity, cache],
   );
 
   return { diff, loading, error, fetch: fetchDiff };

@@ -16,7 +16,7 @@ export function buildPlanModeResponse(artifact: RunPlanArtifact): string {
   );
 
   return [
-    "Plan mode prepared a safe execution outline. No files, commands, or mutating tools were run.",
+    "Plan mode prepared a safe execution outline. No files were changed or commands run.",
     "",
     `Plan summary: ${artifact.summary}`,
     `Estimated steps: ${artifact.estimatedSteps}`,

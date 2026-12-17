@@ -259,7 +259,7 @@ export class ExecutionService {
   ): Promise<GitHubAuthState | null> {
     try {
       const session = await getUserSessionByUserId(this.env, userId);
-      if (!session) {
+      if (!session?.encryptedToken) {
         console.log(
           formatDiagnosticLogLine("execution/github-auth", "session-missing", {
             runId: this.runId,
@@ -637,17 +637,6 @@ export class ExecutionService {
             : "Failed to create pull request.",
       };
     }
-  }
-
-  async getArtifact(key: string): Promise<string> {
-    const res = await fetchWithTimeout(
-      this.env.SECURE_API,
-      `http://internal/artifact?key=${encodeURIComponent(key)}`,
-      undefined,
-      DEFAULT_EXECUTION_TIMEOUT_MS,
-    );
-    if (!res.ok) return "[Error: Artifact not found]";
-    return await res.text();
   }
 
   private async getExecutionSession(

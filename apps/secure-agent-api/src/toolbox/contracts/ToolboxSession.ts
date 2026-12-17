@@ -14,6 +14,7 @@ export interface ToolboxSessionRequest {
   env?: Record<string, string | undefined>;
   cwd?: string;
   timeoutMs?: number;
+  borrowedLease?: boolean;
 }
 
 export interface ToolboxSessionHandle {
@@ -49,13 +50,15 @@ export interface ToolboxCommandResult {
 }
 
 export interface ToolboxCommandExecutionOptions {
+  timeoutMs?: number;
   cwd?: string;
   env?: Record<string, string | undefined>;
+  borrowedLease?: boolean;
 }
 
 export interface ToolboxCommandExecutor {
   execute(
-    command: string,
+    argv: string[],
     options?: ToolboxCommandExecutionOptions,
   ): Promise<ToolboxCommandResult>;
 }

@@ -19,6 +19,7 @@ import type {
   WorkspaceRepository,
   LifecycleEventStore,
   TaskWorkspaceRepository,
+  SessionReadReceiptRepository,
   ThreadInputRepository,
 } from "@repo/persistence";
 import type { HookDefinitionRepository } from "../services/hooks/HookDefinitionRepository";
@@ -28,6 +29,8 @@ export interface HyperdriveBinding {
 }
 
 export interface Env {
+  /** Trusted placement identity; never supplied by a chat or harness capture. */
+  APP_SERVER_ENVIRONMENT_ID?: string;
   // Existing bindings
   AI: Ai;
   SECURE_API: Fetcher;
@@ -43,6 +46,7 @@ export interface Env {
   AUTH_IDENTITY_REPOSITORY?: IdentitySessionRepository;
   AUTH_WORKSPACE_REPOSITORY?: WorkspaceRepository;
   AUTH_TRANSCRIPT_REPOSITORY?: TranscriptRepository;
+  AUTH_SESSION_READ_RECEIPT_REPOSITORY?: SessionReadReceiptRepository;
   AUTH_THREAD_TITLE_REPOSITORY?: ThreadTitleRepository;
   AUTH_RUN_REPOSITORY?: RunRepository;
   AUTH_TURN_ADMISSION_REPOSITORY?: TurnAdmissionRepository;
@@ -76,10 +80,17 @@ export interface Env {
   MAX_SESSION_BUDGET?: string;
 
   // ✅ GitHub OAuth & Session Management
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_REDIRECT_URI?: string;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   GITHUB_REDIRECT_URI: string;
   GITHUB_TOKEN_ENCRYPTION_KEY: string;
+  DESKTOP_GITHUB_PUBLICATION_APP_ID?: string;
+  DESKTOP_GITHUB_PUBLICATION_APP_PRIVATE_KEY?: string;
+  DESKTOP_GITHUB_PUBLICATION_CUSTODY_KEY?: string;
+  DESKTOP_GITHUB_PUBLICATION_CUSTODY?: DurableObjectNamespace;
   BYOK_CREDENTIAL_ENCRYPTION_KEY?: string;
   BYOK_CREDENTIAL_ENCRYPTION_KEY_VERSION?: string;
   BYOK_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS?: string;
@@ -91,6 +102,8 @@ export interface Env {
   BYOK_VALIDATE_RATE_LIMIT_MAX?: string;
   BYOK_VALIDATE_RATE_LIMIT_WINDOW_SECONDS?: string;
   SESSION_SECRET: string;
+  DESKTOP_APP_ORIGIN?: string;
+  AGENTS_ORIGIN?: string;
   FRONTEND_URL: string;
   PRIVATE_ALPHA_ACCESS_MODE?: "open" | "allowlist";
   PRIVATE_ALPHA_GITHUB_LOGINS?: string;

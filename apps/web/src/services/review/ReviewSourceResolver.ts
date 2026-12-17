@@ -1,3 +1,4 @@
+import type { ReviewScope } from "@legioncode/client-ui";
 import type {
   DiffContent,
   EditArtifactIdentity,
@@ -12,27 +13,6 @@ export interface CanonicalTurnReviewSource {
   readonly error: string | null;
 }
 
-export type ReviewSourceKind = "live_git" | "prompt_artifact" | "turn_diff";
-export type ReviewScope = "git-changes" | "prompt-artifact" | "turn-diff";
-
-export const REVIEW_SOURCE_LABELS: Record<
-  ReviewSourceKind,
-  { scope: string; badge: string }
-> = {
-  live_git: {
-    scope: "Git changes",
-    badge: "Git changes",
-  },
-  prompt_artifact: {
-    scope: "Last turn changes",
-    badge: "Last turn",
-  },
-  turn_diff: {
-    scope: "Last turn changes",
-    badge: "Last turn",
-  },
-};
-
 export type ReviewSourceSelection =
   | {
       kind: "live_git";
@@ -45,6 +25,10 @@ export type ReviewSourceSelection =
       assistantMessageId?: string;
       identity?: EditArtifactIdentity;
       /** Tracks whether a saved edit was explicitly requested or opened from chat. */
+      reason: "explicit" | "chat_artifact";
+    }
+  | {
+      kind: "unavailable_saved_artifact";
       reason: "explicit" | "chat_artifact";
     }
   | {
@@ -65,6 +49,7 @@ interface ResolveReviewSourceInput {
   liveGitFiles: FileStatus[];
   latestArtifactSource: PromptArtifactReviewSource | null;
   canonicalTurnReview?: CanonicalTurnReviewSource | null;
+  savedArtifactLookup?: "pending" | "available" | "unavailable";
 }
 
 export function resolveReviewSource(
@@ -87,6 +72,9 @@ export function resolveReviewSource(
   }
 
   if (input.openedArtifact) {
+    if (input.savedArtifactLookup === "unavailable") {
+      return { kind: "unavailable_saved_artifact", reason: "chat_artifact" };
+    }
     return {
       kind: "prompt_artifact",
       artifactId: input.openedArtifact.artifactId,
@@ -106,6 +94,9 @@ export function resolveReviewSource(
 function resolveExplicitSavedEdit(
   input: ResolveReviewSourceInput,
 ): ReviewSourceSelection {
+  if (input.savedArtifactLookup === "unavailable") {
+    return { kind: "unavailable_saved_artifact", reason: "explicit" };
+  }
   if (input.openedArtifact) {
     return {
       kind: "prompt_artifact",
@@ -120,7 +111,7 @@ function resolveExplicitSavedEdit(
     return toSavedEditSelection(input.latestArtifactSource, "explicit");
   }
 
-  return { kind: "live_git", reason: "empty" };
+  return { kind: "unavailable_saved_artifact", reason: "explicit" };
 }
 
 function toSavedEditSelection(

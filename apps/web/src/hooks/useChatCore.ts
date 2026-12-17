@@ -1,10 +1,16 @@
-import { useChat as useVercelChat, type Message } from "@ai-sdk/react";
+import type { Message } from "@ai-sdk/react";
 import {
-  RunAttemptIdSchema,
-  RunIdSchema,
-  ThreadIdSchema,
   TurnIdSchema,
-} from "@repo/platform-client-sdk";
+  dispatchHostedConversationSubmission,
+  submitConversationMessage,
+  watchPendingSubmission,
+  interruptAndAwaitTerminal,
+  sameConversationScope,
+  type SubmissionAttempt,
+  type SubmissionOutcome,
+  type PlatformHttpTransportOptions,
+} from "@legioncode/sdk";
+import type { HostedSessionWorkspaceContext } from "@legioncode/sdk";
 import {
   DEFAULT_RUN_MODE,
   RunModeSchema,
@@ -13,6 +19,7 @@ import {
 } from "@repo/shared-types";
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -20,15 +27,13 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from "react";
-import { chatStreamPath } from "../lib/platform-endpoints.js";
 import { logClientEvent, logClientWarning } from "../lib/client-logger.js";
 import { dispatchRunSummaryRefresh } from "../lib/run-summary-events.js";
 import { useProviderStore } from "./useProviderStore.js";
+import { SessionSubmissionContext } from "./chat/SessionSubmissionContext";
 import type { ChatDebugEvent } from "../types/chat-debug.js";
 import {
   normalizeChatErrorMessage,
-  pickDebugHeaders,
-  shouldLogStreamError,
 } from "../lib/chat-errors";
 import {
   requireResolvedProviderConfig,
@@ -40,12 +45,15 @@ import {
   type ChatRequestBody,
 } from "../lib/chat-request";
 import { resolveReasoningEffortForRequest } from "../lib/model-reasoning-preferences";
-import { loadRepositoryContextFields } from "../lib/chat-repository-context";
+import { loadSessionBranchPreference } from "../lib/session-branch-preference";
 import {
-  toImageParts,
+  beginReplyTiming,
+  buildChatAppendMessage,
   toRedactedImageMetadata,
   type ChatImageAttachment,
-} from "../components/chat/chatImageAttachments";
+  type ChatUserContent,
+  type ChatAppendMessage,
+} from "@legioncode/client-ui";
 import { createRunId } from "../lib/run-id";
 import {
   bootstrapConversationScope,
@@ -54,23 +62,15 @@ import {
   isTurnScopeRecoveryError,
   publishConversationScopeReady,
   resumeConversationScope,
-  ConversationScopeHttpError,
-  type ConversationScope,
 } from "./conversationScope";
-import { createLifecycleClient } from "../services/api/lifecycleClient";
-import { hasCanonicalLifecycleEvidence } from "./chat/resolveChatTransportFailure";
+import { ConversationScopeHttpError, type ConversationScope } from "@legioncode/sdk";
+import { createWebPlatformClient } from "../services/api/platformClient";
 import { useConversationInputCommands } from "./chat/useConversationInputCommands";
 import {
-  acquireSubmissionAttempt,
-  finishSubmissionAttempt,
-  retainSubmissionReservation,
-  type SubmissionAttempt,
-  type SubmissionOutcome,
-} from "./chat/submissionAttemptRegistry";
-import {
-  createSubmissionObservedFetch,
-  findAttemptForObservedResponse,
-} from "./chat/submissionTransport";
+  CONVERSATION_RECOVERY_REASON,
+  guardHostedConversationSubmission,
+  useConversationMutationAvailability,
+} from "./chat/useConversationMutationAvailability";
 import {
   useActiveTurnProjection,
   deriveCanonicalRunLoading,
@@ -78,30 +78,14 @@ import {
   type ActiveTurnProjection,
 } from "./useActiveTurnProjection.js";
 
-export type ChatUserContent =
-  | string
-  | Array<
-      | { type: "text"; text: string }
-      | {
-          type: "image";
-          image: string;
-          mimeType: string;
-          name: string;
-        }
-    >;
-
-export interface ChatAppendMessage {
-  id?: string;
-  role: "user";
-  content: ChatUserContent;
-  imageMetadata?: ReturnType<typeof toRedactedImageMetadata>;
-}
+export { buildChatAppendMessage, type ChatUserContent, type ChatAppendMessage } from "@legioncode/client-ui";
 
 interface ChatSubmitAttachments {
   imageAttachments?: ChatImageAttachment[];
 }
 
 interface UseChatCoreResult {
+  prepareHostedMutation: NonNullable<PlatformHttpTransportOptions["prepareRequest"]>;
   optimisticUserMessageId: string | null;
   input: string;
   handleInputChange: (e: ChangeEvent<HTMLTextAreaElement>) => void;
@@ -127,7 +111,7 @@ interface UseChatCoreResult {
   resumeInterruptedTurn: (expectedTerminalSequence: number) => Promise<boolean>;
   applyStartedQueueReceipt: (
     receipt: Extract<
-      import("@repo/platform-client-sdk").ThreadInputReceipt,
+      import("@legioncode/sdk").ThreadInputReceipt,
       { status: "started" }
     >,
     expectedScope: ConversationScope,
@@ -140,12 +124,7 @@ interface UseChatCoreResult {
   reviseTurn: (turnId: string, content: string) => Promise<boolean>;
 }
 
-/**
- * useChatCore
- * Minimal wrapper around Vercel AI SDK with UUID runId generation
- * Single Responsibility: Manage Vercel AI SDK integration and run lifecycle
- * Now includes provider/model selection from session state (reactive)
- */
+/** Own the visible draft and bind submissions to the saved session and run. */
 export function useChatCore(
   sessionId: string,
   externalRunId?: string,
@@ -153,7 +132,12 @@ export function useChatCore(
   productMode?: ProductMode,
   onServerProjectionAvailable?: () => void,
   onRunIdChange?: (runId: string) => void,
+  workspaceContext?: HostedSessionWorkspaceContext | null,
 ): UseChatCoreResult {
+  const isWorkspaceExecutionAllowed = Boolean(
+    workspaceContext?.sessionId === sessionId &&
+    workspaceContext.workspaceStatus !== "archived",
+  );
   const [internalRunId, setInternalRunId] = useState<string>(() =>
     createRunId(),
   );
@@ -179,15 +163,17 @@ export function useChatCore(
   const stopRequestedRef = useRef(false);
   const activeSubmissionAttemptRef = useRef<SubmissionAttempt | null>(null);
   const retainedSubmissionScopeRef = useRef<ConversationScope | null>(null);
+  const mountGenerationRef = useRef(0);
+  const canFinishSubmission = useContext(SessionSubmissionContext);
+  const canDetach = useRef<(() => boolean) | null>(null);
+  useEffect(() => () => {
+    mountGenerationRef.current += 1;
+    if (!canDetach.current?.()) activeSubmissionAttemptRef.current?.transportAbortController?.abort();
+  }, []);
   const activeComposerSubmissionRef = useRef<string | null>(null);
   const latestComposerInputRef = useRef("");
   const composerInputVersionRef = useRef(0);
-  const lastLoggedStreamErrorRef = useRef<{
-    message: string;
-    timestamp: number;
-  } | null>(null);
   const runId = externalRunId || internalRunId;
-  const apiPath = chatStreamPath();
   const [conversationScope, setConversationScope] =
     useState<ConversationScope | null>(null);
   const clearNonCanonicalError = useCallback(() => setError(null), []);
@@ -250,7 +236,6 @@ export function useChatCore(
     setIsStopping(false);
     setOptimisticUserMessageId(null);
     setDebugEvents([]);
-    lastLoggedStreamErrorRef.current = null;
   }, [runScopeKey]);
 
   const refreshConversationScope = useCallback(
@@ -356,8 +341,19 @@ export function useChatCore(
       return;
     }
     const controller = new AbortController();
-    void refreshConversationScope(false, controller.signal);
-    return () => controller.abort();
+    // Transcript hydration runs independently. A remount during admission
+    // must read the new scope once it exists, not resume the previous turn.
+    const resume = () => {
+      if (!controller.signal.aborted) void refreshConversationScope(false, controller.signal);
+    };
+    const unsubscribe = activeSubmissionAttemptRef.current
+      ? undefined
+      : watchPendingSubmission(sessionId, resume);
+    if (!unsubscribe) resume();
+    return () => {
+      controller.abort();
+      unsubscribe?.();
+    };
   }, [externalRunId, refreshConversationScope, runScopeKey, sessionId]);
 
   const retryScopeRead = useCallback(
@@ -381,9 +377,6 @@ export function useChatCore(
     [],
   );
 
-  // Vercel owns the stream instance. Its identity must include every
-  // transcript boundary, never only the run attempt.
-  const instanceKey = runScopeKey;
   const {
     status,
     credentials,
@@ -392,6 +385,7 @@ export function useChatCore(
     selectedModelId,
     providerModels,
     manageProviderModels,
+    prepareForChat,
     resolveForChat,
   } = useProviderStore(runId, sessionId);
   const selectedModel =
@@ -404,157 +398,21 @@ export function useChatCore(
         ))
       : undefined;
   const selectedModelEfforts = selectedModel?.capabilities?.reasoningEfforts;
-  const authenticatedChatFetch = useMemo(
-    () => createSubmissionObservedFetch(fetchWithSessionAuth),
-    [],
-  );
   const hasConnectedCredential = credentials.length > 0;
   const isModelConfigReady = status === "ready" && hasConnectedCredential;
-  const lifecycleClient = useMemo(() => createLifecycleClient(), []);
-
-  const {
-    input,
-    handleInputChange: updateInput,
-    isLoading: isTransportLoading,
-    stop: stopStream,
-    append,
-  } = useVercelChat({
-    api: apiPath,
-    streamProtocol: "text",
-    body: {
-      sessionId,
-      runId,
-      mode,
-      productMode,
-      ...(activeConversationScope
-        ? {
-            identity: {
-              workspaceId: activeConversationScope.workspaceId,
-              threadId: activeConversationScope.threadId,
-              turnId: activeConversationScope.turnId,
-              runAttemptId: activeConversationScope.runAttemptId,
-              ...(activeConversationScope.revisionOfTurnId
-                ? { revisionOfTurnId: activeConversationScope.revisionOfTurnId }
-                : {}),
-            },
-          }
-        : {}),
-    },
-    initialMessages: [],
-    id: instanceKey,
-    onResponse: (response: Response) => {
-      const responseAttempt = findAttemptForObservedResponse(response);
-      if (
-        !responseAttempt ||
-        responseAttempt !== activeSubmissionAttemptRef.current ||
-        responseAttempt.runScopeGeneration !== renderedScopeGeneration ||
-        !isActiveRunInvocation(runScopeKey, renderedScopeGeneration)
-      ) {
-        return;
-      }
-      const currentScope = activeConversationScopeRef.current;
-      const responseTurnId = response.headers.get("X-Turn-Id")?.trim() ?? null;
-      if (responseTurnId && responseTurnId !== currentScope?.turnId) {
-        logClientWarning("chat/stream", "scope-mismatch", {
-          runId,
-          sessionId,
-          expectedTurnId: currentScope?.turnId ?? null,
-          responseTurnId,
-        });
-        return;
-      }
-      dispatchRunSummaryRefresh(runId);
-      onServerProjectionAvailable?.();
-      logClientEvent("chat/stream", "response", {
-        runId,
-        sessionId,
-        turnId: currentScope?.turnId ?? null,
-        status: response.status,
-      });
-      pushDebugEvent({
-        phase: "response",
-        summary: `HTTP ${response.status} ${response.statusText}`,
-        payload: {
-          status: response.status,
-          statusText: response.statusText,
-          headers: pickDebugHeaders(response.headers),
-        },
-      });
-    },
-    onFinish: (message, details) => {
-      const attempt = activeSubmissionAttemptRef.current;
-      if (
-        !attempt ||
-        attempt.runScopeGeneration !== renderedScopeGeneration ||
-        !isActiveRunInvocation(runScopeKey, renderedScopeGeneration)
-      ) {
-        return;
-      }
-      dispatchRunSummaryRefresh(runId);
-      onServerProjectionAvailable?.();
-      logClientEvent("chat/stream", "finished", {
-        runId,
-        sessionId,
-        responseLength: message.content.length,
-      });
-      pushDebugEvent({
-        phase: "finish",
-        summary: "Stream finished",
-        payload: {
-          assistantMessage: message.content,
-          finishDetails: details,
-        },
-      });
-    },
-    onError: (error: Error) => {
-      const attempt = activeSubmissionAttemptRef.current;
-      if (
-        !attempt ||
-        attempt.runScopeGeneration !== renderedScopeGeneration ||
-        !isActiveRunInvocation(runScopeKey, renderedScopeGeneration)
-      ) {
-        return;
-      }
-      dispatchRunSummaryRefresh(runId);
-      const message = normalizeChatErrorMessage(error);
-      // The append promise verifies canonical replay before deciding whether
-      // this transport failure is also a product failure.
-      logClientWarning("chat/stream", "failed", {
-        runId,
-        sessionId,
-        error: message,
-      });
-      pushDebugEvent({
-        phase: "error",
-        summary: message,
-        payload: {
-          rawError: error.message,
-          normalizedError: message,
-        },
-      });
-      if (shouldLogStreamError(lastLoggedStreamErrorRef.current, message)) {
-        console.error("🧬 [LegionCode] Chat Stream Error:", message);
-        lastLoggedStreamErrorRef.current = {
-          message,
-          timestamp: Date.now(),
-        };
-      }
-    },
-    credentials: "include",
-    fetch: authenticatedChatFetch,
-  });
+  const [input, setInput] = useState("");
+  const abortSubmissionTransport = useCallback(() => {
+    activeSubmissionAttemptRef.current?.transportAbortController?.abort();
+  }, []);
 
   const handleInputChange = useCallback(
     (event: ChangeEvent<HTMLTextAreaElement>) => {
       composerInputVersionRef.current += 1;
-      updateInput(event);
+      latestComposerInputRef.current = event.target.value;
+      setInput(event.target.value);
     },
-    [updateInput],
+    [],
   );
-
-  useEffect(() => {
-    latestComposerInputRef.current = input;
-  }, [input]);
 
   const activeTurnProjection = useActiveTurnProjection({
     turnId: resolveActiveProjectionTurnId({
@@ -564,19 +422,37 @@ export function useChatCore(
       serverTurnId: activeConversationScope ? serverTurnId : null,
       isSubmitting,
     }),
-    transportLoading: isTransportLoading || isSubmitting,
+    transportLoading: isSubmitting,
   });
+  const { isMutationAllowed, requiresRecoveryReview, prepareMutationRequest } = useConversationMutationAvailability(sessionId, runId, activeConversationScope, activeTurnProjection);
+  const prepareHostedMutation = useCallback<NonNullable<PlatformHttpTransportOptions["prepareRequest"]>>(
+    (envelope) => prepareMutationRequest(envelope, () => activeConversationScopeRef.current), [prepareMutationRequest]);
+  const lifecycleClient = useMemo(() => createWebPlatformClient({ prepareRequest: prepareHostedMutation }), [prepareHostedMutation]);
   const isAwaitingTurnAdmission =
     isSubmitting && pendingUserMessage?.scopeKey === runScopeKey;
   const canonicalRunLoading =
     isAwaitingTurnAdmission ||
     deriveCanonicalRunLoading(
       activeTurnProjection,
-      isTransportLoading || isSubmitting || isStopping,
+      isSubmitting || isStopping,
     );
 
+  // Resolve the selected model once while drafting. Send joins the
+  // same selection's request or retries a failed lookup through the store.
+  const hasDraft = input.length > 0 && !canonicalRunLoading &&
+    isWorkspaceExecutionAllowed && isModelConfigReady &&
+    Boolean(selectedProviderId && selectedModelId);
+  useEffect(() => {
+    if (!hasDraft || !prepareForChat) return;
+    void prepareForChat().catch(() => {
+      logClientWarning("chat/prepare", "provider-resolution-unavailable", {});
+    });
+  }, [hasDraft, prepareForChat, selectedProviderId, selectedModelId, selectedCredentialId]);
+
   const projectionRefreshTurnRef = useRef<string | null>(null);
-  const startedProjectionTurnId = activeTurnProjection.projection?.startedAt
+  // Terminal status already refreshes the session. Reopening a settled chat
+  // must not also request the entire sidebar for the old start event.
+  const startedProjectionTurnId = !activeTurnProjection.isTerminal && activeTurnProjection.projection?.startedAt
     ? activeTurnProjection.turnId
     : null;
   useEffect(() => {
@@ -601,10 +477,9 @@ export function useChatCore(
     if (!activeTurnProjection.isTerminal) {
       return;
     }
-    // Canonical terminal settlement owns the loading state. Do not stop the
-    // text transport here: the terminal event can arrive before its final
-    // transcript frame, and cancelling it races away the user/final messages.
-    // Terminal replay hydration reconciles the canonical transcript.
+    // Canonical terminal settlement owns loading. Keep the App Server request
+    // alive so its actual ACK or transport failure is still classified; terminal
+    // replay hydration reconciles the canonical transcript.
     setIsSubmitting(false);
     setIsStopping(false);
   }, [activeTurnProjection.isTerminal, activeTurnProjection.turnId]);
@@ -644,6 +519,8 @@ export function useChatCore(
       config: ResolvedProviderConfig,
       clientMessageId: string,
       identity: ConversationScope,
+      repositoryFields: Pick<ChatRequestBody, "repositoryOwner" | "repositoryName" | "repositoryBranch" | "repositoryBaseUrl">,
+      harnessId: ReturnType<typeof resolveRuntimeHarnessId>,
     ): ChatRequestBody =>
       parseChatRequestBody({
         sessionId: identity.sessionId,
@@ -651,7 +528,7 @@ export function useChatCore(
         clientMessageId,
         mode,
         productMode,
-        harnessId: resolveRuntimeHarnessId(sessionId),
+        harnessId,
         providerId: config.providerId,
         modelId: config.modelId,
         ...(resolveReasoningEffortForRequest(
@@ -676,9 +553,9 @@ export function useChatCore(
             ? { revisionOfTurnId: identity.revisionOfTurnId }
             : {}),
         },
-        ...loadRepositoryContextFields(sessionId),
+        ...repositoryFields,
       }),
-    [mode, productMode, selectedModelEfforts, sessionId],
+    [mode, productMode, selectedModelEfforts],
   );
 
   const pushChatRequestDebugEvent = useCallback(
@@ -690,9 +567,10 @@ export function useChatCore(
       const text = extractTextContent(message.content);
       pushDebugEvent({
         phase: "request",
-        summary: `POST ${apiPath}`,
+        summary: "POST /app-server/request (turn/submit)",
         payload: {
-          endpoint: apiPath,
+          endpoint: "/app-server/request",
+          method: "turn/submit",
           requestBody,
           clientMessageId: message.id,
           userContentHash: hashLogString(text),
@@ -708,19 +586,18 @@ export function useChatCore(
         },
       });
     },
-    [apiPath, pushDebugEvent],
+    [pushDebugEvent],
   );
 
   const submitResolvedMessage = useCallback(
     async (
       message: ChatAppendMessage,
       requestBody: ChatRequestBody,
+      attempt: SubmissionAttempt,
+      canDispatch: () => boolean,
     ): Promise<void> => {
-      const appendMultimodal = append as (
-        input: ChatAppendMessage,
-        options: { body: ChatRequestBody },
-      ) => Promise<string | null | undefined>;
-      logClientEvent("chat/append", "dispatching", {
+      if (!isMutationAllowed(attempt.scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
+      logClientEvent("chat/submit", "dispatching", {
         runId,
         sessionId,
         scopeKey,
@@ -730,18 +607,35 @@ export function useChatCore(
         providerId: requestBody.providerId,
         modelId: requestBody.modelId,
       });
-      const responseMessageId = await appendMultimodal(message, {
-        body: requestBody,
+      const acknowledgement = await dispatchHostedConversationSubmission({
+        client: guardHostedConversationSubmission(lifecycleClient, () =>
+          canDispatch() && sameConversationScope(activeConversationScopeRef.current, attempt.scope) && isMutationAllowed(attempt.scope)),
+        attempt,
+        request: { ...requestBody, messages: [message] },
+        onAcknowledgement: (response) => {
+          if (response.httpStatus >= 200 && response.httpStatus < 300 && attempt.responseTupleMatches) {
+            dispatchRunSummaryRefresh(runId);
+            onServerProjectionAvailable?.();
+          }
+          logClientEvent("chat/submit", "response", {
+            runId,
+            sessionId,
+            scopeKey,
+            clientMessageId: message.id,
+            status: attempt.responseStatus,
+            tupleMatches: attempt.responseTupleMatches,
+          });
+        },
       });
-      logClientEvent("chat/append", "returned", {
+      logClientEvent("chat/submit", "returned", {
         runId,
         sessionId,
         scopeKey,
         clientMessageId: message.id,
-        responseMessageId: responseMessageId ?? null,
+        runtimeStatus: acknowledgement.runtimeStatus,
       });
     },
-    [append, runId, scopeKey, sessionId],
+    [isMutationAllowed, lifecycleClient, onServerProjectionAvailable, runId, scopeKey, sessionId],
   );
 
   const appendWithResolution = useCallback(
@@ -749,13 +643,29 @@ export function useChatCore(
       message: ChatAppendMessage,
       revisionTarget?: string,
     ): Promise<SubmissionOutcome> => {
+      if (!isMutationAllowed()) return { status: "unconfirmed", message: CONVERSATION_RECOVERY_REASON };
+      const recordTurn = beginReplyTiming("web");
       const bootstrapScopeKey = runScopeKey;
       const bootstrapScopeGeneration = runScopeGenerationRef.current;
+      const bootstrapMountGeneration = mountGenerationRef.current;
       const ownsInvocationScope = () =>
+        mountGenerationRef.current === bootstrapMountGeneration &&
         runScopeGenerationRef.current === bootstrapScopeGeneration &&
         isActiveRunScope(bootstrapScopeKey);
+      // An explicit send belongs to its original saved task while the user
+      // navigates. A run change in the same view still invalidates it.
+      const mayDetach = () => Boolean(workspaceContext && canFinishSubmission?.(workspaceContext, runId) &&
+        runScopeGenerationRef.current === bootstrapScopeGeneration && isActiveRunScope(bootstrapScopeKey));
+      const canDispatch = () => ownsInvocationScope() ||
+        (mountGenerationRef.current !== bootstrapMountGeneration && mayDetach());
       const content = extractTextContent(message.content).trim();
       const hasImages = messageHasImageParts(message);
+      if (!isWorkspaceExecutionAllowed) {
+        return {
+          status: "unconfirmed",
+          message: "This conversation's workspace is unavailable for new work.",
+        };
+      }
       if ((!content && !hasImages) || status !== "ready") {
         return {
           status: "unconfirmed",
@@ -775,6 +685,17 @@ export function useChatCore(
         : revisionTarget
           ? `revision:${revisionTarget}`
           : "composer";
+      const repositoryFields = workspaceContext?.sessionId === sessionId &&
+        workspaceContext.workspaceStatus !== "archived" &&
+        workspaceContext.repository
+        ? {
+            repositoryOwner: workspaceContext.repository.owner,
+            repositoryName: workspaceContext.repository.name,
+            repositoryBranch: loadSessionBranchPreference(sessionId, workspaceContext.repository.fullName) ?? workspaceContext.selectedBranch ?? undefined,
+            repositoryBaseUrl: workspaceContext.repository.repoUrl,
+          }
+        : {};
+      const harnessId = resolveRuntimeHarnessId(sessionId);
       const intentFingerprint = JSON.stringify({
         sessionId,
         content: message.content,
@@ -791,8 +712,8 @@ export function useChatCore(
             selectedModelId ?? "",
             selectedModelEfforts,
           ) ?? null,
-        harnessId: resolveRuntimeHarnessId(sessionId),
-        repository: loadRepositoryContextFields(sessionId),
+        harnessId,
+        repository: repositoryFields,
       });
       const activeAttempt = activeSubmissionAttemptRef.current;
       if (
@@ -806,363 +727,288 @@ export function useChatCore(
             "Another submission is still settling for this chat. Wait for it to finish, then retry this intent.",
         };
       }
-      const acquired = acquireSubmissionAttempt({
-        sessionId,
-        runId,
-        runScopeGeneration: bootstrapScopeGeneration,
-        clientMessageId: message.id,
-        intentKey,
-        intentFingerprint,
-      });
-      if (!acquired) {
-        return {
-          status: "unconfirmed",
-          message:
-            "This submission is already in flight or its client identity belongs to a different intent.",
-        };
-      }
-      if (acquired.previousOutcome) return acquired.previousOutcome;
-      const attempt = acquired.attempt;
-      const ownsSubmissionAttempt = () =>
-        activeSubmissionAttemptRef.current?.token === attempt.token &&
-        ownsInvocationScope();
-      retainedSubmissionScopeRef.current = acquired.reused
-        ? attempt.scope
-        : null;
-      activeSubmissionAttemptRef.current = attempt;
-      const submittedMessage = ensureClientMessageId({
-        ...message,
-        id: attempt.clientMessageId,
-      });
-      setError(null);
-      setScopeRecoveryError(null);
-      setIsSubmitting(true);
-      setIsStopping(false);
-      // The previous scope may already be terminal. Clear it before admission
-      // so a lagging serverTurnId cannot make a fresh submission look settled.
-      setConversationScope(null);
-      activeConversationScopeRef.current = null;
-      activeScopeKeyRef.current = bootstrapScopeKey;
-      preAdmissionStopKeyRef.current = null;
-      stopRequestedRef.current = false;
-      setPendingUserMessage({
-        scopeKey: bootstrapScopeKey,
-        message: buildPendingUserMessage(submittedMessage),
-      });
-      setOptimisticUserMessageId(submittedMessage.id ?? null);
-      logClientEvent("chat/pending-user", "projected", {
-        runId,
-        sessionId,
-        scopeKey: bootstrapScopeKey,
-        clientMessageId: submittedMessage.id,
-        userContentHash: hashLogString(content),
-      });
-      logClientEvent("chat/submit", "started", {
-        runId,
-        sessionId,
-        scopeKey: bootstrapScopeKey,
-        clientMessageId: submittedMessage.id,
-        userContentHash: hashLogString(content),
-        hasText: Boolean(content),
-        imageCount: submittedMessage.imageMetadata?.length ?? 0,
-      });
-      dispatchRunSummaryRefresh(runId);
+
+      const submissionBinding: { attempt: SubmissionAttempt | null } = {
+        attempt: null,
+      };
+      let submittedMessage: (ChatAppendMessage & { id: string }) | null = null;
+      const settlePresentedReservation = (reserved: ConversationScope | null) => {
+        // A blocked unchanged retry still owns this actual reserved reader.
+        // Keep it mounted so a failed dispatch cannot erase known recovery.
+        const retained = reserved && requiresRecoveryReview(reserved) ? reserved : null;
+        retainedSubmissionScopeRef.current = retained;
+        setConversationScope(retained);
+        activeConversationScopeRef.current = retained;
+        activeScopeKeyRef.current = retained ? conversationScopeKey(retained) : bootstrapScopeKey;
+        setPendingUserMessage(null);
+        setOptimisticUserMessageId(null);
+      };
 
       try {
-        const providerConfig =
-          await resolveProviderConfigFromApi(bootstrapScopeKey);
-        if (!providerConfig) {
-          logClientWarning("chat/submit", "aborted", {
-            runId,
-            sessionId,
-            scopeKey: bootstrapScopeKey,
-            reason: "provider-resolution-unavailable",
-          });
-          if (!ownsInvocationScope()) {
-            finishSubmissionAttempt(attempt, { status: "inactive" });
-            return { status: "inactive" };
-          }
-          throw new Error(
-            "The selected provider configuration is unavailable. Reconnect the provider or choose another model, then try again.",
-          );
-        }
-        if (
-          stopRequestedRef.current &&
-          preAdmissionStopKeyRef.current === bootstrapScopeKey
-        ) {
-          const outcome = cancelledBeforeDispatch(attempt);
-          finishSubmissionAttempt(attempt, outcome);
-          return outcome;
-        }
-        if (!ownsInvocationScope()) {
-          logClientWarning("chat/submit", "aborted", {
-            runId,
-            sessionId,
-            scopeKey: bootstrapScopeKey,
-            reason: "inactive-scope-after-provider-resolution",
-          });
-          const outcome: SubmissionOutcome = { status: "inactive" };
-          finishSubmissionAttempt(attempt, outcome);
-          return outcome;
-        }
-
-        const requestScope =
-          attempt.scope ??
-          (await bootstrapConversationScope(
-            sessionId,
-            runId,
-            submittedMessage.id,
-            revisionTarget,
-          ));
-        retainSubmissionReservation(attempt, requestScope);
-        if (!ownsInvocationScope()) {
-          const outcome: SubmissionOutcome = {
-            status: "inactive",
-            scope: requestScope,
-          };
-          finishSubmissionAttempt(attempt, outcome);
-          return outcome;
-        }
-        const requestScopeKey = conversationScopeKey(requestScope);
-        activeScopeKeyRef.current = requestScopeKey;
-        activeConversationScopeRef.current = requestScope;
-        setConversationScope(requestScope);
-        setError((current) =>
-          isTurnScopeRecoveryError(current) ? null : current,
-        );
-        publishConversationScopeReady(requestScope);
-        setPendingUserMessage({
-          scopeKey: requestScopeKey,
-          message: buildPendingUserMessage(submittedMessage, requestScope),
-        });
-
-        if (
-          attempt.stopRequested ||
-          (stopRequestedRef.current &&
-            preAdmissionStopKeyRef.current === bootstrapScopeKey)
-        ) {
-          const outcome = cancelledBeforeDispatch(attempt, requestScope);
-          finishSubmissionAttempt(attempt, outcome);
-          if (
-            !(
-              outcome.status === "cancelled" && outcome.admission === "accepted"
-            ) &&
-            activeSubmissionAttemptRef.current?.token === attempt.token &&
-            ownsInvocationScope()
-          ) {
-            retainedSubmissionScopeRef.current = null;
-            setConversationScope(null);
-            activeConversationScopeRef.current = null;
-            activeScopeKeyRef.current = bootstrapScopeKey;
-            setPendingUserMessage(null);
-            setOptimisticUserMessageId(null);
-          }
-          return outcome;
-        }
-
-        const requestBody = buildChatRequestBody(
-          providerConfig,
-          submittedMessage.id,
-          requestScope,
-        );
-        logClientEvent("chat/submit", "provider-resolved", {
-          runId,
+        const outcome = await submitConversationMessage<ResolvedProviderConfig>({
           sessionId,
-          scopeKey: requestScopeKey,
-          clientMessageId: submittedMessage.id,
-          providerId: providerConfig.providerId,
-          modelId: providerConfig.modelId,
-          source: providerConfig.source,
-        });
-        pushChatRequestDebugEvent(
-          submittedMessage,
-          requestBody,
-          providerConfig,
-        );
-        dispatchRunSummaryRefresh(runId);
-        try {
-          await submitResolvedMessage(submittedMessage, requestBody);
-        } catch (transportError) {
-          attempt.transportError ??=
-            transportError instanceof Error
-              ? transportError.message
-              : String(transportError);
-        }
-        const positivelyAcknowledged =
-          attempt.responseStatus !== null &&
-          attempt.responseStatus >= 200 &&
-          attempt.responseStatus < 300 &&
-          attempt.responseTupleMatches;
-        const canonicalTurnAccepted =
-          positivelyAcknowledged ||
-          (await hasCanonicalLifecycleEvidence(lifecycleClient, requestScope));
-        if (attempt.stopRequested && canonicalTurnAccepted) {
-          try {
-            await interruptAndAwaitTerminal(
-              lifecycleClient,
-              requestScope,
-              () => {
-                if (ownsSubmissionAttempt()) stopStream();
-              },
-            );
-          } catch (interruptError) {
-            if (ownsSubmissionAttempt()) {
-              stopRequestedRef.current = false;
-              setIsStopping(false);
-              setError(
-                "Stop not confirmed yet. Check status or try Stop again.",
-              );
+          runId,
+          runScopeGeneration: bootstrapScopeGeneration,
+          clientMessageId: message.id,
+          intentKey,
+          intentFingerprint,
+          lifecycleClient,
+          resolveProviderConfig: async () => {
+            const config = await resolveProviderConfigFromApi(bootstrapScopeKey);
+            if (!config) {
+              logClientWarning("chat/submit", "aborted", {
+                runId,
+                sessionId,
+                scopeKey: bootstrapScopeKey,
+                reason: "provider-resolution-unavailable",
+              });
             }
-            logClientWarning("chat/stop", "accepted-turn-interrupt-unsettled", {
-              runId: requestScope.runId,
-              sessionId: requestScope.sessionId,
-              scopeKey: requestScopeKey,
-              error:
-                interruptError instanceof Error
-                  ? interruptError.message
-                  : String(interruptError),
+            return config;
+          },
+          onAttemptAcquired: (attempt) => {
+            canDetach.current = mayDetach;
+            submissionBinding.attempt = attempt;
+            submittedMessage = ensureClientMessageId({
+              ...message,
+              id: attempt.clientMessageId,
             });
-          }
-          const outcome: SubmissionOutcome = {
-            status: "cancelled",
-            admission: "accepted",
-            scope: requestScope,
-          };
-          finishSubmissionAttempt(attempt, outcome);
-          return outcome;
-        }
-        if (!canonicalTurnAccepted) {
-          const message =
-            attempt.transportError ??
-            (attempt.responseStatus === null
-              ? "The chat request ended without a bound admission acknowledgement. Retry this same intent manually."
-              : `Chat admission could not be confirmed (HTTP ${attempt.responseStatus}). Retry this same intent manually.`);
-          if (attempt.stopRequested && attempt.dispatched) {
+            retainedSubmissionScopeRef.current = attempt.scope;
+            activeSubmissionAttemptRef.current = attempt;
+            setError(null);
+            setScopeRecoveryError(null);
+            setIsSubmitting(true);
+            setIsStopping(false);
+            // A fresh intent clears an older terminal scope. An unchanged retry
+            // keeps its exact reserved reader, including known recovery, mounted.
+            setConversationScope(attempt.scope);
+            activeConversationScopeRef.current = attempt.scope;
+            activeScopeKeyRef.current = attempt.scope ? conversationScopeKey(attempt.scope) : bootstrapScopeKey;
+            preAdmissionStopKeyRef.current = null;
+            stopRequestedRef.current = false;
+            setPendingUserMessage({
+              scopeKey: bootstrapScopeKey,
+              message: buildPendingUserMessage(submittedMessage),
+            });
+            setOptimisticUserMessageId(submittedMessage.id);
+            logClientEvent("chat/pending-user", "projected", {
+              runId,
+              sessionId,
+              scopeKey: bootstrapScopeKey,
+              clientMessageId: submittedMessage.id,
+              userContentHash: hashLogString(content),
+            });
+            logClientEvent("chat/submit", "started", {
+              runId,
+              sessionId,
+              scopeKey: bootstrapScopeKey,
+              clientMessageId: submittedMessage.id,
+              userContentHash: hashLogString(content),
+              hasText: Boolean(content),
+              imageCount: submittedMessage.imageMetadata?.length ?? 0,
+            });
+            dispatchRunSummaryRefresh(runId);
+          },
+          reserveScope: async (attempt) => {
             try {
+              if (!isMutationAllowed(attempt.scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
+              return await bootstrapConversationScope(
+                sessionId,
+                attempt.originalRunId,
+                attempt.clientMessageId,
+                revisionTarget,
+              );
+            } catch (error) {
+              if (
+                !attempt.stopRequested &&
+                activeSubmissionAttemptRef.current?.token === attempt.token &&
+                ownsInvocationScope()
+              ) {
+                setScopeRecoveryError(
+                  error instanceof ConversationScopeHttpError ? error : null,
+                );
+              }
+              throw error;
+            }
+          },
+          onReserved: (scope) => {
+            if (!isMutationAllowed(scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
+            if (!canDispatch() || !submittedMessage) return false;
+            retainedSubmissionScopeRef.current = scope;
+            const requestScopeKey = conversationScopeKey(scope);
+            activeScopeKeyRef.current = requestScopeKey;
+            activeConversationScopeRef.current = scope;
+            if (!ownsInvocationScope()) return true;
+            recordTurn(scope.turnId);
+            setConversationScope(scope);
+            setError((current) =>
+              isTurnScopeRecoveryError(current) ? null : current,
+            );
+            publishConversationScopeReady(scope);
+            setPendingUserMessage({
+              scopeKey: requestScopeKey,
+              message: buildPendingUserMessage(submittedMessage, scope),
+            });
+            return true;
+          },
+          isStopPending: () =>
+            stopRequestedRef.current &&
+            preAdmissionStopKeyRef.current === bootstrapScopeKey,
+          isInvocationActive: canDispatch,
+          onInactiveScopeAfterProviderResolution: () => {
+            logClientWarning("chat/submit", "aborted", {
+              runId,
+              sessionId,
+              scopeKey: bootstrapScopeKey,
+              reason: "inactive-scope-after-provider-resolution",
+            });
+          },
+          dispatch: async ({ config, scope, clientMessageId, attempt }) => {
+            if (!isMutationAllowed(scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
+            const dispatchedMessage = ensureClientMessageId({
+              ...message,
+              id: clientMessageId,
+            });
+            const requestBody = buildChatRequestBody(
+              config,
+              clientMessageId,
+              scope,
+              repositoryFields,
+              harnessId,
+            );
+            logClientEvent("chat/submit", "provider-resolved", {
+              runId,
+              sessionId,
+              scopeKey: conversationScopeKey(scope),
+              clientMessageId,
+              providerId: config.providerId,
+              modelId: config.modelId,
+              source: config.source,
+            });
+            pushChatRequestDebugEvent(dispatchedMessage, requestBody, config);
+            dispatchRunSummaryRefresh(runId);
+            await submitResolvedMessage(dispatchedMessage, requestBody, attempt, canDispatch);
+          },
+          interruptAcceptedTurn: async (attempt, scope) => {
+            const ownsSubmissionAttempt = () =>
+              activeSubmissionAttemptRef.current?.token === attempt.token &&
+              ownsInvocationScope();
+            try {
+              if (!isMutationAllowed(scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
               await interruptAndAwaitTerminal(
                 lifecycleClient,
-                requestScope,
+                scope,
                 () => {
-                  if (ownsSubmissionAttempt()) stopStream();
+                  if (ownsSubmissionAttempt()) abortSubmissionTransport();
                 },
               );
-              const outcome: SubmissionOutcome = {
-                status: "cancelled",
-                admission: "accepted",
-                scope: requestScope,
-              };
-              finishSubmissionAttempt(attempt, outcome);
-              return outcome;
+            } catch (interruptError) {
+              if (ownsSubmissionAttempt()) {
+                stopRequestedRef.current = false;
+                setIsStopping(false);
+                setError(
+                  "Stop not confirmed yet. Check status or try Stop again.",
+                );
+              }
+              logClientWarning(
+                "chat/stop",
+                "accepted-turn-interrupt-unsettled",
+                {
+                  runId: scope.runId,
+                  sessionId: scope.sessionId,
+                  scopeKey: conversationScopeKey(scope),
+                  error:
+                    interruptError instanceof Error
+                      ? interruptError.message
+                      : String(interruptError),
+                },
+              );
+            }
+          },
+          interruptUnconfirmedTurn: async (attempt, scope) => {
+            try {
+              if (!isMutationAllowed(scope)) return false;
+              await interruptAndAwaitTerminal(
+                lifecycleClient,
+                scope,
+                () => {
+                  if (
+                    activeSubmissionAttemptRef.current?.token ===
+                      attempt.token &&
+                    ownsInvocationScope()
+                  ) {
+                    abortSubmissionTransport();
+                  }
+                },
+              );
+              return true;
             } catch (interruptError) {
               logClientWarning("chat/stop", "uncertain-interrupt-failed", {
-                runId: requestScope.runId,
-                sessionId: requestScope.sessionId,
-                scopeKey: requestScopeKey,
+                runId: scope.runId,
+                sessionId: scope.sessionId,
+                scopeKey: conversationScopeKey(scope),
                 error:
                   interruptError instanceof Error
                     ? interruptError.message
                     : String(interruptError),
               });
+              return false;
             }
-          }
-          const outcome: SubmissionOutcome = attempt.stopRequested
-            ? {
-                status: "cancelled",
-                admission: "unconfirmed",
-                scope: requestScope,
-              }
-            : { status: "unconfirmed", scope: requestScope, message };
-          finishSubmissionAttempt(attempt, outcome);
-          if (
-            activeSubmissionAttemptRef.current?.token === attempt.token &&
-            ownsInvocationScope()
-          ) {
-            retainedSubmissionScopeRef.current = null;
-            setConversationScope(null);
-            activeConversationScopeRef.current = null;
-            activeScopeKeyRef.current = bootstrapScopeKey;
-            if (outcome.status === "unconfirmed") setError(message);
-            setPendingUserMessage(null);
-            setOptimisticUserMessageId(null);
-          }
-          return outcome;
-        }
-        if (
-          activeSubmissionAttemptRef.current?.token === attempt.token &&
-          ownsInvocationScope()
-        )
-          setError(null);
-        const outcome: SubmissionOutcome = {
-          status: "accepted",
-          scope: requestScope,
-        };
-        finishSubmissionAttempt(attempt, outcome);
-        return outcome;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        const outcome: SubmissionOutcome = {
-          status: attempt.stopRequested ? "cancelled" : "unconfirmed",
-          ...(attempt.stopRequested
-            ? {
-                admission:
-                  attempt.dispatched || attempt.hadPriorDispatch
-                    ? ("unconfirmed" as const)
-                    : ("not-dispatched" as const),
-              }
-            : {}),
-          ...(attempt.scope ? { scope: attempt.scope } : {}),
-          ...(attempt.stopRequested ? {} : { message }),
-        } as SubmissionOutcome;
-        finishSubmissionAttempt(attempt, outcome);
-        if (
-          outcome.status === "unconfirmed" &&
-          activeSubmissionAttemptRef.current?.token === attempt.token &&
-          ownsInvocationScope()
-        ) {
-          retainedSubmissionScopeRef.current = null;
-          setConversationScope(null);
-          activeConversationScopeRef.current = null;
-          activeScopeKeyRef.current = bootstrapScopeKey;
-          setError(message);
-          setScopeRecoveryError(
-            error instanceof ConversationScopeHttpError ? error : null,
-          );
-          setPendingUserMessage(null);
-          setOptimisticUserMessageId(null);
+          },
+          onReservationCancelled: (attempt, reserved) => {
+            if (
+              activeSubmissionAttemptRef.current?.token !== attempt.token ||
+              !ownsInvocationScope()
+            ) {
+              return;
+            }
+            settlePresentedReservation(reserved);
+          },
+        });
+
+        const settledAttempt = submissionBinding.attempt;
+        const ownsSettledAttempt =
+          settledAttempt !== null &&
+          activeSubmissionAttemptRef.current?.token === settledAttempt.token &&
+          ownsInvocationScope();
+        if (outcome.status === "accepted") {
+          if (ownsSettledAttempt) setError(null);
         } else if (
-          outcome.status === "cancelled" &&
-          outcome.admission === "unconfirmed" &&
-          activeSubmissionAttemptRef.current?.token === attempt.token &&
-          ownsInvocationScope()
+          outcome.status === "unconfirmed" ||
+          (outcome.status === "cancelled" &&
+            outcome.admission === "unconfirmed")
         ) {
-          retainedSubmissionScopeRef.current = null;
-          setConversationScope(null);
-          activeConversationScopeRef.current = null;
-          activeScopeKeyRef.current = bootstrapScopeKey;
-          setPendingUserMessage(null);
-          setOptimisticUserMessageId(null);
+          if (ownsSettledAttempt) {
+            settlePresentedReservation(settledAttempt.scope);
+            if (outcome.status === "unconfirmed") setError(outcome.message);
+          }
         }
         return outcome;
       } finally {
+        const settledAttempt = submissionBinding.attempt;
         const ownsSettlement =
-          activeSubmissionAttemptRef.current?.token === attempt.token;
+          settledAttempt !== null &&
+          activeSubmissionAttemptRef.current?.token === settledAttempt.token;
         if (ownsSettlement) {
           activeSubmissionAttemptRef.current = null;
+          canDetach.current = null;
         }
-        if (ownsSettlement && ownsInvocationScope()) {
-          const settledScopeKey = activeScopeKeyRef.current;
+        if (ownsSettlement && settledAttempt !== null && ownsInvocationScope()) {
           setIsSubmitting(false);
           logClientEvent("chat/submit", "settled", {
             runId,
             sessionId,
-            scopeKey: settledScopeKey,
-            clientMessageId: submittedMessage.id,
+            scopeKey: activeScopeKeyRef.current,
+            clientMessageId: settledAttempt.clientMessageId,
           });
         }
       }
     },
     [
       buildChatRequestBody,
+      canFinishSubmission,
+      isWorkspaceExecutionAllowed,
+      isMutationAllowed,
+      requiresRecoveryReview,
       isActiveRunScope,
       lifecycleClient,
       mode,
@@ -1177,8 +1023,9 @@ export function useChatCore(
       selectedModelId,
       selectedProviderId,
       status,
-      stopStream,
+      abortSubmissionTransport,
       submitResolvedMessage,
+      workspaceContext,
     ],
   );
 
@@ -1189,6 +1036,7 @@ export function useChatCore(
   );
 
   const clearChatInput = useCallback(() => {
+    latestComposerInputRef.current = "";
     updateChatInput("", handleInputChange);
   }, [handleInputChange]);
   const commitConversationScope = useCallback((scope: ConversationScope) => {
@@ -1196,7 +1044,7 @@ export function useChatCore(
     activeConversationScopeRef.current = scope;
     setConversationScope(scope);
   }, []);
-  const { submitFollowUp, resumeInterruptedTurn, applyStartedQueueReceipt } =
+  const { submitFollowUp: submitFollowUpCommand, resumeInterruptedTurn: resumeInterruptedTurnCommand, applyStartedQueueReceipt } =
     useConversationInputCommands({
       sessionId,
       runId,
@@ -1216,7 +1064,22 @@ export function useChatCore(
       inputVersionRef: composerInputVersionRef,
       setError,
       commitScope: commitConversationScope,
+      isMutationAllowed,
     });
+  const submitFollowUp = useCallback((text: string, attachments: ChatSubmitAttachments | undefined, delivery: "queue" | "steer") => {
+    if (!isWorkspaceExecutionAllowed) {
+      setError("This conversation's workspace is unavailable for new work.");
+      return Promise.resolve(false);
+    }
+    return submitFollowUpCommand(text, attachments, delivery);
+  }, [isWorkspaceExecutionAllowed, submitFollowUpCommand]);
+  const resumeInterruptedTurn = useCallback((expectedTerminalSequence: number) => {
+    if (!isWorkspaceExecutionAllowed) {
+      setError("This conversation's workspace is unavailable for new work.");
+      return Promise.resolve(false);
+    }
+    return resumeInterruptedTurnCommand(expectedTerminalSequence);
+  }, [isWorkspaceExecutionAllowed, resumeInterruptedTurnCommand]);
 
   const restoreChatInput = useCallback(
     (value: string) => {
@@ -1344,6 +1207,14 @@ export function useChatCore(
       attachments?: ChatSubmitAttachments,
     ): Promise<boolean> => {
       e?.preventDefault();
+      if (!isMutationAllowed()) {
+        setError(CONVERSATION_RECOVERY_REASON);
+        return false;
+      }
+      if (!isWorkspaceExecutionAllowed) {
+        setError("This conversation's workspace is unavailable for new work.");
+        return false;
+      }
       const originalInput = input;
       const trimmedInput = input.trim();
       const imageAttachments = attachments?.imageAttachments ?? [];
@@ -1378,6 +1249,8 @@ export function useChatCore(
       input,
       canonicalRunLoading,
       isModelConfigReady,
+      isMutationAllowed,
+      isWorkspaceExecutionAllowed,
       isStopping,
       isSubmitting,
       runId,
@@ -1389,6 +1262,10 @@ export function useChatCore(
   );
 
   const stop = useCallback(() => {
+    if (!isMutationAllowed()) {
+      setError(CONVERSATION_RECOVERY_REASON);
+      return;
+    }
     if (stopRequestedRef.current) {
       return;
     }
@@ -1415,21 +1292,22 @@ export function useChatCore(
       try {
         if (submissionAttempt && !submissionAttempt.dispatched) {
           preAdmissionStopKeyRef.current = runScopeKey;
-          if (stopOwnsInvocation()) stopStream();
+          if (stopOwnsInvocation()) abortSubmissionTransport();
           setPendingUserMessage(null);
           setOptimisticUserMessageId(null);
         } else if (submissionAttempt?.dispatched) {
           // The submission owns reconciliation. It will interrupt this exact
           // reservation only if the response and canonical evidence are both
           // absent after transport cancellation.
-          if (stopOwnsInvocation()) stopStream();
+          if (stopOwnsInvocation()) abortSubmissionTransport();
         } else if (requestScope) {
+          if (!isMutationAllowed(requestScope)) return;
           await interruptAndAwaitTerminal(lifecycleClient, requestScope, () => {
-            if (stopOwnsInvocation()) stopStream();
+            if (stopOwnsInvocation()) abortSubmissionTransport();
           });
         } else {
           preAdmissionStopKeyRef.current = runScopeKey;
-          if (stopOwnsInvocation()) stopStream();
+          if (stopOwnsInvocation()) abortSubmissionTransport();
           setPendingUserMessage(null);
           setOptimisticUserMessageId(null);
         }
@@ -1453,13 +1331,14 @@ export function useChatCore(
 
     void cancelRun();
   }, [
+    isMutationAllowed,
     isActiveRunInvocation,
     lifecycleClient,
     runId,
     runScopeKey,
     renderedScopeGeneration,
     scopeKey,
-    stopStream,
+    abortSubmissionTransport,
   ]);
 
   const reviseTurn = useCallback(
@@ -1477,6 +1356,7 @@ export function useChatCore(
   );
 
   return {
+    prepareHostedMutation,
     optimisticUserMessage,
     optimisticUserMessageId,
     input,
@@ -1500,171 +1380,6 @@ export function useChatCore(
     reviseTurn,
     resumeInterruptedTurn,
     applyStartedQueueReceipt,
-  };
-}
-
-export async function interruptAndAwaitTerminal(
-  lifecycleClient: ReturnType<typeof createLifecycleClient>,
-  scope: ConversationScope,
-  onInterruptAccepted: () => void,
-): Promise<void> {
-  const settlementAbort = new AbortController();
-  const settlementTimeout = window.setTimeout(
-    () =>
-      settlementAbort.abort(
-        "Timed out waiting for interrupted terminal event.",
-      ),
-    15_000,
-  );
-  let iterator: AsyncIterator<
-    import("../services/api/lifecycleClient").LifecycleEvent
-  > | null = null;
-  try {
-    const response = await requestExactInterrupt(
-      lifecycleClient,
-      scope,
-      settlementAbort.signal,
-    );
-    // The runtime command is now durably admitted. Stop the chat transport
-    // immediately so the composer reflects the user's hard-stop action while
-    // lifecycle continuation independently waits for canonical settlement.
-    const terminalAlreadySettled = isExactTerminalEvent(
-      response.terminalEvent,
-      scope,
-    );
-    if (response.accepted || terminalAlreadySettled) onInterruptAccepted();
-    if (terminalAlreadySettled) return;
-    const events = lifecycleClient.followTurnLifecycle(
-      { turnId: TurnIdSchema.parse(scope.turnId) },
-      { signal: settlementAbort.signal },
-    );
-    iterator = events[Symbol.asyncIterator]();
-    while (true) {
-      const next = await raceWithAbort(iterator.next(), settlementAbort.signal);
-      if (next.done) break;
-      const event = next.value;
-      if (
-        event.type === "turn.completed" ||
-        event.type === "turn.failed" ||
-        event.type === "turn.interrupted"
-      ) {
-        if (isExactTerminalEvent(event, scope)) return;
-      }
-    }
-    throw new Error(
-      "The exact reserved turn did not produce a canonical terminal event.",
-    );
-  } finally {
-    window.clearTimeout(settlementTimeout);
-    settlementAbort.abort("Turn interruption settlement ended.");
-    if (iterator?.return) {
-      void Promise.resolve(iterator.return()).catch(() => undefined);
-    }
-  }
-}
-
-async function requestExactInterrupt(
-  lifecycleClient: ReturnType<typeof createLifecycleClient>,
-  scope: ConversationScope,
-  signal: AbortSignal,
-): Promise<import("@repo/platform-client-sdk").InterruptTurnResponse> {
-  const response = await raceWithAbort(
-    lifecycleClient.interruptTurn(
-      {
-        runId: RunIdSchema.parse(scope.runId),
-        workspaceId: scope.workspaceId,
-        sessionId: scope.sessionId,
-        threadId: ThreadIdSchema.parse(scope.threadId),
-        turnId: TurnIdSchema.parse(scope.turnId),
-        runAttemptId: RunAttemptIdSchema.parse(scope.runAttemptId),
-        reason: "User stopped the turn.",
-      },
-      { signal },
-    ),
-    signal,
-  );
-  if (response.runId !== scope.runId) {
-    throw new Error("The interrupt response did not match the requested run.");
-  }
-  if (
-    !response.accepted &&
-    !isExactTerminalEvent(response.terminalEvent, scope)
-  ) {
-    throw new Error("The runtime did not accept the interrupt request.");
-  }
-  return response;
-}
-
-function raceWithAbort<T>(
-  promise: Promise<T>,
-  signal: AbortSignal,
-): Promise<T> {
-  if (signal.aborted) {
-    return Promise.reject(new Error("Turn interruption settlement timed out."));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const cleanup = () => signal.removeEventListener("abort", onAbort);
-    const onAbort = () => {
-      cleanup();
-      reject(new Error("Turn interruption settlement timed out."));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        cleanup();
-        resolve(value);
-      },
-      (error: unknown) => {
-        cleanup();
-        reject(error);
-      },
-    );
-  });
-}
-
-function cancelledBeforeDispatch(
-  attempt: SubmissionAttempt,
-  scope?: ConversationScope,
-): SubmissionOutcome {
-  return {
-    status: "cancelled",
-    admission: attempt.hadPriorDispatch ? "unconfirmed" : "not-dispatched",
-    ...(scope ? { scope } : {}),
-  };
-}
-
-function isExactTerminalEvent(
-  event: import("@repo/platform-client-sdk").LifecycleEvent | null | undefined,
-  scope: ConversationScope,
-): boolean {
-  return Boolean(
-    event &&
-    (event.type === "turn.completed" ||
-      event.type === "turn.failed" ||
-      event.type === "turn.interrupted") &&
-    event.threadId === scope.threadId &&
-    event.turnId === scope.turnId &&
-    event.runAttemptId === scope.runAttemptId,
-  );
-}
-
-export function buildChatAppendMessage(
-  text: string,
-  imageAttachments: ChatImageAttachment[],
-): ChatAppendMessage {
-  if (imageAttachments.length === 0) {
-    return { role: "user", content: text };
-  }
-  return {
-    role: "user",
-    content: [
-      {
-        type: "text",
-        text: text || "Analyze the attached image(s).",
-      },
-      ...toImageParts(imageAttachments),
-    ],
-    imageMetadata: toRedactedImageMetadata(imageAttachments),
   };
 }
 
@@ -1763,17 +1478,4 @@ function updateChatInput(
   handleInputChange({
     target: { value },
   } as ChangeEvent<HTMLTextAreaElement>);
-}
-
-function fetchWithSessionAuth(
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): Promise<Response> {
-  const headers = new Headers(init?.headers ?? {});
-
-  return fetch(input, {
-    ...init,
-    credentials: "include",
-    headers,
-  });
 }

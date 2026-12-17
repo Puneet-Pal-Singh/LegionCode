@@ -13,12 +13,10 @@ import {
   type BYOKDiscoveredProviderModelsQuery,
   BYOKDiscoveredProviderModelsQuerySchema,
   BYOKDiscoveredProviderModelsRefreshResponseSchema,
-  BYOKConnectRequestSchema,
   BYOKDisconnectRequestSchema,
   BYOKPreferencesPatchSchema,
   BYOKValidateRequestSchema,
   ProviderIdSchema,
-  type BYOKConnectRequest,
   type BYOKDisconnectRequest,
   type BYOKPreferencesPatch,
   type BYOKValidateRequest,
@@ -29,20 +27,27 @@ import {
   readByokEncryptionConfig,
 } from "../services/providers";
 import { RunIdSchema } from "@repo/platform-protocol";
+import { HostedProviderConnectRequestSchema, type HostedProviderConnectRequest } from "../schemas/provider";
 import { ProviderConfigService } from "../services/providers/ProviderConfigService";
 import { createPostgresProviderConfigService } from "../services/providers/stores/PostgresStoreFactory";
 import { AXIS_PROVIDER_ID } from "../services/providers/axis";
 import {
   MAX_SCOPE_IDENTIFIER_LENGTH,
   SAFE_SCOPE_IDENTIFIER_REGEX,
-  type ProviderStoreScopeInput,
+  type ProviderRuntimeScopeInput,
 } from "../types/provider-scope";
-import { RunEngineRequestHandler } from "./RunEngineRequestHandler";
+import {
+  RunEngineRequestHandler,
+  type RunEngineRequestLock,
+} from "./RunEngineRequestHandler";
 import { InMemoryRunInterruptRegistry } from "./RunInterruptRegistry";
 import { InMemoryRunApprovalResolutionRegistry } from "./RunApprovalResolutionRegistry";
 import { InMemoryRunContextCompactionRegistry } from "./RunContextCompactionRegistry";
 import { InMemoryRunThreadInputRegistry } from "./RunThreadInputRegistry";
 import { RunExecutionLock } from "./RunExecutionLock";
+import { retainNativeAttempt } from "./RetainedNativeAttempt";
+import { runEngineJsonResponse, withRunEngineHeaders } from "./RunEngineHttpResponse";
+import { ThreadInputCommandService } from "../services/thread-inputs/ThreadInputCommandService";
 import { reportBrainError } from "../core/observability/BrainErrorReporter";
 
 const ScopeIdSchema = z
@@ -60,6 +65,14 @@ const CredentialLabelMutationRequestSchema = z.object({
 
 export class RunEngineRuntime extends DurableObject {
   private readonly executionLock = new RunExecutionLock();
+  private readonly withExecutionLock: RunEngineRequestLock = Object.assign(
+    <T>(runId: string, operation: () => Promise<T>) =>
+      this.executionLock.run(runId, operation),
+    {
+      hasQueuedOrActiveRun: (runId: string) =>
+        this.executionLock.hasQueuedOrActiveRun(runId),
+    },
+  );
   private readonly interruptRegistry = new InMemoryRunInterruptRegistry();
   private readonly approvalResolutionRegistry =
     new InMemoryRunApprovalResolutionRegistry();
@@ -67,17 +80,40 @@ export class RunEngineRuntime extends DurableObject {
     new InMemoryRunContextCompactionRegistry();
   private readonly threadInputRegistry = new InMemoryRunThreadInputRegistry();
 
+  private readonly requestHandler: RunEngineRequestHandler;
+  private readonly ready: Promise<void>;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    // One handler owns the existing durable scope codec throughout this DO
+    // activation, including interleaved Stop and execute requests.
+    this.requestHandler = this.createRequestHandler();
+    this.ready = ctx.blockConcurrencyWhile(() => this.requestHandler.reconcileRuntimeClaims());
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const env = this.env as Env;
-    const requestHandler = this.createRequestHandler();
+    await this.ready;
+    const requestHandler = this.requestHandler;
+    // Retry an exact reconciliation if an older PG request committed after
+    // the initial wake read. Live owners are fenced out by their registry.
+    await requestHandler.reconcileRuntimeClaims();
 
     if (url.pathname === "/execute" && request.method === "POST") {
-      return requestHandler.handleExecuteRequest(request);
+      return retainNativeAttempt({
+        owner: this.ctx,
+        execute: observer => requestHandler.handleExecuteRequest(request, observer),
+        accepted: ({ admission }) => withRunEngineHeaders(request, env,
+          runEngineJsonResponse(request, env, { accepted: true, runId: admission.runId,
+            sessionId: admission.sessionId, workspaceId: admission.workspaceId,
+            threadId: admission.threadId, turnId: admission.turnId, runAttemptId: admission.runAttemptId }, 202), {
+              "X-Run-Id": admission.runId, "X-Thread-Id": admission.threadId,
+              "X-Turn-Id": admission.turnId, "X-Run-Attempt-Id": admission.runAttemptId,
+          }),
+        settled: attempt => new ThreadInputCommandService(env).onNativeAttemptSettled(request, attempt),
+        reportError: error => reportBrainError(env, { request, operation: "run.engine.retained-attempt", error }),
+      });
     }
 
     if (url.pathname === "/turn/start" && request.method === "POST") {
@@ -164,9 +200,9 @@ export class RunEngineRuntime extends DurableObject {
         }
         await rateLimitService.enforce("connect");
         const body = await parseRequestBody(request, correlationId);
-        const validatedRequest = validateWithSchema<BYOKConnectRequest>(
+        const validatedRequest = validateWithSchema<HostedProviderConnectRequest>(
           body,
-          BYOKConnectRequestSchema,
+          HostedProviderConnectRequestSchema,
           correlationId,
         );
         const response = await configService.connect(validatedRequest);
@@ -364,13 +400,14 @@ export class RunEngineRuntime extends DurableObject {
   private resolveProviderScope(
     request: Request,
     correlationId: string,
-  ): ProviderStoreScopeInput {
-    const runId = this.parseRequiredRunId(
-      request.headers.get("X-Run-Id"),
-      correlationId,
-    );
+  ): ProviderRuntimeScopeInput {
+    const rawRunId = request.headers.get("X-Run-Id");
+    const runId =
+      rawRunId === null
+        ? undefined
+        : this.parseRequiredRunId(rawRunId, correlationId);
     return {
-      runId,
+      ...(runId === undefined ? {} : { runId }),
       userId: this.parseRequiredScopeHeader(
         request.headers.get("X-User-Id"),
         "X-User-Id",
@@ -385,22 +422,20 @@ export class RunEngineRuntime extends DurableObject {
   }
 
   private createProviderConfigService(
-    scope: ProviderStoreScopeInput,
+    scope: ProviderRuntimeScopeInput,
     _correlationId: string,
   ): ProviderConfigService {
     const env = this.env as Env;
-    const userId = scope.userId || "anonymous";
-    const workspaceId = scope.workspaceId || "default";
     return createPostgresProviderConfigService(
       env,
-      userId,
-      workspaceId,
+      scope.userId,
+      scope.workspaceId,
       scope.runId,
     );
   }
 
   private createProviderRateLimitService(
-    scope: ProviderStoreScopeInput,
+    scope: ProviderRuntimeScopeInput,
   ): ProviderRateLimitService {
     return ProviderRateLimitService.fromEnv(
       this.ctx as unknown as LegacyDurableObjectState,
@@ -483,18 +518,11 @@ export class RunEngineRuntime extends DurableObject {
     );
   }
 
-  private async withExecutionLock<T>(
-    runId: string,
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    return await this.executionLock.run(runId, operation);
-  }
-
   private createRequestHandler(): RunEngineRequestHandler {
     return new RunEngineRequestHandler(
       this.ctx,
       this.env as Env,
-      this.withExecutionLock.bind(this),
+      this.withExecutionLock,
       undefined,
       {
         interruptRegistry: this.interruptRegistry,

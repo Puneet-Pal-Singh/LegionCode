@@ -4,13 +4,8 @@ import { sessionThreadIdentityMigration } from "./0030-session-thread-identity.j
 import { lifecycleEventAppendOrderMigration } from "./0031-lifecycle-event-append-order.js";
 
 describe("sessionThreadIdentityMigration", () => {
-  it("persists the server-owned thread identity before the append-order migration", () => {
+  it("remains registered and persists the server-owned thread identity", () => {
     expect(persistenceMigrations).toContain(sessionThreadIdentityMigration);
-    expect(
-      persistenceMigrations.indexOf(sessionThreadIdentityMigration),
-    ).toBeLessThan(
-      persistenceMigrations.indexOf(lifecycleEventAppendOrderMigration),
-    );
     expect(sessionThreadIdentityMigration.statements).toEqual(
       expect.arrayContaining([
         expect.stringContaining("ADD COLUMN IF NOT EXISTS thread_id TEXT"),

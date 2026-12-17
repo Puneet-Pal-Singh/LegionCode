@@ -1,22 +1,24 @@
 import { useCallback, useMemo, useState } from "react";
 import type {
   EditArtifactIdentity,
-  FileStatus,
   PromptArtifactReviewSource,
 } from "@repo/shared-types";
+import { useGitStatus } from "./useGitStatus";
+import { EMPTY_FILE_STATUSES } from "../lib/empty-collections";
 import { useEditArtifactDiff } from "./useEditArtifactDiff";
 import { useEditArtifactReviewSource } from "./useEditArtifactReviewSource";
+import type { ReviewScope } from "@legioncode/client-ui";
 import {
   resolveReviewSource,
   type OpenedReviewArtifact,
-  type ReviewScope,
   type CanonicalTurnReviewSource,
 } from "../services/review/ReviewSourceResolver";
 
 interface UseReviewSourceStateInput {
   runId?: string;
   sessionId?: string;
-  liveGitFiles: FileStatus[];
+  defaultLiveGitEnabled: boolean;
+  explicitLiveGitEnabled: boolean;
   canonicalTurnReview?: CanonicalTurnReviewSource | null;
   enabled?: boolean;
   artifactIdentity?: EditArtifactIdentity | null;
@@ -25,7 +27,8 @@ interface UseReviewSourceStateInput {
 export function useReviewSourceState({
   runId,
   sessionId,
-  liveGitFiles,
+  defaultLiveGitEnabled,
+  explicitLiveGitEnabled,
   canonicalTurnReview = null,
   enabled = true,
   artifactIdentity = null,
@@ -62,9 +65,18 @@ export function useReviewSourceState({
     [reviewTargetKey],
   );
 
+  const gitStatus = useGitStatus(
+    runId,
+    sessionId,
+    requestedScope === "git-changes"
+      ? explicitLiveGitEnabled
+      : defaultLiveGitEnabled && requestedScope === null &&
+        !canonicalTurnReview && !openedArtifact,
+  );
+  const liveGitFiles = gitStatus.status?.files ?? EMPTY_FILE_STATUSES;
+
   const shouldLoadArtifactSource = Boolean(
     enabled &&
-    runId &&
     requestedScope !== "git-changes" &&
     requestedScope !== "turn-diff" &&
     (requestedScope === "prompt-artifact" || openedArtifact),
@@ -89,9 +101,14 @@ export function useReviewSourceState({
         liveGitFiles,
         latestArtifactSource: promptArtifactSource,
         canonicalTurnReview,
+        savedArtifactLookup: artifactSourceError || (artifactSourceResolved && !promptArtifactSource)
+          ? "unavailable"
+          : promptArtifactSource ? "available" : "pending",
       }),
     [
       canonicalTurnReview,
+      artifactSourceError,
+      artifactSourceResolved,
       liveGitFiles,
       openedArtifact,
       promptArtifactSource,
@@ -120,11 +137,16 @@ export function useReviewSourceState({
   });
 
   return {
+    gitStatus,
     artifactDiffState,
     promptArtifactSource,
     reviewScope,
     reviewSource,
-    reviewSourceError: shouldLoadArtifactSource ? artifactSourceError : null,
+    reviewSourceError:
+      (shouldLoadArtifactSource ? artifactSourceError : null) ??
+      (reviewSource.kind === "unavailable_saved_artifact" && !reviewSourceLoading
+        ? "Saved review is unavailable for this turn."
+        : null),
     reviewSourceLoading,
     ...controls,
   };
@@ -217,9 +239,9 @@ function resolveOpenedArtifact(
 }
 
 function sourceKindToScope(
-  kind: "live_git" | "prompt_artifact" | "turn_diff",
+  kind: ReturnType<typeof resolveReviewSource>["kind"],
 ): ReviewScope {
-  if (kind === "prompt_artifact") return "prompt-artifact";
+  if (kind === "prompt_artifact" || kind === "unavailable_saved_artifact") return "prompt-artifact";
   if (kind === "turn_diff") return "turn-diff";
   return "git-changes";
 }

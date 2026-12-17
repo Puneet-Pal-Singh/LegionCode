@@ -7,6 +7,7 @@ import {
   readWorkerDatabaseConfig,
   type SqlClient,
   type WorkerDatabaseConfig,
+  NativeProviderBindingScopeSchema,
 } from "@repo/persistence";
 import { ProviderConfigService } from "../ProviderConfigService";
 import {
@@ -19,13 +20,26 @@ import {
 import { DependencyError } from "../../../domain/errors";
 import type { Env } from "../../../types/ai";
 import { getProviderEncryptionConfig } from "./ProviderEncryptionConfig";
+import {
+  NativeProviderCredentialResolver,
+  type NativeProviderCredentialContext,
+} from "../NativeProviderCredentialResolver";
+import { HarnessConnectionService, type HarnessSelectedAccountAuthority } from "../../harness/HarnessConnectionService";
+import { assertSelectedApiKeyRecord, projectSelectedApiKeyProvenance, unavailable } from "../../harness/SelectedApiKeyProvenance";
 
 export function createPostgresProviderConfigService(
   env: Env,
   userId: string,
   workspaceId: string,
   scopeKey?: string,
+  nativeContext?: NativeProviderCredentialContext,
 ): ProviderConfigService {
+  if (nativeContext) {
+    const scope = NativeProviderBindingScopeSchema.parse(nativeContext.scope);
+    if (scope.userId !== userId || scope.workspaceId !== workspaceId || scope.runId !== scopeKey) {
+      throw new Error("Native credential context does not match its provider store scope");
+    }
+  }
   const databaseConfig = readBrainDatabaseConfig(env);
   const sqlClient = createPostgresSqlClient(
     databaseConfig.connectionString,
@@ -34,19 +48,23 @@ export function createPostgresProviderConfigService(
   const encryptionConfig = getProviderEncryptionConfig(
     env as unknown as Record<string, unknown>,
   );
+  const credentialStore = new PostgresCredentialStore(
+    sqlClient,
+    userId,
+    workspaceId,
+    encryptionConfig.masterKey,
+    encryptionConfig.keyVersion,
+    encryptionConfig.previousMasterKey,
+  );
 
   return new ProviderConfigService({
     env,
     userId,
     workspaceId,
-    credentialStore: new PostgresCredentialStore(
-      sqlClient,
-      userId,
-      workspaceId,
-      encryptionConfig.masterKey,
-      encryptionConfig.keyVersion,
-      encryptionConfig.previousMasterKey,
-    ),
+    credentialStore,
+    ...(nativeContext ? { nativeCredentialResolver: new NativeProviderCredentialResolver({
+      context: nativeContext, credentials: credentialStore, env,
+    }) } : {}),
     preferenceStore: new PostgresPreferenceStore(
       sqlClient,
       userId,
@@ -88,4 +106,38 @@ async function runPendingMigrations(client: SqlClient): Promise<void> {
     new PostgresMigrationLedger(),
   );
   await runner.runPending(persistenceMigrations);
+}
+
+/** P11 calls the service INSIDE its canonical admission transaction. No new
+ * client/transaction, default lookup, driver or host is created here. Existing
+ * NativeProviderCredentialResolver/context wiring above remains unchanged. */
+export function createPostgresHarnessConnectionService(
+  env: Env,
+  userId: string,
+  workspaceId: string,
+  authority: HarnessSelectedAccountAuthority,
+  expectedEnvironmentId: string,
+): HarnessConnectionService {
+  const encryption = getProviderEncryptionConfig(env as unknown as Record<string, unknown>);
+  return new HarnessConnectionService(authority, {
+    async projectSelectedApiKey(transaction, selected) {
+      if (selected.request.scope.userId !== userId || selected.request.scope.workspaceId !== workspaceId) throw unavailable();
+      const credentials = new PostgresCredentialStore(transaction, userId, workspaceId,
+        encryption.masterKey, encryption.keyVersion, encryption.previousMasterKey);
+      const expected = selected.credential;
+      // Existing custody read holds FOR SHARE on the explicit selected row
+      // through decrypt, Web Crypto awaits and projection. Never select default.
+      const locked = await credentials.getConnectionForAdmission(expected.providerId, expected.connectionId);
+      assertSelectedApiKeyRecord(selected, locked);
+      const acquired = await credentials.acquireConnection(expected);
+      if (!acquired) throw unavailable();
+      assertSelectedApiKeyRecord(selected, acquired.record);
+      const provenance = await projectSelectedApiKeyProvenance(selected, acquired.record, acquired.secret);
+      const current = await credentials.getConnectionForAdmission(expected.providerId, expected.connectionId);
+      assertSelectedApiKeyRecord(selected, current);
+      if (current.encryptedSecretJson !== acquired.record.encryptedSecretJson ||
+        JSON.stringify(current.connectionConfig) !== JSON.stringify(acquired.record.connectionConfig)) throw unavailable();
+      return provenance;
+    },
+  }, expectedEnvironmentId);
 }

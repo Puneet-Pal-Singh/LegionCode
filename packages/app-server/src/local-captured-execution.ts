@@ -1,0 +1,430 @@
+import { LocalMcpWorker, loadLocalMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import { LocalWebSearchWorker } from "@legioncode/execution-engine/runtime/desktop/LocalWebSearchWorker";
+import type { WebSearchPort } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
+import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
+import { isDeepStrictEqual } from "node:util";
+import type { LocalPersistence } from "@repo/event-store/local";
+import {
+  TurnAdmissionSchema,
+  LocalTurnConfigurationSchema,
+  TurnWorkspaceSnapshotSchema,
+  type TurnAdmission,
+} from "@repo/platform-protocol";
+import { LocalGuardedFileWorker } from "@legioncode/execution-engine/runtime/desktop/LocalGuardedFileWorker";
+import { LocalHostCommandWorker } from "@legioncode/execution-engine/runtime/desktop/LocalHostCommandWorker";
+import type { MacHostBrokerClient } from "@legioncode/execution-engine/runtime/desktop/MacHostBrokerClient";
+import { LocalSingleExecutableWorker } from "@legioncode/execution-engine/runtime/desktop/LocalSingleExecutableWorker";
+import { LocalReadOnlyToolWorker } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyToolWorker";
+import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
+import {
+  NativeFilesystemBridge,
+  type NativeFilesystemExecution,
+} from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+import { getCodingCoreToolRegistry } from "@legioncode/execution-engine/runtime/tools/CodingToolRegistry";
+import type { LocalTurnAttemptIdentity } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
+import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtime/desktop/LocalTurnPreparationFailure";
+import type {
+  LocalTurnExecutionCapability,
+  LocalQuiescentWorker,
+} from "@legioncode/execution-engine/runtime/desktop/LocalTurnExecutionCapability";
+import { createLocalArtifactCapture } from "./local-artifact-capture.js";
+import type { createCaptureGitService } from "./local-capture-git.js";
+import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+import type {
+  LocalWorkspaceWriterLease,
+  LocalWorkspaceWriterLeaseOwner,
+} from "./local-workspace-writer-lease.js";
+import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.js";
+import { LocalCapturedGitReadWorker } from "./local-captured-git-read-worker.js";
+
+const AVAILABLE_TOOL_IDS = [
+  "read_file",
+  "list_files",
+  "write_file",
+  "edit_file",
+  "run_executable",
+  "git_status",
+  "git_diff",
+] as const;
+const BACKEND_CAPABILITIES = [
+  "filesystem_read",
+  "filesystem_write",
+  "approval",
+  "single_executable_nofork",
+  "git",
+] as const;
+
+export interface LocalCapturedReservedLease {
+  readonly binding: LocalWorkspaceExecutionBinding;
+  readonly admission: TurnAdmission;
+  readonly lease: LocalWorkspaceWriterLease;
+}
+
+export interface LocalCapturedExecutionOptions {
+  readonly mcp?: LocalMcpPort;
+  readonly webSearch?: WebSearchPort;
+  readonly persistence: Pick<
+    LocalPersistence,
+    "turnArtifacts" | "lifecycleEvents"
+  >;
+  readonly leases: LocalWorkspaceWriterLeaseOwner;
+  /** Same pre-admission acquisition, held continuously through queued admission. */
+  readonly reservedLease?: LocalCapturedReservedLease;
+  readonly storageDirectory: string;
+  readonly filesystemHelperPath: string;
+  readonly processHelperPath: string;
+  readonly protectedCredentialDirectory: string;
+  /** Qualified authenticated service client from trusted host composition only. */
+  readonly hostBroker?: MacHostBrokerClient;
+  /** Real Git owner, using this lease's settlement authority and physical tracking.
+   * The read-only Mac readiness adapter is insufficient for private-index capture.
+   */
+  readonly createCaptureGitService: (
+    lease: LocalWorkspaceWriterLease,
+    binding: LocalWorkspaceExecutionBinding,
+    readSignal: AbortSignal,
+  ) => ReturnType<typeof createCaptureGitService>;
+}
+
+/** Explicit captured consumer; the kernel still owns the only baseline and lifecycle. */
+export function createLocalCapturedExecutionCapability(
+  options: LocalCapturedExecutionOptions,
+): Extract<
+  LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding>,
+  { artifactCapture: "required" }
+> {
+  // Snapshot this trusted backend once. A supplied broker's failures never
+  // select the restricted executable worker as a substitute for bash.
+  const hostBroker = options.hostBroker;
+  const builtins = hostBroker ? [...AVAILABLE_TOOL_IDS, "bash"] as const : AVAILABLE_TOOL_IDS;
+  const capabilities = hostBroker ? [...BACKEND_CAPABILITIES, "shell"] as const : BACKEND_CAPABILITIES;
+  const reserved = options.reservedLease ? Object.freeze({ ...options.reservedLease,
+    admission: TurnAdmissionSchema.parse(options.reservedLease.admission) }) : undefined;
+  return {
+    artifactCapture: "required",
+    commandExecution: hostBroker ? "native_host_sandbox" : "single_executable_nofork",
+    async createExecutionPorts(
+      input: TurnAdmission,
+      binding: LocalWorkspaceExecutionBinding,
+      signal: AbortSignal,
+      toolAuthorization: ToolAuthorizationPort,
+    ) {
+      if (!toolAuthorization?.authorize) {
+        throw new Error("Captured file execution requires the canonical tool authorizer");
+      }
+      const admission = TurnAdmissionSchema.parse(input);
+      const attempt: LocalTurnAttemptIdentity = Object.freeze({
+        workspaceId: admission.run.workspaceId,
+        threadId: admission.run.threadId,
+        runId: admission.run.id,
+        turnId: admission.turn.id,
+        runAttemptId: admission.runAttemptId,
+      });
+      if (
+        admission.run.mode !== "auto_edit" ||
+        admission.run.executionCapability !== "repository"
+      ) {
+        throw new Error(
+          "Captured ports require a canonical mutating repository admission",
+        );
+      }
+      if (reserved && (reserved.binding !== binding || !isDeepStrictEqual(reserved.admission, admission) ||
+          reserved.lease.rootDirectory !== binding.rootDirectory || reserved.lease.filesystemRoot !== binding.filesystemRoot ||
+          Object.keys(attempt).some((key) => reserved.lease.attempt[key as keyof LocalTurnAttemptIdentity] !== attempt[key as keyof LocalTurnAttemptIdentity])))
+        throw new Error("Reserved captured lease belongs to a different exact admission or binding");
+      const selection = admission.userMessage.type === "user_message"
+        ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools
+        : [];
+      const throwIfStopped = (lease?: LocalWorkspaceWriterLease) => {
+        if (!signal.aborted) return;
+        if (!lease) signal.throwIfAborted();
+        else throw new LocalTurnPreparationFailure({
+          attempt,
+          awaitQuiescence: () => lease.proveUnusedPreparation(),
+        }, signal.reason);
+      };
+      throwIfStopped(reserved?.lease);
+      binding.assertCurrent();
+      const lease = reserved?.lease ?? await options.leases
+        .acquire({ binding, attempt })
+        .catch((error: unknown) => {
+          if (
+            error instanceof LocalWorkspaceWriterLeaseError &&
+            error.awaitAcquisitionQuiescence
+          ) {
+            const proof = error.awaitAcquisitionQuiescence;
+            throw new LocalTurnPreparationFailure(
+              {
+                attempt,
+                awaitQuiescence: ({ turnId }) =>
+                  turnId === attempt.turnId
+                    ? proof(attempt)
+                    : Promise.resolve(false),
+              },
+              error,
+            );
+          }
+          throw error;
+        });
+      // Read metadata before exposing the lease to any physical worker so
+      // cancellation during catalog IPC can prove this preparation unused.
+      const activeSignal = AbortSignal.any([signal, binding.signal, lease.signal]);
+      const lookup = await loadLocalMcpCatalog(options.mcp, admission.run, activeSignal, selection)
+        .catch((error: unknown) => {
+          throw new LocalTurnPreparationFailure({
+            attempt, awaitQuiescence: () => lease.proveUnusedPreparation(),
+          }, error);
+        });
+      // Construction below may hand authority to native owners. Only a Stop
+      // observed before entering it can use the unused-preparation proof.
+      throwIfStopped(lease);
+      try {
+        const scope = { userId: admission.run.userId, ...attempt };
+        const artifacts = options.persistence.turnArtifacts.forAttempt(scope);
+        const assertActive = async () => {
+          activeSignal.throwIfAborted();
+          binding.assertCurrent();
+          await lease.assertCurrent();
+          activeSignal.throwIfAborted();
+        };
+        const readStartReceipt = async () => {
+          const saved = await artifacts.getSnapshot("start");
+          if (!saved)
+            throw new Error("Canonical start snapshot has not been persisted");
+          const snapshot = TurnWorkspaceSnapshotSchema.parse(saved.snapshot);
+          const artifact = saved.artifact;
+          if (
+            snapshot.phase !== "start" ||
+            snapshot.turnId !== attempt.turnId ||
+            snapshot.snapshotKey !== attempt.turnId ||
+            snapshot.resumeUnavailableReason !== undefined ||
+            artifact.kind !== "workspace_snapshot" ||
+            artifact.workspaceId !== scope.workspaceId ||
+            artifact.threadId !== scope.threadId ||
+            artifact.runId !== scope.runId ||
+            artifact.metadata.turnId !== scope.turnId ||
+            artifact.metadata.runAttemptId !== scope.runAttemptId ||
+            artifact.metadata.role !== "start" ||
+            artifact.payloadRef.backend !== "local_blob" ||
+            typeof artifact.payloadRef.sha256 !== "string"
+          ) {
+            throw new Error(
+              "Saved baseline receipt does not match this exact captured attempt",
+            );
+          }
+          return { snapshot, artifact };
+        };
+        const assertMutationReady = async (
+          identity: LocalTurnAttemptIdentity,
+        ) => {
+          for (const key of Object.keys(attempt) as Array<
+            keyof LocalTurnAttemptIdentity
+          >) {
+            if (
+              identity[key] !== attempt[key] ||
+              lease.attempt[key] !== attempt[key]
+            ) {
+              throw new Error(
+                "Mutation baseline belongs to a different exact attempt",
+              );
+            }
+          }
+          await assertActive();
+          // RuntimeKernel.begin() already captured and persisted this same start
+          // receipt before provider/tools. Never acquire a second baseline here.
+          const before = await readStartReceipt();
+          await assertActive();
+          const after = await readStartReceipt();
+          if (
+            before.artifact.artifactId !== after.artifact.artifactId ||
+            before.artifact.payloadRef.objectKey !==
+              after.artifact.payloadRef.objectKey ||
+            before.artifact.payloadRef.sha256 !==
+              after.artifact.payloadRef.sha256 ||
+            JSON.stringify(before.snapshot) !== JSON.stringify(after.snapshot)
+          ) {
+            throw new Error(
+              "Canonical start snapshot changed during mutation authorization",
+            );
+          }
+          await assertActive();
+        };
+        const filesystem = new NativeFilesystemBridge({
+          helperPath: options.filesystemHelperPath,
+          rootDirectory: lease.rootDirectory,
+          writerLease: lease.writerLease,
+          observeExecution: (execution: NativeFilesystemExecution) =>
+            lease.trackFilesystem(execution),
+        });
+        const workerBinding = {
+          workspace: binding.workspace,
+          filesystemRoot: binding.filesystemRoot,
+          rootDirectory: lease.rootDirectory,
+          writerLease: lease.writerLease,
+          signal: activeSignal,
+          assertCurrent: assertActive,
+        };
+        const reader = new LocalReadOnlyToolWorker(
+          createNativeReadExecutionService({
+            attempt,
+            binding: workerBinding,
+            readFile: filesystem.readFile.bind(filesystem),
+            listDirectory: filesystem.listDirectory.bind(filesystem),
+          }),
+          attempt.threadId,
+        );
+        const files = new LocalGuardedFileWorker({
+          admission,
+          binding: workerBinding,
+          helperPath: options.filesystemHelperPath,
+          toolAuthorization,
+          lifecycleEvents: options.persistence.lifecycleEvents,
+          assertMutationReady,
+          observeExecution: (execution: NativeFilesystemExecution) =>
+            lease.trackFilesystem(execution),
+        });
+        const executable = new LocalSingleExecutableWorker({
+          admission,
+          protectedCredentialDirectory: options.protectedCredentialDirectory,
+          lease,
+          processHelperPath: options.processHelperPath,
+          lifecycleEvents: options.persistence.lifecycleEvents,
+          assertMutationReady,
+        });
+        const hostCommands = hostBroker ? new LocalHostCommandWorker({
+          admission, lease, broker: hostBroker,
+          lifecycleEvents: options.persistence.lifecycleEvents,
+          assertMutationReady,
+        }) : undefined;
+        const git = await options.createCaptureGitService(lease, binding, activeSignal);
+        await assertActive();
+        const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
+        const mcp = options.mcp && lookup.kind === "ready" ? new LocalMcpWorker(
+          options.mcp, lookup.catalog, { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          () => assertMutationReady(attempt), activeSignal, selection,
+        ) : undefined;
+        const discovery = lookup.kind !== "empty";
+        const search = options.webSearch ? new LocalWebSearchWorker(
+          { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          () => assertMutationReady(attempt), activeSignal, options.webSearch,
+        ) : undefined;
+        const availableToolIds = [
+          ...builtins, ...(mcp ? ["mcp_call"] as const : []),
+          ...(discovery ? ["tool_discover"] as const : []), ...(search ? ["web_search"] as const : []),
+        ] as const;
+        const backendCapabilities = [
+          ...capabilities, ...(mcp ? ["mcp"] as const : []),
+          ...(discovery ? ["tool_discovery"] as const : []), ...(search ? ["web_search", "network"] as const : []),
+        ] as const;
+        const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : []), ...(search ? [search] : [])];
+        const worker: LocalQuiescentWorker = {
+          // The existing executor's tracked wrapper forwards provider results;
+          // these adapters never add a second tracker or lifecycle producer.
+          executeTool(
+            tool: Parameters<LocalQuiescentWorker["executeTool"]>[0],
+          ) {
+            switch (tool.toolCall.toolName) {
+              case "read_file":
+              case "list_files":
+                return reader.executeTool(tool);
+              case "git_status":
+              case "git_diff":
+                return gitReads.executeTool(tool);
+              case "write_file":
+              case "edit_file":
+                return files.executeTool(tool);
+              case "tool_discover":
+                if (lookup.kind === "failed") {
+                  const cancelled = activeSignal.aborted || tool.signal?.aborted;
+                  return Promise.resolve(cancelled
+                    ? { kind: "cancelled", reason: "MCP discovery interrupted" } as const
+                    : { kind: "failed", disposition: "recoverable", failure: lookup.failure } as const);
+                }
+                if (!mcp) return Promise.reject(new Error("MCP discovery is unavailable"));
+                return mcp.executeTool(tool);
+              case "mcp_call":
+                if (!mcp) return Promise.reject(new Error("MCP is unavailable"));
+                return mcp.executeTool(tool);
+              case "web_search":
+                if (!search) return Promise.reject(new Error("Web search unavailable"));
+                return search.executeTool(tool);
+              case "run_executable":
+                return executable.executeTool(tool);
+              case "bash":
+                if (hostCommands) return hostCommands.executeTool(tool);
+                return Promise.reject(new Error("Native host command backend is unavailable"));
+              default:
+                return Promise.reject(
+                  new Error("Tool is outside the captured backend"),
+                );
+            }
+          },
+          async awaitQuiescence(
+            request: Parameters<LocalQuiescentWorker["awaitQuiescence"]>[0],
+          ) {
+            if (request.turnId !== attempt.turnId) return false;
+            const results = await Promise.all([
+              ...otherWorkers.map((owner) => owner.awaitQuiescence(request)),
+              hostCommands?.awaitQuiescence(request) ?? Promise.resolve(true),
+            ]);
+            return results.every(Boolean);
+          },
+        };
+        const gitSnapshots = createLocalArtifactCapture({
+          binding,
+          lease,
+          storageDirectory: options.storageDirectory,
+          scope,
+          git,
+        });
+        const registry = getCodingCoreToolRegistry(backendCapabilities);
+        const tools = Object.fromEntries(
+          availableToolIds.map((id) => {
+            const tool = registry[id];
+            if (!tool)
+              throw new Error(
+                "Canonical captured tool definition is unavailable",
+              );
+            return [id, tool];
+          }),
+        );
+        return {
+          worker,
+          async proveStartCapture(identity) {
+            const request = { turnId: attempt.turnId, timeoutMs: 500 };
+            const closed = await Promise.all(
+              otherWorkers.map((owner) => owner.awaitQuiescence(request)),
+            );
+            await assertActive();
+            if (
+              !closed.every(Boolean) ||
+              !isDeepStrictEqual(identity, attempt) ||
+              !isDeepStrictEqual(lease.attempt, attempt) ||
+              lease.rootDirectory !== binding.rootDirectory ||
+              lease.filesystemRoot !== binding.filesystemRoot ||
+              binding.workspace.workspaceId !== attempt.workspaceId
+            ) return null;
+            // The backend is fixed at composition. Only the original Bash worker
+            // can prove that its intake and broker attempt are still untouched.
+            const commandPristine = hostCommands
+              ? hostCommands.isPristineForStartCapture(identity)
+              : !hostBroker;
+            return commandPristine ? activeSignal : null;
+          },
+          gitSnapshots,
+          turnArtifacts: artifacts,
+          mutationLease: lease,
+          ...(lookup.kind === "failed" ? { mcpCatalogFailure: lookup.failure } : {}),
+          availableToolIds,
+          backendCapabilities,
+          tools,
+        };
+      } catch (error) {
+        // Construction may have started a physical helper before rejecting.
+        // Keep the original owner/pins and prohibit both new work and settlement.
+        lease.markUnknown();
+        throw error;
+      }
+    },
+  };
+}

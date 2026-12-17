@@ -4,6 +4,7 @@ import {
   RunAttemptIdSchema,
   ToolCallIdSchema,
   TurnSchema,
+  ResumeWorkspaceSnapshotRefSchema,
   type LifecycleEvent,
 } from "@repo/platform-protocol";
 import { describe, expect, it, vi } from "vitest";
@@ -17,6 +18,8 @@ import type {
   RuntimeLifecycleEventStore,
 } from "./ports.js";
 import { RuntimeKernel } from "./RuntimeKernel.js";
+import { TurnArtifactSettlementCoordinator } from "./TurnArtifactSettlementCoordinator.js";
+import type { ApprovalResolution } from "./types.js";
 import {
   MemoryLifecycleEventSink,
   approvalRequest,
@@ -116,6 +119,47 @@ describe("RuntimeKernel canonical lifecycle", () => {
     ]);
     expect(terminalEvents(sink)).toHaveLength(1);
 
+    const readOnlySink = createLifecycleSink();
+    const readOnlyPorts = createPorts();
+    const restrictedWorker = { ...readOnlyPorts.worker, executionCapability: "read_only" as const };
+    const readOnly = new RuntimeKernel({
+      lifecycleEvents: readOnlySink, ...readOnlyPorts, worker: restrictedWorker,
+      workspaceManifests: await createManifestRepository(), artifactCapture: "omitted_read_only",
+      producerId: "local-read-only-test",
+    });
+    await expect(readOnly.startTurn({ run: { ...run, mode: "ask" }, turn, runAttemptId })).resolves.toMatchObject({ output: "Done" });
+    expect(terminalEvents(readOnlySink)).toHaveLength(1);
+    expect(eventTypes(readOnlySink)).not.toContain("workspace.snapshot_captured");
+    expect(eventTypes(readOnlySink)).not.toContain("turn.diff_updated");
+    expect(eventTypes(readOnlySink)).not.toContain("artifact.created");
+    for (const variant of [
+      { mode: "auto_edit" as const, worker: restrictedWorker },
+      { mode: "ask" as const, worker: readOnlyPorts.worker },
+      { mode: "ask" as const, worker: restrictedWorker, hooks: { runSessionStart: async () => {}, runUserPromptSubmit: async () => {} } },
+    ]) {
+      const rejectedSink = createLifecycleSink();
+      const deniedCapture = new RuntimeKernel({
+        lifecycleEvents: rejectedSink, ...readOnlyPorts,
+        workspaceManifests: await createManifestRepository(), artifactCapture: "omitted_read_only",
+        producerId: "local-read-only-test", worker: variant.worker, hooks: variant.hooks,
+      });
+      await expect(deniedCapture.startTurn({ run: { ...run, mode: variant.mode }, turn, runAttemptId })).rejects.toMatchObject({ code: "tool_policy_denied" });
+      expect(terminalEvents(rejectedSink)).toHaveLength(1);
+      expect(readOnlyPorts.worker.executeTool).not.toHaveBeenCalled();
+    }
+    const missingCapture = new RuntimeKernel({
+      lifecycleEvents: createLifecycleSink(), ...createPorts(), workspaceManifests: await createManifestRepository(), producerId: "default-capture-test",
+    });
+    await expect(missingCapture.startTurn({ run, turn, runAttemptId })).rejects.toMatchObject({ code: "turn_artifact_settlement_failed" });
+    const revokedSink = createLifecycleSink();
+    const revoked = new RuntimeKernel({
+      lifecycleEvents: revokedSink, ...readOnlyPorts, worker: restrictedWorker,
+      artifactCapture: "omitted_read_only", producerId: "revoked-test",
+    });
+    await expect(revoked.startTurn({ run: { ...run, mode: "ask" }, turn, runAttemptId })).rejects.toMatchObject({ code: "workspace_not_found" });
+    expect(terminalEvents(revokedSink)).toHaveLength(1);
+    expect(revokedSink.events.at(-1)?.type).toBe("turn.failed");
+
     const conversationSink = createLifecycleSink();
     const ports = createPorts();
     const forbiddenArtifacts = createArtifactPorts();
@@ -188,7 +232,7 @@ describe("RuntimeKernel canonical lifecycle", () => {
       outcome: {
         failure: {
           code: "provider_unavailable",
-          message: "Provider route rejected [redacted]",
+          message: "The model provider request failed.",
         },
       },
     });
@@ -215,8 +259,8 @@ describe("RuntimeKernel canonical lifecycle", () => {
     expect(failed?.payload).toMatchObject({
       outcome: {
         failure: {
-          code: "provider_unavailable",
-          message: expect.stringContaining("temporarily rate limited"),
+          code: "rate_limited",
+          message: "The request is temporarily rate limited. Try again later.",
         },
       },
     });
@@ -349,11 +393,8 @@ describe("RuntimeKernel canonical lifecycle", () => {
           failure: {
             code: "worker_unavailable",
             retryable: true,
-            correlationId: "secure-correlation-1",
-            details: {
-              secureStatus: "sandbox_unavailable",
-              secureCode: "SANDBOX_UNAVAILABLE",
-            },
+            correlationId: null,
+            details: null,
           },
         },
       },
@@ -373,7 +414,7 @@ describe("RuntimeKernel canonical lifecycle", () => {
             toolCallId: ToolCallIdSchema.parse("toolcall_runtime001"),
             failure: expect.objectContaining({
               code: "not_found",
-              message: "README.missing was not found",
+              message: "The requested resource was not found.",
             }),
           }),
         ]);
@@ -624,6 +665,58 @@ describe("RuntimeKernel canonical lifecycle", () => {
         reason: null,
       }),
     ).rejects.toMatchObject({ code: "turn_not_active" });
+
+    const failingSink = createLifecycleSink();
+    const failure = new Error("Approval append failed");
+    const appendBatch = failingSink.appendBatch.bind(failingSink);
+    let rejectFirstDecision = true;
+    vi.spyOn(failingSink, "appendBatch").mockImplementation(async (events) => {
+      if (
+        rejectFirstDecision &&
+        events.some((event) => event.type === "approval.decided")
+      ) {
+        rejectFirstDecision = false;
+        throw failure;
+      }
+      return appendBatch(events);
+    });
+    const failingPorts = createPorts();
+    failingPorts.provider.generateNext = vi.fn(async () => toolStep());
+    failingPorts.toolAuthorization.authorize =
+      ports.toolAuthorization.authorize;
+    failingPorts.approvals.waitForDecision = vi.fn(
+      () => new Promise(() => undefined),
+    );
+    const failingKernel = await createKernel(failingSink, failingPorts);
+    const failedExecution = failingKernel.startTurn({
+      run,
+      turn,
+      runAttemptId,
+    });
+    // Attach immediately: failure must reject the active turn, not strand its wait.
+    const executionFailure = expect(failedExecution).rejects.toBe(failure);
+    await vi.waitFor(() =>
+      expect(failingPorts.approvals.waitForDecision).toHaveBeenCalledOnce(),
+    );
+    await expect(
+      failingKernel.resolveApproval(turn.id, approvalRequest.approvalId, {
+        decision: "approved",
+        decidedBy: run.userId,
+        reason: null,
+      }),
+    ).rejects.toBe(failure);
+    await executionFailure;
+    expect(failingPorts.worker.executeTool).not.toHaveBeenCalled();
+    expect(terminalEvents(failingSink).map((event) => event.type)).toEqual([
+      "turn.failed",
+    ]);
+    expect(
+      failingSink.events.filter(
+        (event) =>
+          event.type === "approval.decided" &&
+          event.payload.status === "approved",
+      ),
+    ).toHaveLength(0);
   });
 
   it("rejects a reusable scope that the pending approval did not offer", async () => {
@@ -719,19 +812,81 @@ describe("RuntimeKernel canonical lifecycle", () => {
       toolCall,
       request: approvalRequest,
     }));
-    ports.approvals.waitForDecision = vi.fn(async () => ({
-      decision: "denied" as const,
+    let deliverCompetingDecision!: (resolution: ApprovalResolution) => void;
+    ports.approvals.waitForDecision = vi.fn(
+      () =>
+        new Promise<ApprovalResolution>((resolve) => {
+          deliverCompetingDecision = resolve;
+        }),
+    );
+    let releaseDecision!: () => void;
+    let decisionStarted!: () => void;
+    const decisionBlocked = new Promise<void>((resolve) => {
+      releaseDecision = resolve;
+    });
+    const decisionAppending = new Promise<void>((resolve) => {
+      decisionStarted = resolve;
+    });
+    const appendBatch = sink.appendBatch.bind(sink);
+    vi.spyOn(sink, "appendBatch").mockImplementation(async (events) => {
+      if (events.some((event) => event.type === "approval.decided")) {
+        decisionStarted();
+        await decisionBlocked;
+      }
+      return appendBatch(events);
+    });
+    const kernel = await createKernel(sink, ports);
+    const execution = kernel.startTurn({ run, turn, runAttemptId });
+    await vi.waitFor(() =>
+      expect(ports.approvals.waitForDecision).toHaveBeenCalledOnce(),
+    );
+    const denied: ApprovalResolution = {
+      decision: "denied",
       decidedBy: run.userId,
       reason: "Denied by user.",
-    }));
-    const kernel = await createKernel(sink, ports);
-
-    await expect(
-      kernel.startTurn({ run, turn, runAttemptId }),
-    ).resolves.toMatchObject({
+    };
+    const submitted = { ...denied };
+    const winningDecision = kernel.resolveApproval(
+      turn.id,
+      approvalRequest.approvalId,
+      submitted,
+    );
+    // Caller mutation cannot change the already claimed canonical decision.
+    submitted.decision = "approved";
+    await decisionAppending;
+    const competitors = Promise.allSettled(
+      Array.from({ length: 32 }, (_, index) =>
+        kernel.resolveApproval(turn.id, approvalRequest.approvalId, {
+          ...denied,
+          decision: index % 2 === 0 ? "approved" : "denied",
+        }),
+      ),
+    );
+    deliverCompetingDecision({ ...denied, decision: "approved" });
+    await Promise.resolve();
+    expect(ports.worker.executeTool).not.toHaveBeenCalled();
+    releaseDecision();
+    await winningDecision;
+    const outcomes = await competitors;
+    expect(
+      outcomes.filter((outcome) => outcome.status === "fulfilled"),
+    ).toHaveLength(16);
+    expect(
+      outcomes.filter((outcome) => outcome.status === "rejected"),
+    ).toHaveLength(16);
+    for (const outcome of outcomes) {
+      if (outcome.status === "rejected")
+        expect(outcome.reason).toMatchObject({
+          code: "approval_already_active",
+        });
+    }
+    await expect(execution).resolves.toMatchObject({
       status: "completed",
       output: "I will continue with a permitted approach.",
     });
+    expect(
+      sink.events.find((event) => event.type === "approval.decided")?.payload,
+    ).toMatchObject({ status: "denied" });
 
     expect(ports.worker.executeTool).not.toHaveBeenCalled();
     expect(ports.provider.generateNext).toHaveBeenNthCalledWith(
@@ -798,7 +953,7 @@ describe("RuntimeKernel canonical lifecycle", () => {
       outcome: {
         failure: {
           code: "policy_denied",
-          details: { runtimeKernelCode: "tool_policy_denied" },
+          details: null,
         },
       },
     });
@@ -883,7 +1038,8 @@ describe("RuntimeKernel canonical lifecycle", () => {
     const sink = createLifecycleSink();
     await (await createKernel(sink)).startTurn({ run, turn, runAttemptId });
 
-    await (await createKernel(sink)).startTurn({ run, turn, runAttemptId });
+    await expect((await createKernel(sink)).startTurn({ run, turn, runAttemptId }))
+      .rejects.toMatchObject({ code: "turn_already_owned" });
 
     expect(terminalEvents(sink)).toHaveLength(1);
     expect(sink.events).toHaveLength(12);
@@ -940,11 +1096,54 @@ describe("RuntimeKernel canonical lifecycle", () => {
     expect(sink.events.at(-1)?.type).toBe("turn.interrupted");
 
     const conversationSink = createLifecycleSink();
-    const conversation = new RuntimeKernel({ lifecycleEvents: conversationSink, ...ports, producerId: "conversation-test" });
-    await expect(conversation.startTurn({ run: { ...run, executionCapability: "conversation" }, turn, runAttemptId })).rejects.toMatchObject({ code: "turn_cancelled" });
+    const conversation = new RuntimeKernel({
+      lifecycleEvents: conversationSink,
+      ...ports,
+      producerId: "conversation-test",
+    });
+    await expect(
+      conversation.startTurn({
+        run: { ...run, executionCapability: "conversation" },
+        turn,
+        runAttemptId,
+      }),
+    ).rejects.toMatchObject({ code: "turn_cancelled" });
     expect(terminalEvents(conversationSink)).toHaveLength(1);
     expect(conversationSink.events.at(-1)?.type).toBe("turn.interrupted");
     expect(eventTypes(conversationSink)).not.toContain("workspace.snapshot_captured");
+
+    for (const failure of ["diff", "diff_store", "snapshot"] as const) {
+      const failedSink = createLifecycleSink();
+      const failedPorts = createPorts();
+      failedPorts.provider.generateNext = ports.provider.generateNext;
+      failedPorts.worker.awaitQuiescence = vi.fn(async () => true);
+      const artifacts = createArtifactPorts(partialDiff());
+      const resume = ResumeWorkspaceSnapshotRefSchema.parse({
+        schemaVersion: 1, artifactId: "art_resume001", payloadObjectKey: "resume/immutable.patch",
+        userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
+        sourceRunId: run.id, sourceTurnId: turn.id, sourceRunAttemptId: runAttemptId,
+        baseSnapshotId: "wsnap_runtime001", baseCommitSha: "a".repeat(40),
+        terminalTreeSha: "c".repeat(40), patchSha256: "d".repeat(64), byteLength: 12,
+      });
+      artifacts.gitSnapshots.captureResumeSnapshot = vi.fn(async () => resume);
+      if (failure === "diff") vi.mocked(artifacts.gitSnapshots.getSnapshotDiff).mockRejectedValue(new Error("diff failed"));
+      if (failure === "diff_store") vi.mocked(artifacts.turnArtifacts.putTurnDiff).mockRejectedValue(new Error("diff store failed"));
+      if (failure === "snapshot") vi.mocked(artifacts.turnArtifacts.putSnapshot)
+        .mockResolvedValueOnce({ artifactId: "art_snapshot001" }).mockRejectedValueOnce(new Error("snapshot store failed"));
+      const failedKernel = await createKernel(failedSink, failedPorts, artifacts);
+      await expect(failedKernel.startTurn({ run, turn, runAttemptId })).rejects.toMatchObject({ code: "turn_cancelled" });
+      expect(terminalEvents(failedSink)).toHaveLength(1);
+      expect(failedSink.events.at(-1)?.type).toBe("turn.interrupted");
+      const resumeEvents = failedSink.events.filter((event) => event.type === "artifact.created");
+      if (failure === "snapshot") {
+        expect(resumeEvents).toHaveLength(0);
+        expect(eventTypes(failedSink)).toContain("workspace.snapshot_unavailable");
+      } else {
+        expect(resumeEvents).toHaveLength(1);
+        expect(resumeEvents[0]?.payload).toMatchObject({ artifact: { artifactId: resume.artifactId, payloadRef: { objectKey: resume.payloadObjectKey } } });
+      }
+      expect(eventTypes(failedSink)).not.toContain("turn.diff_updated");
+    }
   });
 
   it("settles a stop queued before kernel execution through the canonical lifecycle", async () => {
@@ -965,7 +1164,7 @@ describe("RuntimeKernel canonical lifecycle", () => {
       payload: {
         outcome: {
           status: "interrupted",
-          reason: "User stopped before execution",
+          reason: "The operation was cancelled.",
         },
       },
     });
@@ -1117,6 +1316,32 @@ describe("RuntimeKernel canonical lifecycle", () => {
         diff: expect.objectContaining({ files: [], patch: "" }),
       }),
     );
+    for (const failure of ["start", "snapshot", "diff", "diff_store"] as const) {
+      const ports = createArtifactPorts();
+      let ticks = 0;
+      const clock = { now: vi.fn(() => new Date(Date.UTC(2026, 5, 14, 10, 0, ticks++)).toISOString()) };
+      const coordinator = new TurnArtifactSettlementCoordinator({
+        git: ports.gitSnapshots, artifacts: ports.turnArtifacts, clock, run, turn, workspace: manifest,
+      });
+      if (failure === "start") {
+        vi.mocked(ports.turnArtifacts.putSnapshot).mockRejectedValueOnce(new Error("start store unavailable"));
+        await expect(coordinator.begin()).rejects.toThrow("start store unavailable");
+        await expect(coordinator.settle()).rejects.toMatchObject({ code: "turn_artifact_settlement_failed" });
+      }
+      await coordinator.begin();
+      if (failure === "snapshot") vi.mocked(ports.turnArtifacts.putSnapshot).mockRejectedValueOnce(new Error("store unavailable"));
+      if (failure === "diff") vi.mocked(ports.gitSnapshots.getSnapshotDiff).mockRejectedValueOnce(new Error("diff unavailable"));
+      if (failure === "diff_store") vi.mocked(ports.turnArtifacts.putTurnDiff).mockRejectedValueOnce(new Error("diff store unavailable"));
+      if (failure !== "start") await expect(coordinator.settle()).rejects.toMatchObject({ code: "turn_artifact_settlement_failed" });
+      const retried = await coordinator.settle();
+      expect(retried.terminalSnapshot?.treeId).toBe("c".repeat(40));
+      expect(ports.gitSnapshots.captureSnapshot).toHaveBeenCalledTimes(2);
+      expect(clock.now).toHaveBeenCalledTimes(2);
+      const writes = vi.mocked(ports.turnArtifacts.putSnapshot).mock.calls;
+      const retryIndex = failure === "start" ? 0 : 1;
+      expect(writes[retryIndex]?.[0].snapshot).toEqual(writes[retryIndex + 1]?.[0].snapshot);
+    }
+
   });
 
   it("preserves partial changed files when a turn fails", async () => {
@@ -1140,6 +1365,36 @@ describe("RuntimeKernel canonical lifecycle", () => {
     expect(eventTypes(sink).indexOf("artifact.created")).toBeLessThan(
       eventTypes(sink).indexOf("turn.failed"),
     );
+    for (const failure of ["diff", "snapshot"] as const) {
+      const failedSink = createLifecycleSink();
+      const failedPorts = createPorts();
+      failedPorts.provider.generateNext = vi.fn(async () => { throw new Error("provider disconnected"); });
+      const failedArtifacts = createArtifactPorts(partialDiff());
+      if (failure === "diff") {
+        vi.mocked(failedArtifacts.gitSnapshots.getSnapshotDiff).mockRejectedValue(new Error("diff unavailable"));
+      } else {
+        vi.mocked(failedArtifacts.turnArtifacts.putSnapshot)
+          .mockResolvedValueOnce({ artifactId: "art_snapshot001" })
+          .mockRejectedValueOnce(new Error("snapshot persistence unavailable"));
+      }
+      const failedKernel = await createKernel(failedSink, failedPorts, failedArtifacts);
+      await expect(failedKernel.startTurn({ run, turn, runAttemptId })).rejects.toThrow("provider disconnected");
+      expect(failedArtifacts.turnArtifacts.putSnapshot).toHaveBeenCalledTimes(2);
+      expect(failedArtifacts.turnArtifacts.putTurnDiff).not.toHaveBeenCalled();
+      expect(eventTypes(failedSink).filter((type) => type === "turn.failed")).toHaveLength(1);
+      const snapshots = failedSink.events.filter((event) => event.type === "workspace.snapshot_captured");
+      if (failure === "diff") {
+        expect(snapshots).toHaveLength(2);
+        expect(snapshots.at(-1)?.payload).toMatchObject({ snapshot: { artifact: { artifactId: "art_snapshot002" } } });
+        expect(vi.mocked(failedArtifacts.turnArtifacts.putSnapshot).mock.invocationCallOrder[1])
+          .toBeLessThan(vi.mocked(failedArtifacts.gitSnapshots.getSnapshotDiff).mock.invocationCallOrder[0]!);
+      } else {
+        expect(snapshots).toHaveLength(1);
+        expect(eventTypes(failedSink)).toContain("workspace.snapshot_unavailable");
+        expect(failedArtifacts.gitSnapshots.getSnapshotDiff).not.toHaveBeenCalled();
+      }
+    }
+
   });
 
   it("serializes an interrupt racing tool completion without conflicting settlement", async () => {
@@ -1164,7 +1419,7 @@ describe("RuntimeKernel canonical lifecycle", () => {
     sink.release();
     await interruption;
 
-    await expect(execution).rejects.toBeInstanceOf(LifecycleTransitionError);
+    await expect(execution).rejects.toMatchObject({ name: "AbortError" });
     expect(
       eventTypes(sink).filter((type) => type === "tool_call.completed"),
     ).toHaveLength(1);
@@ -1173,6 +1428,23 @@ describe("RuntimeKernel canonical lifecycle", () => {
       sink.events.map((_, index) => index + 1),
     );
     expect(sink.events.at(-1)?.type).toBe("turn.interrupted");
+
+    const captureSink = createLifecycleSink();
+    const capturePorts = createPorts();
+    const artifacts = createArtifactPorts(partialDiff());
+    const gate = deferred<Awaited<ReturnType<typeof artifacts.gitSnapshots.getSnapshotDiff>>>();
+    artifacts.gitSnapshots.getSnapshotDiff = vi.fn(() => gate.promise);
+    const captureKernel = await createKernel(captureSink, capturePorts, artifacts);
+    const captureExecution = captureKernel.startTurn({ run, turn, runAttemptId });
+    const rejectedCapture = expect(captureExecution).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(artifacts.gitSnapshots.getSnapshotDiff).toHaveBeenCalled());
+    const stopCapture = captureKernel.interruptTurn(turn.id, "Stopped during capture");
+    gate.resolve(partialDiff());
+    await stopCapture;
+    await rejectedCapture;
+    expect(terminalEvents(captureSink)).toHaveLength(1);
+    expect(eventTypes(captureSink)).not.toContain("turn.completed");
+    expect(captureSink.events.at(-1)?.type).toBe("turn.interrupted");
   });
 });
 

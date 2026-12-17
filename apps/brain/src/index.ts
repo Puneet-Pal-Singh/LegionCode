@@ -1,25 +1,22 @@
 // apps/brain/src/index.ts
+import { handleDesktopApp } from "./controllers/DesktopApp";
 import { ChatController } from "./controllers/ChatController";
 import { AuthController } from "./controllers/AuthController";
-import { GitHubController } from "./controllers/GitHubController";
-import { GitController } from "./controllers/GitController";
+import { DesktopBrowserController } from "./controllers/DesktopBrowserController";
+import { DesktopGitHubPublicationController } from "./controllers/DesktopGitHubPublicationController";
 import { RunController } from "./controllers/RunController";
-import { ProviderController } from "./controllers/ProviderController";
 import { RuntimeController } from "./controllers/RuntimeController";
 import { RuntimeEventController } from "./controllers/RuntimeEventController";
-import { WorkspaceController } from "./controllers/WorkspaceController";
-import { TranscriptController } from "./controllers/TranscriptController";
 import { ChatMediaController } from "./controllers/ChatMediaController";
-import { EditArtifactController } from "./controllers/EditArtifactController";
-import { LifecycleController } from "./controllers/LifecycleController";
-import { TurnController } from "./controllers/TurnController";
-import { ThreadInputController } from "./controllers/ThreadInputController";
 import { HookDefinitionController } from "./controllers/HookDefinitionController";
+import { AppServerController } from "./controllers/AppServerController";
 import { handleOptions, getCorsHeaders } from "./lib/cors";
 import { Env } from "./types/ai";
 import { RunEngineRuntime } from "./runtime/RunEngineRuntime";
 import { RunAdmissionLimiter } from "./runtime/RunAdmissionLimiter";
+import { DesktopGitHubPublicationCustody } from "./services/github/DesktopGitHubPublicationCustody";
 import { getBrainRuntimeHeaders } from "./core/observability/runtime";
+import { cleanDeletedAccounts } from "./services/edit-artifacts/AccountArtifactCleanup";
 import { EditArtifactRetentionService } from "./services/edit-artifacts/EditArtifactRetentionService";
 import {
   getOrCreateCorrelationId,
@@ -28,7 +25,7 @@ import {
   withObservabilityHeaders,
 } from "./core/observability/BrainErrorReporter";
 
-export { RunEngineRuntime, RunAdmissionLimiter };
+export { DesktopGitHubPublicationCustody, RunEngineRuntime, RunAdmissionLimiter };
 
 /**
  * Route configuration type with HTTP method support
@@ -85,25 +82,13 @@ function createRouter(): Router {
   const router = new Router();
 
   // Chat routes
+  router.add(/^\/app-server\/request$/, AppServerController.request, "POST");
   router.add(
     /^\/api\/chat(?:\/.*)?$/,
     ChatController.handleLegacyRoute,
     "POST",
   );
-  router.add(/^\/api\/chat\/history$/, TranscriptController.getHistory, "GET");
   router.add(/^\/api\/chat\/media\/[^/]+$/, ChatMediaController.get, "GET");
-  router.add(/\/chat/, (request, env, context) =>
-    ChatController.handle(request, env, undefined, context), "POST");
-  router.add(/^\/turn\/start$/, TurnController.start, "POST");
-  router.add(/^\/turn\/scope$/, TurnController.scope, "GET");
-  router.add(/^\/thread\/inputs$/, ThreadInputController.handle, "GET");
-  router.add(/^\/thread\/inputs$/, ThreadInputController.handle, "POST");
-  router.add(/^\/turn\/steer$/, ThreadInputController.handle, "POST");
-  router.add(/^\/turn\/resume$/, ThreadInputController.handle, "POST");
-  router.add(/^\/thread\/inputs\/[^/]+$/, ThreadInputController.handle, "PATCH");
-  router.add(/^\/thread\/inputs\/[^/]+$/, ThreadInputController.handle, "DELETE");
-  router.add(/^\/thread\/inputs\/[^/]+\/steer$/, ThreadInputController.handle, "POST");
-  router.add(/^\/thread\/inputs\/[^/]+\/start$/, ThreadInputController.handle, "POST");
   router.add(
     /^\/api\/debug\/runtime$/,
     RuntimeController.getRuntimeDebug,
@@ -116,31 +101,26 @@ function createRouter(): Router {
     "POST",
   );
 
-  // Auth routes - OAuth flow
-  router.add(/\/auth\/github\/login/, AuthController.handleLogin);
-  router.add(/\/auth\/github\/reauthorize/, AuthController.handleLogin);
-  router.add(/\/auth\/github\/callback/, AuthController.handleCallback);
-  router.add(/\/auth\/session/, AuthController.handleGetSession);
-  router.add(/\/auth\/logout/, AuthController.handleLogout, "POST");
+  // Account and browser handoff routes remain reachable without a cloud grant.
+  router.add(/^\/auth\/(github|google)\/(login|link)$/, AuthController.handleLogin);
+  router.add(/^\/auth\/github\/reauthorize$/, AuthController.startRepositoryAccess, "POST");
+  router.add(/^\/auth\/(github|google)\/callback$/, AuthController.handleCallback);
+  router.add(/^\/auth\/confirm-link$/, AuthController.confirmLink, "POST");
+  router.add(/^\/auth\/delete-account$/, AuthController.deleteAccount, "POST");
+  router.add(/^\/auth\/remove$/, AuthController.remove, "POST");
+  router.add(/^\/auth\/session$/, AuthController.handleGetSession);
+  router.add(/^\/auth\/logout$/, AuthController.handleLogout, "POST");
+  router.add(/^\/auth\/desktop\/start$/, DesktopBrowserController.start);
+  router.add(/^\/auth\/desktop\/confirm$/, DesktopBrowserController.confirm);
+  router.add(/^\/auth\/desktop\/cancel$/, DesktopBrowserController.cancel, "POST");
+  router.add(/^\/auth\/desktop\/approve$/, DesktopBrowserController.approve, "POST");
+  router.add(/^\/auth\/desktop\/redeem$/, DesktopBrowserController.redeem, "POST");
+  router.add(
+    /^\/desktop\/local-publication\/installation-token$/,
+    DesktopGitHubPublicationController.request,
+    "POST",
+  );
 
-  // GitHub API routes
-  router.add(/\/api\/github\/repos/, GitHubController.listRepositories);
-  router.add(/\/api\/github\/branches/, GitHubController.listBranches);
-  router.add(/\/api\/github\/contents/, GitHubController.getContents);
-  router.add(/\/api\/github\/tree/, GitHubController.getTree);
-  router.add(/\/api\/github\/pulls$/, GitHubController.listPullRequests, "GET");
-  router.add(/\/api\/github\/pulls\//, GitHubController.getPullRequest, "GET");
-  router.add(
-    /\/api\/github\/pulls$/,
-    GitHubController.createPullRequest,
-    "POST",
-  );
-  router.add(/^\/api\/workspaces$/, WorkspaceController.listWorkspaces, "GET");
-  router.add(
-    /^\/api\/workspaces\/selection$/,
-    WorkspaceController.selectWorkspace,
-    "POST",
-  );
   router.add(
     /^\/api\/workspaces\/[^/]+\/hooks$/,
     HookDefinitionController.list,
@@ -156,148 +136,10 @@ function createRouter(): Router {
     HookDefinitionController.delete,
     "DELETE",
   );
-  router.add(/^\/api\/sessions$/, TranscriptController.listSessions, "GET");
-  router.add(/^\/api\/sessions$/, TranscriptController.createSession, "POST");
-  router.add(
-    /^\/api\/sessions\/archived$/,
-    TranscriptController.listArchivedSessions,
-    "GET",
-  );
-  router.add(
-    /^\/api\/sessions\/[^/]+\/title$/,
-    TranscriptController.renameSessionTitle,
-    "PATCH",
-  );
-  router.add(
-    /^\/api\/sessions\/[^/]+\/pin$/,
-    TranscriptController.pinSession,
-    "POST",
-  );
-  router.add(
-    /^\/api\/sessions\/[^/]+\/unpin$/,
-    TranscriptController.unpinSession,
-    "POST",
-  );
-  router.add(
-    /^\/api\/sessions\/[^/]+\/archive$/,
-    TranscriptController.archiveSession,
-    "POST",
-  );
-  router.add(
-    /^\/api\/sessions\/[^/]+\/unarchive$/,
-    TranscriptController.unarchiveSession,
-    "POST",
-  );
-  router.add(
-    /^\/api\/sessions\/[^/]+$/,
-    TranscriptController.deleteArchivedSession,
-    "DELETE",
-  );
-
-  // Git local routes (for sidebar)
-  router.add(/\/api\/git\/status/, GitController.getStatus);
-  router.add(/\/api\/git\/diff/, GitController.getDiff);
-  router.add(/\/api\/git\/bootstrap/, GitController.bootstrap, "POST");
-  router.add(/\/api\/git\/stage/, GitController.stageFiles, "POST");
-  router.add(/\/api\/git\/commit/, GitController.commit, "POST");
-  router.add(/\/api\/git\/branch/, GitController.createBranch, "POST");
-  router.add(/\/api\/git\/push/, GitController.push, "POST");
-  router.add(
-    /\/api\/git\/pull-request/,
-    GitController.createPullRequest,
-    "POST",
-  );
   router.add(/^\/api\/run\/summary$/, RunController.getSummary, "GET");
   router.add(/^\/api\/run\/events$/, RunController.getEvents, "GET");
   router.add(/^\/api\/run\/activity$/, RunController.getActivity, "GET");
-  router.add(/^\/api\/run\/interrupt$/, RunController.interrupt, "POST");
   router.add(/^\/api\/run\/approval$/, RunController.approve, "POST");
-  router.add(
-    /^\/turns\/[^/]+\/lifecycle-events$/,
-    LifecycleController.getEvents,
-    "GET",
-  );
-  router.add(/^\/turns\/[^/]+\/diff$/, LifecycleController.getTurnDiff, "GET");
-  router.add(
-    /^\/turns\/[^/]+\/approvals\/[^/]+$/,
-    LifecycleController.submitApproval,
-    "POST",
-  );
-  router.add(/^\/turns\/[^/]+\/compact$/, LifecycleController.compact, "POST");
-  router.add(
-    /^\/api\/edit-artifacts\/latest$/,
-    EditArtifactController.getLatest,
-    "GET",
-  );
-  router.add(
-    /^\/api\/edit-artifacts\/by-message$/,
-    EditArtifactController.getByMessage,
-    "GET",
-  );
-  router.add(
-    /^\/api\/edit-artifacts\/[^/]+\/files$/,
-    EditArtifactController.getFiles,
-    "GET",
-  );
-  router.add(
-    /^\/api\/edit-artifacts\/[^/]+\/diff$/,
-    EditArtifactController.getDiff,
-    "GET",
-  );
-
-  // BYOK v3 routes
-  router.add(
-    /^\/api\/byok\/providers\/[^/]+\/models$/,
-    ProviderController.byokProviderModels,
-    "GET",
-  );
-  router.add(
-    /^\/api\/byok\/providers\/[^/]+\/models\/refresh$/,
-    ProviderController.byokRefreshProviderModels,
-    "POST",
-  );
-  router.add(
-    /^\/api\/byok\/providers$/,
-    ProviderController.byokProviders,
-    "GET",
-  );
-  router.add(
-    /^\/api\/byok\/credentials$/,
-    ProviderController.byokCredentials,
-    "GET",
-  );
-  router.add(
-    /^\/api\/byok\/credentials$/,
-    ProviderController.byokConnectCredential,
-    "POST",
-  );
-  router.add(
-    /^\/api\/byok\/credentials\/[^/]+$/,
-    ProviderController.byokUpdateCredential,
-    "PATCH",
-  );
-  router.add(
-    /^\/api\/byok\/credentials\/[^/]+$/,
-    ProviderController.byokDisconnectCredential,
-    "DELETE",
-  );
-  router.add(
-    /^\/api\/byok\/credentials\/[^/]+\/validate$/,
-    ProviderController.byokValidateCredential,
-    "POST",
-  );
-  router.add(
-    /^\/api\/byok\/preferences$/,
-    ProviderController.byokGetPreferencesV3,
-    "GET",
-  );
-  router.add(
-    /^\/api\/byok\/preferences$/,
-    ProviderController.byokPreferencesV3,
-    "PATCH",
-  );
-  router.add(/^\/api\/byok\/resolve$/, ProviderController.byokResolve, "POST");
-
   return router;
 }
 
@@ -313,6 +155,9 @@ export default {
   ): Promise<Response> {
     const correlationId = getOrCreateCorrelationId(request);
     const correlatedRequest = withCorrelationId(request, correlationId);
+    if (new URL(request.url).origin === env.DESKTOP_APP_ORIGIN) {
+      return withObservabilityHeaders(await handleDesktopApp(request, env), correlationId);
+    }
     const optionsResponse = handleOptions(correlatedRequest, env);
     if (optionsResponse) return optionsResponse;
 
@@ -375,6 +220,7 @@ export default {
     env: Env,
     _ctx: ExecutionContext,
   ): Promise<void> {
+    _ctx.waitUntil(cleanDeletedAccounts(env));
     const result = await new EditArtifactRetentionService(
       env,
     ).expireArtifacts();

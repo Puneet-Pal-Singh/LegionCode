@@ -1,5 +1,6 @@
+import { HarnessAdmissionSelectionSchema } from "./harness/selection.js";
 import { z } from "zod";
-import { LifecycleToolDisplaySchema } from "./lifecycle.js";
+import { LifecycleToolDisplaySchema, RunExecutionCapabilitySchema } from "./lifecycle.js";
 import {
   BranchIdSchema,
   EventSequenceSchema,
@@ -19,6 +20,7 @@ import {
   PermissionProfileIdSchema,
   ProviderIdSchema,
   RunIdSchema,
+  RunAttemptIdSchema,
   ThreadIdSchema,
   ToolCallBatchIdSchema,
   ToolCallIdSchema,
@@ -30,6 +32,25 @@ import {
 
 export const ThreadStatusSchema = z.enum(["active", "archived"]);
 export type ThreadStatus = z.infer<typeof ThreadStatusSchema>;
+
+export const ThreadTerminalActivitySchema = z.object({
+  turnId: TurnIdSchema,
+  finishedAt: ProtocolTimestampSchema,
+  outcome: z.enum(["completed", "failed", "stopped"]),
+}).strict();
+export type ThreadTerminalActivity = z.infer<typeof ThreadTerminalActivitySchema>;
+
+const ThreadWorkingActivitySchema = z.object({
+  turnId: TurnIdSchema,
+  blocking: z.enum(["none", "waiting_for_approval", "waiting_for_user_input"]),
+}).strict();
+
+const ThreadActivitySchema = z.union([ThreadTerminalActivitySchema, ThreadWorkingActivitySchema]);
+
+export const ThreadActivityReviewSchema = z.object({
+  turnId: TurnIdSchema,
+  settledAt: ProtocolTimestampSchema,
+}).strict();
 
 export const ThreadTitleSourceSchema = z.enum([
   "user",
@@ -128,6 +149,8 @@ export const ThreadSchema = z
     titleVersion: z.number().int().positive().default(1),
     titleStatus: ThreadTitleStatusSchema.default("ready"),
     lastTerminalTurnId: TurnIdSchema.nullable().default(null),
+    activity: ThreadActivitySchema.optional(),
+    activityReview: ThreadActivityReviewSchema.nullable().optional(),
     status: ThreadStatusSchema,
     pinnedAt: ProtocolTimestampSchema.nullable(),
     archivedAt: ProtocolTimestampSchema.nullable(),
@@ -142,6 +165,7 @@ export type Thread = z.infer<typeof ThreadSchema>;
 
 export const RunSchema = z
   .object({
+    harnessSelection: HarnessAdmissionSelectionSchema.optional(),
     id: RunIdSchema,
     threadId: ThreadIdSchema,
     userId: UserIdSchema,
@@ -152,7 +176,7 @@ export const RunSchema = z
     modelId: ModelIdSchema,
     workerId: WorkerIdSchema,
     permissionProfileId: PermissionProfileIdSchema,
-    executionCapability: z.enum(["repository", "conversation"]).optional(),
+    executionCapability: RunExecutionCapabilitySchema.optional(),
     startedAt: ProtocolTimestampSchema.nullable(),
     completedAt: ProtocolTimestampSchema.nullable(),
     createdAt: ProtocolTimestampSchema,
@@ -257,3 +281,28 @@ export const RunItemSchema = ThreadItemSchema.and(z.object({
   turnId: TurnIdSchema,
 }));
 export type RunItem = z.infer<typeof RunItemSchema>;
+
+/** Runtime-created canonical records accepted together before local execution. */
+export const TurnAdmissionSchema = z.object({
+  clientRequestId: z.string().trim().min(1).max(200),
+  run: RunSchema,
+  turn: TurnSchema,
+  runAttemptId: RunAttemptIdSchema,
+  userMessage: ThreadItemSchema,
+}).strict().superRefine(({ run, turn, userMessage }, context) => {
+  const issue = (path: string[], message: string) => context.addIssue({
+    code: z.ZodIssueCode.custom, path, message,
+  });
+  if (turn.runId !== run.id) issue(["turn", "runId"], "Turn must belong to the admitted Run");
+  if (turn.threadId !== run.threadId) issue(["turn", "threadId"], "Turn must belong to the admitted Thread");
+  if (userMessage.threadId !== run.threadId || userMessage.runId !== run.id || userMessage.turnId !== turn.id) {
+    issue(["userMessage"], "Prompt must match the admitted Thread, Run and Turn");
+  }
+  if (userMessage.type !== "user_message" || userMessage.role !== "user" || userMessage.status !== "completed") {
+    issue(["userMessage"], "Admission requires a completed user message");
+  }
+  if (!["queued", "running"].includes(run.status) || !["queued", "running"].includes(turn.status)) {
+    issue(["turn"], "Admission requires an unfinished Run and Turn");
+  }
+});
+export type TurnAdmission = z.infer<typeof TurnAdmissionSchema>;

@@ -1,3 +1,7 @@
+import {
+  HarnessActivityMeasuredPayloadSchema,
+  HarnessProviderLimitNotifiedPayloadSchema,
+} from "./harness/observation-events.js";
 import { z } from "zod";
 import {
   EventSequenceSchema,
@@ -25,6 +29,8 @@ import {
 
 // Version 1 exports only stable lifecycle fields; it has no experimental fields.
 export const LIFECYCLE_SCHEMA_VERSION = 1;
+export const LifecycleOperationBackendSchema = z.enum(["execution-engine-v1", "cloudflare_agents"]);
+export type LifecycleOperationBackend = z.infer<typeof LifecycleOperationBackendSchema>;
 
 export const TurnStatusSchema = z.enum([
   "queued",
@@ -262,6 +268,8 @@ export const ContextBudgetSnapshotSchema = z
     toolDefinitionTokens: NullableNonNegativeTokenSchema,
     attachmentTokens: NullableNonNegativeTokenSchema,
     repositoryContextTokens: NullableNonNegativeTokenSchema,
+    // Skills are a subset of retained reference tokens.
+    skillTokens: NullableNonNegativeTokenSchema.optional(),
     reservedOutputTokens: NonNegativeTokenSchema,
     safetyReserveTokens: NonNegativeTokenSchema,
     effectiveInputBudget: NonNegativeTokenSchema,
@@ -291,6 +299,15 @@ export const UsageCostSnapshotSchema = z
     inputTokens: NonNegativeTokenSchema,
     outputTokens: NonNegativeTokenSchema,
     cachedInputTokens: NullableNonNegativeTokenSchema,
+    cacheWriteTokens: NullableNonNegativeTokenSchema.optional(),
+    requestEstimate: z.object({
+      systemTokens: NonNegativeTokenSchema,
+      conversationTokens: NonNegativeTokenSchema,
+      toolDefinitionTokens: NonNegativeTokenSchema,
+      attachmentTokens: NonNegativeTokenSchema,
+      skillTokens: NonNegativeTokenSchema,
+      inputTokens: NonNegativeTokenSchema,
+    }).strict().optional(),
     reasoningTokens: NullableNonNegativeTokenSchema,
     totalTokens: NonNegativeTokenSchema,
     currentTurnCost: z.number().finite().nonnegative().nullable(),
@@ -298,6 +315,8 @@ export const UsageCostSnapshotSchema = z
     cumulativeThreadCost: z.number().finite().nonnegative().nullable(),
     currency: z.string().min(1).max(12),
     measurementSource: UsageMeasurementSourceSchema,
+    // Only this side was measured when the aggregate is an estimate.
+    reportedSide: z.enum(["input", "output"]).optional(),
   })
   .strict();
 export type UsageCostSnapshot = z.infer<typeof UsageCostSnapshotSchema>;
@@ -335,6 +354,7 @@ export const CompactTurnRequestSchema = z
     threadId: ThreadIdSchema,
     turnId: TurnIdSchema,
     runAttemptId: RunAttemptIdSchema,
+    backend: LifecycleOperationBackendSchema.optional(),
   })
   .strict();
 export type CompactTurnRequest = z.infer<typeof CompactTurnRequestSchema>;
@@ -795,6 +815,8 @@ export const LifecycleEventTypeSchema = z.enum([
   "file_change.patch_updated",
   "context_budget.updated",
   "usage.updated",
+  "harness.activity_measured",
+  "harness.provider_limit_notified",
   "context_compaction.requested",
   "context_compaction.started",
   "context_compaction.completed",
@@ -1076,6 +1098,17 @@ const UsageUpdatedEventSchema = z
   })
   .strict();
 
+const HarnessActivityMeasuredEventSchema = z.object({
+  ...LifecycleEventEnvelopeShape,
+  type: z.literal("harness.activity_measured"),
+  payload: HarnessActivityMeasuredPayloadSchema,
+}).strict();
+const HarnessProviderLimitNotifiedEventSchema = z.object({
+  ...LifecycleEventEnvelopeShape,
+  type: z.literal("harness.provider_limit_notified"),
+  payload: HarnessProviderLimitNotifiedPayloadSchema,
+}).strict();
+
 const ContextCompactionLifecycleEventSchema = z
   .object({
     ...LifecycleEventEnvelopeShape,
@@ -1145,6 +1178,17 @@ const TurnInputLifecycleEventSchema = z.discriminatedUnion("type", [
   }).strict(),
 ]);
 
+export const RunExecutionCapabilitySchema = z.enum(["repository", "conversation", "folder_read_only"]);
+
+const RunAttemptStartedLifecycleEventSchema = z.object({
+  ...LifecycleEventEnvelopeShape,
+  itemId: ItemIdSchema.optional(),
+  type: z.literal("run_attempt.started"),
+  payload: JsonRecordSchema.and(z.object({
+    executionCapability: RunExecutionCapabilitySchema.optional(),
+  })),
+}).strict();
+
 const TurnLifecycleEventSchema = z
   .object({
     ...LifecycleEventEnvelopeShape,
@@ -1171,10 +1215,13 @@ const TurnLifecycleEventSchema = z
       "turn.interrupted",
       "turn.failed",
       "turn.started",
+      "run_attempt.started",
       "turn.input.accepted",
       "turn.input.applied",
       "context_budget.updated",
       "usage.updated",
+      "harness.activity_measured",
+      "harness.provider_limit_notified",
       "context_compaction.requested",
       "context_compaction.started",
       "context_compaction.completed",
@@ -1191,6 +1238,7 @@ export const LifecycleEventSchema = z.union([
   ItemDeclinedEventSchema,
   ItemInterruptedEventSchema,
   TurnStartedLifecycleEventSchema,
+  RunAttemptStartedLifecycleEventSchema,
   TurnInputLifecycleEventSchema,
   ToolCallStartedLifecycleEventSchema,
   ToolCallLifecycleEventSchema,
@@ -1202,6 +1250,8 @@ export const LifecycleEventSchema = z.union([
   RequestLifecycleEventSchema,
   ContextBudgetUpdatedEventSchema,
   UsageUpdatedEventSchema,
+  HarnessActivityMeasuredEventSchema,
+  HarnessProviderLimitNotifiedEventSchema,
   ContextCompactionLifecycleEventSchema,
   TurnCompletedEventSchema,
   TurnInterruptedEventSchema,

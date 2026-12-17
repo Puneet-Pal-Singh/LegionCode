@@ -19,6 +19,7 @@ interface ProjectionState {
   lastCursor: ThreadProjectionSnapshot["lastCursor"] | null;
   lastProjectionSequence: number;
   lastTerminalTurnId: Thread["lastTerminalTurnId"];
+  terminalActivity?: Thread["activity"];
 }
 
 export function projectThreadEvents(
@@ -42,7 +43,11 @@ export function projectThreadEvents(
   }
 
   return {
-    thread: { ...state.thread, lastTerminalTurnId: state.lastTerminalTurnId },
+    thread: {
+      ...state.thread,
+      lastTerminalTurnId: state.lastTerminalTurnId,
+      ...(state.terminalActivity ? { activity: state.terminalActivity } : {}),
+    },
     items: [...state.itemsById.values()].sort(sortItems),
     lastCursor: requireLastCursor(state),
     projectionVersion: THREAD_PROJECTION_VERSION,
@@ -74,7 +79,13 @@ function applyProjectionInput(
   }
 
   if (isTerminalTurnEvent(input.event)) {
-    state.lastTerminalTurnId = input.event.payload.turn.id;
+    const { turn } = input.event.payload;
+    state.lastTerminalTurnId = turn.id;
+    state.terminalActivity = {
+      turnId: turn.id,
+      finishedAt: turn.completedAt ?? input.event.createdAt,
+      outcome: turn.status === "cancelled" ? "stopped" : input.event.type === "turn.failed" ? "failed" : "completed",
+    };
   }
 }
 
@@ -148,8 +159,36 @@ function projectThreadState(
     });
   }
 
+  if (event.type === "thread.created") {
+    return ThreadSchema.parse({
+      ...event.payload.thread,
+      lastEventSequence: projectionSequence,
+    });
+  }
+  if (!current) {
+    throw new ThreadProjectionError(
+      "missing_thread_created",
+      "Thread metadata updates require a prior thread.created event",
+    );
+  }
+
+  if (event.type === "thread.activity_review.updated") {
+    const { terminalTurnId, settledAt } = event.payload;
+    return ThreadSchema.parse({
+      ...current,
+      activityReview: settledAt ? { turnId: terminalTurnId, settledAt } : null,
+      lastEventSequence: projectionSequence,
+    });
+  }
+
+  const metadata = event.payload.thread;
+  const ownedFields = event.type === "thread.pinned" || event.type === "thread.unpinned"
+    ? { pinnedAt: metadata.pinnedAt }
+    : { status: metadata.status, archivedAt: metadata.archivedAt };
   return ThreadSchema.parse({
-    ...event.payload.thread,
+    ...current,
+    ...ownedFields,
+    updatedAt: metadata.updatedAt,
     lastEventSequence: projectionSequence,
   });
 }

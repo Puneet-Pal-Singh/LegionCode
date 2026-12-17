@@ -1,7 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { createLifecycleProjection } from "../services/lifecycle/LifecycleProjection";
-import type { TurnId } from "../services/api/lifecycleClient";
+import { createLifecycleProjection } from "@legioncode/sdk";
+import type { TurnId } from "@legioncode/sdk";
 import {
   deriveCanonicalRunLoading,
   resolveActiveProjectionTurnId,
@@ -13,7 +13,10 @@ const lifecycleMock = vi.hoisted(() => ({
 }));
 
 vi.mock("./useTurnLifecycleProjection.js", () => ({
-  useTurnLifecycleProjection: () => ({ projection: lifecycleMock.projection }),
+  useTurnLifecycleProjection: () => ({
+    projection: lifecycleMock.projection,
+    readCurrentProjection: () => lifecycleMock.projection,
+  }),
 }));
 
 describe("useActiveTurnProjection", () => {

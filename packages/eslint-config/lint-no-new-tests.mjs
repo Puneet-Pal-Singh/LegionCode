@@ -63,12 +63,16 @@ function baselineRef() {
     return sha;
   }
 
-  try {
-    git("show-ref", "--verify", "--quiet", "refs/remotes/origin/main");
-    return git("merge-base", "HEAD", "origin/main");
-  } catch {
-    return git("rev-parse", "HEAD");
-  }
+  // Local checks follow the nearest protected integration line. A dev PR must
+  // not count its existing SDK/Desktop tests as additions against old main.
+  const candidates = ["origin/main", "origin/dev"].flatMap((ref) => {
+    try {
+      const base = git("merge-base", "HEAD", ref);
+      return [{ base, distance: Number(git("rev-list", "--count", `${base}..HEAD`)) }];
+    } catch { return []; }
+  });
+  candidates.sort((left, right) => left.distance - right.distance);
+  return candidates[0]?.base ?? git("rev-parse", "HEAD");
 }
 
 function changedTestFiles(base) {
@@ -288,22 +292,72 @@ function firstNewSignature(previous, current) {
   return null;
 }
 
+// Synchronization inherits already-authored tests from protected branch merge
+// parents. Feature-branch parents never qualify as an extra policy baseline.
+function inheritedIntegrationRefs(base) {
+  const protectedRefs = ["origin/main", "origin/dev"].filter((ref) => {
+    try { git("rev-parse", "--verify", ref); return true; }
+    catch { return false; }
+  });
+  const parents = git("rev-list", "--merges", "--parents", `${base}..HEAD`)
+    .split("\n").filter(Boolean).flatMap((line) => {
+      const [, firstParent, ...incomingParents] = line.split(" ");
+      // A protected source's own historical merges are not extra baselines:
+      // only merges made on the target's descendant line inherit source tests.
+      try {
+        git("merge-base", "--is-ancestor", base, firstParent);
+        return incomingParents;
+      } catch { return []; }
+    });
+  try { parents.push(git("rev-parse", "--verify", "MERGE_HEAD")); } catch { /* No merge in progress. */ }
+  return [...new Set(parents)].filter((parent) => protectedRefs.some((ref) => {
+    try { git("merge-base", "--is-ancestor", parent, ref); return true; }
+    catch { return false; }
+  }));
+}
+
+function renamedTestSources(ref) {
+  const fields = gitOutput("diff", "--name-status", "--find-renames=35%", "-z", ref, "--")
+    .split("\0").filter(Boolean);
+  const sources = new Map();
+  for (let index = 0; index < fields.length;) {
+    const status = fields[index++];
+    const before = fields[index++];
+    if (status.startsWith("R") || status.startsWith("C")) {
+      sources.set(fields[index++], before);
+    }
+  }
+  return sources;
+}
+
 const base = baselineRef();
+const refs = [base, ...inheritedIntegrationRefs(base)];
+const renames = new Map(refs.map((ref) => [ref, renamedTestSources(ref)]));
 const violations = [];
 for (const file of changedTestFiles(base)) {
-  let before;
-  try {
-    before = gitOutput("show", `${base}:${file}`);
-  } catch {
+  const previousCounts = new Map();
+  let inheritedFile = false;
+  for (const ref of refs) {
+    const sourcePath = renames.get(ref).get(file) ?? file;
+    let before;
+    try { before = gitOutput("show", `${ref}:${sourcePath}`); }
+    catch { continue; }
+    inheritedFile = true;
+    const counts = new Map();
+    for (const signature of canonicalTests(before, sourcePath)) {
+      counts.set(signature, (counts.get(signature) ?? 0) + 1);
+    }
+    for (const [signature, count] of counts) {
+      previousCounts.set(signature, Math.max(previousCounts.get(signature) ?? 0, count));
+    }
+  }
+  if (!inheritedFile) {
     violations.push(`${file}: new test files are not allowed`);
     continue;
   }
-
+  const previous = [...previousCounts].flatMap(([signature, count]) => Array(count).fill(signature));
   const after = readFileSync(resolve(root, file), "utf8");
-  const added = firstNewSignature(
-    canonicalTests(before, file),
-    canonicalTests(after, file),
-  );
+  const added = firstNewSignature(previous, canonicalTests(after, file));
   if (added) violations.push(`${file}: new test registration ${added}`);
 }
 

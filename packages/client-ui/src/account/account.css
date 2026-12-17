@@ -1,0 +1,128 @@
+.lc-welcome {
+  display: grid;
+  height: 100%;
+  padding: 36px 24px;
+  overflow: auto;
+  background: var(--lc-color-background, #000);
+  color: #fafafa;
+  font: 14px/1.55 var(--lc-font-sans, system-ui);
+  text-align: center;
+}
+.lc-welcome section { width: min(100%, 358px); margin: auto; }
+.lc-welcome section > svg { display: block; margin: 0 auto 22px; }
+.lc-welcome h1 { margin: 0; font-size: clamp(22px, 4vw, 27px); font-weight: 600; line-height: 1.25; letter-spacing: -.035em; }
+.lc-welcome p { margin: 12px 0; color: #adadb3; text-wrap: pretty; }
+.lc-welcome-actions { display: grid; gap: 10px; margin: 27px 0 21px; }
+.lc-welcome-actions > :is(button,a) {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  min-height: 44px; border-radius: 10px; background: #232323; border: 1px solid #383838;
+  font-weight: 550; color: #fafafa; cursor: pointer;
+}
+.lc-welcome-actions > :first-child { color: #121212; background: #fafafa; border-color: transparent; }
+.lc-welcome-actions > :hover { opacity: .88; }
+.lc-welcome-actions button:disabled { opacity: .55; cursor: wait; }
+.lc-welcome small, .lc-welcome footer { display: block; font-size: 12.5px; color: #a1a1aa; }
+.lc-welcome footer { margin-top: 36px; display: flex; justify-content: center; gap: 10px; }
+.lc-welcome a { display: inline-flex; align-items: center; }
+.lc-welcome :is(a:hover, p button, small a) { text-decoration: underline; text-underline-offset: 3px; }
+.lc-welcome [role=alert] { color: #ffaba2; }
+.lc-welcome :focus-visible { outline: 2px solid #c5d6ff; outline-offset: 3px; }
+
+.lc-pending-account { position: fixed; left: 14px; bottom: 14px; width: min(270px, 90vw); }
+.lc-account-menu, .lc-account-support, .lc-signout, .lc-account-trigger {
+  font: 0.9375rem/1.4 var(--lc-font-sans, system-ui);
+  text-align: left;
+  color: var(--lc-color-text-primary);
+}
+.lc-account-menu, .lc-account-support, .lc-signout {
+  box-shadow: 0 8px 24px #0009;
+  border-radius: 8px;
+  padding: 4px;
+}
+.lc-account-menu, .lc-account-support {
+  background: rgb(var(--lc-composer-rgb) / 88%);
+  backdrop-filter: blur(18px) saturate(130%);
+  border: 1px solid rgb(255 255 255 / 6%);
+}
+.lc-account-menu { position: fixed; z-index: 1100; }
+.lc-account-support { position: absolute; left: 100%; bottom: 34px; }
+.lc-account-support.inline-panel { position: static; width: auto; box-shadow: none; background: var(--lc-color-surface); }
+.lc-account-trigger, .lc-account-menu :is(button,a) {
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px; min-height: 30px; width: 100%;
+  border: 0; border-radius: 4px; background: transparent; text-decoration: none; text-align: left; cursor: pointer;
+}
+.lc-account-trigger { padding: 5px 8px; border-radius: 6px; }
+.lc-account-trigger:hover, .lc-account-trigger[aria-expanded=true] { background: var(--lc-color-surface); }
+.lc-account-menu :is(button,a):is(:hover,:focus-visible,[aria-expanded=true]) { background: var(--lc-color-surface-elevated); }
+.lc-account-menu .lc-account-exit { color: #ff726b; }
+.lc-account-menu svg { width: 14px; height: 14px; flex: none; opacity: .9; }
+.lc-account-menu svg:last-child:not(:first-child), .lc-account-trigger svg { margin-left: auto; opacity: .58; }
+.lc-account-menu hr { margin: 4px; border: 0; border-top: 1px solid rgb(255 255 255 / 6%); }
+.lc-account-avatar {
+  flex: none; display: grid; place-items: center; width: 21px; height: 21px; border-radius: 50%;
+  background: #252527; color: #fafafa; font-size: 9px; font-weight: 550;
+}
+.lc-account-profile .lc-account-avatar { width: 25px; height: 25px; }
+:is(.lc-account-trigger,.lc-account-profile) :is(span:nth-child(2),small) {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+:is(.lc-account-trigger,.lc-account-profile) small { font-size: .85rem; color: var(--lc-color-text-secondary); }
+.lc-account-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+  text-wrap: balance;
+  color: var(--muted);
+  user-select: text;
+}
+.lc-account-method, div.lc-account-value { display: flex; align-items: center; gap: 10px; }
+.lc-account-method svg { flex: none; }
+.lc-account-value .lc-account-avatar { width: 28px; height: 28px; font-size: 11px; }
+.lc-account-advanced > summary { cursor: pointer; list-style: none; font-weight: 500; }
+.lc-account-advanced > summary::-webkit-details-marker { display: none; }
+.lc-account-advanced > summary:hover { background: var(--hover); }
+.lc-account-advanced > summary:focus-visible { outline: 2px solid var(--active); outline-offset: -2px; }
+.lc-account-advanced > summary svg { color: var(--muted); }
+.lc-account-advanced[open] > summary svg { transform: rotate(90deg); }
+.lc-key-action.lc-account-delete {
+  color: #ff8585;
+  background: rgb(239 68 68 / 8%);
+  border-color: rgb(239 68 68 / 14%);
+}
+.lc-key-action.lc-account-delete:enabled:hover { background: rgb(239 68 68 / 16%); }
+.lc-restore-dialog.lc-account-confirm { width: min(428px, 92vw); overflow-wrap: anywhere; }
+.lc-account-confirm p + p, .lc-account-confirm label { display: block; margin-top: 12px; }
+.lc-account-confirm strong { color: var(--lc-color-text-primary); font-weight: 550; }
+.lc-account-confirm input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 10px;
+  background: var(--pane);
+  border: 1px solid var(--stroke);
+  border-radius: 7px;
+}
+.lc-account-confirm [role="alert"] { margin-top: 12px; color: #ff8585; }
+.lc-account-confirm.lc-restore-dialog button:last-child { background: #b73232; color: white; }
+.lc-account-confirm button:disabled { opacity: .5; }
+.lc-account-confirm button:enabled:hover { filter: brightness(1.15); }
+.lc-signout {
+  background: var(--lc-color-background);
+  border: 1px solid #303033;
+  font-size: 1rem; width: min(440px, 94vw); margin: auto; padding: 22px; overflow-wrap: anywhere;
+}
+.lc-signout::backdrop { background: #0008; }
+.lc-signout h2 { font-size: 17px; font-weight: 600; }
+.lc-signout p { color: #bbb; margin: 12px 0; }
+.lc-signout ul { max-height: 25vh; overflow: auto; }
+.lc-signout div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.lc-signout button { border-radius: 8px; padding: 7px 12px; cursor: pointer; border: 1px solid #555; }
+.lc-signout button:last-child { background: #b5332b; border-color: transparent; color: white; }
+.lc-signout button:disabled { opacity: .55; cursor: wait; }
+.lc-signout button:hover { filter: brightness(1.15); }
+.lc-account-alert { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); background: #392320; color: #ffcac2; padding: 12px; z-index: 1200; border-radius: 8px; }
+.lc-account-alert button { margin-left: 16px; text-decoration: underline; }
+@media (max-height: 460px) {
+  .lc-account-menu { max-height: calc(100vh - 82px); overflow-y: auto; }
+  .lc-pending-account { position: static; margin: 20px auto; }
+}

@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePendingTitleProjectionRefresh } from "../usePendingTitleProjectionRefresh";
-import { SessionStateService } from "../../services/SessionStateService";
+import * as SessionMetadata from "../../services/api/sessionMetadata";
 import type { AgentSession } from "../../types/session";
 
 const preview = {
@@ -37,7 +37,7 @@ describe("durable pending title refresh", () => {
       titleVersion: 3,
     };
     const hydrate = vi
-      .spyOn(SessionStateService, "hydrateSessionsFromServer")
+      .spyOn(SessionMetadata, "hydrateSessionsFromServer")
       .mockResolvedValue({ [preview.id]: failed });
     const onServerSessions = vi.fn();
     const { rerender } = renderHook(
@@ -60,7 +60,7 @@ describe("durable pending title refresh", () => {
     "does not poll a %s preview on a fresh mount",
     async (titleStatus) => {
       const hydrate = vi.spyOn(
-        SessionStateService,
+        SessionMetadata,
         "hydrateSessionsFromServer",
       );
       renderHook(() =>

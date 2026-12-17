@@ -31,10 +31,22 @@ import { lifecycleEventsProjectionsMigration } from "./0020-lifecycle-events-pro
 import { canonicalWorkspaceManifestMigration } from "./0021-canonical-workspace-manifest.js";
 import { canonicalRunIdTextMigration } from "./0022-canonical-run-id-text.js";
 import { threadTitleReadReceiptsMigration } from "./0023-thread-title-read-receipts.js";
+import { sessionReadReceiptsMigration } from "./0033-session-read-receipts.js";
 import { threadInputsAndContinuationsMigration } from "./0033-thread-inputs-and-continuations.js";
+import { legacyHistoryImportReceiptsMigration } from "./0034-legacy-history-import-receipts.js";
+import { nativeProviderAdmissionBindingMigration } from "./0042-native-provider-admission-binding.js";
+import { taskCheckoutIssuanceMigration } from "./0043-task-checkout-issuance.js";
+import { harnessBindingsMigration } from "./0045-harness-bindings.js";
+import { accountDeletionMigration } from "./0051-account-deletion.js";
+import { accountProvidersMigration } from "./0050-account-providers.js";
+import { cloudInvitationsMigration } from "./0049-cloud-invitations.js";
+import { hookObserverEventsMigration } from "./0048-hook-observer-events.js";
+import { antigravityHarnessMigration } from "./0047-antigravity-harness.js";
+import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
+import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
 import type { SqlMigration } from "./types.js";
 import { projectlessSessionRepositoryMigration } from "./0034-projectless-session-repository.js";
-import { cloudflareProviderIdentitiesMigration } from "./0035-cloudflare-provider-identities.js";
+import { providerConnectionCustodyMigration } from "./0037-provider-connection-custody.js";
 
 const RUNTIME_EVENT_INBOX_STATUS_SQL_LIST =
   buildRuntimeEventInboxStatusSqlList();
@@ -109,7 +121,19 @@ export const persistenceMigrations = [
   lifecycleEventAppendOrderMigration,
   sessionTitleStatusMigration,
   chatDurabilityMigration,
+  sessionReadReceiptsMigration,
   threadInputsAndContinuationsMigration,
+  legacyHistoryImportReceiptsMigration,
   projectlessSessionRepositoryMigration,
-  cloudflareProviderIdentitiesMigration,
+  providerConnectionCustodyMigration,
+  workspaceConfigurationVersionMigration,
+  nativeProviderAdmissionBindingMigration,
+  taskCheckoutIssuanceMigration,
+  harnessBindingsMigration,
+  harnessControlPlaneMigration,
+  antigravityHarnessMigration,
+  hookObserverEventsMigration,
+  cloudInvitationsMigration,
+  accountProvidersMigration,
+  accountDeletionMigration,
 ] as const;

@@ -1,3 +1,4 @@
+import { createWorkspaceRepository } from "../test-utils/identityTestHelpers";
 import { describe, expect, it, vi } from "vitest";
 import {
   MemoryEventStore,
@@ -30,7 +31,7 @@ const TEST_WORKSPACE_ID = "123e4567-e89b-42d3-a456-426614174000";
 describe("ChatController DO runtime migration", () => {
   it("routes execution through RUN_ENGINE_RUNTIME and tags response headers", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
 
     const response = await ChatController.handle(
       await createChatRequest(env),
@@ -59,7 +60,7 @@ describe("ChatController DO runtime migration", () => {
   it("uses the server-issued thread and run attempt for admission and execution", async () => {
     const runtime = createMockRuntimeNamespace();
     const admissionLimiter = createMockRunAdmissionLimiterNamespace();
-    const env = createEnv(runtime.namespace, {
+    const env = await createEnv(runtime.namespace, {
       runAdmissionLimiter: admissionLimiter.namespace,
     });
     const identity = {
@@ -94,11 +95,43 @@ describe("ChatController DO runtime migration", () => {
     expect(admissionBody.constraints[0]?.scopeKey).toBe(
       "thread:thr_server_scope",
     );
+    const releaseCalls = () => admissionLimiter.fetch.mock.calls.filter(
+      ([input]) => new URL(String(input)).pathname === "/release-concurrency",
+    );
+    expect(releaseCalls()).toHaveLength(0);
+    runtime.fetch.mockRejectedValueOnce(new Error("ACK delivery disconnected"));
+    const ambiguous = await ChatController.handle(await createChatRequest(env, { identity }), env);
+    expect(ambiguous.status).toBe(500);
+    expect(releaseCalls()).toHaveLength(0);
+    runtime.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ code: "TURN_EXECUTION_ALREADY_CLAIMED" }), {
+      status: 409, headers: { "Content-Type": "application/json" },
+    }));
+    const duplicate = await ChatController.handle(await createChatRequest(env, { identity }), env);
+    expect(duplicate.status).toBe(409);
+    expect(releaseCalls()).toHaveLength(0);
+    runtime.fetch.mockResolvedValueOnce(Response.json({ code: "TURN_EXECUTION_NOT_CLAIMABLE", metadata: { executionRejection: {
+      state: "settled", scope: { userId: TEST_USER_ID, workspaceId: TEST_WORKSPACE_ID, sessionId: "session-1", runId: VALID_RUN_ID,
+        threadId: identity.threadId, turnId: identity.turnId, runAttemptId: identity.runAttemptId },
+    } } }, { status: 409 }));
+    expect((await ChatController.handle(await createChatRequest(env, { identity }), env)).status).toBe(409);
+    expect(releaseCalls()).toHaveLength(1);
+    const releaseBody = JSON.parse(String((releaseCalls()[0]![1] as RequestInit).body));
+    expect(releaseBody).toMatchObject({ expectedGeneration: "generation-controller", expectedClaimId: null });
+
+    runtime.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ accepted: true }), {
+      status: 202, headers: { "Content-Type": "application/json", "X-Turn-Id": identity.turnId,
+        "X-Thread-Id": identity.threadId, "X-Run-Attempt-Id": identity.runAttemptId },
+    }));
+    const accepted = await ChatController.handle(await createChatRequest(env, { identity }), env);
+    expect(accepted.status).toBe(202);
+    expect(accepted.headers.get("X-Run-Attempt-Id")).toBe(identity.runAttemptId);
+    expect(releaseCalls()).toHaveLength(1);
+
   });
 
   it("rejects chat execution without a pre-stream bootstrap identity", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
 
     const response = await ChatController.handle(
       await createChatRequest(env, { identity: undefined }),
@@ -114,7 +147,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("rejects an identity outside the authorized workspace before execution", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
 
     const response = await ChatController.handle(
       await createChatRequest(env, {
@@ -136,7 +169,7 @@ describe("ChatController DO runtime migration", () => {
   });
 
   it("fails fast when RUN_ENGINE_RUNTIME binding is unavailable", async () => {
-    const envWithRuntime = createEnv(createMockRuntimeNamespace().namespace);
+    const envWithRuntime = await createEnv(createMockRuntimeNamespace().namespace);
     const envWithoutRuntime = envWithRuntime as unknown as Record<
       string,
       unknown
@@ -156,7 +189,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("forwards provider/model override fields to runtime payload", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const requestWithProviderModel = await createChatRequest(env, {
       providerId: "openai",
       modelId: "gpt-4",
@@ -179,7 +212,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("forwards deterministic runtime selection defaults to payload", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
 
     const response = await ChatController.handle(
       await createChatRequest(env),
@@ -210,7 +243,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("fails fast when the quarantined cloudflare_agents route is requested", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const requestWithOverrides = await createChatRequest(env, {
       orchestratorBackend: "cloudflare_agents",
       executionBackend: "e2b",
@@ -229,7 +262,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("forwards repository context fields to runtime payload", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const requestWithRepoContext = await createChatRequest(env, {
       repositoryOwner: "sourcegraph",
       repositoryName: "legioncode",
@@ -270,7 +303,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("extracts prompt text from structured user message content parts", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const request = await createChatRequest(env, {
       messages: [
         {
@@ -293,7 +326,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("attaches envelope clientMessageId to the latest user message", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const request = await createChatRequest(env, {
       clientMessageId: "client_msg_from_envelope",
       messages: [
@@ -325,7 +358,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("rejects mismatched envelope and latest user message ids", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const request = await createChatRequest(env, {
       clientMessageId: "client_msg_envelope",
       messages: [
@@ -348,7 +381,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("returns validation error for unsupported agentId", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const response = await ChatController.handle(
       await createChatRequest(env, { agentId: "unknown-agent" }),
       env,
@@ -363,7 +396,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("returns validation error when runId is missing", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const response = await ChatController.handle(
       await createChatRequest(env, { runId: undefined }),
       env,
@@ -378,7 +411,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("returns validation error when messages array is empty", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const request = new Request("https://brain.local/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -406,7 +439,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("returns typed deprecation error for legacy /api/chat route", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const response = await ChatController.handleLegacyRoute(
       new Request("https://brain.local/api/chat", {
         method: "POST",
@@ -422,7 +455,7 @@ describe("ChatController DO runtime migration", () => {
 
   it("derives authenticated user/workspace scope for runtime payload", async () => {
     const runtime = createMockRuntimeNamespace();
-    const env = createEnv(runtime.namespace);
+    const env = await createEnv(runtime.namespace);
     const token = await createSessionToken(TEST_USER_ID, env.SESSION_SECRET);
     const request = new Request("https://brain.local/chat", {
       method: "POST",
@@ -653,14 +686,15 @@ function createMockRuntimeNamespace() {
   return { namespace, idFromName, get, fetch };
 }
 
-function createEnv(
+async function createEnv(
   runEngineRuntime: Env["RUN_ENGINE_RUNTIME"],
   options: {
     runAdmissionLimiter?: Env["RUN_ADMISSION_LIMITER"];
   } = {},
-): Env {
+): Promise<Env> {
   const oauthState = new Map<string, string>();
   const transcripts = new MemoryTranscriptRepository();
+  await transcripts.ensureSession({ sessionId: "session-1", userId: TEST_USER_ID, workspaceId: TEST_WORKSPACE_ID, threadId: "thr_test001" });
   const runs = new MemoryRunRepository();
   const events = new MemoryEventStore();
 
@@ -676,6 +710,7 @@ function createEnv(
       revokeSession: async () => undefined,
     },
     AUTH_TRANSCRIPT_REPOSITORY: transcripts,
+    AUTH_WORKSPACE_REPOSITORY: createWorkspaceRepository(TEST_USER_ID, TEST_WORKSPACE_ID, "123e4567-e89b-42d3-a456-426614174088"),
     AUTH_RUN_REPOSITORY: runs,
     AUTH_LIFECYCLE_EVENT_STORE: new MemoryLifecycleEventStore(),
     AUTH_TURN_ADMISSION_REPOSITORY: createAdmissionFixture(transcripts, runs),
@@ -724,9 +759,9 @@ function createIdentitySessionRecord() {
     },
     createdAt: Date.now(),
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    workspaceId: TEST_WORKSPACE_ID,
-    defaultWorkspaceId: TEST_WORKSPACE_ID,
-    workspaceIds: [TEST_WORKSPACE_ID],
+    workspaceId: "123e4567-e89b-42d3-a456-426614174088",
+    defaultWorkspaceId: "123e4567-e89b-42d3-a456-426614174088",
+    workspaceIds: ["123e4567-e89b-42d3-a456-426614174088"],
   };
 }
 
@@ -748,6 +783,7 @@ function createMockRunAdmissionLimiterNamespace(): Env["RUN_ADMISSION_LIMITER"] 
       JSON.stringify({
         allowed: true,
         retryAfterSeconds: 0,
+        generation: "generation-controller", created: true,
       }),
       {
         status: 200,

@@ -6,7 +6,7 @@
  */
 
 import {
-  createByokHttpTransport,
+  createProviderAppServerTransport,
   createProviderClient,
   ProviderClientContractError,
   ProviderClientOperationError,
@@ -22,7 +22,7 @@ import {
   type BYOKResolution,
   type BYOKResolveRequest,
   type ProviderRegistryEntry,
-} from "@repo/platform-client-sdk";
+} from "@legioncode/sdk";
 import type {
   BYOKModelCapabilityMetadata,
   BYOKModelCapability,
@@ -94,6 +94,7 @@ export interface ProviderModelsPageResult {
 
 export interface RunIdResolver {
   getRunId(): string | null;
+  getWorkspaceId?(): string | null;
 }
 
 export type ResolveChatRequest = BYOKResolveRequest;
@@ -127,8 +128,8 @@ export class ProviderApiClient {
 
   constructor(private readonly runIdResolver: RunIdResolver) {
     this.sdkClient = createProviderClient(
-      createByokHttpTransport({
-        baseUrl: `${getBrainHttpBase()}/api/byok`,
+      createProviderAppServerTransport({
+        appServerBaseUrl: getBrainHttpBase(),
         getRunId: () => this.resolveRunId(),
         getHeaders: () => this.resolveAuthHeaders(),
       }),
@@ -260,7 +261,15 @@ export class ProviderApiClient {
   }
 
   private resolveAuthHeaders(): Record<string, string> {
-    return {};
+    const workspaceId = this.runIdResolver.getWorkspaceId?.();
+    if (this.runIdResolver.getWorkspaceId && !workspaceId) {
+      throw new ProviderApiError(
+        409,
+        "MISSING_SCOPE_IDENTIFIER",
+        "Provider setup is unavailable until an owned workspace is selected.",
+      );
+    }
+    return workspaceId ? { "X-Workspace-Id": workspaceId } : {};
   }
 
   private async call<T>(operation: () => Promise<T>): Promise<T> {

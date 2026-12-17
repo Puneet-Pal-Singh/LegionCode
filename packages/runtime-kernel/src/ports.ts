@@ -15,6 +15,7 @@ import type { LifecycleEventStore } from "@repo/event-store";
 import type { WorkspaceManifest } from "@repo/workspace-core";
 import type {
   ApprovalResolution,
+  WorkerToolApproval,
   AcceptedThreadInput,
   ProviderCallInput,
   ProviderStep,
@@ -26,21 +27,23 @@ import type {
 export type ContextCompactionMode = "automatic" | "manual";
 
 export interface ContextCompactionPort {
+  /** A manual checkpoint can preserve an existing projection without replacing input. */
   compact(input: {
     run: Run;
     turn: Turn;
     context: RuntimeContext;
     mode: ContextCompactionMode;
+    overflow?: boolean;
     signal?: AbortSignal;
-  }): Promise<{
-    context: RuntimeContext;
+  }): Promise<({
     preservedContextReference: string;
     summary: string;
-  }>;
+  } & ({ context: RuntimeContext } | { unchanged: true })) | null>;
 }
 
 export interface ContextAssemblyPort {
   assemble(input: {
+    previousContext?: RuntimeContext;
     run: Run;
     turn: Turn;
     workspace: WorkspaceManifest | null;
@@ -64,20 +67,49 @@ export interface ToolAuthorizationPort {
   }): Promise<ToolAuthorizationResult>;
 }
 
+export const PLAN_INSPECTION_TOOLS = Object.freeze(["read_file", "list_files", "glob", "grep"] as const);
+
+export function isPlanInspectionTool(name: string): boolean {
+  return PLAN_INSPECTION_TOOLS.some(id => id === name);
+}
+
+/** Host-owned scope for file reads in a pinned non-Git folder. */
+export interface RuntimeFolderReadScope {
+  readonly kind: "folder_read_only";
+  readonly userId: Run["userId"];
+  readonly workspaceId: Run["workspaceId"];
+  readonly threadId: Run["threadId"];
+  readonly runId: Run["id"];
+  readonly turnId: Turn["id"];
+  readonly runAttemptId: RunAttemptId;
+  readonly workerId: Run["workerId"];
+  readonly permissionProfileId: Run["permissionProfileId"];
+}
+
 export interface WorkerProtocolPort {
+  /** A hard backend restriction: all mutating and unclassified routes are unavailable. */
+  readonly executionCapability?: "read_only" | "guarded_mutation";
   /** Resolves only after every workspace-mutating tool operation has stopped. */
   awaitQuiescence?(input: {
     readonly turnId: Turn["id"];
     readonly timeoutMs: number;
   }): Promise<boolean>;
+  executeFolderTool?(input: {
+    scope: RuntimeFolderReadScope;
+    toolCall: ToolCallItemContent;
+    signal?: AbortSignal;
+  }): Promise<WorkerToolResult>;
   executeTool(input: {
     runId: Run["id"];
     runAttemptId: RunAttemptId;
     turnId: Turn["id"];
     workspace: WorkspaceManifest;
     toolCall: ToolCallItemContent;
-    approval: ApprovalResolution | null;
+    approval: WorkerToolApproval | null;
     signal?: AbortSignal;
+    /** Data only; runtime binds the active tool/attempt. UTF-8 admission is
+     * limited to 16 KiB per delta and 64 KiB per tool; resolves after persistence. */
+    onOutput?: (delta: string) => Promise<void>;
   }): Promise<WorkerToolResult>;
 }
 
@@ -114,7 +146,18 @@ export interface RuntimeHookAuditAppender {
   ): Promise<void>;
 }
 
+export type RuntimeHookObservation =
+  | { eventName: "PermissionRequest"; permissionRequestId: string; toolName: string }
+  | { eventName: "PreToolUse"; toolCallId: string; toolName: string }
+  | { eventName: "PostToolUse"; toolCallId: string; toolName: string;
+      status: "completed" | "failed" | "declined" | "interrupted" }
+  | { eventName: "PreCompact"; mode: ContextCompactionMode }
+  | { eventName: "PostCompact"; mode: ContextCompactionMode; status: "completed" | "failed" }
+  | { eventName: "Stop"; status: "completed" | "failed" | "interrupted";
+      output: string; changedFiles: readonly string[] };
+
 export interface RuntimeHookTriggerInput {
+  readonly signal?: AbortSignal;
   readonly run: Run;
   readonly turn: Turn;
   readonly runAttemptId: RunAttemptId;
@@ -131,6 +174,7 @@ export interface RuntimeHookTriggerInput {
 export interface RuntimeHookOrchestrationPort {
   runSessionStart(input: RuntimeHookTriggerInput): Promise<void>;
   runUserPromptSubmit(input: RuntimeHookTriggerInput): Promise<void>;
+  observe?(input: RuntimeHookTriggerInput, event: RuntimeHookObservation): Promise<void>;
 }
 
 export type RuntimeLifecycleEventStore = LifecycleEventStore;
@@ -150,6 +194,8 @@ export interface RuntimeGitSnapshotPort {
     };
     readonly snapshotKey: string;
   }): Promise<RuntimeGitWorkspaceSnapshot>;
+  /** Baseline capture for a fresh begin(), before this attempt can dispatch tools. */
+  captureStartSnapshot?: RuntimeGitSnapshotPort["captureSnapshot"];
   captureResumeSnapshot?(input: {
     readonly workspace: {
       readonly runId: Run["id"];

@@ -33,233 +33,48 @@ describe("SessionStateService", () => {
       );
 
       const sessions = { [session.id]: session };
-      SessionStateService.saveSessions(sessions);
+      const snapshot = JSON.stringify({
+        version: 3,
+        sessions,
+        activeSessionId: null,
+        lastModified: "2026-10-23T00:00:00.000Z",
+      });
+      localStorage.setItem("legioncode:sessions:v3", snapshot);
 
-      const loaded = SessionStateService.loadSessions();
-      expect(loaded).toEqual(sessions);
-      expect(loaded[session.id]).toBeDefined();
-    });
-
-    it("should return empty object when no sessions exist", () => {
-      const loaded = SessionStateService.loadSessions();
-      expect(loaded).toEqual({});
+      const shadowSnapshot = "  {\"version\":3,\"sessions\":{}}\n";
+      localStorage.setItem("shadowbox:sessions:v3", shadowSnapshot);
+      const readSpy = vi.spyOn(Storage.prototype, "getItem");
+      SessionStateService.saveActiveSessionId(session.id, sessions);
+      expect(SessionStateService.loadActiveSessionId()).toBe(session.id);
+      expect(readSpy).not.toHaveBeenCalledWith("legioncode:sessions:v3");
+      expect(readSpy).not.toHaveBeenCalledWith("shadowbox:sessions:v3");
+      expect(localStorage.getItem("legioncode:sessions:v3")).toBe(snapshot);
+      expect(localStorage.getItem("shadowbox:sessions:v3")).toBe(shadowSnapshot);
     });
 
     it("should handle corrupted localStorage gracefully", () => {
+      const legacyValues = {
+        "legioncode:sessions:v3": "unmatched historical bytes",
+        "shadowbox:sessions:v3": "  {\"version\":99,\"sessions\":{}}\n",
+        legioncode_ui_shell: " {\"activeRunId\":\"legacy-only\"} ",
+      };
+      for (const [key, raw] of Object.entries(legacyValues)) {
+        localStorage.setItem(key, raw);
+      }
       const errorSpy = silenceConsoleError();
-      localStorage.setItem("legioncode:sessions:v3", "invalid json");
-      const loaded = SessionStateService.loadSessions();
-      expect(loaded).toEqual({});
-      expect(errorSpy).toHaveBeenCalledWith(
-        expect.stringContaining("[SessionStateService] Failed to load sessions:"),
-        expect.any(SyntaxError),
-      );
-    });
-
-    it("normalizes legacy error sessions to failed", () => {
-      const session = SessionStateService.createSession("Test", "repo");
-
-      localStorage.setItem(
-        "legioncode:sessions:v3",
-        JSON.stringify({
-          version: 3,
-          sessions: {
-            [session.id]: {
-              ...session,
-              status: "error",
-            },
-          },
-          activeSessionId: session.id,
-          lastModified: new Date().toISOString(),
-        }),
-      );
-
-      const loaded = SessionStateService.loadSessions();
-      expect(loaded[session.id]?.status).toBe("failed");
-    });
-
-    it("rejects sessions with unknown persisted statuses", () => {
-      const warnSpy = silenceConsoleWarn();
-      const session = SessionStateService.createSession("Test", "repo");
-
-      localStorage.setItem(
-        "legioncode:sessions:v3",
-        JSON.stringify({
-          version: 3,
-          sessions: {
-            [session.id]: {
-              ...session,
-              status: "unknown",
-            },
-          },
-          activeSessionId: session.id,
-          lastModified: new Date().toISOString(),
-        }),
-      );
-
-      const loaded = SessionStateService.loadSessions();
-      expect(loaded[session.id]).toBeUndefined();
-      expect(warnSpy).toHaveBeenCalledWith(
-        "[SessionStateService] Validation failed for session",
-        session.id,
-        "Failed checks:",
-        expect.arrayContaining(["status"]),
-      );
-    });
-  });
-
-  describe("Server Session Hydration", () => {
-    it("hydrates canonical sessions from Brain", async () => {
-      const warnSpy = silenceConsoleWarn();
-      const fetchMock = vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            sessions: [
-              {
-                id: "550e8400-e29b-41d4-a716-446655440000",
-                title: "Server Task",
-                repository: "acme/legioncode",
-                activeRunId: "run_550e8400e29b41d4a716446655440001",
-                mode: "build",
-                status: "failed",
-                createdAt: "2026-05-14T00:00:00.000Z",
-                updatedAt: "2026-05-15T00:00:00.000Z",
-              },
-            ],
-          }),
-        ),
-      );
-      vi.stubGlobal("fetch", fetchMock);
-
-      const sessions = await SessionStateService.hydrateSessionsFromServer();
-
-      const session = sessions["550e8400-e29b-41d4-a716-446655440000"];
-      expect(session?.name).toBe("Server Task");
-      expect(session?.status).toBe("failed");
-      expect(session?.createdAt).toBe("2026-05-14T00:00:00.000Z");
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/api/sessions"),
-        { credentials: "include" },
-      );
-      expect(warnSpy).toHaveBeenCalledWith(
-        "[platform-endpoints] VITE_BRAIN_BASE_URL not set, using default:",
-        `${window.location.origin}/__legioncode/brain`,
-      );
-    });
-
-    it("hydrates canonical title source and version for generated-title replay", async () => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn().mockResolvedValue(
-          new Response(
-            JSON.stringify({
-              sessions: [
-                {
-                  id: "550e8400-e29b-41d4-a716-446655440000",
-                  title: "Refine Landing Page Hero",
-                  titleSource: "generated",
-                  titleVersion: 3,
-                  repository: "acme/legioncode",
-                  activeRunId: "run_550e8400e29b41d4a716446655440001",
-                  mode: "build",
-                  status: "completed",
-                  createdAt: "2026-05-14T00:00:00.000Z",
-                  updatedAt: "2026-05-15T00:00:00.000Z",
-                },
-              ],
-            }),
-          ),
-        ),
-      );
-
-      const sessions = await SessionStateService.hydrateSessionsFromServer();
-
-      expect(sessions["550e8400-e29b-41d4-a716-446655440000"]).toMatchObject({
-        name: "Refine Landing Page Hero",
-        titleSource: "generated",
-        titleVersion: 3,
+      const readSpy = vi.spyOn(Storage.prototype, "getItem");
+      expect(SessionStateService.loadActiveSessionId()).toBeNull();
+      SessionStateService.loadOrCreateSetupSession({
+        userId: "owned-account", workspaceId: "owned-workspace",
       });
-    });
-
-    it("keeps server sessions that still use legacy UUID run ids", async () => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn().mockResolvedValue(
-          new Response(
-            JSON.stringify({
-              sessions: [
-                {
-                  id: "550e8400-e29b-41d4-a716-446655440000",
-                  title: "Legacy Task",
-                  repository: "acme/legioncode",
-                  activeRunId: "550e8400-e29b-41d4-a716-446655440001",
-                  mode: "build",
-                  status: "running",
-                  createdAt: "2026-05-14T00:00:00.000Z",
-                  updatedAt: "2026-05-15T00:00:00.000Z",
-                },
-              ],
-            }),
-          ),
-        ),
-      );
-
-      await expect(SessionStateService.hydrateSessionsFromServer()).resolves.toMatchObject({
-        "550e8400-e29b-41d4-a716-446655440000": {
-          id: "550e8400-e29b-41d4-a716-446655440000",
-          activeRunId: null,
-          persistenceStatus: "saved",
-        },
-      });
-    });
-
-    it("persists created sessions to Brain", async () => {
-      const fetchMock = vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ session: createServerSession("Task") }), {
-          status: 201,
-        }),
-      );
-      vi.stubGlobal("fetch", fetchMock);
-      const session = SessionStateService.createSession("Task", "repo");
-
-      await SessionStateService.persistSession(session);
-
-      const [, requestInit] = fetchMock.mock.calls[0] ?? [];
-      const body = JSON.parse(String(requestInit?.body));
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining("/api/sessions"),
-        expect.objectContaining({
-          method: "POST",
-          credentials: "include",
-        }),
-      );
-      expect(body).toMatchObject({
-        sessionId: session.id,
-        runId: session.activeRunId,
-      });
-    });
-
-    it("archives sessions through Brain", async () => {
-      const fetchMock = vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ session: createServerSession("Task") }), {
-          status: 200,
-        }),
-      );
-      vi.stubGlobal("fetch", fetchMock);
-
-      await SessionStateService.archiveSession(
-        "550e8400-e29b-41d4-a716-446655440000",
-      );
-
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "/api/sessions/550e8400-e29b-41d4-a716-446655440000/archive",
-        ),
-        {
-          method: "POST",
-          credentials: "include",
-        },
-      );
+      expect(SessionStateService.loadSessionGitHubContext("unknown")).toBeNull();
+      for (const key of Object.keys(legacyValues)) {
+        expect(readSpy).not.toHaveBeenCalledWith(key);
+      }
+      expect(errorSpy).not.toHaveBeenCalled();
+      for (const [key, raw] of Object.entries(legacyValues)) {
+        expect(localStorage.getItem(key)).toBe(raw);
+      }
     });
   });
 
@@ -268,7 +83,6 @@ describe("SessionStateService", () => {
       const session = SessionStateService.createSession("Test", "repo");
       const sessions = { [session.id]: session };
 
-      SessionStateService.saveSessions(sessions, session.id);
       SessionStateService.saveActiveSessionId(session.id, sessions);
       const loaded = SessionStateService.loadActiveSessionId();
 
@@ -283,7 +97,10 @@ describe("SessionStateService", () => {
         [otherTabSession.id]: otherTabSession,
       };
 
-      SessionStateService.saveSessions(sessions, otherTabSession.id);
+      localStorage.setItem(
+        "legioncode:sessions:v3",
+        JSON.stringify({ version: 3, sessions, activeSessionId: otherTabSession.id, lastModified: "legacy" }),
+      );
       SessionStateService.saveActiveSessionId(tabSession.id, sessions);
 
       expect(SessionStateService.loadActiveSessionId()).toBe(tabSession.id);
@@ -314,71 +131,32 @@ describe("SessionStateService", () => {
     });
   });
 
-  describe("Active Run Resolution", () => {
-    it("should resolve active run ID from active session", () => {
-      const session = SessionStateService.createSession("Test Session", "repo");
-      const sessions = { [session.id]: session };
-
-      SessionStateService.saveSessions(sessions, session.id);
-      SessionStateService.saveActiveSessionId(session.id, sessions);
-
-      const runId = SessionStateService.loadActiveSessionRunId();
-      expect(runId).toBe(session.activeRunId);
-    });
-
-    it("should return null when active session is missing", () => {
-      const runId = SessionStateService.loadActiveSessionRunId();
-      expect(runId).toBeNull();
-    });
-
-    it("should fall back to setup session run ID when no repo session exists", () => {
-      const setupSession = SessionStateService.createSetupSession();
-      SessionStateService.saveSetupSession(setupSession);
-
-      const runId = SessionStateService.loadActiveSessionRunId();
-
-      expect(runId).toBe(setupSession.activeRunId);
-    });
-
-    it("should fall back to setup session run ID when active session cannot be resolved", () => {
-      const session = SessionStateService.createSession("Test Session", "repo");
-      const setupSession = SessionStateService.createSetupSession();
-
-      SessionStateService.saveSessions(
-        { [session.id]: session },
-        "missing-session",
-      );
-      SessionStateService.saveActiveSessionId(session.id, {
-        [session.id]: session,
-      });
-      sessionStorage.setItem(
-        "legioncode:active-session-id:v4",
-        "missing-session",
-      );
-      SessionStateService.saveSetupSession(setupSession);
-
-      const runId = SessionStateService.loadActiveSessionRunId();
-
-      expect(runId).toBe(setupSession.activeRunId);
-    });
-  });
-
   describe("Setup Session Persistence", () => {
     it("should save and load setup session state", () => {
-      const setupSession = SessionStateService.createSetupSession();
-
-      SessionStateService.saveSetupSession(setupSession);
-
-      expect(SessionStateService.loadSetupSession()).toEqual(setupSession);
-    });
-
-    it("should clear setup session state", () => {
-      const setupSession = SessionStateService.createSetupSession();
-
-      SessionStateService.saveSetupSession(setupSession);
-      SessionStateService.clearSetupSession();
-
+      const scope = { userId: "owned-account", workspaceId: "owned-workspace" };
+      const freshSetupSession = SessionStateService.loadOrCreateSetupSession(scope);
+      expect(freshSetupSession).not.toHaveProperty("activeRunId");
       expect(SessionStateService.loadSetupSession()).toBeNull();
+      expect(localStorage.getItem("legioncode:setup-session:v1")).toBeNull();
+      expect(SessionStateService.loadOrCreateSetupSession(scope).id).toBe(freshSetupSession.id);
+      expect(SessionStateService.loadOrCreateSetupSession({ ...scope, userId: "other-account" }).id).not.toBe(freshSetupSession.id);
+      expect(SessionStateService.loadOrCreateSetupSession({ ...scope, workspaceId: "other-workspace" }).id).not.toBe(freshSetupSession.id);
+
+      const storedBytes = JSON.stringify({
+        ...freshSetupSession,
+        activeRunId: "run_550e8400e29b41d4a716446655440001",
+      });
+      localStorage.setItem("legioncode:setup-session:v1", storedBytes);
+      const setupSession = SessionStateService.loadSetupSession();
+
+      expect(setupSession).not.toHaveProperty("activeRunId");
+      expect(SessionStateService.loadOrCreateSetupSession()).toEqual(setupSession);
+      expect(localStorage.getItem("legioncode:setup-session:v1")).toBe(storedBytes);
+      const errorSpy = silenceConsoleError();
+      localStorage.setItem("legioncode:setup-session:v1", "unmatched historical bytes");
+      expect(SessionStateService.loadOrCreateSetupSession(scope).id).toBe(freshSetupSession.id);
+      expect(localStorage.getItem("legioncode:setup-session:v1")).toBe("unmatched historical bytes");
+      expect(errorSpy).toHaveBeenCalled();
     });
   });
 
@@ -392,7 +170,10 @@ describe("SessionStateService", () => {
         branch: "main",
       };
 
-      SessionStateService.saveSessionGitHubContext(sessionId, context);
+      localStorage.setItem(
+        `legioncode:session-context:${sessionId}`,
+        JSON.stringify(context),
+      );
       const loaded = SessionStateService.loadSessionGitHubContext(sessionId);
 
       expect(loaded).toEqual(context);
@@ -400,22 +181,6 @@ describe("SessionStateService", () => {
 
     it("should return null for non-existent session context", () => {
       const loaded = SessionStateService.loadSessionGitHubContext("unknown");
-      expect(loaded).toBeNull();
-    });
-
-    it("should clear context for specific session", () => {
-      const sessionId = "session-1";
-      const context = {
-        repoOwner: "user",
-        repoName: "repo",
-        fullName: "user/repo",
-        branch: "main",
-      };
-
-      SessionStateService.saveSessionGitHubContext(sessionId, context);
-      SessionStateService.clearSessionGitHubContext(sessionId);
-
-      const loaded = SessionStateService.loadSessionGitHubContext(sessionId);
       expect(loaded).toBeNull();
     });
 
@@ -434,8 +199,8 @@ describe("SessionStateService", () => {
         branch: "dev",
       };
 
-      SessionStateService.saveSessionGitHubContext("session-1", context1);
-      SessionStateService.saveSessionGitHubContext("session-2", context2);
+      localStorage.setItem("legioncode:session-context:session-1", JSON.stringify(context1));
+      localStorage.setItem("legioncode:session-context:session-2", JSON.stringify(context2));
 
       const loaded1 = SessionStateService.loadSessionGitHubContext("session-1");
       const loaded2 = SessionStateService.loadSessionGitHubContext("session-2");
@@ -478,123 +243,14 @@ describe("SessionStateService", () => {
       );
       expect(session.status).toBe("running");
     });
-
-    it("normalizes missing organization metadata when loading", () => {
-      const session = SessionStateService.createSession("Test", "repo");
-      const { mode, titleSource, pinnedAt, archivedAt, ...storedSession } =
-        session;
-      expect(mode).toBe("build");
-      expect(titleSource).toBe("preview");
-      expect(pinnedAt).toBeNull();
-      expect(archivedAt).toBeNull();
-
-      localStorage.setItem(
-        "legioncode:sessions:v3",
-        JSON.stringify({
-          version: 3,
-          sessions: { [session.id]: storedSession },
-          activeSessionId: session.id,
-          lastModified: new Date().toISOString(),
-        }),
-      );
-
-      const loaded = SessionStateService.loadSessions();
-      expect(loaded[session.id]?.mode).toBe("build");
-      expect(loaded[session.id]?.titleSource).toBe("preview");
-      expect(loaded[session.id]?.pinnedAt).toBeNull();
-      expect(loaded[session.id]?.archivedAt).toBeNull();
-    });
   });
 
   describe("Session Status Updates", () => {
-    it("should update session status", () => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-02-21T00:00:00.000Z"));
-      const session = SessionStateService.createSession("Test", "repo");
-
-      vi.setSystemTime(new Date("2026-02-21T00:00:00.001Z"));
-      const updated = SessionStateService.updateSessionStatus(
-        session,
-        "running",
-      );
-
-      expect(updated.status).toBe("running");
-      expect(updated.updatedAt).not.toBe(session.updatedAt);
-    });
-
     it("accepts paused as a valid terminal session status", () => {
-      const session = SessionStateService.createSession("Test", "repo");
-      const updated = SessionStateService.updateSessionStatus(
-        session,
-        "paused",
-      );
+      const updated = SessionStateService.createSession("Test", "repo", "paused");
 
       expect(updated.status).toBe("paused");
       expect(SessionStateService.validateSession(updated)).toBe(true);
-    });
-
-    it("should preserve other fields when updating status", () => {
-      const session = SessionStateService.createSession("Test", "repo");
-      const updated = SessionStateService.updateSessionStatus(
-        session,
-        "completed",
-      );
-
-      expect(updated.id).toBe(session.id);
-      expect(updated.name).toBe(session.name);
-      expect(updated.repository).toBe(session.repository);
-    });
-  });
-
-  describe("Run Management", () => {
-    it("should add run to session", () => {
-      const session = SessionStateService.createSession("Test", "repo");
-      const newRunId = "run_123456";
-
-      const updated = SessionStateService.addRunToSession(
-        session,
-        newRunId,
-        true,
-      );
-
-      expect(updated.runIds).toContain(newRunId);
-      expect(updated.activeRunId).toBe(newRunId);
-    });
-
-    it("should add run without making it active", () => {
-      const session = SessionStateService.createSession("Test", "repo");
-      const originalRunId = session.activeRunId;
-      const newRunId = "run_123456";
-
-      const updated = SessionStateService.addRunToSession(
-        session,
-        newRunId,
-        false,
-      );
-
-      expect(updated.runIds).toContain(newRunId);
-      expect(updated.activeRunId).toBe(originalRunId);
-    });
-
-    it("should warn when adding duplicate run", () => {
-      const session = SessionStateService.createSession("Test", "repo");
-      const runId = "run_duplicate";
-      const sessionWithRun = SessionStateService.addRunToSession(
-        session,
-        runId,
-        true,
-      );
-      const originalWarn = globalThis.console.warn;
-      let warnCalled = false;
-
-      globalThis.console.warn = () => {
-        warnCalled = true;
-      };
-
-      SessionStateService.addRunToSession(sessionWithRun, runId, true);
-
-      globalThis.console.warn = originalWarn;
-      expect(warnCalled).toBe(true);
     });
   });
 
@@ -683,8 +339,8 @@ describe("SessionStateService", () => {
         branch: "dev",
       };
 
-      SessionStateService.saveSessionGitHubContext(session1.id, context1);
-      SessionStateService.saveSessionGitHubContext(session2.id, context2);
+      localStorage.setItem(`legioncode:session-context:${session1.id}`, JSON.stringify(context1));
+      localStorage.setItem(`legioncode:session-context:${session2.id}`, JSON.stringify(context2));
 
       // Load and verify isolation
       const loaded1 = SessionStateService.loadSessionGitHubContext(session1.id);
@@ -694,25 +350,8 @@ describe("SessionStateService", () => {
       expect(loaded2?.fullName).toBe("user2/repo2");
       expect(loaded1).not.toEqual(loaded2);
     });
-
   });
 });
-
-function createServerSession(title: string) {
-  return {
-    id: "550e8400-e29b-41d4-a716-446655440000",
-    title,
-    titleSource: "generated",
-    repository: "repo",
-    activeRunId: "run_550e8400e29b41d4a716446655440001",
-    mode: "build",
-    status: "idle",
-    pinnedAt: null,
-    archivedAt: null,
-    createdAt: "2026-05-14T00:00:00.000Z",
-    updatedAt: "2026-05-15T00:00:00.000Z",
-  };
-}
 
 function silenceConsoleWarn() {
   return vi.spyOn(console, "warn").mockImplementation(() => undefined);

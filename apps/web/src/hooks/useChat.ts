@@ -1,22 +1,21 @@
 import { type FormEvent, useCallback, useMemo, useState } from "react";
 import type { Message } from "@ai-sdk/react";
 import type { ProductMode, RunMode } from "@repo/shared-types";
+import type { SubmissionOutcome, PlatformHttpTransportOptions } from "@legioncode/sdk";
 import { useChatCore, type ChatAppendMessage } from "./useChatCore";
-import type { SubmissionOutcome } from "./chat/submissionAttemptRegistry";
 import { useChatHydration } from "./useChatHydration";
-import { useChatPersistence } from "./useChatPersistence";
 import { useChatArtifacts } from "./useChatArtifacts";
 import type { ArtifactState } from "../types/chat";
 import type { ChatDebugEvent } from "../types/chat-debug.js";
-import type { ChatSubmitAttachments } from "../components/chat/chatImageAttachments";
-import type {
-  ConversationScope,
-  ConversationScopeHttpError,
-} from "./conversationScope";
+import type { ChatSubmitAttachments } from "@legioncode/client-ui";
+import type { ConversationScope } from "@legioncode/sdk";
+import type { ConversationScopeHttpError } from "@legioncode/sdk";
+import type { HostedSessionWorkspaceContext } from "@legioncode/sdk";
 import type { HydrationStatus } from "../services/ChatHydrationService";
 import type { ActiveTurnProjection } from "./useActiveTurnProjection";
 
 export interface UseChatResult {
+  prepareHostedMutation: NonNullable<PlatformHttpTransportOptions["prepareRequest"]>;
   messages: Message[];
   restoredUserMessageIds: ReadonlySet<string>;
   optimisticUserMessageId: string | null;
@@ -34,7 +33,7 @@ export interface UseChatResult {
   resumeInterruptedTurn: (expectedTerminalSequence: number) => Promise<boolean>;
   applyStartedQueueReceipt: (
     receipt: Extract<
-      import("@repo/platform-client-sdk").ThreadInputReceipt,
+      import("@legioncode/sdk").ThreadInputReceipt,
       { status: "started" }
     >,
     expectedScope: ConversationScope,
@@ -65,7 +64,7 @@ export interface UseChatResult {
 /**
  * useChat
  * Main hook that composes all chat-related functionality
- * Orchestrates: Core chat, hydration, persistence, and artifacts
+ * Orchestrates: Core chat, transcript hydration, and artifacts
  */
 export function useChat(
   sessionId: string,
@@ -76,6 +75,7 @@ export function useChat(
   onServerProjectionAvailable?: () => void,
   isSessionPersistenceReady = true,
   onRunIdChange?: (runId: string) => void,
+  workspaceContext?: HostedSessionWorkspaceContext | null,
 ): UseChatResult {
   const [transcriptState, setTranscriptState] = useState<{
     sessionId: string;
@@ -87,10 +87,12 @@ export function useChat(
     [sessionId, transcriptState.messages, transcriptState.sessionId],
   );
   const setVerifiedMessages = useCallback(
-    (messages: Message[]) => setTranscriptState({ sessionId, messages }),
+    (messages: Message[]) =>
+      setTranscriptState({ sessionId, messages }),
     [sessionId],
   );
   const {
+    prepareHostedMutation,
     optimisticUserMessage,
     optimisticUserMessageId,
     input,
@@ -121,26 +123,23 @@ export function useChat(
     productMode,
     onServerProjectionAvailable,
     onRunIdChange,
+    workspaceContext,
   );
 
   const messages = useMemo(() => {
-    const verifiedIds = new Set(verifiedMessages.map((message) => message.id));
-    return [
-      ...verifiedMessages,
-      ...(optimisticUserMessage && !verifiedIds.has(optimisticUserMessage.id)
-        ? [optimisticUserMessage]
-        : []),
-    ];
+    if (!optimisticUserMessage || verifiedMessages.some((message) => message.id === optimisticUserMessage.id)) {
+      return verifiedMessages;
+    }
+    return [...verifiedMessages, optimisticUserMessage];
   }, [optimisticUserMessage, verifiedMessages]);
-  const restoredUserMessageIds = useMemo(
-    () =>
-      new Set(
-        verifiedMessages
-          .filter((message) => message.role === "user")
-          .map((message) => message.id),
-      ),
-    [verifiedMessages],
-  );
+  const restoredUserMessageIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of verifiedMessages) {
+      if (message.role === "user") ids.add(message.id);
+    }
+    return ids;
+  }, [verifiedMessages]);
+
 
   // Handle message hydration
   const {
@@ -159,6 +158,7 @@ export function useChat(
         ? `${activeRunId}:${activeTurnProjection.turnId}:started`
         : `${activeRunId}:initial`,
     isSessionPersistenceReady,
+    activeTurnProjection.projection?.inputSequence,
   );
   const reviseTurnAfterAcceptance = useCallback(
     async (turnId: string, content: string) => {
@@ -169,12 +169,6 @@ export function useChat(
     [reviseTurn, retryHydration],
   );
 
-  // Handle message persistence
-  useChatPersistence({
-    scope,
-    messages: verifiedMessages,
-  });
-
   // Handle artifact state
   const artifactState = useChatArtifacts({
     messages: verifiedMessages,
@@ -182,6 +176,7 @@ export function useChat(
   });
 
   return {
+    prepareHostedMutation,
     messages,
     restoredUserMessageIds,
     optimisticUserMessageId,

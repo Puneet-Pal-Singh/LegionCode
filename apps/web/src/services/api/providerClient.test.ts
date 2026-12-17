@@ -1,3 +1,4 @@
+import { APP_SERVER_PROTOCOL_VERSION } from "@legioncode/sdk";
 /**
  * ProviderApiClient Tests
  *
@@ -26,8 +27,27 @@ function createCredentialFixture(overrides?: { credentialId?: string }) {
   };
 }
 
+function discoveryResponse(method: string, value: unknown, status = 200) {
+  const result = method === "provider/catalog" ? { providers: value } : value;
+  const payload =
+    status < 400
+      ? { ok: true, result }
+      : {
+          ok: false,
+          error: {
+            ...(value as { error: object }).error,
+            retryable: status >= 500 || status === 429,
+            statusCode: status,
+          },
+        };
+  return Response.json(
+    { protocolVersion: APP_SERVER_PROTOCOL_VERSION, method, ...payload },
+    { status },
+  );
+}
+
 describe("ProviderApiClient", () => {
-  const providerApiBaseUrl = `${window.location.origin}/__legioncode/brain/api/byok`;
+  const appServerUrl = `${window.location.origin}/__legioncode/brain/app-server/request`;
   const testRunId = "run_123456";
   let client: ProviderApiClient;
   let fetchSpy: ReturnType<typeof vi.spyOn>;
@@ -65,24 +85,39 @@ describe("ProviderApiClient", () => {
         },
       ];
 
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce(mockCatalog),
-      });
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse("provider/catalog", mockCatalog, 200),
+      );
 
       const catalog = await client.getCatalog();
 
-      expect(fetchSpy).toHaveBeenCalledWith(`${providerApiBaseUrl}/providers`, {
-        method: "GET",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Run-Id": testRunId,
-        },
-        signal: expect.any(AbortSignal),
-      });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        appServerUrl,
+        expect.objectContaining({
+          method: "POST",
+          credentials: "include",
+          signal: expect.any(AbortSignal),
+          body: JSON.stringify({
+            protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+            method: "provider/catalog",
+            params: { runId: testRunId },
+          }),
+        }),
+      );
       expect(catalog).toEqual(mockCatalog);
+
+      // Runless provider setup now uses the canonical owned workspace scope.
+      const testWorkspaceId = "550e8400-e29b-41d4-a716-446655440009";
+      const clientWithMissingRunId = new ProviderApiClient({
+        getRunId: () => null,
+        getWorkspaceId: () => testWorkspaceId,
+      });
+      fetchSpy.mockResolvedValueOnce(discoveryResponse("provider/catalog", [], 200));
+      await expect(clientWithMissingRunId.getCatalog()).resolves.toEqual([]);
+      const request = fetchSpy.mock.calls.at(-1)?.[1] as RequestInit | undefined;
+      expect(new Headers(request?.headers).get("X-Run-Id")).toBeNull();
+      expect(new Headers(request?.headers).get("X-Workspace-Id")).toBe(testWorkspaceId);
+      expect(JSON.parse(String(request?.body))).toMatchObject({ method: "provider/catalog", params: {} });
     });
   });
 
@@ -100,24 +135,26 @@ describe("ProviderApiClient", () => {
           },
         },
       ];
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce({
-          providerId: "openrouter",
-          view: "popular",
-          models: mockModels,
-          page: {
-            limit: 20,
-            hasMore: false,
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse(
+          "provider/models",
+          {
+            providerId: "openrouter",
+            view: "popular",
+            models: mockModels,
+            page: {
+              limit: 20,
+              hasMore: false,
+            },
+            metadata: {
+              fetchedAt: "2026-03-04T00:00:00.000Z",
+              stale: false,
+              source: "provider_api",
+            },
           },
-          metadata: {
-            fetchedAt: "2026-03-04T00:00:00.000Z",
-            stale: false,
-            source: "provider_api",
-          },
-        }),
-      });
+          200,
+        ),
+      );
 
       const models = await client.getProviderModels("openrouter", {
         view: "popular",
@@ -125,16 +162,21 @@ describe("ProviderApiClient", () => {
       });
 
       expect(fetchSpy).toHaveBeenCalledWith(
-        `${providerApiBaseUrl}/providers/openrouter/models?view=popular&limit=20`,
-        {
-          method: "GET",
+        appServerUrl,
+        expect.objectContaining({
+          method: "POST",
           credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Run-Id": testRunId,
-          },
           signal: expect.any(AbortSignal),
-        },
+          body: JSON.stringify({
+            protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+            method: "provider/models",
+            params: {
+              providerId: "openrouter",
+              runId: testRunId,
+              query: { view: "popular", surface: "picker", limit: 20 },
+            },
+          }),
+        }),
       );
       expect(models.providerId).toBe("openrouter");
       expect(models.view).toBe("popular");
@@ -155,38 +197,49 @@ describe("ProviderApiClient", () => {
     });
 
     it("uses shared query defaults when options are omitted", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce({
-          providerId: "openrouter",
-          view: "popular",
-          models: [],
-          page: {
-            limit: 50,
-            hasMore: false,
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse(
+          "provider/models",
+          {
+            providerId: "openrouter",
+            view: "popular",
+            models: [],
+            page: {
+              limit: 50,
+              hasMore: false,
+            },
+            metadata: {
+              fetchedAt: "2026-03-04T00:00:00.000Z",
+              stale: false,
+              source: "provider_api",
+            },
           },
-          metadata: {
-            fetchedAt: "2026-03-04T00:00:00.000Z",
-            stale: false,
-            source: "provider_api",
-          },
-        }),
-      });
+          200,
+        ),
+      );
 
       await client.getProviderModels("openrouter");
 
       expect(fetchSpy).toHaveBeenCalledWith(
-        `${providerApiBaseUrl}/providers/openrouter/models?view=popular&limit=50`,
-        expect.objectContaining({ method: "GET" }),
+        appServerUrl,
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+            method: "provider/models",
+            params: {
+              providerId: "openrouter",
+              runId: testRunId,
+              query: { view: "popular", surface: "picker", limit: 50 },
+            },
+          }),
+        }),
       );
     });
 
     it("does not cancel concurrent picker and manage inventory requests", async () => {
-      const responseFor = (surface: "picker" | "manage") => ({
-        ok: true,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValue({
+      const responseFor = (surface: "picker" | "manage") =>
+        discoveryResponse("provider/models", {
           providerId: "openrouter",
           view: surface === "picker" ? "popular" : "all",
           models: [],
@@ -197,8 +250,7 @@ describe("ProviderApiClient", () => {
             source: "provider_api",
             status: "available",
           },
-        }),
-      });
+        });
       fetchSpy
         .mockResolvedValueOnce(responseFor("picker"))
         .mockResolvedValueOnce(responseFor("manage"));
@@ -214,6 +266,7 @@ describe("ProviderApiClient", () => {
         limit: 150,
       });
 
+      await Promise.resolve();
       const firstSignal = (fetchSpy.mock.calls[0]?.[1] as RequestInit).signal;
       const secondSignal = (fetchSpy.mock.calls[1]?.[1] as RequestInit).signal;
       expect(firstSignal?.aborted).toBe(false);
@@ -222,153 +275,172 @@ describe("ProviderApiClient", () => {
     });
   });
 
-  describe("getCredentials", () => {
-    it("fetches credentials", async () => {
-      const mockCredentials = [createCredentialFixture()];
-
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce(mockCredentials),
-      });
-
-      const credentials = await client.getCredentials();
-
+  describe("credential operations", () => {
+    function expectCommand(method: string, params: object) {
+      expect(
+        new Headers(
+          (fetchSpy.mock.calls.at(-1)?.[1] as RequestInit).headers,
+        ).get("Content-Type"),
+      ).toBe("application/json");
       expect(fetchSpy).toHaveBeenCalledWith(
-        `${providerApiBaseUrl}/credentials`,
-        {
-          method: "GET",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Run-Id": testRunId,
-          },
-          signal: expect.any(AbortSignal),
-        },
-      );
-      expect(credentials).toEqual(mockCredentials);
-    });
-  });
-
-  describe("connectCredential", () => {
-    it("connects a new credential", async () => {
-      const mockCredential = createCredentialFixture();
-
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce(mockCredential),
-      });
-
-      const credential = await client.connectCredential({
-        providerId: "openai",
-        secret: "sk-test",
-      });
-
-      expect(fetchSpy).toHaveBeenCalledWith(
-        `${providerApiBaseUrl}/credentials`,
-        {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Run-Id": testRunId,
-          },
-          signal: expect.any(AbortSignal),
-          body: JSON.stringify({
-            providerId: "openai",
-            secret: "sk-test",
-          }),
-        },
-      );
-      expect(credential).toEqual(mockCredential);
-    });
-  });
-
-  describe("disconnectCredential", () => {
-    it("disconnects credential", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 204,
-      });
-
-      await client.disconnectCredential("cred-1");
-
-      expect(fetchSpy).toHaveBeenCalledWith(
-        `${providerApiBaseUrl}/credentials/cred-1`,
-        {
-          method: "DELETE",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Run-Id": testRunId,
-          },
-          signal: expect.any(AbortSignal),
-        },
-      );
-    });
-  });
-
-  describe("validateCredential", () => {
-    it("validates credential with format mode", async () => {
-      const responseBody = {
-        credentialId: "550e8400-e29b-41d4-a716-446655440000",
-        valid: true,
-        validatedAt: "2026-03-04T00:00:00.000Z",
-      };
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce(responseBody),
-      });
-
-      const result = await client.validateCredential("cred-1", {
-        mode: "format",
-      });
-
-      expect(result).toEqual(responseBody);
-      expect(fetchSpy).toHaveBeenCalledWith(
-        `${providerApiBaseUrl}/credentials/cred-1/validate`,
+        appServerUrl,
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ mode: "format" }),
+          credentials: "include",
+          signal: expect.any(AbortSignal),
+          headers: expect.any(Headers),
+          body: JSON.stringify({
+            protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+            method,
+            params: { runId: testRunId, ...params },
+          }),
         }),
       );
+    }
+
+    it("fetches credentials", async () => {
+      const mockCredentials = [createCredentialFixture()];
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse("provider/credentials/list", mockCredentials),
+      );
+      expect(await client.getCredentials()).toEqual(mockCredentials);
+      expectCommand("provider/credentials/list", {});
     });
 
-    it("validates credential with live mode", async () => {
-      const responseBody = {
-        credentialId: "550e8400-e29b-41d4-a716-446655440000",
-        valid: true,
-        validatedAt: "2026-03-04T00:00:00.000Z",
-      };
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce(responseBody),
-      });
+    it("connects a new credential", async () => {
+      const credential = createCredentialFixture();
+      const request = { providerId: "openai", secret: "sk-test" };
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse("provider/credentials/connect", credential),
+      );
+      expect(await client.connectCredential(request)).toEqual(credential);
+      expectCommand("provider/credentials/connect", { request });
+    });
 
-      const result = await client.validateCredential("cred-1", {
-        mode: "live",
+    it("updates the credential label", async () => {
+      const credential = { ...createCredentialFixture(), label: "Updated" };
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse("provider/credentials/update", credential),
+      );
+      expect(
+        await client.updateCredential("cred-1", { label: "Updated" }),
+      ).toEqual(credential);
+      expectCommand("provider/credentials/update", {
+        credentialId: "cred-1",
+        request: { label: "Updated" },
       });
+    });
 
-      expect(result).toEqual(responseBody);
+    it("disconnects a credential", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse("provider/credentials/disconnect", {
+          disconnected: true,
+        }),
+      );
+      await client.disconnectCredential("cred-1");
+      expectCommand("provider/credentials/disconnect", {
+        credentialId: "cred-1",
+      });
+    });
+
+    it.each(["format", "live"] as const)(
+      "validates credentials with %s mode",
+      async (mode) => {
+        const responseBody = {
+          credentialId: "550e8400-e29b-41d4-a716-446655440000",
+          valid: true,
+          validatedAt: "2026-03-04T00:00:00.000Z",
+        };
+        fetchSpy.mockResolvedValueOnce(
+          discoveryResponse("provider/credentials/validate", responseBody),
+        );
+        expect(await client.validateCredential("cred-1", { mode })).toEqual(
+          responseBody,
+        );
+        expectCommand("provider/credentials/validate", {
+          credentialId: "cred-1",
+          request: { mode },
+        });
+      },
+    );
+  });
+
+  it("reads and persists hosted preferences without a legacy HTTP request", async () => {
+    const preferences = {
+      userId: "viewer",
+      workspaceId: "workspace",
+      defaultProviderId: "openai",
+      defaultModelId: "gpt-4o",
+      visibleModelIds: { openai: ["gpt-4o"] },
+      updatedAt: "2026-10-11T00:00:00.000Z",
+    };
+    fetchSpy.mockResolvedValueOnce(
+      discoveryResponse("provider/preferences/read", preferences),
+    );
+    expect(await client.getPreferences()).toEqual(preferences);
+    expect(
+      JSON.parse(String((fetchSpy.mock.calls[0]?.[1] as RequestInit).body)),
+    ).toEqual({
+      protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+      method: "provider/preferences/read",
+      params: { runId: testRunId },
+    });
+    const request = { visibleModelIds: { openai: ["gpt-4o"] } };
+    fetchSpy.mockResolvedValueOnce(
+      discoveryResponse("provider/preferences/update", preferences),
+    );
+    expect(await client.updatePreferences(request)).toEqual(preferences);
+    expect(
+      JSON.parse(String((fetchSpy.mock.calls[1]?.[1] as RequestInit).body)),
+    ).toEqual({
+      protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+      method: "provider/preferences/update",
+      params: { runId: testRunId, request },
+    });
+    expect(fetchSpy.mock.calls.every(([url]) => url === appServerUrl)).toBe(
+      true,
+    );
+  });
+
+  it("resolves provider configuration with the server's credential and model metadata", async () => {
+    const credentialId = createCredentialFixture().credentialId;
+    const resolution = {
+      providerId: "openai",
+      credentialId,
+      modelId: "gpt-4o",
+      contextWindow: 128000,
+      resolvedAt: "request_override",
+      resolvedAtTime: "2026-10-11T00:00:00.000Z",
+    };
+    const request = { providerId: "openai", credentialId, modelId: "gpt-4o" };
+    fetchSpy.mockResolvedValueOnce(
+      discoveryResponse("provider/resolve", resolution),
+    );
+    expect(await client.resolveForChat(request)).toEqual(resolution);
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(appServerUrl);
+    expect(
+      JSON.parse(String((fetchSpy.mock.calls[0]?.[1] as RequestInit).body)),
+    ).toEqual({
+      protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+      method: "provider/resolve",
+      params: { runId: testRunId, request },
     });
   });
 
   describe("error handling", () => {
     it("maps HTTP 400 error", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 400,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce({
-          error: {
-            code: "VALIDATION_ERROR",
-            message: "Provider ID is invalid",
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse(
+          "provider/catalog",
+          {
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Provider ID is invalid",
+            },
           },
-        }),
-      });
+          400,
+        ),
+      );
 
       try {
         await client.getCatalog();
@@ -381,14 +453,15 @@ describe("ProviderApiClient", () => {
     });
 
     it("marks 5xx errors as retryable", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce({
-          error: { code: "INTERNAL_ERROR", message: "Internal server error" },
-        }),
-      });
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse(
+          "provider/catalog",
+          {
+            error: { code: "INTERNAL_ERROR", message: "Internal server error" },
+          },
+          500,
+        ),
+      );
 
       try {
         await client.getCatalog();
@@ -398,14 +471,15 @@ describe("ProviderApiClient", () => {
     });
 
     it("marks 429 errors as retryable", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 429,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce({
-          error: { code: "RATE_LIMIT", message: "Too many requests" },
-        }),
-      });
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse(
+          "provider/catalog",
+          {
+            error: { code: "RATE_LIMITED", message: "Too many requests" },
+          },
+          429,
+        ),
+      );
 
       try {
         await client.getCatalog();
@@ -442,17 +516,6 @@ describe("ProviderApiClient", () => {
       }
     });
 
-    it("fails fast when run id is missing", async () => {
-      const clientWithMissingRunId = new ProviderApiClient({
-        getRunId: () => null,
-      });
-      await expect(clientWithMissingRunId.getCatalog()).rejects.toMatchObject({
-        code: "MISSING_RUN_ID",
-        statusCode: 400,
-      });
-      expect(fetchSpy).not.toHaveBeenCalled();
-    });
-
     it("rejects a noncanonical resolver scope before issuing a request", async () => {
       const clientWithStaleScope = new ProviderApiClient({
         getRunId: () => "session_stale_scope",
@@ -466,18 +529,19 @@ describe("ProviderApiClient", () => {
     });
 
     it("includes correlationId in error", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: false,
-        status: 400,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi.fn().mockResolvedValueOnce({
-          error: {
-            code: "INVALID_INPUT",
-            message: "Invalid credential",
-            correlationId: "req-123",
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse(
+          "provider/catalog",
+          {
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Invalid credential",
+              correlationId: "req-123",
+            },
           },
-        }),
-      });
+          400,
+        ),
+      );
 
       try {
         await client.getCatalog();
@@ -501,16 +565,13 @@ describe("ProviderApiClient", () => {
     });
 
     it("fails when JSON payload violates shared response contract", async () => {
-      fetchSpy.mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: vi
-          .fn()
-          .mockResolvedValueOnce([
-            { providerId: "openai", displayName: "OpenAI" },
-          ]),
-      });
+      fetchSpy.mockResolvedValueOnce(
+        discoveryResponse(
+          "provider/catalog",
+          [{ providerId: "openai", displayName: "OpenAI" }],
+          200,
+        ),
+      );
 
       await expect(client.getCatalog()).rejects.toMatchObject({
         code: "INVALID_RESPONSE_CONTRACT",
@@ -524,7 +585,7 @@ describe("ProviderApiClient", () => {
       fetchSpy.mockImplementationOnce((_url, init) => {
         const signal = (init as RequestInit).signal;
         return new Promise((_resolve, reject) => {
-          if (!signal) {
+          if (!signal || signal.aborted) {
             reject(new Error("Missing abort signal"));
             return;
           }

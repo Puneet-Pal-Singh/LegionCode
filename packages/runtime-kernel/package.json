@@ -19,8 +19,10 @@
   },
   "dependencies": {
     "@repo/event-store": "workspace:*",
+    "@repo/hook-protocol": "workspace:*",
     "@repo/platform-protocol": "workspace:*",
-    "@repo/workspace-core": "workspace:*"
+    "@repo/workspace-core": "workspace:*",
+    "@repo/worker-protocol": "workspace:*"
   },
   "devDependencies": {
     "@repo/contract-conformance": "workspace:*",

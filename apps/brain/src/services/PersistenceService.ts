@@ -9,6 +9,7 @@ import type {
   RunStatus,
   TranscriptRepository,
   TranscriptMessageRecord,
+  TurnAdmissionRecord,
   UpsertRunStepInput,
 } from "@repo/persistence";
 import { pruneToolResults } from "@legioncode/context-pruner";
@@ -22,8 +23,7 @@ import {
 } from "./chat/ImageMessageRedactor";
 import { persistChatMessageImages } from "./chat/ChatMessageImagePersistence";
 import { formatDiagnosticLogLine } from "../lib/diagnostic-log";
-import { PostgresTurnAdmissionRepository } from "@repo/persistence";
-import { withBrainPersistenceRepository } from "./persistence/BrainPersistenceRepositoryFactory";
+import { assertHostedNativeRootAdmissionAllowed, withTurnAdmissionRepository } from "./turn-admissions/TurnAdmissionPersistenceFactory";
 
 interface PersistMessageContext {
   userId?: string;
@@ -35,7 +35,6 @@ interface PersistMessageContext {
 
 type TranscriptPersistenceOperation =
   | "persistUserMessage"
-  | "persistAssistantTurn"
   | "persistConversation";
 
 export class TranscriptPersistenceError extends DomainError {
@@ -211,6 +210,21 @@ export class PersistenceService {
     }
   }
 
+  async assertNativeRootAdmissionAllowed(input: {
+    readonly sessionId: string; readonly runId: string; readonly userId: string;
+    readonly workspaceId: string; readonly identity: TurnScopeBootstrap; readonly message: CoreMessage;
+  }): Promise<void> {
+    const clientMessageId = readClientMessageId(input.message);
+    if (!clientMessageId) throw new ValidationError(
+      "A stable client message id is required before turn admission.", "CLIENT_MESSAGE_ID_REQUIRED",
+    );
+    await assertHostedNativeRootAdmissionAllowed(this.env, {
+      userId: input.userId, workspaceId: input.workspaceId, sessionId: input.sessionId,
+      threadId: input.identity.threadId, clientMessageId, runId: input.runId,
+      turnId: input.identity.turnId, runAttemptId: input.identity.runAttemptId,
+    });
+  }
+
   async admitUserTurn(input: {
     sessionId: string;
     runId: string;
@@ -223,7 +237,7 @@ export class PersistenceService {
     providerId?: string | null;
     modelId?: string | null;
     branch?: string | null;
-  }): Promise<{ id: string; run: RunRecord }> {
+  }): Promise<{ id: string; run: RunRecord; admission: TurnAdmissionRecord }> {
     const clientMessageId = readClientMessageId(input.message);
     if (!clientMessageId) {
       throw new ValidationError(
@@ -231,6 +245,7 @@ export class PersistenceService {
         "CLIENT_MESSAGE_ID_REQUIRED",
       );
     }
+    await this.assertNativeRootAdmissionAllowed(input);
     const content = buildPersistenceDedupeContent(input.message);
     const dedupeKey = await this.generateMessageIdempotencyKey(
       input.sessionId,
@@ -252,12 +267,11 @@ export class PersistenceService {
       `${content}:${JSON.stringify(input.message)}`,
     );
 
-    return await withBrainPersistenceRepository(
+    return await withTurnAdmissionRepository(
       this.env,
-      undefined,
-      (client) => new PostgresTurnAdmissionRepository(client),
       async (repository) => {
         const result = await repository.admitWithPrompt({
+          executionRoute: "native",
           sessionId: input.sessionId,
           clientMessageId,
           turnId: input.identity.turnId,
@@ -283,7 +297,7 @@ export class PersistenceService {
             ),
           },
         });
-        return { id: result.promptMessageId, run: result.run };
+        return { id: result.promptMessageId, run: result.run, admission: result.admission };
       },
     );
   }
@@ -349,73 +363,6 @@ export class PersistenceService {
         error,
         correlationId,
       );
-    }
-  }
-
-  async persistAssistantTurn(input: {
-    sessionId: string;
-    runId: string;
-    turnId: string;
-    text: string;
-    metadata?: Record<string, unknown>;
-  }): Promise<TranscriptMessageRecord> {
-    try {
-      const parts = buildAssistantTurnParts(input);
-      console.log(
-        formatDiagnosticLogLine("chat/persistence", "assistant-turn-entered", {
-          runId: input.runId,
-          sessionId: input.sessionId,
-          turnId: input.turnId,
-          textChars: input.text.length,
-          metadataKeys: Object.keys(input.metadata ?? {}).join(",") || "none",
-          partCount: parts.length,
-        }),
-      );
-      const idempotencyKey = await this.generateIdempotencyKey(
-        input.sessionId,
-        input.runId,
-        `assistant_turn:${input.turnId}`,
-        input.text,
-      );
-
-      const message = await withTranscriptRepository(
-        this.env,
-        async (repository) => {
-          return await repository.appendMessageToExistingSession({
-            sessionId: input.sessionId,
-            runId: input.runId,
-            role: "assistant",
-            dedupeKey: idempotencyKey,
-            parts,
-          });
-        },
-      );
-      console.log(
-        formatDiagnosticLogLine(
-          "chat/persistence",
-          "assistant-turn-persisted",
-          {
-            runId: input.runId,
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            persistedMessageId: message.id,
-            dedupeKey: idempotencyKey,
-            partCount: parts.length,
-          },
-        ),
-      );
-      return message;
-    } catch (error) {
-      console.error(
-        formatDiagnosticLogLine("chat/persistence", "assistant-turn-failed", {
-          runId: input.runId,
-          sessionId: input.sessionId,
-          turnId: input.turnId,
-          textChars: input.text.length,
-          error,
-        }),
-      );
-      throw new TranscriptPersistenceError("persistAssistantTurn", error);
     }
   }
 
@@ -589,20 +536,6 @@ function coreMessageToTranscriptParts(
   }
 
   return [{ type: "raw", content: toJsonValue(message.content) }];
-}
-
-function buildAssistantTurnParts(input: {
-  text: string;
-  metadata?: Record<string, unknown>;
-}): Array<{ type: "text"; content: JsonValue }> {
-  const textContent: Record<string, JsonValue> = { text: input.text };
-  if (input.metadata) {
-    textContent.metadata = toJsonValue(input.metadata);
-  }
-  const parts: Array<{ type: "text"; content: JsonValue }> = [
-    { type: "text", content: textContent },
-  ];
-  return parts;
 }
 
 function buildTranscriptTextContent(

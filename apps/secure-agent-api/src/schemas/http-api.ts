@@ -7,6 +7,7 @@
  */
 
 import { z } from "zod";
+import { ServerExecutionDomainBindingSchema, ExecutionDomainDigestSchema } from "@repo/worker-protocol/private/execution-domain";
 
 /**
  * Session Management Schemas
@@ -39,6 +40,7 @@ export const SessionCreateRequestSchema = z
         "repoPath must not contain path traversal",
       ),
     workspaceScope: WorkspaceScopeSchema,
+    executionDomain: ServerExecutionDomainBindingSchema.optional(),
     metadata: z.record(z.unknown()).optional(),
   })
   .superRefine((value, context) => {
@@ -67,6 +69,7 @@ export const SessionCreateResponseSchema = z.object({
     expiresAt: z.number().int().positive(),
     generation: z.number().int().nonnegative(),
     mutationMode: z.enum(["serialized", "read_only"]),
+    executionDomainDigest: ExecutionDomainDigestSchema.optional(),
   }),
 });
 
@@ -74,6 +77,7 @@ export type SessionCreateResponse = z.infer<typeof SessionCreateResponseSchema>;
 
 export const SessionResumeRequestSchema = z
   .object({
+    executionDomain: ServerExecutionDomainBindingSchema.optional(),
     workspaceScope: WorkspaceScopeSchema,
     lease: z
       .object({
@@ -87,6 +91,27 @@ export const SessionResumeRequestSchema = z
 
 export type SessionResumeRequest = z.infer<typeof SessionResumeRequestSchema>;
 
+export const SessionBorrowRequestSchema = z.object({
+  executionDomain: ServerExecutionDomainBindingSchema.optional(),
+  runId: z.string().min(1),
+  workspaceScope: WorkspaceScopeSchema,
+  lease: z.object({
+    leaseId: z.string().min(1),
+    sandboxId: z.string().min(1),
+    generation: z.number().int().nonnegative(),
+  }).strict(),
+}).strict().superRefine((value, context) => {
+  if (value.workspaceScope.runId !== value.runId) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["workspaceScope", "runId"],
+      message: "workspaceScope.runId must match runId",
+    });
+  }
+});
+
+export type SessionBorrowRequest = z.infer<typeof SessionBorrowRequestSchema>;
+
 /**
  * Task Execution Schemas
  */
@@ -98,6 +123,11 @@ export const ExecuteTaskRequestSchema = z.object({
   params: z.record(z.unknown()),
   timeout: z.number().int().positive().optional(),
   retryable: z.boolean().optional(),
+  borrowedLease: z.object({
+    leaseId: z.string().min(1),
+    sandboxId: z.string().min(1),
+    generation: z.number().int().nonnegative(),
+  }).strict().optional(),
 });
 
 export type ExecuteTaskRequest = z.infer<typeof ExecuteTaskRequestSchema>;

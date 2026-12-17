@@ -11,6 +11,7 @@ export {
   providerUserModelCache,
 } from "./providers.js";
 export { tasks, sessions, messages, messageParts } from "./transcript.js";
+export { legacyHistoryImportReceipts } from "./transcript.js";
 export { runs, runSteps, runEvents } from "./runs.js";
 export { memoryEvents } from "./memory.js";
 export { contextSnapshots, contextSnapshotSources } from "./context.js";
@@ -35,3 +36,5 @@ export {
   artifactMetadata,
   artifactMetadataChangedFiles,
 } from "./artifact-metadata.js";
+
+export { providerCredentialDefaultEpochs } from "./credential-default-epochs.js";

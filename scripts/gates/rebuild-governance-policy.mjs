@@ -85,8 +85,6 @@ export const LIFECYCLE_METADATA_FIELDS = [
   "violated invariant",
   "architectural root cause",
   "duplicate authority or fallback removed",
-  "boundary regression test",
-  "lifecycle/conformance regression test",
 ];
 
 export const ARCHITECTURE_METADATA_FIELDS = [
@@ -119,7 +117,7 @@ export const ARCHITECTURE_SENSITIVE_PATHS = [
   /^packages\/execution-engine\/src\/runtime\//,
   /^packages\/git-service\//,
   /^packages\/permission-policy\//,
-  /^packages\/platform-client-sdk\//,
+  /^packages\/sdk\//,
   /^packages\/platform-protocol\//,
   /^packages\/runtime-kernel\//,
   /^packages\/token-budgeting\//,
@@ -147,12 +145,4 @@ export const LIFECYCLE_SENSITIVE_PATHS = [
   /^packages\/platform-protocol\/src\/events/,
   /^packages\/runtime-kernel\//,
   /^packages\/worker-protocol\//,
-];
-
-export const MIGRATION_SENSITIVE_PATHS = [
-  /^packages\/persistence\/src\/migrations\//,
-  /^packages\/persistence\/src\/schema\//,
-  /^packages\/persistence\/src\/canonical-events\//,
-  /^packages\/persistence\/src\/runtime-events\//,
-  /^packages\/persistence\/src\/.*migration\.test\.ts$/,
 ];

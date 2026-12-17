@@ -76,14 +76,20 @@ One-time project setup:
 pnpm --filter @legioncode/web exec wrangler pages project create legioncode-web
 ```
 
-Staging deploy flow:
+Cloud development deploy flow (`app-dev.legioncode.dev/agents`):
 
 ```bash
-export VITE_BRAIN_BASE_URL="https://<brain-staging-url>"
-export VITE_MUSCLE_BASE_URL="https://<secure-agent-api-staging-url>"
-export VITE_MUSCLE_WS_URL="wss://<secure-agent-api-staging-url>"
-pnpm --filter @legioncode/web deploy:staging
+export VITE_BRAIN_BASE_URL="https://brain-dev.legioncode.dev"
+export VITE_MUSCLE_BASE_URL="https://api-dev.legioncode.dev"
+export VITE_MUSCLE_WS_URL="wss://api-dev.legioncode.dev"
+pnpm --filter @legioncode/web deploy:dev
 ```
+
+The dev Pages project is `legioncode-web-dev`. It is separate from the
+production `legioncode-web` project and must use the dev Brain/API endpoints.
+Open the app through `https://app-dev.legioncode.dev/agents`. The dev Worker
+strips the public prefix for static files and keeps the browser on the same
+site as the sign-in API.
 
 Production deploy flow (`agents.legioncode.dev`):
 
@@ -91,8 +97,7 @@ Production deploy flow (`agents.legioncode.dev`):
 export VITE_BRAIN_BASE_URL="https://brain.legioncode.dev"
 export VITE_MUSCLE_BASE_URL="https://api.legioncode.dev"
 export VITE_MUSCLE_WS_URL="wss://api.legioncode.dev"
-pnpm --filter @legioncode/web build:deploy
-pnpm --filter @legioncode/web exec wrangler pages deploy --branch main
+pnpm --filter @legioncode/web deploy:production
 ```
 
 Production domain/OAuth closure checklist:
@@ -116,11 +121,12 @@ pnpm --filter @legioncode/web exec wrangler pages deploy --branch <branch-name>
 
 ## Provider API Contract
 
-The web app consumes provider routes through `ProviderApiClient` only:
+The web app consumes authenticated App Server provider methods through
+`ProviderApiClient` and the SDK `ProviderClient`:
 
-- `POST /api/byok/providers/connect` (provider API path)
-- `POST /api/byok/providers/disconnect`
-- `GET /api/byok/providers/connections`
-- `GET /api/byok/providers/catalog`
-- `POST /api/byok/providers/validate`
-- `PATCH /api/byok/preferences`
+- `provider/catalog`, `provider/models`, `provider/models/refresh`
+- `provider/credentials/list`, `connect`, `update`, `validate`, `disconnect`
+- `provider/preferences/read`, `provider/preferences/update`, `provider/resolve`
+
+Viewer and workspace scope come from the verified session cookie. Brain does
+not register standalone `/api/byok/*` provider routes.

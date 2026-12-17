@@ -1,4 +1,5 @@
 import type { CoreMessage, CoreTool } from "ai";
+import type { Run, RunAttemptId, TurnId } from "@repo/platform-protocol";
 import type { RunEvent } from "@repo/shared-types";
 import type { PlannerService } from "../planner/index.js";
 import type { TaskScheduler } from "../orchestration/index.js";
@@ -18,6 +19,7 @@ import type {
 } from "../memory/index.js";
 import type {
   RuntimeGitSnapshotPort,
+  RuntimeTurnArtifactPort,
 } from "@repo/runtime-kernel";
 import type { ApprovalGrantReader } from "../contracts/RegistryToolAuthorization.js";
 
@@ -79,6 +81,11 @@ export interface RunEngineDependencies {
   workspaceBootstrapper?: WorkspaceBootstrapper;
   hasGitHubAuth?: GitHubAuthAvailabilityChecker;
   gitSnapshots?: RuntimeGitSnapshotPort;
+  createTurnArtifactPort?: (input: {
+    readonly run: Run;
+    readonly turnId: TurnId;
+    readonly runAttemptId: RunAttemptId;
+  }) => RuntimeTurnArtifactPort;
   approvalGrants?: ApprovalGrantReader;
   prepareMutationCapture?: () => Promise<void>;
   runEventListener?: (event: RunEvent) => Promise<void> | void;

@@ -42,6 +42,12 @@ export interface AgentSession {
   /** Unique session identifier (UI-level) */
   id: string;
 
+  /** Server-owned hosted workspace identity; null when the session is unbound. */
+  workspaceId?: string | null;
+
+  /** Server-owned thread identity; null when no thread has been bound. */
+  threadId?: string | null;
+
   /** Session display name */
   name: string;
 
@@ -91,8 +97,7 @@ export interface AgentSession {
  * SetupSessionState
  *
  * Lightweight shell-scoped setup context used before the first repo-backed
- * session exists. This provides a valid run scope for provider APIs without
- * pretending the user already has a working repository session.
+ * session exists. It carries only local shell identity and timestamps.
  */
 export interface SetupSessionState {
   /** Unique setup session identifier for client-side shell state */
@@ -100,9 +105,6 @@ export interface SetupSessionState {
 
   /** Marker for setup-only state */
   kind: "setup";
-
-  /** Active run ID used only for provider-scoped setup flows */
-  activeRunId: string;
 
   /** ISO timestamp when setup scope was created */
   createdAt: string;
@@ -112,26 +114,8 @@ export interface SetupSessionState {
 }
 
 /**
- * Storage schema for persisting sessions
- * Used internally by SessionStateService
- */
-export interface SessionStorageSchema {
-  /** Version identifier for migrations */
-  version: 3;
-
-  /** All sessions keyed by session ID */
-  sessions: Record<string, AgentSession>;
-
-  /** Currently active session ID */
-  activeSessionId: string | null;
-
-  /** ISO timestamp of last modification */
-  lastModified: string;
-}
-
-/**
- * GitHub context tied to a session
- * Used to restore per-session GitHub state
+ * Read-only legacy repository/branch preference tied to a session.
+ * A branch applies only after its repository matches the canonical context.
  */
 export interface SessionGitHubContext {
   repoOwner: string;

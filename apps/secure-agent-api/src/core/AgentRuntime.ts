@@ -1,3 +1,13 @@
+import {
+  assertExecutionDomainAdmission,
+  isRetiredExecutionSession,
+  retiredExecutionBinding,
+  type RetiredExecutionSessionRecord,
+  hasExecutionDomain,
+  validExecutionDomain,
+  type ExecutionDomainSessionFields,
+} from "./ExecutionSessionDomain";
+import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 // apps/secure-agent-api/src/core/AgentRuntime.ts
 // RECONSTRUCTABILITY: Execution sessions and logs exist only in DO storage.
 // Chat history is dual-written to DO (runtime cache) and Postgres
@@ -6,11 +16,8 @@
 // messages can be reloaded from Postgres. Execution logs are ephemeral
 // debugging state with no Postgres equivalent.
 import { DurableObject } from "cloudflare:workers";
-import { getSandbox, type Sandbox } from "@cloudflare/sandbox";
-import {
-  IPlugin,
-  Message,
-} from "../interfaces/types";
+import type { Sandbox } from "../ports/Sandbox";
+import { IPlugin, Message } from "../interfaces/types";
 import { StreamHandler } from "./StreamHandler";
 import { StorageService } from "../services/StorageService";
 import { PythonPlugin } from "../plugins/PythonPlugin";
@@ -35,11 +42,12 @@ import type {
 } from "../ports/SandboxExecutionPort";
 import {
   workspaceLeaseKey,
+  sameSandboxExecutionLease,
   type SandboxExecutionLease,
 } from "../ports/SandboxExecutionLease";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 
-interface RuntimeSessionRecord {
+interface RuntimeSessionRecord extends ExecutionDomainSessionFields {
   runId: string;
   taskId: string;
   repoPath: string;
@@ -55,6 +63,19 @@ interface RuntimeSessionRecord {
     root: string;
   };
   lease: SandboxExecutionLease;
+  cleanupAttempts?: number;
+  cleanupFailureCode?: "SANDBOX_CLEANUP_FAILED";
+  cleanupRetryAt?: number;
+  cleanupInProgress?: boolean;
+}
+
+interface WorkspaceRuntimeEntry {
+  readonly lease: SandboxExecutionLease;
+  readonly composed: ComposedRuntime;
+  readonly sandbox: Sandbox;
+  readonly plugins: Map<string, IPlugin>;
+  pluginsBooted: boolean;
+  pluginBootPromise?: Promise<void>;
 }
 
 interface RuntimeSessionLogEntry {
@@ -67,9 +88,13 @@ interface RuntimeSessionLogEntry {
 
 const EXECUTION_SESSION_KEY_PREFIX = "execution:session:";
 const EXECUTION_LOG_KEY_PREFIX = "execution:logs:";
+const CLEANUP_RETRY_BASE_MS = 15_000;
+const CLEANUP_RETRY_MAX_MS = 5 * 60_000;
+const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
 
-export class AgentRuntime extends DurableObject {
-  private readonly workspaceRuntimes = new Map<string, ComposedRuntime>();
+export class AgentRuntime extends DurableObject<Env> {
+  private readonly workspaceRuntimes = new Map<string, WorkspaceRuntimeEntry>();
+  private readonly workspaceRuntimePromises = new Map<string, Promise<WorkspaceRuntimeEntry>>();
   private stream = new StreamHandler();
   private storageService: StorageService;
   private readonly artifactBucket: ComposeRuntimeInput["r2Bucket"];
@@ -95,28 +120,83 @@ export class AgentRuntime extends DurableObject {
     return new Map(plugins.map((plugin) => [plugin.name, plugin]));
   }
 
-  private async ensureComposedRuntime(
+  private async ensureWorkspaceRuntime(
     lease: SandboxExecutionLease,
-  ): Promise<ComposedRuntime> {
+    initializePlugins: boolean,
+  ): Promise<WorkspaceRuntimeEntry> {
     const workspaceKey = workspaceLeaseKey(lease);
-    const existing = this.workspaceRuntimes.get(workspaceKey);
-    if (existing) {
-      existing.executionPort.registerLease(lease);
-      return existing;
+    let entry = this.workspaceRuntimes.get(workspaceKey);
+    if (!entry) {
+      const pending = this.workspaceRuntimePromises.get(workspaceKey);
+      if (pending) {
+        entry = await pending;
+      } else {
+        const creation = this.composeWorkspaceRuntime(lease);
+        this.workspaceRuntimePromises.set(workspaceKey, creation);
+        try {
+          entry = await creation;
+          this.workspaceRuntimes.set(workspaceKey, entry);
+        } finally {
+          if (this.workspaceRuntimePromises.get(workspaceKey) === creation) {
+            this.workspaceRuntimePromises.delete(workspaceKey);
+          }
+        }
+      }
     }
 
-    const sandbox = getSandbox(this.env.Sandbox, lease.sandboxId);
+    // Marked cache entries retain their exact original after shared awaits.
+    // Unmarked legacy callers retain their existing multi-lease behavior.
+    if (
+      (entry.lease.executionDomainDigest !== undefined ||
+        lease.executionDomainDigest !== undefined) &&
+      !sameSandboxExecutionLease(entry.lease, lease)
+    )
+      throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
+    if (lease.executionDomainDigest !== undefined) {
+      const original = await this.ctx.storage.get<RuntimeSessionRecord | RetiredExecutionSessionRecord>(this.getExecutionSessionKey(lease.owner));
+      if (!original || isRetiredExecutionSession(original) || original.cleanupInProgress || !this.matchesLease(original.lease, lease)) {
+        await entry.composed.executionPort.cleanup(lease.leaseId);
+        throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
+      }
+    }
+    entry.composed.executionPort.registerLease(lease);
+    if (initializePlugins) await this.ensurePluginsBooted(workspaceKey, entry);
+    return entry;
+  }
+
+  private async composeWorkspaceRuntime(
+    lease: SandboxExecutionLease,
+  ): Promise<WorkspaceRuntimeEntry> {
+    const sandbox = this.env.Sandbox.getByName(lease.sandboxId);
     const plugins = this.createPluginRegistry();
-    await this.bootPlugins(sandbox, plugins);
-    const runtime = composeRuntime({
+    const composed = composeRuntime({
       durableObjectState: this.ctx as unknown as LegacyDurableObjectState,
       sandbox,
       plugins,
       r2Bucket: this.artifactBucket,
       executionLease: lease,
     });
-    this.workspaceRuntimes.set(workspaceKey, runtime);
-    return runtime;
+    return { composed, sandbox, plugins, lease, pluginsBooted: false };
+  }
+
+  private async ensurePluginsBooted(
+    workspaceKey: string,
+    entry: WorkspaceRuntimeEntry,
+  ): Promise<void> {
+    if (entry.pluginsBooted) return;
+    if (entry.pluginBootPromise) return await entry.pluginBootPromise;
+
+    const boot = this.bootPlugins(entry.sandbox, entry.plugins).then(() => {
+      entry.pluginsBooted = true;
+    });
+    entry.pluginBootPromise = boot;
+    try {
+      await boot;
+    } finally {
+      if (entry.pluginBootPromise === boot) {
+        entry.pluginBootPromise = undefined;
+      }
+    }
   }
 
   private async bootPlugins(sandbox: Sandbox, plugins: Map<string, IPlugin>) {
@@ -167,24 +247,74 @@ export class AgentRuntime extends DurableObject {
         },
       };
     }
-    const runtime = await this.ensureComposedRuntime(input.lease);
-    const result = await runtime.executionPort.executeTask(
+    const runtime = await this.ctx.blockConcurrencyWhile(async () => {
+      const persisted = await this.ctx.storage.get<RuntimeSessionRecord | RetiredExecutionSessionRecord>(
+        this.getExecutionSessionKey(sessionId),
+      );
+      if (
+        !persisted ||
+        isRetiredExecutionSession(persisted) ||
+        persisted.cleanupInProgress ||
+        persisted.lease.owner !== sessionId ||
+        !this.matchesLease(persisted.lease, input.lease)
+      ) {
+        return null;
+      }
+      // No request boolean can activate marked plugins or a Sandbox backend.
+      // This packet provides source-only admission until the real owner joins.
+      if (hasExecutionDomain(persisted)) return null;
+      return await this.ensureWorkspaceRuntime(
+        input.lease,
+        !input.borrowedLease,
+      );
+    });
+    if (!runtime) {
+      return {
+        taskId: input.taskId,
+        leaseId: input.lease.leaseId,
+        correlationId: input.lease.correlationId,
+        status: "sandbox_unavailable",
+        retryable: true,
+        error: {
+          code: "SANDBOX_CLEANUP_IN_PROGRESS",
+          message: "The persisted sandbox lease is unavailable for execution",
+        },
+      };
+    }
+    const result = await runtime.composed.executionPort.executeTask(
       input.lease.leaseId,
       input,
       hooks,
     );
-    if (result.status === "sandbox_unavailable") {
-      const health = await runtime.executionPort.getHealth(input.lease.leaseId);
-      if (!health.healthy) {
-        this.workspaceRuntimes.delete(workspaceLeaseKey(input.lease));
-      }
+    if (result.status === "sandbox_unavailable" && !input.borrowedLease) {
+      await this.releaseLease(input.lease.leaseId);
     }
     return result;
   }
 
   async cancelTask(leaseId: string, taskId: string): Promise<boolean> {
+    const owned = (await this.listExecutionSessions()).filter(
+      ([, session]) => session.lease.leaseId === leaseId,
+    );
+    for (const [, session] of owned) {
+      if (hasExecutionDomain(session)) {
+        const domain = await validExecutionDomain(session);
+        if (!domain) return false;
+      }
+    }
     for (const [workspaceKey, runtime] of this.workspaceRuntimes) {
-      const cancelled = await runtime.executionPort.cancelTask(leaseId, taskId);
+      if (
+        runtime.lease.leaseId === leaseId &&
+        runtime.lease.executionDomainDigest !== undefined &&
+        !owned.some(([, session]) =>
+          this.matchesLease(session.lease, runtime.lease),
+        )
+      )
+        return false;
+      const cancelled = await runtime.composed.executionPort.cancelTask(
+        leaseId,
+        taskId,
+      );
       if (cancelled) {
         return true;
       }
@@ -196,14 +326,115 @@ export class AgentRuntime extends DurableObject {
   }
 
   async releaseLease(leaseId: string): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(() =>
+      this.releaseLeaseInLock(leaseId),
+    );
+  }
+
+  private async releaseLeaseInLock(leaseId: string): Promise<void> {
+    const records = await this.listExecutionSessions();
+    const owned = records.filter(
+      ([, session]) => session.lease.leaseId === leaseId,
+    );
+    if (owned.length === 0)
+      throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
+    if (owned.some(([, session]) => hasExecutionDomain(session))) {
+      // Seal the SAME row before any drain. This prerequisite has no physical
+      // closure producer; missing/void/destroy results cannot free marked loans.
+      await this.markSandboxCleanupInProgress(owned);
+      await this.persistSandboxCleanupRetry(owned, Date.now());
+      await this.scheduleExecutionSessionAlarm();
+      throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
+    }
+
+    const now = Date.now();
+    const ownedIds = new Set(owned.map(([key]) => key));
+    const sandboxIds = new Set(
+      owned.map(([, session]) => session.lease.sandboxId),
+    );
+    for (const sandboxId of sandboxIds) {
+      const group = records.filter(
+        ([, session]) => session.lease.sandboxId === sandboxId,
+      );
+      if (group.some(([, session]) => hasExecutionDomain(session))) {
+        await this.markSandboxCleanupInProgress(group);
+        await this.persistSandboxCleanupRetry(group, now);
+        await this.scheduleExecutionSessionAlarm();
+        throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
+      }
+      const hasOtherLiveReference = group.some(
+        ([key, session]) =>
+          !ownedIds.has(key) &&
+          !session.cleanupInProgress &&
+          session.lease.expiresAt > now,
+      );
+
+      if (hasOtherLiveReference) {
+        await this.releaseLoadedLease(leaseId);
+        continue;
+      }
+
+      await this.markSandboxCleanupInProgress(group);
+      try {
+        await this.releaseLoadedLease(leaseId);
+      } catch {
+        await this.persistSandboxCleanupRetry(group, now);
+        await this.scheduleExecutionSessionAlarm();
+        throw new Error(
+          "Sandbox lease release failed; cleanup will be retried",
+        );
+      }
+
+      const cleaned = await this.cleanupSandbox(sandboxId, group, now);
+      if (!cleaned) {
+        await this.scheduleExecutionSessionAlarm();
+        throw new Error("Sandbox cleanup failed; cleanup will be retried");
+      }
+    }
+    await this.scheduleExecutionSessionAlarm();
+  }
+
+  async deleteExecutionSession(
+    sessionId: string,
+    expectedLease: SandboxExecutionLease,
+  ): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const key = this.getExecutionSessionKey(sessionId);
+      const existing = await this.ctx.storage.get<RuntimeSessionRecord | RetiredExecutionSessionRecord>(key);
+      if (!existing || isRetiredExecutionSession(existing) || !this.matchesLease(existing.lease, expectedLease)) {
+        return;
+      }
+
+      await this.releaseLeaseInLock(expectedLease.leaseId);
+
+      const current = await this.ctx.storage.get<RuntimeSessionRecord | RetiredExecutionSessionRecord>(key);
+      if (!current || isRetiredExecutionSession(current) || !this.matchesLease(current.lease, expectedLease)) {
+        return;
+      }
+      if (current.cleanupInProgress) {
+        throw new Error("Sandbox cleanup is pending for this session");
+      }
+      await this.retireExecutionSessionRecord(sessionId, current);
+      await this.scheduleExecutionSessionAlarm();
+    });
+  }
+
+  private matchesLease(actual: SandboxExecutionLease, expected: SandboxExecutionLease): boolean {
+    return sameSandboxExecutionLease(actual, expected);
+  }
+
+  private async releaseLoadedLease(leaseId: string): Promise<void> {
     for (const [workspaceKey, runtime] of this.workspaceRuntimes) {
-      const release = await runtime.executionPort.releaseLease(leaseId);
+      const release = await runtime.composed.executionPort.releaseLease(
+        leaseId,
+        {
+          destroySandbox: false,
+        },
+      );
       if (release.sandboxReleased) {
         this.workspaceRuntimes.delete(workspaceKey);
       }
-      if (release.released) {
-        return;
-      }
+      if (release.released) return;
     }
   }
 
@@ -217,16 +448,103 @@ export class AgentRuntime extends DurableObject {
     sessionId: string,
     session: RuntimeSessionRecord,
   ): Promise<void> {
+    const domain =
+      session.executionDomain !== undefined
+        ? snapshotExecutionDomain(session.executionDomain)
+        : undefined;
+    session = {
+      ...session,
+      ...(domain ? { executionDomain: domain } : {}),
+      workspaceScope: Object.freeze({ ...session.workspaceScope }),
+      lease: Object.freeze({
+        ...session.lease,
+        workspaceScope: Object.freeze({ ...session.lease.workspaceScope }),
+      }),
+    };
+    if (
+      domain &&
+      (session.lease.owner !== sessionId ||
+        session.runId !== domain.scope.runId)
+    )
+      throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
     await this.ctx.blockConcurrencyWhile(async () => {
-      await this.ctx.storage.put(this.getExecutionSessionKey(sessionId), session);
+      const sessions = await this.listExecutionSessions();
+      const bindings = await this.ctx.storage.list<RuntimeSessionRecord | RetiredExecutionSessionRecord>({ prefix: EXECUTION_SESSION_KEY_PREFIX });
+      await assertExecutionDomainAdmission(
+        [...bindings],
+        this.getExecutionSessionKey(sessionId),
+        session,
+      );
+      const sessionKey = this.getExecutionSessionKey(sessionId);
+      if (
+        sessions.some(
+          ([key, existing]) =>
+            existing.cleanupInProgress &&
+            (key === sessionKey ||
+              existing.lease.sandboxId === session.lease.sandboxId),
+        )
+      ) {
+        throw new Error("Sandbox cleanup is in progress for this lease");
+      }
+      await this.ctx.storage.put(
+        this.getExecutionSessionKey(sessionId),
+        session,
+      );
+      await this.scheduleExecutionSessionAlarm();
     });
   }
 
-  async getExecutionSession(sessionId: string): Promise<RuntimeSessionRecord | null> {
-    const session = await this.ctx.storage.get<RuntimeSessionRecord>(
+  async alarm(): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const records = await this.listExecutionSessions();
+      const now = Date.now();
+      const bySandbox = new Map<
+        string,
+        Array<[string, RuntimeSessionRecord]>
+      >();
+      for (const entry of records) {
+        const group = bySandbox.get(entry[1].lease.sandboxId) ?? [];
+        group.push(entry);
+        bySandbox.set(entry[1].lease.sandboxId, group);
+      }
+
+      for (const [sandboxId, group] of bySandbox) {
+        const cleanupCandidates = group.filter(
+          ([, session]) =>
+            session.cleanupInProgress || session.lease.expiresAt <= now,
+        );
+        const due = cleanupCandidates.filter(
+          ([, session]) =>
+            session.cleanupRetryAt === undefined ||
+            session.cleanupRetryAt <= now,
+        );
+        if (due.length === 0) continue;
+
+        const hasLiveReference = group.some(
+          ([, session]) =>
+            !session.cleanupInProgress && session.lease.expiresAt > now,
+        );
+        if (hasLiveReference) continue;
+
+        await this.markSandboxCleanupInProgress(cleanupCandidates);
+        await this.cleanupSandbox(sandboxId, cleanupCandidates, now);
+        // A Durable Object alarm has a bounded callback lifetime. Keep each
+        // callback to one physical destroy; scheduling below immediately
+        // continues with any other eligible sandbox groups.
+        break;
+      }
+
+      await this.scheduleExecutionSessionAlarm();
+    });
+  }
+
+  async getExecutionSession(
+    sessionId: string,
+  ): Promise<RuntimeSessionRecord | null> {
+    const session = await this.ctx.storage.get<RuntimeSessionRecord | RetiredExecutionSessionRecord>(
       this.getExecutionSessionKey(sessionId),
     );
-    return session ?? null;
+    return session && !isRetiredExecutionSession(session) && !session.cleanupInProgress ? session : null;
   }
 
   async appendExecutionLog(
@@ -257,21 +575,157 @@ export class AgentRuntime extends DurableObject {
     });
   }
 
-  async deleteExecutionSession(sessionId: string): Promise<void> {
-    await this.ctx.blockConcurrencyWhile(async () => {
-      const logs = await this.ctx.storage.list({
-        prefix: this.getExecutionLogPrefix(sessionId),
-      });
-      const logKeys = Array.from(logs.keys());
-      const keysToDelete = [
-        this.getExecutionSessionKey(sessionId),
-        ...logKeys,
-      ];
-      for (let i = 0; i < keysToDelete.length; i += 128) {
-        const chunk = keysToDelete.slice(i, i + 128);
-        await this.ctx.storage.delete(chunk);
-      }
+  private async listExecutionSessions(): Promise<
+    Array<[string, RuntimeSessionRecord]>
+  > {
+    const sessions = await this.ctx.storage.list<RuntimeSessionRecord | RetiredExecutionSessionRecord>({
+      prefix: EXECUTION_SESSION_KEY_PREFIX,
     });
+    return Array.from(sessions.entries()).filter((entry): entry is [string, RuntimeSessionRecord] => !isRetiredExecutionSession(entry[1]));
+  }
+
+  private async scheduleExecutionSessionAlarm(): Promise<void> {
+    const sessions = await this.listExecutionSessions();
+    if (sessions.length === 0) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+
+    const now = Date.now();
+    let nextAlarm = Number.POSITIVE_INFINITY;
+    const bySandbox = new Map<string, RuntimeSessionRecord[]>();
+    for (const [, session] of sessions) {
+      const group = bySandbox.get(session.lease.sandboxId) ?? [];
+      group.push(session);
+      bySandbox.set(session.lease.sandboxId, group);
+    }
+
+    for (const group of bySandbox.values()) {
+      const liveExpirations = group
+        .filter(
+          (session) =>
+            !session.cleanupInProgress && session.lease.expiresAt > now,
+        )
+        .map((session) => session.lease.expiresAt);
+      if (liveExpirations.length > 0) {
+        // Protected cleanup waits until the earliest live reference can be
+        // reconsidered, without retrying every millisecond while it remains.
+        const earliestLiveExpiry = liveExpirations.reduce(
+          (earliest, expiresAt) => Math.min(earliest, expiresAt),
+          Number.POSITIVE_INFINITY,
+        );
+        nextAlarm = Math.min(nextAlarm, earliestLiveExpiry);
+        continue;
+      }
+
+      const cleanupCandidates = group.filter(
+        (session) =>
+          session.cleanupInProgress || session.lease.expiresAt <= now,
+      );
+      if (cleanupCandidates.length > 0) {
+        const nextAttempt = cleanupCandidates.reduce(
+          (earliest, session) =>
+            Math.min(earliest, session.cleanupRetryAt ?? now),
+          Number.POSITIVE_INFINITY,
+        );
+        nextAlarm = Math.min(nextAlarm, Math.max(nextAttempt, now + 1));
+        continue;
+      }
+
+      const earliestExpiry = group.reduce(
+        (earliest, session) => Math.min(earliest, session.lease.expiresAt),
+        Number.POSITIVE_INFINITY,
+      );
+      nextAlarm = Math.min(nextAlarm, earliestExpiry);
+    }
+    await this.ctx.storage.setAlarm(nextAlarm);
+  }
+
+  private async markSandboxCleanupInProgress(
+    group: Array<[string, RuntimeSessionRecord]>,
+  ): Promise<void> {
+    // Invoke existing marked fences synchronously before the first closing
+    // await. Cancellation observers never become release/closure evidence.
+    const fences = group.filter(([, session]) => hasExecutionDomain(session)).flatMap(([, session]) =>
+      [...this.workspaceRuntimes.values()].map(runtime => runtime.composed.executionPort.cleanup(session.lease.leaseId)));
+    const fenced = Promise.allSettled(fences);
+    for (const [key] of group) {
+      const session = await this.ctx.storage.get<RuntimeSessionRecord | RetiredExecutionSessionRecord>(key);
+      if (!session || isRetiredExecutionSession(session)) continue;
+      await this.ctx.storage.put(key, {
+        ...session,
+        ...(hasExecutionDomain(session) ? { token: "" } : {}),
+        cleanupInProgress: true,
+      });
+    }
+    if ((await fenced).some(result => result.status === "rejected")) throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
+  }
+
+  private async persistSandboxCleanupRetry(
+    group: Array<[string, RuntimeSessionRecord]>,
+    now: number,
+  ): Promise<void> {
+    for (const [key] of group) {
+      const session = await this.ctx.storage.get<RuntimeSessionRecord | RetiredExecutionSessionRecord>(key);
+      if (!session || isRetiredExecutionSession(session)) continue;
+      const attempts = (session.cleanupAttempts ?? 0) + 1;
+      const delay = Math.min(
+        CLEANUP_RETRY_BASE_MS * 2 ** (attempts - 1),
+        CLEANUP_RETRY_MAX_MS,
+      );
+      await this.ctx.storage.put(key, {
+        ...session,
+        cleanupInProgress: true,
+        cleanupAttempts: attempts,
+        cleanupFailureCode: "SANDBOX_CLEANUP_FAILED",
+        cleanupRetryAt: now + delay,
+      });
+    }
+  }
+
+  private async cleanupSandbox(
+    sandboxId: string,
+    group: Array<[string, RuntimeSessionRecord]>,
+    now: number,
+  ): Promise<boolean> {
+    try {
+      if (group.some(([, session]) => hasExecutionDomain(session))) {
+        await this.markSandboxCleanupInProgress(group);
+        throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
+      }
+      // The ID comes from persisted leases; no replacement lease is issued.
+      await destroySandboxWithTimeout(
+        this.env.Sandbox.getByName(sandboxId),
+        SANDBOX_DESTROY_TIMEOUT_MS,
+      );
+      for (const [, session] of group) {
+        this.workspaceRuntimes.delete(workspaceLeaseKey(session.lease));
+      }
+      for (const [key, session] of group) {
+        const sessionId = key.slice(EXECUTION_SESSION_KEY_PREFIX.length);
+        await this.retireExecutionSessionRecord(sessionId, session);
+      }
+      return true;
+    } catch {
+      await this.persistSandboxCleanupRetry(group, now);
+      return false;
+    }
+  }
+
+  private async retireExecutionSessionRecord(sessionId: string, session: RuntimeSessionRecord): Promise<void> {
+    // Marked unknown originals cannot be retired by this prerequisite. Their
+    // complete closing rows remain counted until the physical owner proves
+    // settlement. Legacy cleanup retains its classification on the SAME key.
+    if (hasExecutionDomain(session)) throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
+    await this.ctx.storage.put(this.getExecutionSessionKey(sessionId), retiredExecutionBinding(session));
+    const logs = await this.ctx.storage.list({
+      prefix: this.getExecutionLogPrefix(sessionId),
+    });
+    const logKeys = Array.from(logs.keys());
+    const keysToDelete = logKeys;
+    for (let i = 0; i < keysToDelete.length; i += 128) {
+      await this.ctx.storage.delete(keysToDelete.slice(i, i + 128));
+    }
   }
 
   private getExecutionSessionKey(sessionId: string): string {
@@ -464,9 +918,26 @@ export class AgentRuntime extends DurableObject {
         await this.ctx.storage.put(existingKey, "saved");
       }
     });
-  }
 
-  async getArtifact(key: string): Promise<string | null> {
-    return await this.storageService.getArtifact(key);
+  }
+}
+
+async function destroySandboxWithTimeout(
+  sandbox: Sandbox,
+  timeoutMs: number,
+): Promise<void> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      sandbox.destroy(),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error("Sandbox cleanup timed out")),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
   }
 }

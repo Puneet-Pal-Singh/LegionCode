@@ -1,3 +1,4 @@
+import * as SessionMetadata from "../../services/api/sessionMetadata";
 /**
  * useSessionManager Tests
  *
@@ -10,6 +11,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import type { AgentSession } from "../../types/session";
+import { TurnIdSchema } from "@legioncode/sdk";
 import { useSessionManager } from "../useSessionManager";
 import { SessionStateService } from "../../services/SessionStateService";
 
@@ -18,22 +20,21 @@ describe("useSessionManager", () => {
     localStorage.clear();
     sessionStorage.clear();
     vi.spyOn(
-      SessionStateService,
+      SessionMetadata,
       "hydrateSessionsFromServer",
     ).mockResolvedValue({});
-    vi.spyOn(SessionStateService, "persistSession").mockImplementation(
+    vi.spyOn(SessionMetadata, "persistSession").mockImplementation(
       async (session) => session,
     );
-    vi.spyOn(SessionStateService, "archiveSession").mockImplementation(
+    vi.spyOn(SessionMetadata, "archiveSession").mockImplementation(
       async (sessionId) =>
         createArchivedServerSession(sessionId, "2026-05-15T00:00:00.000Z"),
     );
-    vi.spyOn(SessionStateService, "acknowledgeSession").mockImplementation(
+    vi.spyOn(SessionMetadata, "acknowledgeSessionReadReceipt").mockImplementation(
       async (sessionId, terminalTurnId) => ({
-        ...createArchivedServerSession(sessionId, "2026-05-15T00:00:00.000Z"),
-        archivedAt: null,
-        lastTerminalTurnId: terminalTurnId,
-        lastAcknowledgedTerminalTurnId: terminalTurnId,
+        sessionId,
+        lastAcknowledgedTerminalTurnId: TurnIdSchema.parse(terminalTurnId),
+        acknowledgedAt: "2026-05-15T00:00:00.000Z",
       }),
     );
   });
@@ -59,7 +60,7 @@ describe("useSessionManager", () => {
         runIds: ["run_selected123"],
         status: "running",
       });
-      SessionStateService.saveSessions(
+      storeLegacySessions(
         { [inactive.id]: inactive, [selected.id]: selected },
         selected.id,
       );
@@ -67,7 +68,7 @@ describe("useSessionManager", () => {
         [inactive.id]: inactive,
         [selected.id]: selected,
       });
-      const hydrate = vi.mocked(SessionStateService.hydrateSessionsFromServer);
+      const hydrate = vi.mocked(SessionMetadata.hydrateSessionsFromServer);
       hydrate
         .mockResolvedValueOnce({
           [inactive.id]: inactive,
@@ -118,10 +119,22 @@ describe("useSessionManager", () => {
       expect(result.current.sessions).toBe(unchangedSessions);
     });
 
-    it("defers server hydration until explicitly enabled", () => {
-      const hydrateSpy = vi.mocked(
-        SessionStateService.hydrateSessionsFromServer,
+    it("defers server hydration until explicitly enabled", async () => {
+      const cachedSession = SessionStateService.createSession("Cached", "repo");
+      const hostedSession = SessionStateService.createSession("Hosted", "repo");
+      const legacySnapshot = storeLegacySessions(
+        { [cachedSession.id]: cachedSession },
+        cachedSession.id,
       );
+      SessionStateService.saveActiveSessionId(hostedSession.id, {
+        [hostedSession.id]: hostedSession,
+      });
+      const hydrateSpy = vi.mocked(
+        SessionMetadata.hydrateSessionsFromServer,
+      );
+      hydrateSpy
+        .mockResolvedValueOnce({ [hostedSession.id]: hostedSession })
+        .mockRejectedValueOnce(new Error("hosted session list unavailable"));
       const { result, rerender } = renderHook(
         ({ enabled }) => useSessionManager({ hydrateFromServer: enabled }),
         { initialProps: { enabled: false } },
@@ -129,19 +142,67 @@ describe("useSessionManager", () => {
 
       expect(result.current.sessionHydrationStatus).toBe("idle");
       expect(hydrateSpy).not.toHaveBeenCalled();
+      expect(result.current.sessions).toEqual([]);
 
       rerender({ enabled: true });
 
       expect(result.current.sessionHydrationStatus).toBe("loading");
       expect(hydrateSpy).toHaveBeenCalledTimes(1);
+      await waitFor(() => {
+        expect(result.current.sessionHydrationStatus).toBe("ready");
+      });
+      expect(result.current.sessions).toEqual([hostedSession]);
+      expect(result.current.activeSessionId).toBe(hostedSession.id);
+
+      rerender({ enabled: false });
+      await waitFor(() => {
+        expect(result.current.sessionHydrationStatus).toBe("idle");
+      });
+      rerender({ enabled: true });
+      await waitFor(() => {
+        expect(result.current.sessionHydrationStatus).toBe("failed");
+      });
+      expect(result.current.sessions).toEqual([]);
+      expect(result.current.activeSessionId).toBeNull();
+      expect(SessionStateService.loadActiveSessionId()).toBe(hostedSession.id);
+      expect(localStorage.getItem("legioncode:sessions:v3")).toBe(legacySnapshot);
     });
 
-    it("should create a new session", () => {
+    it("publishes a new conversation only after durable session creation completes", async () => {
+      let release!: (session: AgentSession) => void;
+      let pendingSession!: AgentSession;
+      vi.mocked(SessionMetadata.persistSession).mockImplementationOnce((session) => {
+        pendingSession = session;
+        return new Promise<AgentSession>((resolve) => { release = resolve; });
+      });
+      const { result } = renderHook(() => useSessionManager());
+      let creation!: Promise<string>;
+      await act(async () => { creation = result.current.createSession("Pending", "repo"); });
+      expect(result.current.sessions).toEqual([]);
+      expect(result.current.activeSessionId).toBeNull();
+      const confirmedSession = { ...pendingSession, name: "Server confirmed" };
+      await act(async () => { release(confirmedSession); await creation; });
+      expect(result.current.sessions[0]?.id).toBe(await creation);
+      expect(result.current.sessions[0]?.name).toBe("Server confirmed");
+      expect(result.current.activeSessionId).toBe(await creation);
+    });
+
+    it("retains existing conversation selection when durable session creation fails", async () => {
+      const { result } = renderHook(() => useSessionManager());
+      let original = "";
+      await act(async () => { original = await result.current.createSession("Existing", "repo"); });
+      vi.mocked(SessionMetadata.persistSession).mockRejectedValueOnce(new Error("create failed"));
+      await act(async () => { await expect(result.current.createSession("Failed", "repo")).rejects.toThrow("create failed"); });
+      expect(result.current.sessions.map((session) => session.id)).toEqual([original]);
+      expect(result.current.activeSessionId).toBe(original);
+    });
+
+    it("should create a new session", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Test Task", "test-repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Test Task", "test-repo");
       });
 
       expect(sessionId).toBeTruthy();
@@ -150,110 +211,45 @@ describe("useSessionManager", () => {
       expect(result.current.sessions[0]?.repository).toBe("test-repo");
     });
 
-    it("keeps edits made while the initial save is pending", async () => {
-      let resolvePersist!: (session: AgentSession) => void;
-      vi.mocked(SessionStateService.persistSession).mockReturnValueOnce(
-        new Promise((resolve) => { resolvePersist = resolve; }),
-      );
+    it("should create session with default name", async () => {
       const { result } = renderHook(() => useSessionManager());
-      let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Initial title", "owner/repo");
-      });
-      const original = result.current.sessions.find((session) => session.id === sessionId)!;
-      const newerRunId = "run_newer123456";
-      act(() => {
-        result.current.updateSession(sessionId, {
-          name: "Renamed while saving",
-          titleSource: "user",
-          mode: "plan",
-          status: "running",
-          activeRunId: newerRunId,
-          runIds: [...original.runIds, newerRunId],
-        });
-      });
+
       await act(async () => {
-        resolvePersist({
-          ...original,
-          persistenceStatus: undefined,
-          name: "Initial title",
-        });
-      });
-      await waitFor(() => expect(
-        result.current.sessions.find((session) => session.id === sessionId)?.persistenceStatus,
-      ).toBe("saved"));
-      expect(result.current.sessions.find((session) => session.id === sessionId)).toMatchObject({
-        name: "Renamed while saving",
-        mode: "plan",
-        status: "running",
-        activeRunId: newerRunId,
-      });
-    });
-
-    it("keeps a failed creation as an explicit draft and retries the save", async () => {
-      vi.mocked(SessionStateService.persistSession)
-        .mockRejectedValueOnce(new Error("offline"))
-        .mockImplementationOnce(async (session) => session);
-      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const { result } = renderHook(() => useSessionManager());
-      let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Draft task", "owner/repo");
-      });
-      await waitFor(() => expect(
-        result.current.sessions.find((session) => session.id === sessionId)?.persistenceStatus,
-      ).toBe("failed"));
-      expect(result.current.sessions.find((session) => session.id === sessionId)?.name).toBe("Draft task");
-
-      await act(async () => result.current.retrySessionPersistence(sessionId));
-      expect(result.current.sessions.find((session) => session.id === sessionId)?.persistenceStatus).toBe("saved");
-      expect(warnSpy).toHaveBeenCalledWith(
-        "[useSessionManager] Failed to persist session:",
-        expect.any(Error),
-      );
-    });
-
-    it("should create session with default name", () => {
-      const { result } = renderHook(() => useSessionManager());
-
-      act(() => {
-        result.current.createSession();
+        await result.current.createSession(undefined, "test-repo");
       });
 
       expect(result.current.sessions[0]?.name).toBe("New Task");
-      expect(result.current.sessions[0]?.repository).toBeNull();
-      expect(result.current.repositories).toEqual([]);
     });
 
-    it("should add repository on session creation", () => {
+    it("should add repository on session creation", async () => {
       const { result } = renderHook(() => useSessionManager());
 
-      act(() => {
-        result.current.createSession("Task", "new-repo");
+      await act(async () => {
+        await result.current.createSession("Task", "new-repo");
       });
 
       expect(result.current.repositories).toContain("new-repo");
     });
 
-    it("should set created session as active", () => {
+    it("should set created session as active", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
       expect(result.current.activeSessionId).toBe(sessionId);
     });
 
-    it("should generate unique run IDs for each session", () => {
+    it("should generate unique run IDs for each session", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId1 = "";
       let sessionId2 = "";
-      act(() => {
-        sessionId1 = result.current.createSession("Task 1", "repo");
-        sessionId2 = result.current.createSession("Task 2", "repo");
+      await act(async () => {
+        sessionId1 = await result.current.createSession("Task 1", "repo");
+        sessionId2 = await result.current.createSession("Task 2", "repo");
       });
 
       const session1 = result.current.sessions.find(
@@ -268,28 +264,28 @@ describe("useSessionManager", () => {
   });
 
   describe("Session Switching", () => {
-    it("should switch active session", () => {
+    it("should switch active session", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId1 = "";
-      act(() => {
-        sessionId1 = result.current.createSession("Task 1", "repo");
-        result.current.createSession("Task 2", "repo");
+      await act(async () => {
+        sessionId1 = await result.current.createSession("Task 1", "repo");
+        await result.current.createSession("Task 2", "repo");
       });
 
-      act(() => {
+      await act(async () => {
         result.current.setActiveSessionId(sessionId1);
       });
 
       expect(result.current.activeSessionId).toBe(sessionId1);
     });
 
-    it("should persist active session to tab storage", () => {
+    it("should persist active session to tab storage", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
       expect(SessionStateService.loadActiveSessionId()).toBe(sessionId);
@@ -298,20 +294,27 @@ describe("useSessionManager", () => {
     it("does not treat acknowledging an unread task as recent activity", async () => {
       const { result } = renderHook(() => useSessionManager());
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Unread task", "repo");
-        result.current.updateSession(sessionId, {
-          lastTerminalTurnId: "trn_terminal001",
-        });
+      await act(async () => {
+        sessionId = await result.current.createSession("Unread task", "repo");
       });
+      const created = result.current.sessions.find((session) => session.id === sessionId)!;
+      const unread = {
+        ...created,
+        lastTerminalTurnId: "trn_terminal001",
+        lastAcknowledgedTerminalTurnId: null,
+      };
+      vi.mocked(SessionMetadata.hydrateSessionsFromServer).mockResolvedValueOnce({
+        [sessionId]: { ...unread, updatedAt: new Date(Date.now() + 1000).toISOString() },
+      });
+      await act(async () => { await result.current.refreshSessionProjection(sessionId); });
       const activityTimestamp = result.current.sessions.find(
         (session) => session.id === sessionId,
       )!.updatedAt;
 
-      vi.mocked(SessionStateService.acknowledgeSession).mockResolvedValueOnce({
-        ...result.current.sessions.find((session) => session.id === sessionId)!,
-        updatedAt: "2099-01-01T00:00:00.000Z",
-        lastAcknowledgedTerminalTurnId: "trn_terminal001",
+      vi.mocked(SessionMetadata.acknowledgeSessionReadReceipt).mockResolvedValueOnce({
+        sessionId,
+        lastAcknowledgedTerminalTurnId: TurnIdSchema.parse("trn_terminal001"),
+        acknowledgedAt: "2026-10-12T00:00:00.000Z",
       });
 
       await act(async () => {
@@ -326,53 +329,148 @@ describe("useSessionManager", () => {
       );
       expect(acknowledged?.updatedAt).toBe(activityTimestamp);
     });
+
+    it("does not let a late acknowledgement overwrite a newer terminal or receipt", async () => {
+      const { result } = renderHook(() => useSessionManager());
+      let sessionId = "";
+      await act(async () => {
+        sessionId = await result.current.createSession("Unread task", "repo");
+      });
+      const created = result.current.sessions.find((session) => session.id === sessionId)!;
+      const unread = {
+        ...created,
+        lastTerminalTurnId: "trn_terminal001",
+        lastAcknowledgedTerminalTurnId: null,
+      };
+      vi.mocked(SessionMetadata.hydrateSessionsFromServer).mockResolvedValueOnce({
+        [sessionId]: { ...unread, updatedAt: new Date(Date.now() + 1000).toISOString() },
+      });
+      await act(async () => { await result.current.refreshSessionProjection(sessionId); });
+      let resolveAcknowledgement!: (value: { sessionId: string; lastAcknowledgedTerminalTurnId: ReturnType<typeof TurnIdSchema.parse>; acknowledgedAt: string }) => void;
+      vi.mocked(SessionMetadata.acknowledgeSessionReadReceipt).mockReturnValueOnce(new Promise((resolve) => {
+        resolveAcknowledgement = resolve;
+      }));
+      let pending!: Promise<void>;
+      await act(async () => {
+        pending = result.current.acknowledgeSession(sessionId);
+        await Promise.resolve();
+      });
+      vi.mocked(SessionMetadata.hydrateSessionsFromServer).mockResolvedValueOnce({
+        [sessionId]: {
+          ...unread,
+          lastTerminalTurnId: "trn_terminal002",
+          lastAcknowledgedTerminalTurnId: "trn_terminal002",
+          updatedAt: new Date(Date.now() + 2000).toISOString(),
+        },
+      });
+      await act(async () => { await result.current.refreshSessionProjection(sessionId); });
+      await act(async () => {
+        resolveAcknowledgement({ sessionId, lastAcknowledgedTerminalTurnId: TurnIdSchema.parse("trn_terminal001"), acknowledgedAt: "2026-10-12T00:00:01.000Z" });
+        await pending;
+      });
+      const current = result.current.sessions.find((session) => session.id === sessionId);
+      expect(current?.lastTerminalTurnId).toBe("trn_terminal002");
+      expect(current?.lastAcknowledgedTerminalTurnId).toBe("trn_terminal002");
+    });
+
+    it("rolls back an old optimistic receipt when its request fails after a newer terminal", async () => {
+      const { result } = renderHook(() => useSessionManager());
+      let sessionId = "";
+      await act(async () => {
+        sessionId = await result.current.createSession("Unread task", "repo");
+      });
+      const created = result.current.sessions.find((session) => session.id === sessionId)!;
+      const unread = {
+        ...created,
+        lastTerminalTurnId: "trn_terminal001",
+        lastAcknowledgedTerminalTurnId: null,
+      };
+      vi.mocked(SessionMetadata.hydrateSessionsFromServer).mockResolvedValueOnce({
+        [sessionId]: { ...unread, updatedAt: new Date(Date.now() + 1000).toISOString() },
+      });
+      await act(async () => { await result.current.refreshSessionProjection(sessionId); });
+      let rejectAcknowledgement!: (reason: Error) => void;
+      vi.mocked(SessionMetadata.acknowledgeSessionReadReceipt).mockReturnValueOnce(new Promise((_, reject) => {
+        rejectAcknowledgement = reject;
+      }));
+      let pending!: Promise<void>;
+      await act(async () => {
+        pending = result.current.acknowledgeSession(sessionId);
+        await Promise.resolve();
+      });
+      vi.mocked(SessionMetadata.hydrateSessionsFromServer).mockResolvedValueOnce({
+        [sessionId]: {
+          ...unread,
+          lastTerminalTurnId: "trn_terminal002",
+          updatedAt: new Date(Date.now() + 2000).toISOString(),
+        },
+      });
+      await act(async () => { await result.current.refreshSessionProjection(sessionId); });
+      await act(async () => {
+        rejectAcknowledgement(new Error("stale receipt"));
+        await pending;
+      });
+      const current = result.current.sessions.find((session) => session.id === sessionId);
+      expect(current?.lastTerminalTurnId).toBe("trn_terminal002");
+      expect(current?.lastAcknowledgedTerminalTurnId).toBeNull();
+    });
   });
 
   describe("Session Removal", () => {
-    it("should archive session", () => {
+    it("reports an unsuccessful archive and restores the selected conversation", async () => {
+      const { result } = renderHook(() => useSessionManager());
+      let sessionId = "";
+      await act(async () => { sessionId = await result.current.createSession("Task", "repo"); });
+      vi.mocked(SessionMetadata.archiveSession).mockRejectedValueOnce(new Error("Session archive failed: 404"));
+      await act(async () => { expect(await result.current.archiveSession(sessionId)).toBe(false); });
+      expect(result.current.activeSessionId).toBe(sessionId);
+      expect(result.current.sessions[0]?.archivedAt).toBeNull();
+    });
+
+    it("should archive session", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
       expect(result.current.sessions).toHaveLength(1);
 
-      act(() => {
+      await act(async () => {
         result.current.removeSession(sessionId);
       });
 
       expect(result.current.sessions).toHaveLength(1);
       expect(result.current.sessions[0]?.archivedAt).not.toBeNull();
-      expect(SessionStateService.archiveSession).toHaveBeenCalledWith(
+      expect(SessionMetadata.archiveSession).toHaveBeenCalledWith(
         sessionId,
       );
     });
 
-    it("should clear active session if removed session is active", () => {
+    it("should clear active session if removed session is active", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
       expect(result.current.activeSessionId).toBe(sessionId);
 
-      act(() => {
+      await act(async () => {
         result.current.removeSession(sessionId);
       });
 
       expect(result.current.activeSessionId).toBeNull();
     });
 
-    it("should preserve session GitHub context on archive", () => {
+    it("should preserve session GitHub context on archive", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
       // Save context for session
@@ -382,10 +480,13 @@ describe("useSessionManager", () => {
         fullName: "user/repo",
         branch: "main",
       };
-      SessionStateService.saveSessionGitHubContext(sessionId, context);
+      localStorage.setItem(
+        `legioncode:session-context:${sessionId}`,
+        JSON.stringify(context),
+      );
 
       // Remove session
-      act(() => {
+      await act(async () => {
         result.current.removeSession(sessionId);
       });
 
@@ -393,57 +494,41 @@ describe("useSessionManager", () => {
       expect(loaded).toEqual(context);
     });
 
-    it("keeps local-only sessions archived when the server archive returns not found", async () => {
-      vi.mocked(SessionStateService.archiveSession).mockRejectedValueOnce(
-        new Error("Session archive failed: 404"),
-      );
-      const { result } = renderHook(() => useSessionManager());
-
-      let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
-      });
-
-      act(() => {
-        result.current.removeSession(sessionId);
-      });
-
-      await waitFor(() => {
-        expect(result.current.sessions[0]?.archivedAt).not.toBeNull();
-      });
-      expect(result.current.activeSessionId).toBeNull();
-    });
   });
 
   describe("Session Updates", () => {
-    it("should update session properties", () => {
+    it("should update session properties", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
-      act(() => {
-        result.current.updateSession(sessionId, { name: "Updated Task" });
+      await act(async () => {
+        result.current.setSessionMode(sessionId, "plan");
       });
 
       const session = result.current.sessions.find(
         (s: AgentSession) => s.id === sessionId,
       );
-      expect(session?.name).toBe("Updated Task");
+      expect(session?.mode).toBe("plan");
     });
 
-    it("should update session status", () => {
+    it("should update session status", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
-      act(() => {
-        result.current.updateSession(sessionId, { status: "running" });
+      await act(async () => {
+        result.current.applyCanonicalSessionStatus(
+          sessionId,
+          result.current.sessions[0]!.activeRunId!,
+          "running",
+        );
       });
 
       const session = result.current.sessions.find(
@@ -452,12 +537,12 @@ describe("useSessionManager", () => {
       expect(session?.status).toBe("running");
     });
 
-    it("should not update updatedAt for no-op updates", () => {
+    it("should not update updatedAt for no-op updates", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
       const original = result.current.sessions.find(
@@ -465,8 +550,12 @@ describe("useSessionManager", () => {
       );
       expect(original).toBeDefined();
 
-      act(() => {
-        result.current.updateSession(sessionId, { status: original!.status });
+      await act(async () => {
+        result.current.applyCanonicalSessionStatus(
+          sessionId,
+          original!.activeRunId!,
+          original!.status,
+        );
       });
 
       const afterNoOp = result.current.sessions.find(
@@ -475,19 +564,19 @@ describe("useSessionManager", () => {
       expect(afterNoOp?.updatedAt).toBe(original?.updatedAt);
     });
 
-    it("can project lifecycle status without reordering recent activity", () => {
+    it("can project lifecycle status without reordering recent activity", async () => {
       const { result } = renderHook(() => useSessionManager());
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
       const originalUpdatedAt = result.current.sessions[0]!.updatedAt;
 
-      act(() => {
-        result.current.updateSession(
+      await act(async () => {
+        result.current.applyCanonicalSessionStatus(
           sessionId,
-          { status: "waiting_for_approval" },
-          { preserveActivityTimestamp: true },
+          result.current.sessions[0]!.activeRunId!,
+          "waiting_for_approval",
         );
       });
 
@@ -495,23 +584,21 @@ describe("useSessionManager", () => {
       expect(result.current.sessions[0]?.updatedAt).toBe(originalUpdatedAt);
     });
 
-    it("should reject invalid session updates", () => {
+    it("should reject invalid session updates", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
       const originalSession = result.current.sessions.find(
         (s: AgentSession) => s.id === sessionId,
       );
 
-      // Try to set activeRunId to a non-existent run
-      act(() => {
-        result.current.updateSession(sessionId, {
-          activeRunId: "non-existent-run",
-        } as unknown as Partial<Omit<AgentSession, "id">>);
+      // Invalid run identities cannot replace the server-admitted run.
+      await act(async () => {
+        result.current.recordSessionRun(sessionId, "non-existent-run");
       });
 
       // Session should remain unchanged
@@ -523,20 +610,20 @@ describe("useSessionManager", () => {
   });
 
   describe("Repository Management", () => {
-    it("should add repository", () => {
+    it("should add repository", async () => {
       const { result } = renderHook(() => useSessionManager());
 
-      act(() => {
+      await act(async () => {
         result.current.addRepository("new-repo");
       });
 
       expect(result.current.repositories).toContain("new-repo");
     });
 
-    it("should not add duplicate repositories", () => {
+    it("should not add duplicate repositories", async () => {
       const { result } = renderHook(() => useSessionManager());
 
-      act(() => {
+      await act(async () => {
         result.current.addRepository("repo");
         result.current.addRepository("repo");
       });
@@ -547,98 +634,69 @@ describe("useSessionManager", () => {
       expect(repoCount).toBe(1);
     });
 
-    it("should remove repository", () => {
+    it("should remove repository", async () => {
       const { result } = renderHook(() => useSessionManager());
+      let sessionId = "";
 
-      act(() => {
-        result.current.addRepository("repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
       expect(result.current.repositories).toContain("repo");
 
-      act(() => {
+      await act(async () => {
         result.current.removeRepository("repo");
       });
 
-      expect(result.current.repositories).not.toContain("repo");
+      expect(result.current.repositories).toContain("repo");
+      expect(result.current.repositoryFolderPreferences.hiddenRepositoryIds).toContain("repo");
+      expect(result.current.sessions.map((session) => session.id)).toContain(sessionId);
+      expect(result.current.activeSessionId).toBe(sessionId);
     });
 
-    it("should remove sessions when removing repository", () => {
-      const { result } = renderHook(() => useSessionManager());
-
-      act(() => {
-        result.current.createSession("Task 1", "repo");
-        result.current.createSession("Task 2", "repo");
-      });
-
-      expect(result.current.sessions).toHaveLength(2);
-
-      act(() => {
-        result.current.removeRepository("repo");
-      });
-
-      expect(result.current.sessions).toHaveLength(0);
-    });
-
-    it("should rename repository", () => {
+    it("should rename repository", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "old-repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "old-repo");
       });
 
-      act(() => {
+      await act(async () => {
         result.current.renameRepository("old-repo", "new-repo");
       });
 
       const session = result.current.sessions.find(
         (s: AgentSession) => s.id === sessionId,
       );
-      expect(session?.repository).toBe("new-repo");
-      expect(result.current.repositories).toContain("new-repo");
-      expect(result.current.repositories).not.toContain("old-repo");
+      expect(session?.repository).toBe("old-repo");
+      expect(result.current.repositories).toContain("old-repo");
+      expect(result.current.repositories).not.toContain("new-repo");
+      expect(result.current.repositoryFolderPreferences.labels["old-repo"]).toBe("new-repo");
+      expect(result.current.activeSessionId).toBe(sessionId);
     });
   });
 
   describe("Persistence", () => {
-    it("should persist sessions to localStorage", () => {
+    it("should restore sessions on mount", async () => {
+      const session = SessionStateService.createSession("Task", "repo");
+      const legacySnapshot = storeLegacySessions({ [session.id]: session }, session.id);
+      vi.mocked(SessionMetadata.hydrateSessionsFromServer).mockResolvedValueOnce({
+        [session.id]: session,
+      });
+
       const { result } = renderHook(() => useSessionManager());
-
-      act(() => {
-        result.current.createSession("Task", "repo");
-      });
-
-      // Load from localStorage to verify persistence
-      const loaded = SessionStateService.loadSessions();
-      expect(Object.keys(loaded)).toHaveLength(1);
+      await waitFor(() => expect(result.current.sessionHydrationStatus).toBe("ready"));
+      expect(result.current.sessions).toEqual([session]);
+      expect(localStorage.getItem("legioncode:sessions:v3")).toBe(legacySnapshot);
     });
 
-    it("should restore sessions on mount", () => {
-      // Create and persist sessions via first hook instance
-      let sessionId = "";
-      const { result: result1, unmount } = renderHook(() =>
-        useSessionManager(),
-      );
-      act(() => {
-        sessionId = result1.current.createSession("Task", "repo");
-      });
-
-      // Unmount the hook (which persists sessions to localStorage)
-      unmount();
-
-      // Remount and verify restoration from localStorage
-      const { result: result2 } = renderHook(() => useSessionManager());
-      expect(result2.current.sessions).toHaveLength(1);
-      expect(result2.current.sessions[0]?.id).toBe(sessionId);
-    });
-
-    it("should persist active session ID", () => {
+    it("should persist active session ID", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Task", "repo");
       });
 
       expect(SessionStateService.loadActiveSessionId()).toBe(sessionId);
@@ -647,15 +705,15 @@ describe("useSessionManager", () => {
     it("replaces stale local sessions with the authoritative server snapshot", async () => {
       const staleSession = SessionStateService.createSession("Stale", "repo");
       const serverSession = SessionStateService.createSession("Server", "repo");
-      SessionStateService.saveSessions(
+      const legacySnapshot = storeLegacySessions(
         { [staleSession.id]: staleSession },
         staleSession.id,
       );
-      SessionStateService.saveActiveSessionId(staleSession.id, {
-        [staleSession.id]: staleSession,
+      SessionStateService.saveActiveSessionId(serverSession.id, {
+        [serverSession.id]: serverSession,
       });
       vi.mocked(
-        SessionStateService.hydrateSessionsFromServer,
+        SessionMetadata.hydrateSessionsFromServer,
       ).mockResolvedValueOnce({ [serverSession.id]: serverSession });
 
       const { result } = renderHook(() => useSessionManager());
@@ -665,22 +723,24 @@ describe("useSessionManager", () => {
       });
       expect(result.current.sessions).toEqual([serverSession]);
       expect(result.current.activeSessionId).toBe(serverSession.id);
-      expect(SessionStateService.loadSessions()).toEqual({
-        [serverSession.id]: serverSession,
-      });
+      expect(SessionStateService.loadActiveSessionId()).toBe(serverSession.id);
+      expect(localStorage.getItem("legioncode:sessions:v3")).toBe(legacySnapshot);
     });
 
     it("preserves a locally-created active session when stale hydration resolves later", async () => {
       const hydration = createDeferred<Record<string, AgentSession>>();
       vi.mocked(
-        SessionStateService.hydrateSessionsFromServer,
+        SessionMetadata.hydrateSessionsFromServer,
       ).mockReturnValueOnce(hydration.promise);
 
-      const { result } = renderHook(() => useSessionManager());
+      const { result, rerender } = renderHook(
+        ({ enabled }) => useSessionManager({ hydrateFromServer: enabled }),
+        { initialProps: { enabled: true } },
+      );
 
       let sessionId = "";
-      act(() => {
-        sessionId = result.current.createSession("Fresh task", "repo");
+      await act(async () => {
+        sessionId = await result.current.createSession("Fresh task", "repo");
       });
 
       await act(async () => {
@@ -696,11 +756,114 @@ describe("useSessionManager", () => {
       );
       expect(result.current.activeSessionId).toBe(sessionId);
       expect(SessionStateService.loadActiveSessionId()).toBe(sessionId);
+
+      let rejectFailedHydration!: (error: Error) => void;
+      const failedHydration = new Promise<Record<string, AgentSession>>(
+        (_, reject) => {
+          rejectFailedHydration = reject;
+        },
+      );
+      vi.mocked(
+        SessionMetadata.hydrateSessionsFromServer,
+      ).mockReturnValueOnce(failedHydration);
+      rerender({ enabled: false });
+      await waitFor(() => {
+        expect(result.current.sessionHydrationStatus).toBe("idle");
+      });
+      rerender({ enabled: true });
+      await waitFor(() => {
+        expect(SessionMetadata.hydrateSessionsFromServer).toHaveBeenCalledTimes(2);
+      });
+
+      let confirmedDuringFailure = "";
+      await act(async () => {
+        confirmedDuringFailure = await result.current.createSession(
+          "Confirmed during failed hydration",
+          "repo",
+        );
+      });
+      await act(async () => {
+        rejectFailedHydration(new Error("hosted session list unavailable"));
+      });
+      await waitFor(() => {
+        expect(result.current.sessionHydrationStatus).toBe("failed");
+      });
+      expect(result.current.sessions.map((session) => session.id)).toEqual([
+        confirmedDuringFailure,
+      ]);
+      expect(result.current.activeSessionId).toBe(confirmedDuringFailure);
+
+      const staleGenerationHydration = createDeferred<
+        Record<string, AgentSession>
+      >();
+      vi.mocked(
+        SessionMetadata.hydrateSessionsFromServer,
+      ).mockReturnValueOnce(staleGenerationHydration.promise);
+      rerender({ enabled: false });
+      await waitFor(() => {
+        expect(result.current.sessionHydrationStatus).toBe("idle");
+      });
+      rerender({ enabled: true });
+      await waitFor(() => {
+        expect(SessionMetadata.hydrateSessionsFromServer).toHaveBeenCalledTimes(3);
+      });
+
+      let releaseStaleCreate!: (session: AgentSession) => void;
+      let stalePendingSession!: AgentSession;
+      vi.mocked(SessionMetadata.persistSession).mockImplementationOnce(
+        (session) => {
+          stalePendingSession = session;
+          return new Promise<AgentSession>((resolve) => {
+            releaseStaleCreate = resolve;
+          });
+        },
+      );
+      let staleCreation!: Promise<string>;
+      await act(async () => {
+        staleCreation = result.current.createSession(
+          "Created in an earlier hydration generation",
+          "repo",
+        );
+      });
+
+      let rejectNextGenerationHydration!: (error: Error) => void;
+      const nextGenerationHydration = new Promise<
+        Record<string, AgentSession>
+      >((_, reject) => {
+        rejectNextGenerationHydration = reject;
+      });
+      vi.mocked(
+        SessionMetadata.hydrateSessionsFromServer,
+      ).mockReturnValueOnce(nextGenerationHydration);
+      rerender({ enabled: false });
+      await waitFor(() => {
+        expect(result.current.sessionHydrationStatus).toBe("idle");
+      });
+      rerender({ enabled: true });
+      await waitFor(() => {
+        expect(SessionMetadata.hydrateSessionsFromServer).toHaveBeenCalledTimes(4);
+      });
+
+      await act(async () => {
+        releaseStaleCreate(stalePendingSession);
+        await staleCreation;
+      });
+      await act(async () => {
+        rejectNextGenerationHydration(
+          new Error("new hosted session list unavailable"),
+        );
+        await nextGenerationHydration.catch(() => undefined);
+      });
+      await waitFor(() => {
+        expect(result.current.sessionHydrationStatus).toBe("failed");
+      });
+      expect(result.current.sessions).toEqual([]);
+      expect(result.current.activeSessionId).toBeNull();
     });
 
     it("clears stale local sessions when the server snapshot is empty", async () => {
       const staleSession = SessionStateService.createSession("Stale", "repo");
-      SessionStateService.saveSessions(
+      const legacySnapshot = storeLegacySessions(
         { [staleSession.id]: staleSession },
         staleSession.id,
       );
@@ -715,7 +878,7 @@ describe("useSessionManager", () => {
       });
       expect(result.current.sessions).toEqual([]);
       expect(result.current.activeSessionId).toBeNull();
-      expect(SessionStateService.loadSessions()).toEqual({});
+      expect(localStorage.getItem("legioncode:sessions:v3")).toBe(legacySnapshot);
       expect(SessionStateService.loadActiveSessionId()).toBeNull();
     });
 
@@ -736,7 +899,7 @@ describe("useSessionManager", () => {
         titleStatus: "ready",
         titleVersion: 3,
       });
-      vi.mocked(SessionStateService.hydrateSessionsFromServer)
+      vi.mocked(SessionMetadata.hydrateSessionsFromServer)
         .mockResolvedValueOnce({ [initial.id]: initial })
         .mockResolvedValueOnce({ [pending.id]: pending })
         .mockResolvedValue({ [generated.id]: generated });
@@ -770,7 +933,7 @@ describe("useSessionManager", () => {
         titleStatus: "ready",
         titleVersion: 3,
       });
-      vi.mocked(SessionStateService.hydrateSessionsFromServer)
+      vi.mocked(SessionMetadata.hydrateSessionsFromServer)
         .mockResolvedValueOnce({ [pending.id]: pending })
         .mockResolvedValueOnce({ [ready.id]: ready });
 
@@ -792,14 +955,14 @@ describe("useSessionManager", () => {
   });
 
   describe("Multi-Session Isolation", () => {
-    it("should isolate session state", () => {
+    it("should isolate session state", async () => {
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId1 = "";
       let sessionId2 = "";
-      act(() => {
-        sessionId1 = result.current.createSession("Task 1", "repo1");
-        sessionId2 = result.current.createSession("Task 2", "repo2");
+      await act(async () => {
+        sessionId1 = await result.current.createSession("Task 1", "repo1");
+        sessionId2 = await result.current.createSession("Task 2", "repo2");
       });
 
       const session1 = result.current.sessions.find(
@@ -815,15 +978,15 @@ describe("useSessionManager", () => {
       expect(session1?.activeRunId).not.toBe(session2?.activeRunId);
     });
 
-    it("should not leak messages between sessions", () => {
-      // This test verifies that agentStore properly isolates messages by runId
+    it("should not leak messages between sessions", async () => {
+      // Each session remains bound to its own active run identifiers.
       const { result } = renderHook(() => useSessionManager());
 
       let sessionId1 = "";
       let sessionId2 = "";
-      act(() => {
-        sessionId1 = result.current.createSession("Task 1", "repo");
-        sessionId2 = result.current.createSession("Task 2", "repo");
+      await act(async () => {
+        sessionId1 = await result.current.createSession("Task 1", "repo");
+        sessionId2 = await result.current.createSession("Task 2", "repo");
       });
 
       const session1 = result.current.sessions.find(
@@ -846,46 +1009,21 @@ describe("useSessionManager", () => {
     });
   });
 
-  describe("Clear All Sessions", () => {
-    it("should clear all sessions and cleanup", () => {
-      const { result } = renderHook(() => useSessionManager());
-
-      act(() => {
-        result.current.createSession("Task 1", "repo1");
-        result.current.createSession("Task 2", "repo2");
-      });
-
-      expect(result.current.sessions).toHaveLength(2);
-      expect(result.current.repositories).toHaveLength(2);
-
-      act(() => {
-        result.current.clearAllSessions();
-      });
-
-      expect(result.current.sessions).toHaveLength(0);
-      expect(result.current.repositories).toHaveLength(0);
-      expect(result.current.activeSessionId).toBeNull();
-    });
-
-    it("should clear v2 schema storage when clearing all sessions", () => {
-      const { result } = renderHook(() => useSessionManager());
-
-      act(() => {
-        result.current.createSession("Task", "repo");
-      });
-
-      act(() => {
-        result.current.clearAllSessions();
-      });
-
-      const sessions = SessionStateService.loadSessions();
-      const activeId = SessionStateService.loadActiveSessionId();
-
-      expect(sessions).toEqual({});
-      expect(activeId).toBeNull();
-    });
-  });
 });
+
+function storeLegacySessions(
+  sessions: Record<string, AgentSession>,
+  activeSessionId: string | null,
+): string {
+  const snapshot = JSON.stringify({
+    version: 3,
+    sessions,
+    activeSessionId,
+    lastModified: "2026-10-23T00:00:00.000Z",
+  });
+  localStorage.setItem("legioncode:sessions:v3", snapshot);
+  return snapshot;
+}
 
 function createArchivedServerSession(
   sessionId: string,

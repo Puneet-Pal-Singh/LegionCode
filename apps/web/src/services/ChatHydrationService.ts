@@ -1,39 +1,18 @@
 import type { Message } from "@ai-sdk/react";
+import { convertConversationHistoryMessages } from "@legioncode/client-ui";
 import {
   ConversationHistoryReadError,
-  parseConversationHistoryPage,
+  AppServerClientError,
+  projectConversationHistoryMessages,
   readConversationHistory,
   type ConversationHistoryPage,
-} from "@repo/platform-client-sdk";
-import { chatHistoryPath } from "../lib/platform-endpoints.js";
+} from "@legioncode/sdk";
+import type { ConversationHistoryMessage } from "@legioncode/sdk";
+import { createHostedAppServerClient } from "./api/appServerClient";
 import { logClientEvent, logClientWarning } from "../lib/client-logger.js";
 
-type ToolInvocation = NonNullable<Message["toolInvocations"]>[number];
-
-interface CorePart {
-  type: "text" | "tool-call";
-  text?: string;
-  toolName?: string;
-  toolCallId?: string;
-  args?: unknown;
-}
-
-type ServerMessagePart = CorePart | { type: string; [key: string]: unknown };
-
-type MessageWithMetadataData = Message & {
-  data: { metadata?: Record<string, unknown> };
-};
-
-interface ServerMessage {
-  id: string;
-  role: "system" | "user" | "assistant" | "tool";
-  content: string | ServerMessagePart[];
-  createdAt: string;
-  data?: { metadata?: Record<string, unknown> };
-}
-
 interface HistoryPagePayload {
-  messages: ServerMessage[];
+  messages: ConversationHistoryMessage[];
   nextCursor: string | null;
   snapshot: string;
 }
@@ -58,27 +37,34 @@ export class ChatHydrationService {
   async hydrateMessages(
     sessionId: string,
     signal?: AbortSignal,
+    onFirstPage?: (messages: Message[]) => void,
   ): Promise<HydrationResult> {
     const requestId = crypto.randomUUID();
     const startedAt = Date.now();
     logClientEvent("chat/hydration-service", "started", { requestId, sessionId });
 
     try {
-      const result = await readConversationHistory<ServerMessage>(
+      const result = await readConversationHistory<ConversationHistoryMessage>(
         async (cursor, snapshot, pageSignal) =>
           this.fetchHistoryPage(sessionId, cursor, snapshot, pageSignal),
-        { signal },
+        {
+          signal,
+          ...(onFirstPage ? {
+            onFirstPage: (rows: ConversationHistoryMessage[]) =>
+              onFirstPage(convertConversationHistoryMessages(projectConversationHistoryMessages(rows))),
+          } : {}),
+        },
       );
-      const messages = convertServerMessages(result.messages);
+      const displayRecords = projectConversationHistoryMessages(result.messages);
+      const messages = convertConversationHistoryMessages(displayRecords);
       logClientEvent("chat/hydration-service", "completed", {
         requestId,
         sessionId,
         messageCount: messages.length,
-        messageIds: summarizeServerMessages(result.messages),
         durationMs: Date.now() - startedAt,
       });
       return {
-        status: messages.length ? "readable" : "empty",
+        status: messages.length || displayRecords.length ? "readable" : "empty",
         messages,
         snapshot: result.snapshot,
       };
@@ -86,11 +72,14 @@ export class ChatHydrationService {
       const readError = error instanceof ConversationHistoryReadError
         ? error
         : new ConversationHistoryReadError(error instanceof Error ? error.message : String(error));
-      const messages = convertServerMessages(readError.messages as ServerMessage[]);
+      const displayRecords = projectConversationHistoryMessages(
+        readError.messages as ConversationHistoryMessage[],
+      );
+      const messages = convertConversationHistoryMessages(displayRecords);
       const cancelled = signal?.aborted || readError.message.includes("cancelled");
       const status: HydrationStatus = cancelled
         ? "cancelled"
-        : messages.length
+        : messages.length || displayRecords.length
           ? "partial"
           : readError.message.startsWith("History fetch failed: 404")
             ? "recovery-required"
@@ -116,12 +105,7 @@ export class ChatHydrationService {
     cursor: string | null,
     snapshot: string | null,
     signal?: AbortSignal,
-  ): Promise<ConversationHistoryPage<ServerMessage>> {
-    const url = new URL(chatHistoryPath(sessionId));
-    url.searchParams.set("limit", "50");
-    if (cursor !== null) url.searchParams.set("cursor", cursor);
-    if (snapshot !== null) url.searchParams.set("snapshot", snapshot);
-
+  ): Promise<ConversationHistoryPage<ConversationHistoryMessage>> {
     const pageRequestId = crypto.randomUUID();
     logClientEvent("chat/history", "page-requested", {
       requestId: pageRequestId,
@@ -129,92 +113,27 @@ export class ChatHydrationService {
       cursor,
       snapshot,
     });
-    const response = await fetch(url.toString(), {
-      credentials: "include",
-      signal,
-    });
-    if (!response.ok) {
-      const preview = await readResponsePreview(response);
-      logClientWarning("chat/history", "page-failed", {
-        requestId: pageRequestId,
-        sessionId,
-        status: response.status,
-        statusText: response.statusText,
-        preview,
-      });
-      throw new Error(`History fetch failed: ${response.status} ${response.statusText}`);
-    }
-
-    const data: unknown = await response.json();
     let page: HistoryPagePayload;
     try {
-      page = parseConversationHistoryPage(data) as HistoryPagePayload;
-    } catch {
-      throw new Error("Invalid history format: response failed the shared contract");
+      page = await createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null }).getConversationHistoryPage({
+        session: sessionId, limit: 100,
+        ...(cursor !== null ? { cursor } : {}),
+        ...(snapshot !== null ? { snapshot } : {}),
+      }) as HistoryPagePayload;
+    } catch (error) {
+      if (error instanceof AppServerClientError) {
+        if (error.serverCode === "not_found") throw new Error("History fetch failed: 404 Conversation not found");
+        if (error.serverCode === "server_unavailable") throw new Error("History fetch failed: 503 Conversation history is unavailable");
+        if (error.code === "invalid_response") throw new Error("Invalid history format: response failed the shared contract");
+      }
+      throw error;
     }
     logClientEvent("chat/history", "page-received", {
       requestId: pageRequestId,
       sessionId,
       messageCount: page.messages.length,
-      messageIds: summarizeServerMessages(page.messages),
       hasNextCursor: page.nextCursor !== null,
     });
     return page;
   }
-}
-
-function convertServerMessages(history: ServerMessage[]): Message[] {
-  return history
-    .filter((msg) => msg.role !== "tool")
-    .map((msg, index) => {
-      let content = "";
-      const toolInvocations: ToolInvocation[] = [];
-      const metadata = msg.data?.metadata;
-
-      if (typeof msg.content === "string") {
-        content = msg.content;
-      } else if (Array.isArray(msg.content)) {
-        msg.content.forEach((part) => {
-          if (isCoreTextPart(part)) {
-            content += part.text;
-          } else if (isToolCallPart(part)) {
-            toolInvocations.push({
-              state: "result",
-              toolCallId: part.toolCallId || `history-tool-${index}`,
-              toolName: part.toolName || "unknown",
-              args: part.args || {},
-              result: null,
-            });
-          }
-        });
-      }
-      const converted: Message = {
-        id: msg.id,
-        role: msg.role as "system" | "user" | "assistant",
-        content,
-        createdAt: new Date(msg.createdAt),
-      };
-      if (toolInvocations.length > 0) converted.toolInvocations = toolInvocations;
-      return metadata ? attachMessageData(converted, metadata) : converted;
-    });
-}
-
-function summarizeServerMessages(messages: ServerMessage[]): string {
-  return messages.map((message) => `${message.role}:${message.id ?? "missing"}`).join(",");
-}
-
-async function readResponsePreview(response: Response): Promise<string> {
-  try { return (await response.text()).slice(0, 240); } catch { return ""; }
-}
-
-function isCoreTextPart(value: ServerMessagePart): value is CorePart & { type: "text"; text: string } {
-  return value.type === "text" && "text" in value && typeof value.text === "string" && value.text.length > 0;
-}
-
-function isToolCallPart(value: ServerMessagePart): value is CorePart & { type: "tool-call" } {
-  return value.type === "tool-call";
-}
-
-function attachMessageData(message: Message, metadata: Record<string, unknown>): Message {
-  return { ...message, data: { metadata } } as MessageWithMetadataData;
 }

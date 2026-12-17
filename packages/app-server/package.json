@@ -1,0 +1,56 @@
+{
+  "name": "@legioncode/app-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./thread-inputs": "./src/thread-inputs/ThreadInputCommandService.ts",
+    "./server": "./src/server.ts",
+    "./handshake": "./src/handshake.ts",
+    "./thread-titles": "./src/thread-titles/index.ts",
+    "./local-process": "./src/local-process.ts",
+    "./local-workspace-files": "./src/local-workspace-files.ts",
+    "./local-workspace-git-reads": "./src/local-workspace-git-reads.ts",
+    "./local-mac-git-execution": "./src/local-mac-git-execution.ts",
+    "./local-native-runtime": "./src/local-native-runtime.ts",
+    "./local-provider-model-discovery": "./src/local-provider-model-discovery.ts",
+    "./local-workspace-writer-lease": "./src/local-workspace-writer-lease.ts",
+    "./local-captured-execution": "./src/local-captured-execution.ts",
+    "./local-capture-git": "./src/local-capture-git.ts",
+    "./local-artifact-git": "./src/local-artifact-git.ts",
+    "./local-artifact-commit-composition": "./src/local-artifact-commit-composition.ts",
+    "./local-native-queued-preparation": "./src/local-native-queued-preparation.ts",
+    "./local-native-settlement": "./src/local-native-settlement.ts",
+    "./local-readonly-git": "./src/local-readonly-git.ts"
+  },
+  "scripts": {
+    "build": "tsc",
+    "check-types": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@legioncode/execution-engine": "workspace:*",
+    "@repo/chat-media": "workspace:*",
+    "@repo/event-store": "workspace:*",
+    "@repo/git-service": "workspace:*",
+    "@repo/permission-policy": "workspace:*",
+    "@repo/persistence": "workspace:*",
+    "@repo/platform-protocol": "workspace:*",
+    "@repo/provider-core": "workspace:*",
+    "@repo/runtime-kernel": "workspace:*",
+    "@repo/shared-types": "workspace:*",
+    "@repo/workspace-core": "workspace:*",
+    "yaml": "2.9.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@repo/typescript-config": "workspace:*",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0"
+  }
+}

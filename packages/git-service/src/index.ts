@@ -1,4 +1,5 @@
 export { DefaultGitService } from "./GitService.js";
+export { isGitWorktreeInventoryCommand } from "./worktrees.js";
 export {
   createGitCommandFailedError,
   createInvalidBranchRefError,
@@ -29,6 +30,13 @@ export {
   exportGitWorkspaceSnapshotPatch,
 } from "./snapshot.js";
 export { validateWorkspaceRoot } from "./validation.js";
+export { assertGitObjectRetentionProfile } from "./object-retention-profile.js";
+export {
+  retainGitWorkspaceSnapshot,
+  type GitSnapshotRetentionInput,
+  type GitSnapshotRetentionResult,
+  type GitSnapshotRetentionScope,
+} from "./retained-snapshot.js";
 export type {
   BaseGitStatusEntry,
   GitBranchStatus,
@@ -51,11 +59,16 @@ export type {
   GitFileLineCount,
   GitFileLineCountsInput,
   GitFilesystemContext,
+  GitReadFilesystemContext,
+  GitReadStatusInput,
   GitPatchCaptureResult,
   GitPullInput,
   GitPushInput,
   GitPushResult,
   GitRepoIdentityInput,
+  GitRepositoryProbeInput,
+  GitRepositoryProbeResult,
+  GitRepositoryHead,
   GitSnapshotDiffInput,
   GitSnapshotInput,
   GitSnapshotPatchInput,
@@ -71,6 +84,10 @@ export type {
   GitUntrackedFileInput,
   GitWorkspaceContext,
   GitWorkspaceSnapshot,
+  GitWorktreeListInput,
+  GitWorktreeEntry,
+  GitWorktreeExecutionLoan,
+  GitWorktreeExecutionOwner,
   OrdinaryGitStatusEntry,
   RenamedOrCopiedGitStatusEntry,
   UnmergedGitStatusEntry,

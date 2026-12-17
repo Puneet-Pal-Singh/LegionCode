@@ -31,20 +31,109 @@ LegionCode uses separate Cloudflare deployments behind one public product origin
 
 The agents app is built with a `/agents/` base path. OAuth callbacks should return users to the same public agents path.
 
+## Environment promotion
+
+Use Local -> Dev -> Prod. Deploy the same verified commit at each stage and run
+the smoke pass before promoting it.
+
+| Environment | Brain                  | Secure API           | Web                  | API endpoints                                         |
+| ----------- | ---------------------- | -------------------- | -------------------- | ----------------------------------------------------- |
+| Local       | local Wrangler         | local Wrangler       | Vite                 | `localhost:8788` / `localhost:8787`                   |
+| Dev         | `legioncode-brain-dev` | `legioncode-api-dev` | `app-dev.legioncode.dev/agents` | `brain-dev.legioncode.dev` / `api-dev.legioncode.dev` |
+| Prod        | `legioncode-brain`     | `legioncode-api`     | `legioncode-web`     | `brain.legioncode.dev` / `api.legioncode.dev`         |
+
+The dev app Worker serves `/agents` from the `legioncode-web-dev.pages.dev`
+static origin. Both Workers allow the public dev app origin for browser
+requests. Verify a JavaScript asset through `/agents/assets/` and check
+that the signed-in workspace survives a reload on the app domain.
+
+Cloud dev uses `legioncode-artifacts-dev`, a dedicated KV namespace, isolated
+Durable Object namespaces, and the `legioncode-api-sandbox-dev` container.
+The `legioncode-dev-postgres` Hyperdrive connection points to the separate
+`legioncode-dev` Supabase project. Run the scheduled migration procedure below
+with `--env dev` on the Wrangler command and check that the preview shows the
+dev Hyperdrive ID before triggering it. Omitting `--env dev` selects production.
+Never bind dev to production Hyperdrive/Postgres. When no separate dev Postgres
+is provisioned, omit Hyperdrive: the Worker remains deployable for control-plane
+and runtime checks, while database-backed authentication and persistence fail
+closed. Production uses `legioncode-artifacts`, production KV/Hyperdrive, and
+its existing container identity until a separately verified production
+container cutover. Dev has no scheduled cron trigger.
+
+<Callout variant="warning" title="The Sandbox SDK 1.0 cutover is one-way">
+  Deploying the secure runner switches the existing Sandbox class to Durable
+  Object scheduling. Rolling the Worker back cannot restore 0.x scheduling.
+  Old commands stop and files in running containers do not move. Follow
+  [Cloudflare’s migration guide](https://developers.cloudflare.com/sandbox/sdk/migrate/),
+  including the 0.12.14 prerequisite. Rehearse in dev, pause new runs, finish
+  active tasks and save required changes before switching production. Use a
+  full deployment and keep a working 1.x build available for recovery.
+</Callout>
+
+Run the secure runner’s Wrangler commands with Node.js 22.19 or newer and
+Docker running. Keep the SDK and Dockerfile shim versions identical. Local
+overrides need the tracked sandbox image, Durable Object bindings, migrations
+and `SANDBOX_MAX_INSTANCES` value. The secure runner limits active containers
+to three in dev and six in production. Check `pnpm gate:cloudflare-capacity`
+and `pnpm gate:cloudflare-dev-isolation` before promoting a build.
+
+Run `pnpm gate:secure-container-image` to build and check the Linux image.
+The image includes the pinned Rust packages in compressed form. The first
+Rust compilation or `rustdoc` invocation unpacks them locally under
+`/opt/legioncode/rust`. Reserve at least 360 MiB of writable space for that
+step. Later commands reuse the compiler offline. A `rustc --version` check
+returns the version recorded during the image build without unpacking Rust.
+
+From the repository root, the deploy entrypoints are:
+
+```bash
+pnpm --filter @legioncode/secure-agent-api deploy:dev
+pnpm --filter @legioncode/brain deploy:dev
+VITE_BRAIN_BASE_URL=https://brain-dev.legioncode.dev \
+VITE_MUSCLE_BASE_URL=https://api-dev.legioncode.dev \
+VITE_MUSCLE_WS_URL=wss://api-dev.legioncode.dev \
+pnpm --filter @legioncode/web deploy:dev
+```
+
+Use `deploy:production` on the same three packages only after the complete dev
+smoke pass. Generic `deploy` aliases production explicitly; no command relies
+on the default Wrangler config. A production promotion and container-name
+cutover remain blocked until dev has its own database and the database-backed
+acceptance path passes.
+
 ## Required bindings
 
 Production requires the configured Cloudflare bindings for the API service, secure runner, artifacts, sessions, database access, and edge routing. Keep bindings environment-specific and verify them before promoting a deployment.
 
 Set secrets with Wrangler rather than committing them:
 
-- GitHub client secret, session secret, and GitHub token-encryption key;
-- BYOK credential-encryption key and version;
-- internal runtime-event secret;
-- any managed provider credentials enabled for the environment.
+- GitHub and Google OAuth client secrets, session secret, and GitHub token-encryption key.
+- BYOK credential-encryption key and version.
+- Internal runtime-event secret.
+- Any managed provider credentials enabled for the environment.
 
 The landing Pages project requires a D1 binding named `WAITLIST_DB` for Cloud access requests. Apply `apps/landing/migrations/0001_waitlist.sql` before enabling the waitlist form.
 
-For private alpha, set `PRIVATE_ALPHA_ACCESS_MODE=allowlist` in production and list approved GitHub logins in `PRIVATE_ALPHA_GITHUB_LOGINS`.
+Before enabling account sign-in, apply persistence migrations through `0051_account_deletion`, including `0049_cloud_invitations` and `0050_account_providers`. Configure the following bindings for each environment. Register each redirect URI with its provider using the public API origin.
+
+| Provider | Client ID | Secret | Redirect URI binding | Callback path |
+| --- | --- | --- | --- | --- |
+| GitHub | `GITHUB_CLIENT_ID` | `GITHUB_CLIENT_SECRET` | `GITHUB_REDIRECT_URI` | `/auth/github/callback` |
+| Google | `GOOGLE_CLIENT_ID` | `GOOGLE_CLIENT_SECRET` | `GOOGLE_REDIRECT_URI` | `/auth/google/callback` |
+
+Desktop opens `/login` on the Brain Worker's separate browser domain
+(`app-dev.legioncode.dev` in dev and `app.legioncode.dev` in production).
+Keep `DESKTOP_APP_ORIGIN` aligned with that custom domain. Keep the registered
+OAuth callbacks on the API domain so its host-only browser cookies work.
+Before releasing Desktop, verify that `HEAD /login?provider=github` and
+`HEAD /login?provider=google` return 204 for configured providers. A 503
+indicates missing configuration. Complete a browser sign-in for each provider,
+check the account and both destinations on `/desktop-auth/confirm`. Only
+**Continue on desktop** approves the device. Verify that Desktop takes focus
+and the browser reaches `/desktop-auth` without a second prompt. In a separate
+attempt, choose **Continue to Web Agents** and verify the signed-in workspace.
+
+For private alpha, set `PRIVATE_ALPHA_ACCESS_MODE=allowlist` in production and list approved GitHub logins in `PRIVATE_ALPHA_GITHUB_LOGINS`. This controls access to hosted work. A user can sign in and use Desktop locally while waiting for an invitation.
 
 ## Rename cutover
 
@@ -133,6 +222,7 @@ state and artifact copying.
    migration IDs, then stop the remote-development session. The migration
    runner uses one PostgreSQL transaction plus an advisory lock; a failed
    statement is rolled back and must block deployment.
+
 2. Deploy the secure runner and verify its bindings.
 3. Deploy the API service and verify auth, database access, and service bindings.
 4. Build and deploy the agents app with all three required `VITE_*` endpoints.

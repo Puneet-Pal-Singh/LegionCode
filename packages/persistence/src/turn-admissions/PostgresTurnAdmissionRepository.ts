@@ -1,4 +1,11 @@
+import {
+  NativeProviderBindingScopeSchema, NativeProviderAdmissionRouteSchema,
+  parseNativeProviderBindingForAdmission,
+  type NativeProviderAdmissionCapture, type NativeProviderAdmissionCaptureInput,
+  type NativeProviderBinding, type NativeProviderBindingScope,
+} from "./native-provider-binding.js";
 import type { SqlClient, SqlRow } from "../sql.js";
+import { HarnessControlPlaneConflictError, PostgresHarnessControlPlaneRepository, parseHarnessAdmissionReceipt } from "../harness/PostgresHarnessControlPlaneRepository.js";
 import { PostgresRunRepository } from "../runs/PostgresRunRepository.js";
 import { PostgresTranscriptRepository } from "../sessions/PostgresTranscriptRepository.js";
 import type {
@@ -11,13 +18,17 @@ import type {
   ReserveQueuedStartResult,
   TurnAdmissionRecord,
   TurnAdmissionRepository,
+  NativeRootAdmissionGuardInput,
 } from "./types.js";
 import {
-  ThreadInputQueueItemSchema,
+  ThreadInputQueueItemSchema, HarnessAdmissionSelectionSchema, AppServerEnvironmentIdSchema,
   userIdFromExternalId,
+  workspaceIdFromExternalId,
 } from "@repo/platform-protocol";
 
 interface AdmissionRow extends SqlRow {
+  native_provider_binding_json?: unknown;
+  harness_admission_receipt_json?: unknown;
   task_id?: string | null;
   task_user_id?: string | null;
   task_workspace_id?: string | null;
@@ -108,7 +119,63 @@ function resolveEstablishedWorkspace(session: AdmissionRow): string | null {
 }
 
 export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository {
-  constructor(private readonly client: SqlClient) {}
+  constructor(private readonly client: SqlClient,
+    private readonly nativeProviderCapture?: NativeProviderAdmissionCapture,
+    private readonly expectedHarnessEnvironmentId?: string | null) {}
+
+  async assertNativeRootAdmissionAllowed(input: NativeRootAdmissionGuardInput): Promise<void> {
+    input = structuredClone(input);
+    if (this.expectedHarnessEnvironmentId === undefined || this.expectedHarnessEnvironmentId === null) return;
+    await this.client.transaction(async (tx) => {
+      const session = (await tx.query<AdmissionRow>(LOCK_OWNED_SESSION_SQL,
+        [input.sessionId, input.userId, input.runId])).rows[0];
+      if (!session || session.thread_id !== input.threadId || resolveEstablishedWorkspace(session) !== input.workspaceId)
+        throw new TurnAdmissionConflictError("Conversation scope does not match", "thread_scope_conflict");
+      assertOwnedTaskScope(session, input.userId, session.task_id ?? null);
+      const prior = (await tx.query<AdmissionRow>(READ_SESSION_CLIENT_SQL,
+        [input.sessionId, input.clientMessageId])).rows[0];
+      if (prior) {
+        const saved = mapAdmission(prior);
+        if (saved.userId !== input.userId || saved.workspaceId !== input.workspaceId || saved.threadId !== input.threadId ||
+            saved.runId !== input.runId || saved.turnId !== input.turnId || saved.runAttemptId !== input.runAttemptId)
+          throw new TurnAdmissionConflictError("Admission identity does not match", "identity_conflict");
+        if (saved.harnessSelection?.selection)
+          throw new TurnAdmissionConflictError("The frozen hosted harness execution is unavailable", "hosted_harness_execution_unavailable");
+        if (saved.state === "admitted") return;
+        if (saved.continuationOfTurnId !== null) {
+          const parentRow = (await tx.query<AdmissionRow>(READ_BY_TURN_SQL, [saved.continuationOfTurnId])).rows[0];
+          const parent = parentRow ? mapAdmission(parentRow) : null;
+          if (!parent || parent.state !== "admitted" || parent.userId !== input.userId || parent.sessionId !== input.sessionId ||
+              parent.workspaceId !== input.workspaceId || parent.threadId !== input.threadId)
+            throw new TurnAdmissionConflictError("Frozen continuation parent does not match", "continuation_target_conflict");
+          if (parent.harnessSelection?.selection)
+            throw new TurnAdmissionConflictError("The frozen hosted harness execution is unavailable", "hosted_harness_execution_unavailable");
+          return;
+        }
+      }
+      await this.assertNativeRootSelectionWithin(tx, input);
+    });
+  }
+
+  private async assertNativeRootSelectionWithin(tx: SqlClient,
+    input: Pick<NativeRootAdmissionGuardInput, "userId" | "workspaceId" | "sessionId" | "threadId">): Promise<void> {
+    const placement = this.expectedHarnessEnvironmentId;
+    if (placement === undefined || placement === null) return;
+    const parsedPlacement = AppServerEnvironmentIdSchema.safeParse(placement);
+    if (!parsedPlacement.success)
+      throw new TurnAdmissionConflictError("Hosted placement is unavailable", "hosted_harness_execution_unavailable");
+    const environmentId = parsedPlacement.data;
+    try {
+      await new PostgresHarnessControlPlaneRepository(tx).assertNativeRootSelectionWithin(tx, {
+        scope: { userId: input.userId, workspaceId: input.workspaceId, environmentId },
+        sessionId: input.sessionId, threadId: input.threadId, expectedEnvironmentId: environmentId,
+      });
+    } catch (error) {
+      if (error instanceof HarnessControlPlaneConflictError && error.code === "execution_unavailable")
+        throw new TurnAdmissionConflictError("The selected hosted harness execution is unavailable", "hosted_harness_execution_unavailable");
+      throw error;
+    }
+  }
 
   async reserve(input: ReserveTurnAdmissionInput): Promise<TurnAdmissionRecord> {
     return await this.client.transaction(async (tx) => {
@@ -229,6 +296,8 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
   }
 
   async reserveQueuedStart(input: ReserveQueuedStartInput): Promise<ReserveQueuedStartResult> {
+    input = structuredClone(input);
+    validateHarnessCapture(input);
     return await this.client.transaction(async (tx) => {
       const clientMessageId = `thread-input:${input.itemId}`;
       const dedupeKey = clientMessageId;
@@ -258,6 +327,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         if (admission.state !== "admitted" || admission.requestFingerprint !== input.requestFingerprint) {
           throw new TurnAdmissionConflictError("Queued input admission is incomplete or has a different fingerprint", "fingerprint_conflict");
         }
+        await this.captureHarnessSelection(tx, input, admission);
         const itemResult = await tx.query<AdmissionRow>(READ_QUEUED_START_SQL, [
           input.sessionId, input.userId, input.threadId, input.workspaceId, input.itemId,
         ]);
@@ -309,86 +379,98 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         const item = queued ? mapQueuedStart(queued) : null;
         return { status: "conflict", admission: null, revision: currentRevision, acceptedInput: null, promptMessageId: null, run: null, item, code };
       }
-      const startedReceipt = {
-        status: "started",
-        itemId: input.itemId,
-        turnId: input.turnId,
-        runAttemptId: input.runAttemptId,
-        runId: input.runId,
-      };
-      const claimed = await tx.query<AdmissionRow>(CLAIM_QUEUED_START_SQL, [
-        input.sessionId,
-        input.itemId,
-        input.expectedVersion,
-        JSON.stringify(startedReceipt),
-      ]);
-      if (!claimed.rows[0]) {
-        return { status: "conflict", admission: null, revision: currentRevision, acceptedInput: null, promptMessageId: null, run: null, item: null, code: "queue_item_changed" };
-      }
-      if (input.explicitStart === true && state.paused === true) {
-        await tx.query(CLEAR_THREAD_INPUT_PAUSE_SQL, [input.sessionId]);
-      }
-      const inserted = await tx.query<AdmissionRow>(INSERT_RESERVED_SQL, [
-        input.sessionId,
-        clientMessageId,
-        input.threadId,
-        input.turnId,
-        input.runAttemptId,
-        input.runId,
-        input.workspaceId,
-        null,
-        null,
-        null,
-        null,
-      ]);
-      const orderResult = await tx.query<AdmissionRow>(ALLOCATE_ADMISSION_ORDER_SQL, [input.sessionId]);
-      const admissionOrder = numberValue(orderResult.rows[0]?.admission_order, "admission_order");
-      const run = await new PostgresRunRepository(tx).ensureRun({
-        id: input.runId,
-        userId: input.userId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        taskId: input.taskId,
-        status: "running",
-        mode: input.mode,
-        providerId: input.providerId,
-        modelId: input.modelId,
-        branch: input.branch,
+      const workspaceId = input.workspaceId;
+      if (typeof workspaceId !== "string" || !workspaceId) throw new TurnAdmissionConflictError(
+        "New queued admission requires an owned workspace", "workspace_conflict");
+      if (input.executionRoute === "native") await this.assertNativeRootSelectionWithin(tx, { ...input, workspaceId });
+      return this.withProviderBinding<ReserveQueuedStartResult>(tx, {
+        userId: input.userId, workspaceId, sessionId: input.sessionId,
+        threadId: input.threadId, runId: input.runId, turnId: input.turnId, runAttemptId: input.runAttemptId,
+      }, input, async (tx, binding) => {
+        const startedReceipt = {
+          status: "started",
+          itemId: input.itemId,
+          turnId: input.turnId,
+          runAttemptId: input.runAttemptId,
+          runId: input.runId,
+        };
+        const claimed = await tx.query<AdmissionRow>(CLAIM_QUEUED_START_SQL, [
+          input.sessionId,
+          input.itemId,
+          input.expectedVersion,
+          JSON.stringify(startedReceipt),
+        ]);
+        if (!claimed.rows[0]) {
+          return { status: "conflict", admission: null, revision: currentRevision, acceptedInput: null, promptMessageId: null, run: null, item: null, code: "queue_item_changed" };
+        }
+        if (input.explicitStart === true && state.paused === true) {
+          await tx.query(CLEAR_THREAD_INPUT_PAUSE_SQL, [input.sessionId]);
+        }
+        const inserted = await tx.query<AdmissionRow>(INSERT_RESERVED_SQL, [
+          input.sessionId,
+          clientMessageId,
+          input.threadId,
+          input.turnId,
+          input.runAttemptId,
+          input.runId,
+          input.workspaceId,
+          null,
+          null,
+          null,
+          null,
+        ]);
+        await this.captureHarnessSelection(tx, input, mapAdmission(requiredRow(inserted.rows[0])));
+        const orderResult = await tx.query<AdmissionRow>(ALLOCATE_ADMISSION_ORDER_SQL, [input.sessionId]);
+        const admissionOrder = numberValue(orderResult.rows[0]?.admission_order, "admission_order");
+        const run = await new PostgresRunRepository(tx).ensureRun({
+          id: input.runId,
+          userId: input.userId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          taskId: input.taskId,
+          status: "running",
+          mode: input.mode,
+          providerId: binding?.providerId ?? input.providerId,
+          modelId: binding?.modelId ?? input.modelId,
+          branch: input.branch,
+        });
+        const prompt = await new PostgresTranscriptRepository(tx, undefined, true).appendMessage({
+          sessionId: input.sessionId,
+          userId: input.userId,
+          workspaceId: input.workspaceId,
+          threadId: input.threadId,
+          taskId: input.taskId,
+          activeRunId: input.runId,
+          mode: input.mode,
+          status: "running",
+          runId: input.runId,
+          role: "user",
+          clientMessageId,
+          dedupeKey,
+          parts: input.promptMessage.parts,
+        });
+        await tx.query(BIND_PROMPT_TURN_IDENTITY_SQL, [input.sessionId, prompt.id, input.turnId, input.runAttemptId]);
+        const activated = await tx.query<AdmissionRow>(ACTIVATE_QUEUED_SESSION_SQL, [input.sessionId, input.runId, input.turnId]);
+        if (!activated.rows[0]) throw new TurnAdmissionConflictError("Conversation became active before queued admission", "session_active_conflict");
+        const promoted = await tx.query<AdmissionRow>(PROMOTE_ADMISSION_SQL, [input.sessionId, clientMessageId, input.requestFingerprint, admissionOrder, binding === null ? null : JSON.stringify(binding)]);
+        const revisionResult = await tx.query<AdmissionRow>(READ_THREAD_INPUT_REVISION_SQL, [input.sessionId]);
+        const item = mapQueuedStart(claimed.rows[0]);
+        return {
+          status: "admitted",
+          admission: mapAdmission(requiredRow(promoted.rows[0])),
+          revision: numberValue(revisionResult.rows[0]?.revision, "thread_input_revision"),
+          acceptedInput: { inputId: item.itemId, clientInputId: item.clientInputId },
+          promptMessageId: prompt.id,
+          run,
+          item,
+        };
       });
-      const prompt = await new PostgresTranscriptRepository(tx, undefined, true).appendMessage({
-        sessionId: input.sessionId,
-        userId: input.userId,
-        workspaceId: input.workspaceId,
-        threadId: input.threadId,
-        taskId: input.taskId,
-        activeRunId: input.runId,
-        mode: input.mode,
-        status: "running",
-        runId: input.runId,
-        role: "user",
-        clientMessageId,
-        dedupeKey,
-        parts: input.promptMessage.parts,
-      });
-      await tx.query(BIND_PROMPT_TURN_IDENTITY_SQL, [input.sessionId, prompt.id, input.turnId, input.runAttemptId]);
-      const activated = await tx.query<AdmissionRow>(ACTIVATE_QUEUED_SESSION_SQL, [input.sessionId, input.runId, input.turnId]);
-      if (!activated.rows[0]) throw new TurnAdmissionConflictError("Conversation became active before queued admission", "session_active_conflict");
-      const promoted = await tx.query<AdmissionRow>(PROMOTE_ADMISSION_SQL, [input.sessionId, clientMessageId, input.requestFingerprint, admissionOrder]);
-      const revisionResult = await tx.query<AdmissionRow>(READ_THREAD_INPUT_REVISION_SQL, [input.sessionId]);
-      const item = mapQueuedStart(claimed.rows[0]);
-      return {
-        status: "admitted",
-        admission: mapAdmission(requiredRow(promoted.rows[0])),
-        revision: numberValue(revisionResult.rows[0]?.revision, "thread_input_revision"),
-        acceptedInput: { inputId: item.itemId, clientInputId: item.clientInputId },
-        promptMessageId: prompt.id,
-        run,
-        item,
-      };
     });
   }
 
   async admitContinuation(input: AdmitContinuationInput): Promise<{ admission: TurnAdmissionRecord; run: import("../runs/types.js").RunRecord }> {
+    input = structuredClone(input);
+    validateHarnessCapture(input);
     return await this.client.transaction(async (tx) => {
       const sessionResult = await tx.query<AdmissionRow>(LOCK_OWNED_SESSION_SQL, [input.sessionId, input.userId, input.runId]);
       const session = sessionResult.rows[0];
@@ -435,30 +517,36 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         existing.continuationOfTurnId !== input.continuationOfTurnId || existing.originalPromptId !== input.originalPromptId ||
         existing.continuationTerminalSequence !== input.continuationTerminalSequence
       ) throw new TurnAdmissionConflictError("Continuation admission identity does not match", "identity_conflict");
+      await this.captureHarnessSelection(tx, input, existing);
       if (existing.state === "admitted") {
         if (existing.requestFingerprint !== input.requestFingerprint) throw new TurnAdmissionConflictError("Admitted continuation fingerprint does not match", "fingerprint_conflict");
         const run = await new PostgresRunRepository(tx).getRun(input.runId, input.userId);
         if (!run) throw new TurnAdmissionConflictError("Admitted run projection is missing", "run_projection_missing");
         return { admission: existing, run };
       }
-      const orderResult = await tx.query<AdmissionRow>(ALLOCATE_ADMISSION_ORDER_SQL, [input.sessionId]);
-      const admissionOrder = numberValue(orderResult.rows[0]?.admission_order, "admission_order");
-      const run = await new PostgresRunRepository(tx).ensureRun({
-        id: input.runId,
-        userId: input.userId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        taskId: input.taskId,
-        status: input.runStatus ?? "running",
-        mode: input.mode,
-        providerId: input.providerId,
-        modelId: input.modelId,
-        branch: input.branch,
+      if (input.executionRoute === "native" && continuation.rows[0].harness_admission_receipt_json != null &&
+          parseHarnessAdmissionReceipt(continuation.rows[0].harness_admission_receipt_json).capture.selection !== null)
+        throw new TurnAdmissionConflictError("The frozen hosted harness execution is unavailable", "hosted_harness_execution_unavailable");
+      return this.withProviderBinding(tx, admissionBindingScope(existing), input, async (tx, binding) => {
+        const orderResult = await tx.query<AdmissionRow>(ALLOCATE_ADMISSION_ORDER_SQL, [input.sessionId]);
+        const admissionOrder = numberValue(orderResult.rows[0]?.admission_order, "admission_order");
+        const run = await new PostgresRunRepository(tx).ensureRun({
+          id: input.runId,
+          userId: input.userId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          taskId: input.taskId,
+          status: input.runStatus ?? "running",
+          mode: input.mode,
+          providerId: binding?.providerId ?? input.providerId,
+          modelId: binding?.modelId ?? input.modelId,
+          branch: input.branch,
+        });
+        const activated = await tx.query<AdmissionRow>(ACTIVATE_CONTINUATION_SESSION_SQL, [input.sessionId, input.runId, input.turnId, input.continuationOfTurnId]);
+        if (!activated.rows[0]) throw new TurnAdmissionConflictError("Conversation has an active or different current turn", "continuation_target_conflict");
+        const updated = await tx.query<AdmissionRow>(PROMOTE_ADMISSION_SQL, [input.sessionId, input.clientMessageId, input.requestFingerprint, admissionOrder, binding === null ? null : JSON.stringify(binding)]);
+        return { admission: mapAdmission(requiredRow(updated.rows[0])), run };
       });
-      const activated = await tx.query<AdmissionRow>(ACTIVATE_CONTINUATION_SESSION_SQL, [input.sessionId, input.runId, input.turnId, input.continuationOfTurnId]);
-      if (!activated.rows[0]) throw new TurnAdmissionConflictError("Conversation has an active or different current turn", "continuation_target_conflict");
-      const updated = await tx.query<AdmissionRow>(PROMOTE_ADMISSION_SQL, [input.sessionId, input.clientMessageId, input.requestFingerprint, admissionOrder]);
-      return { admission: mapAdmission(requiredRow(updated.rows[0])), run };
     });
   }
 
@@ -476,10 +564,13 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     ]);
     const row = result.rows[0];
     if (!row) return null;
+    const admission = mapAdmission(row);
+    if (admission.harnessSelection?.selection)
+      throw new TurnAdmissionConflictError("The frozen hosted harness execution is unavailable", "hosted_harness_execution_unavailable");
     const run = await new PostgresRunRepository(this.client).getRun(requiredString(row.source_run_id, "source_run_id"), input.userId);
     if (!run) return null;
     return {
-      admission: mapAdmission(row),
+      admission,
       originalPromptId: requiredString(row.canonical_prompt_id, "canonical_prompt_id"),
       prompt: { text: requiredPossiblyEmptyString(row.prompt_text, "prompt_text"), parts: parseJsonArray(row.prompt_parts) as InterruptedTurnTarget["prompt"]["parts"] },
       run,
@@ -492,6 +583,8 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
   async admitWithPrompt(
     input: AdmitTurnWithPromptInput,
   ): Promise<{ admission: TurnAdmissionRecord; promptMessageId: string; run: import("../runs/types.js").RunRecord }> {
+    input = structuredClone(input);
+    validateHarnessCapture(input);
     return await this.client.transaction(async (tx) => {
       const sessionResult = await tx.query<AdmissionRow>(LOCK_OWNED_SESSION_SQL, [
         input.sessionId,
@@ -521,6 +614,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       ) {
         throw new TurnAdmissionConflictError("Turn admission identity does not match", "identity_conflict");
       }
+      await this.captureHarnessSelection(tx, input, existing);
       if (existing.state === "admitted") {
         if (existing.requestFingerprint !== input.requestFingerprint) {
           throw new TurnAdmissionConflictError("Admitted prompt fingerprint does not match", "fingerprint_conflict");
@@ -544,54 +638,123 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         }
       }
 
-      const orderResult = await tx.query<AdmissionRow>(ALLOCATE_ADMISSION_ORDER_SQL, [input.sessionId]);
-      const admissionOrderValue = orderResult.rows[0]?.admission_order;
-      if (admissionOrderValue === undefined || admissionOrderValue === null) {
-        throw new TurnAdmissionConflictError("Unable to allocate admission order", "admission_order_unavailable");
+      if (input.executionRoute === "native" && existing.continuationOfTurnId === null) {
+        if (existing.workspaceId === null) throw new TurnAdmissionConflictError("Owned workspace is required", "workspace_conflict");
+        await this.assertNativeRootSelectionWithin(tx, { ...input, workspaceId: existing.workspaceId, threadId: existing.threadId });
       }
-      const admissionOrder = Number(admissionOrderValue);
+      return this.withProviderBinding(tx, admissionBindingScope(existing), input, async (tx, binding) => {
+        const orderResult = await tx.query<AdmissionRow>(ALLOCATE_ADMISSION_ORDER_SQL, [input.sessionId]);
+        const admissionOrderValue = orderResult.rows[0]?.admission_order;
+        if (admissionOrderValue === undefined || admissionOrderValue === null) {
+          throw new TurnAdmissionConflictError("Unable to allocate admission order", "admission_order_unavailable");
+        }
+        const admissionOrder = Number(admissionOrderValue);
 
-      const run = await new PostgresRunRepository(tx).ensureRun({
-        id: input.runId,
-        userId: input.userId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        taskId: input.taskId,
-        status: input.runStatus ?? "running",
-        mode: input.mode,
-        providerId: input.providerId,
-        modelId: input.modelId,
-        branch: input.branch,
+        const run = await new PostgresRunRepository(tx).ensureRun({
+          id: input.runId,
+          userId: input.userId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          taskId: input.taskId,
+          status: input.runStatus ?? "running",
+          mode: input.mode,
+          providerId: binding?.providerId ?? input.providerId,
+          modelId: binding?.modelId ?? input.modelId,
+          branch: input.branch,
+        });
+        const prompt = await new PostgresTranscriptRepository(tx, undefined, true).appendMessage({
+          sessionId: input.sessionId,
+          userId: input.userId,
+          workspaceId: input.workspaceId,
+          threadId: existing.threadId,
+          taskId: input.taskId,
+          activeRunId: input.runId,
+          mode: input.mode,
+          status: "running",
+          runId: input.runId,
+          role: input.promptMessage.role,
+          clientMessageId: input.promptMessage.clientMessageId,
+          dedupeKey: input.promptMessage.dedupeKey,
+          parts: input.promptMessage.parts,
+        });
+        await tx.query(BIND_PROMPT_TURN_IDENTITY_SQL, [
+          input.sessionId,
+          prompt.id,
+          input.turnId,
+          input.runAttemptId,
+        ]);
+        await tx.query(SET_CURRENT_SESSION_TURN_SQL, [input.sessionId, input.runId, input.turnId]);
+        const updated = await tx.query<AdmissionRow>(PROMOTE_ADMISSION_SQL, [
+          input.sessionId,
+          input.clientMessageId,
+          input.requestFingerprint,
+          admissionOrder,
+          binding === null ? null : JSON.stringify(binding),
+        ]);
+        return { admission: mapAdmission(requiredRow(updated.rows[0])), promptMessageId: prompt.id, run };
       });
-      const prompt = await new PostgresTranscriptRepository(tx, undefined, true).appendMessage({
-        sessionId: input.sessionId,
-        userId: input.userId,
-        workspaceId: input.workspaceId,
-        threadId: existing.threadId,
-        taskId: input.taskId,
-        activeRunId: input.runId,
-        mode: input.mode,
-        status: "running",
-        runId: input.runId,
-        role: input.promptMessage.role,
-        clientMessageId: input.promptMessage.clientMessageId,
-        dedupeKey: input.promptMessage.dedupeKey,
-        parts: input.promptMessage.parts,
-      });
-      await tx.query(BIND_PROMPT_TURN_IDENTITY_SQL, [
-        input.sessionId,
-        prompt.id,
-        input.turnId,
-        input.runAttemptId,
-      ]);
-      await tx.query(SET_CURRENT_SESSION_TURN_SQL, [input.sessionId, input.runId, input.turnId]);
-      const updated = await tx.query<AdmissionRow>(PROMOTE_ADMISSION_SQL, [
-        input.sessionId,
-        input.clientMessageId,
-        input.requestFingerprint,
-        admissionOrder,
-      ]);
-      return { admission: mapAdmission(requiredRow(updated.rows[0])), promptMessageId: prompt.id, run };
+    });
+  }
+
+  private async captureHarnessSelection(
+    tx: SqlClient,
+    input: Pick<AdmitTurnWithPromptInput, "executionRoute" | "harnessSelection" | "harnessEnvironmentId" |
+      "userId" | "sessionId" | "requestFingerprint"> & { readonly workspaceId: string | null },
+    admission: TurnAdmissionRecord,
+  ): Promise<void> {
+    const requested = validateHarnessCapture(input);
+    if (requested === null) {
+      if (admission.harnessSelection != null)
+        throw new TurnAdmissionConflictError("Frozen harness selection cannot be omitted", "harness_selection_conflict");
+      return;
+    }
+    const { capture, environmentId } = requested;
+    if (admission.state === "admitted" && admission.requestFingerprint !== input.requestFingerprint)
+      throw new TurnAdmissionConflictError("Admitted request fingerprint does not match", "fingerprint_conflict");
+    await new PostgresHarnessControlPlaneRepository(tx).captureAdmissionSelection(tx, {
+      scope: { userId: input.userId, workspaceId: requested.workspaceId, environmentId },
+      sessionId: input.sessionId, threadId: admission.threadId, turnId: admission.turnId,
+      capture, expectedEnvironmentId: environmentId, requestFingerprint: input.requestFingerprint, admitted: admission.state === "admitted",
+    });
+  }
+
+  private withProviderBinding<T>(
+    client: SqlClient,
+    scope: NativeProviderBindingScope,
+    input: Pick<NativeProviderAdmissionCaptureInput, "executionRoute" | "providerId" | "modelId">,
+    commit: (client: SqlClient, binding: NativeProviderBinding | null) => Promise<T>,
+  ): Promise<T> {
+    scope = Object.freeze(NativeProviderBindingScopeSchema.parse(scope));
+    const route = NativeProviderAdmissionRouteSchema.safeParse(input.executionRoute);
+    if (!route.success) throw new TurnAdmissionConflictError(
+      "New admission requires an explicit execution route", "native_provider_binding_required");
+    const explicitProvider = input.providerId !== undefined && input.providerId !== null;
+    const explicitModel = input.modelId !== undefined && input.modelId !== null;
+    if (route.data === "native" && explicitProvider !== explicitModel) {
+      throw new TurnAdmissionConflictError(
+        "Native provider and model must be selected together", "native_provider_binding_conflict");
+    }
+    if (!this.nativeProviderCapture) {
+      if (route.data === "delegated") return commit(client, null);
+      throw new TurnAdmissionConflictError(
+        "Native credential capture is unavailable", "native_provider_binding_required");
+    }
+    const captured: NativeProviderAdmissionCaptureInput = Object.freeze({ scope, executionRoute: route.data,
+      providerId: input.providerId, modelId: input.modelId });
+    return this.nativeProviderCapture.withBinding(client, captured, async (boundClient, candidate) => {
+      if (boundClient !== client) throw new TurnAdmissionConflictError(
+        "Native capture changed the admission transaction", "native_provider_binding_conflict");
+      if (route.data === "delegated") {
+        if (candidate !== null) throw new TurnAdmissionConflictError(
+          "Delegated admission cannot select Native credentials", "native_provider_binding_conflict");
+        return commit(boundClient, null);
+      }
+      const binding = parseNativeProviderBindingForAdmission(candidate, scope);
+      if (explicitProvider && (binding.providerId !== input.providerId || binding.modelId !== input.modelId)) {
+        throw new TurnAdmissionConflictError(
+          "Native binding differs from the admitted provider or model", "native_provider_binding_conflict");
+      }
+      return commit(boundClient, binding);
     });
   }
 
@@ -625,8 +788,14 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     workspaceId: string;
     threadId: string;
     claimId: string;
+    purpose?: "execute" | "no_exposure_settlement";
   }): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }> {
+    input = structuredClone(input);
     return await this.client.transaction(async (tx) => {
+      // Admission publication already locks the conversation first. Claims use
+      // that same order, before inspecting either admission or credential state.
+      const session = await tx.query(LOCK_CLAIM_SESSION_SQL, [input.sessionId, input.userId]);
+      if (!session.rows[0]) return { status: "conflict", admission: null };
       const result = await tx.query<AdmissionRow>(LOCK_ADMISSION_BY_TURN_SQL, [input.turnId]);
       const row = result.rows[0];
       if (!row) return { status: "conflict", admission: null };
@@ -645,6 +814,16 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       if (admission.executionState !== "pending") {
         return { status: admission.executionState === "recovery_required" ? "recovery_required" : "already_claimed", admission };
       }
+      // No qualified hosted launch/custody composition is installed here yet.
+      // A frozen delegated receipt must never fall through into Native capture.
+      // The separate provider-free failure owner may still settle an unstarted
+      // attempt, using this sole claim authority without projecting a secret.
+      if (admission.harnessSelection?.selection != null && input.purpose !== "no_exposure_settlement") {
+        throw new TurnAdmissionConflictError(
+          "The selected hosted harness execution is unavailable",
+          "hosted_harness_execution_unavailable",
+        );
+      }
       const claimed = await tx.query<AdmissionRow>(CLAIM_EXECUTION_SQL, [
         input.turnId,
         input.claimId,
@@ -657,10 +836,24 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     const result = await this.client.query<AdmissionRow>(MARK_RECOVERY_REQUIRED_SQL, [input.turnId, input.claimId]);
     return result.rows.length > 0;
   }
+
+  async markRecoveryRequiredForUnownedStop(input: {
+    userId: string; sessionId: string; workspaceId: string; runId: string;
+    threadId: string; turnId: string; runAttemptId: string;
+  }): Promise<boolean> {
+    // One guarded UPDATE takes the existing admission row lock. This records
+    // uncertainty, never new execution authority or positive resource closure.
+    const result = await this.client.query(MARK_UNOWNED_STOP_RECOVERY_SQL, [
+      input.userId, input.sessionId, input.workspaceId, input.runId,
+      input.threadId, input.turnId, input.runAttemptId,
+    ]);
+    return result.rows.length > 0;
+  }
 }
 
 function mapAdmission(row: AdmissionRow): TurnAdmissionRecord {
-  return {
+  const admission: TurnAdmissionRecord = {
+    nativeProviderBinding: null,
     userId: requiredString(row.owner_user_id, "owner_user_id"),
     sessionId: requiredString(row.session_id, "session_id"),
     clientMessageId: requiredString(row.client_message_id, "client_message_id"),
@@ -682,6 +875,44 @@ function mapAdmission(row: AdmissionRow): TurnAdmissionRecord {
     createdAt: iso(row.created_at),
     admittedAt: row.admitted_at ? iso(row.admitted_at) : null,
   };
+  if (row.native_provider_binding_json !== null && row.native_provider_binding_json !== undefined) {
+    admission.nativeProviderBinding = parseNativeProviderBindingForAdmission(
+      jsonValue(row.native_provider_binding_json), admissionBindingScope(admission),
+    );
+  }
+  if (row.harness_admission_receipt_json !== null && row.harness_admission_receipt_json !== undefined) {
+    const receipt = parseHarnessAdmissionReceipt(row.harness_admission_receipt_json);
+    if (receipt.requestFingerprint !== admission.requestFingerprint ||
+        (receipt.capture.selection !== null && admission.nativeProviderBinding !== null))
+      throw new TurnAdmissionConflictError("Stored harness receipt differs from its admission", "harness_selection_conflict");
+    const binding = receipt.binding;
+    if (binding && (admission.workspaceId === null || binding.userId !== userIdFromExternalId(admission.userId) ||
+        binding.workspaceId !== workspaceIdFromExternalId(admission.workspaceId) || binding.threadId !== admission.threadId ||
+        binding.runId !== admission.runId || binding.turnId !== admission.turnId || binding.runAttemptId !== admission.runAttemptId))
+      throw new TurnAdmissionConflictError("Stored harness binding differs from its admission scope", "harness_selection_conflict");
+    admission.harnessSelection = receipt.capture;
+    admission.harnessAdmissionReceipt = receipt;
+  }
+  return admission;
+}
+
+function validateHarnessCapture(input: Pick<AdmitTurnWithPromptInput,
+  "executionRoute" | "harnessSelection" | "harnessEnvironmentId"> & { readonly workspaceId: string | null }) {
+  if (input.harnessSelection === undefined) return null;
+  const capture = HarnessAdmissionSelectionSchema.parse(input.harnessSelection);
+  const route = NativeProviderAdmissionRouteSchema.safeParse(input.executionRoute);
+  if (!route.success || (route.data === "native") !== (capture.selection === null))
+    throw new TurnAdmissionConflictError("Harness capture does not match the explicit execution route", "harness_selection_conflict");
+  if (!input.workspaceId || !input.harnessEnvironmentId || capture.environmentId !== input.harnessEnvironmentId)
+    throw new TurnAdmissionConflictError("Harness capture does not match trusted placement", "harness_selection_conflict");
+  return { capture, environmentId: input.harnessEnvironmentId, workspaceId: input.workspaceId };
+}
+
+function admissionBindingScope(admission: TurnAdmissionRecord): NativeProviderBindingScope {
+  return NativeProviderBindingScopeSchema.parse({
+    userId: admission.userId, workspaceId: admission.workspaceId, sessionId: admission.sessionId,
+    threadId: admission.threadId, runId: admission.runId, turnId: admission.turnId, runAttemptId: admission.runAttemptId,
+  });
 }
 
 function requiredRow(row: AdmissionRow | undefined): AdmissionRow {
@@ -773,7 +1004,7 @@ const READ_SESSION_CLIENT_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM can
 const READ_REVISION_TURN_SQL = `SELECT a.turn_id, terminal.turn_id AS terminal_turn_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id LEFT JOIN LATERAL (SELECT turn_id FROM canonical_lifecycle_events e WHERE e.turn_id = a.turn_id AND e.event_type IN ('turn.completed','turn.failed','turn.interrupted') ORDER BY e.sequence DESC LIMIT 1) terminal ON TRUE WHERE a.session_id = $1 AND a.turn_id = $2 AND a.admission_state = 'admitted' AND s.current_turn_id = a.turn_id AND NOT EXISTS (SELECT 1 FROM canonical_turn_admissions child WHERE child.session_id = a.session_id AND child.revision_of_turn_id = a.turn_id AND child.admission_state = 'admitted')`;
 const INSERT_RESERVED_SQL = `INSERT INTO canonical_turn_admissions (session_id, client_message_id, thread_id, turn_id, run_attempt_id, run_id, workspace_id, revision_of_turn_id, continuation_of_turn_id, original_prompt_id, continuation_terminal_sequence, admission_state) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'reserved') RETURNING *, (SELECT user_id FROM sessions WHERE id = $1) AS owner_user_id`;
 const READ_CONTINUATION_TARGET_SQL = `SELECT a.turn_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id JOIN canonical_lifecycle_events terminal ON terminal.turn_id = a.turn_id AND terminal.event_type = 'turn.interrupted' AND terminal.sequence = $3 LEFT JOIN LATERAL (SELECT COALESCE(m.client_message_id, m.id::text) AS prompt_id FROM messages m WHERE m.session_id = a.session_id AND m.canonical_turn_id = a.turn_id AND m.role = 'user' ORDER BY m.created_at ASC, m.id ASC LIMIT 1) prompt ON a.original_prompt_id IS NULL WHERE a.session_id = $1 AND a.turn_id = $2 AND a.admission_state = 'admitted' AND s.current_turn_id = a.turn_id AND COALESCE(a.original_prompt_id, prompt.prompt_id) = $4 AND NOT EXISTS (SELECT 1 FROM canonical_turn_admissions child WHERE child.session_id = a.session_id AND child.continuation_of_turn_id = a.turn_id AND child.admission_state = 'admitted')`;
-const READ_CONTINUATION_TARGET_FOR_COMMAND_SQL = `SELECT a.turn_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id JOIN canonical_lifecycle_events terminal ON terminal.turn_id = a.turn_id AND terminal.run_attempt_id = a.run_attempt_id AND terminal.event_type = 'turn.interrupted' AND terminal.sequence = $3 LEFT JOIN LATERAL (SELECT COALESCE(m.client_message_id, m.id::text) AS prompt_id FROM messages m WHERE m.session_id = a.session_id AND m.canonical_turn_id = a.turn_id AND m.role = 'user' ORDER BY m.created_at ASC, m.id ASC LIMIT 1) prompt ON a.original_prompt_id IS NULL WHERE a.session_id = $1 AND a.turn_id = $2 AND a.admission_state = 'admitted' AND COALESCE(a.original_prompt_id, prompt.prompt_id) = $4 AND ((s.current_turn_id = a.turn_id AND s.active_run_id IS NULL AND NOT EXISTS (SELECT 1 FROM canonical_turn_admissions child WHERE child.session_id = a.session_id AND child.continuation_of_turn_id = a.turn_id AND child.admission_state = 'admitted')) OR EXISTS (SELECT 1 FROM canonical_turn_admissions child WHERE child.session_id = a.session_id AND child.continuation_of_turn_id = a.turn_id AND child.client_message_id = $5 AND child.original_prompt_id = $4 AND child.continuation_terminal_sequence = $3 AND child.admission_state = 'admitted'))`;
+const READ_CONTINUATION_TARGET_FOR_COMMAND_SQL = `SELECT a.turn_id, a.harness_admission_receipt_json FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id JOIN canonical_lifecycle_events terminal ON terminal.turn_id = a.turn_id AND terminal.run_attempt_id = a.run_attempt_id AND terminal.event_type = 'turn.interrupted' AND terminal.sequence = $3 LEFT JOIN LATERAL (SELECT COALESCE(m.client_message_id, m.id::text) AS prompt_id FROM messages m WHERE m.session_id = a.session_id AND m.canonical_turn_id = a.turn_id AND m.role = 'user' ORDER BY m.created_at ASC, m.id ASC LIMIT 1) prompt ON a.original_prompt_id IS NULL WHERE a.session_id = $1 AND a.turn_id = $2 AND a.admission_state = 'admitted' AND COALESCE(a.original_prompt_id, prompt.prompt_id) = $4 AND ((s.current_turn_id = a.turn_id AND s.active_run_id IS NULL AND NOT EXISTS (SELECT 1 FROM canonical_turn_admissions child WHERE child.session_id = a.session_id AND child.continuation_of_turn_id = a.turn_id AND child.admission_state = 'admitted')) OR EXISTS (SELECT 1 FROM canonical_turn_admissions child WHERE child.session_id = a.session_id AND child.continuation_of_turn_id = a.turn_id AND child.client_message_id = $5 AND child.original_prompt_id = $4 AND child.continuation_terminal_sequence = $3 AND child.admission_state = 'admitted'))`;
 const LOCK_THREAD_INPUT_STATE_SQL = `SELECT revision, paused FROM thread_input_state WHERE session_id = $1 AND thread_id = $2 AND workspace_id = $3 FOR UPDATE`;
 const READ_THREAD_INPUT_REVISION_SQL = `SELECT revision FROM thread_input_state WHERE session_id = $1`;
 const READ_CURRENT_COMPLETED_TURN_SQL = `SELECT 1 FROM sessions s JOIN LATERAL (SELECT event_type FROM canonical_lifecycle_events WHERE turn_id = s.current_turn_id ORDER BY sequence DESC LIMIT 1) terminal ON terminal.event_type = 'turn.completed' WHERE s.id = $1`;
@@ -783,14 +1014,16 @@ const CLAIM_QUEUED_START_SQL = `UPDATE thread_inputs SET state = 'consumed', rec
 const CLEAR_THREAD_INPUT_PAUSE_SQL = `UPDATE thread_input_state SET paused = FALSE, pause_reason = NULL, revision = revision + 1, updated_at = now() WHERE session_id = $1 AND paused = TRUE`;
 const READ_INTERRUPTED_TARGET_SQL = `SELECT a.*, s.user_id AS owner_user_id, root.prompt_id AS canonical_prompt_id, root.prompt_text, root.prompt_parts, root.source_run_id, terminal.event_json AS terminal_event_json, snapshot.event_json AS snapshot_event_json, artifact.event_json AS resume_artifact_event_json FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id JOIN canonical_lifecycle_events terminal ON terminal.turn_id = a.turn_id AND terminal.run_attempt_id = a.run_attempt_id AND terminal.event_type = 'turn.interrupted' AND terminal.sequence = $7 JOIN LATERAL (SELECT COALESCE(a.original_prompt_id, prompt.client_message_id, prompt.id::text) AS prompt_id, COALESCE(string_agg(part.content_json->>'text', '' ORDER BY part.session_sequence), '') AS prompt_text, COALESCE(json_agg(json_build_object('type', part.part_type, 'content', part.content_json) ORDER BY part.session_sequence) FILTER (WHERE part.id IS NOT NULL), '[]'::json) AS prompt_parts, root_admission.run_id AS source_run_id FROM messages prompt JOIN message_parts part ON part.message_id = prompt.id LEFT JOIN canonical_turn_admissions root_admission ON root_admission.turn_id = prompt.canonical_turn_id AND root_admission.session_id = prompt.session_id WHERE prompt.session_id = a.session_id AND prompt.role = 'user' AND ((a.original_prompt_id IS NOT NULL AND (prompt.id::text = a.original_prompt_id OR prompt.client_message_id = a.original_prompt_id)) OR (a.original_prompt_id IS NULL AND prompt.canonical_turn_id = a.turn_id)) GROUP BY prompt.id, root_admission.run_id ORDER BY prompt.created_at, prompt.id LIMIT 1) root ON TRUE LEFT JOIN LATERAL (SELECT e.event_json FROM canonical_lifecycle_events e WHERE e.turn_id = a.turn_id AND e.run_attempt_id = a.run_attempt_id AND e.event_type = 'workspace.snapshot_captured' AND e.sequence < terminal.sequence AND e.event_json->'payload'->'snapshot'->'snapshot'->>'phase' = 'terminal' AND e.event_json->'payload'->'snapshot'->'snapshot'->>'turnId' = a.turn_id AND e.event_json->'payload'->'snapshot'->'snapshot'->'resumeSnapshotRef'->>'artifactId' IS NOT NULL ORDER BY e.sequence DESC LIMIT 1) snapshot ON TRUE LEFT JOIN LATERAL (SELECT e.event_json FROM canonical_lifecycle_events e WHERE e.turn_id = a.turn_id AND e.run_attempt_id = a.run_attempt_id AND e.event_type = 'artifact.created' AND e.sequence < terminal.sequence AND e.event_json->'payload'->'artifact'->>'artifactId' = snapshot.event_json->'payload'->'snapshot'->'snapshot'->'resumeSnapshotRef'->>'artifactId' AND e.event_json->'payload'->'artifact'->'metadata'->>'role' = 'resume_workspace_progress' AND e.event_json->'payload'->'artifact'->'metadata'->>'sourceUserId' = $9 AND e.event_json->'payload'->'artifact'->'metadata'->>'sourceRunId' = a.run_id AND e.event_json->'payload'->'artifact'->'metadata'->>'sourceTurnId' = a.turn_id AND e.event_json->'payload'->'artifact'->'metadata'->>'sourceRunAttemptId' = a.run_attempt_id ORDER BY e.sequence DESC LIMIT 1) artifact ON TRUE WHERE (s.repository IS NULL OR (snapshot.event_json IS NOT NULL AND artifact.event_json IS NOT NULL)) AND a.session_id = $1 AND s.user_id = $2 AND s.workspace_id = $3 AND s.thread_id = $4 AND a.turn_id = $5 AND a.run_attempt_id = $6 AND a.admission_state = 'admitted' AND ((s.current_turn_id = a.turn_id AND NOT EXISTS (SELECT 1 FROM canonical_turn_admissions child WHERE child.session_id = a.session_id AND child.continuation_of_turn_id = a.turn_id AND child.admission_state = 'admitted')) OR EXISTS (SELECT 1 FROM canonical_turn_admissions child WHERE child.session_id = a.session_id AND child.continuation_of_turn_id = a.turn_id AND child.client_message_id = $8 AND child.original_prompt_id = root.prompt_id AND child.continuation_terminal_sequence = $7 AND child.admission_state = 'admitted'))`;
 const LOCK_ADMISSION_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.session_id = $1 AND a.client_message_id = $2 FOR UPDATE OF a`;
-const PROMOTE_ADMISSION_SQL = `UPDATE canonical_turn_admissions a SET admission_state = 'admitted', execution_state = 'pending', request_fingerprint = $3, admission_order = $4, admitted_at = now() WHERE a.session_id = $1 AND a.client_message_id = $2 AND a.admission_state = 'reserved' RETURNING a.*, (SELECT user_id FROM sessions WHERE id = a.session_id) AS owner_user_id`;
+const PROMOTE_ADMISSION_SQL = `UPDATE canonical_turn_admissions a SET admission_state = 'admitted', execution_state = 'pending', request_fingerprint = $3, admission_order = $4, native_provider_binding_json = $5::jsonb, admitted_at = now() WHERE a.session_id = $1 AND a.client_message_id = $2 AND a.admission_state = 'reserved' RETURNING a.*, (SELECT user_id FROM sessions WHERE id = a.session_id) AS owner_user_id`;
 const ALLOCATE_ADMISSION_ORDER_SQL = `UPDATE sessions SET admission_sequence = admission_sequence + 1 WHERE id = $1 RETURNING admission_sequence AS admission_order`;
 const READ_BY_TURN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.turn_id = $1`;
 const READ_SESSION_RUN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.session_id = $1 AND a.run_id = $2 ORDER BY a.admission_order DESC NULLS LAST, a.created_at DESC LIMIT 1`;
 const READ_PROMPT_BY_DEDUPE_SQL = `SELECT id AS prompt_message_id FROM messages WHERE session_id = $1 AND dedupe_key = $2`;
 const LOCK_ADMISSION_BY_TURN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.turn_id = $1 FOR UPDATE OF a`;
+const LOCK_CLAIM_SESSION_SQL = `SELECT id FROM sessions WHERE id = $1 AND user_id = $2 FOR UPDATE`;
 const CLAIM_EXECUTION_SQL = `UPDATE canonical_turn_admissions SET execution_state = 'running', execution_claim_id = $2, execution_claimed_at = now() WHERE turn_id = $1 AND admission_state = 'admitted' AND execution_state = 'pending' RETURNING *, (SELECT user_id FROM sessions WHERE id = canonical_turn_admissions.session_id) AS owner_user_id`;
 const MARK_RECOVERY_REQUIRED_SQL = `UPDATE canonical_turn_admissions SET execution_state = 'recovery_required' WHERE turn_id = $1 AND execution_claim_id = $2 AND execution_state = 'running' RETURNING turn_id`;
+const MARK_UNOWNED_STOP_RECOVERY_SQL = `UPDATE canonical_turn_admissions a SET execution_state = 'recovery_required' WHERE a.session_id = $2 AND a.workspace_id = $3 AND a.run_id = $4 AND a.thread_id = $5 AND a.turn_id = $6 AND a.run_attempt_id = $7 AND a.admission_state = 'admitted' AND a.execution_state IN ('pending', 'running', 'recovery_required') AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = a.session_id AND s.user_id = $1) RETURNING a.turn_id`;
 const SET_CURRENT_SESSION_TURN_SQL = `UPDATE sessions SET current_turn_id = $3, updated_at = now() WHERE id = $1 AND active_run_id = $2`;
 const BIND_PROMPT_TURN_IDENTITY_SQL = `UPDATE messages SET canonical_turn_id = $3, canonical_run_attempt_id = $4 WHERE session_id = $1 AND id = $2 AND role = 'user'`;
 const ACTIVATE_CONTINUATION_SESSION_SQL = `UPDATE sessions SET active_run_id = $2, current_turn_id = $3, status = 'running', updated_at = now() WHERE id = $1 AND current_turn_id = $4 AND (active_run_id IS NULL OR active_run_id = $2) RETURNING id`;

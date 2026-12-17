@@ -1,11 +1,16 @@
+import { AppServerController } from "./AppServerController";
+import { createAppServerClient, createAppServerHttpTransport } from "@legioncode/sdk";
+import { APP_SERVER_PROTOCOL_VERSION, type AppServerMethod } from "@legioncode/app-server/protocol";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   MemoryEventStore,
   MemoryThreadTitleRepository,
   MemoryRunRepository,
+  SessionReadReceiptError,
   MemoryTranscriptRepository,
+  MemoryWorkspaceRepository,
+  type SessionReadReceiptRepository,
 } from "@repo/persistence";
-import { TranscriptController } from "./TranscriptController";
 import type { Env } from "../types/ai";
 
 const TEST_USER_ID = "550e8400-e29b-41d4-a716-446655440000";
@@ -32,8 +37,34 @@ describe("TranscriptController", () => {
     env = createEnv(repository, runRepository, titleEvents);
   });
 
+  it("round-trips hosted metadata and title versions through the actual SDK HTTP boundary", async () => {
+    const client = createAppServerClient({
+      clientId: "web-test", clientVersion: "0.1.0",
+      transport: createAppServerHttpTransport({
+        baseUrl: "https://brain.local", credentials: "include",
+        fetchImpl: async (input, init) => AppServerController.request(authenticatedRequest(String(input), init), env),
+      }),
+    });
+    const created = await client.createSession({ sessionId: TEST_SESSION_ID, title: "Task" });
+    expect(created).toMatchObject({ id: TEST_SESSION_ID, threadId: null, activeRunId: null, titleVersion: 1 });
+    await ensureCanonicalTitleScope(repository);
+    const renamed = await client.renameSession(TEST_SESSION_ID, "Saved title");
+    expect(renamed).toMatchObject({ id: TEST_SESSION_ID, title: "Saved title", titleSource: "user", titleVersion: 2 });
+    await expect(client.pinSession(TEST_SESSION_ID)).resolves.toMatchObject({ pinnedAt: "2026-05-15T00:00:00.000Z" });
+    await expect(client.unpinSession(TEST_SESSION_ID)).resolves.toMatchObject({ pinnedAt: null });
+    await expect(client.deleteArchivedSession(TEST_SESSION_ID)).rejects.toMatchObject({ serverCode: "not_found" });
+    await client.archiveSession(TEST_SESSION_ID);
+    await expect(client.listSessions()).resolves.toEqual([]);
+    await expect(client.listArchivedSessions()).resolves.toMatchObject([{ id: TEST_SESSION_ID, titleVersion: 2 }]);
+    await client.unarchiveSession(TEST_SESSION_ID);
+    await expect(client.listSessions()).resolves.toMatchObject([{ id: TEST_SESSION_ID, title: "Saved title", titleVersion: 2 }]);
+    await client.archiveSession(TEST_SESSION_ID);
+    await client.deleteArchivedSession(TEST_SESSION_ID);
+    await expect(client.listArchivedSessions()).resolves.toEqual([]);
+  });
+
   it("creates and lists authenticated sessions from the transcript repository", async () => {
-    const createResponse = await TranscriptController.createSession(
+    const createResponse = await requestHostedSession("session/create",
       authenticatedRequest("https://brain.local/api/sessions", {
         method: "POST",
         body: JSON.stringify({
@@ -46,12 +77,12 @@ describe("TranscriptController", () => {
       env,
     );
 
-    const listResponse = await TranscriptController.listSessions(
+    const listResponse = await requestHostedSession("session/list",
       authenticatedRequest("https://brain.local/api/sessions"),
       env,
     );
 
-    expect(createResponse.status).toBe(201);
+    expect(createResponse.status).toBe(200);
     await expect(
       runRepository.getRun(TEST_RUN_ID, TEST_USER_ID),
     ).resolves.toMatchObject({
@@ -75,16 +106,16 @@ describe("TranscriptController", () => {
   });
 
   it("archives sessions so they no longer hydrate", async () => {
-    await TranscriptController.createSession(createSessionRequest(), env);
+    await requestHostedSession("session/create", createSessionRequest(), env);
 
-    const archiveResponse = await TranscriptController.archiveSession(
+    const archiveResponse = await requestHostedSession("session/archive",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}/archive`,
         { method: "POST" },
       ),
       env,
     );
-    const listResponse = await TranscriptController.listSessions(
+    const listResponse = await requestHostedSession("session/list",
       authenticatedRequest("https://brain.local/api/sessions"),
       env,
     );
@@ -96,23 +127,23 @@ describe("TranscriptController", () => {
   });
 
   it("permanently deletes only authenticated archived sessions", async () => {
-    await TranscriptController.createSession(createSessionRequest(), env);
+    await requestHostedSession("session/create", createSessionRequest(), env);
 
-    const activeDelete = await TranscriptController.deleteArchivedSession(
+    const activeDelete = await requestHostedSession("session/delete",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}`,
         { method: "DELETE" },
       ),
       env,
     );
-    await TranscriptController.archiveSession(
+    await requestHostedSession("session/archive",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}/archive`,
         { method: "POST" },
       ),
       env,
     );
-    const deleted = await TranscriptController.deleteArchivedSession(
+    const deleted = await requestHostedSession("session/delete",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}`,
         { method: "DELETE" },
@@ -123,16 +154,16 @@ describe("TranscriptController", () => {
     expect(activeDelete.status).toBe(404);
     expect(deleted.status).toBe(200);
     await expect(deleted.json()).resolves.toEqual({ deleted: true });
-    await expect(
-      repository.listArchivedSessions(TEST_USER_ID),
-    ).resolves.toEqual([]);
+    await expect(repository.listArchivedSessions(TEST_USER_ID)).resolves.toEqual(
+      [],
+    );
   });
 
   it("renames, pins, and unarchives session metadata", async () => {
-    await TranscriptController.createSession(createSessionRequest(), env);
+    await requestHostedSession("session/create", createSessionRequest(), env);
     await ensureCanonicalTitleScope(repository);
 
-    const renameResponse = await TranscriptController.renameSessionTitle(
+    const renameResponse = await requestHostedSession("session/rename",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}/title`,
         {
@@ -142,14 +173,14 @@ describe("TranscriptController", () => {
       ),
       env,
     );
-    const pinResponse = await TranscriptController.pinSession(
+    const pinResponse = await requestHostedSession("session/pin",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}/pin`,
         { method: "POST" },
       ),
       env,
     );
-    const archiveResponse = await TranscriptController.archiveSession(
+    const archiveResponse = await requestHostedSession("session/archive",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}/archive`,
         { method: "POST" },
@@ -157,11 +188,11 @@ describe("TranscriptController", () => {
       env,
     );
     const archivedListResponse =
-      await TranscriptController.listArchivedSessions(
+      await requestHostedSession("session/archived",
         authenticatedRequest("https://brain.local/api/sessions/archived"),
         env,
       );
-    const unarchiveResponse = await TranscriptController.unarchiveSession(
+    const unarchiveResponse = await requestHostedSession("session/unarchive",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}/unarchive`,
         { method: "POST" },
@@ -207,10 +238,10 @@ describe("TranscriptController", () => {
   });
 
   it("does not grant generated title authority to browser requests", async () => {
-    await TranscriptController.createSession(createSessionRequest(), env);
+    await requestHostedSession("session/create", createSessionRequest(), env);
     await ensureCanonicalTitleScope(repository);
 
-    const response = await TranscriptController.renameSessionTitle(
+    const response = await requestHostedSession("session/rename",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}/title`,
         {
@@ -224,16 +255,22 @@ describe("TranscriptController", () => {
       env,
     );
 
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
+    expect(response.status).toBe(400);
+    const validRename = await requestHostedSession("session/rename", authenticatedRequest(
+      `https://brain.local/api/sessions/${TEST_SESSION_ID}/title`, {
+        method: "PATCH", body: JSON.stringify({ title: "Generated from prompt" }),
+      },
+    ), env);
+    expect(validRename.status).toBe(200);
+    await expect(validRename.json()).resolves.toMatchObject({
       session: { title: "Generated from prompt", titleSource: "user" },
     });
   });
 
   it("rejects a rename until the session has a persisted canonical title scope", async () => {
-    await TranscriptController.createSession(createSessionRequest(), env);
+    await requestHostedSession("session/create", createSessionRequest(), env);
 
-    const response = await TranscriptController.renameSessionTitle(
+    const response = await requestHostedSession("session/rename",
       authenticatedRequest(
         `https://brain.local/api/sessions/${TEST_SESSION_ID}/title`,
         {
@@ -250,6 +287,50 @@ describe("TranscriptController", () => {
     });
   });
 
+  it("scopes every session metadata mutation to the verified user", async () => {
+    await repository.ensureSession({ sessionId: TEST_SESSION_ID, userId: "another-user" });
+    for (const method of ["session/pin", "session/unpin", "session/archive", "session/unarchive", "session/delete"] as const) {
+      const response = await requestHostedSession(method, authenticatedRequest(`https://brain.local/api/sessions/${TEST_SESSION_ID}`, { method: "POST" }), env);
+      expect(response.status).toBe(404);
+    }
+    expect((await repository.listSessions("another-user")).sessions).toHaveLength(1);
+    const list = await requestHostedSession("session/list", authenticatedRequest("https://brain.local/api/sessions"), env);
+    await expect(list.json()).resolves.toMatchObject({ sessions: [] });
+  });
+
+  it("rejects an unauthorized workspace before creating session metadata", async () => {
+    env.AUTH_WORKSPACE_REPOSITORY = new MemoryWorkspaceRepository();
+    const request = authenticatedRequest("https://brain.local/api/sessions", { method: "POST", body: JSON.stringify({
+      sessionId: TEST_SESSION_ID, workspaceId: "550e8400-e29b-41d4-a716-446655440099",
+    }) });
+    const response = await requestHostedSession("session/create", request, env);
+    expect(response.status).toBe(404);
+    expect((await repository.listSessions(TEST_USER_ID)).sessions).toEqual([]);
+  });
+
+  it("does not disclose a saved transcript to an unauthenticated or different user", async () => {
+    await repository.ensureSession({ sessionId: TEST_SESSION_ID, userId: "550e8400-e29b-41d4-a716-446655440099" });
+    const url = `https://brain.local/api/chat/history?session=${TEST_SESSION_ID}`;
+    const unauthenticated = await requestHostedHistory(new Request(url), env);
+    const otherUser = await requestHostedHistory(authenticatedRequest(url), env);
+    expect(unauthenticated.status).toBe(401);
+    expect(otherUser.status).toBe(404);
+    await expect(otherUser.json()).resolves.toMatchObject({ ok: false, error: { code: "not_found", message: "Conversation not found" } });
+  });
+
+  it("returns a pinned empty transcript and rejects invalid cursor/snapshot requests", async () => {
+    await repository.ensureSession({ sessionId: TEST_SESSION_ID, userId: TEST_USER_ID });
+    const url = `https://brain.local/api/chat/history?session=${TEST_SESSION_ID}`;
+    const empty = await requestHostedHistory(authenticatedRequest(url), env);
+    expect(empty.status).toBe(200);
+    await expect(empty.json()).resolves.toEqual({ ok: true, result: { messages: [], nextCursor: null, snapshot: "0" }, method: "session/history", protocolVersion: APP_SERVER_PROTOCOL_VERSION });
+    const missingSnapshot = await requestHostedHistory(authenticatedRequest(`${url}&cursor=1`), env);
+    const futureSnapshot = await requestHostedHistory(authenticatedRequest(`${url}&snapshot=1`), env);
+    expect(missingSnapshot.status).toBe(400);
+    expect(futureSnapshot.status).toBe(400);
+    await expect(futureSnapshot.json()).resolves.toMatchObject({ ok: false, error: { code: "invalid_request" } });
+  });
+
   it("hydrates transcript messages in session sequence order", async () => {
     await repository.appendMessage({
       sessionId: TEST_SESSION_ID,
@@ -264,7 +345,7 @@ describe("TranscriptController", () => {
       parts: [{ type: "text", content: { text: "hello" } }],
     });
 
-    const response = await TranscriptController.getHistory(
+    const response = await requestHostedHistory(
       authenticatedRequest(
         `https://brain.local/api/chat/history?session=${TEST_SESSION_ID}`,
       ),
@@ -273,13 +354,14 @@ describe("TranscriptController", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
-      messages: [
+      ok: true,
+      result: { messages: [
         {
           id: "client-user-1",
           role: "user",
           content: "hello",
         },
-      ],
+      ] },
     });
   });
 
@@ -335,7 +417,7 @@ describe("TranscriptController", () => {
       ],
     });
 
-    const response = await TranscriptController.getHistory(
+    const response = await requestHostedHistory(
       authenticatedRequest(
         `https://brain.local/api/chat/history?session=${TEST_SESSION_ID}`,
       ),
@@ -344,7 +426,8 @@ describe("TranscriptController", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
-      messages: [
+      ok: true,
+      result: { messages: [
         {
           id: "client-assistant-1",
           role: "assistant",
@@ -352,7 +435,7 @@ describe("TranscriptController", () => {
             metadata: { terminalState: "completed" },
           },
         },
-      ],
+      ] },
     });
   });
 });
@@ -409,6 +492,7 @@ function createEnv(
   return {
     AI: {} as Env["AI"],
     AUTH_TRANSCRIPT_REPOSITORY: repository,
+    AUTH_SESSION_READ_RECEIPT_REPOSITORY: emptyReadReceiptRepository(),
     AUTH_RUN_REPOSITORY: runRepository,
     AUTH_THREAD_TITLE_REPOSITORY: new MemoryThreadTitleRepository(
       repository,
@@ -437,6 +521,15 @@ function createEnv(
   } as Env;
 }
 
+function emptyReadReceiptRepository(): SessionReadReceiptRepository {
+  return {
+    listReadStates: async () => [],
+    acknowledge: async () => {
+      throw new SessionReadReceiptError("session_not_found", "Session not found");
+    },
+  };
+}
+
 function createIdentitySessionRecord() {
   return {
     authSessionId: TEST_SESSION_ID,
@@ -457,4 +550,27 @@ function createIdentitySessionRecord() {
     defaultWorkspaceId: TEST_WORKSPACE_ID,
     workspaceIds: [TEST_WORKSPACE_ID],
   };
+}
+
+async function requestHostedHistory(request: Request, env: Env): Promise<Response> {
+  const query = Object.fromEntries(new URL(request.url).searchParams);
+  return AppServerController.request(new Request("https://brain.local/app-server/request", {
+    method: "POST",
+    headers: { ...Object.fromEntries(request.headers), "content-type": "application/json" },
+    body: JSON.stringify({ protocolVersion: APP_SERVER_PROTOCOL_VERSION, method: "session/history", params: query }),
+  }), env);
+}
+
+async function requestHostedSession(method: AppServerMethod, request: Request, env: Env): Promise<Response> {
+  const body = request.body ? await request.json() as Record<string, unknown> : {};
+  const sessionId = new URL(request.url).pathname.match(/^\/api\/sessions\/([^/]+)/)?.[1];
+  const params = method === "session/list" || method === "session/archived" ? {}
+    : method === "session/create" ? body : { sessionId, ...body };
+  const response = await AppServerController.request(new Request("https://brain.local/app-server/request", {
+    method: "POST", headers: { ...Object.fromEntries(request.headers), "content-type": "application/json" },
+    body: JSON.stringify({ protocolVersion: APP_SERVER_PROTOCOL_VERSION, method, params }),
+  }), env);
+  const envelope = await response.json() as { ok: boolean; result?: unknown; error?: unknown };
+  expect(envelope).toMatchObject({ protocolVersion: APP_SERVER_PROTOCOL_VERSION, method });
+  return new Response(JSON.stringify(envelope.ok ? envelope.result : envelope.error), { status: response.status });
 }

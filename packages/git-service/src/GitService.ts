@@ -1,6 +1,9 @@
 import { RunIdSchema } from "@repo/platform-protocol";
 
+import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
 import type { GitCommandExecutor } from "./executor.js";
+import { readGitRepositoryHead } from "./repository-head.js";
+import { listGitWorktrees } from "./worktrees.js";
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS } from "./executor.js";
 import { createGitCommandFailedError, GitServiceError } from "./errors.js";
 import {
@@ -33,11 +36,17 @@ import type {
   GitFetchInput,
   GitFileLineCount,
   GitFileLineCountsInput,
+  GitFilesystemContext,
+  GitReadFilesystemContext,
+  GitReadStatusInput,
   GitPatchCaptureResult,
   GitPullInput,
   GitPushInput,
   GitPushResult,
   GitRepoIdentityInput,
+  GitRepositoryProbeInput,
+  GitRepositoryProbeResult,
+  GitRepositoryHead,
   GitSnapshotDiffInput,
   GitSnapshotInput,
   GitSnapshotPatchInput,
@@ -48,6 +57,9 @@ import type {
   GitStatusResult,
   GitUntrackedFileDiffResult,
   GitUntrackedFileInput,
+  GitWorktreeListInput,
+  GitWorktreeEntry,
+  GitWorktreeExecutionOwner,
 } from "./types.js";
 import {
   validateExplicitRepoPaths,
@@ -67,21 +79,34 @@ const BRANCH_PATHSPEC_MISSING_PATTERN =
 const GIT_OBJECT_ID_PATTERN = /^[a-f0-9]{40,64}$/u;
 
 export class DefaultGitService {
-  constructor(private readonly executor: GitCommandExecutor) {}
+  constructor(
+    private readonly executor: GitCommandExecutor,
+    private readonly worktreeOwner?: GitWorktreeExecutionOwner,
+  ) {}
 
-  async getStatus(input: GitStatusInput): Promise<GitStatusResult> {
-    const runId = RunIdSchema.parse(input.runId);
+  listWorktrees(input: GitWorktreeListInput): Promise<readonly GitWorktreeEntry[]> {
+    return listGitWorktrees(this.worktreeOwner, input);
+  }
+
+  readRepositoryHead(input: GitStatusInput): Promise<GitRepositoryHead> {
+    return readGitRepositoryHead(this.executor, input);
+  }
+
+  async getStatus(input: GitReadStatusInput): Promise<GitStatusResult> {
+    const runId = readRunId(input.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspaceRoot);
+    const args = input.path === undefined ? GIT_STATUS_PORCELAIN_V2_ARGS
+      : ["--literal-pathspecs", ...GIT_STATUS_PORCELAIN_V2_ARGS, "--", validateRepoRelativePath(input.path)];
     const result = await this.executor.execute({
       runId,
       cwd: workspaceRoot,
-      args: GIT_STATUS_PORCELAIN_V2_ARGS,
+      args,
       timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
     });
 
     if (result.exitCode !== 0) {
       throw createGitCommandFailedError(
-        GIT_STATUS_PORCELAIN_V2_ARGS,
+        args,
         result.exitCode,
         getCommandErrorText(result),
       );
@@ -90,13 +115,30 @@ export class DefaultGitService {
     return parsePorcelainV2Status(result.stdout);
   }
 
+  resolveBranchReviewBase(workspace: GitReadFilesystemContext, head: string | null, comparisonRef?: string) {
+    return resolveReviewBase((args) => this.executeReadGit(workspace, args), head, comparisonRef);
+  }
+
+  listBranchReviewRefs(workspace: GitReadFilesystemContext) {
+    return listReviewRefs((args) => this.executeReadGit(workspace, args));
+  }
+
+  getBranchReviewFiles(workspace: GitReadFilesystemContext, baseCommit: string) {
+    return readBranchReviewFiles((args) => this.executeReadGit(workspace, [...args]), baseCommit);
+  }
+
   async getDiff(input: GitDiffInput): Promise<GitDiffResult> {
-    const runId = RunIdSchema.parse(input.workspace.runId);
+    const runId = readRunId(input.workspace.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths =
       input.paths.length > 0 ? validateExplicitRepoPaths(input.paths) : [];
     const args: string[] = [...GIT_DIFF_ARGS];
-    if (input.staged) {
+    if (input.baseCommit) {
+      if (input.staged || !GIT_OBJECT_ID_PATTERN.test(input.baseCommit)) {
+        throw new GitServiceError("malformed_status_output", "Invalid comparison commit");
+      }
+      args.push("--no-renames", input.baseCommit);
+    } else if (input.staged) {
       args.push("--cached");
     }
     if (paths.length > 0) {
@@ -126,7 +168,7 @@ export class DefaultGitService {
   async getFileLineCounts(
     input: GitFileLineCountsInput,
   ): Promise<readonly GitFileLineCount[]> {
-    const runId = RunIdSchema.parse(input.workspace.runId);
+    const runId = readRunId(input.workspace.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths = validateExplicitRepoPaths(input.paths);
     const counts = new Map<string, Omit<GitFileLineCount, "path">>();
@@ -158,7 +200,7 @@ export class DefaultGitService {
     input: GitUntrackedFileInput,
   ): Promise<GitUntrackedFileDiffResult | null> {
     const path = validateRepoRelativePath(input.path);
-    const result = await this.executeGit(input.workspace, [
+    const result = await this.executeReadGit(input.workspace, [
       "ls-files",
       "--others",
       "--exclude-standard",
@@ -168,7 +210,7 @@ export class DefaultGitService {
     if (result.exitCode !== 0 || !hasExactPath(result.stdout, path)) {
       return null;
     }
-    const diffResult = await this.executeGit(input.workspace, [
+    const diffResult = await this.executeReadGit(input.workspace, [
       "diff",
       "--binary",
       "--no-index",
@@ -192,6 +234,56 @@ export class DefaultGitService {
       key: "remote.origin.url",
     });
     return remoteUrl ? normalizeRepoIdentity(remoteUrl) : null;
+  }
+
+  async probeRepository(
+    input: GitRepositoryProbeInput,
+  ): Promise<GitRepositoryProbeResult> {
+    const workspaceRoot = validateWorkspaceRoot(input.workspaceRoot);
+    const repositoryRootResult = await this.executor.execute({
+      cwd: workspaceRoot,
+      args: ["rev-parse", "--show-toplevel"],
+      timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
+      readOnlyProbe: true,
+    });
+    if (repositoryRootResult.exitCode !== 0) {
+      throw createGitCommandFailedError(
+        ["rev-parse", "--show-toplevel"],
+        repositoryRootResult.exitCode,
+        getCommandErrorText(repositoryRootResult),
+      );
+    }
+
+    const statusResult = await this.executor.execute({
+      cwd: workspaceRoot,
+      args: GIT_STATUS_PORCELAIN_V2_ARGS,
+      timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
+      readOnlyProbe: true,
+    });
+    if (statusResult.exitCode !== 0) {
+      throw createGitCommandFailedError(
+        GIT_STATUS_PORCELAIN_V2_ARGS,
+        statusResult.exitCode,
+        getCommandErrorText(statusResult),
+      );
+    }
+
+    const configResult = await this.executor.execute({
+      cwd: workspaceRoot,
+      args: ["config", "--null", "--get-regexp", "^remote\\.origin\\.url$"],
+      timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
+      readOnlyProbe: true,
+    });
+    const remoteUrl =
+      configResult.exitCode === 0
+        ? parseNullDelimitedConfig(configResult.stdout).get("remote.origin.url")
+        : null;
+    return {
+      repositoryRoot: repositoryRootResult.stdout.trim(),
+      repositoryIdentity: remoteUrl ? normalizeRepoIdentity(remoteUrl) : null,
+      branch: parsePorcelainV2Status(statusResult.stdout).branch.head,
+      isDirty: parsePorcelainV2Status(statusResult.stdout).isDirty,
+    };
   }
 
   async readConfigValue(input: GitConfigValueInput): Promise<string | null> {
@@ -249,36 +341,58 @@ export class DefaultGitService {
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths = validateExplicitRepoPaths(input.paths);
     const message = validateCommitMessage(input.message);
-    await this.stageFiles({ workspace: input.workspace, paths });
-    await this.writeCommitAuthor(input);
+    if (input.expectedTerminalTreeId === undefined && (input.expectedBaselineTreeId !== undefined || input.expectedHeadSha !== undefined || input.expectedBranchRef !== undefined)) {
+      throw new GitServiceError("invalid_git_input", "Artifact baseline guards require a terminal tree");
+    }
+    let expectedBranchRef: string | undefined;
+    if (input.expectedBranchRef !== undefined) {
+      if (!input.expectedBranchRef.startsWith("refs/heads/")) {
+        throw new GitServiceError("invalid_git_input", "Artifact publication requires an explicit branch ref");
+      }
+      expectedBranchRef = `refs/heads/${validateBranchNamePolicy(input.expectedBranchRef.slice(11))}`;
+    }
+    if (input.expectedTerminalTreeId !== undefined && this.executor.supportsArtifactIndexGuard !== true) {
+      throw new GitServiceError("git_process_containment_unavailable", "Immutable artifact commits require a proven pre-HEAD index guard");
+    }
+    if (this.executor.supportsIndexTransactions !== true) {
+      throw new GitServiceError("git_process_containment_unavailable", "Git executor does not advertise contained atomic index transactions");
+    }
+    const args = [
+      "-c", `user.name=${input.author.name}`,
+      "-c", `user.email=${input.author.email}`,
+      "--literal-pathspecs", "commit", "--only", "-m", message, "--", ...paths,
+    ];
 
     const result = await this.executor.execute({
       runId,
       cwd: workspaceRoot,
-      args: ["commit", "-m", message],
+      args,
+      indexTransaction: {
+        paths,
+        ...(input.expectedTerminalTreeId !== undefined ? { expectedTerminalTreeId: validateGitObjectId(input.expectedTerminalTreeId) } : {}),
+        ...(input.expectedBaselineTreeId !== undefined ? { expectedBaselineTreeId: validateGitObjectId(input.expectedBaselineTreeId) } : {}),
+        ...(input.expectedHeadSha !== undefined ? { expectedHeadSha: validateGitObjectId(input.expectedHeadSha) } : {}),
+        ...(expectedBranchRef !== undefined ? { expectedBranchRef } : {}),
+      },
       timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
     });
+    if (result.indexPublication === "indeterminate") {
+      throw new GitServiceError("git_commit_indeterminate", "Git commit may have advanced its branch but index publication failed; do not retry automatically", { reason: result.stderr, exitCode: result.exitCode });
+    }
+    if (result.exitCode === 126) {
+      throw new GitServiceError("git_process_containment_unavailable", result.stderr);
+    }
+    if (result.artifactConflict) {
+      throw new GitServiceError("git_artifact_conflict", "Selected files no longer match the immutable artifact or its baseline");
+    }
     if (result.exitCode !== 0) {
-      throw createGitCommandFailedError(
-        ["commit", "-m", message],
-        result.exitCode,
-        getCommandErrorText(result),
-      );
+      throw createGitCommandFailedError(args, result.exitCode, getCommandErrorText(result));
     }
 
-    const commitSha = await this.readRequiredGitValue(input.workspace, [
-      "rev-parse",
-      "HEAD",
-    ]);
-    const branchName = await this.readRequiredGitValue(input.workspace, [
-      "branch",
-      "--show-current",
-    ]);
-    return {
-      commitSha,
-      branchName,
-      committedPaths: paths,
-    };
+    if (!result.commitSha || !result.branchName) {
+      throw new GitServiceError("git_commit_indeterminate", "Git committed but result verification failed; do not retry automatically");
+    }
+    return { commitSha: result.commitSha, branchName: result.branchName, committedPaths: paths };
   }
 
   async push(input: GitPushInput): Promise<GitPushResult> {
@@ -440,12 +554,12 @@ export class DefaultGitService {
 
   private async mergeNumstat(
     workspaceRoot: string,
-    runId: string,
+    runId: string | undefined,
     counts: Map<string, Omit<GitFileLineCount, "path">>,
     args: readonly string[],
   ): Promise<void> {
     const result = await this.executor.execute({
-      runId: RunIdSchema.parse(runId),
+      runId: readRunId(runId),
       cwd: workspaceRoot,
       args,
       timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
@@ -459,7 +573,7 @@ export class DefaultGitService {
     workspace: GitFileLineCountsInput["workspace"],
     path: string,
   ): Promise<number | null> {
-    const result = await this.executeGit(workspace, [
+    const result = await this.executeReadGit(workspace, [
       "ls-files",
       "--others",
       "--exclude-standard",
@@ -469,7 +583,7 @@ export class DefaultGitService {
     if (result.exitCode !== 0 || !hasExactPath(result.stdout, path)) {
       return null;
     }
-    const countResult = await this.executeGit(workspace, [
+    const countResult = await this.executeReadGit(workspace, [
       "diff",
       "--no-index",
       "--numstat",
@@ -586,7 +700,7 @@ export class DefaultGitService {
   }
 
   private async executeRequired(
-    workspace: GitFileLineCountsInput["workspace"],
+    workspace: GitFilesystemContext,
     args: readonly string[],
     environment?: Readonly<Record<string, string>>,
   ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
@@ -602,12 +716,23 @@ export class DefaultGitService {
   }
 
   private async executeGit(
-    workspace: GitFileLineCountsInput["workspace"],
+    workspace: GitFilesystemContext,
+    args: readonly string[],
+    environment?: Readonly<Record<string, string>>,
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    // Preserve the required identity boundary for all existing scoped operations.
+    return this.executeReadGit({
+      ...workspace, runId: RunIdSchema.parse(workspace.runId),
+    }, args, environment);
+  }
+
+  private async executeReadGit(
+    workspace: GitReadFilesystemContext,
     args: readonly string[],
     environment?: Readonly<Record<string, string>>,
   ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     return await this.executor.execute({
-      runId: RunIdSchema.parse(workspace.runId),
+      runId: readRunId(workspace.runId),
       cwd: validateWorkspaceRoot(workspace.filesystemRoot),
       args,
       environment,
@@ -627,42 +752,6 @@ export class DefaultGitService {
       return new Map();
     }
     return parseNullDelimitedConfig(result.stdout);
-  }
-
-  private async writeCommitAuthor(input: GitCommitInput): Promise<void> {
-    await this.writeGitConfigValue(
-      input.workspace,
-      "user.name",
-      input.author.name,
-    );
-    await this.writeGitConfigValue(
-      input.workspace,
-      "user.email",
-      input.author.email,
-    );
-  }
-
-  private async writeGitConfigValue(
-    workspace: GitCommitInput["workspace"],
-    key: "user.name" | "user.email",
-    value: string,
-  ): Promise<void> {
-    const runId = RunIdSchema.parse(workspace.runId);
-    const workspaceRoot = validateWorkspaceRoot(workspace.filesystemRoot);
-    const args = ["config", key, value];
-    const result = await this.executor.execute({
-      runId,
-      cwd: workspaceRoot,
-      args,
-      timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
-    });
-    if (result.exitCode !== 0) {
-      throw createGitCommandFailedError(
-        args,
-        result.exitCode,
-        getCommandErrorText(result),
-      );
-    }
   }
 
   private async readRequiredGitValue(
@@ -864,4 +953,9 @@ function validateGitAuthEnvironment(
     );
   }
   return environment;
+}
+
+/** Only explicit read contexts may omit Run correlation. */
+function readRunId(runId: string | undefined) {
+  return runId === undefined ? undefined : RunIdSchema.parse(runId);
 }

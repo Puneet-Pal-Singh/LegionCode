@@ -1,6 +1,6 @@
 import { ShieldCheck, Database, Activity, LayoutGrid, Settings } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { LegionCodeMark } from '../brand/LegionCodeMark';
+import { LegionCodeMark } from '@legioncode/client-ui';
 
 interface GlobalNavProps {
   onHome?: () => void;

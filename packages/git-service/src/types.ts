@@ -1,7 +1,21 @@
+import type { GitCommandExecutor } from "./executor.js";
+
 export interface GitWorkspaceContext {
   readonly runId: string;
   readonly filesystemRoot: string;
   readonly workingBranch: string;
+}
+
+/** Observational Git reads may have no Run; a supplied ID is still validated. */
+export interface GitReadFilesystemContext {
+  readonly runId?: string;
+  readonly filesystemRoot: string;
+}
+
+export interface GitReadStatusInput {
+  readonly runId?: string;
+  readonly workspaceRoot: string;
+  readonly path?: string;
 }
 
 export interface GitFilesystemContext {
@@ -14,10 +28,18 @@ export interface GitStatusInput {
   readonly workspaceRoot: string;
 }
 
+/** Unborn zero IDs represent absent HEAD guards, never commits. */
+export type GitRepositoryHead = {
+  readonly objectFormat: "sha1" | "sha256";
+  readonly branchRef: string;
+  readonly headSha: string;
+} & ({ readonly kind: "born" } | { readonly kind: "unborn" });
+
 export interface GitDiffInput {
-  readonly workspace: GitFilesystemContext;
+  readonly workspace: GitReadFilesystemContext;
   readonly paths: readonly string[];
   readonly staged: boolean;
+  readonly baseCommit?: string;
 }
 
 export interface GitDiffFile {
@@ -40,12 +62,12 @@ export interface GitFileLineCount {
 }
 
 export interface GitFileLineCountsInput {
-  readonly workspace: GitFilesystemContext;
+  readonly workspace: GitReadFilesystemContext;
   readonly paths: readonly string[];
 }
 
 export interface GitUntrackedFileInput {
-  readonly workspace: GitFilesystemContext;
+  readonly workspace: GitReadFilesystemContext;
   readonly path: string;
 }
 
@@ -56,6 +78,50 @@ export interface GitUntrackedFileDiffResult {
 
 export interface GitRepoIdentityInput {
   readonly workspace: GitFilesystemContext;
+}
+
+export interface GitRepositoryProbeInput {
+  readonly workspaceRoot: string;
+}
+
+export interface GitWorktreeListInput {
+  readonly workspaceRoot: string;
+}
+
+/** Private Git inventory; these paths are neither grants nor UI projections. */
+export interface GitWorktreeEntry {
+  readonly path: string;
+  readonly headSha: string | null;
+  readonly branchRef: string | null;
+  readonly detached: boolean;
+  readonly bare: boolean;
+  /** null means absent; empty string means present without a reason. */
+  readonly locked: string | null;
+  readonly prunable: string | null;
+}
+
+export interface GitWorktreeExecutionLoan {
+  /** Actual qualified canonical Git transport; bound retained output to 1 MiB
+   * while draining original channels. Overflow is never a closure receipt. */
+  readonly executor: GitCommandExecutor;
+  assertCurrent(): Promise<void>;
+  /** Verify paths against the original held repository metadata. */
+  verifyRepositoryMetadata(paths: GitRepositoryMetadataPaths): Promise<void>;
+}
+
+/** The existing host owner lends a verified, read-only repository binding. */
+export interface GitWorktreeExecutionOwner {
+  withOperation<T>(
+    operation: { readonly kind: "list" } & GitWorktreeListInput,
+    consume: (loan: GitWorktreeExecutionLoan) => Promise<T>,
+  ): Promise<T>;
+}
+
+export interface GitRepositoryProbeResult {
+  readonly repositoryRoot: string;
+  readonly repositoryIdentity: string | null;
+  readonly branch: string | null;
+  readonly isDirty: boolean;
 }
 
 export interface GitConfigValueInput {
@@ -117,6 +183,11 @@ export interface GitCommitIdentity {
 }
 
 export interface GitCommitInput {
+  /** Trusted immutable artifact guard, resolved by the host rather than the client. */
+  readonly expectedTerminalTreeId?: string;
+  readonly expectedBaselineTreeId?: string;
+  readonly expectedHeadSha?: string;
+  readonly expectedBranchRef?: string;
   readonly workspace: GitFilesystemContext;
   readonly paths: readonly string[];
   readonly message: string;
@@ -194,8 +265,22 @@ export type GitChangedFileStatus =
   | "unmerged"
   | "untracked";
 
+/** Resolution metadata only. A backend must verify held filesystem identities
+ * and protect the full metadata/alias graph before treating it as authority. */
+export interface GitRepositoryMetadataPaths {
+  readonly version: 1;
+  readonly workspaceRoot: string;
+  readonly gitEntry: string;
+  readonly gitDirectory: string;
+  readonly commonDirectory: string;
+  /** Linked checkout's .git target, matching the native layout contract. */
+  readonly backlinkPath: string | null;
+  /** Git-directory record whose association the physical owner must verify. */
+  readonly backlinkRecordPath: string | null;
+}
+
 export interface GitService {
-  getStatus(input: GitStatusInput): Promise<GitStatusResult>;
+  getStatus(input: GitReadStatusInput): Promise<GitStatusResult>;
   getDiff(input: GitDiffInput): Promise<GitDiffResult>;
   getFileLineCounts(
     input: GitFileLineCountsInput,
@@ -204,6 +289,7 @@ export interface GitService {
     input: GitUntrackedFileInput,
   ): Promise<GitUntrackedFileDiffResult | null>;
   getRepoIdentity(input: GitRepoIdentityInput): Promise<string | null>;
+  probeRepository(input: GitRepositoryProbeInput): Promise<GitRepositoryProbeResult>;
   readConfigValue(input: GitConfigValueInput): Promise<string | null>;
   capturePatch(input: GitCapturePatchInput): Promise<GitPatchCaptureResult>;
   captureSnapshot(input: GitSnapshotInput): Promise<GitWorkspaceSnapshot>;

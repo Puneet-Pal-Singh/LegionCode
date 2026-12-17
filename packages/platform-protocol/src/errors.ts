@@ -24,9 +24,22 @@ export const ProtocolErrorCodeSchema = z.enum([
   "policy_denied",
   "approval_required",
   "illegal_lifecycle_transition",
+  "model_output_limit_exceeded",
+  "model_step_limit_exceeded",
+  "tool_loop_limit_exceeded",
+  "cost_limit_exceeded",
   "internal_error",
 ]);
 export type ProtocolErrorCode = z.infer<typeof ProtocolErrorCodeSchema>;
+
+export function isExecutionLimitCode(code: string): code is
+  | "model_output_limit_exceeded"
+  | "model_step_limit_exceeded"
+  | "tool_loop_limit_exceeded"
+  | "cost_limit_exceeded" {
+  return code === "model_output_limit_exceeded" || code === "model_step_limit_exceeded" ||
+    code === "tool_loop_limit_exceeded" || code === "cost_limit_exceeded";
+}
 
 export const ProtocolErrorSchema = z
   .object({
@@ -38,3 +51,106 @@ export const ProtocolErrorSchema = z
   })
   .strict();
 export type ProtocolError = z.infer<typeof ProtocolErrorSchema>;
+
+const PUBLIC_ERROR_MESSAGES = {
+  validation_failed: "The request could not be validated.",
+  unauthorized: "Authentication is required.",
+  forbidden: "This operation is not permitted.",
+  not_found: "The requested resource was not found.",
+  conflict: "The request conflicts with the current state.",
+  rate_limited: "The request is temporarily rate limited. Try again later.",
+  provider_unavailable: "The model provider request failed.",
+  model_unavailable: "The selected model is unavailable.",
+  worker_unavailable: "The execution environment is unavailable.",
+  workspace_prepare_failed: "The workspace could not be prepared.",
+  command_failed: "The operation failed.",
+  command_timed_out: "The operation timed out.",
+  command_cancelled: "The operation was cancelled.",
+  file_not_found: "The requested file was not found.",
+  path_denied: "The requested path is not permitted.",
+  artifact_upload_failed: "The artifact could not be saved.",
+  git_command_failed: "The Git operation failed.",
+  capability_unsupported: "This capability is unavailable.",
+  tool_unavailable_in_backend: "This tool is unavailable in the selected environment.",
+  policy_denied: "The operation was denied by policy. Do not repeat it or bypass the permission policy. Continue with permitted work.",
+  approval_required: "Approval is required for this operation.",
+  illegal_lifecycle_transition: "The operation conflicts with the current lifecycle state.",
+  model_output_limit_exceeded: "The model reached its output limit. Review completed work before requesting the remaining output.",
+  model_step_limit_exceeded: "The model step limit was reached. Review completed work and continue only the remaining steps.",
+  tool_loop_limit_exceeded: "The tool call limit was reached. Review completed work and continue only the remaining steps.",
+  cost_limit_exceeded: "The cost limit was reached. Check the budget and review completed work before continuing.",
+  internal_error: "The request could not be completed.",
+} satisfies Record<ProtocolErrorCode, string>;
+
+const PublicClassificationSchema = z.object({
+  code: ProtocolErrorCodeSchema,
+  retryable: z.boolean().optional(),
+});
+const PublicErrorDetailsSchema = z.object({
+  providerStatusCode: z.number().int().min(100).max(599).optional(),
+  reason: z.enum(["observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale"]).optional(),
+});
+
+/** Public error text is a contract, never a redacted upstream diagnostic.
+ * The caller may supply its own correlation ID; an upstream ID is never adopted.
+ * Neither validation as ProtocolError nor an Error subclass makes prose safe.
+ */
+export function toPublicProtocolError(
+  input: unknown,
+  fallback: Pick<ProtocolError, "code" | "retryable"> = {
+    code: "internal_error",
+    retryable: false,
+  },
+  trustedCorrelationId: string | null = null,
+): ProtocolError {
+  try {
+    // Inspect data properties only. SDK objects can contain accessors; even
+    // descriptor lookup can throw for a Proxy, so reflection stays in this guard.
+    const classification = PublicClassificationSchema.safeParse({
+      code: readErrorData(input, "code"),
+      retryable: readErrorData(input, "retryable"),
+    });
+    const code = classification.success ? classification.data.code : fallback.code;
+    const retryable = isExecutionLimitCode(code) ? false : classification.success
+      ? classification.data.retryable ?? fallback.retryable
+      : fallback.retryable;
+    const upstreamDetails = readErrorData(input, "details");
+    const details = PublicErrorDetailsSchema.safeParse({
+      providerStatusCode: readErrorData(upstreamDetails, "providerStatusCode"),
+      reason: readErrorData(upstreamDetails, "reason"),
+    });
+    const publicDetails: NonNullable<ProtocolError["details"]> = {};
+    if (details.success) {
+      if (details.data.providerStatusCode !== undefined)
+        publicDetails.providerStatusCode = details.data.providerStatusCode;
+      if (details.data.reason !== undefined)
+        publicDetails.reason = details.data.reason;
+    }
+    return {
+      code,
+      message: code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
+        ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
+        : code === "policy_denied" && publicDetails.reason === "mcp_selection_stale"
+          ? "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying."
+          : PUBLIC_ERROR_MESSAGES[code],
+      retryable,
+      correlationId: trustedCorrelationId,
+      details: Object.keys(publicDetails).length > 0 ? publicDetails : null,
+    };
+  } catch {
+    // Never inspect, stringify or log a value thrown by upstream reflection.
+    return {
+      code: fallback.code,
+      message: PUBLIC_ERROR_MESSAGES[fallback.code],
+      retryable: fallback.retryable,
+      correlationId: trustedCorrelationId,
+      details: null,
+    };
+  }
+}
+
+function readErrorData(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== "object") return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor && "value" in descriptor ? descriptor.value : undefined;
+}

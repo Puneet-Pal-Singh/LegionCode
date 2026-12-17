@@ -1,11 +1,11 @@
+import type { ComposerDelivery } from "@legioncode/client-ui";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReviewCommentDraft } from "../../git/reviewComments";
-import type { SubmissionOutcome } from "../../../hooks/chat/submissionAttemptRegistry";
-import type { ComposerDelivery } from "../conversation/composer-keyboard.js";
+import type { ReviewCommentDraft } from "@legioncode/client-ui";
+import type { SubmissionOutcome } from "@legioncode/sdk";
 import {
   buildReviewCommentPrompt,
   validateReviewPromptBudget,
-} from "../../git/reviewComments";
+} from "@legioncode/client-ui";
 
 interface ReviewCommentSubmissionInput {
   comments: ReviewCommentDraft[];

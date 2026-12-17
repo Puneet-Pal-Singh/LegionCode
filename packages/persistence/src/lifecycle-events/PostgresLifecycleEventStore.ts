@@ -1,5 +1,6 @@
 import {
   EventStoreError,
+  LifecycleReplayPage,
   createStableEventFingerprint,
   type LifecycleEventStore,
   type ReplayLifecycleEventsInput,
@@ -70,24 +71,27 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
     const parsed = events.map((event) => LifecycleEventSchema.parse(event));
     return await this.client.transaction(async (tx) => {
       const result: LifecycleEvent[] = [];
+      // The advisory lock spans this transaction. Only a new insert proves
+      // the stream tail, since an idempotent retry can return an older event.
+      const insertedTails = new Map<string, LifecycleEvent>();
       for (const event of parsed) {
-        if (this.options.validateAdmission !== false) {
-          await assertAdmittedIdentity(tx, event);
-        }
-        const appended = await appendOne(tx, event);
-        if (this.options.validateAdmission !== false) {
+        const admission = this.options.validateAdmission === false
+          ? null
+          : await assertAdmittedIdentity(tx, event);
+        const appended = await appendOne(tx, event, insertedTails);
+        if (admission) {
           if (appended.type === "turn.input.accepted") {
-            await projectAcceptedThreadInput(tx, appended);
+            await projectAcceptedThreadInput(tx, appended, admission);
           }
           if (appended.type === "turn.input.applied") {
-            await projectAppliedThreadInput(tx, appended);
+            await projectAppliedThreadInput(tx, appended, admission);
           }
           if (appended.type === "assistant_message.delta") {
-            await projectAssistantMessageDelta(tx, appended);
+            await projectAssistantMessageDelta(tx, appended, admission);
           }
           if (isTerminalLifecycleEventType(appended.type)) {
-            await projectTerminalStatus(tx, appended);
-            await projectUndeliveredThreadInputs(tx, appended);
+            await projectTerminalStatus(tx, appended, admission);
+            await projectUndeliveredThreadInputs(tx, appended, admission);
           }
         }
         result.push(appended);
@@ -100,14 +104,40 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
     input: ReplayLifecycleEventsInput,
   ): Promise<ReplayLifecycleEventsResult> {
     validateReplay(input);
-    const result = await this.client.query<LifecycleEventRow>(REPLAY_SQL, [
-      input.turnId,
-      input.afterSequence ?? 0,
-      input.limit,
-    ]);
-    const events = result.rows.map(readEvent);
-    assertContinuous(events, input.afterSequence ?? 0);
-    return { events, nextSequence: events.at(-1)?.sequence ?? null };
+    // The bounded SQL query can trim the candidate prefix before append().
+    const page = new LifecycleReplayPage(input.maxBytes === undefined ? input : { ...input, endAtTail: false });
+    const bounds = [input.turnId, input.afterSequence ?? 0, input.limit] as const;
+    const result = input.maxBytes === undefined
+      ? await this.client.query<LifecycleEventRow>(REPLAY_SQL, bounds)
+      : await this.client.query<LifecycleEventRow>(REPLAY_BOUNDED_SQL, [...bounds, input.maxBytes]);
+    for (const row of result.rows) {
+      if (!page.append(readEvent(row))) break;
+    }
+    return page.result();
+  }
+
+  /** Read the first page of several independent turns with one indexed seek
+   * per turn. Keep the combined result within the single-page row ceiling. */
+  async replayStarts(
+    turnIds: readonly ReplayLifecycleEventsInput["turnId"][],
+  ): Promise<ReadonlyMap<string, ReplayLifecycleEventsResult>> {
+    if (turnIds.length < 1 || turnIds.length > 8 || new Set(turnIds).size !== turnIds.length) {
+      throw new EventStoreError("invalid_replay_limit", "Expected one to eight distinct lifecycle streams");
+    }
+    const limit = Math.floor(1_000 / turnIds.length);
+    const pages = new Map<string, LifecycleReplayPage>();
+    for (const turnId of turnIds) {
+      pages.set(turnId, new LifecycleReplayPage({ turnId, afterSequence: null, limit, endAtTail: true }));
+    }
+    const result = await this.client.query<LifecycleEventRow & { turn_id: string }>(
+      REPLAY_STARTS_SQL, [JSON.stringify(turnIds), limit],
+    );
+    for (const row of result.rows) {
+      const page = pages.get(row.turn_id);
+      if (!page) throw new EventStoreError("corrupt_event_stream", "Unexpected lifecycle replay stream");
+      page.append(readEvent(row));
+    }
+    return new Map([...pages].map(([id, page]) => [id, page.result()] as const));
   }
 }
 
@@ -134,14 +164,13 @@ async function assertAdmittedIdentity(
 async function projectAssistantMessageDelta(
   client: SqlClient,
   event: LifecycleEvent,
+  admission: AdmissionRow,
 ): Promise<void> {
   if (event.type !== "assistant_message.delta") return;
-  const admissionResult = await client.query<AdmissionRow>(READ_ADMISSION_FOR_EVENT_SQL, [event.turnId]);
-  const admission = admissionResult.rows[0];
   const delta = event.payload.delta;
   const canonicalPhase = event.payload.phase;
   if (canonicalPhase !== "commentary" && canonicalPhase !== "final_answer") return;
-  if (!admission || !delta) return;
+  if (!delta) return;
   const sessionId = requiredString(admission.session_id, "session_id");
   const runId = requiredString(admission.run_id, "run_id");
   const sessionResult = await client.query<SessionRow>(READ_SESSION_BY_THREAD_SQL, [sessionId, event.threadId]);
@@ -205,11 +234,10 @@ async function projectAssistantMessageDelta(
 async function projectAcceptedThreadInput(
   client: SqlClient,
   event: LifecycleEvent,
+  admission: AdmissionRow,
 ): Promise<void> {
   if (event.type !== "turn.input.accepted") return;
-  const admissionResult = await client.query<AdmissionRow>(READ_ADMISSION_FOR_EVENT_SQL, [event.turnId]);
-  const admission = admissionResult.rows[0];
-  if (!admission?.session_id || !admission.run_id) {
+  if (!admission.session_id || !admission.run_id) {
     throw new EventStoreError("corrupt_event_stream", "Accepted input has no admitted transcript scope");
   }
   const inputResult = await client.query<ThreadInputProjectionRow>(READ_ACCEPTED_THREAD_INPUT_SQL, [
@@ -279,11 +307,10 @@ async function projectAcceptedThreadInput(
 async function projectAppliedThreadInput(
   client: SqlClient,
   event: LifecycleEvent,
+  admission: AdmissionRow,
 ): Promise<void> {
   if (event.type !== "turn.input.applied") return;
-  const admissionResult = await client.query<AdmissionRow>(READ_ADMISSION_FOR_EVENT_SQL, [event.turnId]);
-  const admission = admissionResult.rows[0];
-  if (!admission?.session_id) {
+  if (!admission.session_id) {
     throw new EventStoreError("corrupt_event_stream", "Applied input has no admitted inbox scope");
   }
   const receipt = ThreadInputReceiptSchema.parse({
@@ -318,16 +345,22 @@ async function projectAppliedThreadInput(
 async function projectUndeliveredThreadInputs(
   client: SqlClient,
   event: LifecycleEvent,
+  admission: AdmissionRow,
 ): Promise<void> {
   if (!isTerminalLifecycleEventType(event.type)) return;
-  const admissionResult = await client.query<AdmissionRow>(READ_ADMISSION_FOR_EVENT_SQL, [event.turnId]);
-  const admission = admissionResult.rows[0];
-  if (!admission?.session_id) return;
+  if (!admission.session_id) return;
   const pending = await client.query<ThreadInputProjectionRow>(READ_UNDELIVERED_THREAD_INPUTS_SQL, [
     admission.session_id,
     event.turnId,
     event.runAttemptId,
   ]);
+  // A completed turn can still leave accepted steering unapplied. As with
+  // Stop and failure, require an explicit start before consuming more work.
+  if (event.type === "turn.completed" && pending.rows.length > 0) {
+    await client.query(PAUSE_THREAD_INPUT_QUEUE_SQL, [
+      admission.session_id, event.threadId, "Steering delivery requires reconciliation.",
+    ]);
+  }
   for (const row of pending.rows) {
     if (!row.id || row.accepted_sequence == null) continue;
     const receipt = ThreadInputReceiptSchema.parse({
@@ -364,10 +397,9 @@ function parseStoredThreadInputContent(value: unknown): { text: string; mediaRef
 async function projectTerminalStatus(
   client: SqlClient,
   event: LifecycleEvent,
+  admission: AdmissionRow,
 ): Promise<void> {
-  const result = await client.query<AdmissionRow>(READ_ADMISSION_FOR_EVENT_SQL, [event.turnId]);
-  const admission = result.rows[0];
-  if (!admission?.session_id || !admission.run_id) return;
+  if (!admission.session_id || !admission.run_id) return;
   const activeResult = await client.query<SessionRow>(READ_ACTIVE_TURN_SQL, [admission.session_id]);
   const active = activeResult.rows[0];
   await client.query(SETTLE_ADMISSION_EXECUTION_SQL, [event.turnId]);
@@ -392,31 +424,26 @@ function requiredString(value: unknown, field: string): string {
 async function appendOne(
   client: SqlClient,
   event: LifecycleEvent,
+  insertedTails: Map<string, LifecycleEvent>,
 ): Promise<LifecycleEvent> {
-  await lockTurnStream(client, event.turnId);
+  const tail = insertedTails.get(event.turnId);
+  if (!tail) await lockTurnStream(client, event.turnId);
   const existing = await client.query<LifecycleEventRow>(READ_IDEMPOTENT_SQL, [
     event.turnId,
     event.idempotencyKey,
   ]);
   if (existing.rows[0]) return resolveRetry(readEvent(existing.rows[0]), event);
-  const previous = await client.query<LifecycleEventRow>(
-    READ_LAST_SEQUENCE_SQL,
-    [event.turnId],
-  );
-  const previousEvent = await client.query<LifecycleEventRow>(
-    READ_LAST_EVENT_SQL,
-    [event.turnId],
-  );
-  if (previousEvent.rows[0]?.event_json) {
-    const previousType = readEvent(previousEvent.rows[0]).type;
-    if (isTerminalLifecycleEventType(previousType)) {
-      throw new EventStoreError(
-        "terminal_stream",
-        `Turn ${event.turnId} already has terminal lifecycle evidence`,
-      );
-    }
+  const previous = tail
+    ? undefined
+    : (await client.query<LifecycleEventRow>(READ_LAST_EVENT_SQL, [event.turnId])).rows[0];
+  const previousType = tail?.type ?? (previous ? readEvent(previous).type : undefined);
+  if (previousType && isTerminalLifecycleEventType(previousType)) {
+    throw new EventStoreError(
+      "terminal_stream",
+      `Turn ${event.turnId} already has terminal lifecycle evidence`,
+    );
   }
-  const last = Number(previous.rows[0]?.sequence ?? 0);
+  const last = Number(tail?.sequence ?? previous?.sequence ?? 0);
   if (event.sequence !== last + 1) {
     throw new EventStoreError("sequence_gap", `Expected sequence ${last + 1}`);
   }
@@ -427,7 +454,9 @@ async function appendOne(
       "corrupt_event_stream",
       "Lifecycle insert returned no event",
     );
-  return readEvent(row);
+  const saved = readEvent(row);
+  insertedTails.set(event.turnId, saved);
+  return saved;
 }
 
 async function lockTurnStream(
@@ -517,20 +546,6 @@ function readEvent(row: LifecycleEventRow): LifecycleEvent {
   return LifecycleEventSchema.parse(value);
 }
 
-function assertContinuous(
-  events: readonly LifecycleEvent[],
-  after: number,
-): void {
-  events.forEach((event, index) => {
-    if (event.sequence !== after + index + 1) {
-      throw new EventStoreError(
-        "corrupt_event_stream",
-        "Lifecycle replay contains a sequence gap",
-      );
-    }
-  });
-}
-
 function validateReplay(input: ReplayLifecycleEventsInput): void {
   if (
     !Number.isSafeInteger(input.limit) ||
@@ -555,7 +570,6 @@ function validateReplay(input: ReplayLifecycleEventsInput): void {
 
 const LOCK_TURN_STREAM_SQL = `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`;
 const READ_IDEMPOTENT_SQL = `SELECT event_json, sequence FROM canonical_lifecycle_events WHERE turn_id = $1 AND idempotency_key = $2`;
-const READ_LAST_SEQUENCE_SQL = `SELECT sequence FROM canonical_lifecycle_events WHERE turn_id = $1 ORDER BY sequence DESC LIMIT 1 FOR UPDATE`;
 const READ_LAST_EVENT_SQL = `SELECT event_json, sequence FROM canonical_lifecycle_events WHERE turn_id = $1 ORDER BY sequence DESC LIMIT 1 FOR UPDATE`;
 const INSERT_SQL = `INSERT INTO canonical_lifecycle_events (event_id, thread_id, turn_id, run_attempt_id, sequence, idempotency_key, event_type, event_json, schema_version, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10) RETURNING event_json, sequence`;
 
@@ -563,6 +577,29 @@ function isTerminalLifecycleEventType(type: LifecycleEvent["type"]): boolean {
   return type === "turn.completed" || type === "turn.failed" || type === "turn.interrupted";
 }
 const REPLAY_SQL = `SELECT event_json, sequence FROM canonical_lifecycle_events WHERE turn_id = $1 AND sequence > $2 ORDER BY sequence ASC LIMIT $3`;
+const REPLAY_STARTS_SQL = `
+  SELECT stream.turn_id, page.event_json, page.sequence
+  FROM jsonb_array_elements_text($1::jsonb) AS stream(turn_id)
+  CROSS JOIN LATERAL (
+    SELECT event_json, sequence FROM canonical_lifecycle_events
+    WHERE turn_id = stream.turn_id AND sequence > 0
+    ORDER BY sequence ASC LIMIT $2
+  ) AS page
+  ORDER BY stream.turn_id, page.sequence`;
+// JSONB text is a transport bound, not the canonical page size. Always return
+// the first row so LifecycleReplayPage can measure it exactly and report an
+// oversized event without advancing the cursor. Later rows may form a shorter
+// prefix if PostgreSQL's representation occupies more bytes.
+const REPLAY_BOUNDED_SQL = `
+  SELECT event_json, sequence
+  FROM (
+    SELECT event_json, sequence,
+      row_number() OVER (ORDER BY sequence) AS position,
+      sum(octet_length(convert_to(event_json::text, 'UTF8'))) OVER (ORDER BY sequence) AS total_bytes
+    FROM (${REPLAY_SQL}) AS candidates
+  ) AS measured
+  WHERE position = 1 OR total_bytes <= $4::bigint
+  ORDER BY sequence ASC`;
 
 const READ_ADMISSION_FOR_EVENT_SQL = `SELECT session_id, thread_id, turn_id, run_attempt_id, run_id, revision_of_turn_id, admission_state FROM canonical_turn_admissions WHERE turn_id = $1`;
 const READ_ACCEPTED_THREAD_INPUT_SQL = `SELECT input.id, input.session_id, input.user_id, input.workspace_id, input.content_json FROM thread_inputs input JOIN sessions session ON session.id = input.session_id JOIN canonical_turn_admissions admission ON admission.session_id = input.session_id WHERE input.id = $1 AND input.session_id = $2 AND input.thread_id = $3 AND input.client_input_id = $6 AND session.thread_id = $3 AND session.workspace_id = input.workspace_id AND session.user_id = input.user_id AND admission.turn_id = $4 AND admission.run_attempt_id = $5 AND admission.admission_state = 'admitted' AND (input.delivery = 'queue' OR (input.delivery = 'steer' AND input.target_turn_id = $4 AND input.target_run_attempt_id = $5)) AND input.state IN ('pending','consuming','consumed') AND (input.accepted_sequence IS NULL OR input.accepted_sequence = $7) FOR UPDATE OF input`;
