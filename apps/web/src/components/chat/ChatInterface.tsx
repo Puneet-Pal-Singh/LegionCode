@@ -42,7 +42,8 @@ import {
   ChatComposerControls,
   type ComposerLayout,
 } from "./chat-interface/ChatComposerControls";
-import { ChatInterfaceView } from "@legioncode/client-ui";
+import { createHostedAppServerClient } from "../../services/api/appServerClient";
+import { ChatInterfaceView, QuestionDock } from "@legioncode/client-ui";
 import { createWebPlatformClient } from "../../services/api/platformClient";
 import { useChatPresentation } from "@legioncode/client-ui";
 import type { InitialPromptSubmission } from "../../lib/initial-prompt-submission";
@@ -196,6 +197,10 @@ export function ChatInterface({
   const lifecycleProjection = activeTurn.projection;
   const { isMutationAllowed, unavailableReason: mutationUnavailableReason } =
     useConversationMutationAvailability(sessionId, runId, conversationScope ?? null, activeTurn);
+  const questionClient = useMemo(() => createHostedAppServerClient({
+    prepareRequest: chatProps.prepareHostedMutation,
+    timeoutMs: null,
+  }), [chatProps.prepareHostedMutation]);
   const mutationClient = useMemo(() => createWebPlatformClient({ prepareRequest: chatProps.prepareHostedMutation }), [chatProps.prepareHostedMutation]);
   const compactActiveTurn = useCallback(async () => {
     const scope = conversationScope;
@@ -523,6 +528,9 @@ export function ChatInterface({
   // its persisted project fixed; AgentSetup owns the draft-preserving picker.
   const projectUnavailableReason = "Start a new task to change projects.";
   const renderComposerControls = (layout: ComposerLayout) => (
+    <>
+    {!mutationUnavailableReason && <QuestionDock client={questionClient}
+      projection={lifecycleProjection} canRespond={isMutationAllowed} />}
     <ChatComposerControls
       layout={layout}
       workspaceBar={layout === "hero" ? (
@@ -648,6 +656,7 @@ export function ChatInterface({
           : undefined
       }
     />
+    </>
   );
 
   const latestLifecycleSequence = latestLifecycleProjection?.lastSequence ?? 0;
