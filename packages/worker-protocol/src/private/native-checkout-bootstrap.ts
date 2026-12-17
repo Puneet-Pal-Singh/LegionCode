@@ -145,8 +145,17 @@ export const NativeCheckoutSnapshotResultSchema = z.discriminatedUnion("kind", [
 ]);
 export type NativeCheckoutSnapshotResult = z.infer<typeof NativeCheckoutSnapshotResultSchema>;
 
+function isCommitLine(value: string): boolean {
+  if (value !== value.trim()) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return false;
+  }
+  return true;
+}
+
 const commitLine = z.string().min(1).max(512).refine((value) =>
-  value === value.trim() && !/[\x00-\x1f\x7f<>]/u.test(value));
+  isCommitLine(value) && !/[<>]/u.test(value));
 export const NativeArtifactGitPlanSchema = z.object({
   version: z.literal(1),
   artifactId: z.string().regex(/^art_[a-f0-9]{64}$/u),
@@ -156,8 +165,7 @@ export const NativeArtifactGitPlanSchema = z.object({
   expectedOld: objectId,
   authorName: commitLine,
   authorEmail: commitLine.refine((value) => /^[^\s@]+@[^\s@]+$/u.test(value)),
-  message: z.string().min(1).max(1024).refine((value) =>
-    value === value.trim() && !/[\x00-\x1f\x7f]/u.test(value)),
+  message: z.string().min(1).max(1024).refine(isCommitLine),
 }).strict().superRefine((value, context) => {
   if (value.startTree === value.terminalTree ||
       [value.startTree, value.terminalTree, value.expectedOld].some((oid) =>
