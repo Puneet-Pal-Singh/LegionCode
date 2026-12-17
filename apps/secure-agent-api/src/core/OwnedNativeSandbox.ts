@@ -1,6 +1,6 @@
 import { snapshotNativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { gitCommandRunnerArgs, gitCommandRunnerEnvironment, parseGitIndexTransactionResult, type GitCommandExecutionInput } from "@repo/git-service/executor";
-import { NativeCheckoutBootstrapIntentSchema, type NativeCheckoutBootstrapReceipt } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { NativeCheckoutBootstrapIntentSchema, NativeCheckoutGitIdentitySchema, type NativeCheckoutBootstrapReceipt, type NativeCheckoutGitIdentity } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { materializeNativeCheckout } from "./NativeCheckoutMaterialization";
 import { Sandbox as CloudflareSandbox } from "@cloudflare/sandbox";
 import {
@@ -30,7 +30,7 @@ export class Sandbox extends CloudflareSandbox implements OwnedNativeSandboxPort
   // This is an original loan, not a separate execution authority or registry.
   private nativeExec?: { creation?: Promise<unknown>; process?: unknown; barriers?: Promise<PromiseSettledResult<unknown>[]> };
   private nativeBootstrapCreator?: <T>(binding: NativeCommandBinding, effect: (deadline: number) => Promise<T>, readOnly?: boolean) => Promise<T>;
-  private nativeRuntimeObserver?: (binding: NativeCommandBinding, preparation: unknown) => Promise<void>;
+  private nativeRuntimeObserver?: (binding: NativeCommandBinding, preparation: unknown, readGit?: true) => Promise<NativeCheckoutGitIdentity | undefined>;
   private nativeBootstrap?: { binding: NativeCommandBinding; sealed: boolean; creators: Set<Promise<unknown>> };
 
   constructor(state: DurableObjectState<Record<string, never>>, env: unknown) {
@@ -204,6 +204,12 @@ export class Sandbox extends CloudflareSandbox implements OwnedNativeSandboxPort
     await this.nativeRuntimeObserver(binding, preparation);
   }
 
+  async observeNativeCheckoutGitIdentity(binding: NativeCommandBinding, preparation: unknown): Promise<NativeCheckoutGitIdentity> {
+    const identity = await this.nativeRuntimeObserver?.(binding, preparation, true);
+    if (!identity) throw unavailable();
+    return identity;
+  }
+
   async sealNativeBootstrap(value: NativeCommandBinding): Promise<void> {
     const binding = NativeCommandBindingSchema.parse(value);
     const current = this.nativeBootstrap;
@@ -286,18 +292,6 @@ export class Sandbox extends CloudflareSandbox implements OwnedNativeSandboxPort
         resources.sandboxBootId !== observation.sandboxBootId) throw unavailable();
       const runtimePreparation = NativeRuntimePreparationSchema.parse({ physicalBinding: physical, imageReference: observedImage.reference, imageDigest: observedImage.digest,
         sandboxObjectId: this.nativeState.id.toString(), observation, resources });
-      this.nativeRuntimeObserver = async (commandBinding, expected) => {
-        const preparation = NativeRuntimePreparationSchema.parse(expected);
-        if (JSON.stringify(preparation) !== JSON.stringify(runtimePreparation)) throw unavailable();
-        // Read-only original evidence observation: never call SDK startup here.
-        const result = await create(commandBinding, deadline => this.runOriginal([helper, "--observe-resources"],
-          { version: 1, binding: resourceBinding, policy: RESOURCE_POLICY }, 64 * 1024, deadline), true);
-        if (result.exitCode !== 0 || result.stderr !== "") throw unavailable();
-        const observed = NativeResourceObservationSchema.parse(JSON.parse(result.stdout));
-        if (observed.sandboxBootId !== observation.sandboxBootId || observed.helperSha256 !== observation.helperSha256 ||
-          JSON.stringify(observed.binding) !== JSON.stringify(resourceBinding) ||
-          JSON.stringify(observed.parent.identity) !== JSON.stringify(observation.parent.identity)) throw unavailable();
-      };
       const materialized = await materializeNativeCheckout({
       binding, physicalBinding: physical, intent, authEnvironment: input.authEnvironment, gitReceipts,
       original: (argv, body) => createOriginal(deadline => this.runOriginal(argv, body, 64 * 1024, deadline)),
@@ -315,6 +309,31 @@ export class Sandbox extends CloudflareSandbox implements OwnedNativeSandboxPort
       } },
       });
       if (materialized.receipt.observation.sandboxBootId !== observation.sandboxBootId || materialized.receipt.observation.helperSha256 !== observation.helperSha256) throw unavailable();
+      this.nativeRuntimeObserver = async (commandBinding, expected, readGit) => {
+        const preparation = NativeRuntimePreparationSchema.parse(expected);
+        if (JSON.stringify(preparation) !== JSON.stringify(runtimePreparation)) throw unavailable();
+        // Read-only original evidence observation: never call SDK startup here.
+        const result = await create(commandBinding, deadline => this.runOriginal([helper, "--observe-resources"],
+          { version: 1, binding: resourceBinding, policy: RESOURCE_POLICY }, 64 * 1024, deadline), true);
+        if (result.exitCode !== 0 || result.stderr !== "") throw unavailable();
+        const observed = NativeResourceObservationSchema.parse(JSON.parse(result.stdout));
+        if (observed.sandboxBootId !== observation.sandboxBootId || observed.helperSha256 !== observation.helperSha256 ||
+          JSON.stringify(observed.binding) !== JSON.stringify(resourceBinding) ||
+          JSON.stringify(observed.parent.identity) !== JSON.stringify(observation.parent.identity)) throw unavailable();
+        if (!readGit) return;
+        const workspace = materialized.workspace;
+        const git = await create(commandBinding, deadline => this.runOriginal([helper, "--observe-protected-git-identity"], {
+          binding: commandBinding,
+          root: intent.root,
+          expectedRoot: workspace.root,
+          expectedBootId: workspace.sandboxBootId,
+          metadata: workspace.metadata,
+          workingBranch: intent.workingBranch,
+          objectIdLength: intent.authorizedCommitId.length,
+        }, 64 * 1024, deadline), true);
+        if (git.exitCode !== 0 || git.stderr !== "") throw unavailable();
+        return NativeCheckoutGitIdentitySchema.parse(JSON.parse(git.stdout));
+      };
       return { ...materialized, runtimePreparation };
     });
     this.nativeOriginal = operation;

@@ -2,7 +2,7 @@ import { NativeContainerPlacementReader } from "./NativeContainerPlacementReader
 import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { selectNativeSandboxBinding, resolveNativeSandbox } from "./OriginalSandboxResolver";
 import { CloudflareArtifactStoreAdapter } from "../adapters/CloudflareArtifactStoreAdapter";
-import { NativeCheckoutBootstrapIntentSchema, parseNativeCheckoutReadyEvidence, freezeBootstrap,
+import { NativeCheckoutBootstrapIntentSchema, parseNativeCheckoutReadyEvidence, parseNativeCheckoutGitIdentity, freezeBootstrap,
   type NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { NativeCommandBindingSchema, NativeWorkspaceStateSchema, sameNativeBinding } from "../toolbox/contracts/OwnedSandboxCommand";
 // apps/secure-agent-api/src/core/AgentRuntime.ts
@@ -365,6 +365,17 @@ export class AgentRuntime extends DurableObject<Env> {
   }
 
   async getNativeCheckoutReadyEvidence(sessionId: string, lease: SandboxExecutionLease) {
+    return (await this.observeNativeCheckoutOriginal(sessionId, lease)).evidence;
+  }
+
+  async getNativeCheckoutQualifiedGitIdentity(sessionId: string, lease: SandboxExecutionLease) {
+    const { evidence, gitIdentity } = await this.observeNativeCheckoutOriginal(sessionId, lease, true);
+    if (!gitIdentity) throw new Error("NATIVE_GIT_IDENTITY_UNAVAILABLE");
+    return { evidence, gitIdentity };
+  }
+
+  private async observeNativeCheckoutOriginal(sessionId: string, lease: SandboxExecutionLease, readGit?: true) {
+    this.assertProductPlane();
     const row = await this.getExecutionSession(sessionId);
     if (!row || !sameExecutionLease(row.lease, lease) || row.cleanupInProgress ||
       row.nativeCheckout?.phase !== "materialized" || hasUnsettledNativeCommand(row) || row.expiresAt <= Date.now() ||
@@ -408,14 +419,21 @@ export class AgentRuntime extends DurableObject<Env> {
     await verifyArtifact(evidence.runtime.commandArtifactId, evidence.runtime.commandSha256, row.nativeCheckout.runtimeCommandReceipt);
     const runtime = this.workspaceRuntimes.get(workspaceLeaseKey(lease));
     const physical = runtime?.sandbox as unknown as OwnedNativeSandboxPort | undefined;
-    if (!physical?.verifyNativeRuntimeOriginal) throw new Error("NATIVE_RUNTIME_ORIGINAL_UNAVAILABLE");
-    await physical.verifyNativeRuntimeOriginal(evidence.runtime.commandBinding, row.nativeCheckout.runtimePreparation);
+    let gitIdentity;
+    if (readGit) {
+      if (!physical?.observeNativeCheckoutGitIdentity) throw new Error("NATIVE_RUNTIME_ORIGINAL_UNAVAILABLE");
+      const observed = await physical.observeNativeCheckoutGitIdentity(evidence.runtime.commandBinding, row.nativeCheckout.runtimePreparation);
+      gitIdentity = parseNativeCheckoutGitIdentity(observed, evidence);
+    } else {
+      if (!physical?.verifyNativeRuntimeOriginal) throw new Error("NATIVE_RUNTIME_ORIGINAL_UNAVAILABLE");
+      await physical.verifyNativeRuntimeOriginal(evidence.runtime.commandBinding, row.nativeCheckout.runtimePreparation);
+    }
     // Artifact/physical I/O is not a lasting Ready grant. Recheck the same row
     // after it, with no lifecycle mutation or restart on this read-only path.
     const fresh = await this.getExecutionSession(sessionId);
     if (!fresh || JSON.stringify(fresh) !== JSON.stringify(row) || fresh.cleanupInProgress ||
       fresh.expiresAt <= Date.now() || fresh.lease.expiresAt <= Date.now()) throw new Error("NATIVE_RUNTIME_ORIGINAL_UNAVAILABLE");
-    return evidence;
+    return { evidence, gitIdentity };
   }
 
   async executeTask(

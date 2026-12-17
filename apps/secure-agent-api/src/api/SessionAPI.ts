@@ -644,8 +644,23 @@ export async function handleBorrowSession(
         503,
       );
     }
-    let nativeCheckoutReady: unknown;
-    if (validation.data.requireNativeBootstrap) {
+    let nativeCheckoutReady: unknown, nativeGitIdentity: unknown;
+    if (validation.data.observeNativeGitIdentity) {
+      const inspect = runtime.getNativeCheckoutQualifiedGitIdentity;
+      if (domain?.domain !== "legioncode_native" || typeof inspect !== "function")
+        return errorResponse("Original Native Git identity unavailable", "NATIVE_GIT_IDENTITY_REQUIRED", 409);
+      try {
+        const observed = await inspect.call(runtime, sessionId, session.lease);
+        nativeCheckoutReady = observed.evidence;
+        nativeGitIdentity = observed.gitIdentity;
+        if (!nativeCheckoutReady || !nativeGitIdentity) throw new Error("NATIVE_GIT_IDENTITY_UNAVAILABLE");
+        const current = await sessionStore.getExecutionSession(sessionId);
+        if (!isExactBorrowableSession(current, validation.data) || current.token !== session.token ||
+            !await matchesStoredDomain(request, current, domain) ||
+            !samePhysicalBinding(current.nativeSandboxBinding, validation.data.nativeSandboxBinding))
+          throw new Error("NATIVE_GIT_IDENTITY_UNAVAILABLE");
+      } catch { return errorResponse("Original Native Git identity unavailable", "NATIVE_GIT_IDENTITY_REQUIRED", 409); }
+    } else if (validation.data.requireNativeBootstrap) {
       const inspect = runtime.getNativeCheckoutReadyEvidence;
       if (domain?.domain !== "legioncode_native" || typeof inspect !== "function")
         return errorResponse("Original Native bootstrap evidence unavailable", "NATIVE_BOOTSTRAP_PROVENANCE_REQUIRED", 409);
@@ -654,6 +669,7 @@ export async function handleBorrowSession(
     }
     return jsonResponse({
       ...(nativeCheckoutReady ? { nativeCheckoutReady } : {}),
+      ...(nativeGitIdentity ? { nativeGitIdentity } : {}),
       sessionId,
       token: session.token,
       expiresAt: session.expiresAt,

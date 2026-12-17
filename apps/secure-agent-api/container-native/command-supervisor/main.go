@@ -222,6 +222,13 @@ func validateProductBinding(value binding) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--observe-protected-git-identity" {
+		if observeProtectedGitIdentity() != nil {
+			_, _ = io.WriteString(os.Stderr, "native_git_identity_unavailable\n")
+			os.Exit(70)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--write-bootstrap-witness" {
 		if writeBootstrapWitness() != nil {
 			_, _ = io.WriteString(os.Stderr, "native_bootstrap_witness_unavailable\n")

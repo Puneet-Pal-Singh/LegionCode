@@ -102,6 +102,7 @@ export const SessionBorrowRequestSchema = z.object({
   executionDomain: ServerExecutionDomainBindingSchema.optional(),
   runId: z.string().min(1),
   requireNativeBootstrap: z.boolean().optional(),
+  observeNativeGitIdentity: z.literal(true).optional(),
   workspaceScope: WorkspaceScopeSchema,
   lease: z.object({
     leaseId: z.string().min(1),
@@ -109,6 +110,13 @@ export const SessionBorrowRequestSchema = z.object({
     generation: z.number().int().nonnegative(),
   }).strict(),
 }).strict().superRefine((value, context) => {
+  if (value.observeNativeGitIdentity && (!value.requireNativeBootstrap || value.executionDomain?.domain !== "legioncode_native")) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["observeNativeGitIdentity"],
+      message: "The Git identity read requires an exact Native bootstrap qualification request",
+    });
+  }
   if (value.workspaceScope.runId !== value.runId) {
     context.addIssue({
       code: z.ZodIssueCode.custom,

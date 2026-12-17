@@ -80,6 +80,30 @@ export const NativeCheckoutReadyEvidenceSchema = z.object({
   }).strict(),
 }).strict();
 export type NativeCheckoutReadyEvidence = z.infer<typeof NativeCheckoutReadyEvidenceSchema>;
+
+/** Private fixed ref observation from the qualified original. A writer must
+ * compare its expected old tip again while it owns the ref mutation. */
+export const NativeCheckoutGitIdentitySchema = z.object({
+  version: z.literal(1),
+  binding: NativeBootstrapBindingSchema,
+  root: physical,
+  sandboxBootId: z.string().uuid(),
+  metadataIdentity: NativeCheckoutBootstrapReceiptSchema.innerType().shape.metadataIdentity,
+  branch: NativeCheckoutBootstrapIntentSchema.innerType().shape.workingBranch,
+  tipSha: objectId.refine((value) => !/^0+$/u.test(value)),
+}).strict();
+export type NativeCheckoutGitIdentity = z.infer<typeof NativeCheckoutGitIdentitySchema>;
+
+export function parseNativeCheckoutGitIdentity(value: unknown, evidence: NativeCheckoutReadyEvidence): NativeCheckoutGitIdentity {
+  const identity = NativeCheckoutGitIdentitySchema.parse(value);
+  const { bootstrap, runtime } = evidence;
+  if (JSON.stringify(identity.binding) !== JSON.stringify(runtime.commandBinding) ||
+      identity.root.device !== runtime.root.device || identity.root.inode !== runtime.root.inode ||
+      identity.sandboxBootId !== runtime.sandboxBootId || identity.metadataIdentity !== runtime.metadataIdentity ||
+      identity.branch !== bootstrap.intent.workingBranch || identity.tipSha.length !== bootstrap.intent.authorizedCommitId.length)
+    throw new Error("NATIVE_GIT_IDENTITY_PROVENANCE_MISMATCH");
+  return freezeBootstrap(identity);
+}
 /** Actual observations remain nonqualifying until a trusted deployment/source
  * owner joins them. A provider START reference is deliberately named as such. */
 export const NativeRuntimeObservationSchema = NativeCheckoutReadyEvidenceSchema.shape.runtime.omit({
