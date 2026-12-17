@@ -1,3 +1,4 @@
+import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
   toPublicProtocolError,
@@ -267,7 +268,9 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   get requestTools(): Readonly<Record<string, CoreTool>> {
-    return this.options.maxToolCalls === 0 ? {} : this.options.tools;
+    return this.options.maxToolCalls === 0
+      ? {}
+      : { ...this.options.tools, request_user_input: nativeQuestionTool };
   }
 
   private stopAtLimit(
@@ -786,6 +789,9 @@ export class KernelAgenticProvider implements ProviderPort {
     this.providerToolCallIdentities.register(protocolToolCallId, toolCall.id);
     return {
       kind: "tool_call",
+      ...(toolCall.toolName === "request_user_input" && this.options.maxToolCalls > 0
+        ? { userInput: parseNativeQuestions(toolCall.args) }
+        : {}),
       itemId: ItemIdSchema.parse(toProtocolId("itm", toolCall.id)),
       content: ToolCallItemContentSchema.parse({
         toolCallId: protocolToolCallId,

@@ -551,6 +551,14 @@ export class RuntimeKernelNativeRunner {
     await activeTurn.kernel.compactTurn(turnId, "manual");
   }
 
+  async respondUserInput(input: Parameters<RuntimeKernel["respondUserInput"]>[0]): Promise<void> {
+    const active = this.activeTurn;
+    if (active?.turnId !== input.turnId || !active.kernel) {
+      throw new RuntimeKernelError("turn_not_active", "No active runner owns this question");
+    }
+    await active.kernel.respondUserInput(input);
+  }
+
   async resolveApproval(
     turnId: Turn["id"],
     approvalId: ApprovalRequestedPayload["approvalId"],
