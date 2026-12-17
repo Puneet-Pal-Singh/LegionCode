@@ -351,7 +351,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
     item.kind !== "user_message";
   const label = reasoning
     ? (item.safeSummary ?? "Thinking")
-    : resolveItemLabel(item);
+    : resolveItemLabel(item, nested);
   const isWebSearch = item.toolFamily === "web" && item.toolName === "web_search";
   const sourceCount = item.webSearchResults?.length;
   const sourcesLabel = sourceCount === undefined
@@ -429,8 +429,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
                 <span className="text-red-400">-{item.deletions ?? 0}</span>
               </span>
             ) : null}
-            {(item.status === "failed" && !command) ||
-            item.status === "declined" ||
+            {item.status === "declined" ||
             item.status === "interrupted" ? (
               <span className="ml-2 shrink-0">{item.status}</span>
             ) : null}
@@ -579,8 +578,14 @@ function InlineShellOutput({ item }: { item: WorkflowItem }) {
   );
 }
 
-function resolveItemLabel(item: WorkflowItem): string {
+function resolveItemLabel(item: WorkflowItem, nested = false): string {
   const target = item.filePath ?? item.inputSummary;
+  if (item.status === "failed" && item.toolFamily !== "shell") {
+    const action = item.toolFamily === "read" ? "Read" : item.toolFamily === "edit" ? "Edit"
+      : item.toolFamily === "search" ? "Search" : "Tool";
+    const subject = target || item.safeSummary || item.toolName;
+    return subject ? `${action} failed (${subject})` : `${action} failed`;
+  }
   if (target && item.toolFamily === "read") {
     return `${item.status === "active" ? "Reading" : "Read"} ${target}`;
   }
@@ -591,6 +596,9 @@ function resolveItemLabel(item: WorkflowItem): string {
     return `${item.status === "active" ? "Editing" : "Edited"} ${target}`;
   }
   if (item.toolFamily === "shell") {
+    if (!nested && item.status === "completed" && (item.toolName === "git_status" || item.toolName === "git_diff")) {
+      return "Ran command";
+    }
     const command = item.command?.trim();
     if (item.status === "failed") return command ? `Command failed (${command})` : "Command failed";
     if (item.status === "declined" || item.status === "interrupted") return command || "Command";
