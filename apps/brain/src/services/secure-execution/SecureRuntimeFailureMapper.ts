@@ -1,8 +1,21 @@
 import type { JsonRecord, ProtocolError } from "@repo/platform-protocol";
+import { z } from "zod";
 import type {
   SecureExecutionFailureContext,
   SecureExecutionOutcome,
 } from "./SecureExecutionContract";
+
+const CommandExit = z.object({
+  exitCode: z.number().int().min(1).max(255).refine(code => code !== 137),
+}).strict();
+
+const EmptyCommandRejection = z.object({
+  kind: z.literal("pre_execution_rejection"),
+  executionStarted: z.literal(false),
+  ruleId: z.literal("bash.empty_command"),
+  reason: z.string().min(1).max(512),
+  correctionGuidance: z.string().min(1).max(512),
+}).strict();
 
 export class SecureRuntimeFailureMapper {
   toRuntimeFailure(
@@ -10,13 +23,16 @@ export class SecureRuntimeFailureMapper {
     httpStatus: number,
     context?: SecureExecutionFailureContext,
   ): ProtocolError {
-    const mapping = mapSecureStatus(outcome.status);
+    const mapping = mapSecureStatus(outcome, httpStatus, context);
     return {
       code: mapping.code,
       message: outcome.error?.message ?? `Secure execution ${outcome.status}`,
       retryable: outcome.status === "cancelled" ? false : outcome.retryable,
       correlationId: outcome.correlationId,
-      details: buildFailureDetails(outcome, httpStatus, context),
+      details: {
+        ...buildFailureDetails(outcome, httpStatus, context),
+        ...mapping.rejection,
+      },
     };
   }
 
@@ -42,18 +58,45 @@ export class SecureRuntimeFailureMapper {
   }
 }
 
-function mapSecureStatus(status: SecureExecutionOutcome["status"]): {
+function mapSecureStatus(
+  outcome: SecureExecutionOutcome,
+  httpStatus: number,
+  context?: SecureExecutionFailureContext,
+): {
   code: ProtocolError["code"];
+  rejection?: z.infer<typeof EmptyCommandRejection>;
 } {
-  switch (status) {
+  switch (outcome.status) {
     case "sandbox_unavailable":
       return { code: "worker_unavailable" };
     case "timeout":
       return { code: "command_timed_out" };
     case "cancelled":
       return { code: "command_cancelled" };
-    case "failure":
-      return { code: "command_failed" };
+    case "failure": {
+      const error = outcome.error;
+      if (error?.code === "TOOL_POLICY_DENIED" || error?.code === "WORKSPACE_SCOPE_MISMATCH") {
+        return { code: "policy_denied" };
+      }
+      // Only explicit, final plugin outcomes are actionable by the model.
+      // A generic failure could mean a write or its acknowledgement was lost.
+      if (httpStatus !== 422 || outcome.retryable || !context) return { code: "internal_error" };
+      const bash = context.plugin === "bash" && context.action === "run";
+      const filesystem = context.plugin === "filesystem";
+      if (error?.code === "TOOL_FILE_NOT_FOUND" && filesystem &&
+          (context.action === "read_file" || context.action === "list_files")) {
+        return { code: "file_not_found" };
+      }
+      if (error?.code === "TOOL_COMMAND_EXITED" && bash && CommandExit.safeParse(error.details).success) {
+        return { code: "command_failed" };
+      }
+      if (error?.code === "TOOL_INPUT_INVALID" && (filesystem || bash)) {
+        if (error.details === undefined) return { code: "validation_failed" };
+        const rejection = EmptyCommandRejection.safeParse(error.details);
+        if (bash && rejection.success) return { code: "validation_failed", rejection: rejection.data };
+      }
+      return { code: "internal_error" };
+    }
     case "success":
       throw new Error(
         "A successful secure execution cannot be mapped as a failure.",
