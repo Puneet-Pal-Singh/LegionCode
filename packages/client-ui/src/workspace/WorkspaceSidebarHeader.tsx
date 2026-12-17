@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { Maximize2, PanelRight } from "lucide-react";
+import { Maximize2 } from "lucide-react";
+import { WorkspaceSidebarToggle } from "./WorkspaceSidebarToggle.js";
 import { cn } from "../classnames.js";
 import type { WorkspaceContentTab } from "./WorkspaceTabStrip.js";
 import { WorkspaceSurfaceHeader } from "./WorkspaceSurfaceHeader.js";
@@ -82,14 +83,12 @@ export function WorkspaceSidebarHeader({
           >
             <Maximize2 size={15} />
           </IconButton>
-          <IconButton
+          <WorkspaceSidebarToggle
+            side="right"
+            expanded
             label="Close right sidebar"
             onClick={onCloseSidebar}
-            disabled={!onCloseSidebar}
-            active
-          >
-            <PanelRight size={17} />
-          </IconButton>
+          />
         </>
       }
     />
@@ -100,13 +99,11 @@ function IconButton({
   label,
   onClick,
   disabled = false,
-  active = false,
   children,
 }: {
   label: string;
   onClick?: () => void;
   disabled?: boolean;
-  active?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -116,9 +113,7 @@ function IconButton({
       disabled={disabled}
       className={cn(
         "rounded-md p-1.5 transition-colors disabled:cursor-not-allowed disabled:text-zinc-700",
-        active
-          ? "bg-zinc-800 text-white"
-          : "text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200",
+        "text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200",
       )}
       aria-label={label}
       title={label}
