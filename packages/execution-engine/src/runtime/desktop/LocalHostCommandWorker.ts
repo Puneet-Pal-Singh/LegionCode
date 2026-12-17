@@ -1,7 +1,7 @@
 import { ToolCallItemContentSchema, RunSchema, TurnSchema, RunAttemptIdSchema } from "@repo/platform-protocol";
-import type { RuntimeKernelDependencies, StartTurnInput, WorkerProtocolPort, WorkerToolResult } from "@repo/runtime-kernel";
+import type { RuntimeKernelDependencies, StartTurnInput, ToolAuthorizationPort, WorkerProtocolPort, WorkerToolResult } from "@repo/runtime-kernel";
 import { BASH_TOOL_INPUT_SCHEMA } from "../tools/CodingToolRegistry.js";
-import { assertLocalToolApproved } from "./LocalToolApproval.js";
+import { assertLocalToolAuthorized } from "./LocalToolApproval.js";
 import type { LocalTurnAttemptIdentity } from "./LocalReadOnlyTurnExecutor.js";
 import { MacHostBrokerClient, type MacHostCommandAttempt, type MacHostCommandResource } from "./MacHostBrokerClient.js";
 import { MacHostBrokerError, macHostMetadataFields, macHostMetadataDigest } from "./MacHostBrokerProtocol.js";
@@ -44,6 +44,7 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
     admission: Pick<StartTurnInput, "run" | "turn" | "runAttemptId">;
     lease: LocalHostCommandLease;
     broker: MacHostBrokerClient;
+    toolAuthorization: ToolAuthorizationPort;
     lifecycleEvents: Pick<RuntimeKernelDependencies["lifecycleEvents"], "replay">;
     assertMutationReady: (identity: LocalTurnAttemptIdentity) => Promise<void>;
   }) {
@@ -101,8 +102,8 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
     if (this.unknown || this.stopped.signal.aborted) return this.failure("attempt_unavailable", true);
     if (input.toolCall.toolName !== "bash") return this.failure("tool_outside_host_backend", false);
     const parsed = BASH_TOOL_INPUT_SCHEMA.parse(input.toolCall.input);
-    await assertLocalToolApproved({ admission: this.admission, lifecycleEvents: this.options.lifecycleEvents,
-      input, schema: BASH_TOOL_INPUT_SCHEMA });
+    await assertLocalToolAuthorized({ admission: this.admission, lifecycleEvents: this.options.lifecycleEvents,
+      toolAuthorization: this.options.toolAuthorization, input, schema: BASH_TOOL_INPUT_SCHEMA });
     return this.options.lease.withMutationAuthority(this.identity.workspaceId, async (authority) => {
       if (Object.keys(this.identity).some((key) => authority.attempt[key as keyof LocalTurnAttemptIdentity] !== this.identity[key as keyof LocalTurnAttemptIdentity]) ||
           authority.filesystemRoot !== input.workspace.filesystemRoot) throw new MacHostBrokerError("writer_attempt_changed", false);

@@ -285,6 +285,7 @@ export function createLocalCapturedExecutionCapability(
         });
         const executable = new LocalSingleExecutableWorker({
           admission,
+          toolAuthorization,
           protectedCredentialDirectory: options.protectedCredentialDirectory,
           lease,
           processHelperPath: options.processHelperPath,
@@ -292,7 +293,7 @@ export function createLocalCapturedExecutionCapability(
           assertMutationReady,
         });
         const hostCommands = hostBroker ? new LocalHostCommandWorker({
-          admission, lease, broker: hostBroker,
+          admission, lease, broker: hostBroker, toolAuthorization,
           lifecycleEvents: options.persistence.lifecycleEvents,
           assertMutationReady,
         }) : undefined;

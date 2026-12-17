@@ -7,6 +7,7 @@ export class NativePermissionPolicyResolver {
   async resolve(): Promise<PermissionPolicy> {
     const allowLow = ruleSet("allow", "low");
     const askHigh = ruleSet("ask", "high");
+    const fullAccess = this.productMode === "full_agent";
     const tools =
       this.productMode === "ask_always"
         ? ruleSet(
@@ -30,8 +31,7 @@ export class NativePermissionPolicyResolver {
           )
         : allowLow;
 
-    // Structured executable calls have no shell command string. Keep them in
-    // the tool policy domain with exact-input approval in every product mode.
+    // Structured executables use the tool domain, independently of shell commands.
     const executableTools: RuleSetPolicy = {
       ...tools,
       rules: [
@@ -47,9 +47,9 @@ export class NativePermissionPolicyResolver {
         {
           id: "native-single-executable-approval",
           pattern: "run_executable",
-          effect: "ask",
+          effect: fullAccess ? "allow" : "ask",
           riskLevel: "high",
-          reason:
+          reason: fullAccess ? "Full access permits host commands." :
             "Running this exact executable and argv requires approval for invoking-user host file, network and IPC access; subprocesses and signals to other PIDs are denied.",
           approvalPrompt:
             "Run this executable with these exact arguments using your macOS user file/network/IPC access, including outside this workspace? Subprocesses and signals to other PIDs are denied.",
@@ -57,7 +57,7 @@ export class NativePermissionPolicyResolver {
       ],
     };
     return {
-      commands: askHigh,
+      commands: fullAccess ? ruleSet("allow", "high") : askHigh,
       paths: allowLow,
       network: askHigh,
       git: ruleSet("ask", "high", ["git_status", "git_diff"].map((operation) => ({

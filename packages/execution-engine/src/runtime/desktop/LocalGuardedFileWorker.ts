@@ -16,7 +16,7 @@ import {
   EDIT_FILE_TOOL_INPUT_SCHEMA,
   WRITE_FILE_TOOL_INPUT_SCHEMA,
 } from "../tools/CodingToolRegistry.js";
-import { assertLocalFileToolAuthorized } from "./LocalToolApproval.js";
+import { assertLocalToolAuthorized } from "./LocalToolApproval.js";
 import { replaceExactText } from "../tools/ExactTextEdit.js";
 import { RuntimeWorkspaceScope } from "../engine/RuntimeWorkspaceScope.js";
 import {
@@ -224,7 +224,7 @@ export class LocalGuardedFileWorker implements WorkerProtocolPort {
         throw new Error("Mutation root FD does not match the current grant");
       }
       await this.options.assertMutationReady(this.identity);
-      await assertLocalFileToolAuthorized({
+      await assertLocalToolAuthorized({
         admission: this.admission,
         lifecycleEvents: this.options.lifecycleEvents,
         toolAuthorization: this.options.toolAuthorization,

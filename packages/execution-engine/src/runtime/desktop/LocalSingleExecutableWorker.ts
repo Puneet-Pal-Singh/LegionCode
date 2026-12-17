@@ -10,11 +10,12 @@ import {
 import type {
   RuntimeKernelDependencies,
   StartTurnInput,
+  ToolAuthorizationPort,
   WorkerProtocolPort,
   WorkerToolResult,
 } from "@repo/runtime-kernel";
 import { RUN_EXECUTABLE_TOOL_INPUT_SCHEMA } from "../tools/RunExecutableTool.js";
-import { assertLocalToolApproved } from "./LocalToolApproval.js";
+import { assertLocalToolAuthorized } from "./LocalToolApproval.js";
 import type { LocalTurnAttemptIdentity } from "./LocalReadOnlyTurnExecutor.js";
 import {
   executeSingleProcessMac,
@@ -63,6 +64,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
     private readonly options: {
       readonly admission: Pick<StartTurnInput, "run" | "turn" | "runAttemptId">;
       readonly lease: LocalSingleExecutableLease;
+      readonly toolAuthorization: ToolAuthorizationPort;
       readonly processHelperPath: string;
       readonly protectedCredentialDirectory: string;
       readonly lifecycleEvents: Pick<
@@ -183,10 +185,11 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
     if (input.toolCall.toolName !== "run_executable")
       throw new Error("Tool is outside the single-executable capability");
     const parsed = RUN_EXECUTABLE_TOOL_INPUT_SCHEMA.parse(input.toolCall.input);
-    await assertLocalToolApproved({
+    await assertLocalToolAuthorized({
       admission: this.admission,
       lifecycleEvents: this.options.lifecycleEvents,
       input,
+      toolAuthorization: this.options.toolAuthorization,
       schema: RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
     });
     return this.options.lease.withMutationAuthority(
