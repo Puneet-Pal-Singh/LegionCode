@@ -25,38 +25,52 @@ export function assertTrustedDesktopFrame(facts: TrustedFrameFacts): void {
   }
 }
 
-export class WorkspaceSelectionTokens {
+export class WorkspaceSelectionTokens<Selection = string> {
   private readonly selections = new Map<
     string,
-    { path: string; senderId: number; expiresAt: number }
+    { value: Selection; senderId: number; expiresAt: number; timer?: ReturnType<typeof setTimeout> }
   >();
+
+  constructor(private readonly discard?: (value: Selection) => void) {}
 
   issue(
     token: string,
-    path: string,
+    value: Selection,
     senderId: number,
     expiresAt: number,
   ): void {
     this.clearForSender(senderId);
-    this.selections.set(token, { path, senderId, expiresAt });
+    const timer = this.discard && setTimeout(() => {
+      if (this.selections.get(token)?.timer === timer) this.remove(token, true);
+    }, Math.max(0, expiresAt - Date.now())).unref();
+    this.selections.set(token, { value, senderId, expiresAt, timer });
   }
 
-  consume(token: string, senderId: number, now = Date.now()): string | null {
+  consume(token: string, senderId: number, now = Date.now()): Selection | null {
     const selection = this.selections.get(token);
     if (!selection || selection.senderId !== senderId) return null;
-    this.selections.delete(token);
-    if (selection.expiresAt <= now) return null;
-    return selection.path;
+    const expired = selection.expiresAt <= now;
+    this.remove(token, expired);
+    if (expired) return null;
+    return selection.value;
   }
 
   clearForSender(senderId: number): void {
     for (const [token, selection] of this.selections) {
-      if (selection.senderId === senderId) this.selections.delete(token);
+      if (selection.senderId === senderId) this.remove(token, true);
     }
   }
 
   clear(): void {
-    this.selections.clear();
+    for (const token of this.selections.keys()) this.remove(token, true);
+  }
+
+  private remove(token: string, discard: boolean): void {
+    const selection = this.selections.get(token);
+    if (!selection) return;
+    this.selections.delete(token);
+    clearTimeout(selection.timer);
+    if (discard) this.discard?.(selection.value);
   }
 }
 
