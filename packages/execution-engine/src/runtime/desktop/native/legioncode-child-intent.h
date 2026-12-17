@@ -21,15 +21,18 @@
 #define LC_INTENT_MAX_BYTES (4U * 1024U * 1024U)
 #define LC_INTENT_MAX_RECORDS (LC_INTENT_MAX_BYTES / LC_INTENT_RECORD_BYTES)
 typedef struct { unsigned char bytes[LC_INTENT_RECORD_BYTES]; } lc_child_intent;
+typedef enum { LC_WRITER_WORKSPACE, LC_WRITER_GIT_COMMON } lc_writer_fence_kind;
 
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <libproc.h>
 #include <limits.h>
 #include <mach/message.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/file.h>
 #include <sys/proc_info.h>
@@ -278,6 +281,32 @@ static inline bool lc_borrowed_header(int fd, int root_fd, lc_child_intent *head
     lc_get64(header->bytes + 56) == (uint64_t)lease.st_dev && lc_get64(header->bytes + 64) == (uint64_t)lease.st_ino &&
     lc_writer_lock(fd) == 0;
 }
+/* Check an original named fence without acquiring/recreating any OFD lock.
+ * The signing/authentication boundary separately establishes loan provenance. */
+static inline bool lc_writer_named_fence(int fd, int namespace_fd, const struct stat *root,
+    const struct stat *file, uid_t actor, lc_writer_fence_kind kind) {
+  struct stat named;
+  if ((kind != LC_WRITER_WORKSPACE && kind != LC_WRITER_GIT_COMMON) ||
+      !S_ISREG(file->st_mode) || file->st_nlink != 1 || file->st_uid != actor ||
+      (file->st_mode & 0777) != 0600) return false;
+  int flags = fcntl(fd, F_GETFL);
+  if (flags < 0 || (flags & O_ACCMODE) != O_RDWR || (flags & O_APPEND)) return false;
+  char name[64];
+  int length = snprintf(name, sizeof(name), "%s%" PRIx64 "-%" PRIx64 ".lease",
+    kind == LC_WRITER_GIT_COMMON ? "git-common-" : "", (uint64_t)root->st_dev, (uint64_t)root->st_ino);
+  return length > 0 && length < (int)sizeof(name) &&
+    !fstatat(namespace_fd, name, &named, AT_SYMLINK_NOFOLLOW) && S_ISREG(named.st_mode) &&
+    named.st_dev == file->st_dev && named.st_ino == file->st_ino && named.st_nlink == 1 &&
+    named.st_uid == actor && (named.st_mode & 0777) == 0600;
+}
+static inline bool lc_named_common_writer_fence(int fd, int root_fd, int namespace_fd, const struct stat *lease) {
+  const uid_t actor = geteuid();
+  struct stat common, directory;
+  return !fstat(root_fd, &common) && S_ISDIR(common.st_mode) && common.st_uid == actor &&
+    !fstat(namespace_fd, &directory) && S_ISDIR(directory.st_mode) && directory.st_uid == actor &&
+    (directory.st_mode & 0777) == 0700 &&
+    lc_writer_named_fence(fd, namespace_fd, &common, lease, actor, LC_WRITER_GIT_COMMON);
+}
 static inline bool lc_exclude(const lc_child_intent *intent, uint64_t deadline) {
   unsigned char boot[40]; if (!lc_boot(boot)) return false;
   if (memcmp(boot, intent->bytes + 72, sizeof(boot))) return true;
@@ -294,7 +323,7 @@ static inline bool lc_exclude(const lc_child_intent *intent, uint64_t deadline) 
     if (!lc_pause(deadline)) return false;
   }
 }
-static inline bool lc_intent_acquire(int fd, int root_fd, int namespace_fd, bool initialize_empty) {
+static inline bool lc_intent_acquire(int fd, int root_fd, int namespace_fd, bool initialize_empty, lc_writer_fence_kind kind) {
   struct stat root, lease, directory; uint64_t now;
   if (!lc_supported() || !lc_clock(&now) || fstat(root_fd, &root) || !S_ISDIR(root.st_mode) ||
       fstat(fd, &lease) || !S_ISREG(lease.st_mode) || lease.st_uid != geteuid() || (lease.st_mode & 0777) != 0600 ||
@@ -302,6 +331,7 @@ static inline bool lc_intent_acquire(int fd, int root_fd, int namespace_fd, bool
       (directory.st_mode & 0777) != 0700) return false;
   uint64_t deadline = now + 4000; if (!lc_journal_lock(fd, deadline, false)) return false;
   bool okay = false; lc_intent_log log; memset(&log, 0, sizeof(log));
+  if (kind == LC_WRITER_GIT_COMMON && !lc_named_common_writer_fence(fd, root_fd, namespace_fd, &lease)) goto out;
   if (lease.st_size == 0) {
     if (!initialize_empty) goto out;
     lc_child_intent header; memset(&header, 0, sizeof(header)); memcpy(header.bytes, "LCNFI001H", 9);
@@ -369,6 +399,8 @@ unlock:
   return okay;
 }
 
+typedef enum { LC_HOST_WAL_PREPARE, LC_HOST_WAL_ASSERT, LC_HOST_WAL_COMPLETE } lc_host_wal_action;
+
 /* Codec-only privileged seam. The caller must already validate the ORIGINAL
  * OFD, root/namespace, canonical attempt and protected broker reservation. This
  * code never reacquires/unlocks the writer fence, signals a UID, or derives
@@ -394,11 +426,14 @@ static inline bool lc_host_same_resource(const lc_child_intent *a, const lc_chil
   return memcmp(a->bytes + 112, b->bytes + 112, 8) == 0 &&
     memcmp(a->bytes + 128, b->bytes + 128, 96) == 0;
 }
-static inline bool lc_host_resource_begin(int fd, const lc_child_intent *original_header,
+/* Resolve the original protected resource and advance its selected WAL under
+ * one byte1 lock. Only the authenticated broker supplies a resource key, and
+ * completion still requires its independent UID/pipe/access cleanup proof. */
+static inline bool lc_host_resource_action(int fd, const lc_child_intent *original_header,
     uint32_t actor, uint32_t execution, const unsigned char binding[32],
-    const unsigned char reservation[32], const unsigned char capability[32], lc_child_intent *intent) {
+    const unsigned char reservation[32], const unsigned char capability[32], lc_host_wal_action action) {
   uint64_t now;
-  if (getuid() != 0 || geteuid() != 0 || !original_header || !intent ||
+  if (getuid() != 0 || geteuid() != 0 || !original_header ||
       !lc_host_digest_valid(binding) || !lc_host_digest_valid(reservation) || !lc_host_digest_valid(capability) ||
       !lc_clock(&now)) return false;
   lc_child_intent proposed = *original_header; proposed.bytes[8] = 'U';
@@ -406,65 +441,40 @@ static inline bool lc_host_resource_begin(int fd, const lc_child_intent *origina
   memcpy(proposed.bytes + 128, binding, 32); memcpy(proposed.bytes + 160, reservation, 32);
   memcpy(proposed.bytes + 192, capability, 32);
   if (!lc_host_payload_valid(&proposed) || !lc_boot(proposed.bytes + 72)) return false;
-  uint64_t deadline = now + 4000; if (!lc_journal_lock(fd, deadline, false)) return false;
+  uint64_t deadline = now + 4000;
+  if (!lc_journal_lock(fd, deadline, false)) return false;
   lc_intent_log log; bool okay = false;
   if (!lc_log_read(fd, &log, false)) goto unlock;
   if (!lc_host_log_binding(fd, original_header, &log, actor)) goto out;
-  for (size_t i = 1; i < log.count; ++i) if (log.intents[i].bytes[8] == 'U') {
+
+  size_t matched = 0;
+  for (size_t i = 1; i < log.count; ++i) {
     const lc_child_intent *saved = &log.intents[i];
-    if (log.pending[i] == 'U') {
-      if (!lc_host_same_resource(saved, &proposed) || !lc_host_current_prepare(saved)) goto out;
-      *intent = *saved;
-      // A readable prior append may have lost its fsync acknowledgement.
-      okay = lc_sync(fd); goto out;
-    }
-    if (lc_host_same_resource(saved, &proposed)) goto out; // Never reopen a completed reservation.
+    if (saved->bytes[8] != 'U' || !lc_host_same_resource(saved, &proposed)) continue;
+    if (matched || !lc_host_current_prepare(saved)) goto out;
+    matched = i;
   }
-  if (log.count + log.active + 2 > LC_INTENT_MAX_RECORDS) goto out;
-  lc_put64(proposed.bytes + 120, log.count + 1);
-  if (!lc_append(fd, &proposed, log.count + 1)) goto out;
-  *intent = proposed; okay = true;
-out:
-  lc_log_free(&log);
-unlock:
-  if (!lc_journal_lock(fd, deadline, true)) okay = false;
-  return okay;
-}
-static inline bool lc_host_resource_assert(int fd, const lc_child_intent *original_header,
-                                          const lc_child_intent *intent) {
-  uint64_t now;
-  if (getuid() != 0 || geteuid() != 0 || !lc_host_current_prepare(intent) || !lc_clock(&now)) return false;
-  uint64_t deadline = now + 4000; if (!lc_journal_lock(fd, deadline, false)) return false;
-  lc_intent_log log; bool okay = false;
-  if (!lc_log_read(fd, &log, false)) goto unlock;
-  uint64_t ordinal = lc_get64(intent->bytes + 120);
-  okay = lc_host_log_binding(fd, original_header, &log, lc_get32(intent->bytes + 112)) &&
-    ordinal <= log.count && log.pending[ordinal - 1] == 'U' &&
-    memcmp(log.intents[ordinal - 1].bytes, intent->bytes, sizeof(intent->bytes)) == 0;
-  lc_log_free(&log);
-unlock:
-  if (!lc_journal_lock(fd, deadline, true)) okay = false;
-  return okay;
-}
-/* The trusted caller supplies independent protected closure proof BEFORE this
- * append. Idempotence below certifies only the exact saved U/V pair, never UID
- * absence, a caller boolean, an arbitrary receipt or an old-boot resource. */
-static inline bool lc_host_resource_complete(int fd, const lc_child_intent *original_header,
-                                            const lc_child_intent *intent) {
-  uint64_t now;
-  if (getuid() != 0 || geteuid() != 0 || !lc_host_current_prepare(intent) || !lc_clock(&now)) return false;
-  uint64_t deadline = now + 4000; if (!lc_journal_lock(fd, deadline, false)) return false;
-  lc_intent_log log; bool okay = false;
-  if (!lc_log_read(fd, &log, false)) goto unlock;
-  uint64_t ordinal = lc_get64(intent->bytes + 120);
-  if (!lc_host_log_binding(fd, original_header, &log, lc_get32(intent->bytes + 112)) || ordinal > log.count ||
-      memcmp(log.intents[ordinal - 1].bytes, intent->bytes, sizeof(intent->bytes))) goto out;
-  // The strict decoder clears a U only after its exact matching V. Re-sync a
-  // readable completed pair before acknowledging an interrupted previous call.
-  if (!log.pending[ordinal - 1]) { okay = lc_sync(fd); goto out; }
-  if (log.pending[ordinal - 1] != 'U') goto out;
-  lc_child_intent done = *intent; done.bytes[8] = 'V';
-  okay = lc_append(fd, &done, log.count + 1);
+  if (action == LC_HOST_WAL_PREPARE) {
+    if (matched) {
+      /* A readable prior U may have lost its fsync acknowledgement. */
+      okay = log.pending[matched] == 'U' && lc_sync(fd);
+    } else if (!log.host_active && log.count + log.active + 2 <= LC_INTENT_MAX_RECORDS) {
+      lc_put64(proposed.bytes + 120, log.count + 1);
+      okay = lc_append(fd, &proposed, log.count + 1);
+    }
+  } else if (action == LC_HOST_WAL_ASSERT) {
+    okay = matched && log.pending[matched] == 'U';
+  } else if (action == LC_HOST_WAL_COMPLETE && matched) {
+    /* Only the strict decoder's exact V can clear this U. A retry re-syncs
+     * that pair and never consumes a different resource's pending record. */
+    if (!log.pending[matched]) {
+      okay = lc_sync(fd);
+    } else if (log.pending[matched] == 'U') {
+      lc_child_intent done = log.intents[matched];
+      done.bytes[8] = 'V';
+      okay = lc_append(fd, &done, log.count + 1);
+    }
+  }
 out:
   lc_log_free(&log);
 unlock:
@@ -475,15 +485,14 @@ unlock:
 /* No guessed PID-only or timestamp fallback on unsupported native APIs. */
 static inline int lc_writer_lock(int fd) { (void)fd; return 70; }
 static inline bool lc_intent_probe(void) { return false; }
-static inline bool lc_intent_acquire(int fd, int root, int directory, bool initialize_empty) { (void)fd; (void)root; (void)directory; (void)initialize_empty; return false; }
+static inline bool lc_named_common_writer_fence(int fd, int root, int directory, const struct stat *lease) {
+  (void)fd; (void)root; (void)directory; (void)lease; return false;
+}
+static inline bool lc_intent_acquire(int fd, int root, int directory, bool initialize_empty, lc_writer_fence_kind kind) {
+  (void)fd; (void)root; (void)directory; (void)initialize_empty; (void)kind; return false;
+}
 static inline bool lc_borrowed_header(int fd, int root, lc_child_intent *header) { (void)fd; (void)root; (void)header; return false; }
 static inline bool lc_intent_begin(int fd, int root, pid_t child, lc_child_intent *intent) { (void)fd; (void)root; (void)child; (void)intent; return false; }
 static inline bool lc_intent_complete(int fd, const lc_child_intent *intent) { (void)fd; (void)intent; return false; }
-static inline bool lc_host_resource_begin(int fd, const lc_child_intent *header, uint32_t actor, uint32_t execution,
-    const unsigned char binding[32], const unsigned char reservation[32], const unsigned char capability[32], lc_child_intent *intent) {
-  (void)fd; (void)header; (void)actor; (void)execution; (void)binding; (void)reservation; (void)capability; (void)intent; return false;
-}
-static inline bool lc_host_resource_assert(int fd, const lc_child_intent *header, const lc_child_intent *intent) { (void)fd; (void)header; (void)intent; return false; }
-static inline bool lc_host_resource_complete(int fd, const lc_child_intent *header, const lc_child_intent *intent) { (void)fd; (void)header; (void)intent; return false; }
 #endif
 #endif

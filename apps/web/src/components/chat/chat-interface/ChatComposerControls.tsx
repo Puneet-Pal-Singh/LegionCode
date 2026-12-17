@@ -82,19 +82,12 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
   const hasAuxiliaryContent = Boolean(
     props.error ||
     props.continuation ||
-    props.resumeUnavailableMessage ||
-    (props.layout === "docked" && props.queuePanel),
+    props.resumeUnavailableMessage,
   );
   return (
-    <div className="flex max-h-[min(50vh,28rem)] min-h-0 flex-col">
+    <div className="min-w-0">
       {hasAuxiliaryContent ? (
-        <div
-          className={
-            props.layout === "docked"
-              ? "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
-              : "min-h-0 flex-1 overflow-y-auto overscroll-contain"
-          }
-        >
+        <div className="max-h-[min(25dvh,14rem)] overflow-y-auto overscroll-contain">
           {props.error ? (
             <div className="mb-4 max-h-28 overflow-y-auto">
               <ChatErrorNotice {...props.error} />
@@ -111,17 +104,10 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
               {props.resumeUnavailableMessage}
             </p>
           ) : null}
-          {props.layout === "docked" && props.queuePanel ? (
-            <div
-              className="relative z-20 mx-auto mt-auto -mb-1 w-full max-w-4xl px-5 empty:hidden sm:px-6"
-            >
-              {props.queuePanel}
-            </div>
-          ) : null}
         </div>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {props.approval.pending ? (
+      {props.approval.pending ? (
+        <div className="max-h-[min(50dvh,28rem)] overflow-y-auto overscroll-contain">
           <ApprovalDock
             question={buildApprovalQuestion(props.approval.pending)}
             categoryLabel={buildApprovalCategoryLabel(props.approval.pending)}
@@ -135,42 +121,43 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
             onStop={props.onStop}
             canStop={props.canStop}
           />
-        ) : null}
-        <div hidden={Boolean(props.approval.pending)}>
-          <ChatInputBar
-            workspaceBar={props.workspaceBar}
-            isHidden={Boolean(props.approval.pending)}
-            input={props.input}
-            onChange={props.onInputChange}
-            onSubmit={props.onSubmit}
-            onFollowUpSubmit={props.onFollowUpSubmit}
-            canResume={props.canResume}
-            onResume={props.onResume}
-            reviewComments={props.reviewComments}
-            onRemoveReviewComment={props.onRemoveReviewComment}
-            reviewCommentError={props.reviewCommentError}
-            onStop={props.approval.pending ? undefined : props.onStop}
-            canStop={props.canStop}
-            isLoading={props.isLoading}
-            sessionId={props.sessionId}
-            runId={props.runId}
-            mode={props.mode}
-            onModeChange={props.onModeChange}
-            hasMessages={props.hasMessages}
-            onModelSelect={props.onModelSelect}
-            repoTree={props.repoTree}
-            isLoadingRepoTree={props.isLoadingRepoTree}
-            repoTreeError={props.repoTreeError}
-            retryRepoTree={props.retryRepoTree}
-            layout={props.layout}
-            contextBudget={props.contextBudget}
-            usage={props.usage}
-            onCompact={props.onCompact}
-            onContextOpen={props.onContextOpen}
-            permissionMode={props.permissionMode}
-            onPermissionModeChange={props.onPermissionModeChange}
-          />
         </div>
+      ) : null}
+      <div hidden={Boolean(props.approval.pending)}>
+        {props.layout === "docked" ? props.queuePanel : null}
+        <ChatInputBar
+          workspaceBar={props.workspaceBar}
+          isHidden={Boolean(props.approval.pending)}
+          input={props.input}
+          onChange={props.onInputChange}
+          onSubmit={props.onSubmit}
+          onFollowUpSubmit={props.onFollowUpSubmit}
+          canResume={props.canResume}
+          onResume={props.onResume}
+          reviewComments={props.reviewComments}
+          onRemoveReviewComment={props.onRemoveReviewComment}
+          reviewCommentError={props.reviewCommentError}
+          onStop={props.approval.pending ? undefined : props.onStop}
+          canStop={props.canStop}
+          isLoading={props.isLoading}
+          sessionId={props.sessionId}
+          runId={props.runId}
+          mode={props.mode}
+          onModeChange={props.onModeChange}
+          hasMessages={props.hasMessages}
+          onModelSelect={props.onModelSelect}
+          repoTree={props.repoTree}
+          isLoadingRepoTree={props.isLoadingRepoTree}
+          repoTreeError={props.repoTreeError}
+          retryRepoTree={props.retryRepoTree}
+          layout={props.layout}
+          contextBudget={props.contextBudget}
+          usage={props.usage}
+          onCompact={props.onCompact}
+          onContextOpen={props.onContextOpen}
+          permissionMode={props.permissionMode}
+          onPermissionModeChange={props.onPermissionModeChange}
+        />
       </div>
     </div>
   );

@@ -118,6 +118,15 @@ export interface ApprovalResolution {
   readonly grantScope?: ApprovalGrantScope;
 }
 
+/** Only the kernel pairs a settled decision with the request it dispatched. */
+export interface WorkerToolApproval extends ApprovalResolution {
+  readonly runId: Run["id"];
+  readonly turnId: TurnId;
+  readonly runAttemptId: RunAttemptId;
+  readonly toolCallId: ToolCallItemContent["toolCallId"];
+  readonly requestMetadata: Readonly<ApprovalRequestedPayload["metadata"]>;
+}
+
 export interface StartTurnInput {
   readonly run: Run;
   readonly turn: Turn;

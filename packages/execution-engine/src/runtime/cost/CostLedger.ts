@@ -31,14 +31,16 @@ export class CostLedger implements ICostLedger {
       const existingEventId = await this.storage.storage.get<string>(
         idempotencyKey,
       );
-      if (existingEventId) {
-        console.log(
-          `[cost/ledger] append skipped duplicate run=${event.runId} key=${event.idempotencyKey}`,
-        );
-        return;
-      }
+      if (existingEventId) return;
 
       const events = (await this.storage.storage.get<CostEvent[]>(eventsKey)) ?? [];
+      // A previous append can persist the event and fail before indexing it.
+      // Repair the index on retry without adding the same charge twice.
+      const previous = events.find(row => row.idempotencyKey === event.idempotencyKey);
+      if (previous) {
+        await this.storage.storage.put(idempotencyKey, previous.eventId);
+        return;
+      }
       events.push(event);
 
       await this.storage.storage.put(eventsKey, events);

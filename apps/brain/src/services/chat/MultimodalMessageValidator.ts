@@ -1,14 +1,11 @@
 import type { CoreMessage } from "ai";
+import { CHAT_MEDIA_LIMITS } from "@repo/chat-media/validation";
 import { ValidationError } from "../../domain/errors";
 import {
   SUPPORTED_IMAGE_MIME_TYPES,
   isSupportedImageMimeType,
   parseImageDataUrl,
 } from "./ImageMessageRedactor";
-
-const MAX_IMAGES_PER_MESSAGE = 4;
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export interface MultimodalValidationResult {
   messages: CoreMessage[];
@@ -125,21 +122,21 @@ function validateImagePart(
 
   counters.imageCount += 1;
   counters.totalImageBytes += parsed.byteSize;
-  if (counters.imageCount > MAX_IMAGES_PER_MESSAGE) {
+  if (counters.imageCount > CHAT_MEDIA_LIMITS.maxImages) {
     throw new ValidationError(
-      `A message can include at most ${MAX_IMAGES_PER_MESSAGE} images.`,
+      `A message can include at most ${CHAT_MEDIA_LIMITS.maxImages} images.`,
       "IMAGE_ATTACHMENT_COUNT_EXCEEDED",
       correlationId,
     );
   }
-  if (parsed.byteSize > MAX_IMAGE_BYTES) {
+  if (parsed.byteSize > CHAT_MEDIA_LIMITS.maxImageBytes) {
     throw new ValidationError(
       "Image attachment exceeds the per-image size limit.",
       "IMAGE_ATTACHMENT_TOO_LARGE",
       correlationId,
     );
   }
-  if (counters.totalImageBytes > MAX_TOTAL_IMAGE_BYTES) {
+  if (counters.totalImageBytes > CHAT_MEDIA_LIMITS.maxTotalBytes) {
     throw new ValidationError(
       "Image attachments exceed the total size limit.",
       "IMAGE_ATTACHMENT_TOTAL_TOO_LARGE",

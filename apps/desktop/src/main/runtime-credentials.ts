@@ -1,4 +1,3 @@
-import { HarnessKindSchema, HarnessConnectionsListResponseSchema, type HarnessConnectionMetadata } from "@repo/platform-protocol";
 import { RuntimeCredentialReferenceSchema, ProviderIdSchema, ProviderConnectionConfigSchema, type ProviderId, type RuntimeCredentialReference } from "@repo/shared-types";
 import { z } from "zod";
 
@@ -6,7 +5,11 @@ import { z } from "zod";
 export { RuntimeCredentialReferenceSchema, type RuntimeCredentialReference } from "@repo/shared-types";
 const request = z.object({ type: z.literal("runtime-credential-request"), requestId: z.string().uuid(), providerId: ProviderIdSchema });
 const response = z.object({ type: z.literal("runtime-credential-response"), requestId: z.string().uuid(), providerId: ProviderIdSchema });
-const credential = z.object({ apiKey: z.string().min(1).max(4_096), connectionConfig: ProviderConnectionConfigSchema.optional() }).strict().nullable();
+export const RuntimeProviderCredentialSchema = z.object({
+  apiKey: z.string().min(1).max(4_096),
+  connectionConfig: ProviderConnectionConfigSchema.optional(),
+}).strict();
+const credential = RuntimeProviderCredentialSchema.nullable();
 export const RuntimeCredentialRequestSchema = z.discriminatedUnion("purpose", [
   request.extend({ purpose: z.literal("discovery") }).strict(),
   request.extend({ purpose: z.literal("capture") }).strict(),
@@ -24,7 +27,7 @@ export const RuntimeCredentialCancelSchema = z.object({
 export type RuntimeCredentialRequest = z.infer<typeof RuntimeCredentialRequestSchema>;
 export type RuntimeCredentialResponse = z.infer<typeof RuntimeCredentialResponseSchema>;
 export type RuntimeCredentialCancel = z.infer<typeof RuntimeCredentialCancelSchema>;
-export type RuntimeProviderCredential = NonNullable<Extract<RuntimeCredentialResponse, { purpose: "acquire" }>["credential"]>;
+export type RuntimeProviderCredential = z.infer<typeof RuntimeProviderCredentialSchema>;
 export function sameRuntimeCredentialReference(left: RuntimeCredentialReference, right: RuntimeCredentialReference): boolean {
   return left.providerId === right.providerId && left.connectionId === right.connectionId &&
     left.ownerGeneration === right.ownerGeneration && left.tokenMaterialVersion === right.tokenMaterialVersion;
@@ -35,25 +38,6 @@ export type RuntimeCredentialLease = {
   readonly reference?: RuntimeCredentialReference;
   readonly canDeliver: () => boolean;
 };
-
-// Metadata uses its own strict envelope; no secret/reference fields are accepted.
-export const RuntimeConnectionInventoryRequestSchema = z.object({
-  type: z.literal("runtime-connection-inventory-request"), requestId: z.string().uuid(),
-  harness: HarnessKindSchema.optional(),
-}).strict();
-export const RuntimeConnectionInventoryResponseSchema = HarnessConnectionsListResponseSchema.innerType().pick({
-  connections: true, availability: true, reason: true, observedAt: true,
-}).extend({ type: z.literal("runtime-connection-inventory-response"), requestId: z.string().uuid() }).strict();
-export const RuntimeConnectionInventoryCancelSchema = z.object({
-  type: z.literal("runtime-connection-inventory-cancel"), requestId: z.string().uuid(),
-}).strict();
-export type RuntimeConnectionInventoryRequest = z.infer<typeof RuntimeConnectionInventoryRequestSchema>;
-export type RuntimeConnectionInventoryResponse = z.infer<typeof RuntimeConnectionInventoryResponseSchema>;
-export type RuntimeConnectionInventoryLease = {
-  readonly connections: readonly HarnessConnectionMetadata[];
-  readonly canDeliver: () => boolean;
-};
-type InventoryMessage = RuntimeConnectionInventoryRequest | z.infer<typeof RuntimeConnectionInventoryCancelSchema>;
 
 export class RuntimeCredentialClient {
   private closed = false;
@@ -66,33 +50,7 @@ export class RuntimeCredentialClient {
     abort: () => void;
   }>();
 
-  private readonly pendingInventory = new Map<string, {
-    resolve: (response: RuntimeConnectionInventoryResponse) => void;
-    reject: (error: Error) => void;
-    timer: ReturnType<typeof setTimeout>;
-  }>();
-
-  constructor(private readonly postMessage: (message: RuntimeCredentialRequest | RuntimeCredentialCancel | InventoryMessage) => void) {}
-
-  listHarnessConnectionMetadata(harness?: RuntimeConnectionInventoryRequest["harness"]): Promise<RuntimeConnectionInventoryResponse> {
-    if (this.closed || this.pendingInventory.size + this.pending.size >= 32) return Promise.reject(new Error("Local connection inventory is unavailable"));
-    const request = RuntimeConnectionInventoryRequestSchema.parse({
-      type: "runtime-connection-inventory-request", requestId: crypto.randomUUID(), ...(harness ? { harness } : {}),
-    });
-    return new Promise((resolve, reject) => {
-      const fail = () => {
-        const pending = this.pendingInventory.get(request.requestId);
-        if (!pending) return;
-        this.pendingInventory.delete(request.requestId);
-        clearTimeout(pending.timer);
-        try { this.postMessage({ type: "runtime-connection-inventory-cancel", requestId: request.requestId }); } catch { /* No physical receipt. */ }
-        reject(new Error("Local connection inventory is unavailable"));
-      };
-      const timer = setTimeout(fail, 10_000);
-      this.pendingInventory.set(request.requestId, { resolve, reject, timer });
-      try { this.postMessage(request); } catch { fail(); }
-    });
-  }
+  constructor(private readonly postMessage: (message: RuntimeCredentialRequest | RuntimeCredentialCancel) => void) {}
 
   /** Discovery only. Native attempt execution must use its captured exact reference. */
   async resolveRuntimeCredential(providerId: ProviderId, signal?: AbortSignal): Promise<RuntimeProviderCredential | null> {
@@ -144,16 +102,6 @@ export class RuntimeCredentialClient {
   }
 
   handleMessage(value: unknown): boolean {
-    const inventory = RuntimeConnectionInventoryResponseSchema.safeParse(value);
-    if (inventory.success) {
-      const pending = this.pendingInventory.get(inventory.data.requestId);
-      if (!pending) return true;
-      this.pendingInventory.delete(inventory.data.requestId);
-      clearTimeout(pending.timer);
-      if (this.closed) pending.reject(new Error("Local connection inventory channel closed"));
-      else pending.resolve(inventory.data);
-      return true;
-    }
     const parsed = RuntimeCredentialResponseSchema.safeParse(value);
     if (!parsed.success) return false;
     const response = parsed.data;
@@ -176,12 +124,6 @@ export class RuntimeCredentialClient {
 
   close(): void {
     this.closed = true;
-    for (const [requestId, pending] of this.pendingInventory) {
-      clearTimeout(pending.timer);
-      try { this.postMessage({ type: "runtime-connection-inventory-cancel", requestId }); } catch { /* Original Main lookup remains owned. */ }
-      pending.reject(new Error("Local connection inventory channel closed"));
-    }
-    this.pendingInventory.clear();
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.signal?.removeEventListener("abort", pending.abort);

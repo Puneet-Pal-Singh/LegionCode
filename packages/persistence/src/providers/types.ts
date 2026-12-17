@@ -1,4 +1,5 @@
 import type {
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   CredentialSecret,
   CredentialAcquisition,
   CredentialRefreshClaim,
@@ -123,6 +124,7 @@ export interface CredentialStore extends CredentialConnectionStore {
   reconnectCredential(
     input: SetCredentialInput,
     preferences: PreferenceStore,
+    consent: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ): Promise<ProviderCredentialRecord>;
   getCredential(
     providerId: ProviderId,

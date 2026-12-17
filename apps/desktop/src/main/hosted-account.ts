@@ -1,11 +1,14 @@
-import { BrowserWindow, session, type Session } from "electron";
-import { GitHubSessionResponseSchema } from "@repo/shared-types";
-import type { HostedAccountSnapshot } from "../shared/hosted-account";
+import { deleteHostedAccount } from "@legioncode/sdk";
+import { forgetOfflineAccount, offlineAccount, rememberOfflineAccount } from "./account-profile";
+import { signInThroughBrowser } from "./hosted-browser-sign-in";
+import { type BrowserWindow, session, type Session } from "electron";
+import { readHostedSession } from "./hosted-session";
+import type { HostedAccountCommand, HostedAccountSnapshot } from "../shared/hosted-account";
 import { HostedRequestScopeSchema, type HostedRequestScope } from "../shared/hosted-request";
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
-const { brainOrigin: BRAIN, frontendOrigin: FRONTEND, partition, target } = DESKTOP_HOSTED_TARGET;
-const MAX_SESSION_BYTES = 64 * 1024;
+const { brainOrigin: BRAIN, partition, target } = DESKTOP_HOSTED_TARGET;
+type DeleteCommand = Extract<HostedAccountCommand, { operation: "delete-account" }>;
 
 /** The Web cookie-session owner authenticates this isolated, persistent jar. */
 export class DesktopHostedAccount {
@@ -15,9 +18,16 @@ export class DesktopHostedAccount {
   private connection: Promise<HostedAccountSnapshot> | null = null;
   private statusRead: { generation: number; promise: Promise<HostedAccountSnapshot> } | null = null;
   private disconnection: Promise<HostedAccountSnapshot> | null = null;
-  private window: BrowserWindow | null = null;
   private readonly pending = new Set<Promise<unknown>>();
   private closing = false;
+  private browser?: AbortController;
+  private reopen: (() => Promise<void>) | null = null;
+
+  async browserAction(action: "cancel-login" | "reopen-login") {
+    if (action === "cancel-login") this.browser?.abort();
+    else await this.reopen?.();
+    return this.snapshot;
+  }
 
   constructor() {
     this.session = session.fromPartition(partition);
@@ -37,12 +47,25 @@ export class DesktopHostedAccount {
     return operation;
   }
 
+  currentScope(): HostedRequestScope | null {
+    const { state, account, generation } = this.snapshot;
+    if (this.closing || this.disconnection || state !== "signed_in" || !account?.cloudAccess) return null;
+    return { target, accountId: account.id, generation };
+  }
+
   /** Main-only session loan. Logout/quit fence new loans and drain the original operation. */
   run<T>(scope: HostedRequestScope, operation: (session: Session) => Promise<T>): Promise<T> {
+    return this.runWithScopeCheck(scope, operation);
+  }
+
+  runWithScopeCheck<T>(
+    scope: HostedRequestScope,
+    operation: (session: Session, assertCurrent: () => void) => Promise<T>,
+  ): Promise<T> {
     const captured = Object.freeze(HostedRequestScopeSchema.parse(scope));
     const assertCurrent = () => {
       if (captured.target !== target || this.closing || this.disconnection || this.snapshot.state !== "signed_in" ||
-          captured.generation !== this.generation || captured.accountId !== this.snapshot.account?.id) {
+          captured.generation !== this.generation || !this.snapshot.account?.cloudAccess || captured.accountId !== this.snapshot.account.id) {
         throw new Error("Hosted account changed");
       }
     };
@@ -50,7 +73,7 @@ export class DesktopHostedAccount {
     // Register before invoking a collaborator which may start a real request.
     return this.track(Promise.resolve().then(async () => {
       assertCurrent();
-      const result = await operation(this.session);
+      const result = await operation(this.session, assertCurrent);
       assertCurrent();
       return result;
     }));
@@ -58,36 +81,17 @@ export class DesktopHostedAccount {
 
   private async readSession(generation: number): Promise<HostedAccountSnapshot> {
     return this.track((async () => {
-      const response = await this.session.fetch(`${BRAIN}/auth/session`, {
-        credentials: "include", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15_000),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error("Hosted account is unavailable");
-      }
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("Hosted account response is unavailable");
-      const chunks: Uint8Array[] = [];
-      let bytes = 0;
-      try {
-        for (;;) {
-          const next = await reader.read();
-          if (next.done) break;
-          bytes += next.value.byteLength;
-          if (bytes > MAX_SESSION_BYTES) throw new Error("Hosted account response is too large");
-          chunks.push(next.value);
-        }
-      } finally {
-        await reader.cancel();
-        reader.releaseLock();
-      }
-      const body = new Uint8Array(bytes);
-      let offset = 0;
-      for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
-      const parsed = GitHubSessionResponseSchema.parse(JSON.parse(new TextDecoder().decode(body)));
+      const parsed = await readHostedSession(this.session, AbortSignal.timeout(15_000));
       if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
+      if (parsed.authenticated) {
+        try { rememberOfflineAccount(parsed.user); }
+        catch {
+          forgetOfflineAccount();
+          console.warn("Offline access could not be saved on this device");
+        }
+      } else forgetOfflineAccount();
       return parsed.authenticated
-        ? this.publish("signed_in", { id: parsed.user.id, login: parsed.user.login })
+        ? this.publish("signed_in", parsed.user)
         : this.publish("signed_out");
     })());
   }
@@ -103,7 +107,8 @@ export class DesktopHostedAccount {
     // A late response to a concurrent status read could invalidate a verified session.
     const promise = this.readSession(generation).catch(() => {
       if (generation !== this.generation || this.closing) return this.snapshot;
-      return this.publish("unavailable");
+      const account = offlineAccount();
+      return account ? this.publish("offline", account) : this.publish("unavailable");
     }).finally(() => {
       if (this.statusRead?.promise === promise) this.statusRead = null;
     });
@@ -111,88 +116,87 @@ export class DesktopHostedAccount {
     return promise;
   }
 
-  connect(parent: BrowserWindow, reauthorize = false): Promise<HostedAccountSnapshot> {
+  connect(parent: BrowserWindow, operationName: HostedAccountCommand["operation"]): Promise<HostedAccountSnapshot> {
     if (this.closing) return Promise.reject(new Error("Desktop is closing"));
     if (this.disconnection) return Promise.reject(new Error("Hosted sign-out is pending"));
     if (this.snapshot.state === "sign_out_failed") return Promise.reject(new Error("Retry hosted sign-out first"));
     if (this.connection) return this.connection;
     const generation = ++this.generation;
+    const owner = this.snapshot.account?.id;
     this.publish("connecting");
-    const operation = this.authorize(parent, generation, reauthorize);
+    const operation = this.authorize(parent, generation, operationName, owner);
     this.connection = operation;
     void operation.finally(() => { if (this.connection === operation) this.connection = null; }).catch(() => undefined);
     return operation;
   }
 
-  private async authorize(parent: BrowserWindow, generation: number, reauthorize: boolean): Promise<HostedAccountSnapshot> {
+  private async authorize(parent: BrowserWindow, generation: number,
+    action: HostedAccountCommand["operation"], owner?: string): Promise<HostedAccountSnapshot> {
+    const provider = action.endsWith("google") ? "google" : "github";
+    const intent = action === "reauthorize" ? "reauthorize" : action.startsWith("link-") ? "link" : "login";
     try {
-      const existing = await this.readSession(generation);
-      if (existing.state === "signed_in" && !reauthorize) return existing;
-      this.publish("connecting");
-      await new Promise<void>((resolve, reject) => {
-        const window = new BrowserWindow({
-          parent, width: 640, height: 760, show: true, title: "Sign in to LegionCode",
-          webPreferences: { session: this.session, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
+      if (action.startsWith("unlink-") || action === "remove-repositories") {
+        const response = await this.session.fetch(BRAIN + "/auth/remove", {
+          credentials: "include", method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ owner, method: action === "remove-repositories" ? "repositories" : provider }),
         });
-        this.window = window;
-        let settled = false;
-        const finish = (error?: Error) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (this.window === window) this.window = null;
-          if (!window.isDestroyed()) window.close();
-          error ? reject(error) : resolve();
-        };
-        const timer = setTimeout(() => finish(new Error("Hosted sign-in expired")), 10 * 60_000);
-        const navigate = (event: Electron.Event, raw: string) => {
-          let url: URL;
-          try { url = new URL(raw); } catch { event.preventDefault(); return; }
-          if (url.protocol !== "https:" || url.username || url.password) { event.preventDefault(); return; }
-          if (url.origin === FRONTEND && ["/", "/agents", "/agents/"].includes(url.pathname)) {
-            event.preventDefault();
-            finish();
-            return;
-          }
-          if (![BRAIN, "https://github.com"].includes(url.origin)) event.preventDefault();
-        };
-        window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-        window.webContents.on("will-navigate", navigate);
-        window.webContents.on("will-redirect", navigate);
-        window.on("closed", () => finish(new Error("Hosted sign-in was cancelled")));
-        void window.loadURL(`${BRAIN}/auth/github/login`).catch(() => finish(new Error("Hosted sign-in could not open")));
-      });
-      // A redirect is not proof of authentication. Read the same server-owned session.
+        if (!response.ok) throw new Error("Could not remove connection");
+      } else {
+        this.browser = new AbortController();
+        const completed = await signInThroughBrowser({
+          window: parent, hostedSession: this.session, intent, provider, owner,
+          signal: this.browser.signal, onReady: reopen => { this.reopen = reopen; },
+        });
+        this.browser = undefined;
+        if (!completed && intent === "login") return this.publish("signed_out");
+      }
       return await this.readSession(generation);
     } catch {
       if (generation !== this.generation || this.closing) return this.snapshot;
-      return this.publish("signed_out");
+      const result = await this.readSession(generation).catch(() => this.publish("unavailable"));
+      if (result.state === "signed_in") throw new Error("Account update failed");
+      return result;
     }
   }
 
-  disconnect(): Promise<HostedAccountSnapshot> {
+  disconnect(deletion?: DeleteCommand): Promise<HostedAccountSnapshot> {
     if (this.closing) return Promise.reject(new Error("Desktop is closing"));
     if (this.disconnection) return this.disconnection;
-    const operation = this.revoke();
+    if (deletion && (this.snapshot.state !== "signed_in" || this.snapshot.account?.id !== deletion.owner ||
+        this.connection || this.statusRead)) {
+      return Promise.reject(new Error("Check your account before deleting"));
+    }
+    const operation = this.revoke(deletion);
     this.disconnection = operation;
     void operation.finally(() => { if (this.disconnection === operation) this.disconnection = null; }).catch(() => undefined);
     return operation;
   }
 
-  private async revoke(): Promise<HostedAccountSnapshot> {
+  private async revoke(deletion?: DeleteCommand): Promise<HostedAccountSnapshot> {
+    if (deletion) {
+      await Promise.allSettled([...this.pending]);
+      if (this.closing) throw new Error("Desktop is closing");
+      const result = await deleteHostedAccount(BRAIN, (url, init) => this.session.fetch(url, init),
+        deletion.owner, deletion.confirmation);
+      if (result !== "deleted") return { ...this.snapshot, deletionBlocked: result };
+    }
     const generation = ++this.generation;
     const account = this.snapshot.account;
+    const offline = this.snapshot.state === "offline";
+    forgetOfflineAccount();
     this.publish("unavailable");
-    this.window?.close();
     await this.connection;
     await Promise.allSettled([...this.pending]);
     // Revoke before erasing the jar. Failed revocation remains visible and retryable.
     try {
-      const response = await this.session.fetch(`${BRAIN}/auth/logout`, {
-        method: "POST", credentials: "include", redirect: "error", signal: AbortSignal.timeout(15_000),
-      });
-      await response.body?.cancel();
-      if (!response.ok) throw new Error("Hosted sign-out failed");
+      if (!offline && !deletion) {
+        const response = await this.session.fetch(`${BRAIN}/auth/logout`, {
+          method: "POST", credentials: "include", redirect: "error", signal: AbortSignal.timeout(15_000),
+        });
+        await response.body?.cancel();
+        if (!response.ok) throw new Error("Hosted sign-out failed");
+      }
       await this.session.clearStorageData();
       await this.session.cookies.flushStore();
       if (this.closing || generation !== this.generation) return this.snapshot;
@@ -205,8 +209,8 @@ export class DesktopHostedAccount {
 
   async close(): Promise<void> {
     this.closing = true;
+    this.browser?.abort();
     ++this.generation;
-    this.window?.close();
     await this.connection;
     await this.disconnection;
     await Promise.allSettled([...this.pending]);

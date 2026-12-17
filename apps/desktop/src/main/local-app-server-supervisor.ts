@@ -1,3 +1,12 @@
+import type { DesktopBrowserHost } from "./desktop-browser-host";
+import { createMcpHost } from "./mcp/runtime";
+import type { ServerStore } from "./mcp/store";
+import { LocalHooksResultSchema, type LocalHooksStoreCommand } from "../shared/local-hooks";
+import { EntireStatusSchema, type EntireCommand, type EntireStatus } from "../shared/entire-connector";
+import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
+import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
+import type { TerminalLaunch } from "./terminal-profile";
+import type { MessagePortMain } from "electron";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { MessageChannelMain, utilityProcess, type UtilityProcess } from "electron";
@@ -6,6 +15,7 @@ import {
   LOCAL_APP_SERVER_UNAVAILABLE_CAPABILITIES,
   type AppServerEnvironmentSnapshot,
 } from "@repo/platform-protocol";
+import { LOCAL_SAVED_COMMIT_DELIVERY_MS } from "@legioncode/app-server/local-artifact-commit-composition";
 import {
   AppServerRequestSchema,
   assertLocalAppServerRequestBudget,
@@ -22,8 +32,6 @@ import {
 } from "@legioncode/sdk/platform/app-server-http-transport";
 import { type ProviderId } from "@repo/shared-types";
 import {
-  RuntimeConnectionInventoryRequestSchema, RuntimeConnectionInventoryResponseSchema, RuntimeConnectionInventoryCancelSchema,
-  type RuntimeConnectionInventoryRequest, type RuntimeConnectionInventoryLease,
   RuntimeCredentialRequestSchema,
   RuntimeCredentialResponseSchema,
   RuntimeCredentialCancelSchema,
@@ -53,18 +61,20 @@ type CredentialRequestOwner = {
   readonly timer: ReturnType<typeof setTimeout>;
   readonly controller: AbortController;
 };
-type CredentialLookup<T = RuntimeCredentialLease | RuntimeCredentialReference | null> = {
+type CredentialLookup = {
   /** Retain the actual collaborator promise, even after its delivery was cancelled. */
-  original: Promise<T> | null;
+  original: Promise<RuntimeCredentialLease | RuntimeCredentialReference | null> | null;
   readonly settled: Promise<void>;
 };
 export interface RuntimeCredentialReferencePort {
-  listHarnessConnectionMetadata?(signal: AbortSignal): Promise<RuntimeConnectionInventoryLease | null>;
   captureRuntimeCredentialReference(providerId: ProviderId, signal: AbortSignal): Promise<RuntimeCredentialReference | null>;
   acquireRuntimeCredential(reference: RuntimeCredentialReference, signal: AbortSignal): Promise<RuntimeCredentialLease | null>;
 }
 
 const STARTUP_TIMEOUT_MS = 5_000;
+// The server races delivery against its own earlier deadline. Loopback transit,
+// serialization and response reading get their own bounded margin.
+const SAVED_COMMIT_HTTP_TIMEOUT_MS = LOCAL_SAVED_COMMIT_DELIVERY_MS + 15_000;
 const LIVENESS_CHECK_MS = 250;
 type SupervisedEnvironment = DesktopEnvironmentConfig & {
   connection: DesktopEnvironmentConnection | null;
@@ -78,11 +88,13 @@ export class LocalAppServerSupervisor {
       signal?: AbortSignal,
     ) => Promise<RuntimeCredentialLease | null>,
     private readonly runtimeCredentialReferences?: RuntimeCredentialReferencePort,
+    private readonly mcp?: ServerStore,
+    private readonly browser?: DesktopBrowserHost,
   ) {}
 
   // Timed-out deliveries still occupy a slot until their resolver settles.
-  private readonly credentialLookups = new Set<CredentialLookup<unknown>>();
-  private readonly inventoryRequests = new Map<string, { controller: AbortController; timer: ReturnType<typeof setTimeout> }>();
+  private mcpHost?: ReturnType<typeof createMcpHost>;
+  private readonly credentialLookups = new Set<CredentialLookup>();
   private readonly credentialRequests = new Map<string, CredentialRequestOwner>();
 
   private child: UtilityProcess | null = null;
@@ -158,20 +170,11 @@ export class LocalAppServerSupervisor {
       () => this.checkChildLiveness(child),
       LIVENESS_CHECK_MS,
     );
+    const host = this.mcp ? createMcpHost(this.mcp, message => child.postMessage(message), this.browser) : undefined;
+    this.mcpHost = host;
+    child.once("exit", () => host?.close());
     child.on("message", (message) => {
-      const inventoryCancel = RuntimeConnectionInventoryCancelSchema.safeParse(message);
-      if (inventoryCancel.success) {
-        if (child === this.child && generation === this.generation && !this.stopping) {
-          const owner = this.inventoryRequests.get(inventoryCancel.data.requestId);
-          if (owner) { this.inventoryRequests.delete(inventoryCancel.data.requestId); clearTimeout(owner.timer); owner.controller.abort(); }
-        }
-        return;
-      }
-      const inventoryRequest = RuntimeConnectionInventoryRequestSchema.safeParse(message);
-      if (inventoryRequest.success) {
-        void this.handleInventoryRequest(child, generation, inventoryRequest.data);
-        return;
-      }
+      if (this.child === child && generation === this.generation && host?.handle(message)) return;
       const cancel = RuntimeCredentialCancelSchema.safeParse(message);
       if (cancel.success) {
         this.cancelCredentialRequest(child, generation, cancel.data);
@@ -215,6 +218,7 @@ export class LocalAppServerSupervisor {
     this.generation += 1;
     const stoppedGeneration = this.generation;
     this.stopping = true;
+    this.mcpHost?.close();
     this.clearCredentialRequests();
     this.clearStartupTimer();
     this.clearLivenessTimer();
@@ -281,6 +285,83 @@ export class LocalAppServerSupervisor {
     return response;
   }
 
+  connectTerminal(request: TerminalLaunch, port: MessagePortMain): void {
+    if (!this.child || !this.transport || this.stopping) throw new Error("The local workspace is unavailable");
+    this.child.postMessage(request, [port]);
+  }
+
+  async entire(command: EntireCommand): Promise<EntireStatus> {
+    const status = EntireStatusSchema.safeParse(
+      await this.requestHookSettings({ ...command, type: "entire-connector" }),
+    );
+    return status.success ? status.data : "unavailable";
+  }
+
+  async localHooks(command: LocalHooksStoreCommand) {
+    const result = LocalHooksResultSchema.safeParse(
+      await this.requestHookSettings({ type: "local-hooks", command }),
+    );
+    if (!result.success) throw new Error("Local hook settings are unavailable.");
+    return result.data;
+  }
+
+  private async requestHookSettings(
+    request: (EntireCommand & { type: "entire-connector" }) | { type: "local-hooks"; command: LocalHooksStoreCommand },
+  ): Promise<unknown> {
+    const child = this.child;
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) return null;
+    const { port1, port2 } = new MessageChannelMain();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<unknown>((resolve) => {
+        const unavailable = () => resolve(null);
+        timer = setTimeout(unavailable, 8000);
+        port1.once("close", unavailable);
+        port1.once("message", ({ data }) => {
+          resolve(child === this.child && generation === this.generation && !this.stopping ? data : null);
+        });
+        port1.start();
+        child.postMessage(request, [port2]);
+      });
+    } finally {
+      clearTimeout(timer);
+      port1.close();
+    }
+  }
+
+  async resolveWorkspaceFile(file: LocalWorkspaceReadFileParams): Promise<string> {
+    const request = ResolveWorkspaceFileSchema.parse({ ...file, type: "resolve-workspace-file" });
+    const child = this.child;
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) throw new Error("Workspace file is unavailable");
+    const { port1, port2 } = new MessageChannelMain();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const unavailable = () => reject(new Error("Workspace file is unavailable"));
+        timer = setTimeout(unavailable, 10_000);
+        port1.once("close", unavailable);
+        port1.once("message", ({ data }) => {
+          const result = WorkspaceFileTargetSchema.safeParse(data);
+          if (result.success && child === this.child && generation === this.generation && !this.stopping) {
+            resolve(result.data.path);
+          } else unavailable();
+        });
+        try {
+          port1.start();
+          child.postMessage(request, [port2]);
+        } catch {
+          port2.close();
+          unavailable();
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+      port1.close();
+    }
+  }
+
   /** The pack is delivered to a private Main port, never the renderer or loopback API. */
   async exportReviewedCommit(request: ReviewedCommitExportRequest, signal: AbortSignal) {
     const command = ReviewedCommitExportRequestSchema.parse({ ...request, type: "export-reviewed-commit" });
@@ -292,7 +373,7 @@ export class LocalAppServerSupervisor {
     const { port1, port2 } = new MessageChannelMain();
     let onAbort: (() => void) | undefined;
     try {
-      return await new Promise<{ commitSha: string; parentSha: string; pack: Uint8Array }>((resolve, reject) => {
+      return await new Promise<{ commitSha: string; parentSha: string; pack: Uint8Array<ArrayBuffer> }>((resolve, reject) => {
         const fail = () => reject(new Error("The local reviewed commit could not be exported"));
         onAbort = fail;
         deadline.addEventListener("abort", fail, { once: true });
@@ -321,51 +402,6 @@ export class LocalAppServerSupervisor {
     }
   }
 
-  private async handleInventoryRequest(child: UtilityProcess, generation: number, request: RuntimeConnectionInventoryRequest): Promise<void> {
-    if (child !== this.child || generation !== this.generation || this.stopping ||
-        this.inventoryRequests.has(request.requestId) || this.credentialRequests.has(request.requestId)) return;
-    const reply = (lease: RuntimeConnectionInventoryLease | null) => {
-      if (child !== this.child || generation !== this.generation || this.stopping) return;
-      try {
-        const currentLease = lease?.canDeliver() ? lease : null;
-        const response = RuntimeConnectionInventoryResponseSchema.parse({
-          type: "runtime-connection-inventory-response", requestId: request.requestId,
-          connections: currentLease?.connections.filter((entry) => entry.providerId === "openai") ?? [],
-          availability: currentLease ? "available" : "unavailable",
-          reason: currentLease ? null : "Saved Local connection metadata is unavailable",
-          observedAt: new Date().toISOString(),
-        });
-        if (child !== this.child || generation !== this.generation || this.stopping ||
-            (currentLease && !currentLease.canDeliver())) return;
-        child.postMessage(response);
-      } catch { /* No vault errors or private data cross this boundary. */ }
-    };
-    if (request.harness !== "codex" || this.credentialLookups.size >= 32) { reply(null); return; }
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      if (this.inventoryRequests.get(request.requestId) !== owner) return;
-      this.inventoryRequests.delete(request.requestId);
-      controller.abort();
-      reply(null);
-    }, 10_000);
-    const owner = { controller, timer };
-    this.inventoryRequests.set(request.requestId, owner);
-    let settle!: () => void;
-    const lookup: CredentialLookup<RuntimeConnectionInventoryLease | null> = { original: null, settled: new Promise<void>((resolve) => { settle = resolve; }) };
-    this.credentialLookups.add(lookup);
-    let result: RuntimeConnectionInventoryLease | null = null;
-    try {
-      if (child !== this.child || generation !== this.generation || this.stopping || controller.signal.aborted) return;
-      lookup.original = this.runtimeCredentialReferences?.listHarnessConnectionMetadata?.(controller.signal) ?? Promise.resolve(null);
-      result = await lookup.original;
-    } catch { /* Metadata read failures are reported without private error details. */ }
-    finally { this.credentialLookups.delete(lookup); settle(); }
-    if (this.inventoryRequests.get(request.requestId) !== owner) return;
-    this.inventoryRequests.delete(request.requestId);
-    clearTimeout(timer);
-    if (!controller.signal.aborted) reply(result);
-  }
-
   private async handleCredentialRequest(
     child: UtilityProcess,
     generation: number,
@@ -373,7 +409,7 @@ export class LocalAppServerSupervisor {
   ): Promise<void> {
     if (child !== this.child || generation !== this.generation || this.stopping) return;
     if (request.purpose === "acquire" && request.reference.providerId !== request.providerId) return;
-    if (this.credentialRequests.has(request.requestId) || this.inventoryRequests.has(request.requestId)) return;
+    if (this.credentialRequests.has(request.requestId)) return;
     if (this.credentialLookups.size >= 32) {
       this.replyCredential(child, generation, request, null);
       return;
@@ -462,8 +498,6 @@ export class LocalAppServerSupervisor {
   }
 
   private clearCredentialRequests(): void {
-    for (const owner of this.inventoryRequests.values()) { clearTimeout(owner.timer); owner.controller.abort(); }
-    this.inventoryRequests.clear();
     for (const owner of this.credentialRequests.values()) {
       clearTimeout(owner.timer);
       owner.controller.abort();
@@ -539,11 +573,13 @@ export class LocalAppServerSupervisor {
       return;
     }
 
-    const transport = createAppServerHttpTransport({
+    const httpOptions = {
+      acceptThreadInputConflict: true,
       baseUrl,
       credential,
       requestHeaders: this.requestHeaders,
-    });
+    };
+    const transport = createAppServerHttpTransport(httpOptions);
     const client = createAppServerClient({
       clientId: "legioncode-desktop",
       clientVersion: serverVersion,
@@ -563,8 +599,16 @@ export class LocalAppServerSupervisor {
         unavailableCapabilities: handshake.unavailableCapabilities,
         reason: null,
       });
+      const savedCommitTransport = createAppServerHttpTransport({
+        ...httpOptions,
+        timeoutMs: SAVED_COMMIT_HTTP_TIMEOUT_MS,
+      });
       this.clearStartupTimer();
-      this.transport = transport;
+      this.transport = {
+        request: (request) => (request.method === "git/commitTurnArtifact"
+          ? savedCommitTransport
+          : transport).request(request),
+      };
       this.update({ ...snapshot, connection: { baseUrl, credential } });
     } catch (error) {
       if (child !== this.child || generation !== this.generation || !this.startupTimer) return;

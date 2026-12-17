@@ -48,5 +48,6 @@ export { gitCommandEnvironment } from "./host-git-process.js";
 export {
   executeNativeIndexTransaction,
   type NativeGitIndexSession,
+  type NativeGitRefEffect,
   type NativeGitTransactionPort,
 } from "./native-index-transaction.js";

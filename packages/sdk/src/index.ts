@@ -1,3 +1,5 @@
+export { deleteHostedAccount, type AccountDeletionResult } from "./platform/account-deletion.js";
+export { prepareAgentHandoff, quoteAgentReply, type HandoffMessage, type HandoffMode, type HandoffOptions } from "./workflow/agent-handoff.js";
 export { APP_SERVER_PROTOCOL_VERSION } from "@legioncode/app-server/protocol";
 export {
   createProviderAppServerTransport,
@@ -19,6 +21,7 @@ export { ConversationScopeHttpError } from "./platform/conversation-scope-error.
 export { sameConversationScope, type ConversationScope } from "./platform/conversation-scope.js";
 export { createConversationInputCommands, createChatThreadInputConfiguration } from "./platform/conversation-input-commands.js";
 export { interruptAndAwaitTerminal } from "./platform/conversation-interruption.js";
+export { settledTurnCache } from "./platform/settled-turn-cache.js";
 export {
   followConversationLifecycleProjection,
   replayConversationLifecycleProjection,
@@ -34,6 +37,7 @@ export {
   retainSubmissionReservation,
   retireSessionSubmissionAttempts,
   retireSubmissionIntent,
+  watchPendingSubmission,
 } from "./platform/submission-attempt-registry.js";
 export type {
   SubmissionAttempt,
@@ -71,6 +75,10 @@ export {
   type PlatformHttpTransportOptions,
 } from "./platform/http-transport.js";
 export {
+  HOOK_OBSERVERS, matchesTool, observerKey, observerTool, observerToolPattern,
+  HookHandlerIdSchema,
+  HookDefinitionSchema,
+  type HookDefinition,
   HookInvocationAuditEventSchema,
   type HookInvocationAuditEvent,
 } from "@repo/hook-protocol";
@@ -78,11 +86,13 @@ export {
   HookAuditProjectionError,
   applyHookAuditLifecycleEvent,
   buildHookSettingsAuditReadModel,
+  buildHookStats,
   createHookAuditProjection,
   projectHookAuditLifecycleEvent,
   replayHookAuditLifecycleEvents,
   type HookAuditProjectionState,
   type HookSettingsAuditReadModel,
+  type HookStatsReadModel,
 } from "./platform/hook-audit-projection.js";
 export {
   LifecycleEventSchema,
@@ -339,8 +349,11 @@ export {
   type ToolActivitySegment,
 } from "./workflow/tool-activity-grouping.js";
 export {
+  projectSidebarTerminalTurn,
   projectThreadSidebar,
   type ProjectThreadSidebarInput,
+  type ThreadSidebarActivityReview,
+  type ThreadSidebarActivityRun,
   type ThreadSidebarDisplayStatus,
   type ThreadSidebarItem,
   type ThreadSidebarPlacement,
@@ -436,3 +449,6 @@ export {
 export { readChatImage } from "./platform/chat-image.js";
 
 export { loadCompletePickerInventory, loadManageProviderModelInventory, shouldLoadCompletePickerInventory, includeManagedPickerModels, assertProviderModelDiscoveryAvailable, PROVIDER_MODEL_CACHE_MAX_AGE_MS } from "./providers/model-inventory.js";
+export {
+  createHookDefinitionsClient, HookDefinitionsClientError, type HookDefinitionsClient,
+} from "./platform/hook-definitions.js";

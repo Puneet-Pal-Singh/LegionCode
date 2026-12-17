@@ -44,24 +44,30 @@ export class LocalHarnessOperations implements HarnessOperations {
     if (captured.environmentId !== this.options.environmentId) {
       throw new AppServerOperationError(403, "unauthorized", "Connection inventory requires this Local environment");
     }
-    if (captured.workspaceId !== undefined) {
-      throw new AppServerOperationError(400, "invalid_request", "Local connection inventory is scoped to the app environment");
+    if (!captured.workspaceId) {
+      throw new AppServerOperationError(400, "invalid_request", "Local connection inventory requires a granted workspace");
     }
     const unavailable = (reason = "Saved Local connection metadata is unavailable") => HarnessConnectionsListResponseSchema.parse({
-      environmentId: captured.environmentId, harness: captured.harness ?? null,
+      environmentId: captured.environmentId, workspaceId: captured.workspaceId, harness: captured.harness ?? null,
       connections: [], availability: "unavailable",
       reason, observedAt: new Date().toISOString(),
     });
-    // The pinned OpenCode driver requires a real provider/integration route binding.
-    // Native catalog membership alone does not establish that mapping.
-    if (captured.harness === "opencode") return unavailable("A supported Local OpenCode connection mapping is unavailable");
     if (captured.harness !== "codex" || !this.options.connectionInventory) return unavailable();
+    const workspaceId = WorkspaceIdSchema.safeParse(captured.workspaceId);
+    if (!workspaceId.success) throw new AppServerOperationError(403, "unauthorized", "Invalid local workspace");
+    const binding = await this.options.workspaceService.bindForFilesystem(workspaceId.data);
     try {
+      binding.assertCurrent();
       const result = HarnessConnectionsListResponseSchema.parse(await this.options.connectionInventory.listConnections(captured));
-      if (result.environmentId !== captured.environmentId || result.workspaceId !== undefined || result.harness !== captured.harness ||
-          result.connections.some((entry) => entry.providerId !== "openai")) return unavailable();
+      binding.assertCurrent();
+      if (result.environmentId !== captured.environmentId || result.workspaceId !== captured.workspaceId ||
+          result.harness !== captured.harness || result.connections.some((entry) => entry.providerId !== "openai")) return unavailable();
       return result;
-    } catch { return unavailable(); }
+    } catch {
+      return unavailable();
+    } finally {
+      await binding.close();
+    }
   }
 
   /** Trusted discovery only. Bootstrap cannot replace the canonical setup,
@@ -91,10 +97,10 @@ export class LocalHarnessOperations implements HarnessOperations {
   }
 
   async status(params: HarnessStatusRequest): Promise<HarnessStatusResponse> {
-    await this.authorizeScope(params);
+    await this.authorizeScope(params, "read");
     const stored = await this.readStoredStatus(params);
     if (!this.statusReader) {
-      await this.authorizeScope(params);
+      await this.authorizeScope(params, "read");
       return stored;
     }
     const observed = HarnessStatusResponseSchema.parse(await this.statusReader(params));
@@ -109,7 +115,7 @@ export class LocalHarnessOperations implements HarnessOperations {
     }
     const result = { instances: stored.instances.map((instance) =>
       observed.instances.find((candidate) => this.sameInstance(instance, candidate)) ?? instance) };
-    await this.authorizeScope(params);
+    await this.authorizeScope(params, "read");
     return result;
   }
 
@@ -130,9 +136,9 @@ export class LocalHarnessOperations implements HarnessOperations {
   }
 
   async readSelection(params: HarnessSelectionReadRequest): Promise<HarnessSelectionResponse> {
-    await this.authorizeThread(params);
+    await this.authorizeThread(params, "read");
     const result = await this.controlPlaneOperation(() => this.options.controlPlane.readSelection(params));
-    await this.authorizeThread(params);
+    await this.authorizeThread(params, "read");
     return this.validateSelectionResponse(params, result);
   }
 
@@ -184,7 +190,7 @@ export class LocalHarnessOperations implements HarnessOperations {
     return this.validateSelectionResponse(params, result);
   }
 
-  private async authorizeScope(params: HarnessStatusRequest): Promise<void> {
+  private async authorizeScope(params: HarnessStatusRequest, access: "read" | "execution" = "execution"): Promise<void> {
     if (params.environmentId !== this.options.environmentId) {
       throw new AppServerOperationError(403, "unauthorized", "This harness operation belongs to a different environment");
     }
@@ -193,15 +199,23 @@ export class LocalHarnessOperations implements HarnessOperations {
       throw new AppServerOperationError(403, "unauthorized", "The local harness workspace is not granted");
     }
     try {
-      await this.options.workspaceService.requireExecutionGrant(workspaceId.data);
+      // Selection and status reads also belong to filesystem-only projects.
+      // Setup, model operations and selection mutations retain the Git gate.
+      if (access === "read") {
+        const binding = await this.options.workspaceService.bindForFilesystem(workspaceId.data);
+        try { binding.assertCurrent(); }
+        finally { await binding.close(); }
+      } else {
+        await this.options.workspaceService.requireExecutionGrant(workspaceId.data);
+      }
     } catch (error) {
       if (error instanceof LocalPersistenceError || error instanceof AppServerOperationError) throw error;
       throw new AppServerOperationError(403, "unauthorized", "The local harness workspace is not granted");
     }
   }
 
-  private async authorizeThread(params: HarnessSelectionReadRequest): Promise<void> {
-    await this.authorizeScope(params);
+  private async authorizeThread(params: HarnessSelectionReadRequest, access: "read" | "execution" = "execution"): Promise<void> {
+    await this.authorizeScope(params, access);
     const thread = await this.options.threadService.get(params.threadId);
     // A local Thread is the local conversation authority; no hosted Session is created.
     if (thread.status !== "active" || thread.workspaceId !== params.workspaceId || params.sessionId !== thread.id) {

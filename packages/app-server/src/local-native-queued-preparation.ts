@@ -33,7 +33,7 @@ export function prepareLocalNativeQueuedExecution(options: {
   const { persistence, leases, createCapturedCapability } = options;
   const admission = TurnAdmissionSchema.parse(input.admission);
   if (admission.userMessage.type !== "user_message" || admission.run.executionCapability !== "repository" ||
-      ("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) ||
+      admission.run.harnessSelection?.selection != null ||
       admission.userMessage.content.harnessSelection !== undefined ||
       binding.workspace.workspaceId !== admission.run.workspaceId) throw unavailable();
   const configuration = LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration);

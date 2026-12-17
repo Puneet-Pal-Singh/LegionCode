@@ -94,8 +94,8 @@ export async function submitConversationMessage<TConfig>(
   }
   if (acquired.previousOutcome) return acquired.previousOutcome;
   const attempt = acquired.attempt;
-  input.onAttemptAcquired(attempt);
   try {
+    input.onAttemptAcquired(attempt);
     const providerConfig = await input.resolveProviderConfig();
     if (!providerConfig) {
       if (!input.isInvocationActive()) {

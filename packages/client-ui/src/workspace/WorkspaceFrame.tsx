@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { PanelLeftOpen } from "lucide-react";
+import { WorkspaceSidebarToggle } from "./WorkspaceSidebarToggle.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 import { getVisibleFocusTargets } from "../hooks/modal-focus.js";
 import { WorkspaceSummaryOverlay, WorkspaceSummaryProvider } from "./WorkspaceSummaryLayout.js";
@@ -11,6 +11,7 @@ export interface WorkspaceFrameProps {
   topBar: ReactNode;
   children: ReactNode;
   rightPanel?: ReactNode;
+  rightPanelVisible?: boolean;
   rightPanelLabel?: string;
   rightPanelWidth?: number;
   className?: string;
@@ -40,6 +41,7 @@ export function WorkspaceFrame({
   topBar,
   children,
   rightPanel,
+  rightPanelVisible = Boolean(rightPanel),
   rightPanelLabel = "Workspace details",
   rightPanelWidth,
   className,
@@ -146,24 +148,20 @@ export function WorkspaceFrame({
       <div className="lc-workspace-main" inert={isModalOpen}>
         <div className="lc-workspace-topbar">
           {!isSidebarOpen ? (
-            <button
-              ref={menuButtonRef}
-              className="lc-workspace-menu-button rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200"
-              type="button"
-              aria-label="Open sidebar"
-              aria-expanded={false}
-              title="Open sidebar"
+            <WorkspaceSidebarToggle
+              side="left"
+              expanded={false}
+              label="Open sidebar"
+              buttonRef={menuButtonRef}
               onClick={() => setSidebarOpen(true)}
-            >
-              <PanelLeftOpen size={16} aria-hidden="true" />
-            </button>
+            />
           ) : null}
           {topBar}
         </div>
-        <div className={`lc-workspace-body${rightPanel ? " lc-workspace-body-with-panel" : ""}`}>
+        <div className={`lc-workspace-body${rightPanel && rightPanelVisible ? " lc-workspace-body-with-panel" : ""}`}>
           <main className="lc-workspace-content">{children}</main>
           {rightPanel ? (
-            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel}>{rightPanel}</aside>
+            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel} hidden={!rightPanelVisible}>{rightPanel}</aside>
           ) : null}
         </div>
         <WorkspaceSummaryOverlay />

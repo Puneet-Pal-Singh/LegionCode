@@ -43,7 +43,7 @@ export function ReviewDiffToolbar({
   allDiffsCollapsed: boolean;
   onToggleAllDiffs: () => void;
   isChangesOpen: boolean;
-  onToggleChanges: () => void;
+  onToggleChanges?: () => void;
   branch?: string;
   reviewCommentCount?: number;
   onReviewChanges?: () => void;
@@ -158,7 +158,7 @@ export function ReviewDiffToolbar({
             Split
           </button>
         </div>
-        <button
+        {onToggleChanges && <button
           type="button"
           onClick={onToggleChanges}
           className={cn(
@@ -170,7 +170,7 @@ export function ReviewDiffToolbar({
           title="File changes"
         >
           <FileChangesIcon size={18} />
-        </button>
+        </button>}
         {onToggleFiles ? (
           <FilesToggleButton isOpen={isFilesOpen} onToggle={onToggleFiles} />
         ) : null}

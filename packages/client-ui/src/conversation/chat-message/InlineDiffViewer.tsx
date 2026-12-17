@@ -31,6 +31,7 @@ function InlineDiffLine({ line }: { line: DiffLine }) {
   const lineNumber = getInlineDiffLineNumber(line);
   return (
     <div
+      data-lc-diff={line.type}
       className={cn(
         "flex min-w-0 border-l-2 font-mono text-xs",
         style.container,

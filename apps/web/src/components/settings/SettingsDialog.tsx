@@ -1,9 +1,12 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { WebMcpSettings } from "../mcp/WebMcpSettings";
+import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   HarnessConnectionSettings,
+  OpenCodeGoAllowance,
   SharedSettingsDialog,
-  type HarnessConnectionLoader,
+  type SharedSettingsDialogProps,
+  useCloudHarnessConnectionLoader,
   type HarnessConnectionSettingsProps,
 } from "@legioncode/client-ui";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
@@ -18,14 +21,18 @@ import { HooksSettingsPanel } from "./HooksSettingsPanel";
 const policy = resolveWebProviderProductPolicy();
 const isProviderVisible = (providerId: string) =>
   canShowProviderInPrimaryUi(policy, providerId);
+type HarnessConnectionSettingsClientWithInventory =
+  NonNullable<HarnessConnectionSettingsProps["client"]> & Pick<AppServerClient, "listHarnessConnections" | "checkOpenCodeGoQuota">;
+
 interface SettingsDialogProps {
   isOpen: boolean;
   runId?: string;
   workspaceId?: string | null;
-  harnessClient?: (NonNullable<HarnessConnectionSettingsProps["client"]> & Pick<AppServerClient, "listHarnessConnections">) | null;
+  harnessClient?: HarnessConnectionSettingsClientWithInventory | null;
   harnessScope?: HarnessConnectionSettingsProps["scope"];
   harnessAccountId?: string | null;
   hookAudits?: readonly HookSettingsAuditReadModel[];
+  environment?: SharedSettingsDialogProps["environment"];
   initialSection?: SettingsSection;
   onUnarchiveSession?: (sessionId: string) => Promise<void>;
   onClose: () => void;
@@ -39,52 +46,20 @@ export function SettingsDialog({
   harnessAccountId = null,
   hookAudits = [],
   initialSection = "general",
+  environment,
   onUnarchiveSession = async () => undefined,
   onClose,
 }: SettingsDialogProps) {
   const store = useProviderStore(runId, undefined, workspaceId);
-  // Retain an in-flight setup's identity when General is hidden or closed.
+  const provider = providerSettingsAdapter(store);
+  // Retain an in-flight setup's identity when agent settings are hidden or closed.
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
   const [harnessAttached, setHarnessAttached] = useState(false);
-  const harnessWorkspaceId = harnessScope?.workspaceId;
-  const harnessEnvironmentId = harnessScope?.environmentId;
-  const loadHarnessConnections = useMemo((): HarnessConnectionLoader | undefined => {
-    const client = harnessClient;
-    const list = client?.listHarnessConnections;
-    if (!client || !list || !harnessAccountId || !harnessWorkspaceId || !harnessEnvironmentId) return undefined;
-    return async (scope) => {
-      if (scope.placement !== "cloud" || scope.workspaceId !== harnessWorkspaceId ||
-          scope.environmentId !== harnessEnvironmentId) {
-        throw new Error("Cloud connection inventory scope changed");
-      }
-      const result = await list.call(client, {
-        workspaceId: scope.workspaceId,
-        environmentId: scope.environmentId,
-        harness: scope.harness,
-      });
-      if (result.workspaceId !== scope.workspaceId || result.environmentId !== scope.environmentId ||
-          result.harness !== scope.harness) {
-        throw new Error("Cloud connection inventory scope changed");
-      }
-      if (result.availability === "unavailable") {
-        return {
-          scope,
-          availability: "unavailable",
-          reason: result.reason ?? "Cloud connections are unavailable for this harness.",
-        };
-      }
-      return {
-        scope,
-        connections: result.connections.filter((connection) => connection.status === "saved").map((connection) => ({
-          connectionId: connection.connectionId,
-          label: connection.label,
-          provider: connection.providerId,
-          authKind: connection.credentialKind,
-        })),
-      };
-    };
-  }, [harnessAccountId, harnessClient, harnessEnvironmentId, harnessWorkspaceId]);
+  const loadHarnessConnections = useCloudHarnessConnectionLoader(
+    harnessAccountId ? harnessClient : null,
+    harnessScope,
+  );
   const mountHarnessSettings = useCallback((slot: HTMLDivElement | null) => {
     if (slot) slot.appendChild(harnessContainer);
     else if (harnessContainer.parentNode === harnessSlot.current) harnessContainer.remove();
@@ -94,24 +69,33 @@ export function SettingsDialog({
 
   return (
     <>
-      {createPortal(
+      {harnessScope && createPortal(
         <HarnessConnectionSettings
           key={JSON.stringify([harnessAccountId, harnessScope?.workspaceId, harnessScope?.environmentId])}
           client={harnessClient}
           scope={harnessScope}
           placement="cloud"
+          cloudProvider={harnessScope.workspaceId === workspaceId ? { ...provider, catalog: provider.catalog.filter(p => isProviderVisible(p.providerId)) } : undefined}
           loadConnections={loadHarnessConnections}
+          openCodeAllowance={harnessAccountId && harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota
+            ? <OpenCodeGoAllowance client={harnessClient} scope={harnessScope} />
+            : undefined}
           active={isOpen && harnessAttached && Boolean(harnessClient && harnessScope)}
         />,
         harnessContainer,
       )}
       <SharedSettingsDialog
+        key={JSON.stringify([harnessAccountId, workspaceId])}
         isOpen={isOpen}
         onClose={onClose}
         initialSection={initialSection}
-        provider={providerSettingsAdapter(store)}
+        environment={environment}
+        mcpContent={<WebMcpSettings />}
+        gitAvailable
+        provider={provider}
         isProviderVisible={isProviderVisible}
-        generalContent={<div ref={mountHarnessSettings} />}
+        agentConnections={harnessScope ? <div ref={mountHarnessSettings} /> :
+          <p role="status" className="lc-settings-note">Open a connected cloud project to manage its coding agents.</p>}
         composerSettings={<ComposerSettingsSection />}
         archivedContent={
           <ArchivedChatsSettings

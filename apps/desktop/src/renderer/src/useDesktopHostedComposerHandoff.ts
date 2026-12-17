@@ -20,6 +20,7 @@ export interface HostedComposerCapture {
 }
 interface Options {
   readonly accountKey: string | null;
+  readonly sessions?: readonly HostedSession[];
   readonly accountId?: string | null;
   /** Existing metadata owner must retry/recover its same retained creation request. */
   readonly createSession: (input: { title?: string; mode?: string }) => Promise<HostedSession>;
@@ -36,7 +37,7 @@ interface Capture {
   readonly fingerprint: string;
   readonly creator: Options["createSession"];
   readonly retryCreator: Options["retrySessionCreation"];
-  readonly creationInput: Readonly<{ title: string; mode: string }>;
+  readonly creationInput: Readonly<{ mode: string }>;
   readonly navigation: number;
   session: HostedSession | null;
   runId: string | null;
@@ -109,7 +110,8 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     return { draft: frozen, selection: Object.freeze(resolved), workspaceId, accountId: options.accountId ?? null,
       fingerprint: fingerprint(frozen, resolved, workspaceId), creator: options.createSession,
       retryCreator: options.retrySessionCreation,
-      creationInput: Object.freeze({ title: frozen.prompt.trim().replace(/\s+/gu, " ").slice(0, 160), mode: configuration.mode! }),
+      // The first admitted message supplies the server's sanitized title preview.
+      creationInput: Object.freeze({ mode: configuration.mode! }),
       navigation: owner.navigation, session: null, runId: null, phase: automatic ? "creating" : "waiting",
       error: null, automatic, started: false, accepted: false, expectedScope: null,
       original: null, operation: null, creation: null };
@@ -225,6 +227,15 @@ export function useDesktopHostedComposerHandoff(options: Options) {
 
   return {
     revision,
+    canFinishSubmission: (sessionId: string, draftId: string): boolean => {
+      if (!isCurrent()) return false;
+      const capture = owner.sessions.get(sessionId);
+      if (!capture?.original || capture.draft.id !== draftId || capture.phase !== "submitting") return false;
+      const saved = latest.current.sessions?.find((item) => item.id === sessionId);
+      return Boolean(saved && sameTask(capture, saved) &&
+        (saved.activeRunId ?? saved.latestRunId) === capture.runId &&
+        (!capture.session?.threadId || capture.session.threadId === saved.threadId));
+    },
     submitWelcome: (draft: HostedNativeDraft, selection: BYOKResolution, workspaceId: string): Promise<boolean> => {
       requireCurrent();
       const existing = owner.welcome;

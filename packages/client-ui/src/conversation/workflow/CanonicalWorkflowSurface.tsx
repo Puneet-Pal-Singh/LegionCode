@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   groupToolActivity,
   type TurnWorkflowProjection,
 } from "@legioncode/sdk";
+import { useDevicePreference } from "../../settings/devicePreferences.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
@@ -14,19 +15,24 @@ import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
 interface CanonicalWorkflowSurfaceProps {
   projection: TurnWorkflowProjection;
+  activityStart?: number;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
-export function CanonicalWorkflowSurface({
+export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   projection,
+  activityStart = 0,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
-  const [expanded, setExpanded] = useState(false);
+  const expandWorkflow = useDevicePreference("expandWorkflow");
+  const [override, setOverride] = useState<boolean>();
+  const expanded = override ?? expandWorkflow;
   const now = useWorkflowClock(Boolean(terminal));
+  const showActivity = !terminal || expanded;
   const segments = useMemo(
-    () => groupToolActivity(projection.items, projection.turnDiff),
-    [projection.items, projection.turnDiff],
+    () => showActivity ? groupToolActivity(projection.items, projection.turnDiff, activityStart) : [],
+    [showActivity, projection.items, projection.turnDiff, activityStart],
   );
   const duration = formatTurnDuration(
     projection.startedAt,
@@ -48,9 +54,9 @@ export function CanonicalWorkflowSurface({
         phase={projection.phase}
         title={title}
         collapsible={Boolean(terminal)}
-        onToggle={() => setExpanded((current) => !current)}
+        onToggle={() => setOverride(!expanded)}
       />
-      {!terminal || expanded ? (
+      {showActivity ? (
         <WorkflowDisclosure
           projection={projection}
           segments={segments}
@@ -60,4 +66,4 @@ export function CanonicalWorkflowSurface({
       ) : null}
     </section>
   );
-}
+});

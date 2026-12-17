@@ -51,10 +51,17 @@ export function acceptLifecycleReplayPage(
 ): ReplayLifecycleEventsResponse {
   if (page.recovery) state.acceptRecovery(page.recovery);
   const previousSequence = state.lastSequence;
-  const events = page.events.filter((event) => state.accept(event));
+  // The usual page is contiguous. Allocate a replacement only when a
+  // reconnect actually overlaps events we already accepted.
+  let filtered: LifecycleEvent[] | undefined;
+  for (let index = 0; index < page.events.length; index++) {
+    const event = page.events[index]!;
+    if (state.accept(event)) filtered?.push(event);
+    else filtered ??= page.events.slice(0, index);
+  }
   const lastSequence = state.lastSequence;
   if (page.events.length === 0 && page.nextSequence === null) {
-    return { events, nextSequence: null, ...(page.recovery ? { recovery: page.recovery } : {}) };
+    return page;
   }
   if (
     page.events.length === 0 ||
@@ -71,7 +78,7 @@ export function acceptLifecycleReplayPage(
       page.nextSequence,
     );
   }
-  return { events, nextSequence: page.nextSequence, ...(page.recovery ? { recovery: page.recovery } : {}) };
+  return filtered ? { ...page, events: filtered } : page;
 }
 
 class DefaultLifecycleOrderingState implements LifecycleOrderingState {
