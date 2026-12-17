@@ -1,4 +1,14 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import {
+  useState,
+  useRef,
+  useEffect,
+  useCallback,
+  useMemo,
+  useImperativeHandle,
+  type Ref,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { DEFAULT_RUN_MODE, type RunMode } from "@repo/shared-types";
 import { motion } from "framer-motion";
 import {
@@ -18,6 +28,8 @@ import { useProviderStore } from "../../hooks/useProviderStore.js";
 import { useRunContext } from "../../hooks/useRunContext.js";
 import { findCredentialByProviderId } from "../../lib/provider-helpers.js";
 import { useWorkspaceState } from "../layout/workspace/useWorkspaceState";
+import { SidebarHeader } from "../layout/workspace/SidebarHeader";
+import { useWorkspaceViewport } from "../../hooks/useWorkspaceViewport";
 import { SidebarContent } from "../layout/workspace/SidebarContent";
 import { useGitHubTree } from "../layout/workspace/useGitHubTree";
 import { useFileLoader } from "../layout/workspace/useFileLoader";
@@ -50,12 +62,16 @@ import { ProviderRequiredInline } from "../onboarding/ProviderRequiredInline";
 import { MarkdownMessageContent } from "../chat/chat-message/MessageContent.js";
 import { resolveComposerKeyboardAction } from "../chat/conversation/composer-keyboard.js";
 
-import type { AgentSetupDraft } from "./setupDraft";
+import type { AgentSetupDraft, AgentSetupDraftReader } from "./setupDraft";
 
 interface AgentSetupProps {
   initialDraft?: AgentSetupDraft;
+  draftRef?: Ref<AgentSetupDraftReader>;
   sessionId: string;
   isRightSidebarOpen?: boolean;
+  rightSidebarWidth: number;
+  setRightSidebarWidth: Dispatch<SetStateAction<number>>;
+  onCloseRightSidebar: () => void;
   mode?: RunMode;
   onModeChange?: (mode: RunMode) => void;
   requiresRepository?: boolean;
@@ -76,7 +92,11 @@ interface AgentSetupProps {
 export function AgentSetup({
   sessionId,
   initialDraft,
+  draftRef,
   isRightSidebarOpen = false,
+  rightSidebarWidth: sidebarWidth,
+  setRightSidebarWidth: setSidebarWidth,
+  onCloseRightSidebar,
   mode = DEFAULT_RUN_MODE,
   onModeChange,
   requiresRepository = false,
@@ -94,10 +114,16 @@ export function AgentSetup({
   const imageDraft = useChatImageAttachmentDraft(
     initialDraft?.imageAttachments,
   );
-  const currentDraft = (): AgentSetupDraft => ({
-    task,
-    imageAttachments: imageDraft.attachments,
-  });
+  const currentDraft = useCallback(
+    (): AgentSetupDraft => ({
+      task,
+      imageAttachments: imageDraft.attachments,
+    }),
+    [task, imageDraft.attachments],
+  );
+  useImperativeHandle(draftRef, () => ({ getDraft: currentDraft }), [
+    currentDraft,
+  ]);
   const { productMode, setProductMode } = useSessionProductMode(sessionId);
   const [isInputFocused, setIsInputFocused] = useState(false);
   const [cursorPosition, setCursorPosition] = useState(0);
@@ -179,8 +205,11 @@ export function AgentSetup({
   const {
     activeTab,
     setActiveTab,
-    sidebarWidth,
-    setSidebarWidth,
+    contentTabs,
+    activeContentTabId,
+    selectContentTab,
+    closeContentTab,
+    openFilesTab,
     isResizing,
     setIsResizing,
     selectedFile,
@@ -193,6 +222,12 @@ export function AgentSetup({
     contentError,
     setContentError,
   } = useWorkspaceState();
+  const { isCompact, isMobile } = useWorkspaceViewport();
+  const renderedSidebarWidth = isMobile
+    ? "100vw"
+    : isCompact
+      ? "min(560px, 86vw)"
+      : sidebarWidth;
   const {
     repoTree,
     isLoadingTree,
@@ -470,19 +505,14 @@ export function AgentSetup({
   };
 
   const repoName = repo?.name || "Select project";
-  const renderSetupComposer = (placement: "hero" | "docked") => (
+  const renderSetupComposer = () => (
     <motion.div
-      className={
-        placement === "hero" ? "w-full max-w-4xl" : "max-w-4xl mx-auto"
-      }
+      className="w-full max-w-4xl"
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: 0.4, duration: 0.4 }}
     >
-      <form
-        onSubmit={handleSubmit}
-        className={placement === "hero" ? "relative" : "relative px-4 pb-3"}
-      >
+      <form onSubmit={handleSubmit} className="relative">
         {shouldShowFilePicker ? (
           <div className="absolute inset-x-0 bottom-full z-30 mb-2 overflow-hidden rounded-[1.05rem] border border-zinc-800 bg-[#171717] shadow-[0_8px_24px_rgba(0,0,0,0.22)]">
             <div
@@ -860,40 +890,73 @@ export function AgentSetup({
 
               {/* Title */}
               <h1 className="text-2xl font-medium text-white tracking-tight">
-                {hasRepositoryContext ? "Let's build" : "What should we build?"}
+                Let's build
               </h1>
 
-              <p className="mt-2 text-sm text-zinc-400">
-                {hasRepositoryContext
-                  ? `Work in ${repoName}`
-                  : "Start a conversation, or choose a project to work with code."}
-              </p>
+              <ProjectChooser
+                currentProject={repo?.full_name}
+                projects={projects}
+                onSelect={(project) =>
+                  onProjectSelect?.(project, currentDraft())
+                }
+                onNewProject={() => onRepoClick?.(currentDraft())}
+                onNoProject={() => onNoProject?.(currentDraft())}
+              >
+                <motion.button
+                  type="button"
+                  aria-label={`Choose project, current project ${repoName}`}
+                  className="group mt-0.5 flex items-center gap-1.5 text-2xl font-medium text-zinc-500 transition-colors hover:text-zinc-400"
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.98 }}
+                >
+                  <span>{repoName}</span>
+                  <ChevronDown
+                    size={18}
+                    className="text-zinc-600 group-hover:text-zinc-500"
+                  />
+                </motion.button>
+              </ProjectChooser>
             </motion.div>
-
-            {hasRepositoryContext ? (
-              <div className="mb-6 w-full max-w-4xl">
-                {renderSetupComposer("hero")}
-              </div>
-            ) : null}
+            <div className="mb-6 w-full max-w-4xl">{renderSetupComposer()}</div>
           </div>
-          {!hasRepositoryContext ? (
-            <div className="px-3 pb-4 sm:px-6 sm:pb-6">
-              {renderSetupComposer("docked")}
-            </div>
-          ) : null}
         </main>
 
+        {isRightSidebarOpen ? (
+          <SidebarHeader
+            sidebarWidth={renderedSidebarWidth}
+            isViewingContent={isViewingContent}
+            contentTabs={contentTabs}
+            activeContentTabId={activeContentTabId}
+            onSelectReview={() => {
+              setIsViewingContent(false);
+              setActiveTab("review");
+            }}
+            onSelectContent={(id) => {
+              selectContentTab(id);
+              setActiveTab("review");
+            }}
+            onCloseReview={onCloseRightSidebar}
+            onCloseContent={closeContentTab}
+            onOpenFiles={() => {
+              openFilesTab();
+              setActiveTab("files");
+            }}
+            onOpenChanges={toggleChangesPanel}
+            onExpand={() => setIsGitReviewOpen(true)}
+            onCloseSidebar={onCloseRightSidebar}
+          />
+        ) : null}
         <motion.aside
           initial={false}
           animate={{
-            width: isRightSidebarOpen ? sidebarWidth : 0,
+            width: isRightSidebarOpen ? renderedSidebarWidth : 0,
           }}
           transition={
             isResizing
               ? { duration: 0 }
               : { duration: 0.15, ease: [0.23, 1, 0.32, 1] }
           }
-          className={`border-l border-zinc-800 bg-black flex flex-col overflow-hidden shrink-0 relative ${
+          className={`border-l border-zinc-800 bg-black flex flex-col overflow-hidden shrink-0 relative max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-50 ${
             !isRightSidebarOpen ? "border-transparent" : ""
           }`}
         >
@@ -904,15 +967,15 @@ export function AgentSetup({
               onResizeEnd={() => setIsResizing(false)}
               onResize={(delta) =>
                 setSidebarWidth((prev) =>
-                  Math.max(280, Math.min(600, prev + delta)),
+                  Math.max(320, Math.min(720, prev + delta)),
                 )
               }
             />
           )}
 
           <div
-            className="flex-1 flex flex-col min-w-[280px]"
-            style={{ width: sidebarWidth }}
+            className="flex-1 flex flex-col min-w-0"
+            style={{ width: renderedSidebarWidth }}
           >
             <SidebarContent
               isViewingContent={isViewingContent}
