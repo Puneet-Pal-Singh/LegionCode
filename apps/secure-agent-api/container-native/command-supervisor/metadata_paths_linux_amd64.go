@@ -125,6 +125,19 @@ func verifyMetadataGraph(value metadataProtection, files []*os.File, root *os.Fi
 	if syscall.Fstat(int(entry.Fd()), &entryInfo) != nil || syscall.Fstat(int(directory.Fd()), &dirInfo) != nil || syscall.Fstat(int(common.Fd()), &commonInfo) != nil || dirInfo.Mode&syscall.S_IFMT != syscall.S_IFDIR || commonInfo.Mode&syscall.S_IFMT != syscall.S_IFDIR {
 		return errors.New("metadata_graph_unavailable")
 	}
+	// Bind the metadata entry to the held checkout, even if its absolute path
+	// was resolved while a different directory occupied the workspace path.
+	entryFD, err := syscall.Openat(int(root.Fd()), ".git", 0x200000 /* O_PATH */ |syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return errors.New("metadata_workspace_entry_unavailable")
+	}
+	var rootEntryInfo syscall.Stat_t
+	statErr := syscall.Fstat(entryFD, &rootEntryInfo)
+	closeErr := syscall.Close(entryFD)
+	if statErr != nil || closeErr != nil || rootEntryInfo.Dev != entryInfo.Dev ||
+		rootEntryInfo.Ino != entryInfo.Ino || rootEntryInfo.Mode&syscall.S_IFMT != entryInfo.Mode&syscall.S_IFMT {
+		return errors.New("metadata_workspace_entry_changed")
+	}
 	if entryInfo.Mode&syscall.S_IFMT == syscall.S_IFDIR {
 		if paths.GitEntry != paths.GitDirectory || paths.CommonDirectory != paths.GitDirectory || paths.BacklinkPath != nil || paths.BacklinkRecordPath != nil || entryInfo.Dev != dirInfo.Dev || entryInfo.Ino != dirInfo.Ino || dirInfo.Dev != commonInfo.Dev || dirInfo.Ino != commonInfo.Ino {
 			return errors.New("unsupported_metadata_layout")
