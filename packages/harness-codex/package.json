@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./client": "./src/client.ts",
+    "./discovery": "./src/server/discovery.ts",
     "./settings": "./src/settings.ts",
     "./runtime": "./src/server/runtime.ts",
     "./server": "./src/server.ts"

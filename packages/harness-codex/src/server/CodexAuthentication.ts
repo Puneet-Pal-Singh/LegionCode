@@ -3,6 +3,16 @@ import { z } from "zod";
 import { CodexStdioTransport } from "./transport/CodexStdioTransport.js";
 import { CodexUsageReader } from "./CodexUsageReader.js";
 
+// Use the built-in OpenAI provider and its default ChatGPT backend for both
+// discovery and the authenticated session.
+export const codexSubscriptionAppServerArgs = Object.freeze([
+  "app-server",
+  "-c",
+  'model_provider="openai"',
+  "-c",
+  'openai_base_url=""',
+] as const);
+
 /** Private selected-key evidence. Compute at trusted connection setup, before
  * admission, from the vault's API-key record. Never bless a runtime-observed key.
  */
@@ -70,16 +80,7 @@ export class CodexAuthentication {
   }
 
   launchArgs(): readonly string[] {
-    // The process provider used by account/read must match the thread provider.
-    // The empty override restores Codex's built-in ChatGPT backend selection.
-    if (this.apiKey === null)
-      return [
-        "app-server",
-        "-c",
-        'model_provider="openai"',
-        "-c",
-        'openai_base_url=""',
-      ];
+    if (this.apiKey === null) return codexSubscriptionAppServerArgs;
     // 0.167 app-server deliberately disables ambient CODEX_API_KEY auth.
     // Its supported API-key login stores only in this process, never auth.json.
     // All overrides are non-secret and precede initialize/account/model startup.
