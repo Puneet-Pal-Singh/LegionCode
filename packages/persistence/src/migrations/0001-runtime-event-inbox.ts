@@ -1,3 +1,4 @@
+import { taskCheckoutOriginalReferenceMigration } from "./0054-task-checkout-original-reference.js";
 import { buildRuntimeEventInboxStatusSqlList } from "../runtime-events/types.js";
 import { identitySessionBootstrapMigration } from "./0002-identity-session-bootstrap.js";
 import { workspaceBootstrapMigration } from "./0003-workspace-bootstrap.js";
@@ -45,6 +46,7 @@ import { hookObserverEventsMigration } from "./0048-hook-observer-events.js";
 import { antigravityHarnessMigration } from "./0047-antigravity-harness.js";
 import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
 import { sessionActivityReviewMigration } from "./0053-session-activity-review.js";
+import { hostedReviewedPublicationsMigration } from "./0055-hosted-reviewed-publications.js";
 import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
 import type { SqlMigration } from "./types.js";
 import { projectlessSessionRepositoryMigration } from "./0034-projectless-session-repository.js";
@@ -140,4 +142,6 @@ export const persistenceMigrations = [
   accountDeletionMigration,
   harnessRecoveryReceiptsMigration,
   sessionActivityReviewMigration,
+  taskCheckoutOriginalReferenceMigration,
+  hostedReviewedPublicationsMigration,
 ] as const;
