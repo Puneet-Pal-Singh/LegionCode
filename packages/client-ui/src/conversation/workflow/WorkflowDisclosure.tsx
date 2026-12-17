@@ -1,20 +1,19 @@
 import type {
   ToolActivitySegment,
-  TurnWorkflowProjection,
 } from "@legioncode/sdk";
 import { WorkflowTimeline } from "./WorkflowTimeline.js";
 import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
 interface WorkflowDisclosureProps {
-  projection: TurnWorkflowProjection;
+  showThinkingState: boolean;
   segments: readonly ToolActivitySegment[];
   turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
 export function WorkflowDisclosure({
-  projection,
+  showThinkingState,
   segments,
   turnDiff,
   onArtifactOpen,
@@ -25,7 +24,7 @@ export function WorkflowDisclosure({
         segments={segments}
         turnDiff={turnDiff}
         onArtifactOpen={onArtifactOpen}
-        showThinkingState={!projection.terminal && !projection.assistantText.trim()}
+        showThinkingState={showThinkingState}
       />
     </div>
   );

@@ -42,7 +42,6 @@ import { WorkflowTimeline } from "../workflow/WorkflowTimeline.js";
 import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
 import { groupToolActivity, lifecyclePhaseLabel } from "@legioncode/sdk";
 import { CanonicalWorkflowSurface } from "../workflow/CanonicalWorkflowSurface.js";
-import { useWorkflowClock, formatTurnDuration } from "../workflow/workflowPresentation.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
 import {
   resolveChangedFilesSummary,
@@ -64,7 +63,6 @@ export interface ChatInterfaceViewProps {
     clientRequestId: string;
     prompt: string;
     images?: readonly { dataUrl: string; mediaType: string; name: string }[];
-    submittedAt: string;
     stream: LifecycleProjection | null;
   };
   showProjectChip?: boolean;
@@ -298,7 +296,7 @@ function Transcript(props: ChatInterfaceViewProps) {
       })}
       {props.outgoingMessage ? (
         <OutgoingMessage key={props.outgoingMessage.clientRequestId} message={props.outgoingMessage} host={props} />
-      ) : props.pendingWorkflow ? <PendingWorkflowSurface /> : null}
+      ) : props.pendingWorkflow ? <div className="sr-only"><PendingWorkflowSurface /></div> : null}
     </>
   );
 }
@@ -307,8 +305,7 @@ function OutgoingMessage({ message, host }: {
   message: NonNullable<ChatInterfaceViewProps["outgoingMessage"]>;
   host: ChatInterfaceViewProps;
 }) {
-  const { prompt, images, submittedAt, stream } = message;
-  const now = useWorkflowClock(Boolean(stream));
+  const { prompt, images, stream } = message;
   return <>
     <div className="ml-auto flex w-fit max-w-[92%] flex-col items-end gap-2 sm:max-w-[62%]">
       {images?.length ? <ChatImageGallery className="justify-end" images={images.map((image, index) => ({
@@ -318,11 +315,7 @@ function OutgoingMessage({ message, host }: {
     </div>
     {stream ? (
       <TurnWorkflowEntry props={host} entry={{ kind: "workflow", key: stream.turnId, turnId: stream.turnId, projection: stream }} />
-    ) : (
-      <div role="status" className="border-b border-zinc-800/90 py-2 text-[length:var(--lc-text-body)] text-zinc-400">
-        Working for {formatTurnDuration(submittedAt, null, now)}
-      </div>
-    )}
+    ) : null}
   </>;
 }
 

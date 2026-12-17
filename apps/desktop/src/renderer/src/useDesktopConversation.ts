@@ -57,7 +57,7 @@ export function useDesktopConversation(
   const [delivering, setDelivering] = useState(false);
   // Presentation only. Never add an unconfirmed prompt to saved history,
   // command inputs, or agent handoffs.
-  const [outgoing, setOutgoing] = useState<(Pick<LocalTurnStartParams, "clientRequestId" | "prompt" | "images"> & { submittedAt: string }) | null>(null);
+  const [outgoing, setOutgoing] = useState<Pick<LocalTurnStartParams, "clientRequestId" | "prompt" | "images"> | null>(null);
   const [interrupting, setInterrupting] = useState(false);
   const stopCommand = useRef<Promise<void> | null>(null);
   const scope = useRef<AbortController | null>(null);
@@ -350,7 +350,7 @@ export function useDesktopConversation(
     if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
     pendingRequest.current = request;
     commandPending.current = true;
-    setOutgoing({ submittedAt: new Date().toISOString(), clientRequestId: request.clientRequestId, prompt: request.prompt, images: request.images });
+    setOutgoing({ clientRequestId: request.clientRequestId, prompt: request.prompt, images: request.images });
     setDelivering(true);
     setError(null);
     const notify = admissionConfirmed.current;
