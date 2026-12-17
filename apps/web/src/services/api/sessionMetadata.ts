@@ -12,7 +12,7 @@ function client() {
 }
 
 export async function hydrateSessionsFromServer(): Promise<Record<string, AgentSession>> {
-  const sessions = await client().listSessions();
+  const sessions = await client().listSessions({ includeActivity: true });
   return Object.fromEntries(sessions.map(mapServerSession)
     .filter((session): session is AgentSession => session !== null)
     .map((session) => [session.id, session]));
@@ -48,6 +48,14 @@ export async function deleteArchivedSession(sessionId: string): Promise<void> {
 export async function hydrateArchivedSessionsFromServer(): Promise<AgentSession[]> {
   return (await client().listArchivedSessions()).map(mapServerSession)
     .filter((session): session is AgentSession => session !== null);
+}
+
+export async function setSessionActivityReview(
+  sessionId: string,
+  terminalTurnId: string,
+  settled: boolean,
+) {
+  return await client().setSessionActivityReview(sessionId, terminalTurnId, settled);
 }
 
 export async function acknowledgeSessionReadReceipt(
@@ -127,6 +135,9 @@ function mapServerThreadMetadata(
   | "titleVersion"
   | "titleStatus"
   | "lastTerminalTurnId"
+  | "lastTerminalTurn"
+  | "waitingForInputTurnId"
+  | "activityReview"
   | "lastAcknowledgedTerminalTurnId"
 > {
   return {
@@ -137,6 +148,9 @@ function mapServerThreadMetadata(
       ? { titleStatus: session.titleStatus }
       : {}),
     lastTerminalTurnId: session.lastTerminalTurnId ?? null,
+    ...(session.lastTerminalTurn !== undefined ? { lastTerminalTurn: session.lastTerminalTurn } : {}),
+    ...(session.waitingForInputTurnId !== undefined ? { waitingForInputTurnId: session.waitingForInputTurnId } : {}),
+    ...(session.activityReview !== undefined ? { activityReview: session.activityReview } : {}),
     lastAcknowledgedTerminalTurnId:
       session.lastAcknowledgedTerminalTurnId ?? null,
   };
