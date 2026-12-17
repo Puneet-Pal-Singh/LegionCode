@@ -28,9 +28,11 @@ Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your 
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
-Use the location menu below the Desktop composer to switch between your computer and **Cloud**. Switching views keeps local chats and keys on your device. To see the same Cloud chats on Desktop and Web, sign in to the same account and select **Cloud** on Desktop. Open the same Cloud workspace on both clients to share provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
+Desktop shows local and Cloud chats together in Projects. It groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
-In LegionCode Native, **Ask for approval** prompts before file edits and commands. **Approve for me** allows project edits and asks before commands. **Full access** allows both automatically, including commands that may access files outside the project on your Mac. All three let the agent read project files and inspect Git status and diffs without prompting. Dedicated web search and MCP calls still ask. Plan mode remains read-only.
+To reuse a device key, open the Cloud project on Desktop, choose **Use in Cloud** in the composer or **Providers**, and confirm the workspace. This saves an encrypted copy for Cloud agents and keeps the original on your device. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
+
+In LegionCode Native, **Ask for approval** prompts before file edits and commands. **Approve for me** allows project edits and asks before commands. **Full access** allows both automatically, including commands that may access files outside the project on your Mac. All three let the agent read project files and inspect Git status and diffs without prompting. For supported local actions, open the menu beside **Allow once** to allow matching requests in this chat. Dedicated web search and MCP calls still ask. Plan mode remains read-only.
 
 A failed read or invalid tool input appears in the workflow and the model can continue with another action. When the agent asks for a decision, choose an option, type a reply, or skip an optional question. Answering a question never grants tool permissions.
 
