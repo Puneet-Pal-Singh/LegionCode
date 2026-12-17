@@ -27,6 +27,7 @@ export const providerCredentialKey = (
 export interface ProviderSettingsPort {
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
+  credentialScopeKey?: string;
   credentialStorage?: "device" | "cloud";
   catalog: ProviderRegistryEntry[];
   credentials: ProviderSettingsCredential[];

@@ -24,7 +24,7 @@ export function AgentProviderKey({ provider, ids, save, done, cancel }: {
     </div>
   );
   return <div className="lc-agent-key-form">
-    <ConnectProviderChooser inlineAgent presentation="plain" showTitle={false} catalog={catalog}
+    <ConnectProviderChooser key={provider.credentialScopeKey} inlineAgent presentation="plain" showTitle={false} catalog={catalog}
       initialSelectedProviderId={catalog.length === 1 ? catalog[0]?.providerId : undefined}
       credentialStorage={provider.credentialStorage} isConnecting={pending} error={error}
       onBackToProviders={cancel} onErrorClear={() => setError(undefined)}
