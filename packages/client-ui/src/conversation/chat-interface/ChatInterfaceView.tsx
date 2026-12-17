@@ -42,6 +42,7 @@ import { WorkflowTimeline } from "../workflow/WorkflowTimeline.js";
 import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
 import { groupToolActivity, lifecyclePhaseLabel } from "@legioncode/sdk";
 import { CanonicalWorkflowSurface } from "../workflow/CanonicalWorkflowSurface.js";
+import { useWorkflowClock, formatTurnDuration } from "../workflow/workflowPresentation.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
 import {
   resolveChangedFilesSummary,
@@ -63,7 +64,8 @@ export interface ChatInterfaceViewProps {
     clientRequestId: string;
     prompt: string;
     images?: readonly { dataUrl: string; mediaType: string; name: string }[];
-    pending: boolean;
+    submittedAt: string;
+    stream: LifecycleProjection | null;
   };
   showProjectChip?: boolean;
   projectName?: string;
@@ -294,22 +296,34 @@ function Transcript(props: ChatInterfaceViewProps) {
           </Fragment>
         );
       })}
-      {props.outgoingMessage && <OutgoingMessage key={props.outgoingMessage.clientRequestId} {...props.outgoingMessage} />}
-      {props.pendingWorkflow ? <PendingWorkflowSurface /> : null}
+      {props.outgoingMessage ? (
+        <OutgoingMessage key={props.outgoingMessage.clientRequestId} message={props.outgoingMessage} host={props} />
+      ) : props.pendingWorkflow ? <PendingWorkflowSurface /> : null}
     </>
   );
 }
 
-function OutgoingMessage({ prompt, images, pending }: NonNullable<ChatInterfaceViewProps["outgoingMessage"]>) {
-  return (
+function OutgoingMessage({ message, host }: {
+  message: NonNullable<ChatInterfaceViewProps["outgoingMessage"]>;
+  host: ChatInterfaceViewProps;
+}) {
+  const { prompt, images, submittedAt, stream } = message;
+  const now = useWorkflowClock(Boolean(stream));
+  return <>
     <div className="ml-auto flex w-fit max-w-[92%] flex-col items-end gap-2 sm:max-w-[62%]">
       {images?.length ? <ChatImageGallery className="justify-end" images={images.map((image, index) => ({
         id: String(index), name: image.name, mediaType: image.mediaType, src: image.dataUrl,
       }))} /> : null}
       <MessageContent content={prompt} isUser />
-      <span role="status" className="text-xs text-zinc-400">{pending ? "Sending…" : "Sent"}</span>
     </div>
-  );
+    {stream ? (
+      <TurnWorkflowEntry props={host} entry={{ kind: "workflow", key: stream.turnId, turnId: stream.turnId, projection: stream }} />
+    ) : (
+      <div role="status" className="border-b border-zinc-800/90 py-2 text-[length:var(--lc-text-body)] text-zinc-400">
+        Working for {formatTurnDuration(submittedAt, null, now)}
+      </div>
+    )}
+  </>;
 }
 
 function resolveUserMessageEdit(

@@ -57,7 +57,7 @@ export function useDesktopConversation(
   const [delivering, setDelivering] = useState(false);
   // Presentation only. Never add an unconfirmed prompt to saved history,
   // command inputs, or agent handoffs.
-  const [outgoing, setOutgoing] = useState<Pick<LocalTurnStartParams, "clientRequestId" | "prompt" | "images"> | null>(null);
+  const [outgoing, setOutgoing] = useState<(Pick<LocalTurnStartParams, "clientRequestId" | "prompt" | "images"> & { submittedAt: string }) | null>(null);
   const [interrupting, setInterrupting] = useState(false);
   const stopCommand = useRef<Promise<void> | null>(null);
   const scope = useRef<AbortController | null>(null);
@@ -76,6 +76,7 @@ export function useDesktopConversation(
     workspaceId: Thread["workspaceId"];
     threadId: Thread["id"];
     turnId: TurnAdmission["turn"]["id"];
+    runAttemptId: TurnAdmission["runAttemptId"];
   } | null>(null);
   // Each handler belongs to the read/admission snapshot that rendered it. An
   // accepted command invalidates that snapshot synchronously, before React can
@@ -189,8 +190,7 @@ export function useDesktopConversation(
 
   const latest = enabled && scopeMatches ? admissions.at(-1) ?? null : null;
   const followsLatest = Boolean(enabled && scopeMatches && latestPage && nextCursor === null && !body.window?.hasLater);
-  // Follow the confirmed turn while the saved page reloads. Render its events
-  // only when the page independently confirms the same latest turn.
+  // Keep history and controls tied to the independently confirmed latest page.
   const savedLatest = followsLatest && !admittedTurnId && latest && thread.lastTerminalTurnId === latest.turn.id
     ? replayedProjections[latest.turn.id] : null;
   const settled = savedLatest?.terminal && !savedLatest.recovery && !savedLatest.pendingApproval &&
@@ -350,7 +350,7 @@ export function useDesktopConversation(
     if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
     pendingRequest.current = request;
     commandPending.current = true;
-    setOutgoing({ clientRequestId: request.clientRequestId, prompt: request.prompt, images: request.images });
+    setOutgoing({ submittedAt: new Date().toISOString(), clientRequestId: request.clientRequestId, prompt: request.prompt, images: request.images });
     setDelivering(true);
     setError(null);
     const notify = admissionConfirmed.current;
@@ -372,7 +372,7 @@ export function useDesktopConversation(
       if (controller.signal.aborted || scope.current !== controller) return true;
       admittedDelivery.current = {
         client, workspaceId: thread.workspaceId, threadId: thread.id,
-        turnId: admission.turn.id,
+        turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
       };
       recordTurn(admission.turn.id);
       setAdmittedTurnId(admission.turn.id);
@@ -520,6 +520,14 @@ export function useDesktopConversation(
   }
 
   const scopeReadable = enabled && scopeMatches;
+  // Replay and history load concurrently. A matching admission already
+  // authorizes display of its stream, never commands against the prior page.
+  const stream = active.projection;
+  const outgoingStream = admittedTurnId && followsLatest && active.isReplayReady &&
+    renderedAdmission?.client === client && renderedAdmission.workspaceId === thread.workspaceId &&
+    renderedAdmission.threadId === thread.id && renderedAdmission.turnId === admittedTurnId &&
+    stream?.turnId === admittedTurnId && stream.runtimeAttempt?.threadId === thread.id &&
+    stream.runtimeAttempt.runAttemptId === renderedAdmission.runAttemptId ? stream : null;
   const historyLoading = enabled && (loading || !scopeMatches);
   const submissionUnavailableReason = !scopeReadable || historyLoading
     ? "Loading saved conversation before sending."
@@ -554,7 +562,8 @@ export function useDesktopConversation(
     activeProjection: scopeReadable ? activeProjection : null,
     awaitingActiveReplay: scopeReadable && awaitingActiveReplay && active.continuationStatus !== "stopped",
     deliveryPending: scopeReadable && delivering,
-    outgoing: scopeReadable && (delivering || admittedTurnId) ? outgoing : null,
+    outgoing: scopeReadable && outgoing && (delivering || admittedTurnId)
+      ? { ...outgoing, stream: outgoingStream } : null,
     executionActive: scopeReadable && executionActive,
     submissionUnavailableReason,
     nextPage: enabled && historyReady && !loading && (body.window?.hasLater || nextCursor) ? () => {
