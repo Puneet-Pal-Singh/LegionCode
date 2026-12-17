@@ -157,10 +157,12 @@ export class PostgresHarnessObservationRepository {
           WHERE turn_id=$1 ORDER BY sequence DESC LIMIT 1`,
         [selection.turnId],
       );
-      const canonicalSequence = Number(tail.rows[0]?.sequence);
+      const lastEvent = tail.rows[0];
+      if (!lastEvent) invalid("corrupt", "Missing canonical observation history");
+      const canonicalSequence = Number(lastEvent.sequence);
       if (!Number.isSafeInteger(canonicalSequence) || canonicalSequence < start.sequence)
         invalid("corrupt", "Canonical observation history is incomplete");
-      if (["turn.completed", "turn.failed", "turn.interrupted"].includes(tail.rows[0].event_type))
+      if (["turn.completed", "turn.failed", "turn.interrupted"].includes(lastEvent.event_type))
         invalid("stale_origin", "Original lifecycle is already terminal");
       input.events.forEach((event, index) => {
         this.assertProducer(selection, event);
@@ -322,9 +324,10 @@ export class PostgresHarnessObservationRepository {
           WHERE event_id=$1 AND turn_id=$2 AND event_type='turn.started'`,
         [owner.startEventId, selection.turnId],
       );
-      if (starts.rows.length !== 1)
+      const originalStart = starts.rows[0];
+      if (starts.rows.length !== 1 || !originalStart)
         invalid("stale_origin", "Original runtime start is unavailable");
-      const start = LifecycleEventSchema.parse(json(starts.rows[0].event_json));
+      const start = LifecycleEventSchema.parse(json(originalStart.event_json));
       if (start.type !== "turn.started" || start.eventId !== owner.startEventId)
         invalid("corrupt", "Canonical start index is invalid");
       this.assertProducer(selection, start);

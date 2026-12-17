@@ -1,8 +1,24 @@
+import { agentDiscovery, MCP_DISCOVERY } from "../shared/mcpDiscovery";
+import { MCP_CONTENT, contentRequest, contentReply, MCP_PICKER, pickerRequest, pickerReply } from "../shared/mcp-content";
+import { WEB_MCP_LIST, webPages } from "../shared/web-mcp";
+import { MCP_CHANNEL, command as mcpCommand, reply as mcpReply } from "../shared/mcp";
+import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "../shared/local-provider-profile";
+import { ENTIRE_CHANNEL, EntireCommandSchema, EntireStatusSchema } from "../shared/entire-connector";
+import { BrowserElementSchema } from "../shared/browser-annotation";
+import { BROWSER_COMMAND_CHANNEL, BROWSER_EVENT_CHANNEL, BrowserCommandSchema, BrowserEventSchema, BrowserScreenshotSchema } from "../shared/desktop-browser";
+import { TERMINAL_COMMAND_CHANNEL, TERMINAL_EVENT_CHANNEL, TerminalCommandSchema, TerminalEventSchema } from "../shared/desktop-terminal";
 import { contextBridge, ipcRenderer } from "electron";
+import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema, HostedAccountSnapshotSchema } from "../shared/hosted-account";
+import {
+  CANCEL_HOSTED_DRAFT, CancelHostedDraftSchema, HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, HostedRequestSchema,
+  HostedRequestResultSchema, HostedResponseEventSchema, parseHostedEnvelope, sameHostedScope,
+  type HostedResponseMetadata,
+} from "../shared/hosted-request";
 import { z } from "zod";
 
 import {
   AppServerRequestSchema,
+  assertLocalAppServerRequestBudget,
   AppServerResponseSchema,
 } from "@legioncode/app-server/protocol";
 import {
@@ -11,16 +27,30 @@ import {
 import {
   APP_SERVER_REQUEST_CHANNEL,
   BUILD_INFO_CHANNEL,
+  HOSTED_HOOKS_CHANNEL,
+  LOCAL_HOOKS_CHANNEL,
   ENVIRONMENT_SNAPSHOT_CHANNEL,
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
+  AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent,
+  INSTALLED_HARNESSES_CHANNEL,
+  InstalledDesktopHarnessSchema,
+  LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
+  DesktopLocalCodexConnectionRequestSchema,
+  DesktopLocalCodexConnectionResultSchema,
+  CODEX_RUNTIME_PREPARE_CHANNEL,
+  DesktopCodexRuntimePreparationSchema,
+  WORKSPACE_OPEN_FILE_CHANNEL,
+  DesktopOpenWorkspaceFileSchema,
+  WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
   DesktopCredentialResultSchema,
   type DesktopApi,
   type DesktopBuildInfo,
 } from "../shared/desktop-api";
+import { DesktopLocalPublicationCommandSchema, DesktopLocalPublicationReplySchema } from "../shared/local-publication";
 
 const WorkspaceSelectionSchema = z
   .object({
@@ -38,12 +68,89 @@ const BuildInfoSchema = z
       "arm", "arm64", "ia32", "loong64", "mips", "mipsel", "ppc64", "riscv64", "s390x", "x64",
     ]),
     packaged: z.boolean(),
+    machineName: z.string().min(1).max(255),
   })
   .strict();
 
 const desktopApi: DesktopApi = {
+  localHooks: command => ipcRenderer.invoke(LOCAL_HOOKS_CHANNEL, command),
+  hostedHooks: command => ipcRenderer.invoke(HOSTED_HOOKS_CHANNEL, command),
+  entire: async command => EntireStatusSchema.parse(
+    await ipcRenderer.invoke(ENTIRE_CHANNEL, EntireCommandSchema.parse(command)),
+  ),
+  openWorkspaceFile: async (command) => {
+    await ipcRenderer.invoke(WORKSPACE_OPEN_FILE_CHANNEL, DesktopOpenWorkspaceFileSchema.parse(command));
+  },
+  browser: async (command) => { await ipcRenderer.invoke(BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse(command)); },
+  captureBrowser: async (id) => BrowserScreenshotSchema.parse(await ipcRenderer.invoke(
+    BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "capture", id }),
+  )),
+  inspectBrowserElement: async (id, url, point) => BrowserElementSchema.nullable().parse(await ipcRenderer.invoke(
+    BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "inspect-element", id, point, url }),
+  )),
+  saveBrowserScreenshot: async (id, png) => z.boolean().parse(await ipcRenderer.invoke(
+    BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "save-screenshot", id, png }),
+  )),
+  onBrowserEvent: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      const result = BrowserEventSchema.safeParse(value);
+      if (result.success) listener(result.data);
+    };
+    ipcRenderer.on(BROWSER_EVENT_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(BROWSER_EVENT_CHANNEL, handler);
+  },
+  terminal: async (command) => { await ipcRenderer.invoke(TERMINAL_COMMAND_CHANNEL, TerminalCommandSchema.parse(command)); },
+  onTerminalEvent: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      const result = TerminalEventSchema.safeParse(value);
+      if (result.success) listener(result.data);
+    };
+    ipcRenderer.on(TERMINAL_EVENT_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(TERMINAL_EVENT_CHANNEL, handler);
+  },
+  hostedAccount: async (command) => HostedAccountSnapshotSchema.parse(
+    await ipcRenderer.invoke(HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema.parse(command)),
+  ),
+  cancelHostedDraft: async (value) => {
+    await ipcRenderer.invoke(CANCEL_HOSTED_DRAFT, CancelHostedDraftSchema.parse(value));
+  },
+  hostedRequest: async (value, onResponse) => {
+    const input = HostedRequestSchema.parse(value);
+    parseHostedEnvelope(input.serializedEnvelope);
+    let observed = false;
+    let callbackFailed = false;
+    const observe = (metadata: HostedResponseMetadata) => {
+      if (observed) return;
+      observed = true;
+      try { onResponse?.(metadata); } catch { callbackFailed = true; }
+    };
+    const listener = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      const parsed = HostedResponseEventSchema.safeParse(value);
+      if (parsed.success && parsed.data.requestId === input.requestId && sameHostedScope(parsed.data.scope, input.scope)) {
+        observe(parsed.data.metadata);
+      }
+    };
+    ipcRenderer.on(HOSTED_RESPONSE_CHANNEL, listener);
+    try {
+      // Await the original invocation even if a response observer throws.
+      const result = HostedRequestResultSchema.parse(await ipcRenderer.invoke(HOSTED_REQUEST_CHANNEL, input));
+      if (result.requestId !== input.requestId || !sameHostedScope(result.scope, input.scope)) {
+        throw new Error("Hosted response scope changed");
+      }
+      if (result.metadata) observe(result.metadata);
+      if (callbackFailed) throw new Error("Hosted response observer failed");
+      return result;
+    } finally {
+      ipcRenderer.removeListener(HOSTED_RESPONSE_CHANNEL, listener);
+    }
+  },
   request: async (envelope) => {
+    const publication = DesktopLocalPublicationCommandSchema.safeParse(envelope);
+    if (publication.success) return DesktopLocalPublicationReplySchema.parse(
+      await ipcRenderer.invoke(APP_SERVER_REQUEST_CHANNEL, publication.data),
+    );
     const request = AppServerRequestSchema.parse(envelope);
+    assertLocalAppServerRequestBudget(request);
     const response = AppServerResponseSchema.parse(
       await ipcRenderer.invoke(APP_SERVER_REQUEST_CHANNEL, request),
     );
@@ -70,10 +177,45 @@ const desktopApi: DesktopApi = {
   restartEnvironment: async () => {
     await ipcRenderer.invoke(ENVIRONMENT_RESTART_CHANNEL);
   },
+  onOpenWorkspaceRequested: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on(WORKSPACE_OPEN_REQUESTED_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(WORKSPACE_OPEN_REQUESTED_CHANNEL, handler);
+  },
   pickWorkspace: async () => {
     const selection: unknown = await ipcRenderer.invoke(WORKSPACE_PICK_CHANNEL);
     return selection === null ? null : WorkspaceSelectionSchema.parse(selection);
   },
+  localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
+  localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL, CatalogKind.parse(kind))),
+  mcpPicker: async request => pickerReply.parse(await ipcRenderer.invoke(MCP_PICKER, pickerRequest.parse(request))),
+  mcpContent: async request => contentReply.parse(await ipcRenderer.invoke(MCP_CONTENT, contentRequest.parse(request))),
+  listWebMcp: async discover => webPages.parse(await ipcRenderer.invoke(WEB_MCP_LIST, discover === true)),
+  publicInstructions: url => ipcRenderer.invoke("desktop:public-instructions", url),
+  discoverMcp: async () => agentDiscovery.parse(await ipcRenderer.invoke(MCP_DISCOVERY)),
+  manageMcp: async command => mcpReply.parse(await ipcRenderer.invoke(MCP_CHANNEL, mcpCommand.parse(command))),
+  openAgentInstallGuide: async (kind, page) => {
+    await ipcRenderer.invoke(AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent.parse(kind), page);
+  },
+  listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
+    .max(InstalledDesktopHarnessSchema.options.length)
+    .parse(await ipcRenderer.invoke(INSTALLED_HARNESSES_CHANNEL)),
+  saveLocalCodexConnection: async (input) => {
+    const scope = DesktopLocalCodexConnectionRequestSchema.parse(input);
+    const result = DesktopLocalCodexConnectionResultSchema.parse(
+      await ipcRenderer.invoke(LOCAL_CODEX_CONNECTION_SAVE_CHANNEL, scope),
+    );
+    if (result.state === "saved" && (
+      result.instance.workspaceId !== scope.workspaceId ||
+      result.instance.environmentId !== scope.environmentId
+    )) {
+      throw new Error("Saved Codex connection belongs to a different workspace");
+    }
+    return result;
+  },
+  prepareCodexRuntime: async () => DesktopCodexRuntimePreparationSchema.parse(
+    await ipcRenderer.invoke(CODEX_RUNTIME_PREPARE_CHANNEL),
+  ),
   credential: async (command) => {
     const parsedCommand = DesktopCredentialCommandSchema.parse(command);
     const result: unknown = await ipcRenderer.invoke(CREDENTIAL_COMMAND_CHANNEL, parsedCommand);

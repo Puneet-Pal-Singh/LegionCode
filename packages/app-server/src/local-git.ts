@@ -97,7 +97,7 @@ export class LocalGitOperationError extends Error {
 export class LocalGitService {
   constructor(private readonly options: LocalGitServiceOptions) {}
 
-  async commit(input: LocalArtifactCommitCommand): Promise<GitCommitResult> {
+  async commit(input: LocalArtifactCommitCommand): Promise<GitCommitResult & { readonly parentSha: string | null }> {
     const command = CommandSchema.parse(input);
     const rawAdmission = await this.options.getAdmission(command.turnId);
     if (!rawAdmission)
@@ -290,7 +290,7 @@ export class LocalGitService {
           .unwrap()
           .parse(author);
         await requireGrant();
-        return await this.options.gitService.commit({
+        const committed = await this.options.gitService.commit({
           workspace,
           paths,
           message: command.message,
@@ -300,6 +300,7 @@ export class LocalGitService {
           expectedHeadSha,
           expectedBranchRef: `refs/heads/${status.branch.head}`,
         });
+        return { ...committed, parentSha: status.branch.oid === "(initial)" ? null : expectedHeadSha };
       },
     );
   }

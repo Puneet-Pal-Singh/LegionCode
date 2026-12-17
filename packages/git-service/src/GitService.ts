@@ -1,7 +1,9 @@
 import { RunIdSchema } from "@repo/platform-protocol";
 
+import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
 import type { GitCommandExecutor } from "./executor.js";
 import { readGitRepositoryHead } from "./repository-head.js";
+import { listGitWorktrees } from "./worktrees.js";
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS } from "./executor.js";
 import { createGitCommandFailedError, GitServiceError } from "./errors.js";
 import {
@@ -55,6 +57,9 @@ import type {
   GitStatusResult,
   GitUntrackedFileDiffResult,
   GitUntrackedFileInput,
+  GitWorktreeListInput,
+  GitWorktreeEntry,
+  GitWorktreeExecutionOwner,
 } from "./types.js";
 import {
   validateExplicitRepoPaths,
@@ -74,7 +79,14 @@ const BRANCH_PATHSPEC_MISSING_PATTERN =
 const GIT_OBJECT_ID_PATTERN = /^[a-f0-9]{40,64}$/u;
 
 export class DefaultGitService {
-  constructor(private readonly executor: GitCommandExecutor) {}
+  constructor(
+    private readonly executor: GitCommandExecutor,
+    private readonly worktreeOwner?: GitWorktreeExecutionOwner,
+  ) {}
+
+  listWorktrees(input: GitWorktreeListInput): Promise<readonly GitWorktreeEntry[]> {
+    return listGitWorktrees(this.worktreeOwner, input);
+  }
 
   readRepositoryHead(input: GitStatusInput): Promise<GitRepositoryHead> {
     return readGitRepositoryHead(this.executor, input);
@@ -83,16 +95,18 @@ export class DefaultGitService {
   async getStatus(input: GitReadStatusInput): Promise<GitStatusResult> {
     const runId = readRunId(input.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspaceRoot);
+    const args = input.path === undefined ? GIT_STATUS_PORCELAIN_V2_ARGS
+      : ["--literal-pathspecs", ...GIT_STATUS_PORCELAIN_V2_ARGS, "--", validateRepoRelativePath(input.path)];
     const result = await this.executor.execute({
       runId,
       cwd: workspaceRoot,
-      args: GIT_STATUS_PORCELAIN_V2_ARGS,
+      args,
       timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
     });
 
     if (result.exitCode !== 0) {
       throw createGitCommandFailedError(
-        GIT_STATUS_PORCELAIN_V2_ARGS,
+        args,
         result.exitCode,
         getCommandErrorText(result),
       );
@@ -101,13 +115,30 @@ export class DefaultGitService {
     return parsePorcelainV2Status(result.stdout);
   }
 
+  resolveBranchReviewBase(workspace: GitReadFilesystemContext, head: string | null, comparisonRef?: string) {
+    return resolveReviewBase((args) => this.executeReadGit(workspace, args), head, comparisonRef);
+  }
+
+  listBranchReviewRefs(workspace: GitReadFilesystemContext) {
+    return listReviewRefs((args) => this.executeReadGit(workspace, args));
+  }
+
+  getBranchReviewFiles(workspace: GitReadFilesystemContext, baseCommit: string) {
+    return readBranchReviewFiles((args) => this.executeReadGit(workspace, [...args]), baseCommit);
+  }
+
   async getDiff(input: GitDiffInput): Promise<GitDiffResult> {
     const runId = readRunId(input.workspace.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths =
       input.paths.length > 0 ? validateExplicitRepoPaths(input.paths) : [];
     const args: string[] = [...GIT_DIFF_ARGS];
-    if (input.staged) {
+    if (input.baseCommit) {
+      if (input.staged || !GIT_OBJECT_ID_PATTERN.test(input.baseCommit)) {
+        throw new GitServiceError("malformed_status_output", "Invalid comparison commit");
+      }
+      args.push("--no-renames", input.baseCommit);
+    } else if (input.staged) {
       args.push("--cached");
     }
     if (paths.length > 0) {

@@ -13,12 +13,10 @@ import {
   type BYOKDiscoveredProviderModelsQuery,
   BYOKDiscoveredProviderModelsQuerySchema,
   BYOKDiscoveredProviderModelsRefreshResponseSchema,
-  BYOKConnectRequestSchema,
   BYOKDisconnectRequestSchema,
   BYOKPreferencesPatchSchema,
   BYOKValidateRequestSchema,
   ProviderIdSchema,
-  type BYOKConnectRequest,
   type BYOKDisconnectRequest,
   type BYOKPreferencesPatch,
   type BYOKValidateRequest,
@@ -29,6 +27,7 @@ import {
   readByokEncryptionConfig,
 } from "../services/providers";
 import { RunIdSchema } from "@repo/platform-protocol";
+import { HostedProviderConnectRequestSchema, type HostedProviderConnectRequest } from "../schemas/provider";
 import { ProviderConfigService } from "../services/providers/ProviderConfigService";
 import { createPostgresProviderConfigService } from "../services/providers/stores/PostgresStoreFactory";
 import { AXIS_PROVIDER_ID } from "../services/providers/axis";
@@ -201,9 +200,9 @@ export class RunEngineRuntime extends DurableObject {
         }
         await rateLimitService.enforce("connect");
         const body = await parseRequestBody(request, correlationId);
-        const validatedRequest = validateWithSchema<BYOKConnectRequest>(
+        const validatedRequest = validateWithSchema<HostedProviderConnectRequest>(
           body,
-          BYOKConnectRequestSchema,
+          HostedProviderConnectRequestSchema,
           correlationId,
         );
         const response = await configService.connect(validatedRequest);

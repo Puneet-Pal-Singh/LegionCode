@@ -41,6 +41,7 @@ export type VerifiedMacGitOptions = {
   /** Private host composition selects both trusted canonical executables. */
   gitExecutable: string;
   processHelperPath: string;
+  protectedCredentialDirectory?: string;
   /**
    * The grant owner pins its real FileHandle through verified process closure.
    * A rejected operation carries no quiescence receipt: quarantine its pin
@@ -49,10 +50,10 @@ export type VerifiedMacGitOptions = {
   withRootAuthority<T>(
     cwd: string,
     operation: (authority: MacGitAuthority) => Promise<T>,
+    turnSignal?: AbortSignal,
   ): Promise<T>;
 };
 
-const MAX_INPUT_BYTES = 1_000_000;
 const unavailable = (message: string) =>
   new GitServiceError("git_process_containment_unavailable", message);
 
@@ -120,6 +121,7 @@ export async function createVerifiedMacGitExecution(
       throw unavailable("Git and its guardian require trusted canonical paths");
   }
   const trustedGitContext = trustedLocalGitContext();
+  const { protectedCredentialDirectory } = options;
 
   const run: VerifiedMacGitExecution["run"] = async (request) => {
     if (
@@ -128,11 +130,8 @@ export async function createVerifiedMacGitExecution(
       request.timeoutMs > 30_000
     )
       throw unavailable("Git deadline is outside the canonical bound");
-    if (
-      request.stdin !== undefined &&
-      Buffer.byteLength(request.stdin) > MAX_INPUT_BYTES
-    )
-      throw unavailable("Private Git input exceeds its bound");
+    if (request.stdin !== undefined)
+      throw unavailable("Repository probes cannot accept stdin");
     if (request.indexFile !== undefined)
       throw unavailable("Repository probes cannot select a private Git index");
 
@@ -160,11 +159,14 @@ export async function createVerifiedMacGitExecution(
         args: request.args,
         cwd: request.cwd,
         cwdFd: authority.cwdFd,
-        sandbox: authority.sandbox,
+        sandbox: {
+          ...authority.sandbox,
+          ...(protectedCredentialDirectory === undefined ? {} : { protectedCredentialDirectory }),
+        },
         processHelperPath: options.processHelperPath,
         environment,
         trustedGitContext,
-        stdin: request.stdin,
+        readOnlyProbe: true,
         // This reaches the C guardian, independently of the host timer.
         timeoutMs: request.timeoutMs,
         signal: AbortSignal.any([

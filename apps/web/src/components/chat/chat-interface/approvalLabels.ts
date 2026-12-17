@@ -30,12 +30,13 @@ export function buildApprovalQuestion(
   pendingApproval: ApprovalRequest,
 ): string {
   switch (pendingApproval.category) {
+    case "outside_workspace":
+    case "network_external":
+      return pendingApproval.reason;
     case "git_mutation":
       return "Do you want me to change the Git repository?";
     case "filesystem_write":
       return "Do you want me to change workspace files?";
-    case "network_external":
-      return "Do you want me to access an external service?";
     case "deploy_or_infra_mutation":
       return "Do you want me to change deployment infrastructure?";
     case "shell_command":

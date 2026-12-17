@@ -3,7 +3,7 @@ const RUNTIME_BOOT_STORAGE_KEY = "legioncode:brain-runtime-boot-id";
 
 type RuntimeBootListener = (bootId: string) => void;
 
-const listeners = new Set<RuntimeBootListener>();
+const listeners = new Set<EventListener>();
 
 export function observeRuntimeBootId(bootId: string | null): void {
   const normalizedBootId = bootId?.trim();
@@ -30,28 +30,28 @@ export function observeRuntimeBootId(bootId: string | null): void {
 export function subscribeRuntimeBootChanges(
   listener: RuntimeBootListener,
 ): () => void {
-  listeners.add(listener);
   const handleWindowEvent = (event: Event): void => {
     const detail = (event as CustomEvent<{ bootId?: unknown }>).detail;
     if (typeof detail?.bootId === "string") {
       notifyListener(listener, detail.bootId);
     }
   };
+  listeners.add(handleWindowEvent);
   window.addEventListener(RUNTIME_BOOT_CHANGED_EVENT, handleWindowEvent);
 
   return () => {
-    listeners.delete(listener);
+    listeners.delete(handleWindowEvent);
     window.removeEventListener(RUNTIME_BOOT_CHANGED_EVENT, handleWindowEvent);
   };
 }
 
 export function _resetRuntimeBootMonitorForTests(): void {
+  for (const listener of listeners) window.removeEventListener(RUNTIME_BOOT_CHANGED_EVENT, listener);
   listeners.clear();
   clearStoredBootId();
 }
 
 function notifyRuntimeBootChanged(bootId: string): void {
-  listeners.forEach((listener) => notifyListener(listener, bootId));
   window.dispatchEvent(
     new CustomEvent(RUNTIME_BOOT_CHANGED_EVENT, { detail: { bootId } }),
   );

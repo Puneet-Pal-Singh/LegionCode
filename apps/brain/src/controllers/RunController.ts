@@ -71,6 +71,7 @@ export class RunController {
       if (!auth) {
         return errorResponse(req, env, "Unauthorized", 401);
       }
+      if (!auth.cloudAccess) return errorResponse(req, env, "Cloud invitation required", 403);
 
       const summary = await withRunRepository(env, async (repo) => {
         const run = await repo.getRun(runId, auth.userId);
@@ -112,6 +113,7 @@ export class RunController {
       if (!auth) {
         return errorResponse(req, env, "Unauthorized", 401);
       }
+      if (!auth.cloudAccess) return errorResponse(req, env, "Cloud invitation required", 403);
 
       const payload = await parseApproveRequest(req);
       const ownsRun = await verifyRunOwnership(env, payload.runId, auth.userId);
@@ -160,6 +162,7 @@ export class RunController {
       if (!auth) {
         return errorResponse(req, env, "Unauthorized", 401);
       }
+      if (!auth.cloudAccess) return errorResponse(req, env, "Cloud invitation required", 403);
 
       const result = await withRunRepository(env, async (repo) => {
         const run = await repo.getRun(runId, auth.userId);
@@ -206,6 +209,7 @@ export class RunController {
       if (!auth) {
         return errorResponse(req, env, "Unauthorized", 401);
       }
+      if (!auth.cloudAccess) return errorResponse(req, env, "Cloud invitation required", 403);
 
       const persisted = await withRunRepository(env, async (repo) => {
         const run = await repo.getRun(runId, auth.userId);

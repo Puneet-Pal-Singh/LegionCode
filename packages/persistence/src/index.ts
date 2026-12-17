@@ -120,7 +120,7 @@ export {
   PostgresLifecycleApprovalGrantReader,
   type MatchingInChatApprovalGrantQuery,
 } from "./lifecycle-events/PostgresLifecycleApprovalGrantReader.js";
-export { MemoryEventStore, MemoryLifecycleEventStore } from "@repo/event-store";
+export { MemoryEventStore, MemoryLifecycleEventStore, withLiveLifecycleReads } from "@repo/event-store";
 export type {
   LifecycleEventStore,
   ReplayLifecycleEventsInput,
@@ -229,6 +229,7 @@ export {
 } from "./providers/index.js";
 export type {
   EncryptedOAuthToken,
+  AccountSignIn, ProviderIdentity, IdentityProvider,
   GitHubIdentitySessionInput,
   IdentitySessionRecord,
   IdentitySessionRepository,

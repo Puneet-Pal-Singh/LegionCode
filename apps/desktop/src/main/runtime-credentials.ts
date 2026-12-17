@@ -5,7 +5,11 @@ import { z } from "zod";
 export { RuntimeCredentialReferenceSchema, type RuntimeCredentialReference } from "@repo/shared-types";
 const request = z.object({ type: z.literal("runtime-credential-request"), requestId: z.string().uuid(), providerId: ProviderIdSchema });
 const response = z.object({ type: z.literal("runtime-credential-response"), requestId: z.string().uuid(), providerId: ProviderIdSchema });
-const credential = z.object({ apiKey: z.string().min(1).max(4_096), connectionConfig: ProviderConnectionConfigSchema.optional() }).strict().nullable();
+export const RuntimeProviderCredentialSchema = z.object({
+  apiKey: z.string().min(1).max(4_096),
+  connectionConfig: ProviderConnectionConfigSchema.optional(),
+}).strict();
+const credential = RuntimeProviderCredentialSchema.nullable();
 export const RuntimeCredentialRequestSchema = z.discriminatedUnion("purpose", [
   request.extend({ purpose: z.literal("discovery") }).strict(),
   request.extend({ purpose: z.literal("capture") }).strict(),
@@ -23,7 +27,7 @@ export const RuntimeCredentialCancelSchema = z.object({
 export type RuntimeCredentialRequest = z.infer<typeof RuntimeCredentialRequestSchema>;
 export type RuntimeCredentialResponse = z.infer<typeof RuntimeCredentialResponseSchema>;
 export type RuntimeCredentialCancel = z.infer<typeof RuntimeCredentialCancelSchema>;
-export type RuntimeProviderCredential = NonNullable<Extract<RuntimeCredentialResponse, { purpose: "acquire" }>["credential"]>;
+export type RuntimeProviderCredential = z.infer<typeof RuntimeProviderCredentialSchema>;
 export function sameRuntimeCredentialReference(left: RuntimeCredentialReference, right: RuntimeCredentialReference): boolean {
   return left.providerId === right.providerId && left.connectionId === right.connectionId &&
     left.ownerGeneration === right.ownerGeneration && left.tokenMaterialVersion === right.tokenMaterialVersion;

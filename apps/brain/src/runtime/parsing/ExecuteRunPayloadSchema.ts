@@ -112,6 +112,8 @@ export const ExecuteRunPayloadSchema = z.object({
           reasoningEffort: ReasoningEffortSchema.optional(),
           featureFlags: z
             .object({
+              agenticLoopMaxSteps: z.number().int().min(1).max(128).optional(),
+              agenticLoopMaxToolCalls: z.number().int().min(0).max(400).optional(),
               agenticLoopV1: z.boolean().optional(),
               reviewerPassV1: z.boolean().optional(),
               ghCliLaneEnabled: z.boolean().optional(),

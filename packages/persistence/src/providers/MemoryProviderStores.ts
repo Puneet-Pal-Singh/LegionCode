@@ -21,6 +21,7 @@ import type {
   BYOKPreferencesPatch,
   ProviderId,
 } from "@repo/shared-types";
+import { providerKeyConsentAudit } from "./provider-key-consent-audit.js";
 import { CredentialEncryptionService } from "./credential-encryption.js";
 import type {
   CredentialConnectionStore,
@@ -51,6 +52,7 @@ export class MemoryCredentialStore
     masterKey: string,
     private readonly keyVersion: string,
     previousMasterKey?: string,
+    readonly auditLog = new MemoryProviderAuditLog(),
   ) {
     this.codec = new ConnectionSecretCodec(
       masterKey,
@@ -61,6 +63,7 @@ export class MemoryCredentialStore
   async reconnectCredential(
     input: SetCredentialInput,
     preferences: PreferenceStore,
+    consent: Parameters<CredentialStore["reconnectCredential"]>[2],
   ): Promise<ProviderCredentialRecord> {
     input = snapshotReconnectInput(input);
     this.authorize(input.userId);
@@ -99,6 +102,7 @@ export class MemoryCredentialStore
       { type: "api_key", apiKey: input.apiKey },
       prepared,
     );
+    const auditEvent = providerKeyConsentAudit(prepared, consent);
     prepared.keyFingerprint = await this.encryption.generateFingerprint(
       input.apiKey,
     );
@@ -140,6 +144,7 @@ export class MemoryCredentialStore
                 }
               : null;
           const result = structuredClone(prepared);
+          this.auditLog.record(auditEvent);
           if (retired) this.records.set(retired.credentialId, retired);
           this.records.set(prepared.credentialId, prepared);
           this.epochs.set(input.providerId, nextEpoch);
@@ -640,6 +645,10 @@ export class MemoryProviderAuditLog implements ProviderAuditLog {
   private readonly events: ProviderAuditEvent[] = [];
 
   async appendAuditEvent(event: ProviderAuditEvent): Promise<void> {
+    this.record(event);
+  }
+
+  record(event: ProviderAuditEvent): void {
     this.events.push({ ...event });
   }
 

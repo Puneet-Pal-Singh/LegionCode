@@ -10,10 +10,6 @@
     "check-types": "turbo run check-types --continue",
     "check:boundaries": "bash scripts/check-import-boundaries.sh",
     "gate:rebuild-governance": "bash scripts/gates/run-rebuild-governance.sh",
-    "gate:capability-preservation": "node scripts/gates/run-capability-preservation.mjs",
-    "gate:contract-conformance": "bash scripts/gates/run-contract-conformance.sh",
-    "gate:golden-repo-to-pr": "bash scripts/gates/run-golden-repo-to-pr.sh",
-    "gate:runtime-conformance": "bash scripts/gate-runtime-conformance.sh",
     "gate:cloudflare-capacity": "node scripts/gates/check-cloudflare-capacity.mjs",
     "gate:cloudflare-dev-isolation": "node scripts/gates/check-cloudflare-dev-isolation.mjs",
     "test:cloudflare-dev-isolation": "node --test scripts/gates/check-cloudflare-dev-isolation.test.mjs",
@@ -39,7 +35,7 @@
   },
   "pnpm": {
     "patchedDependencies": {
-      "@cloudflare/sandbox@0.12.3": "patches/@cloudflare__sandbox@0.12.3.patch"
+      "@pierre/trees@1.1.1": "patches/@pierre__trees@1.1.1.patch"
     }
   }
 }

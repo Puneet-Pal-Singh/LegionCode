@@ -50,10 +50,12 @@ export function ApprovalDock({
             </div>
           ) : null}
           <div>
-            <p className="font-medium text-zinc-50">
+            <p className="whitespace-pre-wrap break-words font-medium text-zinc-50">
               {question}
             </p>
-            {title ? <p className="mt-1 break-words text-zinc-400">{title}</p> : null}
+            {title && title !== question ? (
+              <p className="mt-1 break-words text-zinc-400">{title}</p>
+            ) : null}
           </div>
           {matchingInChatOption?.description ? (
             <p className="mt-2 max-h-16 overflow-y-auto break-words text-xs text-zinc-400">
@@ -61,7 +63,7 @@ export function ApprovalDock({
             </p>
           ) : null}
           {command ? (
-            <pre className="mt-2 max-h-24 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono leading-relaxed text-zinc-300">
+            <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono leading-relaxed text-zinc-300">
               <code>{command}</code>
             </pre>
           ) : null}

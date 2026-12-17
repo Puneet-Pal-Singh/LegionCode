@@ -1,13 +1,24 @@
+import type { DesktopBrowserHost } from "./desktop-browser-host";
+import { createMcpHost } from "./mcp/runtime";
+import type { ServerStore } from "./mcp/store";
+import { LocalHooksResultSchema, type LocalHooksStoreCommand } from "../shared/local-hooks";
+import { EntireStatusSchema, type EntireCommand, type EntireStatus } from "../shared/entire-connector";
+import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
+import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
+import type { TerminalLaunch } from "./terminal-profile";
+import type { MessagePortMain } from "electron";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { utilityProcess, type UtilityProcess } from "electron";
+import { MessageChannelMain, utilityProcess, type UtilityProcess } from "electron";
 import {
   AppServerEnvironmentSnapshotSchema,
   LOCAL_APP_SERVER_UNAVAILABLE_CAPABILITIES,
   type AppServerEnvironmentSnapshot,
 } from "@repo/platform-protocol";
+import { LOCAL_SAVED_COMMIT_DELIVERY_MS } from "@legioncode/app-server/local-artifact-commit-composition";
 import {
   AppServerRequestSchema,
+  assertLocalAppServerRequestBudget,
   type AppServerRequest,
 } from "@legioncode/app-server/protocol";
 import {
@@ -19,15 +30,7 @@ import {
   createAppServerHttpTransport,
   type AppServerHttpTransportOptions,
 } from "@legioncode/sdk/platform/app-server-http-transport";
-import { LocalAppServerClosure } from "./local-app-server-closure";
-import type {
-  DesktopEnvironmentConnection,
-  DesktopEnvironmentConfig,
-  LocalAppServerMessage,
-  LocalAppServerHostConfig,
-} from "../shared/desktop-api";
-
-import type { ProviderId } from "@repo/shared-types";
+import { type ProviderId } from "@repo/shared-types";
 import {
   RuntimeCredentialRequestSchema,
   RuntimeCredentialResponseSchema,
@@ -38,8 +41,21 @@ import {
   type RuntimeCredentialRequest,
   type RuntimeCredentialLease,
 } from "./runtime-credentials";
+import { LocalAppServerClosure } from "./local-app-server-closure";
+import {
+  ReviewedCommitExportReplySchema, ReviewedCommitExportRequestSchema, type ReviewedCommitExportRequest,
+} from "./local-reviewed-commit-export";
+import { NativeHostBrokerConfigurationSchema } from "../shared/native-host-broker-config";
+import type {
+  DesktopEnvironmentConnection,
+  DesktopEnvironmentConfig,
+  LocalAppServerMessage,
+  LocalAppServerHostConfig,
+} from "../shared/desktop-api";
 
-type RequestHeaders = NonNullable<AppServerHttpTransportOptions["requestHeaders"]>;
+type RequestHeaders = NonNullable<
+  AppServerHttpTransportOptions["requestHeaders"]
+>;
 type CredentialRequestOwner = {
   readonly request: RuntimeCredentialRequest;
   readonly timer: ReturnType<typeof setTimeout>;
@@ -56,6 +72,9 @@ export interface RuntimeCredentialReferencePort {
 }
 
 const STARTUP_TIMEOUT_MS = 5_000;
+// The server races delivery against its own earlier deadline. Loopback transit,
+// serialization and response reading get their own bounded margin.
+const SAVED_COMMIT_HTTP_TIMEOUT_MS = LOCAL_SAVED_COMMIT_DELIVERY_MS + 15_000;
 const LIVENESS_CHECK_MS = 250;
 type SupervisedEnvironment = DesktopEnvironmentConfig & {
   connection: DesktopEnvironmentConnection | null;
@@ -69,13 +88,17 @@ export class LocalAppServerSupervisor {
       signal?: AbortSignal,
     ) => Promise<RuntimeCredentialLease | null>,
     private readonly runtimeCredentialReferences?: RuntimeCredentialReferencePort,
+    private readonly mcp?: ServerStore,
+    private readonly browser?: DesktopBrowserHost,
   ) {}
 
   // Timed-out deliveries still occupy a slot until their resolver settles.
+  private mcpHost?: ReturnType<typeof createMcpHost>;
   private readonly credentialLookups = new Set<CredentialLookup>();
   private readonly credentialRequests = new Map<string, CredentialRequestOwner>();
 
   private child: UtilityProcess | null = null;
+  private handshakeChild: UtilityProcess | null = null;
   private closure: LocalAppServerClosure | null = null;
   private childPid: number | null = null;
   private credential: string | null = null;
@@ -112,20 +135,25 @@ export class LocalAppServerSupervisor {
     if (this.child || this.closure || this.credentialLookups.size > 0) {
       throw new Error("The previous local runtime closure is unconfirmed");
     }
+    const capturedHostConfig = hostConfig ? Object.freeze({
+      protectedHostRoots: Object.freeze([...hostConfig.protectedHostRoots]),
+      nativeWriterFenceDirectory: hostConfig.nativeWriterFenceDirectory,
+      nativeFilesystemHelperPath: hostConfig.nativeFilesystemHelperPath,
+      nativeProcessHelperPath: hostConfig.nativeProcessHelperPath,
+      ...(hostConfig.nativeHostBroker === undefined ? {} : {
+        nativeHostBroker: NativeHostBrokerConfigurationSchema.parse(hostConfig.nativeHostBroker),
+      }),
+    }) : undefined;
     const generation = ++this.generation;
     this.stopping = false;
+    this.handshakeChild = null;
     this.childPid = null;
     this.transport = null;
     this.update(createSnapshot("starting"));
     const credential = randomBytes(32).toString("base64url");
     this.credential = credential;
     this.storageDirectory = storageDirectory;
-    this.hostConfig = hostConfig ? Object.freeze({
-      protectedHostRoots: Object.freeze([...hostConfig.protectedHostRoots]),
-      nativeWriterFenceDirectory: hostConfig.nativeWriterFenceDirectory,
-      nativeFilesystemHelperPath: hostConfig.nativeFilesystemHelperPath,
-      nativeProcessHelperPath: hostConfig.nativeProcessHelperPath,
-    }) : undefined;
+    this.hostConfig = capturedHostConfig;
     const child = utilityProcess.fork(
       fileURLToPath(new URL("./local-app-server.js", import.meta.url)),
       [],
@@ -142,7 +170,11 @@ export class LocalAppServerSupervisor {
       () => this.checkChildLiveness(child),
       LIVENESS_CHECK_MS,
     );
+    const host = this.mcp ? createMcpHost(this.mcp, message => child.postMessage(message), this.browser) : undefined;
+    this.mcpHost = host;
+    child.once("exit", () => host?.close());
     child.on("message", (message) => {
+      if (this.child === child && generation === this.generation && host?.handle(message)) return;
       const cancel = RuntimeCredentialCancelSchema.safeParse(message);
       if (cancel.success) {
         this.cancelCredentialRequest(child, generation, cancel.data);
@@ -167,6 +199,9 @@ export class LocalAppServerSupervisor {
         nativeWriterFenceDirectory: this.hostConfig?.nativeWriterFenceDirectory,
         nativeFilesystemHelperPath: this.hostConfig?.nativeFilesystemHelperPath,
         nativeProcessHelperPath: this.hostConfig?.nativeProcessHelperPath,
+        ...(this.hostConfig?.nativeHostBroker === undefined ? {} : {
+          nativeHostBroker: this.hostConfig.nativeHostBroker,
+        }),
       });
     } catch {
       this.requestChildShutdown(child);
@@ -183,6 +218,7 @@ export class LocalAppServerSupervisor {
     this.generation += 1;
     const stoppedGeneration = this.generation;
     this.stopping = true;
+    this.mcpHost?.close();
     this.clearCredentialRequests();
     this.clearStartupTimer();
     this.clearLivenessTimer();
@@ -211,9 +247,9 @@ export class LocalAppServerSupervisor {
     }
   }
 
-  async restart(serverVersion: string): Promise<void> {
+  async restart(serverVersion: string, resolveHostConfig?: () => Promise<LocalAppServerHostConfig>): Promise<void> {
     if (this.restartPromise) return await this.restartPromise;
-    const restartPromise = this.restartAfterStop(serverVersion);
+    const restartPromise = this.restartAfterStop(serverVersion, resolveHostConfig);
     this.restartPromise = restartPromise;
     try {
       await restartPromise;
@@ -222,7 +258,7 @@ export class LocalAppServerSupervisor {
     }
   }
 
-  private async restartAfterStop(serverVersion: string): Promise<void> {
+  private async restartAfterStop(serverVersion: string, resolveHostConfig?: () => Promise<LocalAppServerHostConfig>): Promise<void> {
     const stopped = this.stop();
     const stoppedGeneration = this.generation;
     await stopped;
@@ -230,11 +266,14 @@ export class LocalAppServerSupervisor {
     if (!this.storageDirectory) {
       throw new Error("Local App Server storage is not configured");
     }
-    await this.start(serverVersion, this.storageDirectory, this.hostConfig);
+    const hostConfig = resolveHostConfig ? await resolveHostConfig() : this.hostConfig;
+    if (this.generation !== stoppedGeneration) return;
+    await this.start(serverVersion, this.storageDirectory, hostConfig);
   }
 
   async request(envelope: AppServerRequest): Promise<unknown> {
     const request = AppServerRequestSchema.parse(envelope);
+    assertLocalAppServerRequestBudget(request);
     const transport = this.transport;
     const child = this.child;
     const generation = this.generation;
@@ -244,6 +283,123 @@ export class LocalAppServerSupervisor {
       throw new Error("Local App Server changed during the request");
     }
     return response;
+  }
+
+  connectTerminal(request: TerminalLaunch, port: MessagePortMain): void {
+    if (!this.child || !this.transport || this.stopping) throw new Error("The local workspace is unavailable");
+    this.child.postMessage(request, [port]);
+  }
+
+  async entire(command: EntireCommand): Promise<EntireStatus> {
+    const status = EntireStatusSchema.safeParse(
+      await this.requestHookSettings({ ...command, type: "entire-connector" }),
+    );
+    return status.success ? status.data : "unavailable";
+  }
+
+  async localHooks(command: LocalHooksStoreCommand) {
+    const result = LocalHooksResultSchema.safeParse(
+      await this.requestHookSettings({ type: "local-hooks", command }),
+    );
+    if (!result.success) throw new Error("Local hook settings are unavailable.");
+    return result.data;
+  }
+
+  private async requestHookSettings(
+    request: (EntireCommand & { type: "entire-connector" }) | { type: "local-hooks"; command: LocalHooksStoreCommand },
+  ): Promise<unknown> {
+    const child = this.child;
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) return null;
+    const { port1, port2 } = new MessageChannelMain();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<unknown>((resolve) => {
+        const unavailable = () => resolve(null);
+        timer = setTimeout(unavailable, 8000);
+        port1.once("close", unavailable);
+        port1.once("message", ({ data }) => {
+          resolve(child === this.child && generation === this.generation && !this.stopping ? data : null);
+        });
+        port1.start();
+        child.postMessage(request, [port2]);
+      });
+    } finally {
+      clearTimeout(timer);
+      port1.close();
+    }
+  }
+
+  async resolveWorkspaceFile(file: LocalWorkspaceReadFileParams): Promise<string> {
+    const request = ResolveWorkspaceFileSchema.parse({ ...file, type: "resolve-workspace-file" });
+    const child = this.child;
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) throw new Error("Workspace file is unavailable");
+    const { port1, port2 } = new MessageChannelMain();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const unavailable = () => reject(new Error("Workspace file is unavailable"));
+        timer = setTimeout(unavailable, 10_000);
+        port1.once("close", unavailable);
+        port1.once("message", ({ data }) => {
+          const result = WorkspaceFileTargetSchema.safeParse(data);
+          if (result.success && child === this.child && generation === this.generation && !this.stopping) {
+            resolve(result.data.path);
+          } else unavailable();
+        });
+        try {
+          port1.start();
+          child.postMessage(request, [port2]);
+        } catch {
+          port2.close();
+          unavailable();
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+      port1.close();
+    }
+  }
+
+  /** The pack is delivered to a private Main port, never the renderer or loopback API. */
+  async exportReviewedCommit(request: ReviewedCommitExportRequest, signal: AbortSignal) {
+    const command = ReviewedCommitExportRequestSchema.parse({ ...request, type: "export-reviewed-commit" });
+    const child = this.child;
+    const generation = this.generation;
+    if (!child || !this.transport || this.stopping) throw new Error("The local export service is unavailable");
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+    deadline.throwIfAborted();
+    const { port1, port2 } = new MessageChannelMain();
+    let onAbort: (() => void) | undefined;
+    try {
+      return await new Promise<{ commitSha: string; parentSha: string; pack: Uint8Array<ArrayBuffer> }>((resolve, reject) => {
+        const fail = () => reject(new Error("The local reviewed commit could not be exported"));
+        onAbort = fail;
+        deadline.addEventListener("abort", fail, { once: true });
+        port1.once("close", fail);
+        port1.once("message", ({ data }) => {
+          const response = ReviewedCommitExportReplySchema.safeParse(data);
+          if (deadline.aborted || child !== this.child || generation !== this.generation || this.stopping ||
+              !response.success || !response.data.ok || response.data.commitSha !== command.commitSha) {
+            fail();
+            return;
+          }
+          const { commitSha, parentSha, pack } = response.data;
+          resolve({ commitSha, parentSha, pack });
+        });
+        try {
+          port1.start();
+          child.postMessage(command, [port2]);
+        } catch {
+          port2.close();
+          fail();
+        }
+      });
+    } finally {
+      if (onAbort) deadline.removeEventListener("abort", onAbort);
+      port1.close();
+    }
   }
 
   private async handleCredentialRequest(
@@ -405,8 +561,9 @@ export class LocalAppServerSupervisor {
     ) {
       return;
     }
+    if (this.handshakeChild === child) return;
+    this.handshakeChild = child;
     const baseUrl = message.baseUrl;
-    this.clearStartupTimer();
     const credential = this.credential;
     if (!isLoopbackBaseUrl(baseUrl) || !credential) {
       this.update(
@@ -416,11 +573,13 @@ export class LocalAppServerSupervisor {
       return;
     }
 
-    const transport = createAppServerHttpTransport({
+    const httpOptions = {
+      acceptThreadInputConflict: true,
       baseUrl,
       credential,
       requestHeaders: this.requestHeaders,
-    });
+    };
+    const transport = createAppServerHttpTransport(httpOptions);
     const client = createAppServerClient({
       clientId: "legioncode-desktop",
       clientVersion: serverVersion,
@@ -430,7 +589,7 @@ export class LocalAppServerSupervisor {
       const handshake = await client.initialize([
         ...LOCAL_APP_SERVER_UNAVAILABLE_CAPABILITIES,
       ]);
-      if (child !== this.child || generation !== this.generation) return;
+      if (child !== this.child || generation !== this.generation || !this.startupTimer) return;
       const snapshot = AppServerEnvironmentSnapshotSchema.parse({
         kind: handshake.environment,
         status: "ready",
@@ -440,15 +599,25 @@ export class LocalAppServerSupervisor {
         unavailableCapabilities: handshake.unavailableCapabilities,
         reason: null,
       });
-      this.transport = transport;
+      const savedCommitTransport = createAppServerHttpTransport({
+        ...httpOptions,
+        timeoutMs: SAVED_COMMIT_HTTP_TIMEOUT_MS,
+      });
+      this.clearStartupTimer();
+      this.transport = {
+        request: (request) => (request.method === "git/commitTurnArtifact"
+          ? savedCommitTransport
+          : transport).request(request),
+      };
       this.update({ ...snapshot, connection: { baseUrl, credential } });
     } catch (error) {
-      if (child !== this.child || generation !== this.generation) return;
+      if (child !== this.child || generation !== this.generation || !this.startupTimer) return;
       const reason =
         error instanceof AppServerClientError &&
         error.serverCode === "protocol_incompatible"
           ? "Local App Server protocol is incompatible"
           : "Local App Server handshake failed";
+      this.clearStartupTimer();
       this.update(createSnapshot("degraded", reason));
       this.requestChildShutdown(child);
     }

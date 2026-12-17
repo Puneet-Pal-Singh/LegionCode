@@ -1,5 +1,5 @@
 // apps/secure-agent-api/src/plugins/FileSystemPlugin.ts
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, PluginResult, LogCallback, PluginExecutionContext } from "../interfaces/types";
 import { FileSystemTools } from "../schemas/filesystem";
 import { z } from "zod";
