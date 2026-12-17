@@ -1,5 +1,6 @@
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
+import { UserInputResponses } from "@legioncode/app-server/server";
 import { z } from "zod";
 import { withLiveLifecycleReads } from "@repo/persistence";
 import type {
@@ -28,6 +29,9 @@ import {
   TurnIdSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
+  SubmitUserInputResponseRequestSchema,
+  runIdFromTurnId,
+  userIdFromExternalId,
   type TurnId,
   type ProtocolError,
   workspaceIdFromExternalId,
@@ -210,6 +214,7 @@ export class RunEngineRequestHandler {
   >();
   private readonly interruptRegistry: RunInterruptRegistry;
   private readonly approvalResolutionRegistry: RunApprovalResolutionRegistry;
+  private readonly userInputResponses = new UserInputResponses();
   private readonly contextCompactionRegistry: RunContextCompactionRegistry;
   private readonly threadInputRegistry: RunThreadInputRegistry;
   private turnToRunMapLoaded = false;
@@ -788,6 +793,32 @@ export class RunEngineRequestHandler {
       persistentRuleId: decisionResult.persistentRuleId ?? null,
       pendingApproval: await approvalStore.getPendingRequest(),
     });
+  }
+
+  async handleUserInputResponse(request: Request): Promise<Response> {
+    let input: z.infer<typeof SubmitUserInputResponseRequestSchema>;
+    let runId: string;
+    try {
+      input = SubmitUserInputResponseRequestSchema.parse(await parseRequestBody(request, "lifecycle-user-input"));
+      runId = runIdFromTurnId(input.turnId);
+    } catch {
+      return runEngineErrorResponse(request, this.env, "Invalid question response", 400);
+    }
+    await this.ensureTurnToRunMapLoaded();
+    const identity = this.turnRuntimeIdentities.get(input.turnId);
+    if (!identity?.ownerUserId || identity.runId !== runId ||
+        userIdFromExternalId(identity.ownerUserId) !== input.respondedBy) {
+      return runEngineErrorResponse(request, this.env, "Turn not found", 404);
+    }
+    const result = await this.userInputResponses.submit(input, identity, this.lifecycleStore);
+    if (result.ok) return runEngineJsonResponse(request, this.env, result.event);
+    return runEngineJsonResponse(request, this.env, {
+      code: result.status === 409 ? "conflict" : result.status === 400 ? "validation_failed" : "worker_unavailable",
+      message: result.message,
+      retryable: result.status === 502,
+      details: null,
+      correlationId: null,
+    } satisfies ProtocolError, result.status);
   }
 
   async handleLifecycleApprovalRequest(request: Request): Promise<Response> {
@@ -1501,6 +1532,7 @@ export class RunEngineRequestHandler {
           this.contextCompactionRegistry.register(turnId, async () => {
             await runtimeRunner.compact(turnId);
           });
+          this.userInputResponses.register(turnId, input => runtimeRunner.respondUserInput(input));
           if (nativeObserver && resources.runEngineDeps.aiService && !attemptController.signal.aborted) {
             await scheduleClaimedInitialThreadTitle(this.env, {
               admission: claimedAdmission, identity, prompt: effectivePayload.input.prompt,
@@ -1672,6 +1704,7 @@ export class RunEngineRequestHandler {
               startupInterruptReason;
             this.interruptRegistry.unregister(turnId);
             this.approvalResolutionRegistry.unregister(turnId);
+            this.userInputResponses.unregister(turnId);
             this.contextCompactionRegistry.unregister(turnId);
             this.threadInputRegistry.unregister(turnId);
           }
