@@ -37,7 +37,7 @@ import { useDesktopPendingTitleProjectionRefresh } from "./useDesktopPendingTitl
 import { DesktopWorkspaceReview } from "./DesktopWorkspaceReview";
 import type { DesktopReviewSource } from "./DesktopReviewPresentation";
 import { DesktopSavedCommitDialog, type DesktopSavedPublication } from "./DesktopSavedCommitDialog";
-import { useDesktopSavedReviewSelection } from "./useDesktopSavedReviewSelection";
+import { useDesktopSavedReviewSelection, type DesktopSavedReviewTurn } from "./useDesktopSavedReviewSelection";
 import { DesktopWorkspaceBootstrapHero, useDesktopWorkspaceBootstrap } from "./DesktopWorkspaceBootstrap";
 
 type ThreadLoadState = "loading" | "ready" | "error";
@@ -284,6 +284,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     reviewScope,
     workspaceAvailability.review,
   );
+  const latestSavedReview = useRef<DesktopSavedReviewTurn | null>(null);
   const reviewSourceKey = JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id]);
   const activeReviewSource = reviewSource?.key === reviewSourceKey ? reviewSource.value : "turn-diff";
 
@@ -858,7 +859,20 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     }
   };
 
-  const environmentSummary = (onOpenChanges: () => void) => {
+  const showReviewChanges = () => {
+    setRightPanelOpen(true);
+    setChangesRequestId((id) => id + 1);
+  };
+  const openChanges = () => {
+    if (renderedThreadScope !== threadScope.current || projects.currentIntent.current) return;
+    if (activeReviewSource === "turn-diff" && workspaceAvailability.review && !savedReview.selection) {
+      const latest = latestSavedReview.current;
+      if (latest) savedReview.select(latest);
+    }
+    showReviewChanges();
+  };
+
+  const environmentSummary = () => {
     if (!active) return null;
     if (!selectedThread) {
       return summaryRead && confirmedSummary === summaryRead ? (
@@ -879,7 +893,12 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
         branch={workspace.branch ?? ""}
         readOnlyBranch={Boolean(workspace.branch)}
         changedFileCount={activeReviewSource === "turn-diff" && savedReview.read.status === "ready" ? savedReview.read.diff?.files.length : undefined}
-        onOpenChanges={(workspace.capabilities.includes("git") && savedReview.selection) || workspaceAvailability.gitReads ? onOpenChanges : undefined}
+        onOpenChanges={
+          workspaceAvailability.review || workspaceAvailability.gitReads ||
+          (workspace.capabilities.includes("git") && savedReview.selection)
+            ? openChanges
+            : undefined
+        }
         onOpenCommit={
           activeReviewSource === "turn-diff" &&
           sdkReady && environment.status === "ready" &&
@@ -946,10 +965,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
             <WorkspaceTopBar
               title={selectedThread?.title}
               actions={<>
-                {environmentSummary(() => {
-                  setRightPanelOpen(true);
-                  setChangesRequestId((id) => id + 1);
-                })}
+                {environmentSummary()}
                 {!rightPanelOpen ? (
                   <WorkspaceReviewControls
                     onToggleRightSidebar={() => setRightPanelOpen((open) => !open)}
@@ -1085,6 +1101,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               onManageModels={() => setSettingsTarget("manage-models-only")}
               providerRevision={providerRevision}
               configurationOptions={turnConfigurationOptions}
+              latestSavedReviewRef={latestSavedReview}
               onAdmissionConfirmed={(admission) => {
                 if (renderedThreadScope !== threadScope.current ||
                     admission.run.workspaceId !== workspace.workspaceId ||
@@ -1097,7 +1114,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
                     turn.threadId !== selectedThread.id) return;
                 savedReview.select(turn);
                 setReviewSource({ key: reviewSourceKey, value: "turn-diff" });
-                setRightPanelOpen(true);
+                showReviewChanges();
               } : undefined}
             />
           ) : (
