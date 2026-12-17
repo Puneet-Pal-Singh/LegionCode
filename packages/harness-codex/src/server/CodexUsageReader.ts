@@ -85,7 +85,6 @@ export class CodexUsageReader {
 
   async account(): Promise<{
     route: "api_key" | "subscription" | "unavailable";
-    accountPresent: boolean;
     checkedAt: string;
     identityFingerprint: string | null;
     requiresOpenaiAuth: boolean;
@@ -106,7 +105,6 @@ export class CodexUsageReader {
           : response.account?.type === "chatgpt"
             ? "subscription"
             : "unavailable",
-      accountPresent: response.account !== null,
       identityFingerprint: codexAccountIdentityFingerprint(response),
       requiresOpenaiAuth: response.requiresOpenaiAuth,
       checkedAt: new Date().toISOString(),

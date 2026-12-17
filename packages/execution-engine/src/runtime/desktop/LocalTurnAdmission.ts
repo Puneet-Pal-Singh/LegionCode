@@ -30,6 +30,7 @@ export interface LocalTurnAdmissionInput {
   readonly workerId: Run["workerId"];
   readonly permissionProfileId: Run["permissionProfileId"];
   readonly configuration?: LocalTurnConfiguration;
+  readonly executionCapability?: "folder_read_only";
   readonly imageFingerprint?: string;
   readonly harnessSelection?: HarnessAdmissionSelection;
 }
@@ -72,7 +73,7 @@ export function createLocalTurnAdmission(
     modelId: input.modelId,
     workerId: input.workerId,
     permissionProfileId: input.permissionProfileId,
-    executionCapability: "repository",
+    executionCapability: input.executionCapability ?? "repository",
     ...(harnessSelection ? { harnessSelection } : {}),
     startedAt: null,
     completedAt: null,

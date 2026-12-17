@@ -154,6 +154,11 @@ export interface GitPullRequestMutationResult {
 
 export interface GitStatusReady {
   files: FileStatus[];
+  comparisonBase?: string;
+  comparisonSnapshot?: string;
+  comparisonTruncated?: boolean;
+  /** Untracked files are listed before their individual patches are read. */
+  lineCountsPartial?: true;
   ahead: number;
   behind: number;
   branch: string;

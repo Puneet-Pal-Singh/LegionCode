@@ -72,11 +72,16 @@ export function prepareLocalNativeQueuedExecution(options: {
     signal.throwIfAborted();
     binding.assertCurrent();
     const reserved = Object.freeze({ binding, admission, lease });
+    const matchesReservation = (saved: TurnAdmission, executorBinding: LocalWorkspaceExecutionBinding) =>
+      !fenced && executorBinding === binding && isDeepStrictEqual(TurnAdmissionSchema.parse(saved), admission);
     const captured = configuration.mode === "build" ? createCapturedCapability(reserved) : undefined;
     const capability: Capability = captured ? {
       artifactCapture: "required",
+      proveUnusedReservation: async (saved, executorBinding) =>
+        matchesReservation(saved, executorBinding) && await reserved.lease.proveUnusedPreparation() &&
+        matchesReservation(saved, executorBinding),
       createExecutionPorts: (saved, executorBinding, executionSignal, authorization) => {
-        if (fenced || !isDeepStrictEqual(TurnAdmissionSchema.parse(saved), admission) || executorBinding !== binding)
+        if (!matchesReservation(saved, executorBinding))
           return Promise.reject(unavailable());
         return captured.createExecutionPorts(saved, executorBinding, AbortSignal.any([signal, executionSignal]), authorization);
       },

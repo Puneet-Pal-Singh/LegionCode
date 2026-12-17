@@ -1,7 +1,8 @@
 import type { CoreMessage } from "ai";
-import type {
-  BYOKModelCapability,
-  BYOKModelInputModality,
+import {
+  resolveImageInputSupport,
+  type BYOKModelCapability,
+  type BYOKModelInputModality,
 } from "@repo/shared-types";
 import { DomainError } from "../../domain/errors";
 import { messageHasImageParts } from "./ImageMessageRedactor";
@@ -14,8 +15,7 @@ export interface ChatImageModelMetadata {
 export function assertChatImageModelSupport(
   metadata: ChatImageModelMetadata,
 ): void {
-  const supported =
-    metadata.inputModalities?.image ?? metadata.capabilities?.supportsVision;
+  const supported = resolveImageInputSupport(metadata);
   if (supported === true) return;
   throw new DomainError(
     supported === false

@@ -1,5 +1,6 @@
-import { ChevronLeft, ChevronRight, Image as ImageIcon, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Image as ImageIcon, X } from "lucide-react";
+import { useState } from "react";
+import { ChatImageViewer } from "./ChatImageViewer.js";
 import { cn } from "../classnames.js";
 import { formatAttachmentSize, isChatImageMimeType } from "./chatImageAttachments.js";
 
@@ -10,6 +11,8 @@ export interface ChatImagePreview {
   byteSize?: number;
   /** A URL owned by the current client session. Durable messages may omit it. */
   src?: string;
+  /** Opaque client preview key; never a durable file path. */
+  sourceId?: string;
 }
 
 interface ChatImageGalleryProps {
@@ -17,6 +20,7 @@ interface ChatImageGalleryProps {
   onRemove?: (imageId: string) => void;
   emptyPreviewLabel?: string;
   className?: string;
+  compact?: boolean;
 }
 
 /**
@@ -27,123 +31,78 @@ interface ChatImageGalleryProps {
 export function ChatImageGallery({
   images,
   onRemove,
-  emptyPreviewLabel = "Preview unavailable after reload",
+  emptyPreviewLabel = "Preview unavailable",
   className,
+  compact = false,
 }: ChatImageGalleryProps) {
-  const [openIndex, setOpenIndex] = useState<number | null>(null);
-  const activeImage =
-    openIndex !== null && openIndex < images.length
-      ? images[openIndex]
-      : undefined;
-
-  useEffect(() => {
-    if (openIndex === null) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpenIndex(null);
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [openIndex]);
-
-  if (images.length === 0) return null;
+  const [openId, setOpenId] = useState<string | null>(null);
+  if (!images.length) return null;
+  const available = images.filter((image) => image.src && isChatImageMimeType(image.mediaType));
+  const index = available.findIndex((image) => image.id === openId);
 
   return (
     <>
       <div
-        className={cn("flex flex-wrap gap-2", className)}
+        className={cn("flex max-w-full items-start", compact ? "max-w-[34%] flex-wrap gap-1" : "flex-wrap gap-2.5", className)}
+        role="group"
         aria-label="Attached images"
       >
-        {images.map((image, index) => {
-          const hasPreview = Boolean(image.src) && isChatImageMimeType(image.mediaType);
-          const imageLabel = `${image.name}, ${image.mediaType}${image.byteSize ? `, ${formatAttachmentSize(image.byteSize)}` : ""}`;
+        {images.map((image, position) => {
+          const hasPreview = available.includes(image);
+          const label = [image.name, image.mediaType, image.byteSize && formatAttachmentSize(image.byteSize)]
+            .filter(Boolean).join(", ");
           return (
             <figure
               key={image.id}
-              className="group relative h-20 w-20 overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900 shadow-sm"
+              data-chat-image-source={image.sourceId ?? image.id}
+              data-chat-image-pinned={index >= 0 ? "true" : undefined}
+              title={label}
+              className={cn("relative min-w-0 max-w-full", compact ? "size-7" : onRemove
+                ? "w-[clamp(64px,calc((100%_-_30px)/4),96px)]"
+                : images.length === 1 ? "w-56" : "w-32")}
             >
-              {hasPreview ? (
-                <button
-                  type="button"
-                  className="block h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-                  onClick={() => setOpenIndex(index)}
-                  aria-label={`Open image ${index + 1}: ${imageLabel}`}
-                >
-                  <img
-                    src={image.src}
-                    alt={`Attached image ${index + 1}: ${imageLabel}`}
-                    className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
-                  />
-                </button>
-              ) : (
-                <div
-                  className="flex h-full w-full flex-col items-center justify-center gap-1 px-1 text-center text-zinc-500"
-                  title={emptyPreviewLabel}
-                  aria-label={`${imageLabel}. ${emptyPreviewLabel}`}
-                >
-                  <ImageIcon size={18} aria-hidden="true" />
-                  <span className="max-w-full truncate text-[10px]">{image.name}</span>
-                </div>
+              <button
+                type="button"
+                disabled={!hasPreview}
+                aria-label={hasPreview
+                  ? `Open image ${position + 1}: ${label}`
+                  : `${label}. ${emptyPreviewLabel}`}
+                onClick={() => setOpenId(image.id)}
+                className={cn(
+                  "flex w-full items-center justify-center overflow-hidden border border-white/10 bg-black/20 enabled:cursor-zoom-in enabled:hover:border-white/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-300",
+                  compact ? "h-full rounded-md" : "aspect-[4/3] rounded-xl",
+                )}
+              >
+                {hasPreview ? (
+                  <img src={image.src} alt={image.name} className="size-full object-contain" decoding="async" />
+                ) : (
+                  <span className="flex min-w-0 flex-col items-center gap-1 px-1 text-zinc-400">
+                    <ImageIcon size={16} aria-hidden="true" />
+                    {!compact && !onRemove && <span className="max-w-full truncate text-xs">{image.name}</span>}
+                  </span>
+                )}
+              </button>
+              {onRemove && (
+                <>
+                  <figcaption className="mt-1 truncate px-0.5 text-[11px] leading-4 text-zinc-400">{image.name}</figcaption>
+                  <button
+                    type="button"
+                    onClick={() => onRemove(image.id)}
+                    className="absolute -right-1 -top-1 grid size-5 place-items-center rounded-full border border-white/20 bg-zinc-800 text-zinc-100 shadow hover:bg-zinc-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                    aria-label={`Remove attached image ${position + 1}`}
+                    title={`Remove ${image.name}`}
+                  >
+                    <X size={12} strokeWidth={2.5} aria-hidden="true" />
+                  </button>
+                </>
               )}
-              {onRemove ? (
-                <button
-                  type="button"
-                  onClick={() => onRemove(image.id)}
-                  className="absolute right-1 top-1 rounded-full bg-white p-1 text-black opacity-0 shadow transition group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-                  aria-label={`Remove attached image ${index + 1}`}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              ) : null}
             </figure>
           );
         })}
       </div>
-
-      {activeImage?.src ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Image preview: ${activeImage.name}`}
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-6 backdrop-blur-sm"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setOpenIndex(null);
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => setOpenIndex(null)}
-            className="absolute right-5 top-5 rounded-full bg-zinc-800/90 p-3 text-zinc-100 shadow-lg transition hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-            aria-label="Close image preview"
-          >
-            <X size={20} aria-hidden="true" />
-          </button>
-          {images.length > 1 ? (
-            <>
-              <button
-                type="button"
-                onClick={() => setOpenIndex((openIndex! - 1 + images.length) % images.length)}
-                className="absolute left-5 rounded-full bg-zinc-800/90 p-3 text-zinc-100 shadow-lg transition hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-                aria-label="Previous image"
-              >
-                <ChevronLeft size={22} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpenIndex((openIndex! + 1) % images.length)}
-                className="absolute right-5 rounded-full bg-zinc-800/90 p-3 text-zinc-100 shadow-lg transition hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
-                aria-label="Next image"
-              >
-                <ChevronRight size={22} aria-hidden="true" />
-              </button>
-            </>
-          ) : null}
-          <img
-            src={activeImage.src}
-            alt={activeImage.name}
-            className="max-h-[85vh] max-w-[90vw] rounded-xl object-contain shadow-2xl"
-          />
-        </div>
-      ) : null}
+      {index >= 0 && (
+        <ChatImageViewer images={available} index={index} onSelect={setOpenId} onClose={() => setOpenId(null)} />
+      )}
     </>
   );
 }

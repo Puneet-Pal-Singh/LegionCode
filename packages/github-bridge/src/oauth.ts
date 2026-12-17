@@ -33,7 +33,7 @@ interface GitHubOAuthErrorResponse {
   error_description?: string;
 }
 
-export const DEFAULT_SCOPES = ["repo", "read:user", "user:email"];
+export const DEFAULT_SCOPES = ["read:user", "user:email"];
 
 /**
  * Generate the GitHub OAuth authorization URL

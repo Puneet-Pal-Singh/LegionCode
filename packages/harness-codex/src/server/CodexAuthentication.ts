@@ -1,17 +1,32 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { CodexStdioTransport } from "./transport/CodexStdioTransport.js";
-import { CodexUsageReader } from "./CodexUsageReader.js";
+import {
+  RuntimeCredentialReferenceSchema,
+  type RuntimeCredentialReference,
+} from "@repo/platform-protocol/private/runtime-credential-reference";
+import type { HarnessStartCommand } from "@repo/worker-protocol";
+import type { CodexStdioTransport } from "./transport/CodexStdioTransport.js";
+import type { CodexUsageReader } from "./CodexUsageReader.js";
 
-// Use the built-in OpenAI provider and its default ChatGPT backend for both
-// discovery and the authenticated session.
-export const codexSubscriptionAppServerArgs = Object.freeze([
-  "app-server",
-  "-c",
-  'model_provider="openai"',
-  "-c",
-  'openai_base_url=""',
-] as const);
+const directConfigurationFingerprint = createHash("sha256")
+  .update(
+    JSON.stringify({
+      source: "legioncode-selected-provider-config-v1",
+      configuration: null,
+    }),
+  )
+  .digest("hex");
+
+/** One captured vault reference owned by admission and its original process. */
+export interface CodexSelectedApiKeyLease {
+  readonly reference: Readonly<RuntimeCredentialReference>;
+  readonly keyMaterialSha256: string;
+  readonly connectionConfigFingerprint: string;
+  readonly assertCurrent: (signal: AbortSignal) => Promise<() => boolean>;
+  readonly withKey: (
+    dispatch: (apiKey: string) => Promise<void>,
+  ) => Promise<void>;
+}
 
 /** Private selected-key evidence. Compute at trusted connection setup, before
  * admission, from the vault's API-key record. Never bless a runtime-observed key.
@@ -36,7 +51,7 @@ export function codexApiKeyIdentityFingerprint(apiKey: string): string {
  * fencing; this object cannot select another connection or refresh credentials.
  */
 export class CodexAuthentication {
-  private readonly apiKey: string | null;
+  private readonly keyLease: CodexSelectedApiKeyLease | null;
   private loginSubmitted = false;
   private established = false;
   private pendingLogin: {
@@ -50,37 +65,64 @@ export class CodexAuthentication {
     private readonly identityFingerprint: string,
     environment: Readonly<Record<string, string>>,
     modelProvider: string,
+    selection: HarnessStartCommand["selection"],
+    keyLease: CodexSelectedApiKeyLease | null,
   ) {
     if (
       modelProvider !== "openai" ||
       [
-        "CODEX_API_KEY",
-        "AZURE_OPENAI_API_KEY",
-        "CODEX_ACCESS_TOKEN",
         "OPENAI_BASE_URL",
         "OPENAI_ORGANIZATION",
         "OPENAI_PROJECT",
-      ].some((name) => Boolean(environment[name]))
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+      ].some((name) => environment[name] !== undefined)
     )
-      throw new Error("Codex selected OpenAI provider binding unavailable");
-
-    this.apiKey =
-      billingSource === "api_key" ? (environment.OPENAI_API_KEY ?? null) : null;
+      throw new Error("Codex environment contains alternate credentials");
     if (billingSource === "api_key") {
+      const reference = RuntimeCredentialReferenceSchema.safeParse(
+        keyLease?.reference,
+      );
       if (
-        !this.apiKey ||
-        codexApiKeyIdentityFingerprint(this.apiKey) !== identityFingerprint
+        !keyLease ||
+        !reference.success ||
+        reference.data.providerId !== "openai" ||
+        reference.data.connectionId !== selection.connectionId ||
+        reference.data.ownerGeneration !== selection.authOwnerGeneration ||
+        !/^[a-f0-9]{64}$/.test(keyLease.keyMaterialSha256) ||
+        keyLease.connectionConfigFingerprint !==
+          directConfigurationFingerprint ||
+        typeof keyLease.assertCurrent !== "function" ||
+        typeof keyLease.withKey !== "function"
       )
         throw new Error("Codex selected API-key binding unavailable");
-    } else if (environment.OPENAI_API_KEY) {
-      throw new Error(
-        "Codex subscription binding contains alternate credentials",
-      );
     }
+    if (billingSource === "subscription" && keyLease)
+      throw new Error("Codex subscription cannot use an API-key lease");
+    this.keyLease =
+      keyLease &&
+      Object.freeze({
+        reference: Object.freeze({ ...keyLease.reference }),
+        keyMaterialSha256: keyLease.keyMaterialSha256,
+        connectionConfigFingerprint: keyLease.connectionConfigFingerprint,
+        assertCurrent: keyLease.assertCurrent.bind(keyLease),
+        withKey: keyLease.withKey.bind(keyLease),
+      });
   }
 
   launchArgs(): readonly string[] {
-    if (this.apiKey === null) return codexSubscriptionAppServerArgs;
+    // The process provider used by account/read must match the thread provider.
+    // The empty override restores Codex's built-in ChatGPT backend selection.
+    if (this.billingSource === "subscription")
+      return [
+        "app-server",
+        "-c",
+        'model_provider="openai"',
+        "-c",
+        'openai_base_url=""',
+      ];
     // 0.167 app-server deliberately disables ambient CODEX_API_KEY auth.
     // Its supported API-key login stores only in this process, never auth.json.
     // All overrides are non-secret and precede initialize/account/model startup.
@@ -97,32 +139,77 @@ export class CodexAuthentication {
     ];
   }
 
-  async establish(transport: CodexStdioTransport): Promise<void> {
+  async authorize(signal: AbortSignal): Promise<() => void> {
+    try {
+      signal.throwIfAborted();
+      const canDeliver = await this.keyLease?.assertCurrent(signal);
+      const check = () => {
+        try {
+          signal.throwIfAborted();
+          if (this.keyLease && canDeliver?.() !== true)
+            throw new Error("Codex selected custody unavailable");
+        } catch {
+          throw new Error("Codex selected custody unavailable");
+        }
+      };
+      check();
+      return check;
+    } catch {
+      throw new Error("Codex selected custody unavailable");
+    }
+  }
+
+  async establish(
+    transport: CodexStdioTransport,
+    assertDispatch: () => void,
+  ): Promise<void> {
+    assertDispatch();
     if (this.loginSubmitted)
       throw new Error("Codex authentication already submitted");
     this.loginSubmitted = true;
-    if (this.apiKey === null) {
+    const lease = this.keyLease;
+    if (!lease) {
       this.established = true;
       return;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const notifications = new Promise<void>((resolve, reject) => {
-      this.pendingLogin = { completed: false, resolve, reject };
-      timer = setTimeout(() => this.cancel(), 30_000);
-      timer.unref();
-    });
-    // No retry after a lost response. Raw transport errors never include params.
+    let submitted = false;
+    let login: Promise<[unknown, void]> | undefined;
     try {
-      const [result] = await Promise.all([
-        transport.request("account/login/start", {
-          type: "apiKey",
-          apiKey: this.apiKey,
-        }),
-        notifications,
-      ]);
+      await lease.withKey((apiKey) => {
+        assertDispatch();
+        if (
+          submitted ||
+          codexApiKeyIdentityFingerprint(apiKey) !== this.identityFingerprint ||
+          createHash("sha256").update(apiKey).digest("hex") !==
+            lease.keyMaterialSha256
+        )
+          throw new Error("Codex selected API-key material unavailable");
+        submitted = true;
+        // Install the notification owner only for the actual one-shot dispatch.
+        const notifications = new Promise<void>((resolve, reject) => {
+          this.pendingLogin = { completed: false, resolve, reject };
+          timer = setTimeout(() => this.cancel(), 30_000);
+          timer.unref();
+        });
+        void notifications.catch(() => undefined);
+        login = Promise.all([
+          transport.request("account/login/start", { type: "apiKey", apiKey }),
+          notifications,
+        ]);
+        void login.catch(() => undefined);
+        // Release the vault borrow after writing. The native results can settle later.
+        return Promise.resolve();
+      });
+      if (!login) throw new Error("Codex login was not dispatched");
+      const [result] = await login;
+      assertDispatch();
       if (!z.object({ type: z.literal("apiKey") }).safeParse(result).success)
-        throw new Error("Codex selected API-key login unavailable");
+        throw new Error("Codex login receipt unavailable");
       this.established = true;
+    } catch {
+      // The vault and native RPC may both see key material. Never expose their errors or retry.
+      throw new Error("Codex selected API-key login unavailable");
     } finally {
       if (timer) clearTimeout(timer);
       this.cancel();
@@ -134,7 +221,18 @@ export class CodexAuthentication {
    */
   observeNotification(method: string, raw: unknown): boolean {
     const pending = this.pendingLogin;
-    if (!pending) return false;
+    if (!pending) {
+      if (
+        this.billingSource === "api_key" &&
+        [
+          "account/login/completed",
+          "account/updated",
+          "account/gatewayOAuth/changed",
+        ].includes(method)
+      )
+        throw new Error("Codex selected account changed outside login");
+      return false;
+    }
     if (method === "account/login/completed") {
       if (
         pending.completed ||

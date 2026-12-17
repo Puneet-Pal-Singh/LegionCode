@@ -1,6 +1,7 @@
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
-import type { CoreMessage, CoreTool } from "ai";
+import type { CoreMessage } from "ai";
 import { z } from "zod";
+import { withLiveLifecycleReads } from "@repo/persistence";
 import type {
   LifecycleEventStore,
   TurnAdmissionRecord,
@@ -44,10 +45,7 @@ import {
 } from "@legioncode/execution-engine/runtime";
 import type { Env } from "../types/ai";
 import { parseExecuteRunRequest } from "./parsing/RunEngineRequestParser";
-import {
-  SerializableToolDefinitionSchema,
-  type ExecuteRunPayload,
-} from "./parsing/ExecuteRunPayloadSchema";
+import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
 import { RunAdmissionService, settledAdmissionRejection } from "./RunAdmissionService";
@@ -110,10 +108,6 @@ import { ChatImageAttachmentRefSchema } from "@repo/shared-types";
 import { ChatMediaStore } from "../services/chat/ChatMediaStore";
 import { resolveChatImageSettings } from "../services/chat/ChatImageSettings";
 import { BrainLifecycleEventStore } from "../services/lifecycle/BrainLifecycleEventStore";
-import {
-  getCodingCoreToolRegistry,
-  enforceCodingToolFloor,
-} from "@legioncode/execution-engine/runtime";
 import { RuntimeWorkspaceScopeResponseSchema } from "./RuntimeWorkspaceScope";
 import {
   TaskCheckoutExecutionOrchestrator,
@@ -208,6 +202,7 @@ function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmi
 }
 
 export class RunEngineRequestHandler {
+  private readonly lifecycleStore: LifecycleEventStore;
   private readonly turnToRunMap = new Map<string, string>();
   private readonly turnRuntimeIdentities = new Map<
     string,
@@ -229,6 +224,10 @@ export class RunEngineRequestHandler {
     _removedEventStream?: never,
     private readonly dependencies: RunEngineRequestHandlerDependencies = {},
   ) {
+    // Interleaved reads and execution in this run share commit notifications.
+    this.lifecycleStore = withLiveLifecycleReads(
+      dependencies.lifecycleEventStore ?? new BrainLifecycleEventStore(env),
+    );
     this.interruptRegistry =
       dependencies.interruptRegistry ?? new InMemoryRunInterruptRegistry();
     this.approvalResolutionRegistry =
@@ -264,7 +263,12 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, input.message, 400);
     }
 
-    const replay = await this.createLifecycleEventStore().replay(input.value);
+    const replay = await this.lifecycleStore.replay({
+      ...input.value,
+      endAtTail: true,
+      waitForChange: new URL(request.url).searchParams.get("waitForChange") === "1",
+      signal: request.signal,
+    });
     return runEngineJsonResponse(request, this.env, replay);
   }
 
@@ -281,7 +285,7 @@ export class RunEngineRequestHandler {
     try {
       const result = await readLatestTurnDiff(
         this.env,
-        this.createLifecycleEventStore(),
+        this.lifecycleStore,
         userId,
         input.value.turnId,
       );
@@ -428,7 +432,7 @@ export class RunEngineRequestHandler {
       );
     }
 
-    const store = this.createLifecycleEventStore();
+    const store = this.lifecycleStore;
     const admission = await withTurnAdmissionRepository(
       this.env,
       (repository) => repository.getByTurnId(payload.turnId),
@@ -523,7 +527,7 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, "Steering identity does not match the admitted turn", 409, "target_superseded");
     }
 
-    const history = await readAllLifecycleEvents(this.createLifecycleEventStore(), payload.turnId);
+    const history = await readAllLifecycleEvents(this.lifecycleStore, payload.turnId);
     const priorAcceptance = history.find((event) =>
       event.type === "turn.input.accepted" && event.payload.inputId === payload.inputId,
     );
@@ -621,7 +625,7 @@ export class RunEngineRequestHandler {
       );
     }
     const replayEvents = await readAllLifecycleEvents(
-      this.createLifecycleEventStore(),
+      this.lifecycleStore,
       payload.turnId,
     );
     const terminalEvent = replayEvents.find(isTerminalLifecycleEvent);
@@ -822,7 +826,7 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, "Run not found", 404);
     }
 
-    const lifecycleStore = this.createLifecycleEventStore();
+    const lifecycleStore = this.lifecycleStore;
     const lifecycleApproval = await findLifecycleApprovalEvents(
       lifecycleStore,
       payload.turnId,
@@ -1459,7 +1463,6 @@ export class RunEngineRequestHandler {
             env: this.env, sessionId: effectivePayload.sessionId, runId: effectivePayload.runId, userId: effectivePayload.userId,
             correlationId: effectivePayload.correlationId, requestOrigin: effectivePayload.requestOrigin,
           }, resources.agent, resources.runEngineDeps);
-          const runtimeTools = resources.workspace ? toRuntimeCoreTools(effectivePayload.tools) : {};
           const hookOrchestration = resources.hooks;
           this.threadInputRegistry.register(turnId, async (threadInput) =>
             await runtimeRunner.acceptThreadInput(threadInput),
@@ -1514,8 +1517,8 @@ export class RunEngineRequestHandler {
           const executionResponse = await runtimeRunner.execute({
             input: effectivePayload.input,
             messages: effectivePayload.messages as CoreMessage[],
-            tools: runtimeTools,
-            lifecycleEvents: this.createLifecycleEventStore(),
+            tools: effectivePayload.tools,
+            lifecycleEvents: this.lifecycleStore,
             hookOrchestration,
             turnId,
             runAttemptId,
@@ -1575,7 +1578,7 @@ export class RunEngineRequestHandler {
           await editArtifactCoordinator?.waitForPendingCapture();
           artifactsSettled = true;
           const lifecycleEvents = await readAllLifecycleEvents(
-            this.createLifecycleEventStore(),
+            this.lifecycleStore,
             turnId,
           );
           const terminalLifecycleEvent = lifecycleEvents.find(
@@ -1685,7 +1688,7 @@ export class RunEngineRequestHandler {
           if (identity && payload.userId && preparationCleanup?.kind === "no_exposure") {
             await settleOwnedStartupFailure({
               disposition: preparationCleanup,
-              store: this.createLifecycleEventStore(),
+              store: this.lifecycleStore,
               claim: claimedExecution,
               identity: {
                 turnId: identity.turnId,
@@ -1789,13 +1792,6 @@ export class RunEngineRequestHandler {
     return (
       this.dependencies.canonicalEventSink ??
       new RunEngineCanonicalEventSink(this.env)
-    );
-  }
-
-  private createLifecycleEventStore(): LifecycleEventStore {
-    return (
-      this.dependencies.lifecycleEventStore ??
-      new BrainLifecycleEventStore(this.env)
     );
   }
 
@@ -1956,28 +1952,6 @@ function readLatestUserMessageId(
     return message.id?.trim() || null;
   }
   return null;
-}
-
-function toRuntimeCoreTools(
-  tools: ExecuteRunPayload["tools"],
-): Record<string, CoreTool> {
-  const parsedTools: Record<string, CoreTool> = {};
-  if (tools) {
-    for (const [toolName, definition] of Object.entries(tools)) {
-      const validatedDefinition =
-        SerializableToolDefinitionSchema.parse(definition);
-      parsedTools[toolName] = {
-        ...validatedDefinition,
-        parameters: validatedDefinition.parameters ?? {},
-      } as CoreTool;
-    }
-  }
-
-  if (Object.keys(parsedTools).length === 0) {
-    return getCodingCoreToolRegistry();
-  }
-
-  return enforceCodingToolFloor(parsedTools);
 }
 
 type ParsedLifecycleQuery<T> =

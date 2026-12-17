@@ -1,3 +1,4 @@
+import { HookInvocationLifecycleAuditSchema } from "@repo/hook-protocol";
 import type {
   ItemId,
   JsonRecord,
@@ -477,12 +478,16 @@ export function restoreRuntimeLifecycle(
           payload: { failure: compactionFailure(event.payload) },
         };
       }
+    } else if (event.type.startsWith("hook.invocation.")) {
+      const audit = HookInvocationLifecycleAuditSchema.safeParse(event.payload);
+      if (!audit.success || audit.data.eventType !== event.type ||
+          audit.data.invocation.threadId !== event.threadId)
+        throw invalid(event, "Invalid hook audit in canonical history");
     } else if (
       event.type.startsWith("user_input.") ||
       event.type === "request.resolved" ||
       event.type === "context_compaction.requested" ||
-      event.type === "context_compaction.started" ||
-      event.type.startsWith("hook.invocation.")
+      event.type === "context_compaction.started"
     ) {
       throw new LifecycleTransitionError(
         "turn",

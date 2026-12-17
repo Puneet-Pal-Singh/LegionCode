@@ -3,8 +3,11 @@ import {
   LifecycleEventSchema,
   PlatformEventSchema,
   ThreadInputQueueItemSchema,
+  TurnBlockingStateSchema,
   type ItemId,
+  type LifecycleEvent,
   type RunId,
+  type Thread,
   type ThreadId,
   type TurnAdmission,
   type TurnId,
@@ -22,6 +25,7 @@ export type LocalThreadRuntimeSummary = {
   latestAdmissionRunId: RunId;
   activeLeafItemId: ItemId;
   lastTerminalTurnId: TurnId | null;
+  activity: NonNullable<Thread["activity"]>;
   updatedAt: string;
 };
 type StoredEvent = {
@@ -34,8 +38,59 @@ type StoredEvent = {
   stream_type: string;
 };
 
+type ThreadActivity = NonNullable<Thread["activity"]>;
+
+function projectActivityEvent(event: LifecycleEvent): ThreadActivity | undefined {
+  if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted") {
+    return {
+      turnId: event.turnId,
+      finishedAt: event.createdAt,
+      outcome: event.type === "turn.completed" ? "completed" : event.type === "turn.failed" ? "failed" : "stopped",
+    };
+  }
+  if (event.type !== "turn.blocking_changed") return undefined;
+  const blocking = TurnBlockingStateSchema.safeParse(event.payload.blockingState);
+  if (!blocking.success) throw corrupt();
+  const { kind } = blocking.data;
+  return {
+    turnId: event.turnId,
+    blocking: kind === "waiting_for_approval" || kind === "waiting_for_user_input" ? kind : "none",
+  };
+}
+
+/** The sidebar reads only the latest admission's last activity transition. */
+export function readLocalThreadActivity(
+  database: Database.Database,
+  scope: LocalThreadRuntimeScope,
+  admission: TurnAdmission,
+): ThreadActivity {
+  if (admission.run.threadId !== scope.threadId || admission.run.userId !== scope.userId ||
+      admission.run.workspaceId !== scope.workspaceId) throw corrupt();
+  const row = database.prepare(`SELECT * FROM events
+    WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id
+      AND json_extract(event_json, '$.type') IN ('turn.blocking_changed', 'turn.completed', 'turn.failed', 'turn.interrupted')
+    ORDER BY sequence DESC LIMIT 1`).get(admission.turn.id) as StoredEvent | undefined;
+  let activity: ThreadActivity = { turnId: admission.turn.id, blocking: "none" };
+  if (row) {
+    const event = parseLifecycle(row.event_json);
+    if (event.threadId !== scope.threadId || event.turnId !== admission.turn.id ||
+      event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId ||
+      row.thread_id !== scope.threadId || row.turn_id !== admission.turn.id ||
+      row.stream_type !== "turn" || row.stream_id !== admission.turn.id || row.sequence !== event.sequence) throw corrupt();
+    const projected = projectActivityEvent(event);
+    if (!projected) throw corrupt();
+    activity = projected;
+    if ("outcome" in activity) return activity;
+  }
+  const terminal = readPlatformTerminal(database, scope);
+  if (terminal?.turnId === admission.turn.id && terminal.insertionOrder > (row?.insertion_order ?? 0)) {
+    return terminal.activity;
+  }
+  return activity;
+}
+
 /** Read facts only. Admission and lifecycle writers remain the canonical owners.
- * One admission/event at a time; item identity lookup retains no transcript map. */
+ * Retain only item IDs and their assistant flag for the current admission. */
 export function readLocalThreadRuntimeSummary(
   database: Database.Database,
   scope: LocalThreadRuntimeScope,
@@ -45,11 +100,7 @@ export function readLocalThreadRuntimeSummary(
   let terminalOrder = 0;
   let lastTerminalTurnId: TurnId | null = null;
   const lifecycle = database.prepare(`SELECT * FROM events
-    WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence`);
-  const startForItem = database.prepare(`SELECT * FROM events
-    WHERE family = 'lifecycle' AND turn_id = ? AND sequence < ?
-      AND json_extract(event_json, '$.type') = 'item.started'
-      AND json_extract(event_json, '$.itemId') = ? ORDER BY sequence DESC LIMIT 1`);
+    WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id ORDER BY sequence`);
   for (const admission of admissions) {
     if (admission.run.threadId !== scope.threadId || admission.run.userId !== scope.userId ||
       admission.run.workspaceId !== scope.workspaceId) throw corrupt();
@@ -61,11 +112,13 @@ export function readLocalThreadRuntimeSummary(
       admission.userMessage.content.harnessSelection === undefined;
     let sequence = 0;
     let settled = false;
+    let sidebarActivity: ThreadActivity = { turnId: admission.turn.id, blocking: "none" };
     let assistantLeaf: ItemId | undefined;
     let assistantSequence = 0;
     let userLeaf = admission.userMessage.id;
     let acceptedSequence = 0;
     let activity = admission.userMessage.createdAt;
+    const assistantByItem = new Map<ItemId, boolean>();
     for (const row of lifecycle.iterate(admission.turn.id) as Iterable<StoredEvent>) {
       const event = parseLifecycle(row.event_json);
       if (event.threadId !== scope.threadId || event.turnId !== admission.turn.id ||
@@ -75,6 +128,7 @@ export function readLocalThreadRuntimeSummary(
         row.stream_id !== admission.turn.id || event.sequence !== ++sequence ||
         row.sequence !== event.sequence || settled) throw corrupt();
       activity = laterTimestamp(activity, event.createdAt);
+      sidebarActivity = projectActivityEvent(event) ?? sidebarActivity;
       if (nativeInputOwner && event.type === "turn.input.accepted") {
         const inputId = ThreadInputQueueItemSchema.shape.itemId.parse(event.payload.inputId);
         const savedRow = database.prepare(`SELECT * FROM events WHERE family='platform' AND stream_type='run'
@@ -89,17 +143,15 @@ export function readLocalThreadRuntimeSummary(
         userLeaf = saved.id;
         acceptedSequence = event.sequence;
       }
+      // The ordered scan above already checked the start row's identity,
+      // producer and sequence. A completion still requires a prior start.
+      if (event.type === "item.started") {
+        assistantByItem.set(event.itemId, event.payload.kind === "assistant_message");
+      }
       if (event.type === "item.completed") {
-        const startRow = startForItem.get(admission.turn.id, event.sequence, event.itemId) as StoredEvent | undefined;
-        if (!startRow) throw corrupt();
-        const start = parseLifecycle(startRow.event_json);
-        if (start.type !== "item.started" || start.itemId !== event.itemId ||
-          start.threadId !== scope.threadId || start.turnId !== admission.turn.id ||
-          start.runAttemptId !== admission.runAttemptId || start.producer.id !== admission.run.workerId ||
-          start.sequence !== startRow.sequence ||
-          startRow.thread_id !== scope.threadId || startRow.turn_id !== admission.turn.id ||
-          startRow.stream_type !== "turn" || startRow.stream_id !== admission.turn.id) throw corrupt();
-        if (start.payload.kind === "assistant_message") {
+        const assistant = assistantByItem.get(event.itemId);
+        if (assistant === undefined) throw corrupt();
+        if (assistant) {
           assistantLeaf = event.itemId;
           assistantSequence = event.sequence;
         }
@@ -116,13 +168,19 @@ export function readLocalThreadRuntimeSummary(
       latestAdmissionRunId: admission.run.id,
       activeLeafItemId: settled && assistantLeaf && assistantSequence > acceptedSequence ? assistantLeaf : userLeaf,
       lastTerminalTurnId,
+      activity: sidebarActivity,
       updatedAt: summary ? laterTimestamp(summary.updatedAt, activity) : activity,
     };
   }
   if (!summary) return null;
   // Compare shared insertion order, never independent producer timestamps.
   const terminal = readPlatformTerminal(database, scope);
-  if (terminal && terminal.insertionOrder > terminalOrder) summary.lastTerminalTurnId = terminal.turnId;
+  if (terminal && terminal.insertionOrder > terminalOrder) {
+    summary.lastTerminalTurnId = terminal.turnId;
+    if ("outcome" in summary.activity || terminal.turnId === summary.activity.turnId) {
+      summary.activity = terminal.activity;
+    }
+  }
   return summary;
 }
 
@@ -161,7 +219,20 @@ function readPlatformTerminal(database: Database.Database, scope: LocalThreadRun
     row.thread_id !== scope.threadId || row.stream_type !== event.scopeType ||
     row.stream_id !== event.scopeId || row.sequence !== event.sequence) throw corrupt();
   assertPlatformRunOwner(database, scope, event.runId);
-  return { turnId: event.payload.turn.id, insertionOrder: row.insertion_order };
+  const { turn } = event.payload;
+  return {
+    turnId: turn.id,
+    insertionOrder: row.insertion_order,
+    activity: {
+      turnId: turn.id,
+      finishedAt: turn.completedAt ?? event.createdAt,
+      outcome: turn.status === "cancelled" ? "stopped" : event.type === "turn.failed" ? "failed" : "completed",
+    } as const,
+  };
+}
+
+export function readLocalPlatformThreadActivity(database: Database.Database, scope: LocalThreadRuntimeScope) {
+  return readPlatformTerminal(database, scope)?.activity;
 }
 
 function readPlatformItem(database: Database.Database, scope: LocalThreadRuntimeScope, row: StoredEvent) {

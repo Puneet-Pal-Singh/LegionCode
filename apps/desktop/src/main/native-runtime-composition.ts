@@ -1,5 +1,10 @@
+import type { LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import type { LocalObserverStore } from "./hooks/local-observers";
+import { commandHookConnection } from "./hooks/command-runtime";
+import { connectEntireHooks } from "./hooks/entire-runtime";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
 import { createLocalNativeRuntime } from "@legioncode/app-server/local-native-runtime";
+import { searchWithExa } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import { createLocalProviderModelDiscovery } from "@legioncode/app-server/local-provider-model-discovery";
 import { createLocalReadOnlyGitService } from "@legioncode/app-server/local-readonly-git";
 import { LocalWorkspaceGitReads } from "@legioncode/app-server/local-workspace-git-reads";
@@ -8,21 +13,24 @@ import { createLocalCapturedExecutionCapability, type LocalCapturedReservedLease
 import { prepareLocalNativeQueuedExecution, type LocalNativeQueuedPreparationInput } from "@legioncode/app-server/local-native-queued-preparation";
 import { createCaptureGitService } from "@legioncode/app-server/local-capture-git";
 import { createArtifactGitService } from "@legioncode/app-server/local-artifact-git";
-import { createLocalArtifactCommitComposition } from "@legioncode/app-server/local-artifact-commit-composition";
+import { createLocalArtifactCommitComposition, createLocalReviewedCommitExport } from "@legioncode/app-server/local-artifact-commit-composition";
 import type { LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
 import { NativePermissionPolicyResolver } from "@legioncode/execution-engine/runtime/engine/NativePermissionPolicyResolver";
 import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime/desktop/NativeWriterFence";
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { LocalAppServerStartMessage } from "../shared/desktop-api";
-import { getDesktopProtectedProfilePath } from "./desktop-private-profile";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 import { createWorkspaceFileComposition } from "./workspace-file-composition";
+import { getDesktopProtectedProfilePath } from "./desktop-private-profile";
+import { connectDesktopNativeHostBroker } from "./native-host-broker-composition";
 
 /** Trusted host adapters only; runtime owns admission, tools and lifecycle settlement. */
 export async function createDesktopNativeComposition(
   config: LocalAppServerStartMessage,
   credentials: RuntimeCredentialClient,
+  observers: LocalObserverStore,
+  mcp?: LocalMcpPort,
 ): Promise<LocalAppServerCompositionOptions | undefined> {
   const protectedCredentialDirectory = getDesktopProtectedProfilePath(config.storageDirectory);
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
@@ -52,9 +60,10 @@ export async function createDesktopNativeComposition(
     trustedFenceDirectory: config.nativeWriterFenceDirectory,
     helperPath: processHelperPath,
   }) : undefined;
+  const hostBroker = leases ? await connectDesktopNativeHostBroker(config.nativeHostBroker) : undefined;
   return {
     ...discovery,
-    createWorkspaceGitReadsService: (workspaces) => new LocalWorkspaceGitReads(async (workspaceId) => {
+    createWorkspaceGitReadsService: (workspaces, grants) => new LocalWorkspaceGitReads(async (workspaceId) => {
       const binding = await workspaces.bindForExecution(workspaceId);
       const authorizeResult = async () => {
         const current = await workspaces.getAuthorized(binding.workspace.workspaceId);
@@ -66,12 +75,10 @@ export async function createDesktopNativeComposition(
       };
       return {
         filesystemRoot: binding.filesystemRoot,
+        grantScope: `${binding.workspace.grantedAt}:${binding.generation}`,
         signal: binding.signal,
-        assertCurrent: async () => {
-          binding.assertCurrent();
-          await authorizeResult();
-          binding.assertCurrent();
-        },
+        worktreeBinding: binding,
+        assertCurrent: binding.assertReadCurrent,
         authorizeResult,
         createGit: (signal) => createLocalReadOnlyGitService({
           purpose: "repo_probe",
@@ -81,43 +88,55 @@ export async function createDesktopNativeComposition(
           processHelperPath,
           protectedCredentialDirectory,
           turnSignal: signal,
+          worktreeBinding: binding,
         }),
         close: binding.close,
       };
-    }),
+    }, { workspaces, grants }),
     createArtifactCommitService: leases ? (input) => createLocalArtifactCommitComposition({
       ...input,
       leases,
-      createGitService: (lease, binding) => createArtifactGitService(lease, {
+      reviewedCommitExport: createLocalReviewedCommitExport({
+        ...input, gitExecutable, processHelperPath, protectedCredentialDirectory,
+      }),
+      requireCommonGitWriterFence: true,
+      createGitService: (lease, binding, common) => createArtifactGitService(lease, {
         gitExecutable,
         processHelperPath,
         protectedCredentialDirectory,
         filesystemHelperPath,
         metadataIdentity: binding.metadataIdentity,
         inspectMetadataLayout: binding.inspectMetadataLayout,
-      }),
+      }, common),
     }) : undefined,
-    createTurnRuntime: (persistence, media) => {
+    createTurnRuntime: (persistence, media, skills) => {
       const captured = leases ? (reservedLease?: LocalCapturedReservedLease) => createLocalCapturedExecutionCapability({
         persistence,
         leases,
         reservedLease,
+        mcp,
+        webSearch: searchWithExa,
+        hostBroker,
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,
         processHelperPath,
         protectedCredentialDirectory,
-        createCaptureGitService: (lease, binding) => createCaptureGitService(lease, {
+        createCaptureGitService: (lease, binding, readSignal) => createCaptureGitService(lease, {
           gitExecutable,
           processHelperPath,
           protectedCredentialDirectory,
           filesystemHelperPath,
           metadataIdentity: binding.metadataIdentity,
           inspectMetadataLayout: binding.inspectMetadataLayout,
-        }),
+        }, readSignal),
       }) : undefined;
       return createLocalNativeRuntime({
+        connectBuildHooks: connectEntireHooks,
+        connectCommandHooks: commandHookConnection(observers),
+        loadBuildObservers: workspace => observers.load(workspace),
         persistence,
         media,
+        skills,
         capability: captured?.(),
         prepareQueuedExecution: leases && captured ? (input: LocalNativeQueuedPreparationInput) => prepareLocalNativeQueuedExecution({
           persistence, leases, createCapturedCapability: (reservedLease) => captured(reservedLease),

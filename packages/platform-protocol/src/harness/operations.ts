@@ -28,9 +28,10 @@ export const HarnessConnectionsListRequestSchema = z.object({
   harness: HarnessKindSchema.optional(),
   providerId: OpenCodeGoProvider.optional(),
 }).strict().refine(
-  (input) => !input.providerId ||
-    (input.harness === "opencode" && WorkspaceScopeIdSchema.safeParse(input.workspaceId).success),
-  "OpenCode Go inventory requires a hosted workspace",
+  (input) => input.providerId
+    ? input.harness === "opencode" && WorkspaceScopeIdSchema.safeParse(input.workspaceId).success
+    : input.harness !== "antigravity" || WorkspaceScopeIdSchema.safeParse(input.workspaceId).success,
+  "Named account inventory requires a hosted workspace",
 );
 export const HarnessConnectionMetadataSchema = z.object({
   connectionId: InventoryReference,
@@ -55,6 +56,10 @@ export const HarnessConnectionsListResponseSchema = z.object({
         !WorkspaceScopeIdSchema.safeParse(result.workspaceId).success ||
         result.connections.some((entry) => entry.providerId !== result.providerId ||
           !WorkspaceScopeIdSchema.safeParse(entry.connectionId).success))) ||
+      (result.harness === "antigravity" &&
+        (!WorkspaceScopeIdSchema.safeParse(result.workspaceId).success ||
+          result.connections.some((entry) => entry.providerId !== "google" ||
+            !WorkspaceScopeIdSchema.safeParse(entry.connectionId).success))) ||
       new Set(result.connections.map((entry) => entry.connectionId)).size !== result.connections.length) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid saved connection inventory" });
   }
@@ -94,6 +99,15 @@ export const HarnessSetupRequestSchema = HarnessScopeSchema.extend({
 }).strict();
 export const HarnessStatusRequestSchema = HarnessScopeSchema;
 export const HarnessModelsRequestSchema = HarnessInstanceScopeSchema.extend({ connectionId: Reference }).strict();
+/** Stateless text generation has no checkout, thread, or Run Attempt. */
+export const HarnessGenerateRequestSchema = HarnessModelsRequestSchema.extend({
+  modelId: ModelIdSchema,
+  prompt: z.string().trim().min(1).max(32_000),
+}).strict();
+export const HarnessGenerateResponseSchema = HarnessModelsRequestSchema.extend({
+  modelId: ModelIdSchema,
+  output: z.string().trim().min(1).max(96_000),
+}).strict();
 export const HarnessSelectionReadRequestSchema = HarnessScopeSchema.extend({
   sessionId: Reference,
   threadId: ThreadIdSchema,
@@ -147,6 +161,8 @@ export type HarnessStatusRequest = z.infer<typeof HarnessStatusRequestSchema>;
 export type HarnessStatusResponse = z.infer<typeof HarnessStatusResponseSchema>;
 export type HarnessModelsRequest = z.infer<typeof HarnessModelsRequestSchema>;
 export type HarnessModelsResponse = z.infer<typeof HarnessModelsResponseSchema>;
+export type HarnessGenerateRequest = z.infer<typeof HarnessGenerateRequestSchema>;
+export type HarnessGenerateResponse = z.infer<typeof HarnessGenerateResponseSchema>;
 export type HarnessSelectionReadRequest = z.infer<typeof HarnessSelectionReadRequestSchema>;
 export type HarnessSelectRequest = z.infer<typeof HarnessSelectRequestSchema>;
 export type HarnessSelectionResponse = z.infer<typeof HarnessSelectionResponseSchema>;

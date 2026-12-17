@@ -352,8 +352,8 @@ export class GitHubAPIClient {
   /**
    * List email addresses for the authenticated user.
    */
-  async listEmails(): Promise<GitHubEmail[]> {
-    return this.request("/user/emails");
+  async listEmails(signal?: AbortSignal): Promise<GitHubEmail[]> {
+    return this.request("/user/emails?per_page=100", { signal, redirect: "manual" });
   }
 }
 

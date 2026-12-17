@@ -25,6 +25,7 @@ const pendingTicket = z.object({
   purpose: z.literal("desktop-sign-in-request"),
   nonce: z.string().regex(OPAQUE_VALUE),
   browserBindingHash: z.string(),
+  owner: z.string().optional(),
   callbackUrl: z.string(),
   state: z.string(),
   challenge: z.string(),
@@ -36,10 +37,12 @@ const approvedTicket = z.object({
   nonce: z.string().regex(OPAQUE_VALUE),
   challenge: z.string(),
   sourceSessionHash: z.string(),
+  approvedUserId: z.string().uuid(),
   expiresAt: z.number(),
 });
 
 interface DesktopSignInRequest {
+  owner?: string;
   callback: string | null;
   state: string | null;
   challenge: string | null;
@@ -64,6 +67,7 @@ export async function startDesktopBrowserHandoff(
     purpose: "desktop-sign-in-request",
     nonce: base64url(crypto.getRandomValues(new Uint8Array(32))),
     browserBindingHash: await hashSessionToken(values.browserBinding),
+    owner: values.owner,
     callbackUrl: callback.href,
     state: values.state,
     challenge: values.challenge,
@@ -100,12 +104,13 @@ export async function finishDesktopBrowserHandoff(
   request: Request,
   requestId: string,
   browserBinding: string,
+  userId: string,
 ): Promise<URL | null> {
   const browserSessionToken = extractSessionToken(request);
   if (!browserSessionToken) return null;
 
   const pending = await readPendingTicket(env, requestId, browserBinding);
-  if (!pending) return null;
+  if (!pending || (pending.owner && pending.owner !== userId)) return null;
   const callback = parseLoopbackCallback(pending.callbackUrl);
   if (!callback) return null;
 
@@ -114,6 +119,7 @@ export async function finishDesktopBrowserHandoff(
     nonce: pending.nonce,
     challenge: pending.challenge,
     sourceSessionHash: await hashSessionToken(browserSessionToken),
+    approvedUserId: userId,
     expiresAt: Math.min(pending.expiresAt, Date.now() + CODE_TTL_MS),
   };
   callback.searchParams.set("code", await seal(env, approval));
@@ -141,6 +147,7 @@ export async function redeemDesktopBrowserHandoff(
   return await redeemBrowserApprovedSession(
     env,
     approval.data.sourceSessionHash,
+    approval.data.approvedUserId,
     sessionToken,
     new Date(approval.data.expiresAt).toISOString(),
   );

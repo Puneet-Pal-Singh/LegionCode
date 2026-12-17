@@ -6,6 +6,7 @@ import {
 } from "@repo/permission-policy";
 import {
   ApprovalIdSchema,
+  ApprovalExecutionPresentationSchema,
   ItemIdSchema,
   JsonRecordSchema,
   LifecycleToolDisplaySchema,
@@ -21,9 +22,14 @@ import type {
 } from "@repo/runtime-kernel";
 import {
   codingToolRegistry,
+  RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
+import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
+import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
+import { MCP_CALL_SIZE_HINT } from "../tools/McpCallTool.js";
 import type { RiskyActionCategory } from "@repo/shared-types";
+import { WEB_SEARCH_ENDPOINT } from "../tools/WebSearchTool.js";
 
 const READ_ONLY_RUN_MODES = new Set<RunMode>(["ask", "review", "plan"]);
 
@@ -44,6 +50,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly policies: PermissionPolicyResolver,
     private readonly grants?: ApprovalGrantReader,
     private readonly authenticatedOwnerUserId?: string,
+    private readonly availableToolIds: ReadonlySet<string> = new Set(),
   ) {}
 
   async authorize(
@@ -52,6 +59,27 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     const resolved = resolveRegisteredToolCall(input.toolCall);
     if (resolved.status === "rejected") {
       return resolved;
+    }
+    if (input.run.mode === "plan" && (
+      !isPlanInspectionTool(resolved.definition.id) ||
+      isPrivatePlanPath(resolved.toolCall.input.path) ||
+      resolved.definition.sandboxClass !== "read" ||
+      !this.availableToolIds.has(resolved.definition.id)
+    )) {
+      return reject("tool_policy_denied", "Plan can only inspect the selected workspace.");
+    }
+    // Registration alone does not mean this turn has the integration.
+    // Check before creating any approval or consulting stored grants.
+    const internal = resolved.definition.route.plugin === "internal";
+    const singleUse = internal && resolved.definition.id !== "tool_discover";
+    if (input.run.mode === "auto_edit" && this.availableToolIds.size > 0 && !this.availableToolIds.has(resolved.definition.id))
+      return reject("tool_policy_denied", "Tool unavailable for this turn or not selected.");
+    if (internal && (
+      input.run.mode !== "auto_edit" ||
+      input.run.executionCapability !== "repository" ||
+      !this.availableToolIds.has(resolved.definition.id)
+    )) {
+      return reject("tool_policy_denied", `${resolved.definition.title} is unavailable for this turn.`);
     }
     if (isReadOnlyMutation(input.run.mode, resolved.definition)) {
       return reject(
@@ -68,6 +96,9 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
+    if (singleUse && decision.effect !== "ask") {
+      return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
+    }
     if (decision.effect === "allow") {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
@@ -79,7 +110,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     );
     if (
       decision.effect === "ask" &&
-      this.grants &&
+      !singleUse && this.grants &&
       (isGitHubPrReadTool(resolved.definition.id)
         ? hasAuthenticatedGrantIdentity(
             input.run,
@@ -99,7 +130,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       resolved,
       input,
       matcherKey,
-      this.grants !== undefined &&
+      !singleUse && this.grants !== undefined &&
         (!isGitHubPrReadTool(resolved.definition.id) ||
           hasAuthenticatedGrantIdentity(
             input.run,
@@ -132,7 +163,9 @@ function resolveRegisteredToolCall(
   if (!parsedInput.success) {
     return reject(
       "invalid_tool_input",
-      `Input for tool "${definition.id}" does not match its registered schema.`,
+      definition.id === "mcp_call" && parsedInput.error.issues.some(issue => issue.message === MCP_CALL_SIZE_HINT)
+        ? MCP_CALL_SIZE_HINT
+        : `Input for tool "${definition.id}" does not match its registered schema.`,
     );
   }
   return {
@@ -154,6 +187,8 @@ function resolveRegisteredToolCall(
 function resolveWorkflowFamily(
   definition: ToolDefinition,
 ): LifecycleToolFamily {
+  if (definition.id === "mcp_call") return "mcp";
+  if (definition.id === "web_search") return "web";
   if (definition.evidenceKinds.includes("file_edit")) return "edit";
   if (definition.evidenceKinds.includes("file_search")) return "search";
   if (definition.evidenceKinds.includes("file_read")) return "read";
@@ -178,6 +213,10 @@ function buildSafeInputSummary(
   }
   const family = resolveWorkflowFamily(definition);
   const record = input as Record<string, unknown>;
+  if (definition.id === "mcp_call") {
+    return { inputSummary: `${record.server} / ${record.tool}` };
+  }
+  if (definition.id === "web_search") return { inputSummary: String(record.query) };
   if (definition.id === "run_executable") {
     return {
       inputSummary: JSON.stringify({
@@ -213,13 +252,14 @@ function mapAskDecision(
 ): ToolAuthorizationResult {
   const { definition, toolCall } = resolved;
   const category = resolveApprovalCategory(definition);
+  const presentation = buildApprovalExecutionPresentation(definition, toolCall.input);
   return {
     status: "approval_required",
     toolCall,
     request: {
       approvalId: createApprovalId(toolCall.toolCallId),
       itemId: createApprovalItemId(toolCall.toolCallId),
-      question: decision.approval.prompt,
+      question: approvalQuestion(definition, toolCall.input, decision.approval.prompt),
       options: [
         {
           id: "approve",
@@ -248,6 +288,7 @@ function mapAskDecision(
         toolName: definition.id,
         action: definition.permissionMetadata.action ?? definition.id,
         ...(category ? { category } : {}),
+        ...(presentation ? { presentation } : {}),
         riskLevel: decision.riskLevel,
         permissionProfileId: input.run.permissionProfileId,
         grantMatcherKey: matcherKey,
@@ -257,9 +298,18 @@ function mapAskDecision(
   };
 }
 
+function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (definition.id === "mcp_call") return `${prompt}\n${JSON.stringify(input)}`;
+  if (definition.id === "web_search") {
+    return `Send this search query to Exa (${new URL(WEB_SEARCH_ENDPOINT).hostname})?\n${JSON.stringify(input.query)}`;
+  }
+  return prompt;
+}
+
 function resolveApprovalCategory(
   definition: ToolDefinition,
 ): RiskyActionCategory | undefined {
+  if (definition.id === "mcp_call" || definition.id === "run_executable") return "outside_workspace";
   switch (definition.permissionMetadata.domain) {
     case "command":
       return "shell_command";
@@ -277,6 +327,21 @@ function resolveApprovalCategory(
     case "secret":
       return undefined;
   }
+}
+
+function buildApprovalExecutionPresentation(
+  definition: ToolDefinition,
+  input: Record<string, unknown>,
+) {
+  if (definition.id !== "run_executable") return null;
+  const parsed = RUN_EXECUTABLE_TOOL_INPUT_SCHEMA.parse(input);
+  return ApprovalExecutionPresentationSchema.parse({
+    kind: "executable",
+    title: definition.title,
+    executable: parsed.executable,
+    args: parsed.args,
+    cwd: parsed.cwd ?? ".",
+  });
 }
 
 export async function createGrantMatcherKey(
@@ -374,7 +439,7 @@ function buildPermissionRequest(
     case "network":
       return {
         domain,
-        url: buildNetworkUrl(input, subject),
+        url: definition.id === "web_search" ? WEB_SEARCH_ENDPOINT : buildNetworkUrl(input, subject),
         operation: "fetch",
       };
     case "git":

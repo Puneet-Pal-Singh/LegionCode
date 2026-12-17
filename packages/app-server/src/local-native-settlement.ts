@@ -9,7 +9,7 @@ import { LocalTurnConfigurationSchema, TurnAdmissionSchema, type TurnAdmission }
 import { parseNativeGitMetadataIdentity } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import { readLocalTurnArtifactPublication } from "./local-turn-artifact-publication.js";
 import type { LocalTurnBindingClosure } from "./local-turn-resources.js";
-import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+import type { LocalWorkspaceExecutionBinding, LocalWorkspaceFolderPlanBinding } from "./local-workspace.js";
 import type { LocalWorkspaceWriterLease, LocalWorkspaceWriterReleaseReceipt } from "./local-workspace-writer-lease.js";
 import { AppServerOperationError } from "./server.js";
 
@@ -31,7 +31,7 @@ export async function prepareLocalNativeSettlement(input: {
   if (input.writerFence.kind === "not_acquired" &&
       (facts.artifacts.length || facts.terminal.status === "completed")) throw unavailable();
   return async (closure) => {
-    if (closure.binding !== input.binding || input.binding.rootDirectory.fd !== -1 ||
+    if (!("gitMetadataIdentity" in closure) || closure.binding !== input.binding || input.binding.rootDirectory.fd !== -1 ||
         (input.writerFence.kind === "released" &&
           (!input.releasedWriter || !isDeepStrictEqual(input.releasedWriter.root, closure.root) ||
             input.releasedWriter.gitMetadataIdentity !== closure.gitMetadataIdentity))) throw unavailable();
@@ -51,6 +51,34 @@ export async function prepareLocalNativeSettlement(input: {
         !isDeepStrictEqual(await readCanonicalFacts(input.persistence, input.admission, input.artifactCapture), facts)) {
       throw unavailable();
     }
+  };
+}
+
+/** Only this executor's positively closed original v3 root may settle folder work. */
+export async function prepareLocalFolderSettlement(input: {
+  persistence: Persistence;
+  admission: TurnAdmission;
+  binding: LocalWorkspaceFolderPlanBinding;
+}): Promise<(closure: LocalTurnBindingClosure) => Promise<void>> {
+  const { persistence, admission, binding } = input;
+  const verify = async () => {
+    const saved = await persistence.turnAdmissions.getByTurn(admission.turn.id);
+    const anchor = await persistence.turnAdmissions.readFolderAnchor(admission.turn.id);
+    if (admission.run.executionCapability !== "folder_read_only" ||
+        !isDeepStrictEqual(saved, admission) || !isDeepStrictEqual(anchor, binding.folderAnchor)) throw unavailable();
+    const publication = await readLocalTurnArtifactPublication(persistence.lifecycleEvents, admission);
+    if (!publication.terminal || publication.diff) throw unavailable();
+    return publication.terminal;
+  };
+  const terminal = await verify();
+  return async (closure) => {
+    const { identity, grantedAt } = binding.folderAnchor;
+    if (!("birthtimeNs" in closure) || closure.binding !== binding ||
+        binding.rootDirectory.fd !== -1 || closure.grantedAt !== grantedAt ||
+        closure.root.device !== identity.device || closure.root.inode !== identity.inode ||
+        closure.birthtimeNs !== identity.birthtimeNs || !isDeepStrictEqual(await verify(), terminal))
+      throw unavailable();
+    await persistence.turnAdmissions.recordFolderClosure(admission, binding.folderAnchor, terminal);
   };
 }
 

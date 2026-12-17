@@ -2,10 +2,42 @@ import type { ZodSchema } from "zod";
 import type { LLMUsage } from "../cost/types.js";
 import type { ProviderModelTransport } from "@repo/shared-types";
 import { ProviderError, type GenerationParams, type ProviderAdapter } from "./base/ProviderAdapter.js";
-import { OpenAIAdapter } from "./adapters/OpenAIAdapter.js";
-import { OpenAIResponsesAdapter } from "./adapters/OpenAIResponsesAdapter.js";
-import { AnthropicMessagesAdapter } from "./adapters/AnthropicMessagesAdapter.js";
-import { GoogleAdapter } from "./adapters/GoogleAdapter.js";
+
+const transports = {
+  "openai-responses": () => import("./adapters/OpenAIResponsesAdapter.js"),
+  "anthropic-messages": () => import("./adapters/AnthropicMessagesAdapter.js"),
+  "openai-chat-completions": () => import("./adapters/OpenAIAdapter.js"),
+  "google-generative": () => import("./adapters/GoogleAdapter.js"),
+};
+
+/** Warm only module code. Configuration and credentials stay request-scoped. */
+export function preloadProviderTransport(transport: ProviderModelTransport): void {
+  if (transport === "cloudflare-ai-run") return;
+  void transports[transport]().catch(() => {
+    // An actual request will retry the import and surface any error.
+  });
+}
+
+function deferredAdapter(provider: string, create: () => Promise<ProviderAdapter>): ProviderAdapter {
+  let pending: Promise<ProviderAdapter> | undefined;
+  const resolve = () => pending ??= create().catch(error => {
+    pending = undefined;
+    throw error;
+  });
+  // All four transports accept arbitrary model IDs. Route validation belongs
+  // to the caller and still runs before generation.
+  return {
+    provider,
+    supportedModels: [],
+    supportsModel: () => true,
+    async generate(params) {
+      return (await resolve()).generate(params);
+    },
+    async *generateStream(params) {
+      return yield* (await resolve()).generateStream(params);
+    },
+  };
+}
 
 /** Trusted composition supplies credential, route and defaults; adapters only translate inference. */
 export interface ProviderInferenceConfiguration {
@@ -23,33 +55,27 @@ export function createProviderInferenceAdapter(
   const { providerId, apiKey, defaultModel, endpoint } = config;
   switch (config.transport) {
     case "openai-responses":
-      return new OpenAIResponsesAdapter({
-        providerId,
-        apiKey,
-        defaultModel,
-        endpoint,
+      return deferredAdapter(providerId, async () => {
+        const { OpenAIResponsesAdapter } = await transports["openai-responses"]();
+        return new OpenAIResponsesAdapter({ providerId, apiKey, defaultModel, endpoint });
       });
     case "anthropic-messages":
-      return new AnthropicMessagesAdapter({
-        providerId,
-        apiKey,
-        defaultModel,
-        endpoint,
+      return deferredAdapter(providerId, async () => {
+        const { AnthropicMessagesAdapter } = await transports["anthropic-messages"]();
+        return new AnthropicMessagesAdapter({ providerId, apiKey, defaultModel, endpoint });
       });
-    case "openai-chat-completions":
-      return new OpenAIAdapter({
-        providerId,
-        apiKey,
-        defaultModel,
-        baseURL: toOpenAICompatibleBaseURL(endpoint),
-        headers: config.headers,
+    case "openai-chat-completions": {
+      const headers = config.headers && { ...config.headers };
+      return deferredAdapter(providerId, async () => {
+        const { OpenAIAdapter } = await transports["openai-chat-completions"]();
+        return new OpenAIAdapter({ providerId, apiKey, defaultModel, baseURL: toOpenAICompatibleBaseURL(endpoint), headers });
       });
+    }
     case "google-generative":
-      return new GoogleAdapter({
-        providerId,
-        apiKey,
-        defaultModel,
-        baseURL: endpoint,
+      if (!apiKey?.trim()) throw new ProviderError("google", "Missing Google API key");
+      return deferredAdapter(providerId, async () => {
+        const { GoogleAdapter } = await transports["google-generative"]();
+        return new GoogleAdapter({ providerId, apiKey, defaultModel, baseURL: endpoint });
       });
     default:
       throw new ProviderError(
@@ -71,10 +97,11 @@ export function createStructuredProviderInferenceAdapter(
     throw new ProviderError(config.providerId, "Structured provider transport or header profile is unsupported", undefined,
       { code: "INVALID_PROVIDER_CONFIGURATION", retryable: false });
   }
-  const adapter = new OpenAIResponsesAdapter(config);
+  const settings = { ...config };
   return {
-    generate<T>({ schema, ...params }: GenerationParams & { readonly schema: ZodSchema<T> }) {
-      return adapter.generateStructured(params, schema);
+    async generate<T>({ schema, ...params }: GenerationParams & { readonly schema: ZodSchema<T> }) {
+      const { OpenAIResponsesAdapter } = await transports["openai-responses"]();
+      return new OpenAIResponsesAdapter(settings).generateStructured(params, schema);
     },
   };
 }

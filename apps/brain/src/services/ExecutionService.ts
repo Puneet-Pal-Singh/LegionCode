@@ -259,7 +259,7 @@ export class ExecutionService {
   ): Promise<GitHubAuthState | null> {
     try {
       const session = await getUserSessionByUserId(this.env, userId);
-      if (!session) {
+      if (!session?.encryptedToken) {
         console.log(
           formatDiagnosticLogLine("execution/github-auth", "session-missing", {
             runId: this.runId,

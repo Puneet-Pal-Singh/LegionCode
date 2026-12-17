@@ -6,8 +6,8 @@ import {
   type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
 import {
-  LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES, LocalChatImageReadParamsSchema,
-  LocalChatImageReadResultSchema, type LocalChatImageReadParams,
+  CHAT_IMAGE_CHUNK_MAX_BYTES, ChatImageReadParamsSchema,
+  ChatImageReadResultSchema, type ChatImageReadParams,
 } from "./protocol.js";
 import { LocalChatMediaError, LOCAL_CHAT_MEDIA_LIMITS } from "./local-chat-media-records.js";
 import type { LocalChatMediaStore } from "./local-chat-media-store.js";
@@ -20,11 +20,14 @@ export class LocalChatMediaReads {
   constructor(private readonly options: {
     turns: { getTurn(turnId: TurnId): Promise<TurnAdmission> };
     store: Pick<LocalChatMediaStore, "readOriginal"> & Partial<Pick<LocalChatMediaStore, "readQueuedOriginal">>;
-    queuedInputs?: Pick<LocalPersistence["threadInputs"], "listAcceptedForTurn">;
+    queuedInputs?: Pick<LocalPersistence["threadInputs"], "listAcceptedForTurn" | "getById">;
   }) {}
 
-  async readImage(input: LocalChatImageReadParams) {
-    const request = LocalChatImageReadParamsSchema.parse(input);
+  async readImage(input: ChatImageReadParams) {
+    const request = ChatImageReadParamsSchema.parse(input);
+    if (!("turnId" in request)) {
+      throw new AppServerOperationError(400, "invalid_request", "Local conversation images require a turn scope", undefined, false);
+    }
     const admission = TurnAdmissionSchema.parse(await this.options.turns.getTurn(request.turnId));
     const prompt = admission.userMessage;
     if (admission.turn.id !== request.turnId || prompt.type !== "user_message") throw unavailable();
@@ -33,7 +36,9 @@ export class LocalChatMediaReads {
     const reference = references.success
       ? references.data.find((ref) => ref.attachmentId === request.attachmentId) : undefined;
     try {
-      const saved = reference ? await this.options.store.readOriginal({
+      const saved = request.queuedItemId
+        ? await this.readPendingImage(admission, request.queuedItemId, request.attachmentId)
+        : reference ? await this.options.store.readOriginal({
         scope: {
           userId: admission.run.userId, workspaceId: admission.run.workspaceId,
           threadId: admission.run.threadId, runId: admission.run.id,
@@ -42,12 +47,12 @@ export class LocalChatMediaReads {
       }) : await this.readAcceptedInputOriginal(admission, request.attachmentId);
       const current = TurnAdmissionSchema.parse(await this.options.turns.getTurn(request.turnId));
       if (!isDeepStrictEqual(current, admission) ||
-          (reference && saved.fingerprint !== prompt.content.imageFingerprint)) throw unavailable();
+          (!request.queuedItemId && reference && saved.fingerprint !== prompt.content.imageFingerprint)) throw unavailable();
       if (request.offset >= saved.bytes.byteLength) {
         throw new AppServerOperationError(400, "invalid_request", "Image byte range is invalid");
       }
-      const end = Math.min(saved.bytes.byteLength, request.offset + (request.limit ?? LOCAL_CHAT_IMAGE_CHUNK_MAX_BYTES));
-      return LocalChatImageReadResultSchema.parse({
+      const end = Math.min(saved.bytes.byteLength, request.offset + (request.limit ?? CHAT_IMAGE_CHUNK_MAX_BYTES));
+      return ChatImageReadResultSchema.parse({
         reference: saved.reference, sha256: saved.sha256, offset: request.offset,
         byteLength: end - request.offset,
         dataBase64: Buffer.from(saved.bytes.subarray(request.offset, end)).toString("base64"),
@@ -58,6 +63,25 @@ export class LocalChatMediaReads {
       if (error instanceof LocalChatMediaError) throw unavailable();
       throw unavailable();
     }
+  }
+
+  private async readPendingImage(admission: TurnAdmission, itemId: string, attachmentId: string) {
+    const { queuedInputs, store } = this.options;
+    if (!queuedInputs || !store.readQueuedOriginal) throw unavailable();
+    // The authorized turn supplies the entire scope, even for a queued message
+    // which has no admission of its own yet.
+    const { threadId, workspaceId, userId } = admission.run;
+    const scope = { sessionId: threadId, threadId, workspaceId, userId, itemId };
+    const item = await queuedInputs.getById(scope);
+    const reference = item?.mediaRefs.find((image) => image.attachmentId === attachmentId);
+    if (!item || item.delivery !== "queue" || item.state !== "pending" || !reference ||
+        !item.mediaRevision || !item.mediaFingerprint) throw unavailable();
+    const saved = await store.readQueuedOriginal({ ...localQueuedInputMediaRead(item), reference });
+    const current = await queuedInputs.getById(scope);
+    if (!current || current.version !== item.version || current.state !== "pending" ||
+        current.mediaRevision !== item.mediaRevision || current.mediaFingerprint !== item.mediaFingerprint ||
+        !isDeepStrictEqual(current.mediaRefs, item.mediaRefs)) throw unavailable();
+    return saved;
   }
 
   private async readAcceptedInputOriginal(admission: TurnAdmission, attachmentId: string) {

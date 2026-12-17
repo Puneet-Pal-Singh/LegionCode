@@ -1,4 +1,5 @@
 export { DefaultGitService } from "./GitService.js";
+export { isGitWorktreeInventoryCommand } from "./worktrees.js";
 export {
   createGitCommandFailedError,
   createInvalidBranchRefError,
@@ -83,6 +84,13 @@ export type {
   GitUntrackedFileInput,
   GitWorkspaceContext,
   GitWorkspaceSnapshot,
+  GitWorktreeCreateInput,
+  GitWorktreeRemoveInput,
+  GitWorktreeOperation,
+  GitWorktreeListInput,
+  GitWorktreeEntry,
+  GitWorktreeExecutionLoan,
+  GitWorktreeExecutionOwner,
   OrdinaryGitStatusEntry,
   RenamedOrCopiedGitStatusEntry,
   UnmergedGitStatusEntry,

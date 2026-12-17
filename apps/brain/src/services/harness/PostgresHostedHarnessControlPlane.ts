@@ -4,23 +4,28 @@ import {
   type SqlClient, type StoredHarnessInstance,
 } from "@repo/persistence";
 import type {
-  HarnessOpenCodeGoQuotaRequest, HarnessOpenCodeGoQuotaResponse, HarnessSetupRequest,
+  HarnessKind, HarnessOpenCodeGoQuotaRequest, HarnessOpenCodeGoQuotaResponse, HarnessSetupRequest,
 } from "@repo/platform-protocol";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
 import { getProviderEncryptionConfig } from "../providers/stores/ProviderEncryptionConfig";
+import type { AgentDraftResult } from "@repo/shared-types";
+import { acquireDraftKey, readDraftBinding, requestSecureDraft, type DraftRequest } from "./SecureAgentDraft";
 import { readOpenCodeGoUsage } from "./OpenCodeGoUsage";
 
 export interface HostedHarnessMetadataTransaction {
   readonly repository: PostgresHarnessControlPlaneRepository;
   setup(params: HarnessSetupRequest): Promise<StoredHarnessInstance>;
-  connection(connectionId: string): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
+  connection(connectionId: string, harness?: HarnessKind): ReturnType<PostgresHarnessControlPlaneRepository["readConnectionMetadataWithin"]>;
+  listGeminiDeveloperApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
+  listAnthropicApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenAiApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenCodeGoApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
 }
 export interface HostedHarnessControlPlane {
   within<T>(context: HostedHarnessOperationContext, operation: (ports: HostedHarnessMetadataTransaction) => Promise<T>): Promise<T>;
+  draft?(context: HostedHarnessOperationContext, params: DraftRequest): Promise<AgentDraftResult>;
   readOpenCodeGoQuota?(
     context: HostedHarnessOperationContext,
     params: HarnessOpenCodeGoQuotaRequest,
@@ -70,23 +75,46 @@ export function createPostgresHostedHarnessControlPlane(
   return {
     within(context, operation) {
       return withinAuthorizedTransaction(context, async (tx, repository, scope) => {
-        const connection = async (connectionTx: SqlClient, connectionId: string) => {
+        const connection = async (connectionTx: SqlClient, connectionId: string, harness?: HarnessKind) => {
           context.signal.throwIfAborted();
           const metadata = await repository.readConnectionMetadataWithin(
             connectionTx,
-            { scope, expectedEnvironmentId: scope.environmentId, connectionId },
+            { scope, expectedEnvironmentId: scope.environmentId, connectionId, harness },
           );
           context.signal.throwIfAborted();
           return metadata;
         };
         return operation({
           repository,
-          setup: (params) => repository.setupInstance(scope, params, scope.environmentId, connection),
-          connection: (connectionId) => connection(tx, connectionId),
+          setup: (params) => repository.setupInstance(scope, params, scope.environmentId,
+            (connectionTx, connectionId) => connection(
+              connectionTx, connectionId, params.harness === "codex" ? undefined : params.harness,
+            ),
+          ),
+          connection: (connectionId, harness) => connection(tx, connectionId, harness),
+          listGeminiDeveloperApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "google", scope.workspaceId),
+          listAnthropicApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "anthropic"),
           listOpenAiApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "openai"),
           listOpenCodeGoApiKeyConnections: () => PostgresCredentialStore.listOpenCodeGoApiKeyConnectionsWithin(tx, scope),
         });
       });
+    },
+    async draft(context, input) {
+      const params = Object.freeze({ ...input });
+      const selected = await withinAuthorizedTransaction(context, async (tx, repository, scope) => {
+        const binding = await readDraftBinding(tx, repository, scope, params);
+        return { binding, apiKey: await acquireDraftKey(env, tx, scope, binding) };
+      });
+      // Release the database lease during sandbox startup and inference.
+      const result = await requestSecureDraft(env, context.signal, params, selected);
+      await withinAuthorizedTransaction(context, async (tx, repository, scope) => {
+        const current = await readDraftBinding(tx, repository, scope, params);
+        const { binding } = selected;
+        if (current.route.provider !== binding.route.provider || current.route.harness !== binding.route.harness ||
+            current.ownerGeneration !== binding.ownerGeneration || current.tokenMaterialVersion !== binding.tokenMaterialVersion)
+          throw new AppServerOperationError(409, "invalid_request", "The agent account changed during the request", undefined, false);
+      });
+      return result;
     },
     async readOpenCodeGoQuota(context, params) {
       const originalContext = Object.freeze({ ...context });

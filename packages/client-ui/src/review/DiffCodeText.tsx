@@ -1,5 +1,4 @@
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
+import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { CODE_TYPOGRAPHY_STYLE } from "./codeTypography.js";
 
 interface DiffCodeTextProps {
@@ -14,6 +13,13 @@ export function DiffCodeText({
   wrap = false,
 }: DiffCodeTextProps) {
   const whiteSpace = wrap ? "pre-wrap" : "pre";
+  if (language === "text" || content.length > 1000) {
+    return (
+      <span style={{ ...CODE_TYPOGRAPHY_STYLE, whiteSpace, overflowWrap: wrap ? "anywhere" : "normal" }}>
+        {content}
+      </span>
+    );
+  }
   return (
     <SyntaxHighlighter
       language={language}

@@ -24,6 +24,7 @@ import {
   RunIdSchema,
   ThreadIdSchema,
   ToolCallIdSchema,
+  TurnIdSchema,
   UserIdSchema,
   WorkspaceIdSchema,
 } from "./ids.js";
@@ -116,6 +117,7 @@ export const ThreadEventTypeSchema = z.enum([
   "thread.unpinned",
   "thread.archived",
   "thread.unarchived",
+  "thread.activity_review.updated",
 ]);
 export type ThreadEventType = z.infer<typeof ThreadEventTypeSchema>;
 
@@ -500,6 +502,16 @@ const ThreadUnarchivedEventSchema = createEventSchema(
   "thread",
   ThreadIdSchema,
 );
+const ThreadActivityReviewUpdatedEventSchema = createEventSchema(
+  "thread.activity_review.updated",
+  z.object({
+    terminalTurnId: TurnIdSchema,
+    settledAt: ProtocolTimestampSchema.nullable(),
+  }).strict(),
+  RunIdSchema.nullable(),
+  "thread",
+  ThreadIdSchema,
+);
 
 const RunCreatedEventSchema = createEventSchema(
   "run.created",
@@ -750,6 +762,7 @@ const ThreadEventSchemas = [
   ThreadUnpinnedEventSchema,
   ThreadArchivedEventSchema,
   ThreadUnarchivedEventSchema,
+  ThreadActivityReviewUpdatedEventSchema,
 ] as const;
 
 const RawThreadEventSchema = z.discriminatedUnion("type", [
@@ -910,7 +923,8 @@ function isThreadProjectionEvent(
     event.type === "thread.pinned" ||
     event.type === "thread.unpinned" ||
     event.type === "thread.archived" ||
-    event.type === "thread.unarchived"
+    event.type === "thread.unarchived" ||
+    event.type === "thread.activity_review.updated"
   );
 }
 
@@ -918,6 +932,7 @@ function validateThreadIdentity(
   event: ThreadProjectionEvent,
   context: z.RefinementCtx,
 ): void {
+  if (event.type === "thread.activity_review.updated") return;
   if (event.type === "thread.title.updated") {
     if (event.threadId !== event.payload.threadId) {
       addIdentityMismatch(

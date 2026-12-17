@@ -2,7 +2,7 @@ import { PostgresProviderAuditLog } from "./PostgresProviderAuditLog.js";
 import { providerKeyConsentAudit } from "./provider-key-consent-audit.js";
 import { PostgresPreferenceStore } from "./PostgresPreferenceStore.js";
 import { PostgresCredentialDefaultFence } from "./PostgresCredentialDefaultFence.js";
-import { DIRECT_API_KEY_CONNECTION_PREDICATE } from "./direct-api-key-connection.js";
+import { DIRECT_API_KEY_CONNECTION_PREDICATE, OPEN_CODE_GO_API_KEY_PREDICATE } from "./direct-api-key-connection.js";
 import {
   CredentialAcquisitionSchema,
   CredentialSecretSchema,
@@ -33,13 +33,6 @@ import type {
   SetCredentialInput,
 } from "./types.js";
 import { parseJsonColumn, stringifyJsonColumn } from "./json.js";
-
-const OPEN_CODE_GO_API_KEY_PREDICATE = `
-  provider_id = 'opencode-go' AND credential_kind = 'api_key'
-  AND status = 'connected' AND deleted_at IS NULL AND refresh_claim_id IS NULL
-  AND auth_owner_generation > 0 AND token_material_version > 0
-  AND (connection_config_json IS NULL OR connection_config_json = '{"providerId":"opencode-go"}'::jsonb)
-`;
 
 export class PostgresCredentialStore
   implements CredentialStore, CredentialConnectionStore
@@ -531,15 +524,15 @@ export class PostgresCredentialStore
   /** The caller has already authorized the hosted workspace in this transaction.
    * A direct saved API key is an inventory entry, never a custody or readiness proof.
    */
-  static async listDirectApiKeyConnectionsWithin(client: SqlClient, userId: string, providerId: ProviderId) {
+  static async listDirectApiKeyConnectionsWithin(client: SqlClient, userId: string, providerId: ProviderId, workspaceId?: string) {
     const result = await client.query<{ connection_id: string; label: string }>(
       `SELECT id::text AS connection_id, LEFT(label, 160) AS label
        FROM provider_credentials
        WHERE user_id = $1 AND provider_id = $2
-         AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}
+         AND ${DIRECT_API_KEY_CONNECTION_PREDICATE}${workspaceId === undefined ? "" : " AND workspace_id = $3"}
        ORDER BY created_at, id
        LIMIT 201`,
-      [userId, providerId],
+      workspaceId === undefined ? [userId, providerId] : [userId, providerId, workspaceId],
     );
     if (result.rows.length > 200) throw new Error("Saved harness connection limit exceeded");
     return result.rows.map(({ connection_id, label }) => ({

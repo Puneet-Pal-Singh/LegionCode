@@ -12,7 +12,10 @@ import {
   executeSingleProcessMac,
   type SingleProcessMacExecution,
 } from "@legioncode/execution-engine/runtime/desktop/SingleExecutableProcess";
-import type { LocalWorkspaceWriterAuthority } from "./local-workspace-writer-lease.js";
+import type {
+  CommonGitWriterFence,
+  LocalPhysicalWriterAuthority,
+} from "./local-workspace-writer-lease.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { trustedLocalGitContext } from "./local-git-context.js";
 
@@ -30,7 +33,11 @@ const unavailable = (message: string) =>
   new GitServiceError("git_process_containment_unavailable", message);
 
 /** One OS binding shared by canonical capture and commit policies. */
-export function createNativeGitBinding(options: LocalNativeGitOptions) {
+export function createNativeGitBinding(
+  options: LocalNativeGitOptions,
+  mode: "capture" | "read_only" = "capture",
+) {
+  const readOnly = mode === "read_only";
   const { protectedCredentialDirectory } = options;
   if (process.platform !== "darwin")
     throw unavailable("Native Git requires Darwin");
@@ -53,7 +60,10 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
       "Native Git requires the original grant metadata resolver",
     );
   const trustedGitContext = trustedLocalGitContext();
-  return (authority: LocalWorkspaceWriterAuthority) => {
+  return (
+    authority: LocalPhysicalWriterAuthority,
+    commonGitFence?: CommonGitWriterFence,
+  ) => {
     const filesystem = new NativeFilesystemBridge({
       helperPath: options.filesystemHelperPath,
       rootDirectory: authority.rootDirectory,
@@ -65,17 +75,24 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
       unknown = true;
       authority.markUnknown();
     };
+    const assertGitAuthority = (settling: boolean) =>
+      commonGitFence && !settling
+        ? commonGitFence.assertCurrent()
+        : authority.assertSettlementCurrent();
     const verifyMetadata = async (
       purpose: "association" | "mutation" = "association",
+      settling = false,
     ): Promise<NativeGitMetadataLayout> => {
-      await authority.assertSettlementCurrent();
+      await assertGitAuthority(settling);
       try {
         const layout = await inspectMetadataLayout({
-          signal: authority.settlementSignal,
+          signal: commonGitFence && !settling
+            ? commonGitFence.activeLifetimeSignal
+            : authority.settlementSignal,
           observeExecution: authority.trackFilesystem,
           purpose,
         });
-        await authority.assertSettlementCurrent();
+        await assertGitAuthority(settling);
         if (layout.identity !== metadataIdentity)
           throw unavailable("The trusted Git metadata directory changed");
         if (
@@ -108,7 +125,42 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
         readonly indexFile?: string;
         readonly timeoutMs?: number;
         readonly signal?: AbortSignal;
+        readonly settling?: boolean;
+        readonly assertBeforeDispatch?: () => void;
+        readonly gitStartDeadlineNs?: bigint;
       }): Promise<GitCommandExecutionResult> {
+        if (
+          readOnly &&
+          (input.indexFile !== undefined || input.stdin !== undefined)
+        )
+          throw unavailable(
+            "Read-only Native Git rejected private index or stdin authority",
+          );
+        if (
+          readOnly &&
+          !(
+            input.args[0] === "diff" ||
+            (input.args[0] === "--no-optional-locks" &&
+              input.args[1] === "status")
+          )
+        )
+          throw unavailable(
+            "Read-only Native Git requires a canonical status or diff query",
+          );
+        const args =
+          readOnly && input.args[0] === "diff"
+            ? ["diff", "--no-textconv", "--no-ext-diff", ...input.args.slice(1)]
+            : input.args;
+        const settling = input.settling === true;
+        const signal = readOnly
+          ? AbortSignal.any([
+              authority.signal,
+              authority.settlementSignal,
+              ...(input.signal ? [input.signal] : []),
+            ])
+          : (input.signal ?? (commonGitFence && !settling
+              ? commonGitFence.activeLifetimeSignal
+              : authority.settlementSignal));
         if (
           input.stdin !== undefined &&
           Buffer.byteLength(input.stdin) > 1_000_000
@@ -121,8 +173,15 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
           timeoutMs > 30_000
         )
           throw unavailable("Native Git deadline exceeds its bound");
+        const activePreDispatch = async () => {
+          signal.throwIfAborted();
+          await authority.assertCurrent();
+          signal.throwIfAborted();
+        };
         const deadline = performance.now() + timeoutMs;
-        const layout = await verifyMetadata();
+        if (readOnly) await activePreDispatch();
+        const layout = await verifyMetadata("association", settling);
+        if (readOnly) await activePreDispatch();
         const remaining = Math.ceil(deadline - performance.now());
         if (remaining < 1)
           return {
@@ -131,11 +190,22 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
             stderr: "Native Git deadline expired before execution",
           };
         let operation: SingleProcessMacExecution | undefined;
+        // An already-cancelled query has not constructed a process. Keep this
+        // outside the uncertainty catch and immediately before the sync spawn.
+        if (readOnly) signal.throwIfAborted();
+        const assertBeforeGitStart = commonGitFence && (() => {
+          signal.throwIfAborted();
+          if (settling) commonGitFence.assertSettlementAdmission();
+          else commonGitFence.assertActiveAdmission();
+          input.assertBeforeDispatch?.();
+        });
+        assertBeforeGitStart?.();
         try {
           operation = executeSingleProcessMac({
             executable: options.gitExecutable,
             args: [
               "--no-replace-objects",
+              ...(readOnly ? ["--literal-pathspecs"] : []),
               "-c",
               "maintenance.auto=false",
               "-c",
@@ -144,11 +214,16 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
               "core.fsmonitor=false",
               `--git-dir=${layout.gitDirectory}`,
               "--work-tree=.",
-              ...input.args,
+              ...args,
             ],
             cwd: authority.filesystemRoot,
             cwdFd: authority.rootDirectory.fd,
             writerLease: authority.writerLease,
+            ...(commonGitFence ? {
+              commonGitFence: { ...commonGitFence, metadataIdentity: layout.identity },
+            } : {}),
+            assertBeforeGitStart,
+            gitStartDeadlineNs: input.gitStartDeadlineNs,
             sandbox: {
               scope: "single_executable_nofork",
               filesystemRoot: authority.filesystemRoot,
@@ -156,13 +231,14 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
             },
             processHelperPath: options.processHelperPath,
             trustedGitContext,
+            readOnlyProbe: readOnly ? true : undefined,
             environment: {
               GIT_OPTIONAL_LOCKS: "0",
               ...(input.indexFile ? { GIT_INDEX_FILE: input.indexFile } : {}),
             },
             stdin: input.stdin,
             timeoutMs: remaining,
-            signal: input.signal ?? authority.settlementSignal,
+            signal,
           });
           authority.trackProcess(operation);
         } catch (error) {
@@ -203,13 +279,13 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
           );
         }
         try {
-          await authority.assertSettlementCurrent();
-          const after = await verifyMetadata();
+          await assertGitAuthority(settling);
+          const after = await verifyMetadata("association", settling);
           if (
             after.gitDirectory !== layout.gitDirectory ||
             after.commonDirectory !== layout.commonDirectory ||
             after.backlinkPath !== layout.backlinkPath ||
-            performance.now() > deadline
+            (!readOnly && performance.now() > deadline)
           )
             throw new Error(
               "Git metadata association or deadline changed during execution",
@@ -227,6 +303,14 @@ export function createNativeGitBinding(options: LocalNativeGitOptions) {
             },
           );
         }
+        // A readonly query's elapsed delivery budget cannot undo the ORIGINAL
+        // positive process/pipe and metadata-identity closure proved above.
+        if (readOnly && performance.now() > deadline)
+          return {
+            exitCode: 124,
+            stdout: "",
+            stderr: "Native Git read deadline expired",
+          };
         if (result.truncated)
           return {
             exitCode: 1,
