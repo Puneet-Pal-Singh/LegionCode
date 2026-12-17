@@ -315,14 +315,14 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
               onPullRequestPublished={refreshPublishedPullRequests}
               onReviewTurn={openSavedReview}
               onLatestSavedReview={rememberLatestReview}
-              renderComposer={({ layout, controller, approvalVisible, queuePanel, pendingDelivery, onFollowUpSubmit, canFollowUp }) => <>
+              renderComposer={({ layout, controller, composerHidden, queuePanel, pendingDelivery, onFollowUpSubmit, canFollowUp }) => <>
                 {queuePanel}
                 {!controller.isSubmitting && captured?.retryable ? <ChatErrorNotice message={captured.phase === "waiting"
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
                 <DesktopHostedComposer draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
-                  scopeKey={viewKey} active={active} layout={layout} isHidden={approvalVisible}
+                  scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar() : undefined}
                   configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}
                   busy={controller.isSubmitting || controller.isStopping || controller.canStop} canStop={controller.canStop} onStop={controller.stop}

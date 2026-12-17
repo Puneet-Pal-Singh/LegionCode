@@ -2,6 +2,7 @@ import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
   QuestionDock,
+  hasPendingQuestion,
   ConversationContinuationNotice,
   ChatInterfaceView,
   useCompletedTurnReview,
@@ -216,6 +217,9 @@ function SelectedConversation({
   const isApprovalVisible = Boolean(
     active && execution.available && admission && projection && pendingApproval,
   );
+  const questionVisible = active && execution.available && !conversation.loading &&
+    !conversation.hasNewerPages && hasPendingQuestion(projection);
+  const composerHidden = isApprovalVisible || questionVisible;
   const unavailableReason =
     projectChangeUnavailableReason ?? (thread.status === "archived"
       ? "Unarchive this task before sending a message."
@@ -228,7 +232,7 @@ function SelectedConversation({
   const inputs = useDesktopThreadInputs({
     client, thread, conversation, openSideChat,
     enabled: threadInputsAvailable && showAgentSelection,
-    editable: active && !isApprovalVisible && !unavailableReason && !conversation.interrupting &&
+    editable: active && !composerHidden && !unavailableReason && !conversation.interrupting &&
       !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
   });
 
@@ -391,10 +395,11 @@ function SelectedConversation({
               refresh={conversation.retry}
             />
           ) : null}
-          {active && execution.available && !conversation.loading && !conversation.hasNewerPages &&
+          {questionVisible &&
             <QuestionDock client={client} projection={projection}
+              onStop={conversation.canStop ? conversation.stop : undefined}
               canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
-          <div hidden={isApprovalVisible}>
+          <div hidden={composerHidden}>
             {showAgentSelection && (selectedHarness || agent.state === "unavailable" || agent.changeError) ? (
               <section aria-label="Agent for the next run" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                 <span role="status">
@@ -433,7 +438,7 @@ function SelectedConversation({
                 />
               ) : undefined}
               layout={layout}
-              isHidden={!active || isApprovalVisible}
+              isHidden={!active || composerHidden}
               viewActive={active}
               showNativeRoute={agent.state === "ready" && !selectedHarness}
               recoveredPrompt={conversation.recoveredPrompt}
@@ -459,7 +464,7 @@ function SelectedConversation({
                 }, images, sideMove?.source, draftImageIds).finally(() => sideMove?.setMoving(false));
               }}
               onStop={
-                !isApprovalVisible && conversation.canStop
+                !composerHidden && conversation.canStop
                   ? conversation.stop
                   : undefined
               }
