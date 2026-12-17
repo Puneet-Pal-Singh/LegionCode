@@ -43,7 +43,8 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     segment.children[0]?.kind === "user_input_request" && segment.children[0].request?.state === "answered"),
     [activity]);
   const segments = showActivity ? activity : answers;
-  const showLive = hasTools && !terminal && !projection.assistantText.trim();
+  const showLive = hasTools && !terminal && !projection.assistantText.trim() &&
+    !segments.some(segment => segment.children[0]?.kind === "context_compaction" && segment.children[0].status === "active");
   const duration = formatTurnDuration(
     projection.startedAt,
     projection.settledAt,

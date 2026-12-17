@@ -13,6 +13,7 @@ import {
   Search,
   Square,
   SquareTerminal,
+  ListCollapse,
   Wrench,
   ChevronDown,
   ChevronRight,
@@ -168,6 +169,20 @@ function WorkflowSegment({
       segment.children[0]?.kind === "user_input_request")
       ? segment.children[0]
       : null;
+
+  const item = segment.children[0];
+  if (item?.kind === "context_compaction") {
+    return (
+      <div role="status" className={cn(WORKFLOW_PARENT_CADENCE, "flex items-center gap-2",
+        item.status === "failed" ? "text-red-400" : "text-zinc-400")}>
+        <ListCollapse size={16} aria-hidden="true" className="shrink-0" />
+        <span className="min-w-0 break-words">
+          {item.text}
+          {item.status === "active" ? <span className="turn-lifecycle-shimmer"> · This can take a few minutes</span> : null}
+        </span>
+      </div>
+    );
+  }
 
   if (request)
     return (
