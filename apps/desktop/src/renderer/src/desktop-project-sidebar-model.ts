@@ -73,7 +73,8 @@ export function desktopProjectSidebar(
       displayStatus: item.status, isUnread: Boolean(item.lastTerminalTurnId && item.lastTerminalTurnId !== item.lastAcknowledgedTerminalTurnId),
       activityRun: item.status === "running" && item.waitingForInputTurnId
         ? { id: item.waitingForInputTurnId, needsInput: true }
-        : projectSidebarTerminalTurn(item.lastTerminalTurn),
+        : projectSidebarTerminalTurn(item.lastTerminalTurn) ?? (item.lastTerminalTurnId
+          ? { id: item.lastTerminalTurnId, isTerminal: true as const } : undefined),
       activityReview: item.activityReview,
     };
   });

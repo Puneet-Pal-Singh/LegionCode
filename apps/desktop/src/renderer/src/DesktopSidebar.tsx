@@ -1,7 +1,7 @@
 import type { ThreadSidebarProps } from "@legioncode/client-ui";
 import { projectSidebarTerminalTurn, type ThreadSidebarThreadInput } from "@legioncode/sdk";
 import type { LocalWorkspaceGrant, LocalWorkspaceProject, Thread } from "@repo/platform-protocol";
-import { useLayoutEffect, useMemo } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { DesktopProjectSidebar, useProjectNavigation } from "./DesktopProjectNavigation";
 import type { LocalProjects } from "./desktop-project-sidebar-model";
 
@@ -34,7 +34,24 @@ export function DesktopSidebar({
   threadPresentation,
   ...actions
 }: DesktopSidebarProps): React.JSX.Element {
-  const { setLocal } = useProjectNavigation();
+  const { setLocal, location } = useProjectNavigation();
+  const [seen, setSeen] = useState(loadSeenFailures);
+  const activity = location === "local" && loadState === "ready"
+    ? threads.find(thread => thread.id === selectedThreadId)?.activity : undefined;
+  const failure = activity && "outcome" in activity && activity.outcome === "failed" ? activity.turnId : null;
+  useLayoutEffect(() => {
+    if (!failure || seen.has(failure)) return;
+    const acknowledge = () => {
+      if (document.hidden) return;
+      const next = new Set([...seen, failure].slice(-1024));
+      setSeen(next);
+      try { localStorage.setItem(seenKey, JSON.stringify([...next])); }
+      catch { console.warn("Local chat notifications will reset on restart."); }
+    };
+    acknowledge();
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => document.removeEventListener("visibilitychange", acknowledge);
+  }, [failure, seen]);
   const local = useMemo<LocalProjects>(() => {
     const repositories = new Map<string, string>();
     for (const project of projects) {
@@ -71,7 +88,8 @@ export function DesktopSidebar({
         pinnedAt: thread.pinnedAt,
         archivedAt: thread.archivedAt,
         displayStatus: threadPresentation?.get(thread.id)?.displayStatus ?? activityStatus(thread.activity),
-        isUnread: threadPresentation?.get(thread.id)?.isUnread ?? false,
+        isUnread: threadPresentation?.get(thread.id)?.isUnread ?? Boolean(thread.activity && "outcome" in thread.activity &&
+          thread.activity.outcome === "failed" && !seen.has(thread.activity.turnId)),
         activityReview: thread.activityReview,
         activityRun: thread.activity && (
           "outcome" in thread.activity
@@ -81,7 +99,7 @@ export function DesktopSidebar({
       })),
       selectedSelectionId: selectedThreadId,
     };
-  }, [loadState, workspace, projects, threads, selectedThreadId, threadPresentation]);
+  }, [loadState, workspace, projects, threads, selectedThreadId, threadPresentation, seen]);
   useLayoutEffect(() => { setLocal(local); }, [local, setLocal]);
   useLayoutEffect(() => () => setLocal(null), [setLocal]);
 
@@ -97,4 +115,13 @@ function activityStatus(activity: Thread["activity"]): ThreadSidebarThreadInput[
   if (!activity) return "idle";
   if ("outcome" in activity) return activity.outcome === "stopped" ? "paused" : activity.outcome;
   return activity.blocking === "waiting_for_approval" ? "waiting_for_approval" : "running";
+}
+
+const seenKey = "legioncode.desktop.seenFailureTurns";
+function loadSeenFailures(): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(seenKey) ?? "[]");
+    if (Array.isArray(stored)) return new Set(stored.slice(-1024).filter(id => typeof id === "string"));
+  } catch { console.warn("Could not load local chat notifications."); }
+  return new Set();
 }
