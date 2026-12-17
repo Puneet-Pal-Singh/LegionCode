@@ -379,7 +379,8 @@ async function dispatch(
   switch (request.method) {
     case "harness/connections/list": {
       if (!composition.harnessOperations?.listConnections ||
-          (request.params.providerId !== undefined && composition.environment !== "hosted")) {
+          (composition.environment !== "hosted" &&
+            (request.params.providerId !== undefined || request.params.harness === "antigravity"))) {
         throw new AppServerOperationError(503, "server_unavailable", "Harness connection inventory is unavailable", undefined, false);
       }
       return composition.harnessOperations.listConnections(request.params);
@@ -391,6 +392,8 @@ async function dispatch(
       return composition.harnessOperations.checkOpenCodeGoQuota(request.params);
     }
     case "harness/setup": {
+      if (request.params.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account setup requires a hosted workspace");
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.setup(request.params);
     }
@@ -412,6 +415,8 @@ async function dispatch(
       return composition.harnessOperations.readSelection(request.params);
     }
     case "harness/selection/select": {
+      if (request.params.selection?.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account selection requires a hosted workspace");
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.select(request.params);
     }
