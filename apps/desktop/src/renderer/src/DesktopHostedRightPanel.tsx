@@ -10,6 +10,7 @@ import { buildDiffContentFromTurnDiff, type TurnDiffPayload } from "@legioncode/
 import type { DesktopHostedReviewTurn } from "./DesktopHostedConversation";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import { DesktopReviewPresentation } from "./DesktopReviewPresentation";
+import { useDesktopHostedSavedCommit } from "./useDesktopHostedSavedCommit";
 
 export interface DesktopHostedRightPanelProps {
   readonly review: DesktopHostedReviewTurn | null;
@@ -24,7 +25,7 @@ type TurnRead = {
   readonly diff: TurnDiffPayload | null;
 };
 
-/** Saved captured review only. No checkout, local grant or Git mutation authority. */
+/** Review of the selected Cloud turn's immutable saved changes. */
 export function DesktopHostedRightPanel({
   review, onClose, onResize, width, active = true,
 }: DesktopHostedRightPanelProps) {
@@ -63,6 +64,7 @@ export function DesktopHostedRightPanel({
 
   const result = read?.review === review ? read : null;
   const turnDiff = result?.diff ?? null;
+  const savedCommit = useDesktopHostedSavedCommit(review?.savedCommit, active ? turnDiff : null);
   const selectedPath = selectedFile?.path ?? null;
   const diff = useMemo(() => turnDiff && selectedPath
     ? buildDiffContentFromTurnDiff(turnDiff, selectedPath)
@@ -100,6 +102,7 @@ export function DesktopHostedRightPanel({
     onOpenChanges: openCapturedFiles,
   };
   const content = <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    {savedCommit}
     <DesktopReviewPresentation
       controls={controls}
       canonicalTurn={review !== null}
