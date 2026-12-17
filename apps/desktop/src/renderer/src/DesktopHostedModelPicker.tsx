@@ -40,6 +40,6 @@ export function DesktopHostedModelPicker({ openRequest, controls, disabled = fal
     onManageModels={onManageModels}
     reasoning={reasoning}
     isLoading={provider.status === "loading"}
-    disabled={disabled || provider.status !== "ready"}
+    disabled={disabled}
   />;
 }

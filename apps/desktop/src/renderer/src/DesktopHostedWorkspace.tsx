@@ -253,6 +253,10 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     { key: draftKey, revision: draftRevisions.current.get(draftKey) ?? 0, imageDraft,
       images: outgoing.imageAttachments?.map((image) => image.id) ?? [], input: draft.input,
       annotationIds, browserDraft: browserDrafts.draft, moveBrowserDraft: browserDrafts.move });
+  const [providerSetup, setProviderSetup] = useState<{ id: string; owner: string | null; workspace?: string }>();
+  useEffect(() => {
+    if (!active || providerSetup?.owner !== accountKey) setProviderSetup(undefined);
+  }, [active, accountKey, providerSetup]);
   const connectProvider = () => setSettings("connect");
   const manageAgents = () => setSettings("agents");
   const manageModels = () => setSettings("models");
@@ -391,15 +395,21 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     {active && pickerOpen && metadataClient && binding ? <PickerModal>
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}
         onManageGitHubAccess={manageGitHubAccess}
-        onClose={closePicker} onRepoSelect={async (repo, selectedBranch) => {
+        onClose={() => { setProviderSetup(undefined); closePicker(); }} onRepoSelect={async (repo, selectedBranch) => {
           invalidateWelcomeHandoff();
-          await sessions.selectWorkspace({ repository: { owner: repo.owner.login, name: repo.name }, selectedBranch });
+          const selected = await sessions.selectWorkspace({ repository: { owner: repo.owner.login, name: repo.name }, selectedBranch });
           closePicker();
+          if (providerSetup && providerSetup.owner === accountKey && current.current.active && current.current.accountKey === accountKey) {
+            setProviderSetup({ ...providerSetup, workspace: selected.workspaceId });
+            setSettings("connect");
+          }
           await sessions.reload();
         }} />
     </PickerModal> : null}
     <DesktopHostedSettingsDialog open={active && settings !== null} active={active}
-      onClose={closeSettings} provider={provider.provider} hostedAccount={account}
+      initialProviderId={providerSetup?.owner === accountKey && providerSetup?.workspace === workspaceId ? providerSetup?.id : undefined}
+      onChooseProviderProject={id => { setProviderSetup({ id, owner: accountKey }); openPicker(); }}
+      onClose={() => { setProviderSetup(undefined); closeSettings(); }} provider={provider.provider} hostedAccount={account}
       client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
       initialSection={settings ?? "general"}
       onAddProject={binding && !sessions.pendingCreation && !sessions.mutating ? openPicker : undefined}

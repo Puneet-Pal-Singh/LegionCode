@@ -182,7 +182,7 @@ export function DesktopHostedComposer({
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
     {handoff.panel}
     <ChatInputBar
-      composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked && controls.provider.status === "ready" ? [
+      composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked ? [
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
       ] : [])]}
       imageDraft={imageDraft}

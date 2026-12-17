@@ -12,9 +12,10 @@ const families: Record<string, string> = {
   openrouter: "Multi-provider gateway",
 };
 
-export function ProviderSettings({ provider, isVisible, onAgents, onModels, onOpenCloud, selected, onSelect }: {
+export function ProviderSettings({ provider, isVisible, onChooseProject, onAgents, onModels, onOpenCloud, selected, onSelect }: {
   provider: ProviderSettingsPort;
   isVisible: (id: string) => boolean;
+  onChooseProject?: (id: string) => void;
   onAgents?: () => void;
   onOpenCloud?: () => void;
   onModels: (id: string) => void;
@@ -37,6 +38,7 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, onOp
   const matches = (id: string, label: string) => [id, label, families[id]].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   // The built-in registry is browse-only until the host supplies its own catalog.
   const browseOnly = status === "loading" || status === "idle" || !catalog.length;
+  const chooseProject = cloud && status === "idle" ? onChooseProject : undefined;
   const available = getLaunchSupportedProviders(catalog.length ? catalog : undefined).filter(entry =>
     entry.providerId !== "axis" && isVisible(entry.providerId) && entry.authModes.includes("api_key") &&
     !connected.has(entry.providerId));
@@ -104,7 +106,7 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, onOp
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
     {deviceKeys?.error && <p role="alert">{deviceKeys.error}</p>}
-    {browseOnly && <p className="lc-settings-note">{status === "loading" ? "Loading connections…" : "Open a workspace to connect a provider."}</p>}
+    {browseOnly && <p className="lc-settings-note">{status === "loading" ? "Loading connections…" : chooseProject ? "Choose a Cloud project for the provider you want to connect." : "Open a workspace to connect a provider."}</p>}
     {(keys.length > 0 || saved.length > 0) && <PreferenceGroupView title="Saved keys">
       {keys.map(credential => {
         const id = credential.providerId;
@@ -156,9 +158,12 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, onOp
           <ProviderIcon providerId={entry.providerId} />
           <div className="lc-connection-label"><strong>{entry.displayName}</strong>
             {families[entry.providerId] && !entry.displayName.includes(families[entry.providerId]!) && <span>{families[entry.providerId]}</span>}</div>
+          {chooseProject ? <button type="button" className="lc-key-action"
+            aria-label={"Choose project for " + entry.displayName}
+            onClick={() => chooseProject(entry.providerId)}>Choose project</button> :
           <button type="button" className="lc-key-action" aria-label={"Connect " + entry.displayName}
             disabled={browseOnly || pending}
-            onClick={() => { reset(); onSelect(entry.providerId); }}>Connect</button>
+            onClick={() => { reset(); onSelect(entry.providerId); }}>Connect</button>}
         </div>)}
       </PreferenceGroupView>
     ))}
