@@ -12,6 +12,7 @@ export { codexRuntime, codexRuntimePin } from "./server/runtime.js";
 export { CodexNativeSession } from "./server/CodexNativeSession.js";
 export { CodexDriver } from "./server/CodexDriver.js";
 export { codexApiKeyIdentityFingerprint } from "./server/CodexAuthentication.js";
+export type { CodexSelectedApiKeyLease } from "./server/CodexAuthentication.js";
 export {
   CodexUsageReader,
   codexAccountIdentityFingerprint,

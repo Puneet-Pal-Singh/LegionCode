@@ -41,6 +41,21 @@ export const HostedSessionReadReceiptSchema = z.object({
   lastAcknowledgedTerminalTurnId: TurnIdSchema,
   acknowledgedAt: z.string().datetime(),
 }).strict();
+export const HostedSessionActivityReviewRequestSchema = HostedSessionReadReceiptRequestSchema.extend({
+  settled: z.boolean(),
+}).strict();
+export const HostedSessionActivityReviewSchema = z.object({
+  turnId: TurnIdSchema,
+  settledAt: z.string().datetime(),
+}).strict();
+export const HostedSessionActivityReviewResponseSchema = HostedSessionParamsSchema.extend({
+  activityReview: HostedSessionActivityReviewSchema.nullable(),
+}).strict();
+const HostedSessionTerminalTurnSchema = z.object({
+  turnId: TurnIdSchema,
+  finishedAt: z.string().datetime(),
+  outcome: z.enum(["completed", "failed", "stopped"]),
+}).strict();
 export const HostedSessionCreateRequestSchema = z.object({
   sessionId: z.string().uuid(),
   runId: RunIdSchema.optional(),
@@ -73,6 +88,9 @@ export const HostedSessionSchema = z.object({
   updatedAt: z.string(),
   titleStatus: z.enum(["pending", "ready", "failed"]).optional(),
   lastTerminalTurnId: TurnIdSchema.nullable().optional(),
+  lastTerminalTurn: HostedSessionTerminalTurnSchema.nullable().optional(),
+  waitingForInputTurnId: TurnIdSchema.nullable().optional(),
+  activityReview: HostedSessionActivityReviewSchema.nullable().optional(),
   lastAcknowledgedTerminalTurnId: TurnIdSchema.nullable().optional(),
 }).strict();
 export const HostedTaskSchema = z.object({
@@ -91,6 +109,8 @@ export type HostedSessionWorkspaceContext = z.infer<typeof HostedSessionWorkspac
 export type HostedSessionWorkspaceContextRequest = z.infer<typeof HostedSessionWorkspaceContextRequestSchema>;
 export type HostedSessionPullRequest = z.infer<typeof HostedSessionPullRequestSchema>;
 export type HostedSessionPullRequestsResponse = z.infer<typeof HostedSessionPullRequestsResponseSchema>;
+export type HostedSessionActivityReviewRequest = z.infer<typeof HostedSessionActivityReviewRequestSchema>;
+export type HostedSessionActivityReviewResponse = z.infer<typeof HostedSessionActivityReviewResponseSchema>;
 export type HostedSessionReadReceipt = z.infer<typeof HostedSessionReadReceiptSchema>;
 export type HostedSessionCreateRequest = z.input<typeof HostedSessionCreateRequestSchema>;
 export type HostedSessionRenameRequest = z.infer<typeof HostedSessionRenameRequestSchema>;

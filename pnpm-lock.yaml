@@ -23,6 +23,9 @@ importers:
         specifier: 3.25.1
         version: 3.25.1
     devDependencies:
+      aws4fetch:
+        specifier: 1.0.20
+        version: 1.0.20
       prettier:
         specifier: ^3.7.4
         version: 3.8.1

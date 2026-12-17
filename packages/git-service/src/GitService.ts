@@ -3,7 +3,8 @@ import { RunIdSchema } from "@repo/platform-protocol";
 import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
 import type { GitCommandExecutor } from "./executor.js";
 import { readGitRepositoryHead } from "./repository-head.js";
-import { listGitWorktrees } from "./worktrees.js";
+import { listGitWorktrees, createGitWorktree, removeGitWorktree } from "./worktrees.js";
+import { readGitRepositoryMetadataPaths } from "./repository-metadata.js";
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS } from "./executor.js";
 import { createGitCommandFailedError, GitServiceError } from "./errors.js";
 import {
@@ -47,6 +48,7 @@ import type {
   GitRepositoryProbeInput,
   GitRepositoryProbeResult,
   GitRepositoryHead,
+  GitRepositoryMetadataPaths,
   GitSnapshotDiffInput,
   GitSnapshotInput,
   GitSnapshotPatchInput,
@@ -57,6 +59,8 @@ import type {
   GitStatusResult,
   GitUntrackedFileDiffResult,
   GitUntrackedFileInput,
+  GitWorktreeCreateInput,
+  GitWorktreeRemoveInput,
   GitWorktreeListInput,
   GitWorktreeEntry,
   GitWorktreeExecutionOwner,
@@ -84,12 +88,24 @@ export class DefaultGitService {
     private readonly worktreeOwner?: GitWorktreeExecutionOwner,
   ) {}
 
+  createWorktree(input: GitWorktreeCreateInput): Promise<GitWorktreeEntry> {
+    return createGitWorktree(this.worktreeOwner, input);
+  }
+
+  removeWorktree(input: GitWorktreeRemoveInput): Promise<void> {
+    return removeGitWorktree(this.worktreeOwner, input);
+  }
+
   listWorktrees(input: GitWorktreeListInput): Promise<readonly GitWorktreeEntry[]> {
     return listGitWorktrees(this.worktreeOwner, input);
   }
 
   readRepositoryHead(input: GitStatusInput): Promise<GitRepositoryHead> {
     return readGitRepositoryHead(this.executor, input);
+  }
+
+  readRepositoryMetadataPaths(input: GitRepositoryProbeInput): Promise<GitRepositoryMetadataPaths> {
+    return readGitRepositoryMetadataPaths(this.executor, input);
   }
 
   async getStatus(input: GitReadStatusInput): Promise<GitStatusResult> {

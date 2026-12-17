@@ -399,7 +399,7 @@ unlock:
   return okay;
 }
 
-typedef enum { LC_HOST_WAL_PREPARE, LC_HOST_WAL_ASSERT, LC_HOST_WAL_COMPLETE } lc_host_wal_action;
+typedef enum { LC_HOST_WAL_PREPARE, LC_HOST_WAL_ASSERT, LC_HOST_WAL_COMPLETE, LC_HOST_WAL_CHECK_COMPLETION } lc_host_wal_action;
 
 /* Codec-only privileged seam. The caller must already validate the ORIGINAL
  * OFD, root/namespace, canonical attempt and protected broker reservation. This
@@ -464,6 +464,10 @@ static inline bool lc_host_resource_action(int fd, const lc_child_intent *origin
     }
   } else if (action == LC_HOST_WAL_ASSERT) {
     okay = matched && log.pending[matched] == 'U';
+  } else if (action == LC_HOST_WAL_CHECK_COMPLETION) {
+    /* Validate each exact original U (or its exact existing V) before a
+     * paired owner starts writing completion to either writer. */
+    okay = matched && (log.pending[matched] == 'U' || (!log.pending[matched] && lc_sync(fd)));
   } else if (action == LC_HOST_WAL_COMPLETE && matched) {
     /* Only the strict decoder's exact V can clear this U. A retry re-syncs
      * that pair and never consumes a different resource's pending record. */

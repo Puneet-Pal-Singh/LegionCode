@@ -32,6 +32,20 @@ import {
   type LocalTurnInterruptParams,
   type LocalThreadHistoryParams,
   type LocalThreadHistoryResult,
+  HostedSavedCommitRequestSchema,
+  HostedSavedCommitTargetRequestSchema,
+  HostedSavedPublicationRequestSchema,
+  HostedSavedCommitRecoveryRequestSchema,
+  HostedRecoveredSavedPublicationRequestSchema,
+  type HostedSavedCommitRecoveryRequest,
+  type HostedSavedCommitRecoveryResult,
+  type HostedRecoveredSavedPublicationRequest,
+  type HostedSavedPublicationRequest,
+  type HostedSavedPublicationResult,
+  type HostedSavedCommitRequest,
+  type HostedSavedCommitTargetRequest,
+  type HostedSavedCommitResult,
+  type HostedSavedCommitTarget,
   APP_SERVER_PROTOCOL_VERSION,
   AppServerRequestSchema,
   AppServerResponseSchema,
@@ -52,6 +66,7 @@ import {
   type HostedSession,
   type HostedSessionCreateRequest,
   type HostedSessionReadReceipt,
+  type HostedSessionActivityReviewResponse,
   type HostedSessionWorkspaceContext,
   type HostedSessionPullRequestsResponse,
   type ConversationHistoryRequest,
@@ -223,10 +238,15 @@ export type AppServerClient = {
   initialize(
     requestedCapabilities?: readonly string[],
   ): Promise<AppServerInitializeResponse>;
-  listSessions(): Promise<HostedSession[]>;
+  listSessions(params?: { includeActivity?: boolean }): Promise<HostedSession[]>;
   listArchivedSessions(): Promise<HostedSession[]>;
   getSessionWorkspaceContext(sessionId: string, runId?: string, signal?: AbortSignal): Promise<HostedSessionWorkspaceContext>;
   getSessionPullRequests(sessionId: string, signal?: AbortSignal): Promise<HostedSessionPullRequestsResponse>;
+  setSessionActivityReview(
+    sessionId: string,
+    terminalTurnId: string,
+    settled: boolean,
+  ): Promise<HostedSessionActivityReviewResponse>;
   acknowledgeSessionReadReceipt(sessionId: string, terminalTurnId: string): Promise<HostedSessionReadReceipt>;
   createSession(params: HostedSessionCreateRequest): Promise<HostedSession>;
   renameSession(sessionId: string, title: string): Promise<HostedSession>;
@@ -267,6 +287,12 @@ export type AppServerClient = {
   getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params'], signal?: AbortSignal): Promise<DiffContent>;
   stageGitFiles(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
   commitTurnArtifact(params: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
+  getHostedSavedCommitTarget?(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
+  commitHostedSavedArtifact?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+  lookupHostedSavedCommit?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+  publishHostedSavedArtifact?(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
+  recoverHostedSavedCommit?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
+  publishRecoveredHostedSavedArtifact?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   readTurnArtifactCommit(params: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
   commitGitChanges(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
   createGitBranch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
@@ -410,7 +436,20 @@ export function createAppServerClient(
       }, AppServerResultSchemas.initialize);
       return result;
     },
-    listSessions: async () => (await request(options, { method: "session/list", params: {} }, AppServerResultSchemas["session/list"])).sessions,
+    listSessions: async (params) => {
+      const list = (includeActivity: boolean) => request(options, {
+        method: "session/list", params: includeActivity ? { includeActivity } : {},
+      }, AppServerResultSchemas["session/list"]);
+      const includeActivity = params?.includeActivity === true;
+      try {
+        return (await list(includeActivity)).sessions;
+      } catch (error) {
+        if (!includeActivity || !(error instanceof AppServerClientError) ||
+          error.serverCode !== "invalid_request") throw error;
+        // Older servers only accept an empty list request.
+        return (await list(false)).sessions;
+      }
+    },
     listArchivedSessions: async () => (await request(options, { method: "session/archived", params: {} }, AppServerResultSchemas["session/archived"])).sessions,
     getSessionWorkspaceContext: async (sessionId, runId, signal) => request(options, {
       method: "session/workspaceContext", params: { sessionId, ...(runId ? { runId } : {}) },
@@ -418,6 +457,9 @@ export function createAppServerClient(
     getSessionPullRequests: async (sessionId, signal) => request(options, {
       method: "session/pullRequests", params: { sessionId },
     }, AppServerResultSchemas["session/pullRequests"], signal),
+    setSessionActivityReview: async (sessionId, terminalTurnId, settled) => request(options, {
+      method: "session/activityReview", params: { sessionId, terminalTurnId, settled },
+    }, AppServerResultSchemas["session/activityReview"]),
     acknowledgeSessionReadReceipt: async (sessionId, terminalTurnId) => request(options, {
       method: "session/readReceipt", params: { sessionId, terminalTurnId },
     }, AppServerResultSchemas["session/readReceipt"]),
@@ -609,6 +651,24 @@ export function createAppServerClient(
     readTurnArtifactCommit: (params) => request(options, {
       method: "git/readTurnArtifactCommit", params: ReadTurnArtifactCommitRequestSchema.parse(params),
     }, ReadTurnArtifactCommitResponseSchema),
+    getHostedSavedCommitTarget: (params) => request(options, {
+      method: "git/hostedSavedCommitTarget", params: HostedSavedCommitTargetRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/hostedSavedCommitTarget"]),
+    commitHostedSavedArtifact: (params) => request(options, {
+      method: "git/commitHostedSavedArtifact", params: HostedSavedCommitRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/commitHostedSavedArtifact"]),
+    lookupHostedSavedCommit: (params) => request(options, {
+      method: "git/lookupHostedSavedCommit", params: HostedSavedCommitRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/lookupHostedSavedCommit"]),
+    publishHostedSavedArtifact: (params) => request(options, {
+      method: "git/publishHostedSavedArtifact", params: HostedSavedPublicationRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/publishHostedSavedArtifact"]),
+    recoverHostedSavedCommit: (params) => request(options, {
+      method: "git/recoverHostedSavedCommit", params: HostedSavedCommitRecoveryRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/recoverHostedSavedCommit"]),
+    publishRecoveredHostedSavedArtifact: (params) => request(options, {
+      method: "git/publishRecoveredHostedSavedArtifact", params: HostedRecoveredSavedPublicationRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/publishRecoveredHostedSavedArtifact"]),
     commitGitChanges: (params) => requestGitMutation(options, {
       method: "git/commit", params,
     }, AppServerResultSchemas["git/commit"]),

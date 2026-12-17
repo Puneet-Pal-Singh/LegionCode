@@ -10,8 +10,10 @@ import { RuntimeCredentialClient, type RuntimeCredentialRequest, type RuntimeCre
 import { createDesktopNativeComposition } from "./native-runtime-composition";
 import {
   runLocalAppServerProcess,
+  LocalWorktreeSourceRequestSchema,
   type LocalAppServerMessage,
   type LocalAppServerProcessControl,
+  type LocalWorktreeSourceRequest,
 } from "@legioncode/app-server/local-process";
 import type { LocalAppServerShutdownMessage, LocalAppServerStartMessage } from "../shared/desktop-api";
 import { NativeHostBrokerConfigurationSchema } from "../shared/native-host-broker-config";
@@ -102,6 +104,11 @@ parentPort.on("message", async ({ data, ports }) => {
     void exportReviewedCommit(exportRequest.data, ports[0]!);
     return;
   }
+  const worktreeRequest = LocalWorktreeSourceRequestSchema.safeParse(data);
+  if (worktreeRequest.success && ports?.length === 1) {
+    void observeWorktreeSource(worktreeRequest.data, ports[0]!);
+    return;
+  }
   if (!isStartMessage(data)) {
     postFatal();
     requestShutdown();
@@ -179,6 +186,22 @@ async function exportReviewedCommit(request: ReviewedCommitExportRequest, port: 
     if (!owner.signal.aborted) reply({ ok: false });
   } finally {
     activeExport = undefined;
+    port.close();
+  }
+}
+
+async function observeWorktreeSource(request: LocalWorktreeSourceRequest, port: MessagePortMain): Promise<void> {
+  const owner = new AbortController();
+  try {
+    port.once("close", () => owner.abort());
+    port.start();
+    const observe = !shutdownRequested && processControl?.worktreeSource;
+    const result = observe ? await observe(request, owner.signal, () => port.postMessage({ status: "sourceBound" }))
+      : { status: "unavailable", outcomeUnknown: false };
+    if (!owner.signal.aborted) port.postMessage(result);
+  } catch {
+    // Closing the delivery port does not discharge the utility's original loan.
+  } finally {
     port.close();
   }
 }
