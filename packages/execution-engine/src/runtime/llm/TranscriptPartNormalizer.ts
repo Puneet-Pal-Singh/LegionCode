@@ -277,6 +277,24 @@ function buildTextPart(
         };
 }
 
+/** A text delta is not necessarily public. Hold any prefix which could
+ * still become a quarantined opening, a tool payload, or a split tag.
+ * Only the complete normalizer may resume after an ambiguous segment. */
+export function visibleStreamPrefix(raw: string): string {
+  const text = raw.split("<", 1)[0]!.replaceAll("\r\n", "\n").trim()
+    .replace(/[\uD800-\uDBFF]$/, "");
+  if (!text || text.startsWith("{") || text.startsWith("[")) return "";
+  const opening = text.toLowerCase().replace(/^[-*•]\s*/, "");
+  const reserved = [
+    "the user", "we need", "i need", "i should", "i must",
+    "user says", "intent", "context", "direct answer", "helpful details",
+    "analysis:", "reasoning:", "thinking:", "internal:",
+  ];
+  if (reserved.some(word => word.startsWith(opening) || opening.startsWith(word))) return "";
+  const parts = parseLegacyProviderText(text);
+  return parts.length === 1 && parts[0]?.kind === "visible_text" ? parts[0].text : "";
+}
+
 function parseLegacyProviderText(
   text: string,
 ): Array<{

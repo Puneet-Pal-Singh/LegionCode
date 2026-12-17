@@ -536,6 +536,14 @@ function settleItem(
     eventType === "item.completed" ? readTextPayload(payload) : "";
   const itemId = readItemId(event);
   if (!itemId) return projection;
+  // Apply the same replacement during live delivery and historical replay.
+  if (event.type === "item.completed" && event.producer.kind === "runtime_kernel" &&
+      event.payload.result.previewReplaced === true) {
+    return {
+      ...projection,
+      items: projection.items.filter(item => item.itemId !== itemId || item.kind !== "commentary"),
+    };
+  }
   return updateItem(projection, itemId, (item) => ({
     ...item,
     status,
