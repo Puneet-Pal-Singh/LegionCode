@@ -428,7 +428,7 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   .composer-surface {
     background: rgb(var(--lc-composer-rgb));
     border: 1px solid rgb(255 255 255 / 7%);
-    padding: 0.85rem 0.9rem 0.7rem;
+    padding: 1rem 1.05rem 0.8rem;
     border-radius: 1rem;
     box-shadow:
       0 1px 0 rgb(255 255 255 / 0.025) inset,
@@ -490,14 +490,13 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 .composer-surface textarea {
   display: block;
   padding: 0.15rem 0.2rem;
-  font-size: 1rem;
+  font-size: var(--lc-text-body);
   line-height: 1.5;
 }
 .composer-surface textarea::placeholder { color: var(--lc-color-text-secondary); }
-.lc-composer-welcome-surface { padding: 14px 14px 9px; }
-.lc-composer-welcome-surface textarea { min-height: 3.5rem; font-size: 15px; }
-.lc-composer-toolbar { container: lc-composer-toolbar / inline-size; margin-top: 6px; }
-.lc-composer-toolbar button { font-size: 1rem; }
+.lc-composer-welcome-surface textarea { min-height: 3.5rem; }
+.lc-composer-toolbar { container: lc-composer-toolbar / inline-size; margin-top: 1rem; }
+.lc-composer-toolbar button { font-size: var(--lc-text-body); }
 .lc-composer-toolbar button:focus-visible { outline: 1px solid var(--lc-color-focus); outline-offset: -2px; }
 .lc-composer-workspace-row { margin-top: 5px; }
 .lc-composer-hero {
