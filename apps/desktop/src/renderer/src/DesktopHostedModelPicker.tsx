@@ -21,6 +21,7 @@ export function DesktopHostedModelPicker({ openRequest, controls, disabled = fal
     openRequest={openRequest}
     policy={policy}
     catalog={provider.catalog}
+    deviceKeys={provider.deviceKeys}
     credentials={connected}
     providerModels={provider.providerModels}
     visibleModelIds={provider.visibleModelIds}
