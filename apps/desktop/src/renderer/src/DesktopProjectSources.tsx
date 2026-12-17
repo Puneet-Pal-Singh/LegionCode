@@ -1,18 +1,18 @@
 import { PickerModal, WorkspaceDialogFrame } from "@legioncode/client-ui";
-import { ArrowLeft, FolderGit2, FolderPlus, Github, Link, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, FolderGit2, FolderPlus, Github, Link } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { WorkspaceCloneUrlSchema, WorkspaceProjectNameSchema } from "../../shared/desktop-api";
 
 export function DesktopProjectSources({
   onClose,
-  onBack,
+  initialPage = "new-project",
   onNewProject,
   onOpenFolder,
   onCloneUrl,
   onOpenGitHub,
 }: {
   onClose: () => void;
-  onBack?: () => void;
+  initialPage?: "new-project" | "git-url";
   onNewProject?: (name: string) => void;
   onOpenFolder?: () => void;
   onCloneUrl?: (url: string) => void;
@@ -24,15 +24,15 @@ export function DesktopProjectSources({
   const [query, setQuery] = useState("");
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
-  const [page, setPage] = useState<"sources" | "git-url" | "new-project">("sources");
+  const [page, setPage] = useState<"sources" | "git-url" | "new-project">(initialPage);
   const isSources = page === "sources";
   const isGitUrl = page === "git-url";
   const fieldValue = isSources ? query : isGitUrl ? url : name;
   const fieldLabel = isSources ? "Search project sources" : isGitUrl ? "Git clone URL" : "Project name";
-  const placeholder = isSources ? "Search sources…" : isGitUrl ? "Enter Git clone URL" : "Enter project name";
+  const placeholder = isSources ? "Search sources…" : isGitUrl ? "Enter Git clone URL" : "Project name";
   const title = isSources ? "New project" : isGitUrl ? "Clone a Git repository" : "Create a Git project";
   const parsedValue = (isGitUrl ? WorkspaceCloneUrlSchema : WorkspaceProjectNameSchema).safeParse(fieldValue);
-  const back = isSources ? onBack : () => setPage("sources");
+  const back = page === initialPage ? onClose : () => setPage(isGitUrl ? "sources" : initialPage);
 
   const previousPage = useRef(page);
   useLayoutEffect(() => {
@@ -47,9 +47,6 @@ export function DesktopProjectSources({
   };
 
   const sources = [
-    ...(onNewProject ? [
-      { label: "New project", description: "Initialize a Git repository in a new folder", Icon: FolderGit2, select: () => setPage("new-project") },
-    ] : []),
     ...(onOpenFolder ? [
       { label: "Local folder", description: "Browse for a folder on this computer", Icon: FolderPlus, select: selectAndClose(onOpenFolder) },
     ] : []),
@@ -72,7 +69,7 @@ export function DesktopProjectSources({
 
   function navigate(event: KeyboardEvent<HTMLDivElement>) {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === "Backspace" && event.target === field.current && !fieldValue && back) {
+    if (event.key === "Backspace" && event.target === field.current && !fieldValue) {
       event.preventDefault();
       back();
       return;
@@ -105,8 +102,8 @@ export function DesktopProjectSources({
           <h2 id={titleId} className="sr-only">{title}</h2>
           <form className="desktop-source-search"
             onSubmit={(event) => { event.preventDefault(); continueSetup(); }}>
-            {back ? <button type="button" aria-label={isSources ? "Back to projects" : "Back to sources"}
-              onClick={back} className="desktop-source-back"><ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" /></button> : isSources ? <Search size={16} className="text-zinc-400" aria-hidden="true" /> : null}
+            <button type="button" aria-label={page === initialPage ? "Back to projects" : "Back"}
+              onClick={back} className="desktop-source-back"><ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" /></button>
             <input key={page} ref={field} type={isSources ? "search" : isGitUrl ? "url" : "text"}
               inputMode={isGitUrl ? "url" : undefined} aria-label={fieldLabel} placeholder={placeholder}
               autoComplete="off" spellCheck={false} value={fieldValue}
@@ -117,15 +114,32 @@ export function DesktopProjectSources({
                 else setName(value);
               }} />
             {!isSources ? <button type="submit" className="desktop-source-continue" disabled={!parsedValue.success}>
-              Continue <kbd>Enter</kbd>
+              {isGitUrl ? "Clone" : "Create"}
             </button> : null}
           </form>
-          {!isSources ? (
+          {page === "new-project" ? (
+            <div className="min-h-0 overflow-y-auto px-2 pb-2">
+              <div className="flex items-start gap-3 px-2 py-3">
+                <FolderGit2 size={16} className="mt-1 shrink-0 text-zinc-400" />
+                <div className="min-w-0">
+                  <div className="truncate">{name.trim() || "New project"}</div>
+                  <p role="status" className="text-sm text-zinc-400">
+                    {name.trim() && !parsedValue.success ? "Choose a valid folder name."
+                      : "Starts in Documents. Choose the location before creating the Git repository."}
+                  </p>
+                </div>
+              </div>
+              <div className="desktop-source-section-label">Options</div>
+              <button type="button" className="desktop-source-option" onClick={() => { setQuery(""); setPage("sources"); }}>
+                <FolderPlus size={16} className="desktop-source-icon" />
+                <span>Add existing project</span>
+                <ChevronRight size={16} className="desktop-source-icon" />
+              </button>
+            </div>
+          ) : isGitUrl ? (
             <p role="status" className="desktop-source-instructions">
-              {fieldValue.trim() && !parsedValue.success
-                ? isGitUrl ? "Use an HTTPS repository URL without credentials or parameters." : "Choose a name that can be used for a folder."
-                : isGitUrl ? "Enter a public Git URL, then choose where to clone the repository."
-                  : "Name the project, then choose where to create its repository."}
+              {url.trim() && !parsedValue.success ? "Use an HTTPS repository URL without credentials or parameters."
+                : "Enter a public Git URL, then choose where to clone the repository."}
             </p>
           ) : (
             <div className="min-h-0 overflow-y-auto px-2 pb-2">
@@ -145,12 +159,6 @@ export function DesktopProjectSources({
               {matches.length === 0 ? <p role="status" className="px-3 py-4 text-sm text-zinc-400">No matching sources</p> : null}
             </div>
           )}
-          {isSources ? (
-            <footer className="desktop-source-shortcuts">
-              <span><kbd>Enter</kbd> Open</span>
-              <span><kbd>Esc</kbd> Close</span>
-            </footer>
-          ) : null}
         </div>
       </WorkspaceDialogFrame>
     </PickerModal>

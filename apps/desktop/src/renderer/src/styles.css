@@ -1344,22 +1344,9 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
   align-items: center;
   gap: 0.4rem;
   border: 1px solid #333337;
+  border-radius: 7px;
   padding: 0.3rem 0.45rem 0.3rem 0.65rem;
   white-space: nowrap;
 }
 
 .desktop-source-continue:disabled { opacity: 0.5; }
-
-.desktop-source-shortcuts {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px 14px;
-  border-top: 1px solid var(--desktop-control-border, #333337);
-  padding: 7px 14px;
-  color: var(--lc-color-text-secondary);
-  font-size: var(--desktop-picker-detail-size, 12px);
-}
-
-.desktop-source-shortcuts span { white-space: nowrap; }
-.desktop-source-shortcuts kbd { margin-inline-end: 3px; border: 0; background: var(--desktop-control-hover, #232326); }
