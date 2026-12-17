@@ -149,9 +149,17 @@ export class LLMGateway implements ILLMGateway {
         toolDefinitionCount: req.tools ? Object.keys(req.tools).length : 0,
       }),
     );
+    const publish = req.onVisibleDelta && req.providerId &&
+      this.deps.providerCapabilityResolver?.getCapabilities(req.providerId)?.streaming !== false &&
+      this.transcriptPartNormalizer instanceof LegacyProviderTranscriptPartNormalizer
+        ? req.onVisibleDelta : undefined;
+    const stream = publish ? new AbortController() : undefined;
+    const signal = stream && req.signal ? AbortSignal.any([stream.signal, req.signal])
+      : stream?.signal ?? req.signal;
     try {
       result = await this.withTimeout(
         this.deps.aiService.generateText({
+          ...(publish ? { onVisibleDelta: publish } : {}),
           messages: req.messages,
           model: req.model,
           providerId: req.providerId,
@@ -162,7 +170,7 @@ export class LLMGateway implements ILLMGateway {
           reasoningEffort: req.reasoningEffort,
           system: req.system,
           tools: req.tools,
-          signal: req.signal,
+          signal,
         }),
         {
           timeoutMs,
@@ -171,6 +179,8 @@ export class LLMGateway implements ILLMGateway {
         },
       );
     } catch (error) {
+      // Do not let a timed-out stream publish into the next attempt.
+      stream?.abort();
       const failure = describeLLMFailure(error);
       console.error(
         formatRuntimeDiagnosticLogLine("llm/gateway", "text-failed", {
