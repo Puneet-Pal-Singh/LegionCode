@@ -247,12 +247,12 @@ export interface RunMetadata {
   };
   agenticLoop?: {
     enabled: boolean;
-    stopReason?:
-      | "max_steps_reached"
-      | "budget_exceeded"
-      | "llm_stop"
-      | "tool_error"
-      | "cancelled";
+    stopReason?: AgenticLoopStopReason;
+    executionBudget?: {
+      maxSteps: number;
+      maxToolCalls: number;
+      toolBatches: number;
+    };
     stepsExecuted?: number;
     toolExecutionCount?: number;
     failedToolCount?: number;
@@ -302,15 +302,21 @@ export interface RunOrchestrationTelemetry {
   lastTerminalAt?: string;
 }
 
+export type AgenticLoopStopReason =
+  | "model_final_missing"
+  | "provider_failed"
+  | "model_output_limit_exceeded"
+  | "tool_loop_limit_exceeded"
+  | "max_steps_reached"
+  | "budget_exceeded"
+  | "llm_stop"
+  | "tool_error"
+  | "cancelled";
+
 export interface RunContinuationState {
   previousPrompt: string;
   previousOutput?: string;
-  previousStopReason?:
-    | "max_steps_reached"
-    | "budget_exceeded"
-    | "llm_stop"
-    | "tool_error"
-    | "cancelled";
+  previousStopReason?: AgenticLoopStopReason;
   completedFiles: string[];
   restorableEdits: Array<{
     filePath: string;
@@ -433,8 +439,6 @@ export interface RuntimeTask {
 }
 
 export interface RuntimeExecutionService {
-  /** Original execution/body settlement plus exact physical closure, never observer completion. */
-  awaitQuiescence?(input: { readonly turnId: string; readonly timeoutMs: number }): Promise<boolean>;
   execute(
     plugin: string,
     action: string,

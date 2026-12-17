@@ -96,7 +96,7 @@ export function WorkspaceSurfaceBody({
               >
                 <ChatImageGallery
                   images={[image]}
-                  className="shrink-0"
+                  className="w-24 shrink-0"
                 />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-zinc-200" title={image.name}>

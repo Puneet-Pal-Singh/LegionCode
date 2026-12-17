@@ -1,3 +1,5 @@
+import { AppServerEnvironmentIdSchema } from "@repo/platform-protocol";
+import { composeHostedHarnessOperations } from "../integration/app-server/HostedHarnessOperations";
 import { composeHostedCheckoutReads } from "../integration/app-server/HostedCheckoutReads";
 import { composeHostedProviderPreferences } from "../integration/app-server/HostedProviderPreferences";
 import { composeHostedProviderCredentials } from "../integration/app-server/HostedProviderCredentials";
@@ -16,6 +18,7 @@ import { composeHostedEditArtifactReads } from "../integration/app-server/Hosted
 import { composeHostedGitOperations } from "../integration/app-server/HostedGitOperations";
 import { composeHostedCodeArtifactReads } from "../integration/app-server/HostedCodeArtifactReads";
 import { composeHostedRepositoryReads } from "../integration/app-server/HostedRepositoryReads";
+import { composeHostedChatMediaReads } from "../integration/app-server/HostedChatMediaReads";
 import { AppServerOperationError, handleAppServerHttpRequest } from "@legioncode/app-server/server";
 import type { AppServerError, ChatRequestBody, HostedChatSubmissionResult } from "@repo/platform-protocol";
 import { bindAuthenticatedChatRequest } from "./ChatRequestBoundary";
@@ -50,7 +53,8 @@ export const AppServerController = {
     const preferenceUpdate = methodHint === "provider/preferences/update";
     const largeThreadInput = methodHint !== null && LARGE_THREAD_INPUT_METHODS.has(methodHint);
     const chatSubmission = methodHint === "turn/submit";
-    const authenticatedLargeBody = preferenceUpdate || largeThreadInput || chatSubmission;
+    const agentDraft = methodHint === "harness/generate";
+    const authenticatedLargeBody = agentDraft || preferenceUpdate || largeThreadInput || chatSubmission;
     let earlyAuth: Awaited<ReturnType<typeof getAuthenticatedUserSession>> | undefined;
     if (authenticatedLargeBody) {
       try {
@@ -83,7 +87,8 @@ export const AppServerController = {
     }
     const body = await readBoundedBody(
       request,
-      chatSubmission ? MAX_CHAT_SUBMISSION_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
+      // Allow the bounded 32k character prompt even with JSON escapes.
+      agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
     );
     if (body.oversized) {
       return json(env, request, 413, {
@@ -93,6 +98,9 @@ export const AppServerController = {
     }
     // Initialize remains a public handshake. Resource services are composed only
     // after an HttpOnly cookie resolves to a server-verified principal.
+    const placement = AppServerEnvironmentIdSchema.safeParse(env.APP_SERVER_ENVIRONMENT_ID);
+    const environmentId = placement.success ? placement.data : null;
+    let harnessOperations: ReturnType<typeof composeHostedHarnessOperations> | undefined;
     let hostedProviderCredentialService: ReturnType<typeof composeHostedProviderCredentials> | undefined;
     let hostedProviderPreferenceService: ReturnType<typeof composeHostedProviderPreferences> | undefined;
     let hostedProviderDiscoveryService: ReturnType<typeof composeHostedProviderDiscovery> | undefined;
@@ -109,13 +117,14 @@ export const AppServerController = {
     let hostedGitOperationsService: ReturnType<typeof composeHostedGitOperations> | undefined;
     let hostedCodeArtifactReadsService: ReturnType<typeof composeHostedCodeArtifactReads> | undefined;
     let hostedRepositoryReadService: ReturnType<typeof composeHostedRepositoryReads> | undefined;
+    let hostedChatMediaService: ReturnType<typeof composeHostedChatMediaReads> | undefined;
     let hostedChatSubmissionService:
       | { execute(params: ChatRequestBody): Promise<HostedChatSubmissionResult> }
       | undefined;
     let envelope: unknown;
     try { envelope = JSON.parse(body.value); } catch { /* Dispatcher validates malformed input. */ }
     const parsed = AppServerRequestSchema.safeParse(envelope);
-    if ((preferenceUpdate || largeThreadInput || chatSubmission) &&
+    if (authenticatedLargeBody &&
       (!parsed.success || parsed.data.method !== methodHint)) {
       return json(env, request, 400, { code: "invalid_request", message: "App Server method does not match the request routing hint" });
     }
@@ -126,6 +135,16 @@ export const AppServerController = {
           protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
           ok: false, error: { code: "unauthorized", message: "Unauthorized", ...threadInputAuthFailureDetails(parsed.data.method, 401), ...turnAuthFailureDetails(parsed.data.method, 401) },
         });
+        const expectedOwner = request.headers.get("X-LegionCode-Account");
+        if (expectedOwner !== null && expectedOwner !== auth.userId) return json(env, request, 403, {
+          protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
+          ok: false, error: { code: "forbidden", message: "Account changed. Refresh the page." },
+        });
+        if (!auth.cloudAccess) return json(env, request, 403, {
+          protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
+          ok: false, error: { code: "forbidden", message: "Cloud invitation required" },
+        });
+        harnessOperations = composeHostedHarnessOperations(request, env, auth.userId, environmentId);
         hostedProviderCredentialService = composeHostedProviderCredentials(request, env, auth.userId);
         hostedProviderPreferenceService = composeHostedProviderPreferences(request, env, auth.userId);
         hostedProviderDiscoveryService = composeHostedProviderDiscovery(request, env, auth.userId);
@@ -142,6 +161,7 @@ export const AppServerController = {
         hostedGitOperationsService = composeHostedGitOperations(request, env, auth.userId);
         hostedCodeArtifactReadsService = composeHostedCodeArtifactReads(env, auth.userId);
         hostedRepositoryReadService = composeHostedRepositoryReads(request, env, auth.userId);
+        hostedChatMediaService = composeHostedChatMediaReads(request, env, auth.userId);
         hostedChatSubmissionService = {
           execute: async (params) => {
             const correlationId = request.headers.get("X-Correlation-Id") ?? crypto.randomUUID();
@@ -217,6 +237,8 @@ export const AppServerController = {
       },
       {
         environment: "hosted",
+        environmentId,
+        harnessOperations,
         serverId: "legioncode-hosted",
         serverVersion: "0.1.0",
         hostedWorkspaceService,
@@ -235,6 +257,7 @@ export const AppServerController = {
         hostedGitOperationsService,
         hostedCodeArtifactReadsService,
         hostedRepositoryReadService,
+        hostedChatMediaService,
         hostedChatSubmissionService,
       },
     );

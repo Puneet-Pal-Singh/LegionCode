@@ -1,4 +1,4 @@
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, PluginExecutionContext, PluginResult, LogCallback } from "../interfaces/types";
 import { RustTool } from "../schemas/rust";
 import { runSafeCommand } from "./security/SafeCommand";
@@ -19,8 +19,7 @@ export class RustPlugin implements IPlugin {
     onLog?: LogCallback,
     context?: PluginExecutionContext,
   ): Promise<PluginResult> {
-    if (!context?.nativeCommands) throw new Error("Native command ownership is required");
-    const toolboxContext = readToolboxCommandContext(payload, context);
+    const toolboxContext = readToolboxCommandContext(payload);
     const runId = normalizeRunId(toolboxContext.runId);
     const workspaceRoot = resolveScopedWorkspaceRoot(context, runId);
     const fileName = "main.rs";
@@ -36,8 +35,7 @@ export class RustPlugin implements IPlugin {
       ["mkdir"],
     );
 
-    if (!toolboxContext.nativeCommands?.writeFile) throw new Error("Native workspace writing is unavailable");
-    await toolboxContext.nativeCommands.writeFile(`${workspaceRoot}/${fileName}`, payload.code);
+    await sandbox.writeFile(`${workspaceRoot}/${fileName}`, payload.code);
 
     // 1. Compile Phase
     if (onLog) onLog(`[Rust] Compiling ${fileName}...\n`);

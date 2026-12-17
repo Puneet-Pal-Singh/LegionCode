@@ -1,4 +1,4 @@
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, PluginResult, LogCallback, PluginExecutionContext } from "../interfaces/types";
 import { z } from "zod";
 import { PythonTool } from "../schemas/python";
@@ -31,8 +31,7 @@ export class PythonPlugin implements IPlugin {
     context?: PluginExecutionContext,
   ): Promise<PluginResult> {
     try {
-      if (!context?.nativeCommands) throw new Error("Native command ownership is required");
-      const toolboxContext = readToolboxCommandContext(payload, context);
+      const toolboxContext = readToolboxCommandContext(payload);
       const parsed = PythonPayloadSchema.parse(payload);
       const runId = normalizeRunId(parsed.runId ?? toolboxContext.runId);
       const workspaceRoot = resolveScopedWorkspaceRoot(context, runId);
@@ -64,8 +63,7 @@ export class PythonPlugin implements IPlugin {
         }
       }
 
-      if (!toolboxContext.nativeCommands?.writeFile) throw new Error("Native workspace writing is unavailable");
-      await toolboxContext.nativeCommands.writeFile(`${workspaceRoot}/main.py`, parsed.code);
+      await sandbox.writeFile(`${workspaceRoot}/main.py`, parsed.code);
 
       if (onLog) onLog("[System] Executing script...");
       const result = await runSafeCommand(

@@ -1,8 +1,8 @@
 import { RunIdSchema } from "@repo/platform-protocol";
 
+import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
 import type { GitCommandExecutor } from "./executor.js";
 import { readGitRepositoryHead } from "./repository-head.js";
-import { readGitRepositoryMetadataPaths } from "./repository-metadata.js";
 import { listGitWorktrees, createGitWorktree, removeGitWorktree } from "./worktrees.js";
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS } from "./executor.js";
 import { createGitCommandFailedError, GitServiceError } from "./errors.js";
@@ -47,7 +47,6 @@ import type {
   GitRepositoryProbeInput,
   GitRepositoryProbeResult,
   GitRepositoryHead,
-  GitRepositoryMetadataPaths,
   GitSnapshotDiffInput,
   GitSnapshotInput,
   GitSnapshotPatchInput,
@@ -58,9 +57,9 @@ import type {
   GitStatusResult,
   GitUntrackedFileDiffResult,
   GitUntrackedFileInput,
-  GitWorktreeListInput,
   GitWorktreeCreateInput,
   GitWorktreeRemoveInput,
+  GitWorktreeListInput,
   GitWorktreeEntry,
   GitWorktreeExecutionOwner,
 } from "./types.js";
@@ -87,10 +86,6 @@ export class DefaultGitService {
     private readonly worktreeOwner?: GitWorktreeExecutionOwner,
   ) {}
 
-  listWorktrees(input: GitWorktreeListInput): Promise<readonly GitWorktreeEntry[]> {
-    return listGitWorktrees(this.worktreeOwner, input);
-  }
-
   createWorktree(input: GitWorktreeCreateInput): Promise<GitWorktreeEntry> {
     return createGitWorktree(this.worktreeOwner, input);
   }
@@ -99,27 +94,29 @@ export class DefaultGitService {
     return removeGitWorktree(this.worktreeOwner, input);
   }
 
-  readRepositoryHead(input: GitStatusInput): Promise<GitRepositoryHead> {
-    return readGitRepositoryHead(this.executor, input);
+  listWorktrees(input: GitWorktreeListInput): Promise<readonly GitWorktreeEntry[]> {
+    return listGitWorktrees(this.worktreeOwner, input);
   }
 
-  readRepositoryMetadataPaths(input: GitRepositoryProbeInput): Promise<GitRepositoryMetadataPaths> {
-    return readGitRepositoryMetadataPaths(this.executor, input);
+  readRepositoryHead(input: GitStatusInput): Promise<GitRepositoryHead> {
+    return readGitRepositoryHead(this.executor, input);
   }
 
   async getStatus(input: GitReadStatusInput): Promise<GitStatusResult> {
     const runId = readRunId(input.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspaceRoot);
+    const args = input.path === undefined ? GIT_STATUS_PORCELAIN_V2_ARGS
+      : ["--literal-pathspecs", ...GIT_STATUS_PORCELAIN_V2_ARGS, "--", validateRepoRelativePath(input.path)];
     const result = await this.executor.execute({
       runId,
       cwd: workspaceRoot,
-      args: GIT_STATUS_PORCELAIN_V2_ARGS,
+      args,
       timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
     });
 
     if (result.exitCode !== 0) {
       throw createGitCommandFailedError(
-        GIT_STATUS_PORCELAIN_V2_ARGS,
+        args,
         result.exitCode,
         getCommandErrorText(result),
       );
@@ -128,13 +125,30 @@ export class DefaultGitService {
     return parsePorcelainV2Status(result.stdout);
   }
 
+  resolveBranchReviewBase(workspace: GitReadFilesystemContext, head: string | null, comparisonRef?: string) {
+    return resolveReviewBase((args) => this.executeReadGit(workspace, args), head, comparisonRef);
+  }
+
+  listBranchReviewRefs(workspace: GitReadFilesystemContext) {
+    return listReviewRefs((args) => this.executeReadGit(workspace, args));
+  }
+
+  getBranchReviewFiles(workspace: GitReadFilesystemContext, baseCommit: string) {
+    return readBranchReviewFiles((args) => this.executeReadGit(workspace, [...args]), baseCommit);
+  }
+
   async getDiff(input: GitDiffInput): Promise<GitDiffResult> {
     const runId = readRunId(input.workspace.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths =
       input.paths.length > 0 ? validateExplicitRepoPaths(input.paths) : [];
     const args: string[] = [...GIT_DIFF_ARGS];
-    if (input.staged) {
+    if (input.baseCommit) {
+      if (input.staged || !GIT_OBJECT_ID_PATTERN.test(input.baseCommit)) {
+        throw new GitServiceError("malformed_status_output", "Invalid comparison commit");
+      }
+      args.push("--no-renames", input.baseCommit);
+    } else if (input.staged) {
       args.push("--cached");
     }
     if (paths.length > 0) {

@@ -71,6 +71,11 @@ export type {
   LegacyHistoryImportRecord,
   LegacyHistoryImportResult,
 } from "./sessions/types.js";
+export { PostgresHarnessControlPlaneRepository, HarnessControlPlaneConflictError } from "./harness/PostgresHarnessControlPlaneRepository.js";
+export type {
+  HarnessControlPlaneScope, StoredHarnessInstance, ResolveHarnessAdmissionSelectionInput,
+  ResolvedHarnessAdmissionSelection, HarnessAdmissionCredentialMetadata,
+} from "./harness/PostgresHarnessControlPlaneRepository.js";
 export { PostgresTurnAdmissionRepository, TurnAdmissionConflictError } from "./turn-admissions/PostgresTurnAdmissionRepository.js";
 export {
   NativeProviderBindingScopeSchema,
@@ -84,6 +89,8 @@ export {
   type NativeProviderAdmissionCapture,
 } from "./turn-admissions/native-provider-binding.js";
 export type {
+  HarnessAdmissionReceipt,
+  NativeRootAdmissionGuardInput,
   AdmitContinuationInput,
   AdmitTurnWithPromptInput,
   InterruptedTurnTarget,
@@ -111,7 +118,7 @@ export {
   PostgresLifecycleApprovalGrantReader,
   type MatchingInChatApprovalGrantQuery,
 } from "./lifecycle-events/PostgresLifecycleApprovalGrantReader.js";
-export { MemoryEventStore, MemoryLifecycleEventStore } from "@repo/event-store";
+export { MemoryEventStore, MemoryLifecycleEventStore, withLiveLifecycleReads } from "@repo/event-store";
 export type {
   LifecycleEventStore,
   ReplayLifecycleEventsInput,
@@ -220,6 +227,7 @@ export {
 } from "./providers/index.js";
 export type {
   EncryptedOAuthToken,
+  AccountSignIn, ProviderIdentity, IdentityProvider,
   GitHubIdentitySessionInput,
   IdentitySessionRecord,
   IdentitySessionRepository,

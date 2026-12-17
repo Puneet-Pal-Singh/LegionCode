@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useImperativeHandle, forwardRef, useMemo } from 'react';
-import { Folder, File, ChevronRight, ChevronDown, Loader2 } from 'lucide-react';
+import { Folder, File, ChevronRight, ChevronDown } from 'lucide-react';
 import { cn } from '../classnames.js';
 import { TreeFilter } from '../review/TreeFilter.js';
 export type FileExplorerCursor = string | number;
@@ -161,7 +161,7 @@ export const SharedFileExplorer = forwardRef<FileExplorerHandle, SharedFileExplo
             {isDir ? (
                <>
                   {isLoading ? (
-                    <Loader2 size={14} className="text-zinc-500 animate-spin" />
+                    <span role="status" className="w-3.5 text-zinc-500">…<span className="sr-only">Loading folder</span></span>
                   ) : isExpanded ? (
                     <ChevronDown size={14} className="text-zinc-500" />
                   ) : (

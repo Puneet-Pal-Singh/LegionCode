@@ -12,6 +12,7 @@ on:
       - apps/secure-agent-api/container-tools/**
       - apps/secure-agent-api/container-requirements.txt
       - scripts/gates/check-secure-container-image.mjs
+      - scripts/local-dev/native-oci-publisher.mjs
 
 permissions:
   contents: read
@@ -25,6 +26,9 @@ jobs:
     name: Package Linux native container
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,20 +129,35 @@ jobs:
               assert key in legacy_defaults, f'Unsupported Docker configuration field: {key}'
               assert value is None or value == legacy_defaults[key], f'Nondefault Docker-only configuration: {key}'
           assert len(manifest['layers']) == len(config['rootfs']['diff_ids'])
-          for layer, expected in zip(manifest['layers'], config['rootfs']['diff_ids']):
+          expanded_ceiling_bytes = 1_600_000_000
+          total_expanded_bytes = 0
+          for layer_index, (layer, expected) in enumerate(zip(manifest['layers'], config['rootfs']['diff_ids'])):
               blob(layer)
               algorithm, value = layer['digest'].split(':')
               path = layout / 'blobs' / algorithm / value
               kind = layer['mediaType']
               assert kind in ['application/vnd.oci.image.layer.v1.tar', 'application/vnd.oci.image.layer.v1.tar+gzip']
               checksum = hashlib.sha256()
+              layer_expanded_bytes = 0
               with (gzip.open(path, 'rb') if kind.endswith('+gzip') else path.open('rb')) as stream:
                   for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                      layer_expanded_bytes += len(chunk)
+                      total_expanded_bytes += len(chunk)
+                      assert total_expanded_bytes <= expanded_ceiling_bytes, 'OCI_PRODUCER_LAYER_EXPANSION_LIMIT'
                       checksum.update(chunk)
               assert 'sha256:' + checksum.hexdigest() == expected
+              print(json.dumps({'diagnostic': 'nonqualifying_raw_layer_tar_bytes',
+                  'layerIndex': layer_index, 'layerCount': len(manifest['layers']),
+                  'layerDigest': layer['digest'], 'layerBlobBytes': layer['size'],
+                  'layerExpandedBytes': layer_expanded_bytes,
+                  'totalExpandedBytes': total_expanded_bytes}, sort_keys=True), flush=True)
           inspected, = json.loads((root / 'docker-inspect.json').read_text())
           assert inspected['Id'] == os.environ['CHECKED_IMAGE_ID']
           assert 0 < inspected['Size'] <= 1_350_000_000
+          print(json.dumps({'diagnostic': 'nonqualifying_raw_layer_tar_comparison',
+              'dockerInspectBytes': inspected['Size'], 'totalExpandedBytes': total_expanded_bytes,
+              'expansionCeilingBytes': expanded_ceiling_bytes,
+              'imageAdmissionLimitBytes': 1_350_000_000}, sort_keys=True), flush=True)
           sbom = json.loads((root / 'sbom.spdx.json').read_text())
           assert sbom['spdxVersion'].startswith('SPDX-') and sbom['packages']
           paths = subprocess.check_output(['git', 'ls-files', '--',
@@ -184,6 +203,7 @@ jobs:
           PY
 
       - name: Upload immutable candidate package
+        id: upload
         uses: actions/upload-artifact@v4
         with:
           name: native-container-${{ github.sha }}-${{ github.run_attempt }}
@@ -199,3 +219,65 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+
+  verify:
+    name: Verify uploaded Linux native container
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Download and verify the uploaded archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.package.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ needs.package.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ && "$ARTIFACT_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          export NATIVE_PACKAGE_TMP="$(mktemp -d)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$NATIVE_PACKAGE_TMP/package.zip"
+          unset GH_TOKEN
+          printf '%s  %s\n' "$ARTIFACT_DIGEST" "$NATIVE_PACKAGE_TMP/package.zip" | sha256sum --check --strict
+          python3 - <<'PY'
+          import os, pathlib, shutil, stat, zipfile
+          root = pathlib.Path(os.environ['NATIVE_PACKAGE_TMP'])
+          destination = root / 'package'
+          destination.mkdir(mode=0o700)
+          expected = ['SHA256SUMS', 'checked-docker-config.json', 'docker-inspect.json',
+              'expected-oci-config.json', 'image.oci.tar', 'legioncode-command-supervisor',
+              'sbom.spdx.json', 'source-receipt.json']
+          with zipfile.ZipFile(root / 'package.zip') as archive:
+              assert sorted(archive.namelist()) == expected
+              for item in archive.infolist():
+                  assert not item.is_dir() and not stat.S_ISLNK(item.external_attr >> 16)
+                  assert 0 < item.file_size <= 1_600_000_000
+                  with archive.open(item) as source, (destination / item.filename).open('xb') as target:
+                      shutil.copyfileobj(source, target, length=1024 * 1024)
+          PY
+          node --input-type=module - <<'JS'
+          import { realpathSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { verifyNativeOciPackage, nativeOciExpansionDiagnostic } from './scripts/local-dev/native-oci-publisher.mjs';
+
+          try {
+            const verified = await verifyNativeOciPackage({
+              packageDirectory: realpathSync(join(process.env.NATIVE_PACKAGE_TMP, 'package')),
+              repositoryRoot: process.cwd(),
+              expectedSourceCommit: process.env.GITHUB_SHA,
+            });
+            try { console.log(JSON.stringify(verified)); }
+            finally { verified.close(); }
+          } catch (error) {
+            console.error(JSON.stringify(nativeOciExpansionDiagnostic(error) ?? { code: 'OCI_PACKAGE_VERIFICATION_FAILED' }));
+            process.exitCode = 1;
+          }
+          JS

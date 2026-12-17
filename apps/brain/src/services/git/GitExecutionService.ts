@@ -189,7 +189,7 @@ export class GitExecutionService {
   async push(request: Request, params: GitPushParams): Promise<GitPushMutationResult> {
     return await this.run("push", async () => {
       const authenticatedSession = await getAuthenticatedUserSession(request, this.env);
-      if (!authenticatedSession) {
+      if (!authenticatedSession?.session.encryptedToken) {
         throw new GitExecutionError(
           401,
           "PUSH_FAILED",

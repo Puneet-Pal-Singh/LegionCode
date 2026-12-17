@@ -32,7 +32,23 @@ const fixedConfig = [
   "core.untrackedCache=false",
 ] as const;
 
-export function listGitWorktrees(
+const inventoryArgs = ["worktree", "list", "--porcelain", "-z"] as const;
+
+/** A read-only host loan accepts only the inventory and its exact discovery commands. */
+export function isGitWorktreeInventoryCommand(args: readonly string[], workspaceRoot: string): boolean {
+  const commands = [
+    ["rev-parse", "--path-format=absolute", "--show-toplevel"],
+    ["rev-parse", "--absolute-git-dir"],
+    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ["rev-parse", "--path-format=absolute", "--resolve-git-dir", `${workspaceRoot}/.git`],
+    inventoryArgs,
+  ];
+  return fixedConfig.every((argument, index) => args[index] === argument) && commands.some((candidate) =>
+    args.length === fixedConfig.length + candidate.length &&
+    candidate.every((argument, index) => args[fixedConfig.length + index] === argument));
+}
+
+export async function listGitWorktrees(
   owner: GitWorktreeExecutionOwner | undefined,
   input: GitWorktreeListInput,
 ): Promise<readonly GitWorktreeEntry[]> {
@@ -46,7 +62,7 @@ export function listGitWorktrees(
   });
 }
 
-export function createGitWorktree(
+export async function createGitWorktree(
   owner: GitWorktreeExecutionOwner | undefined,
   input: GitWorktreeCreateInput,
 ): Promise<GitWorktreeEntry> {
@@ -132,7 +148,7 @@ export function createGitWorktree(
   });
 }
 
-export function removeGitWorktree(
+export async function removeGitWorktree(
   owner: GitWorktreeExecutionOwner | undefined,
   input: GitWorktreeRemoveInput,
 ): Promise<void> {
@@ -256,7 +272,7 @@ class WorktreeSession {
   }
 
   retainIfDispatched(): void {
-    if (this.dispatched) this.loan.retainUnknown();
+    if (this.dispatched) this.loan.retainUnknown?.();
   }
 }
 
@@ -277,6 +293,8 @@ async function withOwner<T>(
       if (consumed)
         throw invalid("A worktree operation loan cannot be replayed");
       consumed = true;
+      if (operation.kind !== "list" && typeof loan.retainUnknown !== "function")
+        throw invalid("A read-only loan cannot authorize worktree changes");
       session = new WorktreeSession(loan);
       return consume(session);
     });
@@ -292,12 +310,7 @@ async function inventory(
   session: WorktreeSession,
   cwd: string,
 ): Promise<readonly GitWorktreeEntry[]> {
-  const result = await session.run(cwd, [
-    "worktree",
-    "list",
-    "--porcelain",
-    "-z",
-  ]);
+  const result = await session.run(cwd, inventoryArgs);
   return parseInventory(result.stdout);
 }
 

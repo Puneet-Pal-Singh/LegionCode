@@ -1,18 +1,15 @@
 import type { Message } from "@ai-sdk/react";
+import { convertConversationHistoryMessages } from "@legioncode/client-ui";
 import {
   ConversationHistoryReadError,
   AppServerClientError,
   projectConversationHistoryMessages,
   readConversationHistory,
-  type ConversationHistoryDisplayRecord,
   type ConversationHistoryPage,
 } from "@legioncode/sdk";
 import type { ConversationHistoryMessage } from "@legioncode/sdk";
 import { createHostedAppServerClient } from "./api/appServerClient";
 import { logClientEvent, logClientWarning } from "../lib/client-logger.js";
-
-type ToolInvocation = NonNullable<Message["toolInvocations"]>[number];
-type MessageWithMetadata = Message & { data?: { metadata?: Record<string, unknown> } };
 
 interface HistoryPagePayload {
   messages: ConversationHistoryMessage[];
@@ -40,6 +37,7 @@ export class ChatHydrationService {
   async hydrateMessages(
     sessionId: string,
     signal?: AbortSignal,
+    onFirstPage?: (messages: Message[]) => void,
   ): Promise<HydrationResult> {
     const requestId = crypto.randomUUID();
     const startedAt = Date.now();
@@ -49,15 +47,20 @@ export class ChatHydrationService {
       const result = await readConversationHistory<ConversationHistoryMessage>(
         async (cursor, snapshot, pageSignal) =>
           this.fetchHistoryPage(sessionId, cursor, snapshot, pageSignal),
-        { signal },
+        {
+          signal,
+          ...(onFirstPage ? {
+            onFirstPage: (rows: ConversationHistoryMessage[]) =>
+              onFirstPage(convertConversationHistoryMessages(projectConversationHistoryMessages(rows))),
+          } : {}),
+        },
       );
       const displayRecords = projectConversationHistoryMessages(result.messages);
-      const messages = convertServerMessages(displayRecords);
+      const messages = convertConversationHistoryMessages(displayRecords);
       logClientEvent("chat/hydration-service", "completed", {
         requestId,
         sessionId,
         messageCount: messages.length,
-        messageIds: summarizeServerMessages(result.messages),
         durationMs: Date.now() - startedAt,
       });
       return {
@@ -72,7 +75,7 @@ export class ChatHydrationService {
       const displayRecords = projectConversationHistoryMessages(
         readError.messages as ConversationHistoryMessage[],
       );
-      const messages = convertServerMessages(displayRecords);
+      const messages = convertConversationHistoryMessages(displayRecords);
       const cancelled = signal?.aborted || readError.message.includes("cancelled");
       const status: HydrationStatus = cancelled
         ? "cancelled"
@@ -113,7 +116,7 @@ export class ChatHydrationService {
     let page: HistoryPagePayload;
     try {
       page = await createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null }).getConversationHistoryPage({
-        session: sessionId, limit: 50,
+        session: sessionId, limit: 100,
         ...(cursor !== null ? { cursor } : {}),
         ...(snapshot !== null ? { snapshot } : {}),
       }) as HistoryPagePayload;
@@ -129,59 +132,8 @@ export class ChatHydrationService {
       requestId: pageRequestId,
       sessionId,
       messageCount: page.messages.length,
-      messageIds: summarizeServerMessages(page.messages),
       hasNextCursor: page.nextCursor !== null,
     });
     return page;
   }
-}
-
-function convertServerMessages(records: ConversationHistoryDisplayRecord[]): Message[] {
-  return records.flatMap((record) => {
-    const source = record.source;
-    if (source.role !== "user" && source.role !== "assistant") return [];
-    const content = record.parts
-      .filter((part) => part.kind === "text")
-      .map((part) => part.text ?? "")
-      .join("");
-    const toolInvocations: ToolInvocation[] = record.parts.flatMap((part) => {
-      if (
-        source.role !== "assistant" ||
-        part.kind !== "tool_call" ||
-        part.toolName !== "create_code_artifact" ||
-        !part.toolCallId ||
-        part.args === undefined
-      ) {
-        return [];
-      }
-      return [{
-        state: "result" as const,
-        toolCallId: part.toolCallId,
-        toolName: part.toolName,
-        args: part.args,
-        result: null,
-      }];
-    });
-    const converted: Message = {
-      id: source.id,
-      role: source.role,
-      content,
-      createdAt: new Date(source.createdAt),
-    };
-    if (toolInvocations.length > 0) converted.toolInvocations = toolInvocations;
-    return source.data?.metadata
-      ? [attachMessageMetadata(converted, source.data.metadata)]
-      : [converted];
-  });
-}
-
-function attachMessageMetadata(
-  message: Message,
-  metadata: Record<string, unknown>,
-): MessageWithMetadata {
-  return { ...message, data: { metadata } } as MessageWithMetadata;
-}
-
-function summarizeServerMessages(messages: ConversationHistoryMessage[]): string {
-  return messages.map((message) => `${message.role}:${message.id ?? "missing"}`).join(",");
 }

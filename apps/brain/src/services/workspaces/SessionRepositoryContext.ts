@@ -12,13 +12,10 @@ export async function resolveSessionRepositoryContext(input: {
 }) {
   const session = await withTranscriptRepository(
     input.env,
-    async (repository) =>
-      (await repository.listSessions(input.userId)).sessions.find(
-        (candidate) => candidate.id === input.sessionId,
-      ) ?? null,
+    (repository) => repository.findSessionScope(input.userId, { sessionId: input.sessionId }),
   );
   if (
-    !session ||
+    !session || session.id !== input.sessionId || session.userId !== input.userId ||
     (session.workspaceId !== null && session.workspaceId !== input.workspaceId)
   ) {
     throw new DomainError(

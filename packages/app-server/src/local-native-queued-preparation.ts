@@ -33,7 +33,7 @@ export function prepareLocalNativeQueuedExecution(options: {
   const { persistence, leases, createCapturedCapability } = options;
   const admission = TurnAdmissionSchema.parse(input.admission);
   if (admission.userMessage.type !== "user_message" || admission.run.executionCapability !== "repository" ||
-      ("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) ||
+      admission.run.harnessSelection?.selection != null ||
       admission.userMessage.content.harnessSelection !== undefined ||
       binding.workspace.workspaceId !== admission.run.workspaceId) throw unavailable();
   const configuration = LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration);
@@ -72,11 +72,16 @@ export function prepareLocalNativeQueuedExecution(options: {
     signal.throwIfAborted();
     binding.assertCurrent();
     const reserved = Object.freeze({ binding, admission, lease });
+    const matchesReservation = (saved: TurnAdmission, executorBinding: LocalWorkspaceExecutionBinding) =>
+      !fenced && executorBinding === binding && isDeepStrictEqual(TurnAdmissionSchema.parse(saved), admission);
     const captured = configuration.mode === "build" ? createCapturedCapability(reserved) : undefined;
     const capability: Capability = captured ? {
       artifactCapture: "required",
+      proveUnusedReservation: async (saved, executorBinding) =>
+        matchesReservation(saved, executorBinding) && await reserved.lease.proveUnusedPreparation() &&
+        matchesReservation(saved, executorBinding),
       createExecutionPorts: (saved, executorBinding, executionSignal, authorization) => {
-        if (fenced || !isDeepStrictEqual(TurnAdmissionSchema.parse(saved), admission) || executorBinding !== binding)
+        if (!matchesReservation(saved, executorBinding))
           return Promise.reject(unavailable());
         return captured.createExecutionPorts(saved, executorBinding, AbortSignal.any([signal, executionSignal]), authorization);
       },

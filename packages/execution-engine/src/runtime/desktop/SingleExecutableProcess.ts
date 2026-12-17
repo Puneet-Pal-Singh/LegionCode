@@ -4,6 +4,7 @@ export {
   type SingleProcessMacSandbox,
 } from "./SingleProcessMacSandbox.js";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
+import type { NativeGitMetadataIdentity } from "./NativeFilesystemBridge.js";
 import { GuardianProcess } from "./GuardianProcess.js";
 export { SingleProcessMacLifetimeUncertainError } from "./GuardianProcess.js";
 
@@ -18,11 +19,33 @@ export type SingleExecutableProcessInput = {
   processHelperPath: string;
   /** Optional private writer-fence open description; never model or renderer input. */
   writerLease?: { readonly fd: number };
+  /** Trusted common-Git-directory loan. The guardian retains this second fence
+   * and journals the same target on it. No descriptor goes to the executable. */
+  commonGitFence?: Readonly<{
+    directoryFd: number;
+    directoryIdentity: Readonly<{ device: bigint; inode: bigint; birthtimeNs?: bigint }>;
+    writerLeaseFd: number;
+    metadataIdentity: NativeGitMetadataIdentity;
+  }>;
+  /** Same original private Git loan; rechecked at the native target's exec gate. */
+  assertBeforeGitStart?: () => void;
+  /** Absolute Darwin continuous-clock deadline for the saved-commit ref CAS. */
+  gitStartDeadlineNs?: bigint;
   /** The same held workspace directory descriptor supplied by the grant owner. */
   cwdFd: number;
   /** Canonical Git owner only; not run_executable/model/renderer inputs. */
   environment?: Readonly<Record<string, string>>;
   stdin?: string;
+  /** Private canonical read-only Git invocation only; never model/tool input. */
+  readOnlyProbe?: true;
+  /** Private retained Git only. Uses the existing guardian output bound. */
+  exactGitStdout?: true;
+  /** Constructed from a stored, closed saved-commit receipt. No caller argv or stdin. */
+  reviewedGitPack?: {
+    readonly gitDirectory: string;
+    readonly commitSha: string;
+    readonly parentSha: string;
+  };
   /** Private canonical Git context; required for environment/stdin invocation.
    * Trusted host composition supplies this, never run_executable/model input. */
   trustedGitContext?: {
@@ -38,6 +61,7 @@ export interface SingleProcessMacExecution {
   readonly scope: "single_executable_nofork";
   readonly result: Promise<LocalProcessOutput>;
   readonly quiescent: boolean;
+  readonly exactStdout?: Uint8Array;
   stop(): void;
 }
 
@@ -62,6 +86,10 @@ export class SingleExecutableProcess implements SingleProcessMacExecution {
   constructor(input: SingleExecutableProcessInput) {
     this.process = new GuardianProcess(input);
     this.result = this.process.result;
+  }
+
+  get exactStdout(): Uint8Array | undefined {
+    return this.process.exactStdout;
   }
 
   stop(): void {

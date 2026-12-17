@@ -1,4 +1,6 @@
 import { formatLocalReadFile } from "./LocalReadFileOutput.js";
+import { readLocalDirectory } from "./LocalReadOnlyDirectory.js";
+import { isReservedNativeWorkspacePath } from "./NativeFilesystemBridge.js";
 import { openLocalWorkspaceEntry } from "./LocalReadOnlyWorkspaceHandle.js";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -6,7 +8,11 @@ import type { LocalReadOnlyWorkspaceBinding } from "./LocalReadOnlyWorkspaceBind
 import { codingToolRegistry } from "../tools/CodingToolRegistry.js";
 import type { RuntimeExecutionService } from "../types.js";
 
-export const LOCAL_READ_ONLY_TOOL_IDS = ["read_file"] as const;
+import { PLAN_INSPECTION_TOOLS } from "@repo/runtime-kernel/ports";
+import { searchLocalWorkspace } from "./LocalWorkspaceSearch.js";
+import { formatLocalDirectory } from "./LocalDirectoryOutput.js";
+
+export const LOCAL_READ_ONLY_TOOL_IDS = PLAN_INSPECTION_TOOLS;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 /** Host-only filesystem backend. It has no shell, mutation, provider or lifecycle port. */
@@ -18,7 +24,7 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
   ) {
     if (process.platform !== "linux") {
       throw new Error(
-        "This platform requires the native descriptor-scoped read_file backend",
+        "This platform requires the native descriptor-scoped read backend",
       );
     }
   }
@@ -84,8 +90,44 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       string,
       unknown
     >;
+    const list = async (path: string) => {
+      const result = await this.open(path, root, true, assertActive);
+      if (typeof result === "string") throw new Error("Expected directory");
+      return result;
+    };
+    const read = async (path: string) => {
+      const result = await this.open(path, root, false, assertActive);
+      if (typeof result !== "string") throw new Error("Expected file");
+      return result;
+    };
+    if (definition.id === "grep" || definition.id === "glob") {
+      const result = await searchLocalWorkspace(definition.id, payload, list, read);
+      await binding.assertCurrent();
+      assertActive();
+      return result;
+    }
     const path =
       typeof parsed.path === "string" && parsed.path ? parsed.path : ".";
+    if (definition.id === "list_files")
+      return formatLocalDirectory(await list(path));
+    return formatLocalReadFile({
+      path,
+      content: await read(path),
+      offset: typeof parsed.offset === "number" ? parsed.offset : undefined,
+      limit: typeof parsed.limit === "number" ? parsed.limit : undefined,
+    });
+  }
+
+  private async open(
+    path: string,
+    root: string,
+    directory: boolean,
+    assertActive: () => void,
+  ) {
+    const binding = this.options.binding;
+    assertActive();
+    await binding.assertCurrent();
+    assertActive();
     if (/[\r\n\0]/.test(path))
       throw new Error("Control characters are not allowed in workspace paths");
     const absolute = resolve(root, path);
@@ -93,6 +135,8 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
     if (isAbsolute(local) || local === ".." || local.startsWith(`..${sep}`)) {
       throw new Error("Workspace path escapes the granted root");
     }
+    if (local.split(sep).some(isReservedNativeWorkspacePath))
+      throw new Error("Reserved workspace directories are unavailable");
     // Do not follow symlinks, including aliases that point back inside the grant.
     let component = root;
     for (const part of local.split(sep).filter(Boolean)) {
@@ -123,18 +167,31 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       }
     };
     assertActive();
-    const entry = await openLocalWorkspaceEntry(root, local, "file");
+    const entry = await openLocalWorkspaceEntry(
+      root,
+      local,
+      directory ? "directory" : "file",
+    );
     const handle = entry.handle;
     try {
       const stat = await handle.stat();
       if (stat.dev !== initial.dev || stat.ino !== initial.ino) {
         throw new Error("Workspace file changed during open");
       }
+      if (directory) {
+        return await readLocalDirectory({
+          path: local || ".",
+          handle,
+          descriptorPath: entry.descriptorPath,
+          assertActive,
+          validateAfterOperation,
+        });
+      }
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
         throw new Error("Read requires a regular text file of at most 4 MiB");
       }
       // Fixed buffer also bounds a file growing after stat; never read an unbounded file.
-      const buffer = Buffer.alloc(MAX_FILE_BYTES + 1);
+      const buffer = Buffer.alloc(stat.size + 1);
       let length = 0;
       while (length < buffer.length) {
         assertActive();
@@ -147,16 +204,10 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
         if (!read.bytesRead) break;
         length += read.bytesRead;
       }
-      if (length > MAX_FILE_BYTES)
-        throw new Error("File exceeded the read limit");
+      if (length > stat.size) throw new Error("File exceeded the read limit");
       const text = buffer.subarray(0, length).toString("utf8");
       await validateAfterOperation();
-      return formatLocalReadFile({
-        path,
-        content: text,
-        offset: typeof parsed.offset === "number" ? parsed.offset : undefined,
-        limit: typeof parsed.limit === "number" ? parsed.limit : undefined,
-      });
+      return text;
     } finally {
       await entry.close();
     }

@@ -1,4 +1,3 @@
-import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
   IAgent,
   RunEngineDependencies,
@@ -15,6 +14,7 @@ import { DomainError } from "../domain/errors";
 import { withTranscriptRepository } from "../services/sessions/TranscriptPersistenceFactory";
 import { createEditArtifactCoordinator } from "../services/edit-artifacts/EditArtifactCaptureService";
 import { SecureGitArtifactClient } from "../services/edit-artifacts/SecureGitArtifactClient";
+import { CanonicalRuntimeTurnArtifactPort } from "../services/edit-artifacts/CanonicalRuntimeTurnArtifactPort";
 import { SecureRuntimeGitSnapshotPort } from "../services/edit-artifacts/SecureRuntimeGitSnapshotPort";
 import { BrainApprovalGrantReader } from "../services/lifecycle/BrainApprovalGrantReader";
 import { ProductionHookOrchestrator } from "../services/hooks/ProductionHookOrchestrator";
@@ -79,16 +79,12 @@ async function prepareOwnedRuntimeResources(
   // its private context names that same tuple. Context echoes grant no authority.
   parseNativeProviderBindingForAdmission(nativeCredentials.binding, expectedScope);
   parseNativeProviderBindingForAdmission(nativeCredentials.binding, nativeCredentials.scope);
-  const claimedExecutionScope = Object.freeze({ ...nativeCredentials.scope });
   const session = await withTranscriptRepository(
     env,
-    async (repository) =>
-      (await repository.listSessions(userId)).sessions.find(
-        (candidate) => candidate.id === sessionId,
-      ) ?? null,
+    (repository) => repository.findSessionScope(userId, { sessionId }),
   );
   if (
-    !session ||
+    !session || session.id !== sessionId || session.userId !== userId ||
     (session.workspaceId !== null && session.workspaceId !== workspaceId)
   ) {
     throw new DomainError(
@@ -132,47 +128,11 @@ async function prepareOwnedRuntimeResources(
       payload.correlationId,
     );
   }
-  // Classification is not physical qualification. No trusted Native acquire
-  // producer currently proves per-attempt bootstrap/provenance before Ready.
-  // Keep this gate before issuance and paid dependencies until that owner joins.
-  rejectUnavailableNativePhysicalPreparation(payload.correlationId);
   const orchestrator = new TaskCheckoutExecutionOrchestrator(env);
   ownership.expose();
   const issued = await new TaskCheckoutIssuer(env).issue(payload, {
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
-    beforeSessionAcquire: async ({ snapshot, workspaceScope }) => {
-      const claimed = claimedExecutionScope;
-      if (
-        snapshot.workspaceId !== workspaceScope.workspaceId ||
-        workspaceScope.workspaceId !==
-          workspaceIdFromExternalId(claimed.workspaceId) ||
-        workspaceScope.threadId !== claimed.threadId ||
-        workspaceScope.turnId !== claimed.turnId ||
-        workspaceScope.runAttemptId !== claimed.runAttemptId
-      ) {
-        throw new DomainError(
-          "RUN_SCOPE_MISMATCH",
-          "The claimed Native execution does not own this checkout.",
-          409,
-          false,
-          payload.correlationId,
-        );
-      }
-      return snapshotExecutionDomain({
-        version: 1,
-        domain: "legioncode_native",
-        scope: {
-          userId: claimed.userId,
-          brainSessionId: claimed.sessionId,
-          workspaceId: workspaceScope.workspaceId,
-          runId: claimed.runId,
-          threadId: claimed.threadId,
-          turnId: claimed.turnId,
-          runAttemptId: claimed.runAttemptId,
-        },
-      });
-    },
   });
   let checkout;
   try {
@@ -197,9 +157,14 @@ async function prepareOwnedRuntimeResources(
     issued.executionSession,
   );
   try {
+    const claimedCheckout = Object.freeze({
+      ...issued,
+      checkout: Object.freeze({ ...checkout }),
+      workspaceScope: Object.freeze({ ...issued.workspaceScope }),
+    });
     const dependencies = buildRuntimeDependencies(ctx, env, payload, {
       strict: true,
-      issuedTaskCheckout: { ...issued, checkout },
+      issuedTaskCheckout: claimedCheckout,
       nativeProviderCredentials: nativeCredentials,
     });
     const artifacts = createEditArtifactCoordinator({
@@ -213,6 +178,21 @@ async function prepareOwnedRuntimeResources(
       workspaceScope: issued.workspaceScope,
       executionSession: issued.executionSession,
     });
+    const repoOwner = selected.owner.toLowerCase();
+    const repoName = selected.repo.toLowerCase();
+    const artifactScope = Object.freeze({
+      userId,
+      workspaceId,
+      sessionId,
+      threadId: identity.threadId,
+      turnId: identity.turnId,
+      runAttemptId: identity.runAttemptId,
+      issued: claimedCheckout,
+      repoOwner,
+      repoName,
+      repoUrl: `https://github.com/${repoOwner}/${repoName}`,
+    });
+    const artifactBucket = env.EDIT_ARTIFACTS;
     const gitSnapshots = new SecureRuntimeGitSnapshotPort(
       new SecureGitArtifactClient(
         env,
@@ -221,17 +201,19 @@ async function prepareOwnedRuntimeResources(
         issued.workspaceScope,
         issued.executionSession,
       ),
-      {
-        bucket: env.EDIT_ARTIFACTS!,
-        userId: userIdFromExternalId(userId),
-        workspaceId: workspaceIdFromExternalId(workspaceId),
-        threadId: identity.threadId,
-        sourceRunId: runId,
-        sourceTurnId: identity.turnId,
-        sourceRunAttemptId: identity.runAttemptId,
-        baseSnapshotId: issued.checkout.snapshotId,
-        baseCommitSha: issued.authorizedCommitId,
-      },
+      artifactBucket
+        ? {
+            bucket: artifactBucket,
+            userId: userIdFromExternalId(userId),
+            workspaceId: workspaceIdFromExternalId(workspaceId),
+            threadId: identity.threadId,
+            sourceRunId: runId,
+            sourceTurnId: identity.turnId,
+            sourceRunAttemptId: identity.runAttemptId,
+            baseSnapshotId: issued.checkout.snapshotId,
+            baseCommitSha: issued.authorizedCommitId,
+          }
+        : undefined,
     );
     return {
       agent: dependencies.agent,
@@ -240,6 +222,17 @@ async function prepareOwnedRuntimeResources(
         ...dependencies.runEngineDeps,
         approvalGrants: new BrainApprovalGrantReader(env),
         gitSnapshots,
+        createTurnArtifactPort: ({ run, turnId, runAttemptId }) => {
+          if (
+            run.id !== runId ||
+            run.threadId !== artifactScope.threadId ||
+            turnId !== artifactScope.turnId ||
+            runAttemptId !== artifactScope.runAttemptId
+          ) {
+            throw new Error("Artifact scope differs from the admitted runtime attempt");
+          }
+          return new CanonicalRuntimeTurnArtifactPort(env, { ...artifactScope, run });
+        },
         prepareMutationCapture: async () => {
           await issued.restoreWorkspaceProgress?.();
           await artifacts.prepare();
@@ -283,14 +276,4 @@ async function prepareOwnedRuntimeResources(
     // an exact physical closure receipt, failed exposed preparation stays unknown.
     throw error;
   }
-}
-
-function rejectUnavailableNativePhysicalPreparation(correlationId: string): void {
-  throw new DomainError(
-    "NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
-    "Qualified Native cloud workspace preparation is unavailable.",
-    503,
-    false,
-    correlationId,
-  );
 }

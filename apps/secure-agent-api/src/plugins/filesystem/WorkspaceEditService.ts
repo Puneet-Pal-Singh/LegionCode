@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../../ports/Sandbox";
 import type { PluginResult } from "../../interfaces/types";
 import { runSafeCommand } from "../security/SafeCommand";
 import { withToolboxCommandContext } from "../security/ToolboxCommandContext";
@@ -83,7 +83,7 @@ export class WorkspaceEditService {
     input: ExactEditInput,
   ): Promise<PreparedEdit> {
     const targetPath = await this.resolveWritablePath(context, input.path);
-    const originalContent = await readTextFile(context.sandbox, targetPath);
+    const originalContent = await context.sandbox.readFile(targetPath);
     await assertHash(originalContent, input.expectedSha256);
     const replacement = replaceExactText(originalContent, input);
     return {
@@ -140,7 +140,7 @@ export class WorkspaceEditService {
     if (!expectedSha256) {
       return;
     }
-    const content = await readTextFile(sandbox, targetPath);
+    const content = await sandbox.readFile(targetPath);
     await assertHash(content, expectedSha256);
   }
 
@@ -150,11 +150,10 @@ export class WorkspaceEditService {
     content: string,
   ): Promise<void> {
     const parentDir = path.posix.dirname(targetPath);
-    const nativeCommands = context.toolboxContext.nativeCommands;
-    if (!nativeCommands?.writeFile) throw new Error("Native workspace writing is unavailable");
+    await runCheckedCommand(context, "mkdir", ["-p", parentDir]);
     const tempPath = `${parentDir}/.legioncode-edit-${crypto.randomUUID()}.tmp`;
     try {
-      await nativeCommands.writeFile(tempPath, content, { exclusive: true });
+      await context.sandbox.writeFile(tempPath, content);
       await preserveExistingMode(context, targetPath, tempPath);
       await runCheckedCommand(context, "mv", [
         "-f",
@@ -165,7 +164,7 @@ export class WorkspaceEditService {
     } catch (error) {
       await runSafeCommand(
         context.sandbox,
-        withToolboxCommandContext({ command: "rm", args: ["-f", "--", tempPath], runId: context.runId }, context.toolboxContext),
+        { command: "rm", args: ["-f", "--", tempPath], runId: context.runId },
         ["rm"],
       );
       throw error;
@@ -216,22 +215,11 @@ async function preserveExistingMode(
   }
 }
 
-async function readTextFile(
-  sandbox: Sandbox,
-  targetPath: string,
-): Promise<string> {
-  const result = await sandbox.readFile(targetPath, { encoding: "utf-8" });
-  if (!result.success || typeof result.content !== "string") {
-    throw new Error("Unable to read edit target");
-  }
-  return result.content;
-}
-
 async function assertPreparedEditCurrent(
   sandbox: Sandbox,
   edit: PreparedEdit,
 ): Promise<void> {
-  const currentContent = await readTextFile(sandbox, edit.targetPath);
+  const currentContent = await sandbox.readFile(edit.targetPath);
   if (currentContent !== edit.originalContent) {
     throw new Error(`Edit conflict: ${edit.path} changed before write`);
   }

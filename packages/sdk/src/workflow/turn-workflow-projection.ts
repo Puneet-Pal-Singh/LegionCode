@@ -3,12 +3,15 @@ import {
   ResumeWorkspaceSnapshotRefSchema,
   TurnDiffPayloadSchema,
   UsageCostSnapshotSchema,
+  WebSearchResultsSchema,
+  type WebSearchResult,
 } from "@repo/platform-protocol";
 import type {
   ApprovalId,
   ContextBudgetSnapshot,
   ItemId,
   LifecycleEvent,
+  Run,
   TurnDiffPayload,
   TurnId,
   UsageCostSnapshot,
@@ -22,6 +25,8 @@ import {
   resolveRequest,
 } from "./workflow-request-projection.js";
 import { updateItem, upsertItem } from "./workflow-item-operations.js";
+
+const MAX_TOOL_OUTPUT_CONTENT_LENGTH = 16_000;
 
 export type WorkflowTerminalState = "completed" | "failed" | "interrupted";
 
@@ -71,6 +76,7 @@ export interface WorkflowItem {
   readonly filePath: string | null;
   readonly command: string | null;
   readonly outputContent: string | null;
+  readonly webSearchResults?: readonly WebSearchResult[];
   readonly diffPreview: string | null;
   readonly additions: number | null;
   readonly deletions: number | null;
@@ -144,7 +150,7 @@ export interface TurnWorkflowProjection {
   readonly originalPromptId?: string | null;
   readonly workspaceSnapshotState: "unknown" | "captured" | "unavailable";
   readonly resumeSnapshotAvailable: boolean | null;
-  readonly executionCapability?: "repository" | "conversation";
+  readonly executionCapability?: Run["executionCapability"];
   readonly workspaceSnapshotUnavailableReason: string | null;
   readonly resumeUnavailableReason: string | null;
   readonly lastSequence: number;
@@ -188,6 +194,54 @@ export function createTurnWorkflowProjection(
   };
 }
 
+// Text appended to the last item cannot change earlier answers, request
+// state or reasoning activity. Keep that prefix only as long as its items.
+interface WorkflowPrefix {
+  readonly assistantText: string;
+  readonly waitingForInput: boolean;
+  readonly thinking: boolean;
+}
+const prefixes = new WeakMap<readonly WorkflowItem[], WorkflowPrefix>();
+
+// An assistant answer ends a tool group but its text is rendered separately.
+export function assistantActivityKey(items: readonly WorkflowItem[]): object | undefined {
+  return items.at(-1)?.kind === "assistant_message" ? prefixes.get(items) : undefined;
+}
+
+function workflowPrefix(
+  projection: TurnWorkflowProjection,
+  next: TurnWorkflowProjection,
+  event: LifecycleEvent,
+): WorkflowPrefix {
+  const cached = prefixes.get(next.items);
+  if (cached) return cached;
+  const last = next.items.at(-1);
+  if (last && (event.type === "assistant_message.delta" || event.type === "reasoning.summary_delta") &&
+      readItemId(event) === last.itemId) {
+    const previous = prefixes.get(projection.items);
+    if (previous) {
+      prefixes.set(next.items, previous);
+      return previous;
+    }
+  }
+  let assistantText = "";
+  let waitingForInput = false;
+  let thinking = false;
+  for (const item of next.items) {
+    if (item.status === "active") {
+      if (item.kind === "reasoning" || item.kind === "plan") thinking = true;
+      if (item.kind === "user_input_request" && item.request?.state === "pending") waitingForInput = true;
+    }
+    if (item !== last && item.kind === "assistant_message") {
+      const text = item.text.trim();
+      if (text) assistantText += (assistantText ? "\n\n" : "") + text;
+    }
+  }
+  const prefix = { assistantText, waitingForInput, thinking };
+  prefixes.set(next.items, prefix);
+  return prefix;
+}
+
 export function applyLifecycleEvent(
   projection: TurnWorkflowProjection,
   event: LifecycleEvent,
@@ -196,12 +250,20 @@ export function applyLifecycleEvent(
     return projection;
   }
   const next = applyKnownEvent(projection, event);
-  const withPhase = deriveWaitingPhase(next);
+  const { assistantText: prefix, waitingForInput, thinking } = workflowPrefix(projection, next, event);
+  let assistantText = projection.assistantText;
+  if (next.items !== projection.items) {
+    const last = next.items.at(-1);
+    const text = last?.kind === "assistant_message" ? last.text.trim() : "";
+    assistantText = prefix && text ? prefix + "\n\n" + text : prefix || text;
+  }
   return {
-    ...withPhase,
-    lastSequence: Math.max(withPhase.lastSequence, event.sequence),
-    activeThinking: hasActiveThinking(withPhase),
-    assistantText: collectAssistantText(withPhase.items),
+    ...next,
+    lastSequence: Math.max(next.lastSequence, event.sequence),
+    phase: next.terminal ? next.phase : next.pendingApproval ? "waiting_for_approval"
+      : waitingForInput ? "waiting_for_user_input" : next.phase,
+    activeThinking: !next.terminal && thinking,
+    assistantText,
   };
 }
 
@@ -267,7 +329,7 @@ function applyKnownEvent(
     case "run_attempt.started":
       return {
         ...projection,
-        executionCapability: readString(readPayload(event), "executionCapability") === "conversation" ? "conversation" : "repository",
+        executionCapability: event.payload.executionCapability ?? "repository",
         phase: "working",
         startedAt: earlierTimestamp(projection.startedAt, event.createdAt),
       };
@@ -521,13 +583,25 @@ function handleToolCallEvent(
     }));
   }
   if (eventType === "tool_call.output_delta") {
-    return updateItem(projection, itemId, (item) => ({
-      ...item,
-      outputSummary: appendBounded(
-        item.outputSummary,
-        readTextPayload(payload),
-      ),
-    }));
+    return updateItem(projection, itemId, (item) => {
+      if (item.toolFamily === "shell" && typeof payload.output === "string") {
+        return {
+          ...item,
+          outputContent: appendBounded(
+            item.outputContent,
+            payload.output,
+            MAX_TOOL_OUTPUT_CONTENT_LENGTH,
+          ),
+        };
+      }
+      return {
+        ...item,
+        outputSummary: appendBounded(
+          item.outputSummary,
+          readTextPayload(payload),
+        ),
+      };
+    });
   }
   const statusMap: Record<string, WorkflowItemStatus> = {
     "tool_call.completed": "completed",
@@ -544,8 +618,27 @@ function handleToolCallEvent(
     status,
     text: resultText || item.text,
     ...mergeToolDetails(item, details),
+    ...(item.toolFamily === "web" && item.toolName === "web_search"
+      ? projectWebSearch(payload, status)
+      : {}),
     completedAt: event.createdAt,
   }));
+}
+
+function projectWebSearch(
+  payload: Record<string, unknown>,
+  status: WorkflowItemStatus,
+) {
+  if (status === "failed") {
+    const failure = readRecord(payload.failure);
+    return { outputSummary: readBoundedString(failure?.message, 280) };
+  }
+  if (status !== "completed") return {};
+  const result = readRecord(payload.result);
+  const metadata = readRecord(result?.metadata);
+  const sources = WebSearchResultsSchema.safeParse(metadata?.webSearchResults);
+  if (!sources.success) return { outputSummary: "Search results unavailable" };
+  return { webSearchResults: sources.data };
 }
 
 function settleTurn(
@@ -577,43 +670,6 @@ function settleTurn(
     phase: state,
     settledAt: event.createdAt,
   };
-}
-
-function deriveWaitingPhase(
-  projection: TurnWorkflowProjection,
-): TurnWorkflowProjection {
-  if (projection.terminal) return projection;
-  if (projection.pendingApproval) {
-    return { ...projection, phase: "waiting_for_approval" };
-  }
-  if (
-    projection.items.some(
-      (item) =>
-        item.kind === "user_input_request" &&
-        item.status === "active" &&
-        item.request?.state === "pending",
-    )
-  ) {
-    return { ...projection, phase: "waiting_for_user_input" };
-  }
-  return projection;
-}
-
-function hasActiveThinking(projection: TurnWorkflowProjection): boolean {
-  if (projection.terminal) return false;
-  return projection.items.some(
-    (item) =>
-      item.status === "active" &&
-      (item.kind === "reasoning" || item.kind === "plan"),
-  );
-}
-
-function collectAssistantText(items: readonly WorkflowItem[]): string {
-  return items
-    .filter((item) => item.kind === "assistant_message")
-    .map((item) => item.text.trim())
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 function readTurnDiff(
@@ -763,7 +819,10 @@ function readToolDetails(
       readBoundedString(input?.path, 500) ??
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
-    outputContent: readBoundedString(result?.content, 16_000),
+    outputContent: readBoundedString(
+      result?.content,
+      MAX_TOOL_OUTPUT_CONTENT_LENGTH,
+    ),
     diffPreview: readBoundedString(activity?.diffPreview, 16_000),
     additions: readFiniteNumber(activity?.additions),
     deletions: readFiniteNumber(activity?.deletions),
@@ -816,9 +875,13 @@ function readPlanSteps(
   });
 }
 
-function appendBounded(current: string | null, next: string): string | null {
+function appendBounded(
+  current: string | null,
+  next: string,
+  maxLength = 4_000,
+): string | null {
   if (!next) return current;
-  return `${current ?? ""}${next}`.slice(0, 4_000);
+  return `${current ?? ""}${next}`.slice(0, maxLength);
 }
 
 function readDisplayDetail(payload: Record<string, unknown>): string | null {

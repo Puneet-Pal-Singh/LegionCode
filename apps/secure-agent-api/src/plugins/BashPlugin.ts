@@ -1,4 +1,4 @@
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { z } from "zod";
 import { BashTool } from "../schemas/bash";
 import {
@@ -42,8 +42,7 @@ export class BashPlugin implements IPlugin {
     context?: PluginExecutionContext,
   ): Promise<PluginResult> {
     try {
-      if (!context?.nativeCommands) throw new Error("Native command ownership is required");
-      const toolboxContext = readToolboxCommandContext(payload, context);
+      const toolboxContext = readToolboxCommandContext(payload);
       const parsed = BashPayloadSchema.parse(payload);
       validateBashCommand(parsed.command);
 

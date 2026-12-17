@@ -15,6 +15,7 @@ export interface GitReadFilesystemContext {
 export interface GitReadStatusInput {
   readonly runId?: string;
   readonly workspaceRoot: string;
+  readonly path?: string;
 }
 
 export interface GitFilesystemContext {
@@ -38,6 +39,7 @@ export interface GitDiffInput {
   readonly workspace: GitReadFilesystemContext;
   readonly paths: readonly string[];
   readonly staged: boolean;
+  readonly baseCommit?: string;
 }
 
 export interface GitDiffFile {
@@ -125,8 +127,8 @@ export interface GitWorktreeExecutionLoan {
    * verification, including the newly created destination when requested.
    * Paths alone or synthetic device/inode values are not authority. */
   verifyRepositoryMetadata(paths: GitRepositoryMetadataPaths): Promise<void>;
-  /** Sticky on the SAME original owner, including partial Git/FS mutation. */
-  retainUnknown(): void;
+  /** Required on writer loans to fence uncertain Git or filesystem mutations. */
+  retainUnknown?(): void;
 }
 
 /** Host-only dependency. Requests are intent, not authorization. Before consume,
@@ -312,9 +314,6 @@ export interface GitRepositoryMetadataPaths {
 }
 
 export interface GitService {
-  listWorktrees(input: GitWorktreeListInput): Promise<readonly GitWorktreeEntry[]>;
-  createWorktree(input: GitWorktreeCreateInput): Promise<GitWorktreeEntry>;
-  removeWorktree(input: GitWorktreeRemoveInput): Promise<void>;
   getStatus(input: GitReadStatusInput): Promise<GitStatusResult>;
   getDiff(input: GitDiffInput): Promise<GitDiffResult>;
   getFileLineCounts(

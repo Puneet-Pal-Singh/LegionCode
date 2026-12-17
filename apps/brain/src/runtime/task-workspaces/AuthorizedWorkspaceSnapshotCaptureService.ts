@@ -41,7 +41,7 @@ export class AuthorizedWorkspaceSnapshotCaptureService implements WorkspaceSnaps
   ): Promise<WorkspaceSnapshot> {
     assertGitHubRepositorySelection(input.repository, input.correlationId);
     const session = await getUserSessionByUserId(this.env, input.userId);
-    if (!session) {
+    if (!session?.encryptedToken) {
       throw new DomainError(
         "TASK_SNAPSHOT_AUTH_REQUIRED",
         "Reconnect GitHub before starting an isolated cloud task.",

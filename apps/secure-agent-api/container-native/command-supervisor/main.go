@@ -158,7 +158,7 @@ func validateRequest(value request) error {
 		plain := value.Binding
 		plain.Qualification = nil
 		plain.Nonce = ""
-		if plain != (binding{}) || validateResourceSetupBinding(*value.Binding.Qualification) != nil {
+		if plain != (binding{}) || value.Binding.Qualification.Purpose != "native_boundary_qualification" || value.Binding.Qualification.Native != nil || validateResourceSetupBinding(*value.Binding.Qualification) != nil {
 			return errors.New("qualification_scope_required")
 		}
 	} else if !hexadecimal.MatchString(value.Binding.ExecutionDomainDigest) {
@@ -209,7 +209,41 @@ func validateRequest(value request) error {
 	return nil
 }
 
+func validateProductBinding(value binding) error {
+	if value.Qualification != nil || !hexadecimal.MatchString(value.ExecutionDomainDigest) || !hexadecimal.MatchString(value.Nonce) || value.Generation < 0 {
+		return errors.New("invalid_product_binding")
+	}
+	for _, id := range []string{value.SessionID, value.LeaseID, value.SandboxID, value.WorkspaceID, value.RunID, value.ThreadID, value.TurnID, value.RunAttemptID, value.TaskID} {
+		if !opaqueID.MatchString(id) {
+			return errors.New("invalid_product_binding")
+		}
+	}
+	return nil
+}
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--observe-protected-git-identity" {
+		if observeProtectedGitIdentity() != nil {
+			_, _ = io.WriteString(os.Stderr, "native_git_identity_unavailable\n")
+			os.Exit(70)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--write-bootstrap-witness" {
+		if writeBootstrapWitness() != nil {
+			_, _ = io.WriteString(os.Stderr, "native_bootstrap_witness_unavailable\n")
+			os.Exit(70)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--bootstrap-workspace-root" {
+		if bootstrapWorkspaceRoot() != nil {
+			_, _ = io.WriteString(os.Stderr, "native_bootstrap_root_unavailable\n")
+			os.Exit(70)
+		}
+		return
+	}
+
 	if len(os.Args) == 2 && (os.Args[1] == "--prepare-qualification-fixture" || os.Args[1] == "--observe-qualification-fixture" || os.Args[1] == "--qualify-namespace") {
 		if qualificationOperation(os.Args[1]) != nil {
 			_, _ = io.WriteString(os.Stderr, "native_namespace_qualification_unavailable\n")
@@ -244,6 +278,9 @@ func main() {
 			os.Exit(70)
 		}
 		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--native-runtime-payload" {
+		os.Exit(runNativeRuntimePayload())
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--namespace-init" {
 		os.Exit(runNamespaceInit())

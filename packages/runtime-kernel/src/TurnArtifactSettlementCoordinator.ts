@@ -236,10 +236,14 @@ export class TurnArtifactSettlementCoordinator {
   ): Promise<TurnWorkspaceSnapshot> {
     let snapshot: RuntimeGitWorkspaceSnapshot;
     try {
-      snapshot = await this.options.git.captureSnapshot({
+      const input = {
         workspace: this.gitWorkspace(),
         snapshotKey: this.options.turn.id,
-      });
+      };
+      const git = this.options.git;
+      snapshot = phase === "start" && git.captureStartSnapshot
+        ? await git.captureStartSnapshot(input)
+        : await git.captureSnapshot(input);
     } catch {
       if (phase === "terminal") {
         throw new RuntimeKernelError(

@@ -7,7 +7,6 @@
  */
 
 import { z } from "zod";
-import { NativeCommandClosureSchema } from "@repo/shared-types/native-command-closure";
 import { ServerExecutionDomainBindingSchema, ExecutionDomainDigestSchema } from "@repo/worker-protocol/private/execution-domain";
 
 /**
@@ -143,7 +142,6 @@ export const CancelTaskRequestSchema = z
 export type CancelTaskRequest = z.infer<typeof CancelTaskRequestSchema>;
 
 export const ExecuteTaskResponseSchema = z.object({
-  nativeCommandClosure: NativeCommandClosureSchema.optional(),
   taskId: z.string().min(1),
   leaseId: z.string().min(1),
   correlationId: z.string().min(1),
