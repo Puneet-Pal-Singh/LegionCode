@@ -10,6 +10,7 @@
     "./errors": "./src/errors.ts",
     "./executor": "./src/executor.ts",
     "./pinned-checkout": "./src/pinned-checkout.ts",
+    "./project-provision": "./src/project-provision.ts",
     "./refs": "./src/refs.ts",
     "./status": "./src/status.ts",
     "./types": "./src/types.ts"
