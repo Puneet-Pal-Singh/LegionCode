@@ -17,7 +17,12 @@ import { LocalGitService, LocalGitOperationError } from "./local-git.js";
 import type { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
 import { LocalTurnArtifactCommitService, savedCommitWaitMs } from "./local-turn-artifact-commit.js";
 import type { LocalWorkspaceService, LocalWorkspaceExecutionBinding } from "./local-workspace.js";
-import { LocalWorkspaceWriterLeaseError, type LocalWorkspaceWriterLeaseOwner, type LocalWorkspaceWriterLease } from "./local-workspace-writer-lease.js";
+import {
+  LocalWorkspaceWriterLeaseError,
+  type LocalReviewedGitOperationIdentity,
+  type LocalReviewedGitWriterLease,
+  type LocalWorkspaceWriterLeaseOwner,
+} from "./local-workspace-writer-lease.js";
 import type { LocalReviewedCommitExport } from "./local-reviewed-commit-export.js";
 import { AppServerOperationError } from "./server.js";
 
@@ -29,7 +34,7 @@ export type LocalArtifactCommitCompositionOptions = {
   readonly reads: LocalTurnArtifactReads;
   readonly leases: LocalWorkspaceWriterLeaseOwner;
   readonly createGitService: (
-    lease: LocalWorkspaceWriterLease,
+    lease: LocalReviewedGitWriterLease,
     binding: LocalWorkspaceExecutionBinding,
     common?: ArtifactGitCommonBorrow,
   ) => ReturnType<typeof createArtifactGitService>;
@@ -47,7 +52,7 @@ export type LocalArtifactCommitComposition = LocalTurnArtifactCommitService & {
 type CommitResources = {
   readonly options: LocalArtifactCommitCompositionOptions;
   readonly bindings: Set<LocalWorkspaceExecutionBinding>;
-  readonly leases: Set<LocalWorkspaceWriterLease>;
+  readonly leases: Set<LocalReviewedGitWriterLease>;
   readonly operations: Set<Promise<unknown>>;
 };
 // Actual physical owners survive a rejected shutdown or a dropped caller facade.
@@ -220,13 +225,19 @@ export function createLocalArtifactCommitComposition(
     };
     const { repositoryIdentity, grantedAt } = binding.workspace;
     const operationId = randomUUID();
+    const operation: LocalReviewedGitOperationIdentity = Object.freeze({
+      operationId,
+      workspaceId: command.workspaceId,
+      artifactId: source.artifactId,
+      sourceRunId: source.admission.run.id,
+    });
     const journal = options.persistence.turnArtifacts.forAttempt({
       ...attempt, userId: source.admission.run.userId,
     });
     const dispatch = { artifactId: command.artifactId, operationId };
     let reserved = false;
     let knownNoEffect = false;
-    let lease: LocalWorkspaceWriterLease | undefined;
+    let lease: LocalReviewedGitWriterLease | undefined;
     let acquisitionQuiescent = false;
     let operationSettled = false;
     let cleanupConfirmed = false;
@@ -235,11 +246,11 @@ export function createLocalArtifactCommitComposition(
     let committed: CommitResult;
     try {
       try {
-        lease = await options.leases.acquire({ binding, attempt });
+        lease = await options.leases.acquireReviewedGitOperation({ binding, operation });
         resources.leases.add(lease);
       } catch (error) {
-        if (error instanceof LocalWorkspaceWriterLeaseError && error.awaitAcquisitionQuiescence) {
-          acquisitionQuiescent = await error.awaitAcquisitionQuiescence(attempt).catch(() => false);
+        if (error instanceof LocalWorkspaceWriterLeaseError && error.awaitReviewedGitAcquisitionQuiescence) {
+          acquisitionQuiescent = await error.awaitReviewedGitAcquisitionQuiescence(operation).catch(() => false);
         }
         throw unavailable(); // The canonical Git commit owner was never invoked.
       }
@@ -258,7 +269,6 @@ export function createLocalArtifactCommitComposition(
       }).commit(command);
 
       if (delivery) {
-        if (!heldLease.withCommonGitWriterFence) throw unavailable();
         delivery.assertAdmissionOpen();
         const evidenceDelivery = {
           ...delivery,
@@ -306,14 +316,16 @@ export function createLocalArtifactCommitComposition(
       }
     } finally {
       operationSettled = true;
-      // The read owner proved this exact immutable publication terminal.
-      // That fact alone never proves the NEW commit children are closed:
-      // release() additionally awaits every tracked Git/helper/pipe, checks
-      // physical quiescence, and refuses unknown constructor/closure paths.
+      // Settle the original reviewed Git operation. The shared writer also
+      // verifies that every tracked helper and its physical resources closed.
       let released = acquisitionQuiescent;
       try {
-        if (lease) released = await lease.release(async (turnId) =>
-          operationSettled && turnId === source.admission.turn.id);
+        if (lease) released = await lease.release(async (owner) =>
+          operationSettled &&
+          owner.operationId === operation.operationId &&
+          owner.artifactId === operation.artifactId &&
+          owner.workspaceId === operation.workspaceId &&
+          owner.sourceRunId === operation.sourceRunId);
       } catch {
         released = false;
       }

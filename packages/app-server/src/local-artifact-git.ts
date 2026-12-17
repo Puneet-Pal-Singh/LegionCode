@@ -15,8 +15,8 @@ import {
 } from "./local-native-git.js";
 import type {
   CommonGitWriterFence,
-  LocalWorkspaceWriterAuthority,
-  LocalWorkspaceWriterLease,
+  LocalPhysicalWriterAuthority,
+  LocalReviewedGitWriterLease,
 } from "./local-workspace-writer-lease.js";
 
 export type ArtifactGitCommitDelivery = Readonly<{
@@ -27,7 +27,7 @@ export type ArtifactGitCommitDelivery = Readonly<{
 
 export type ArtifactGitCommonBorrow = Readonly<{
   fence: CommonGitWriterFence;
-  authority: LocalWorkspaceWriterAuthority;
+  authority: LocalPhysicalWriterAuthority;
   delivery: ArtifactGitCommitDelivery;
   reserveRefPublication(): void;
 }>;
@@ -36,7 +36,7 @@ export type ArtifactGitCommonBorrow = Readonly<{
  * writer lease and native private-index transaction. Generic commits still fail
  * the native algorithm's required immutable-source guards. */
 export function createArtifactGitExecutor(
-  lease: LocalWorkspaceWriterLease,
+  lease: LocalReviewedGitWriterLease,
   options: LocalNativeGitOptions,
   common?: ArtifactGitCommonBorrow & {
     recordRefEffect(effect: NativeGitRefEffect): void;
@@ -50,21 +50,21 @@ export function createArtifactGitExecutor(
       common.delivery.assertAdmissionOpen();
     },
   };
-  const withAuthority: LocalWorkspaceWriterLease["withMutationAuthority"] =
-    (workspaceId, operation) => common
+  const withAuthority: LocalReviewedGitWriterLease["withMutationAuthority"] =
+    (operation) => common
       ? operation(common.authority)
-      : lease.withMutationAuthority(workspaceId, operation);
+      : lease.withMutationAuthority(operation);
+  const { sourceRunId } = lease.operation;
   return {
     supportsIndexTransactions: true,
     supportsArtifactIndexGuard: true,
     execute: (input) =>
       withAuthority(
-        lease.attempt.workspaceId,
         async (authority) => {
           if (
             input.cwd !== authority.filesystemRoot ||
             (input.runId !== undefined &&
-              input.runId !== authority.attempt.runId) ||
+              input.runId !== sourceRunId) ||
             input.environment !== undefined
           )
             throw new GitServiceError(
@@ -100,7 +100,7 @@ export function createArtifactGitExecutor(
                 execute(request: Parameters<GitCommandExecutor["execute"]>[0]) {
                   if (
                     request.cwd !== input.cwd ||
-                    request.runId !== authority.attempt.runId ||
+                    request.runId !== sourceRunId ||
                     request.environment !== undefined ||
                     request.indexTransaction !== undefined ||
                     request.stdin !== undefined
@@ -117,7 +117,7 @@ export function createArtifactGitExecutor(
                 },
               },
               {
-                runId: authority.attempt.runId,
+                runId: sourceRunId,
                 filesystemRoot: authority.filesystemRoot,
               },
               remaining(),
@@ -221,7 +221,7 @@ export function createArtifactGitExecutor(
 }
 
 export function createArtifactGitService(
-  lease: LocalWorkspaceWriterLease,
+  lease: LocalReviewedGitWriterLease,
   options: LocalNativeGitOptions,
   common?: ArtifactGitCommonBorrow,
 ): Pick<
