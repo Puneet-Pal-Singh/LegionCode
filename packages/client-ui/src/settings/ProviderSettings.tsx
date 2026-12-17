@@ -12,20 +12,23 @@ const families: Record<string, string> = {
   openrouter: "Multi-provider gateway",
 };
 
-export function ProviderSettings({ provider, isVisible, onAgents, onModels, selected, onSelect }: {
+export function ProviderSettings({ provider, isVisible, onAgents, onModels, onOpenCloud, selected, onSelect }: {
   provider: ProviderSettingsPort;
   isVisible: (id: string) => boolean;
   onAgents?: () => void;
+  onOpenCloud?: () => void;
   onModels: (id: string) => void;
   selected?: string;
   onSelect: (id?: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [pending, setPending] = useState(false);
+  const [changing, setChanging] = useState(false);
   const [confirm, setConfirm] = useState<string>();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState("");
   const cloud = provider.credentialStorage === "cloud";
+  const deviceKeys = cloud ? provider.deviceKeys : undefined;
+  const pending = changing || Boolean(deviceKeys?.pendingProviderId);
   const { credentials, catalog, status } = provider;
   const locked = (provider.savedProviderAccess?.providerIds ?? [])
     .filter(id => !credentials.some(c => c.providerId === id));
@@ -41,7 +44,9 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
   const keys = credentials.filter(c => isVisible(c.providerId) &&
     (find(c.providerId) || (c.label && matches(c.providerId, c.label))));
   const saved = locked.filter(id => isVisible(id) && find(id));
-  const providers = available.filter(entry => matches(entry.providerId, entry.displayName));
+  const matching = available.filter(entry => matches(entry.providerId, entry.displayName));
+  const device = matching.filter(entry => deviceKeys?.providers.some(key => key.providerId === entry.providerId));
+  const providers = matching.filter(entry => !device.includes(entry));
   const top = providers.filter(entry => popular.includes(entry.providerId))
     .sort((a, b) => popular.indexOf(a.providerId) - popular.indexOf(b.providerId));
   const other = providers.filter(entry => !popular.includes(entry.providerId))
@@ -55,7 +60,7 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
   async function change(action: () => Promise<void>, message: string) {
     if (pending) return;
     reset();
-    setPending(true);
+    setChanging(true);
     try {
       await action();
       setNotice(message);
@@ -64,7 +69,7 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update the provider. Try again.");
     } finally {
-      setPending(false);
+      setChanging(false);
     }
   }
 
@@ -83,8 +88,11 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
       <div><h3>LegionCode API keys</h3>
         <p>{cloud
           ? "Connect a key to this workspace to use it on Web and Desktop in Cloud mode."
-          : "Keys saved here stay on this device. Switch to Cloud to connect a key for Web and Desktop."}</p></div>
+          : "Keys stay on this device. To use one on Web, open a Cloud project and choose Use in Cloud."}</p></div>
       <span className="lc-source-tag">{cloud ? <Cloud size={14} /> : <HardDrive size={14} />}{cloud ? "Cloud workspace" : "This device"}</span>
+      {!cloud && onOpenCloud && <button type="button" className="lc-key-action" disabled={pending} onClick={onOpenCloud}>
+        <Cloud size={14} /> Open Cloud
+      </button>}
     </div>
     {onAgents && <button type="button" className="lc-agent-link" onClick={onAgents}>
       <Bot size={18} /><span>Using a subscription, CLI or ACP agent?</span> <strong>Coding agents</strong><ChevronRight size={15} />
@@ -95,6 +103,7 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
     </label>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
+    {deviceKeys?.error && <p role="alert">{deviceKeys.error}</p>}
     {browseOnly && <p className="lc-settings-note">{status === "loading" ? "Loading connections…" : "Open a workspace to connect a provider."}</p>}
     {(keys.length > 0 || saved.length > 0) && <PreferenceGroupView title="Saved keys">
       {keys.map(credential => {
@@ -112,7 +121,7 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
           {confirm === key ? <>
             <span>Remove this key?</span>
             <button type="button" className="lc-key-action" onClick={() => setConfirm(undefined)}>Cancel</button>
-            <button type="button" className="lc-key-action lc-remove" onClick={() => void change(
+            <button type="button" className="lc-key-action lc-remove" disabled={pending} onClick={() => void change(
               () => provider.disconnectCredential(credential), label + " key removed.")}>Remove key</button>
           </> : <>
             {usable && cloud && !provider.credentialValidationUnavailableReason &&
@@ -127,6 +136,20 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
         <ProviderIcon providerId={id} /><strong className="lc-connection-label">{name(id)}</strong><span>Saved · Locked</span>
       </div>)}
     </PreferenceGroupView>}
+    {deviceKeys && device.length > 0 && <PreferenceGroupView title="Saved on this device">
+      {device.map(({ providerId, displayName }) => <div className="lc-catalog-row" key={providerId}>
+        <ProviderIcon providerId={providerId} />
+        <div className="lc-connection-label"><strong>{displayName}</strong>
+          <small>Save an encrypted copy in <bdi>{deviceKeys.workspaceLabel}</bdi> for Cloud runs.</small>
+        </div>
+        <button type="button" className="lc-key-action" disabled={pending} aria-label={"Enter another " + displayName + " key"}
+          onClick={() => { reset(); onSelect(providerId); }}>Enter another key</button>
+        <button type="button" className="lc-key-action" aria-haspopup="dialog" disabled={pending}
+          aria-label={"Use " + displayName + " device key in Cloud"} onClick={() => { reset(); deviceKeys.requestCopy(providerId); }}>
+          <Cloud size={14} /> {deviceKeys.pendingProviderId === providerId ? "Connecting…" : "Use in Cloud"}
+        </button>
+      </div>)}
+    </PreferenceGroupView>}
     {[top, other].map((entries, index) => entries.length > 0 && (
       <PreferenceGroupView key={index} title={index ? "More providers" : "Popular providers"}>
         {entries.map(entry => <div className="lc-catalog-row" key={entry.providerId}>
@@ -139,7 +162,7 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
         </div>)}
       </PreferenceGroupView>
     ))}
-    {!providers.length && !keys.length && !saved.length && <p className="lc-settings-note">
+    {!matching.length && !keys.length && !saved.length && <p className="lc-settings-note">
       {query.trim() ? "No providers match your search." : "No API providers available."}</p>}
   </div>;
 }
