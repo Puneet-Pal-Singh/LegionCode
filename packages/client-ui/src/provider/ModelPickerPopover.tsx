@@ -37,6 +37,7 @@ import { ModelPickerDetailsPanel } from "./ModelPickerDetailsPanel.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { LegionCodeMark } from "../LegionCodeMark.js";
 import { ProviderIcon } from "./ProviderIcon.js";
+import type { ProviderSettingsPort } from "./ProviderSettingsPort.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 
 export interface ModelPickerReasoning {
@@ -82,6 +83,7 @@ export interface ModelPickerPopoverProps {
   onEnsureSelectedProviderModels?: (providerId: string) => Promise<unknown>;
   onRefreshSelectedProviderModels?: (providerId: string) => Promise<void>;
   hasSavedProviders?: boolean;
+  deviceKeys?: ProviderSettingsPort["deviceKeys"];
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
@@ -260,6 +262,7 @@ export function ModelPickerPopover({
   onEnsureSelectedProviderModels,
   onRefreshSelectedProviderModels,
   hasSavedProviders,
+  deviceKeys,
   onConnectProvider,
   onManageAgents,
   onManageModels,
@@ -306,6 +309,26 @@ export function ModelPickerPopover({
   const needsProvider = connectedProviderIds.size === 0 &&
     (policy.isByokFirstProduction || !providerModels[AXIS_PROVIDER_ID]?.length);
   const firstRun = needsProvider && !isLoading && !openCloudDraft && !harnesses.length && !harnessChoice;
+  const availableKeys = deviceKeys && deviceKeys.providers.length > 0 && <>
+    <p className={firstRun ? "px-3 py-2 text-xs text-zinc-400" : "hidden px-2 pt-3 text-xs text-zinc-400 @[38rem]:block"}>
+      Saved on this device
+    </p>
+    {deviceKeys.providers.map(({ providerId, displayName }) => <button key={providerId} type="button"
+      aria-haspopup="dialog" aria-label={"Use " + displayName + " device key in Cloud"}
+      title={"Save an encrypted copy in " + deviceKeys.workspaceLabel}
+      className={firstRun ? "ui-popover-item gap-3 py-3!" : "ui-popover-item w-auto! shrink-0 gap-2 @[38rem]:shrink"}
+      disabled={disabled || selecting || Boolean(deviceKeys.pendingProviderId)}
+      onClick={() => deviceKeys.requestCopy(providerId)}>
+      <ProviderIcon providerId={providerId} className="size-4!" />
+      <span className="min-w-0 flex-1 text-left">
+        <span className="block truncate">{displayName}</span>
+        <small className="block truncate text-xs text-zinc-400">
+          {deviceKeys.pendingProviderId === providerId ? "Connecting…" : "Use in Cloud"}
+        </small>
+      </span>
+      <Cloud size={14} aria-hidden="true" />
+    </button>)}
+  </>;
   const pickerWidth = firstRun ? 392 : 696;
   const popoverPosition = useViewportPopoverPosition(
     isOpen && !disabled,
@@ -541,7 +564,9 @@ export function ModelPickerPopover({
               className="lc-model-picker ui-surface-popover flex min-h-0 flex-col overflow-hidden rounded-xl text-sm"
               style={{ maxHeight: `min(30rem, ${popoverPosition.maxHeight ?? 384}px)` }}
             >
+              {deviceKeys?.error && <p role="alert" className="px-3 py-2 text-xs text-red-300">{deviceKeys.error}</p>}
               {firstRun ? <div className="overflow-auto p-2">
+                {availableKeys}
                 <p className="px-3 py-2 text-xs font-medium text-zinc-400">Choose a model source</p>
                 <button type="button" className="ui-popover-item gap-3 py-3!" onClick={() => openSettings(onConnectProvider)}>
                   <LegionCodeMark className="size-5 shrink-0" />
@@ -583,6 +608,7 @@ export function ModelPickerPopover({
                     <ProviderIcon providerId={source.providerId} className="size-4!" />
                     <span className="truncate" title={source.displayName}>{source.displayName}</span>
                   </button>)}
+                  {availableKeys}
                   {(openCloudDraft || harnesses.length > 0) && <p className="hidden px-2 pb-1 pt-3 text-xs font-medium text-zinc-400 @[38rem]:block">Coding agents</p>}
                   {openCloudDraft && (
                     <button type="button" disabled={selecting} aria-haspopup="dialog"
