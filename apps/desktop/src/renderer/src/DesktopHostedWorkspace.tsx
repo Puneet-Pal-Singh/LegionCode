@@ -1,10 +1,11 @@
 import {
-  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, ComposerWorkspaceBar,
+  AuthorizedRepositoryPicker, ClientShell, ComposerWorkspaceBar,
   ConversationHero, EnvironmentSummaryMenu, PickerModal, ThreadSidebar,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft,
 } from "@legioncode/client-ui";
+import { DesktopErrorNotice, DesktopWorkspaceNotices } from "./DesktopWorkspaceNotices";
 import { projectThreadSidebar, RunIdSchema } from "@legioncode/sdk";
 import { ThreadIdSchema, type HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -16,6 +17,8 @@ import { DesktopHostedComposer, type DesktopHostedComposerDraft } from "./Deskto
 import { DesktopHostedConversation, type DesktopHostedReviewTurn } from "./DesktopHostedConversation";
 import { DesktopHostedRightPanel } from "./DesktopHostedRightPanel";
 import { useDesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
+import { DesktopProjectPicker, type DesktopProjectChip } from "./DesktopProjectPicker";
+import { DesktopProjectSources } from "./DesktopProjectSources";
 import { DesktopHostedSettingsDialog } from "./DesktopHostedSettingsDialog";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopHostedComposerHandoff } from "./useDesktopHostedComposerHandoff";
@@ -25,11 +28,12 @@ import { useDesktopHostedSessions } from "./useDesktopHostedSessions";
 const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: "ask_always" };
 
 /** Hosted metadata and SDK commands adapt the same shared workspace used by Web. */
-export function DesktopHostedWorkspace({ active, build, account, onPlacementChange }: {
+export function DesktopHostedWorkspace({ active, build, account, onPlacementChange, githubOpenRequestId }: {
   active: boolean;
   build: DesktopBuildInfo;
   account: DesktopHostedAccountControls;
   onPlacementChange: (placement: "local" | "cloud") => void;
+  githubOpenRequestId: number;
 }) {
   const snapshot = account.snapshot;
   const accountId = snapshot?.state === "signed_in" ? snapshot.account?.id ?? null : null;
@@ -148,6 +152,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const [rightOpen, setRightOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [projectSources, setProjectSources] = useState<{ back?: () => void } | null>(null);
   const [settings, setSettings] = useState<"general" | "connect-only" | "manage-models-only" | null>(null);
   const [review, setReview] = useState<{ key: string; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
@@ -188,7 +193,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     query.addEventListener("change", close);
     return () => query.removeEventListener("change", close);
   }, []);
-  useEffect(() => { setSettings(null); setPickerOpen(false); setActionError(null); }, [accountKey]);
+  useEffect(() => { setSettings(null); setPickerOpen(false); setProjectSources(null); setActionError(null); }, [accountKey]);
   const closeCompactSidebar = () => { if (window.matchMedia("(max-width: 1023px)").matches) setSidebarOpen(false); };
   const navigate = (operation: () => void) => {
     handoff.relinquishAutomaticHandoffOnNavigation();
@@ -212,11 +217,34 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     if (!binding || sessions.pendingCreation || sessions.mutating) return;
     setPickerOpen(true);
   };
+  const lastGitHubOpenRequest = useRef(0);
+  useEffect(() => {
+    if (!active || !binding || !metadataClient || sessions.pendingCreation || sessions.mutating ||
+        lastGitHubOpenRequest.current === githubOpenRequestId) return;
+    lastGitHubOpenRequest.current = githubOpenRequestId;
+    setPickerOpen(true);
+  }, [active, binding, metadataClient, sessions.pendingCreation, sessions.mutating, githubOpenRequestId]);
+  const renderProjectTrigger = (chip?: DesktopProjectChip) => (
+    <DesktopProjectPicker
+      chip={chip}
+      projectName={projectName}
+      selectedId={workspaceId ?? undefined}
+      projects={sessions.workspaces.map(({ workspace }) => ({ id: workspace.id, label: workspace.name }))}
+      unavailableReason={!active ? "Cloud workspace is inactive."
+        : !binding ? "Connect your hosted account to choose a project."
+        : sessions.pendingCreation || sessions.mutating ? "Wait for the current cloud task change to finish."
+          : undefined}
+      onSelect={(id) => { if (id !== workspaceId) createNewChat(id); }}
+      onAdd={(back) => setProjectSources({ back })}
+    />
+  );
   const renderWorkspaceBar = () => <ComposerWorkspaceBar scopeKey={viewKey}
-    project={{ label: projectName ?? "Choose project", onOpen: openPicker,
+    project={{ label: projectName ?? "No project",
       unavailableReason: !binding ? "Connect your hosted account to choose a project."
         : sessions.pendingCreation ? "Confirm the pending task before changing projects." : undefined }}
-    placement="cloud" placementOptions={[{ value: "local" }, { value: "cloud" }]}
+    renderProjectTrigger={renderProjectTrigger}
+    localMachine={{ name: build.machineName, platformLabel: build.platform === "darwin" ? "This Mac" : "This computer" }}
+    placement="cloud" placementOptions={[{ value: "cloud" }, { value: "local" }]}
     onPlacementChange={onPlacementChange}
     disabledReason={!active ? "This view is not active." : undefined} />;
   const draft = drafts[draftKey] ?? (captured && captured.phase !== "accepted" ? {
@@ -267,39 +295,40 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           pullRequestUnavailableReason="Open the task to see its pull requests."
           onOpenSettings={() => { closeCompactSidebar(); setSettings("general"); }}
           onClose={() => setSidebarOpen(false)} />}
-        topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
-          {active && session ? <EnvironmentSummaryMenu repo={branch ? { default_branch: branch } : null}
-            branch={branch} readOnlyBranch changedFileCount={visibleSavedReview?.files.length}
+        topBar={<WorkspaceTopBar title={session?.title ?? "New task"} context={projectName ?? "No project"} actions={<>
+          {active && binding && workspaceClient && (session ? Boolean(runId) : Boolean(branch))
+            ? <EnvironmentSummaryMenu repo={branch ? { default_branch: branch } : null}
+            branch={branch} readOnlyBranch enableKeyboardShortcut changedFileCount={visibleSavedReview?.files.length}
             onOpenChanges={visibleSavedReview ? () => openSavedReview(visibleSavedReview) : undefined}
-            pullRequestResult={pullRequestResult}
+            pullRequestResult={session ? pullRequestResult : null}
             onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
         rightPanel={active && rightOpen ? <DesktopHostedRightPanel review={visibleSavedReview}
-          width={rightWidth} onClose={() => setRightOpen(false)}
-          onResize={(delta) => setRightWidth((width) => clampRightSidebarWidth(width + delta))} /> : undefined}
+          onClose={() => setRightOpen(false)}
+          onResize={(width) => setRightWidth(clampRightSidebarWidth(width))} /> : undefined}
         rightPanelWidth={rightWidth} rightPanelLabel="Saved cloud turn review">
         <WorkspaceSummaryLayout>
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="mx-auto max-h-[40%] w-full max-w-4xl shrink-0 space-y-2 overflow-y-auto px-3 pt-3 empty:hidden sm:px-6">
-              {cloudError ? <ChatErrorNotice message={cloudError}
+          <DesktopWorkspaceNotices>
+            {active ? <>
+              {cloudError ? <DesktopErrorNotice message={cloudError}
                 remediation="Your saved cloud tasks remain on the hosted service."
                 actionLabel="Reload cloud tasks" onOpen={() => { setActionError(null); void sessions.reload(); }} /> : null}
-              {creationRecovery?.error ? <ChatErrorNotice message={creationRecovery.error}
+              {creationRecovery?.error ? <DesktopErrorNotice message={creationRecovery.error}
                 remediation="Recover the same task creation before submitting its kept prompt."
                 actionLabel="Retry unchanged task creation" onOpen={creationRecovery.retryable ? () => void handoff.retryCreation() : undefined} /> : null}
-              {!session && pendingWelcome?.session && pendingWelcome.retryable ? <ChatErrorNotice
+              {!session && pendingWelcome?.session && pendingWelcome.retryable ? <DesktopErrorNotice
                 message="Your kept message belongs to an existing cloud task."
                 remediation="Open that task to send the unchanged message explicitly."
                 actionLabel="Open kept task" onOpen={() => sessions.selectSession(pendingWelcome.session!.id)} /> : null}
-              {captured?.error && captured.phase !== "creation-unconfirmed" ? <ChatErrorNotice message={captured.error}
+              {captured?.error && captured.phase !== "creation-unconfirmed" ? <DesktopErrorNotice message={captured.error}
                 remediation="The unchanged message is retained. Confirm delivery before sending another prompt."
                 actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
-            </div>
+            </> : null}
             {binding && workspaceClient && session && runId ? <DesktopHostedConversation
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
-              active={active} projectName={projectName} onControllerReady={observe}
+              active={active} projectName={projectName} renderProjectTrigger={() => renderProjectTrigger()} onControllerReady={observe}
               onAcceptedDraft={(outgoing) => {
                 if (current.current.accountKey !== accountKey) return;
                 settleAcceptedDraft(outgoing);
@@ -309,7 +338,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
               onLatestSavedReview={rememberLatestReview}
               renderComposer={({ layout, controller, approvalVisible, queuePanel, pendingDelivery, onFollowUpSubmit, canFollowUp }) => <>
                 {queuePanel}
-                {!controller.isSubmitting && captured?.retryable ? <ChatErrorNotice message={captured.phase === "waiting"
+                {active && !controller.isSubmitting && captured?.retryable ? <DesktopErrorNotice message={captured.phase === "waiting"
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
@@ -331,7 +360,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                     return handoff.submit(controller, session, outgoing, selection);
                   }} />
               </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
-              <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openPicker}>
+              <ConversationHero projectName={projectName} showProjectChip={false} renderProjectTrigger={projectName ? () => renderProjectTrigger() : undefined}>
                 {!binding ? <DesktopHostedAccount controls={account} /> : null}
                 <DesktopHostedComposer draft={draft} imageDraft={imageDraft} onDraftChange={changeDraft} controls={provider}
                   active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
@@ -349,10 +378,20 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                   }} />
               </ConversationHero>
             </div>}
-          </div>
+          </DesktopWorkspaceNotices>
         </WorkspaceSummaryLayout>
       </WorkspaceFrame>
     </ClientShell>
+    {active && projectSources && binding ? (
+      <DesktopProjectSources
+        onClose={() => setProjectSources(null)}
+        onBack={projectSources.back ? () => {
+          setProjectSources(null);
+          projectSources.back?.();
+        } : undefined}
+        onOpenGitHub={openPicker}
+      />
+    ) : null}
     {active && pickerOpen && metadataClient && binding ? <PickerModal>
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}
         onManageGitHubAccess={() => { setPickerOpen(false); void account.perform("reauthorize"); }}
