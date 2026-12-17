@@ -67,10 +67,10 @@ export function FullAccessConfirmation({
       onClick={(event) => {
         if (event.target === event.currentTarget) onCancel();
       }}
-      className="fixed inset-0 z-[60] flex h-dvh items-center justify-center overflow-y-auto bg-black/70 p-4 text-left"
+      className="lc-full-access-backdrop fixed inset-0 z-[60] flex h-dvh items-center justify-center overflow-y-auto bg-black/70 p-4 text-left"
       data-testid="full-access-confirmation"
     >
-      <section className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-zinc-700/80 bg-zinc-950 p-5 text-zinc-100 shadow-2xl shadow-black/50 sm:p-6">
+      <section className="lc-full-access-surface max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-zinc-700/80 bg-zinc-950 p-5 text-zinc-100 shadow-2xl shadow-black/50 sm:p-6">
         <div className="flex items-start gap-3">
           <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-amber-400/20 bg-amber-400/10 text-amber-300">
             <ShieldAlert size={19} aria-hidden="true" />

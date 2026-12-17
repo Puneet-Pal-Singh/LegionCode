@@ -108,7 +108,7 @@ export function ChatImageGallery({
           data-chat-image-source={activeImage.sourceId ?? activeImage.id}
           aria-modal="true"
           aria-label={`Image preview: ${activeImage.name}`}
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-6 backdrop-blur-sm"
+          className="lc-image-preview-backdrop fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-6 backdrop-blur-sm"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setOpenIndex(null);
           }}
