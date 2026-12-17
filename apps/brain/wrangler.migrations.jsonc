@@ -13,5 +13,16 @@
       "binding": "HYPERDRIVE",
       "id": "1a5630eb1001443eaf19dc0c2990dc4b"
     }
-  ]
+  ],
+  "env": {
+    "dev": {
+      "name": "legioncode-persistence-migrations-dev",
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "5cc24d4e14924973846d8c8768ec0235"
+        }
+      ]
+    }
+  }
 }

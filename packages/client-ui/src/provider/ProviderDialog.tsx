@@ -21,6 +21,7 @@ import {
 } from "./ProviderSettingsPort.js";
 import {
   BYOKPreference as ProviderPreference,
+  type BYOKCredentialConnectRequest,
   ProviderConnectionConfig,
   ProviderRegistryEntry,
 } from "@repo/shared-types";
@@ -192,6 +193,7 @@ export function SharedProviderDialog({
     secret: string,
     labelValue: string,
     config?: ProviderConnectionConfig,
+    cloudStorageConsent?: BYOKCredentialConnectRequest["cloudStorageConsent"],
   ): Promise<void> => {
     setConnectError(null);
     setConnectSuccess(null);
@@ -208,6 +210,7 @@ export function SharedProviderDialog({
         secret,
         label: labelValue || undefined,
         config,
+        cloudStorageConsent,
       });
 
       const providerName =
@@ -349,14 +352,16 @@ export function SharedProviderDialog({
             </div>
           )}
           <ConnectProviderChooser
+            key={provider.credentialScopeKey}
             catalog={catalog}
             error={connectError}
             success={connectSuccess}
             isConnecting={isConnecting}
             presentation="plain"
             showTitle={false}
-            onConnect={async (providerId, secret, label, config) => {
-              await doConnect(providerId, secret, label || "", config);
+            credentialStorage={provider.credentialStorage}
+            onConnect={async (providerId, secret, label, config, consent) => {
+              await doConnect(providerId, secret, label || "", config, consent);
             }}
             onErrorClear={() => setConnectError(null)}
           />
@@ -536,12 +541,14 @@ export function SharedProviderDialog({
           {activeTab === "available" && (
             <div className="p-6">
               <ConnectProviderChooser
+                key={provider.credentialScopeKey}
                 catalog={catalog}
                 error={connectError}
                 success={connectSuccess}
                 isConnecting={isConnecting}
-                onConnect={async (providerId, secret, label, config) => {
-                  await doConnect(providerId, secret, label || "", config);
+                credentialStorage={provider.credentialStorage}
+                onConnect={async (providerId, secret, label, config, consent) => {
+                  await doConnect(providerId, secret, label || "", config, consent);
                 }}
                 onErrorClear={() => setConnectError(null)}
               />

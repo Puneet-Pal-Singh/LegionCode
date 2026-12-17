@@ -21,12 +21,14 @@ function needsAttention(item: ThreadSidebarItem): boolean {
 
 function groupsFor(
   model: ThreadSidebarReadModel,
+  enabled: boolean,
 ): Record<SidebarActivitySection, ThreadSidebarItem[]> {
   const groups: Record<SidebarActivitySection, ThreadSidebarItem[]> = {
     working: [],
     done: [],
     settled: [],
   };
+  if (!enabled) return groups;
   const chats = [
     ...model.pinned,
     ...model.workspaceGroups.flatMap((group) => group.threads),
@@ -36,6 +38,7 @@ function groupsFor(
       groups.working.push(item);
     } else if (
       item.activityRun?.outcome ||
+      item.activityRun?.isTerminal ||
       item.displayStatus === "completed" ||
       item.displayStatus === "failed"
     ) {
@@ -71,8 +74,9 @@ function groupsFor(
 export function useThreadSidebarActivity(
   model: ThreadSidebarReadModel,
   onReview?: ReviewAction,
+  enabled = true,
 ) {
-  const groups = useMemo(() => groupsFor(model), [model]);
+  const groups = useMemo(() => groupsFor(model, enabled), [model, enabled]);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [undoTarget, setUndoTarget] = useState<{
     selectionId: string;

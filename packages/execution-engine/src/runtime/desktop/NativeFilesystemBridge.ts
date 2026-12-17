@@ -8,7 +8,13 @@ import {
   validatePrivateDirectoryPath,
   type NativePrivateFileTransaction,
 } from "./NativePrivateFileTransaction.js";
+import type { SingleExecutableProcessInput } from "./SingleExecutableProcess.js";
 export type { NativePrivateFileTransaction } from "./NativePrivateFileTransaction.js";
+
+type CommonGitFence = NonNullable<SingleExecutableProcessInput["commonGitFence"]> & Readonly<{
+  assertActiveAdmission(): void;
+  assertSettlementAdmission(): void;
+}>;
 
 /** Physical closure of this trusted helper, which never forks or execs. */
 export interface NativeFilesystemExecution {
@@ -450,6 +456,8 @@ export class NativeFilesystemBridge {
       readonly expectedLayout: NativeGitMetadataLayout;
       readonly signal: AbortSignal;
       readonly beforePublish: () => Promise<void>;
+      /** Exact private borrow from the common Git writer owner. */
+      readonly commonGitFence?: CommonGitFence;
     },
     operation: (transaction: NativePrivateFileTransaction) => Promise<T>,
   ): Promise<T> {
@@ -472,13 +480,19 @@ export class NativeFilesystemBridge {
     const expectedStorageIdentity = parseGitStorageIdentity(storage.identity);
     const outcome = await this.withHelper(
       "T",
-      { path: input.directory, signal: input.signal },
+      {
+        path: input.directory,
+        signal: input.signal,
+        ...(input.commonGitFence === undefined ? {} : { commonGitFence: input.commonGitFence }),
+      },
       async (reader, pipe) => {
         const transaction = await openNativePrivateFileTransaction({
           ...input,
           expectedDirectory: input.expectedLayout.gitDirectory,
           expectedCommonDirectory: input.expectedLayout.commonDirectory,
           expectedStorageIdentity,
+          assertActiveAdmission: input.commonGitFence?.assertActiveAdmission,
+          assertSettlementAdmission: input.commonGitFence?.assertSettlementAdmission,
           reader,
           pipe,
         });
@@ -502,7 +516,7 @@ export class NativeFilesystemBridge {
 
   private async withHelper<T>(
     operation: "R" | "M" | "D" | "T" | "I" | "G" | "K",
-    input: { path: string; signal: AbortSignal },
+    input: { path: string; signal: AbortSignal; commonGitFence?: CommonGitFence },
     run: (reader: FrameReader, stdin: Writable) => Promise<T>,
   ): Promise<T> {
     if (operation === "T") validatePrivateDirectoryPath(input.path);
@@ -558,9 +572,36 @@ export class NativeFilesystemBridge {
         );
       }
     }
+    let commonFds: readonly [number, number] | undefined;
+    if (input.commonGitFence !== undefined) {
+      try {
+        const { directoryFd, directoryIdentity, writerLeaseFd: commonLeaseFd } = input.commonGitFence;
+        const rootFd = this.options.rootDirectory.fd;
+        const descriptors = [rootFd, leaseFd, directoryFd, commonLeaseFd];
+        if (operation !== "T" || leaseFd === undefined ||
+            !Number.isSafeInteger(directoryFd) || directoryFd < 3 ||
+            !Number.isSafeInteger(commonLeaseFd) || commonLeaseFd < 3 ||
+            new Set(descriptors).size !== descriptors.length)
+          throw new Error("Both independent Git writer-fence descriptor pairs are required");
+        const root = fstatSync(rootFd, { bigint: true });
+        const rootLease = fstatSync(leaseFd, { bigint: true });
+        const common = fstatSync(directoryFd, { bigint: true });
+        const commonLease = fstatSync(commonLeaseFd, { bigint: true });
+        if (!root.isDirectory() || !common.isDirectory() || !commonLease.isFile() ||
+            common.dev !== directoryIdentity.device || common.ino !== directoryIdentity.inode ||
+            (directoryIdentity.birthtimeNs !== undefined && common.birthtimeNs !== directoryIdentity.birthtimeNs) ||
+            (common.dev === root.dev && common.ino === root.ino) ||
+            (commonLease.dev === rootLease.dev && commonLease.ino === rootLease.ino))
+          throw new Error("The held common Git directory or fence changed");
+        commonFds = [directoryFd, commonLeaseFd];
+      } catch {
+        throw new NativeFilesystemError(5, "Private transaction requires the original common Git writer fence");
+      }
+    }
     input.signal.throwIfAborted();
+    input.commonGitFence?.assertActiveAdmission();
     const child = spawn(this.options.helperPath, [], {
-      // FD6 duplicates the SAME open description through native cleanup.
+      // The helper retains the original fence open descriptions through exit.
       stdio:
         operation === "M" || operation === "T"
           ? [
@@ -571,6 +612,7 @@ export class NativeFilesystemBridge {
               "ignore",
               "ignore",
               leaseFd!,
+              ...(commonFds ?? []),
             ]
           : ["pipe", "pipe", "pipe", this.options.rootDirectory.fd],
       env: {},
@@ -657,10 +699,12 @@ export class NativeFilesystemBridge {
     let completed = false;
     try {
       const path = Buffer.from(input.path, "utf8");
+      input.commonGitFence?.assertActiveAdmission();
       await send(
         stdin,
         Buffer.concat([
-          Buffer.from([76, 67, 70, 77, 1, operation.charCodeAt(0)]),
+          // A v1-only helper must refuse the optional authority before writing.
+          Buffer.from([76, 67, 70, 77, commonFds ? 2 : 1, operation.charCodeAt(0)]),
           u32(path.length),
           path,
         ]),

@@ -9,6 +9,13 @@ export const LocalTurnConfigurationSchema = z.object({
   mode: ChatRunModeSchema.default("plan"),
   productMode: ProductModeSchema.default(PRODUCT_MODES.ASK_ALWAYS),
   reasoningEffort: ReasoningEffortSchema.optional(),
+  contextAction: z.enum(["clear", "compact"]).optional(),
+  // Omitted uses the confirmed device catalog. An empty list disables MCP on this turn.
+  mcpTools: z.array(z.object({
+    server: z.string().regex(/^[\w.-]{1,80}$/),
+    revision: z.string().uuid(),
+    tool: z.string().regex(/^[\w.-]{1,128}$/),
+  }).strict()).max(32).optional(),
 }).strict();
 
 export type LocalTurnConfiguration = z.infer<typeof LocalTurnConfigurationSchema>;

@@ -4,35 +4,36 @@ export function conversationDateMarkers(
   entries: readonly ChatInterfaceEntry[],
 ): ReadonlySet<string> {
   const markers = new Set<string>();
-  let previousActivity: number | null = null;
+  let previousActivity = -Infinity;
+  let nextMidnight = -Infinity;
+  const calendar = new Date(0);
   for (const entry of entries) {
     const at =
       entry.kind === "message"
         ? entry.message.createdAt
         : entry.projection.startedAt;
-    const time = at ? new Date(at).getTime() : NaN;
+    const time = typeof at === "string" ? Date.parse(at) : at?.getTime() ?? NaN;
     const isBoundary =
       entry.kind === "message"
         ? entry.message.role === "user"
         : Boolean(entry.projection.continuationOfTurnId);
-    if (
-      isBoundary &&
-      Number.isFinite(time) &&
-      previousActivity !== null &&
-      new Date(time).toDateString() !==
-        new Date(previousActivity).toDateString() &&
-      time > previousActivity
-    ) {
-      markers.add(entry.kind === "message" ? entry.message.id : entry.key);
+    if (isBoundary && time > previousActivity && time >= nextMidnight && Number.isFinite(previousActivity)) {
+      // Activity only moves forward. Reuse the local day boundary for all
+      // later messages that day, including days with a clock change.
+      if (previousActivity >= nextMidnight) {
+        calendar.setTime(previousActivity);
+        nextMidnight = calendar.setHours(24, 0, 0, 0);
+      }
+      if (time >= nextMidnight) {
+        markers.add(entry.kind === "message" ? entry.message.id : entry.key);
+      }
     }
     const settled =
       entry.kind === "workflow" && entry.projection.settledAt
         ? Date.parse(entry.projection.settledAt)
         : NaN;
-    for (const value of [time, settled]) {
-      if (Number.isFinite(value))
-        previousActivity = Math.max(previousActivity ?? value, value);
-    }
+    if (time > previousActivity) previousActivity = time;
+    if (settled > previousActivity) previousActivity = settled;
   }
   return markers;
 }

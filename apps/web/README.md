@@ -76,7 +76,7 @@ One-time project setup:
 pnpm --filter @legioncode/web exec wrangler pages project create legioncode-web
 ```
 
-Cloud development deploy flow (`legioncode-web-dev.pages.dev`):
+Cloud development deploy flow (`app-dev.legioncode.dev/agents`):
 
 ```bash
 export VITE_BRAIN_BASE_URL="https://brain-dev.legioncode.dev"
@@ -87,6 +87,9 @@ pnpm --filter @legioncode/web deploy:dev
 
 The dev Pages project is `legioncode-web-dev`. It is separate from the
 production `legioncode-web` project and must use the dev Brain/API endpoints.
+Open the app through `https://app-dev.legioncode.dev/agents`. The dev Worker
+strips the public prefix for static files and keeps the browser on the same
+site as the sign-in API.
 
 Production deploy flow (`agents.legioncode.dev`):
 

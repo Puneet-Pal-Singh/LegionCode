@@ -1,4 +1,5 @@
 import type {
+  BYOKCredentialConnectRequest,
   BYOKPreference,
   ProviderConnectionConfig,
   ProviderRegistryEntry,
@@ -14,6 +15,10 @@ export interface ProviderSettingsCredential {
   keyFingerprint?: string;
   status?: string;
 }
+export function isUsableCredential({ status }: ProviderSettingsCredential): boolean {
+  return status === undefined || status === "present" || status === "connected";
+}
+
 export type ProviderSettingsModel = ModelPickerModel & { provider?: string };
 export const providerCredentialKey = (
   credential: ProviderSettingsCredential,
@@ -22,6 +27,8 @@ export const providerCredentialKey = (
 export interface ProviderSettingsPort {
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
+  credentialScopeKey?: string;
+  credentialStorage?: "device" | "cloud";
   catalog: ProviderRegistryEntry[];
   credentials: ProviderSettingsCredential[];
   savedProviderAccess?: {
@@ -43,6 +50,7 @@ export interface ProviderSettingsPort {
     secret: string;
     label?: string;
     config?: ProviderConnectionConfig;
+    cloudStorageConsent?: BYOKCredentialConnectRequest["cloudStorageConsent"];
   }): Promise<void>;
   disconnectCredential(credential: ProviderSettingsCredential): Promise<void>;
   validateCredential(

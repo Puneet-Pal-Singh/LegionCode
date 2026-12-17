@@ -3,7 +3,7 @@ import {
   prepareOwnedSessionUnarchive,
 } from "./sessionArchive.js";
 import type { ChatTitleSource, JsonValue } from "@repo/shared-types";
-import { TurnIdSchema } from "@repo/platform-protocol";
+import { z } from "zod";
 
 import type { SqlClient, SqlRow, SqlValue } from "../sql.js";
 import type {
@@ -18,6 +18,8 @@ import type {
   LegacyHistoryImportRecord,
   LegacyHistoryImportResult,
   SessionRecord,
+  SessionScope,
+  SessionScopeLookup,
   TaskRecord,
   TranscriptMessagePartRecord,
   TranscriptMessagePartType,
@@ -59,7 +61,6 @@ interface TranscriptRow extends SqlRow {
   latest_run_id?: string | null;
   mode?: string;
   session_status?: string;
-  waiting_for_input_turn_id?: string | null;
   pinned_at?: string | Date | null;
   archived_at?: string | Date | null;
   session_created_at?: string | Date;
@@ -536,10 +537,29 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     return typeof id === "string" ? id : null;
   }
 
-  async listSessions(userId: string): Promise<ListSessionsResult> {
-    const result = await this.client.query<TranscriptRow>(LIST_SESSIONS_SQL, [
-      userId,
-    ]);
+  async findSessionScope(userId: string, lookup: SessionScopeLookup): Promise<SessionScope | null> {
+    const byId = "sessionId" in lookup;
+    if (byId && !sessionIdSchema.safeParse(lookup.sessionId).success) return null;
+    // Ownership checks need no sidebar status, title or lifecycle joins.
+    const result = await this.client.query<SessionScope>(`
+      SELECT s.id, s.user_id AS "userId", s.workspace_id AS "workspaceId", s.thread_id AS "threadId",
+             s.task_id AS "taskId", s.repository, s.active_run_id AS "activeRunId"
+      FROM sessions s JOIN tasks t ON t.id = s.task_id
+      WHERE s.user_id = $1 AND t.user_id = $1
+        AND ${byId ? "s.id" : "s.thread_id"} = $2
+        ${byId && lookup.includeArchived ? "" : "AND s.archived_at IS NULL AND t.archived_at IS NULL"}
+    `, [userId, byId ? lookup.sessionId : lookup.threadId]);
+    return result.rows[0] ?? null;
+  }
+
+  async listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult> {
+    if (sessionId !== undefined && !sessionIdSchema.safeParse(sessionId).success) {
+      return { tasks: [], sessions: [] };
+    }
+    const result = await this.client.query<TranscriptRow>(
+      listSessionsSql(sessionId !== undefined),
+      sessionId === undefined ? [userId] : [userId, sessionId],
+    );
 
     return {
       tasks: mapUniqueTasks(result.rows),
@@ -549,10 +569,11 @@ export class PostgresTranscriptRepository implements TranscriptRepository {
     };
   }
 
-  async listArchivedSessions(userId: string): Promise<SessionRecord[]> {
+  async listArchivedSessions(userId: string, sessionId?: string): Promise<SessionRecord[]> {
+    if (sessionId !== undefined && !sessionIdSchema.safeParse(sessionId).success) return [];
     const result = await this.client.query<TranscriptRow>(
-      LIST_ARCHIVED_SESSIONS_SQL,
-      [userId],
+      listArchivedSessionsSql(sessionId !== undefined),
+      sessionId === undefined ? [userId] : [userId, sessionId],
     );
     return result.rows.map((row) => mapSessionRow(row));
   }
@@ -1285,9 +1306,6 @@ function mapSessionRow(row: TranscriptRow): SessionRecord {
     status: mapSessionStatus(
       requireString(row.session_status, "session_status"),
     ),
-    ...(row.waiting_for_input_turn_id
-      ? { waitingForInputTurnId: TurnIdSchema.parse(row.waiting_for_input_turn_id) }
-      : {}),
     pinnedAt: row.pinned_at ? toIsoString(row.pinned_at) : null,
     archivedAt: row.archived_at ? toIsoString(row.archived_at) : null,
     createdAt: toIsoString(row.session_created_at),
@@ -1851,7 +1869,10 @@ const LIST_SUPERSEDED_TURNS_SQL = `
   WHERE branch.turn_id IS NOT NULL
 `;
 
-const LIST_SESSIONS_SQL = `
+// Non-UUID external IDs could never match a session returned by a list read.
+const sessionIdSchema = z.string().uuid();
+
+const listSessionsSql = (byId: boolean) => `
   SELECT
     ${JOINED_TASK_COLUMNS},
     s.id AS session_id,
@@ -1874,11 +1895,6 @@ const LIST_SESSIONS_SQL = `
       THEN 'waiting_for_approval'
       ELSE s.status
     END AS session_status,
-    CASE WHEN s.status = 'running'
-      AND current_turn_event.event_type = 'turn.blocking_changed'
-      AND current_turn_event.event_json #>> '{payload,blockingState,kind}' = 'waiting_for_user_input'
-      THEN current_turn.turn_id
-    END AS waiting_for_input_turn_id,
     s.pinned_at,
     s.archived_at,
     s.created_at AS session_created_at,
@@ -1900,6 +1916,7 @@ const LIST_SESSIONS_SQL = `
     FROM canonical_lifecycle_events started
     WHERE started.thread_id = s.thread_id
       AND started.event_type = 'turn.started'
+      AND s.status = 'running'
       AND s.active_run_id IS NOT NULL
       AND left(
         started.turn_id,
@@ -1924,10 +1941,11 @@ const LIST_SESSIONS_SQL = `
   ) current_turn_event ON TRUE
   WHERE tasks.user_id = $1
     AND tasks.archived_at IS NULL
+    ${byId ? "AND s.id = $2 AND s.user_id = $1" : ""}
   ORDER BY tasks.updated_at DESC, s.updated_at DESC
 `;
 
-const LIST_ARCHIVED_SESSIONS_SQL = `
+const listArchivedSessionsSql = (byId: boolean) => `
   SELECT
     ${JOINED_TASK_COLUMNS},
     s.id AS session_id,
@@ -1952,6 +1970,7 @@ const LIST_ARCHIVED_SESSIONS_SQL = `
   WHERE s.user_id = $1
     AND tasks.user_id = $1
     AND COALESCE(s.archived_at, tasks.archived_at) IS NOT NULL
+    ${byId ? "AND s.id = $2" : ""}
   ORDER BY COALESCE(s.archived_at, tasks.archived_at) DESC
 `;
 

@@ -1,181 +1,85 @@
-import type { CheckoutTurnIdentity } from "../../../services/api/checkoutReads";
-import { motion, AnimatePresence } from "framer-motion";
-import { useEffect, useRef, type RefObject } from "react";
-import type { DiffContent } from "@repo/shared-types";
-import type { FileExplorerHandle } from "../../FileExplorer";
+import { useState } from "react";
+import { createPortal } from "react-dom";
+import { clampRightSidebarWidth, WorkspaceToolsPanel } from "@legioncode/client-ui";
 import { ChangesPanel } from "../../sidebar/ChangesPanel";
-import { useGitReview } from "../../git/useGitReview";
-import type {
-  TabType,
-  SelectedFile,
-  SelectedDiff,
-  SidebarContentTab,
-} from "./useWorkspaceState";
-import type { Repository } from "../../../services/GitHubService";
-import { SidebarTreeOverlay } from "./SidebarTreeOverlay";
-import { WorkspaceSurfaceBody } from "./WorkspaceSurfaceBody";
 import type { SavedChatSourcesProjection } from "../../../lib/saved-chat-sources";
+import type { useWorkspaceState } from "./useWorkspaceState";
+import { WorkspaceFilesTree, type WorkspaceFilesTreeProps } from "./WorkspaceFilesTree";
+import { WorkspaceSurfaceBody } from "./WorkspaceSurfaceBody";
 
-interface SidebarContentProps {
-  isViewingContent: boolean;
-  activeTab: TabType;
-  isLoadingContent: boolean;
-  contentError?: string | null;
-  selectedFile: SelectedFile | null;
-  selectedDiff: SelectedDiff | null;
-  selectedContext?: Extract<SidebarContentTab, { kind: "context" }> | null;
-  selectedSources?: boolean;
-  savedSources?: SavedChatSourcesProjection;
-
-  // GitHub / File Tree props
-  repo: Repository | null;
-  isGitHubLoaded: boolean;
-  repoTree: Array<{ path: string; type: string; sha: string }>;
-  isLoadingTree: boolean;
-  repoTreeError: string | null;
-  retryRepoTree: () => void;
-  branch: string;
-
-  // Handlers
-  handleGitHubFileSelect: (path: string) => void;
-  handleFileClick: (path: string) => void;
-  onDiffSelected?: (path: string, content: DiffContent) => void;
-
-  // Explorer props
-  explorerRef: RefObject<FileExplorerHandle | null>;
-  sandboxId: string;
-  runId: string;
-  checkoutTurn?: CheckoutTurnIdentity;
-  onOpenFiles: () => void;
-  onCloseTree: () => void;
-  onToggleChanges: () => void;
+export interface WebPanelHost {
+  target: HTMLDivElement | null;
+  visible: boolean;
+  onResize: (width: number) => void;
+  onClose: () => void;
 }
 
-export function SidebarContent({
-  isViewingContent,
-  activeTab,
-  isLoadingContent,
-  contentError,
-  selectedFile,
-  selectedDiff,
-  selectedContext = null,
-  selectedSources = false,
-  savedSources = { images: [], status: "ready", error: null },
-  repo,
-  isGitHubLoaded,
-  repoTree,
-  isLoadingTree,
-  repoTreeError,
-  retryRepoTree,
-  branch,
-  handleGitHubFileSelect,
-  handleFileClick,
-  onDiffSelected,
-  explorerRef,
-  sandboxId,
-  runId,
-  checkoutTurn,
-  onOpenFiles,
-  onCloseTree,
-  onToggleChanges,
-}: SidebarContentProps) {
-  const { diff } = useGitReview();
-  const pendingDiffPathRef = useRef<string | null>(null);
+interface SidebarContentProps {
+  host: WebPanelHost;
+  state: ReturnType<typeof useWorkspaceState>;
+  files: WorkspaceFilesTreeProps;
+  savedSources?: SavedChatSourcesProjection;
+}
 
-  useEffect(() => {
-    const pendingDiffPath = pendingDiffPathRef.current;
-    if (!pendingDiffPath || !diff) {
-      return;
-    }
-
-    if (diff.newPath !== pendingDiffPath && diff.oldPath !== pendingDiffPath) {
-      return;
-    }
-
-    const diffPath = diff.newPath || diff.oldPath || pendingDiffPath;
-    onDiffSelected?.(diffPath, diff);
-    pendingDiffPathRef.current = null;
-  }, [diff, onDiffSelected]);
-
-  const handleChangedFileSelect = (path: string) => {
-    pendingDiffPathRef.current = path;
-
-    if (diff?.newPath === path || diff?.oldPath === path) {
-      const diffPath = diff.newPath || diff.oldPath || path;
-      onDiffSelected?.(diffPath, diff);
-      pendingDiffPathRef.current = null;
-    }
+/** Keep session and Git providers in scope while using the same frame slot as Desktop. */
+export function SidebarContent({ host, state, files, savedSources }: SidebarContentProps) {
+  const [changesOpen, setChangesOpen] = useState(true);
+  const [filesOpen, setFilesOpen] = useState(true);
+  if (!host.target) return null;
+  const openFiles = (query = "") => {
+    setFilesOpen(true);
+    state.openFilesTab(query);
   };
 
-  const treeOverlay = (
-    <SidebarTreeOverlay
-      activeTab={activeTab}
-      repo={repo}
-      isGitHubLoaded={isGitHubLoaded}
-      repoTree={repoTree}
-      isLoadingTree={isLoadingTree}
-      repoTreeError={repoTreeError}
-      retryRepoTree={retryRepoTree}
-      branch={branch}
-      explorerRef={explorerRef}
-      sandboxId={sandboxId}
-      runId={runId}
-      checkoutTurn={checkoutTurn}
-      onGitHubFileSelect={handleGitHubFileSelect}
-      onLocalFileSelect={handleFileClick}
-      onChangedFileSelect={handleChangedFileSelect}
-      onClose={onCloseTree}
-    />
-  );
-
-  return (
-    <div className="relative flex flex-1 flex-col overflow-hidden">
-      <div className="relative min-h-0 flex-1 overflow-hidden">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={isViewingContent ? "content" : "review"}
-            initial={
-              isViewingContent
-                ? { opacity: 0, scale: 0.98 }
-                : { opacity: 0, x: 10 }
-            }
-            animate={
-              isViewingContent ? { opacity: 1, scale: 1 } : { opacity: 1, x: 0 }
-            }
-            exit={
-              isViewingContent
-                ? { opacity: 0, scale: 0.98 }
-                : { opacity: 0, x: 10 }
-            }
-            transition={{ duration: 0.15 }}
-            className="absolute inset-0 flex min-h-0 flex-col overflow-hidden"
-          >
-            <WorkspaceSurfaceBody
-              reviewActive={!isViewingContent}
-              reviewContent={
-                <ChangesPanel
-                  mode="modal"
-                  layout="stacked"
-                  className="min-h-0 w-full"
-                  isChangesOpen={activeTab === "changes"}
-                  onToggleChanges={onToggleChanges}
-                  showChangesRail={false}
-                />
-              }
-              selectedFile={selectedFile}
-              selectedDiff={selectedDiff}
-              selectedContext={selectedContext}
-              selectedSources={selectedSources}
-              savedSources={savedSources}
-              isLoadingContent={isLoadingContent}
-              contentError={contentError}
-              filesOpen={activeTab === "files"}
-              onToggleFiles={onOpenFiles}
-              overlay={treeOverlay}
-            />
-          </motion.div>
-        </AnimatePresence>
-      </div>
-    </div>
+  return createPortal(
+    <WorkspaceToolsPanel
+      className="web-sidebar-panel"
+      tabs={state.tabs}
+      activeId={state.activeId}
+      onAddTab={state.addTab}
+      onCloseTab={state.closeTab}
+      onSelectTab={state.selectTab}
+      onClose={host.onClose}
+      visible={host.visible}
+      onResize={(width) => host.onResize(clampRightSidebarWidth(width))}
+      actions={{ files: openFiles, changes: state.openChanges }}
+      onSearchFiles={files.repo || files.checkoutTurn ? openFiles : undefined}
+    >
+      {(tab, active) => {
+        if (!active || !host.visible) return null;
+        if (tab.kind === "changes") {
+          return <ChangesPanel mode="modal" layout="stacked" changesRailPlacement="right" isChangesOpen={changesOpen}
+            onToggleChanges={() => setChangesOpen((open) => !open)} />;
+        }
+        if (!("content" in tab)) return null;
+        const { content } = tab;
+        if (content.kind === "empty" && !files.repo && !files.checkoutTurn) {
+          return (
+            <p role="status" className="flex h-full items-center justify-center p-4 text-zinc-400">
+              Choose a project or start a task to browse files.
+            </p>
+          );
+        }
+        return (
+          <WorkspaceSurfaceBody
+            reviewActive={false}
+            reviewContent={null}
+            selectedFile={content.kind === "file" ? content : null}
+            selectedDiff={content.kind === "diff" ? content : null}
+            selectedContext={content.kind === "context" ? content : null}
+            selectedSources={content.kind === "sources"}
+            savedSources={savedSources}
+            isLoadingContent={state.isLoadingContent}
+            contentError={state.contentError}
+            filesOpen={filesOpen}
+            onToggleFiles={() => setFilesOpen((open) => !open)}
+            railPlacement="inline"
+            filesRail={<WorkspaceFilesTree {...files}
+              filter={{ query: state.fileQuery, onChange: state.setFileQuery }} />}
+          />
+        );
+      }}
+    </WorkspaceToolsPanel>,
+    host.target,
   );
 }

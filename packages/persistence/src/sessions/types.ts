@@ -3,7 +3,6 @@ import {
   type ChatTitleSource,
   type JsonValue,
 } from "@repo/shared-types";
-import type { TurnId } from "@repo/platform-protocol";
 
 export const TASK_STATUSES = ["active", "archived"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -82,7 +81,6 @@ export interface SessionRecord {
   mode: string;
   /** List/read projection may derive approval waiting from lifecycle events. */
   status: SessionStatus | "waiting_for_approval";
-  waitingForInputTurnId?: TurnId | null;
   pinnedAt: string | null;
   archivedAt: string | null;
   createdAt: string;
@@ -217,7 +215,14 @@ export interface ListSessionsResult {
   sessions: SessionRecord[];
 }
 
+export type SessionScopeLookup =
+  | { sessionId: string; includeArchived?: boolean }
+  | { threadId: string };
+export type SessionScope = Pick<SessionRecord,
+  "id" | "userId" | "workspaceId" | "threadId" | "taskId" | "repository" | "activeRunId">;
+
 export interface TranscriptRepository {
+  findSessionScope(userId: string, lookup: SessionScopeLookup): Promise<SessionScope | null>;
   ensureSession(input: EnsureTranscriptSessionInput): Promise<SessionRecord>;
   updateSessionStatus(input: {
     userId: string;
@@ -274,8 +279,9 @@ export interface TranscriptRepository {
     turnId: string;
     phase: "commentary" | "final_answer";
   }): Promise<string | null>;
-  listSessions(userId: string): Promise<ListSessionsResult>;
-  listArchivedSessions(userId: string): Promise<SessionRecord[]>;
+  /** A session filter limits the result to that session and its parent task. */
+  listSessions(userId: string, sessionId?: string): Promise<ListSessionsResult>;
+  listArchivedSessions(userId: string, sessionId?: string): Promise<SessionRecord[]>;
   transaction<T>(
     callback: (repository: TranscriptRepository) => Promise<T>,
   ): Promise<T>;

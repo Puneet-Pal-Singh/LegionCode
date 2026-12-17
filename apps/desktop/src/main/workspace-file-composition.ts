@@ -7,6 +7,7 @@ import type { LocalAppServerStartMessage } from "../shared/desktop-api";
 /** Trusted read-only host composition. No provider, Turn, transaction or process fallback. */
 export function createWorkspaceFileComposition(
   config: LocalAppServerStartMessage,
+  protectedCredentialDirectory: string,
 ): LocalAppServerCompositionOptions | undefined {
   const filesystemHelperPath = config.nativeFilesystemHelperPath;
   const processHelperPath = config.nativeProcessHelperPath;
@@ -20,6 +21,7 @@ export function createWorkspaceFileComposition(
       }),
     createProbeExecution: (authority) => createVerifiedMacGitExecution({
       ...authority, purpose: "repo_probe", gitExecutable: resolveTrustedMacGitExecutable(), processHelperPath,
+      protectedCredentialDirectory,
     }),
     createWorkspaceFilesService: (workspaces) => new LocalWorkspaceFilesService({
       withWorkspace: async (workspaceId, operation) => {

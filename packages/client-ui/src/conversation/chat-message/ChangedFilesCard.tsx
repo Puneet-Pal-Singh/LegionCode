@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
 import { ChangeStats } from "./DiffStatistics.js";
@@ -12,6 +12,10 @@ import { InlineDiffViewer } from "./InlineDiffViewer.js";
 import { useChangedFileDiffStates } from "./useChangedFileDiffStates.js";
 import type { ChangedFileDiffState } from "./changed-files-types.js";
 
+function needsDiffForCounts(file: FileStatus): boolean {
+  return file.additions === 0 && file.deletions === 0;
+}
+
 export function ChangedFilesCard({
   files,
   loadFileDiff,
@@ -23,8 +27,10 @@ export function ChangedFilesCard({
 }) {
   const [isExpanded, setIsExpanded] = useState(true);
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
-  const diffStates = useChangedFileDiffStates(files, loadFileDiff);
-  const totals = calculateChangedFileTotals(files, diffStates);
+  // Only missing line counts require a patch while a file is collapsed.
+  const missingCounts = useMemo(() => files.filter(needsDiffForCounts), [files]);
+  const diffStates = useChangedFileDiffStates(missingCounts, loadFileDiff, "counts");
+  const totals = useMemo(() => calculateChangedFileTotals(files, diffStates), [files, diffStates]);
   const togglePath = (path: string) =>
     setExpandedPaths((current) => {
       const next = new Set(current);
@@ -50,6 +56,7 @@ export function ChangedFilesCard({
             <ChangedFileRow
               key={file.path}
               file={file}
+              loadFileDiff={loadFileDiff}
               diffState={diffStates[file.path]}
               isExpanded={expandedPaths.has(file.path)}
               onToggle={() => togglePath(file.path)}
@@ -63,11 +70,13 @@ export function ChangedFilesCard({
 
 function ChangedFileRow({
   file,
+  loadFileDiff,
   diffState,
   isExpanded,
   onToggle,
 }: {
   file: FileStatus;
+  loadFileDiff?: (file: FileStatus) => Promise<DiffContent>;
   diffState?: ChangedFileDiffState;
   isExpanded: boolean;
   onToggle: () => void;
@@ -91,9 +100,18 @@ function ChangedFileRow({
           {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
         </span>
       </button>
-      {isExpanded && <ChangedFileInlineDiff diffState={diffState} />}
+      {isExpanded && <ExpandedFileDiff file={file} loadFileDiff={loadFileDiff} />}
     </div>
   );
+}
+
+function ExpandedFileDiff({ file, loadFileDiff }: {
+  file: FileStatus;
+  loadFileDiff?: (file: FileStatus) => Promise<DiffContent>;
+}) {
+  const files = useMemo(() => [file], [file]);
+  const states = useChangedFileDiffStates(files, loadFileDiff);
+  return <ChangedFileInlineDiff diffState={states[file.path]} />;
 }
 
 function ChangedFileInlineDiff({

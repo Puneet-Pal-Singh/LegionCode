@@ -30,6 +30,14 @@ export function DesktopApproval({ client, admission, projection, canStop, onStop
     }
   });
   const presentation = projectApprovalPresentation(approval);
+  const isMcp = approval.metadata?.toolName === "mcp_call";
+  // The request owns the exact call. Preserve whitespace and escape invisible
+  // direction controls when showing its serialized arguments.
+  const split = isMcp ? approval.question.lastIndexOf("\n") : -1;
+  const question = split > 0 ? approval.question.slice(0, split) : approval.question;
+  const details = split > 0 ? approval.question.slice(split + 1)
+    .replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+      char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0")) : presentation.command;
   const busyDecision: ApprovalDecisionKind | null = command.delivery
     ? command.delivery.decision === "approved"
       ? command.delivery.grantScope === "matching_in_chat" ? "allow_persistent_rule" : "allow_once"
@@ -37,10 +45,10 @@ export function DesktopApproval({ client, admission, projection, canStop, onStop
     : null;
 
   return <ApprovalDock
-    question={approval.question}
-    categoryLabel="Local action"
-    title={presentation.title}
-    command={presentation.command}
+    question={question}
+    categoryLabel={isMcp ? "MCP tool" : "Local action"}
+    title={isMcp ? "Approve once to send these arguments to the tool." : presentation.title}
+    command={details}
     matchingInChatOption={matching}
     decisions={decisions}
     busyDecision={busyDecision}

@@ -2,6 +2,7 @@ import { ComposerWorkspaceBar, type ComposerWorkspaceBarProps } from "@legioncod
 
 interface WebComposerWorkspaceBarProps {
   scopeKey: string;
+  branchControl?: ComposerWorkspaceBarProps["branchControl"];
   projectName?: string;
   onProjectClick?: () => void;
   renderProjectTrigger?: ComposerWorkspaceBarProps["renderProjectTrigger"];
@@ -12,6 +13,7 @@ interface WebComposerWorkspaceBarProps {
 /** Cloud is the actual Web execution host; setup remains unavailable without a port. */
 export function WebComposerWorkspaceBar({
   scopeKey,
+  branchControl,
   projectName,
   onProjectClick,
   renderProjectTrigger,
@@ -21,8 +23,9 @@ export function WebComposerWorkspaceBar({
   return (
     <ComposerWorkspaceBar
       scopeKey={scopeKey}
+      branchControl={branchControl}
       project={{
-        label: projectName || "Select project",
+        label: projectName || "Choose project",
         onOpen: onProjectClick,
         unavailableReason: projectUnavailableReason,
       }}
@@ -35,10 +38,6 @@ export function WebComposerWorkspaceBar({
         },
         { value: "cloud" },
       ]}
-      cloudEnvironment={{
-        label: "Environment",
-        unavailableReason: "Cloud environment setup is not available yet.",
-      }}
       disabledReason={disabledReason}
     />
   );

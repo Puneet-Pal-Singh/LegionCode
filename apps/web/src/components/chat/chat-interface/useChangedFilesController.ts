@@ -16,7 +16,7 @@ import {
 import {
   areFileStatusListsEqual,
   buildArtifactChangedFileDiffCacheKey,
-  cloneFileStatuses,
+  ReviewPatchCache,
 } from "@legioncode/client-ui";
 import {
   logClientEvent,
@@ -113,8 +113,16 @@ export function useChangedFilesController(input: ChangedFilesControllerInput) {
   };
 }
 
+function createDiffCache() {
+  return {
+    files: new ReviewPatchCache<DiffContent>(),
+    pending: new Map<string, Promise<DiffContent>>(),
+    controller: new AbortController(),
+  };
+}
+
 function useChangedFilesRefs() {
-  const diffCache = useRef<Record<string, DiffContent>>({});
+  const diffCache = useRef<ReturnType<typeof createDiffCache> | null>(null);
   const inflightArtifacts = useRef<Set<string>>(new Set());
   const artifactAttempts = useRef<Map<string, number>>(new Map());
   const terminalNoArtifactMessageIds = useRef<Set<string>>(new Set());
@@ -198,8 +206,11 @@ async function loadCachedArtifactDiff(
   diffCache: ChangedFilesRefs["diffCache"],
   identity: EditArtifactIdentity,
 ): Promise<DiffContent> {
-  const cacheKey = buildArtifactChangedFileDiffCacheKey(artifactId, file);
-  const cached = diffCache.current[cacheKey];
+  const cacheKey = JSON.stringify([identity.workspaceId, identity.threadId, identity.turnId,
+    identity.runAttemptId, buildArtifactChangedFileDiffCacheKey(artifactId, file)]);
+  const cache = diffCache.current;
+  if (!cache) throw new DOMException("Review closed", "AbortError");
+  const cached = cache.files.get(cacheKey);
   if (cached) {
     logClientEvent("artifact/diff", "cache-hit", {
       artifactId,
@@ -207,22 +218,28 @@ async function loadCachedArtifactDiff(
     });
     return cached;
   }
+  const pending = cache.pending.get(cacheKey);
+  if (pending) return pending;
   logClientEvent("artifact/diff", "fetching", {
     artifactId,
     path: file.path,
   });
-  const response = await getEditArtifactDiff({
+  const reading = getEditArtifactDiff({
     artifactId,
     path: file.path,
     identity,
-  });
-  diffCache.current[cacheKey] = response.diff;
-  logClientEvent("artifact/diff", "loaded", {
-    artifactId,
-    path: file.path,
-    hunkCount: response.diff.hunks.length,
-  });
-  return response.diff;
+  }, cache.controller.signal).then(({ diff }) => {
+    cache.controller.signal.throwIfAborted();
+    cache.files.set(cacheKey, diff, [diff]);
+    logClientEvent("artifact/diff", "loaded", {
+      artifactId,
+      path: file.path,
+      hunkCount: diff.hunks.length,
+    });
+    return diff;
+  }).finally(() => { cache.pending.delete(cacheKey); });
+  cache.pending.set(cacheKey, reading);
+  return reading;
 }
 
 function useResetChangedFiles(
@@ -236,7 +253,8 @@ function useResetChangedFiles(
   >,
 ) {
   useEffect(() => {
-    refs.diffCache.current = {};
+    const cache = createDiffCache();
+    refs.diffCache.current = cache;
     refs.inflightArtifacts.current = new Set();
     refs.artifactAttempts.current = new Map();
     refs.terminalNoArtifactMessageIds.current = new Set();
@@ -247,6 +265,11 @@ function useResetChangedFiles(
     setSnapshots({});
     setArtifacts({});
     logClientEvent("artifact/state", "scope-reset", { runId });
+    return () => {
+      refs.diffCache.current = null;
+      cache.controller.abort();
+      cache.files.clear();
+    };
   }, [refs, runId, setArtifacts, setSnapshots]);
 }
 
@@ -511,10 +534,9 @@ function useChangedFileSnapshots(
         source: "canonical-turn-diff",
       });
       setSnapshots((current) => {
-        const next = cloneFileStatuses(files);
-        return areFileStatusListsEqual(current[latestAssistantMessageId], next)
+        return areFileStatusListsEqual(current[latestAssistantMessageId], files)
           ? current
-          : { ...current, [latestAssistantMessageId]: next };
+          : { ...current, [latestAssistantMessageId]: files };
       });
       return;
     }

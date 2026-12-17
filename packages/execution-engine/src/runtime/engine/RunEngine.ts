@@ -69,10 +69,10 @@ import {
 } from "./RunStatusPolicy.js";
 import {
   buildAgenticLoopFinalMessage,
-  getAgenticLoopMaxSteps,
   recordAgenticLoopMetadata,
   resolveAssistantFinalParts,
 } from "./RunAgenticLoopPolicy.js";
+import { resolveExecutionBudget } from "./NativeProviderStepBudget.js";
 import {
   buildPlanModeResponse,
   persistPlanArtifact,
@@ -596,7 +596,7 @@ export class RunEngine implements IRunEngine {
     const executionScope = requireLegacyRunExecutionScope(this.options);
     const loop = new AgenticLoop(
       {
-        maxSteps: getAgenticLoopMaxSteps(run.input.metadata),
+        ...resolveExecutionBudget(run.input.metadata, "build"),
         runId: run.id,
         sessionId: run.sessionId,
         workspaceRoot: executionScope.workspaceRoot,
@@ -628,7 +628,6 @@ export class RunEngine implements IRunEngine {
           prompt: input.prompt,
           continuation: run.metadata.continuation,
           workspaceBootstrap: run.metadata.workspaceBootstrap,
-          gitTaskStrategy: run.metadata.gitTaskStrategy,
         }),
         isRunCancelled: async () => {
           const currentRun = await this.runRepo.getById(run.id);

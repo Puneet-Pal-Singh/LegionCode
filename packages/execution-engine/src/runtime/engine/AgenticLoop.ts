@@ -31,13 +31,13 @@ import { isMutatingCodingToolId } from "../tools/CodingToolRegistry.js";
 import { formatRuntimeDiagnosticLogLine } from "../lib/RuntimeDiagnosticLog.js";
 import { Task } from "../task/index.js";
 import type {
+  AgenticLoopStopReason,
   AgenticLoopTerminalLlmIssue,
   AgenticLoopToolLifecycleEvent,
   TaskResult,
 } from "../types.js";
 import { isTerminalToolFailure } from "./ToolFailureTerminalPolicy.js";
 import {
-  buildCorrectionHintText,
   buildUnavailableToolError,
   createCloudSandboxRunCapabilityManifest,
   serializeStructuredToolError,
@@ -55,8 +55,13 @@ import {
   stableSerialize,
 } from "./AgenticLoopToolHelpers.js";
 
-export interface AgenticLoopConfig {
-  maxSteps: number;
+import {
+  ExecutionBudgetTracker,
+  reachedModelOutputLimit,
+  type ExecutionBudget,
+} from "./NativeProviderStepBudget.js";
+
+export interface AgenticLoopConfig extends ExecutionBudget {
   runId: string;
   sessionId: string;
   workspaceRoot: string;
@@ -91,15 +96,11 @@ export interface AgenticLoopProviderRetryEvent {
   retryCount: number;
 }
 
-export type StopReason =
-  | "max_steps_reached"
-  | "budget_exceeded"
-  | "llm_stop"
-  | "tool_error"
-  | "cancelled";
+export type StopReason = AgenticLoopStopReason;
 
 export interface AgenticLoopResult {
   stopReason: StopReason;
+  executionBudget?: ExecutionBudget & { toolBatches: number };
   messages: CoreMessage[];
   toolExecutionCount: number;
   failedToolCount: number;
@@ -171,9 +172,6 @@ export class AgenticLoop {
     llmGateway: ILLMGateway,
     executor: TaskExecutor,
   ) {
-    if (config.maxSteps < 1) {
-      throw new Error("maxSteps must be >= 1");
-    }
     this.config = config;
     this.llmGateway = llmGateway;
     this.executor = executor;
@@ -200,8 +198,6 @@ export class AgenticLoop {
     this.reset();
     const messages: CoreMessage[] = [...initialMessages];
     const requiresMutation = false;
-    const latestTurnExplicitCiLogRequest =
-      latestTurnRequestsCiLogs(initialMessages);
     const capabilityManifest = createCloudSandboxRunCapabilityManifest({
       runId: this.config.runId,
       workspaceRoot: this.config.workspaceRoot,
@@ -210,17 +206,12 @@ export class AgenticLoop {
       providerId: context.providerId,
       modelId: context.runtimeModelId ?? context.modelId,
     });
-    let encounteredCiLogsAuthorizationBoundary = false;
-    let attemptedCiLogsCliFallback = false;
-    let latestCorrectionHint: string | undefined;
     let stopReason: StopReason | null = null;
+    const execution = new ExecutionBudgetTracker(this.config);
+    const requestTools = this.config.maxToolCalls === 0 ? {} : tools;
     let finalTranscriptParts: TranscriptPart[] = [];
 
-    for (let step = 0; step < this.config.maxSteps; step++) {
-      this.stepsExecuted = step + 1;
-      const isFinalSynthesisStep =
-        step === this.config.maxSteps - 1 && this.toolExecutionCount > 0;
-
+    for (let step = 0; execution.canRequestModel(step); step++) {
       if (await isCancellationRequested(context)) {
         stopReason = "cancelled";
         break;
@@ -249,19 +240,13 @@ export class AgenticLoop {
         `[agentic-loop] Step ${step + 1}/${this.config.maxSteps} for run ${this.config.runId}`,
       );
 
-      const progress = buildLoopProgressUpdate({
-        isFinalSynthesisStep,
-      });
-      if (progress) {
-        await context.onProgress?.(progress);
-      }
+      this.stepsExecuted = step + 1;
+      await context.onProgress?.(buildLoopProgressUpdate());
 
       // Call LLM with tool definitions for this step.
       let response: LLMTextResponse | null = null;
       const llmCallStartedAt = Date.now();
-      const requestToolCount = isFinalSynthesisStep
-        ? 0
-        : Object.keys(tools).length;
+      const requestToolCount = Object.keys(requestTools).length;
       console.log(
         formatRuntimeDiagnosticLogLine("agentic-loop/model", "started", {
           runId: this.config.runId,
@@ -270,7 +255,6 @@ export class AgenticLoop {
           maxSteps: this.config.maxSteps,
           providerId: context.providerId ?? null,
           modelId: context.runtimeModelId ?? context.modelId ?? null,
-          finalSynthesisStep: isFinalSynthesisStep,
           messageCount: messages.length,
           messageRoles: summarizeMessageRoles(messages),
           toolDefinitionCount: requestToolCount,
@@ -288,18 +272,11 @@ export class AgenticLoop {
               },
               messages,
               system: buildAgenticLoopSystemPrompt({
+                finalSynthesisOnly: false,
+                tools: requestTools,
                 workspaceContext: context.workspaceContext,
-                finalSynthesisOnly: isFinalSynthesisStep,
-                requiresMutation,
-                completedMutatingToolCount: this.completedMutatingToolCount,
-                completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                explicitCiLogRequest: latestTurnExplicitCiLogRequest,
-                encounteredCiLogsAuthorizationBoundary,
-                attemptedCiLogsCliFallback,
-                capabilityManifest,
-                latestCorrectionHint,
               }),
-              tools: isFinalSynthesisStep ? undefined : tools,
+              tools: requestToolCount ? requestTools : undefined,
               model: context.modelId,
               providerId: context.providerId,
               runtimeModelId: context.runtimeModelId,
@@ -316,6 +293,12 @@ export class AgenticLoop {
       } catch (error) {
         if (error instanceof AgenticLoopCancelledError) {
           stopReason = "cancelled";
+        } else if (
+          error instanceof BudgetExceededError ||
+          error instanceof SessionBudgetExceededError
+        ) {
+          stopReason = "budget_exceeded";
+          break;
         } else {
           console.error(
             formatRuntimeDiagnosticLogLine("agentic-loop/model", "failed", {
@@ -336,6 +319,11 @@ export class AgenticLoop {
       }
 
       if (stopReason === "cancelled" || response === null) {
+        break;
+      }
+
+      if (reachedModelOutputLimit(response.finishReason)) {
+        stopReason = "model_output_limit_exceeded";
         break;
       }
 
@@ -375,6 +363,14 @@ export class AgenticLoop {
         break;
       }
 
+      const admission = execution.admitBatch(response.toolCalls.map(call => call.id));
+      if (admission === "limit") {
+        stopReason = "tool_loop_limit_exceeded";
+        break;
+      }
+      if (admission === "duplicate") {
+        throw new Error("Repeated tool call identity");
+      }
       // Execute requested tools
       const toolResults: AgenticLoopToolResult[] = [];
 
@@ -382,10 +378,6 @@ export class AgenticLoop {
         this.toolExecutionCount++;
         this.recordToolLifecycle(toolCall, "requested");
         await context.onToolRequested?.(toolCall);
-        if (isCiLogsCliFallbackToolCall(toolCall)) {
-          attemptedCiLogsCliFallback = true;
-        }
-
         if (await isCancellationRequested(context)) {
           stopReason = "cancelled";
           break;
@@ -439,7 +431,6 @@ export class AgenticLoop {
               manifest: capabilityManifest,
             });
             const message = serializeStructuredToolError(structuredError);
-            latestCorrectionHint = buildCorrectionHintText(structuredError);
             const recoverable =
               structuredError.availableAlternatives.length > 0;
             console.warn(`[agentic-loop] ${message} (call: ${toolCall.id})`);
@@ -520,11 +511,6 @@ export class AgenticLoop {
           } else {
             this.failedToolCount++;
             const toolError = result.error?.message || "Tool execution failed";
-            if (
-              isCiLogsAuthorizationBoundaryFailure(toolCall.toolName, toolError)
-            ) {
-              encounteredCiLogsAuthorizationBoundary = true;
-            }
             const activityMetadata = extractToolActivityMetadata(
               result.output?.metadata,
             );
@@ -565,17 +551,6 @@ export class AgenticLoop {
           const toolErrorMessage = structuredError
             ? serializeStructuredToolError(structuredError)
             : errorMessage;
-          if (structuredError) {
-            latestCorrectionHint = buildCorrectionHintText(structuredError);
-          }
-          if (
-            isCiLogsAuthorizationBoundaryFailure(
-              toolCall.toolName,
-              toolErrorMessage,
-            )
-          ) {
-            encounteredCiLogsAuthorizationBoundary = true;
-          }
           const executionTimeMs = 0;
           this.recordToolLifecycle(toolCall, "failed", toolErrorMessage);
           await context.onToolFailed?.(
@@ -655,6 +630,7 @@ export class AgenticLoop {
 
     return {
       stopReason,
+      executionBudget: execution.snapshot(),
       messages,
       toolExecutionCount: this.toolExecutionCount,
       failedToolCount: this.failedToolCount,
@@ -1028,63 +1004,6 @@ function boundLogText(value: string): string {
   return compact.length <= 240 ? compact : `${compact.slice(0, 237)}...`;
 }
 
-function latestTurnRequestsCiLogs(initialMessages: CoreMessage[]): boolean {
-  const latestUserMessage = [...initialMessages]
-    .reverse()
-    .find((message) => message.role === "user");
-  if (!latestUserMessage) {
-    return false;
-  }
-
-  const latestTurnText = extractTextParts(
-    latestUserMessage.content,
-  ).toLowerCase();
-
-  const asksForLogs = /\b(log|logs)\b/.test(latestTurnText);
-  const asksForCiContext =
-    /\b(ci|check|checks|workflow|actions|job|run)\b/.test(latestTurnText);
-  return asksForLogs && asksForCiContext;
-}
-
-function isCiLogsAuthorizationBoundaryFailure(
-  toolName: string,
-  errorMessage: string,
-): boolean {
-  if (toolName !== "github_actions_job_logs_get") {
-    return false;
-  }
-
-  return /\b(401|403)\b|unauthori[sz]ed|additional authorization|actions read access/i.test(
-    errorMessage,
-  );
-}
-
-function isCiLogsCliFallbackToolCall(toolCall: AgenticLoopToolCall): boolean {
-  return toolCall.toolName === "github_cli_actions_job_logs_get";
-}
-
-function extractTextParts(content: CoreMessage["content"]): string {
-  if (typeof content === "string") {
-    return content;
-  }
-
-  if (!Array.isArray(content)) {
-    return "";
-  }
-
-  return content
-    .filter(
-      (
-        part,
-      ): part is {
-        type: "text";
-        text: string;
-      } => part.type === "text" && typeof part.text === "string",
-    )
-    .map((part) => part.text)
-    .join("\n");
-}
-
 function normalizeAssistantText(
   text: string,
   toolCalls: AgenticLoopToolCall[] | undefined,
@@ -1106,16 +1025,12 @@ function normalizeStandaloneToolCallMarkup(text: string): string {
   return text;
 }
 
-function buildLoopProgressUpdate(input: { isFinalSynthesisStep: boolean }): {
+function buildLoopProgressUpdate(): {
   phase: "planning" | "execution" | "synthesis";
   label: string;
   summary: string;
   status: "active" | "completed";
-} | null {
-  if (input.isFinalSynthesisStep) {
-    return null;
-  }
-
+} {
   return {
     phase: "execution",
     label: "Thinking",

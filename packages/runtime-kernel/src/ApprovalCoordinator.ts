@@ -33,7 +33,7 @@ export class ApprovalCoordinator {
         `Approval ${request.approvalId} requires a distinct approval item`,
       );
     }
-    const pending = this.createPending(request);
+    const pending = this.createPending(request, signal);
     const waitController = new AbortController();
     const waitSignal = signal
       ? AbortSignal.any([signal, waitController.signal])
@@ -132,6 +132,14 @@ export class ApprovalCoordinator {
     }
   }
 
+  /** After Stop fences fresh decisions, let any previously reserved winner
+   * finish before the caller enters the observation transaction. */
+  async waitForReservedSettlement(
+    approvalId: ApprovalRequestedPayload["approvalId"],
+  ): Promise<void> {
+    await this.pending.get(approvalId)?.settlement?.completion;
+  }
+
   /** Reserve the existing canonical winner while a targeted native withdrawal
    * commits through the same observation append transaction. No second append. */
   reserveNativeWithdrawal(approvalId: ApprovalRequestedPayload["approvalId"], stopped = false): {
@@ -158,6 +166,7 @@ export class ApprovalCoordinator {
 
   private createPending(
     request: ApprovalRequestedPayload,
+    signal: AbortSignal | undefined,
   ): PendingApprovalResolution {
     const approvalId = request.approvalId;
     const existing = this.pending.get(approvalId);
@@ -175,6 +184,7 @@ export class ApprovalCoordinator {
       resolution,
       resolve,
       request,
+      signal,
       settlement: null,
     };
     this.pending.set(approvalId, pending);
@@ -189,6 +199,12 @@ export class ApprovalCoordinator {
     if (pending.settlement) {
       await pending.settlement.completion;
       return pending.settlement.resolution;
+    }
+    if (pending.signal?.aborted) {
+      throw new RuntimeKernelError(
+        "turn_cancelled",
+        "Turn stopped before the approval decision was reserved.",
+      );
     }
     if (resolution.grantScope) {
       if (resolution.decision !== "approved" || resolution.timedOut) {
@@ -241,6 +257,7 @@ interface PendingApprovalResolution {
   readonly resolution: Promise<ApprovalOutcome>;
   readonly resolve: (outcome: ApprovalOutcome) => void;
   readonly request: ApprovalRequestedPayload;
+  readonly signal: AbortSignal | undefined;
   settlement: {
     readonly resolution: ApprovalResolution;
     readonly completion: Promise<void>;

@@ -106,7 +106,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
     publish(owner, { loading: true, mutating: mutation.current?.owner === owner, error: null });
     try {
       const [sessions, result] = await Promise.all([
-        owner.client.listSessions({ includeActivity: true }), owner.client.listHostedWorkspaces(),
+        owner.client.listSessions(), owner.client.listHostedWorkspaces(),
       ]);
       if (!current(owner, lifetime) || version !== readVersion.current || revision !== mutationVersion.current) return;
       if (sessions.some((session) => session.userId !== owner.accountId) ||
@@ -296,12 +296,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
       const session = await operation(owner.client);
       if (!current(owner, lifetime)) throw new Error("The hosted account changed during the task update.");
       if (session.id !== id || session.userId !== owner.accountId) throw new Error("The updated cloud task belongs to another account or conversation.");
-      publish(owner, { sessions: state.current.sessions.map((item) => item.id === id ? {
-        ...session,
-        lastTerminalTurn: item.lastTerminalTurn,
-        activityReview: item.activityReview,
-        waitingForInputTurnId: item.waitingForInputTurnId,
-      } : item),
+      publish(owner, { sessions: state.current.sessions.map((item) => item.id === id ? session : item),
         ...(session.archivedAt !== null && state.current.selectedSessionId === id ? { selectedSessionId: null } : {}) });
       return session;
     }), [current, perform, publish]);
@@ -310,50 +305,8 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
   const unpinSession = useCallback((id: string) => updateSession(id, (api) => api.unpinSession(id)), [updateSession]);
   const archiveSession = useCallback((id: string) => updateSession(id, (api) => api.archiveSession(id)), [updateSession]);
   const unarchiveSession = useCallback((id: string) => updateSession(id, (api) => api.unarchiveSession(id)), [updateSession]);
-  const setActivityReview = useCallback((id: string, terminalTurnId: string, settled: boolean) =>
-    perform(async (owner, lifetime) => {
-      if (state.current.owner !== owner || !state.current.sessions.some((session) => session.id === id)) {
-        throw new Error("Reload cloud tasks before changing this conversation.");
-      }
-      const receipt = await owner.client.setSessionActivityReview(id, terminalTurnId, settled);
-      if (!current(owner, lifetime)) throw new Error("The hosted account changed during the task update.");
-      if (receipt.sessionId !== id) throw new Error("The activity review did not match this conversation.");
-      publish(owner, { sessions: state.current.sessions.map((item) => item.id === id
-        ? { ...item, activityReview: receipt.activityReview }
-        : item) });
-    }), [current, perform, publish]);
 
   const visible = snapshot.owner === connection ? snapshot : emptySnapshot;
-  const hasWorkingChats = visible.sessions.some((session) =>
-    session.status === "running" || session.status === "waiting_for_approval");
-  useEffect(() => {
-    if (!enabled || !connection || !hasWorkingChats) return;
-    const owner = connection;
-    const lifetime = live.current.lifetime;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      timer = setTimeout(async () => {
-        const version = readVersion.current;
-        const revision = mutationVersion.current;
-        if (!state.current.loading && mutation.current?.owner !== owner) {
-          try {
-            const sessions = await owner.client.listSessions({ includeActivity: true });
-            if (active && current(owner, lifetime) && version === readVersion.current &&
-                revision === mutationVersion.current && sessions.every((item) => item.userId === owner.accountId)) {
-              publish(owner, { sessions });
-            }
-          } catch {
-            // Keep the last confirmed list during transient refresh failures.
-          }
-        }
-        if (active) schedule();
-      }, 2000);
-    };
-    schedule();
-    return () => { active = false; clearTimeout(timer); };
-  }, [connection, current, enabled, hasWorkingChats, publish]);
-
   const readTitleProjection = useCallback(async (): Promise<TitleProjection> => {
     const owner = requireConnection();
     const lifetime = live.current.lifetime;
@@ -398,18 +351,18 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
   const contextThreadId = selectedSession?.threadId ?? null;
   useEffect(() => {
     if (!enabled || !connection || !contextSessionId) return;
-    let active = true;
+    const controller = new AbortController();
     setContext({ owner: connection, sessionId: contextSessionId, runId, value: null, loading: true, error: null });
-    void connection.client.getSessionWorkspaceContext(contextSessionId, runId ?? undefined).then((value) => {
-      if (!active || !current(connection)) return;
+    void connection.client.getSessionWorkspaceContext(contextSessionId, runId ?? undefined, controller.signal).then((value) => {
+      if (controller.signal.aborted || !current(connection)) return;
       if (value.sessionId !== contextSessionId || value.workspaceId !== contextWorkspaceId ||
           (contextThreadId !== null && value.threadId !== contextThreadId)) throw new Error("Hosted task context changed scope.");
       setContext({ owner: connection, sessionId: contextSessionId, runId, value, loading: false, error: null });
     }).catch(() => {
-      if (active && current(connection)) setContext({ owner: connection, sessionId: contextSessionId, runId,
+      if (!controller.signal.aborted && current(connection)) setContext({ owner: connection, sessionId: contextSessionId, runId,
         value: null, loading: false, error: "The saved cloud task's repository could not be loaded." });
     });
-    return () => { active = false; };
+    return () => controller.abort();
   }, [connection, contextReload, contextSessionId, contextThreadId, contextWorkspaceId, current, enabled, runId]);
   const visibleContext = context?.owner === connection && context.sessionId === contextSessionId && context.runId === runId ? context : null;
   return {
@@ -419,7 +372,7 @@ export function useDesktopHostedSessions({ client, account, enabled }: Options) 
     error: visible.error ?? visible.navigationError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
     contextLoading: visibleContext?.loading ?? false, contextError: visibleContext?.error ?? null,
     reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
-    renameSession, pinSession, unpinSession, archiveSession, unarchiveSession, setActivityReview,
+    renameSession, pinSession, unpinSession, archiveSession, unarchiveSession,
   };
 }
 

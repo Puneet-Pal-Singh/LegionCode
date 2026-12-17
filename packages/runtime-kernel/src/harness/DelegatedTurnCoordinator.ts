@@ -327,7 +327,8 @@ export class DelegatedTurnCoordinator {
   }
 
   async requireQuiescence(): Promise<Quiescent> {
-    if (!this.session)
+    const session = this.session;
+    if (!session)
       throw new RuntimeKernelError(
         "worker_failed",
         "Harness process identity is unknown; retain lease for recovery",
@@ -335,23 +336,23 @@ export class DelegatedTurnCoordinator {
     this.quiescent = null;
     const evidence = HarnessQuiescenceSchema.parse(
       await this.options.dependencies.harness.awaitQuiescence({
-        session: this.session,
+        session,
         timeoutMs: 2_000,
       }),
     );
-    if (sameHarnessSession(evidence.session, this.session) &&
+    if (sameHarnessSession(evidence.session, session) &&
       ((evidence.status === "unknown" && evidence.reason === "observation_integrity_lost") ||
        (evidence.status === "quiescent" && evidence.observationIntegrity === "lost"))) {
       // Cleanup outlives execution cancellation. Stop must not prevent the
       // canonical owner from recording integrity loss and retaining the lease.
       await this.resolveObservationIntegrity({
         command: this.options.command,
-        session: this.session,
+        session,
         signal: AbortSignal.timeout(2_000),
       });
     }
     if (
-      !sameHarnessSession(evidence.session, this.session) ||
+      !sameHarnessSession(evidence.session, session) ||
       evidence.status !== "quiescent" || evidence.observationIntegrity !== "complete"
     ) {
       throw new RuntimeKernelError(
@@ -359,8 +360,25 @@ export class DelegatedTurnCoordinator {
         "Harness quiescence is unproven; retain lease for recovery",
       );
     }
-    this.quiescent = evidence;
-    return evidence;
+    // The host must report the same barrier the canonical ingress acknowledged.
+    // A successful status request alone cannot authorize capture or release.
+    const committed = this.ingestor
+      ? this.ingestor.committedQuiescence
+      : (await this.options.dependencies.observations.recover(session)).quiescence;
+    if (
+      committed?.status !== "quiescent" ||
+      committed.observationIntegrity !== "complete" ||
+      !sameHarnessSession(committed.session, session) ||
+      committed.evidenceId !== evidence.evidenceId ||
+      committed.observedAt !== evidence.observedAt
+    ) {
+      throw new RuntimeKernelError(
+        "worker_failed",
+        "Harness quiescence does not match committed observations; retain lease for recovery",
+      );
+    }
+    this.quiescent = committed;
+    return committed;
   }
 
   async resolveObservationIntegrity(input: {
@@ -465,7 +483,8 @@ export class DelegatedTurnCoordinator {
     });
   }
 
-  private reserveWithdrawal(request: Extract<import("@repo/worker-protocol").HarnessObservationPayload, { kind: "request_withdrawn" }>) {
+  private async reserveWithdrawal(request: Extract<import("@repo/worker-protocol").HarnessObservationPayload, { kind: "request_withdrawn" }>) {
+    const stoppedCancellation = this.stopRequested && request.reason === "native_cancelled";
     const key = JSON.stringify(request.replyTo);
     const pending = request.requestType === "approval"
       ? this.approvalRequests.get(key) : this.userInputs.get(request.requestId);
@@ -473,14 +492,21 @@ export class DelegatedTurnCoordinator {
       (pending.kind === "approval_requested"
         ? pending.request.approvalId === request.requestId && pending.request.itemId === request.itemId
         : pending.requestId === request.requestId && pending.itemId === request.itemId);
-    if (!matches || this.replies.has(key) || this.withdrawnRequests.has(key))
+    // Ingress already checked the exact committed origin. A reply may have
+    // removed this request from the coordinator before Stop reached the host.
+    if (this.withdrawnRequests.has(key) || (!stoppedCancellation && (!matches || this.replies.has(key))))
       throw new RuntimeKernelError("approval_resolution_conflict", "Native withdrawal conflicts with a claimed or unknown request");
-    const reservation = request.requestType === "approval"
-      ? this.options.approvals.reserveNativeWithdrawal(request.requestId as import("@repo/platform-protocol").ApprovalId,
+    const approvalId = request.requestType === "approval"
+      ? request.requestId as import("@repo/platform-protocol").ApprovalId : null;
+    if (approvalId && stoppedCancellation)
+      await this.options.approvals.waitForReservedSettlement(approvalId);
+    const reservation = approvalId && !stoppedCancellation
+      ? this.options.approvals.reserveNativeWithdrawal(approvalId,
           this.stopRequested || this.options.signal.aborted)
       : undefined;
     this.withdrawnRequests.add(key);
     return {
+      preserveSettled: stoppedCancellation,
       committed: () => {
         reservation?.committed();
         if (request.requestType === "approval") this.approvalRequests.delete(key);

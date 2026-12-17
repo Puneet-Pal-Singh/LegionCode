@@ -1,0 +1,47 @@
+import { lstat, realpath } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import type { MessagePortMain } from "electron";
+import { z } from "zod";
+import { LocalWorkspaceReadFileParamsSchema } from "@legioncode/app-server/protocol";
+import type { LocalAppServerProcessControl } from "@legioncode/app-server/local-process";
+import { isReservedNativeWorkspacePath } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+
+export const ResolveWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema.extend({
+  type: z.literal("resolve-workspace-file"),
+});
+export const WorkspaceFileTargetSchema = z.object({
+  path: z.string().refine(isAbsolute),
+}).strict();
+
+/** Resolve a file through the current grant. Only the private Main port receives the path. */
+export async function replyWithWorkspaceFileTarget(
+  request: z.infer<typeof ResolveWorkspaceFileSchema>,
+  port: MessagePortMain,
+  bind: NonNullable<LocalAppServerProcessControl["bindWorkspaceFiles"]> | undefined,
+): Promise<void> {
+  try {
+    if (!bind || isReservedNativeWorkspacePath(request.path)) throw new Error("Workspace file is unavailable");
+    const binding = await bind(request.workspaceId);
+    let path: string;
+    try {
+      binding.assertCurrent();
+      path = join(binding.filesystemRoot, request.path);
+      const [canonical, file, heldRoot, namedRoot] = await Promise.all([
+        realpath(path), lstat(path), binding.rootDirectory.stat(), lstat(binding.filesystemRoot),
+      ]);
+      if (canonical !== path || !file.isFile() || !namedRoot.isDirectory() ||
+          heldRoot.dev !== namedRoot.dev || heldRoot.ino !== namedRoot.ino) {
+        throw new Error("Workspace file is unavailable");
+      }
+      binding.assertCurrent();
+    } finally {
+      await binding.close();
+    }
+    binding.signal.throwIfAborted();
+    port.postMessage({ path });
+  } catch {
+    // An unavailable file is reported by closing the private request port.
+  } finally {
+    port.close();
+  }
+}

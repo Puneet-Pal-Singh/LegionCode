@@ -22,25 +22,26 @@ interface ChatPresentationInput {
   hasImmediateUserSubmission?: boolean;
 }
 
-function buildPresentedChatEntries(input: ChatPresentationInput) {
-  const canonicalEntries = buildChatEntries(
-    input.conversationTurns,
-    input.lifecycleProjectionsByTurnId,
-    input.lifecycleProjection?.turnId,
-  );
-  const submissionId = input.initialPromptSubmission?.id;
-  const initialPrompt = input.initialPromptSubmission?.prompt.trim();
+function buildPresentedChatEntries(
+  canonicalEntries: ReturnType<typeof buildChatEntries>,
+  messages: Message[],
+  submission: ChatPresentationInput["initialPromptSubmission"],
+  hasImmediateUserSubmission?: boolean,
+) {
+  const submissionId = submission?.id;
+  const initialPrompt = submission?.prompt.trim();
+  if (!initialPrompt) return canonicalEntries;
   if (
-    input.initialPromptSubmission?.status === "submitting" &&
-    input.hasImmediateUserSubmission
+    submission?.status === "submitting" &&
+    hasImmediateUserSubmission
   ) {
     return canonicalEntries;
   }
-  const alreadyProjected = input.messages.some(
+  const alreadyProjected = messages.some(
     (message) =>
       message.role === "user" && message.id === `client_msg_${submissionId}`,
   );
-  if (!initialPrompt || alreadyProjected) return canonicalEntries;
+  if (alreadyProjected) return canonicalEntries;
   return [
     ...canonicalEntries,
     {
@@ -76,18 +77,26 @@ function derivePresentationVisibility(
 }
 
 export function useChatPresentation(input: ChatPresentationInput) {
-  const chatEntries = buildPresentedChatEntries(input);
+  const { conversationTurns, lifecycleProjectionsByTurnId, messages, initialPromptSubmission, hasImmediateUserSubmission } = input;
+  const activeTurnId = input.lifecycleProjection?.turnId;
+  const canonicalEntries = useMemo(
+    () => buildChatEntries(conversationTurns, lifecycleProjectionsByTurnId, activeTurnId),
+    [conversationTurns, lifecycleProjectionsByTurnId, activeTurnId],
+  );
+  const chatEntries = useMemo(
+    () => buildPresentedChatEntries(canonicalEntries, messages, initialPromptSubmission, hasImmediateUserSubmission),
+    [canonicalEntries, messages, initialPromptSubmission, hasImmediateUserSubmission],
+  );
   const terminalViewModel = useMemo(
     () => buildLifecycleTerminalViewModel(input.lifecycleProjection ?? null),
     [input.lifecycleProjection],
   );
-  const hasUserMessage = input.messages.some(
+  const hasConversation = chatEntries.length > 0 || messages.some(
     (message) =>
       message.role === "user" &&
       typeof message.content === "string" &&
       message.content.trim().length > 0,
   );
-  const hasConversation = hasUserMessage || chatEntries.length > 0;
   const visibility = derivePresentationVisibility(input, hasConversation);
 
   return {

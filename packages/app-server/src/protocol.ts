@@ -1,4 +1,7 @@
-import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
+import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
+export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
+import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessGenerateRequestSchema, HarnessGenerateResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
+import { HarnessOpenCodeGoQuotaRequestSchema, HarnessOpenCodeGoQuotaResponseSchema } from "@repo/platform-protocol";
 import { BYOKPreferenceSchema, BYOKPreferencesUpdateRequestSchema, BYOKResolutionSchema, BYOKResolveRequestSchema } from "@repo/shared-types";
 import { BYOKCredentialSchema, BYOKCredentialConnectRequestSchema, BYOKCredentialUpdateRequestSchema, BYOKCredentialValidateRequestSchema, BYOKCredentialValidateResponseSchema } from "@repo/shared-types";
 import {
@@ -8,7 +11,6 @@ import {
   HostedSessionWorkspaceContextRequestSchema, HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestsResponseSchema,
   HostedSessionReadReceiptRequestSchema, HostedSessionReadReceiptSchema,
-  HostedSessionActivityReviewRequestSchema, HostedSessionActivityReviewResponseSchema,
   HostedSessionsResponseSchema, HostedArchivedSessionsResponseSchema, HostedSessionResponseSchema,
   RepositoryBranchesRequestSchema, RepositoryBranchesResponseSchema,
   RepositoryContentsRequestSchema, RepositoryContentsResultSchema,
@@ -17,6 +19,7 @@ import {
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
   ChatImageAttachmentRefSchema,
+  HarnessAdmissionSelectionSchema,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -54,6 +57,8 @@ import {
   GetTurnDiffResponseSchema,
   CommitTurnArtifactRequestSchema,
   CommitTurnArtifactResponseSchema,
+  ReadTurnArtifactCommitRequestSchema,
+  ReadTurnArtifactCommitResponseSchema,
   SubmitLifecycleApprovalRequestSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
@@ -108,7 +113,8 @@ const GitCommitIdentitySchema = z.object({
 const GitStatusResponseSchema = z.union([
   z.object({
     files: z.array(GitFileStatusSchema), ahead: z.number(), behind: z.number(),
-    branch: z.string(), repoIdentity: z.string().nullable().optional(),
+    branch: z.string(), comparisonBase: z.string().optional(), comparisonSnapshot: z.string().uuid().optional(), comparisonTruncated: z.boolean().optional(),
+    lineCountsPartial: z.literal(true).optional(), repoIdentity: z.string().nullable().optional(),
     commitIdentity: GitCommitIdentitySchema.nullable().optional(),
     hasStaged: z.boolean(), hasUnstaged: z.boolean(), gitAvailable: z.literal(true),
   }).strict(),
@@ -155,6 +161,14 @@ const ProviderSelectionSchema = z.object({
   providerId: ProviderIdSchema,
   modelId: z.string().min(1).max(256).refine((value) => value.trim() === value),
 }).strict();
+const LocalModelVisibilitySchema = z.record(z.array(z.string()));
+const LocalModelVisibilityScopeParamsSchema = z.object({
+  localScope: LocalProviderPreferenceScopeSchema.optional(),
+}).strict();
+const LocalModelVisibilitySetParamsSchema = LocalModelVisibilityScopeParamsSchema.extend({
+  providerId: ProviderSelectionSchema.shape.providerId,
+  modelIds: z.array(ProviderSelectionSchema.shape.modelId),
+});
 const ClientSchema = z
   .object({
     id: z.string().min(1).max(120),
@@ -215,17 +229,25 @@ export function assertLocalAppServerRequestBudget(request: AppServerRequest, ser
 export const LocalTurnStartParamsSchema = z.object({
   workspaceId: WorkspaceIdSchema,
   threadId: ThreadIdSchema,
+  queuedSource: RemoveThreadInputCommandSchema.pick({ threadId: true, itemId: true, expectedVersion: true }).optional(),
   clientRequestId: EventIdempotencyKeySchema,
   prompt: z.string().max(24_000),
   images: z.array(ThreadInputImageSchema).max(MAX_LOCAL_APP_SERVER_IMAGES).optional(),
   mode: LocalTurnConfigurationSchema.shape.mode.optional(),
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
+  harnessSelection: HarnessAdmissionSelectionSchema.optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
+  contextAction: LocalTurnConfigurationSchema.shape.contextAction,
+  mcpTools: LocalTurnConfigurationSchema.shape.mcpTools,
   expectedSelection: z.object({
     providerId: ProviderIdSchema,
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
+  if (value.mcpTools !== undefined && value.mode !== "build") {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["mcpTools"],
+      message: "MCP tools are available only in local Build mode." });
+  }
   if (value.reasoningEffort !== undefined && value.expectedSelection === undefined) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["expectedSelection"],
       message: "Reasoning effort requires an explicit provider and model" });
@@ -455,6 +477,7 @@ const ChatImageReadRangeShape = {
 export const ChatImageReadParamsSchema = z.union([
   z.object({
     turnId: TurnIdSchema,
+    queuedItemId: z.string().uuid().optional(),
     attachmentId: ChatImageAttachmentRefSchema.shape.attachmentId,
     ...ChatImageReadRangeShape,
   }).strict(),
@@ -481,15 +504,40 @@ export type ChatImageReadParams = z.infer<typeof ChatImageReadParamsSchema>;
 export type ChatImageReadResult = z.infer<typeof ChatImageReadResultSchema>;
 
 
-export const LocalWorkspaceGitStatusParamsSchema = z.object({
+const LocalWorkspaceGitComparisonRefSchema = z.string().max(512).regex(/^refs\/(?:heads|remotes)\/[^\s\x00-\x1f]+$/u);
+const LocalWorkspaceGitScopeSchema = z.object({
   workspaceId: WorkspaceIdSchema,
+  comparison: z.literal("branch").optional(),
+  comparisonRef: LocalWorkspaceGitComparisonRefSchema.optional(),
 }).strict();
-export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitStatusParamsSchema.extend({
+export const LocalWorkspaceGitStatusParamsSchema = LocalWorkspaceGitScopeSchema.refine(
+  ({ comparison, comparisonRef }) => comparisonRef === undefined || comparison === "branch",
+);
+export const LocalWorkspaceGitDiffParamsSchema = LocalWorkspaceGitScopeSchema.extend({
   path: LocalWorkspaceRelativePathSchema.refine((path) => path !== ".", "Git diff requires a file path"),
   staged: z.boolean().optional(),
+  comparisonSnapshot: z.string().uuid().optional(),
+}).strict().refine(({ comparison, comparisonRef, comparisonSnapshot }) =>
+  (comparisonRef === undefined && comparisonSnapshot === undefined) || comparison === "branch",
+);
+export const LocalWorkspaceGitComparisonRefsParamsSchema = z.object({ workspaceId: WorkspaceIdSchema }).strict();
+const LocalWorkspaceGitComparisonRefsResultSchema = z.object({
+  refs: z.array(LocalWorkspaceGitComparisonRefSchema).max(4096),
+  truncated: z.boolean(),
 }).strict();
 export type LocalWorkspaceGitStatusParams = z.infer<typeof LocalWorkspaceGitStatusParamsSchema>;
 export type LocalWorkspaceGitDiffParams = z.infer<typeof LocalWorkspaceGitDiffParamsSchema>;
+export type LocalWorkspaceGitComparisonRefsResult = z.infer<typeof LocalWorkspaceGitComparisonRefsResultSchema>;
+export const LocalWorkspaceWorktreesParamsSchema = LocalWorkspaceGrantSchema.pick({
+  workspaceId: true, grantedAt: true,
+}).strict();
+export const LocalWorkspaceWorktreesResultSchema = z.object({
+  worktrees: z.array(LocalWorkspaceGrantSchema.pick({
+    workspaceId: true, displayName: true, branch: true,
+  }).strict()).max(256),
+}).strict();
+export type LocalWorkspaceWorktreesParams = z.infer<typeof LocalWorkspaceWorktreesParamsSchema>;
+export type LocalWorkspaceWorktreesResult = z.infer<typeof LocalWorkspaceWorktreesResultSchema>;
 
 const GitStatusParamsSchema = z.union([GitRequestContextSchema, LocalWorkspaceGitStatusParamsSchema]);
 const HostedGitDiffParamsSchema = GitRequestContextSchema.extend({
@@ -519,9 +567,11 @@ const GitPullRequestParamsSchema = GitRequestContextSchema.extend({
 
 export const AppServerMethodSchema = z.enum([
   "harness/connections/list",
+  "harness/opencode-go/quota",
   "harness/setup",
   "harness/status",
   "harness/models",
+  "harness/generate",
   "harness/selection/read",
   "harness/selection/select",
   "initialize",
@@ -536,7 +586,6 @@ export const AppServerMethodSchema = z.enum([
   "session/delete",
   "session/archived",
   "session/readReceipt",
-  "session/activityReview",
   "session/workspaceContext",
   "session/pullRequests",
   "turn/start",
@@ -565,10 +614,12 @@ export const AppServerMethodSchema = z.enum([
   "checkout/listFiles",
   "checkout/readFile",
   "git/status",
+  "git/comparisonRefs",
   "git/diff",
   "git/stage",
   "git/commit",
   "git/commitTurnArtifact",
+  "git/readTurnArtifactCommit",
   "git/branch",
   "git/push",
   "git/pullRequest",
@@ -583,11 +634,13 @@ export const AppServerMethodSchema = z.enum([
   "repository/tree",
   "repository/contents",
   "workspace/listFiles",
+  "workspace/skills",
   "workspace/fileMentions",
   "media/readImage",
   "workspace/readFile",
   "workspace/current",
   "workspace/localProjects",
+  "workspace/localWorktrees",
   "workspace/forgetLocalProject",
   "workspace/grant",
   "workspace/grants",
@@ -607,6 +660,8 @@ export const AppServerMethodSchema = z.enum([
   "provider/models/refresh",
   "provider/preferences/read",
   "provider/preferences/update",
+  "provider/local-model-visibility/read",
+  "provider/local-model-visibility/set",
   "provider/resolve",
 
   "provider/credentials/list",
@@ -626,9 +681,11 @@ const AppServerRequestShape = {
 
 export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("harness/connections/list"), params: HarnessConnectionsListRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("harness/opencode-go/quota"), params: HarnessOpenCodeGoQuotaRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/setup"), params: HarnessSetupRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/status"), params: HarnessStatusRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/models"), params: HarnessModelsRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("harness/generate"), params: HarnessGenerateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/selection/read"), params: HarnessSelectionReadRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/selection/select"), params: HarnessSelectRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/configuration/read"), params: HostedWorkspaceConfigurationReadRequestSchema }).strict(),
@@ -639,7 +696,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("repository/branches"), params: RepositoryBranchesRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("repository/tree"), params: RepositoryTreeRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("repository/contents"), params: RepositoryContentsRequestSchema }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("session/list"), params: z.object({ includeActivity: z.boolean().optional() }).strict() }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("session/list"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/create"), params: HostedSessionCreateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/rename"), params: HostedSessionRenameRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/pin"), params: HostedSessionParamsSchema }).strict(),
@@ -649,7 +706,6 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("session/delete"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/archived"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/readReceipt"), params: HostedSessionReadReceiptRequestSchema }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("session/activityReview"), params: HostedSessionActivityReviewRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/workspaceContext"), params: HostedSessionWorkspaceContextRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/pullRequests"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/start"), params: LocalTurnStartParamsSchema }).strict(),
@@ -677,11 +733,13 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/diff"), params: ArtifactDiffParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/listFiles"), params: CheckoutListFilesParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/readFile"), params: CheckoutReadParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/comparisonRefs"), params: LocalWorkspaceGitComparisonRefsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/status"), params: GitStatusParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/diff"), params: GitDiffParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/stage"), params: GitStageParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/commit"), params: GitCommitParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/commitTurnArtifact"), params: CommitTurnArtifactRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/readTurnArtifactCommit"), params: ReadTurnArtifactCommitRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/branch"), params: GitBranchParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/push"), params: GitPushParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/pullRequest"), params: GitPullRequestParamsSchema }).strict(),
@@ -690,11 +748,13 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("session/history"), params: ConversationHistoryRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("initialize"), params: z.object({ client: ClientSchema, requestedCapabilities: z.array(z.string().min(1).max(120)).max(100) }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/listFiles"), params: LocalWorkspaceListFilesParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("workspace/skills"), params: LocalSkillsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/fileMentions"), params: LocalWorkspaceFileMentionsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("media/readImage"), params: ChatImageReadParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/readFile"), params: LocalWorkspaceReadFileParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/current"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/localProjects"), params: EmptyParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("workspace/localWorktrees"), params: LocalWorkspaceWorktreesParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/forgetLocalProject"), params: z.object({ workspaceId: WorkspaceIdSchema }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/grant"), params: WorkspaceGrantSourceSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/grants"), params: EmptyParamsSchema }).strict(),
@@ -714,6 +774,8 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("provider/models/refresh"), params: z.object({ providerId: BYOKProviderSlugSchema, runId: RunIdSchema.optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/preferences/read"), params: z.object({ runId: RunIdSchema.optional(), localScope: LocalProviderPreferenceScopeSchema.optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/preferences/update"), params: z.object({ runId: RunIdSchema.optional(), localScope: LocalProviderPreferenceScopeSchema.optional(), request: BYOKPreferencesUpdateRequestSchema }).strict() }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("provider/local-model-visibility/read"), params: LocalModelVisibilityScopeParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("provider/local-model-visibility/set"), params: LocalModelVisibilitySetParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/resolve"), params: z.object({ runId: RunIdSchema.optional(), request: BYOKResolveRequestSchema.strict() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/credentials/list"), params: z.object({ runId: RunIdSchema.optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("provider/credentials/connect"), params: z.object({ runId: RunIdSchema.optional(), request: BYOKCredentialConnectRequestSchema }).strict() }).strict(),
@@ -729,9 +791,11 @@ export type AppServerMethod = z.infer<typeof AppServerMethodSchema>;
 
 export const AppServerResultSchemas = {
   "harness/connections/list": HarnessConnectionsListResponseSchema,
+  "harness/opencode-go/quota": HarnessOpenCodeGoQuotaResponseSchema,
   "harness/setup": HarnessSetupResponseSchema,
   "harness/status": HarnessStatusResponseSchema,
   "harness/models": HarnessModelsResponseSchema,
+  "harness/generate": HarnessGenerateResponseSchema,
   "harness/selection/read": HarnessSelectionResponseSchema,
   "harness/selection/select": HarnessSelectionResponseSchema,
   "workspace/configuration/read": HostedWorkspaceConfigurationSchema,
@@ -752,7 +816,6 @@ export const AppServerResultSchemas = {
   "session/delete": z.object({ deleted: z.literal(true) }).strict(),
   "session/archived": HostedArchivedSessionsResponseSchema,
   "session/readReceipt": HostedSessionReadReceiptSchema,
-  "session/activityReview": HostedSessionActivityReviewResponseSchema,
   "session/workspaceContext": HostedSessionWorkspaceContextSchema,
   "session/pullRequests": HostedSessionPullRequestsResponseSchema,
   "turn/start": z.object({ admission: TurnAdmissionSchema }).strict(),
@@ -781,10 +844,12 @@ export const AppServerResultSchemas = {
   "checkout/listFiles": CheckoutListFilesResultSchema,
   "checkout/readFile": CheckoutReadFileResultSchema,
   "git/status": GitStatusResponseSchema,
+  "git/comparisonRefs": LocalWorkspaceGitComparisonRefsResultSchema,
   "git/diff": GitDiffResponseSchema,
   "git/stage": GitMutationSuccessSchema,
   "git/commit": GitMutationSuccessSchema,
   "git/commitTurnArtifact": CommitTurnArtifactResponseSchema,
+  "git/readTurnArtifactCommit": ReadTurnArtifactCommitResponseSchema,
   "git/branch": GitBranchResultSchema,
   "git/push": GitPushResultSchema,
   "git/pullRequest": GitPullRequestResultSchema,
@@ -793,11 +858,13 @@ export const AppServerResultSchemas = {
   "session/history": ConversationHistoryResponseSchema,
   initialize: AppServerInitializeResponseSchema,
   "workspace/listFiles": LocalWorkspaceListFilesResultSchema,
+  "workspace/skills": LocalSkillsResultSchema,
   "workspace/fileMentions": LocalWorkspaceFileMentionsResultSchema,
   "media/readImage": ChatImageReadResultSchema,
   "workspace/readFile": LocalWorkspaceReadFileResultSchema,
   "workspace/current": LocalWorkspaceGrantResponseSchema,
   "workspace/localProjects": LocalWorkspaceProjectsResponseSchema,
+  "workspace/localWorktrees": LocalWorkspaceWorktreesResultSchema,
   "workspace/forgetLocalProject": z.object({ forgotten: z.literal(true) }).strict(),
   "workspace/grant": LocalWorkspaceGrantResponseSchema,
   "workspace/grants": z.object({ grants: z.array(LocalWorkspaceGrantSchema) }).strict(),
@@ -817,6 +884,8 @@ export const AppServerResultSchemas = {
   "provider/models/refresh": BYOKDiscoveredProviderModelsRefreshResponseSchema,
   "provider/preferences/read": BYOKPreferenceSchema,
   "provider/preferences/update": BYOKPreferenceSchema,
+  "provider/local-model-visibility/read": LocalModelVisibilitySchema,
+  "provider/local-model-visibility/set": LocalModelVisibilitySchema,
   "provider/resolve": BYOKResolutionSchema,
 
   "provider/credentials/list": BYOKCredentialSchema.array(),
@@ -832,9 +901,11 @@ export const AppServerResultSchemas = {
 
 export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("harness/connections/list", AppServerResultSchemas["harness/connections/list"]),
+  success("harness/opencode-go/quota", AppServerResultSchemas["harness/opencode-go/quota"]),
   success("harness/setup", AppServerResultSchemas["harness/setup"]),
   success("harness/status", AppServerResultSchemas["harness/status"]),
   success("harness/models", AppServerResultSchemas["harness/models"]),
+  success("harness/generate", AppServerResultSchemas["harness/generate"]),
   success("harness/selection/read", AppServerResultSchemas["harness/selection/read"]),
   success("harness/selection/select", AppServerResultSchemas["harness/selection/select"]),
   success("workspace/configuration/read", AppServerResultSchemas["workspace/configuration/read"]),
@@ -855,7 +926,6 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("session/delete", AppServerResultSchemas["session/delete"]),
   success("session/archived", AppServerResultSchemas["session/archived"]),
   success("session/readReceipt", AppServerResultSchemas["session/readReceipt"]),
-  success("session/activityReview", AppServerResultSchemas["session/activityReview"]),
   success("session/workspaceContext", AppServerResultSchemas["session/workspaceContext"]),
   success("session/pullRequests", AppServerResultSchemas["session/pullRequests"]),
   success("turn/start", AppServerResultSchemas["turn/start"]),
@@ -884,10 +954,12 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("checkout/listFiles", AppServerResultSchemas["checkout/listFiles"]),
   success("checkout/readFile", AppServerResultSchemas["checkout/readFile"]),
   success("git/status", AppServerResultSchemas["git/status"]),
+  success("git/comparisonRefs", AppServerResultSchemas["git/comparisonRefs"]),
   success("git/diff", AppServerResultSchemas["git/diff"]),
   success("git/stage", AppServerResultSchemas["git/stage"]),
   success("git/commit", AppServerResultSchemas["git/commit"]),
   success("git/commitTurnArtifact", AppServerResultSchemas["git/commitTurnArtifact"]),
+  success("git/readTurnArtifactCommit", AppServerResultSchemas["git/readTurnArtifactCommit"]),
   success("git/branch", AppServerResultSchemas["git/branch"]),
   success("git/push", AppServerResultSchemas["git/push"]),
   success("git/pullRequest", AppServerResultSchemas["git/pullRequest"]),
@@ -896,11 +968,13 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("session/history", AppServerResultSchemas["session/history"]),
   success("initialize", AppServerResultSchemas.initialize),
   success("workspace/listFiles", AppServerResultSchemas["workspace/listFiles"]),
+  success("workspace/skills", AppServerResultSchemas["workspace/skills"]),
   success("workspace/fileMentions", AppServerResultSchemas["workspace/fileMentions"]),
   success("media/readImage", AppServerResultSchemas["media/readImage"]),
   success("workspace/readFile", AppServerResultSchemas["workspace/readFile"]),
   success("workspace/current", AppServerResultSchemas["workspace/current"]),
   success("workspace/localProjects", AppServerResultSchemas["workspace/localProjects"]),
+  success("workspace/localWorktrees", AppServerResultSchemas["workspace/localWorktrees"]),
   success("workspace/forgetLocalProject", AppServerResultSchemas["workspace/forgetLocalProject"]),
   success("workspace/grant", AppServerResultSchemas["workspace/grant"]),
   success("workspace/grants", AppServerResultSchemas["workspace/grants"]),
@@ -920,6 +994,8 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("provider/models/refresh", AppServerResultSchemas["provider/models/refresh"]),
   success("provider/preferences/read", AppServerResultSchemas["provider/preferences/read"]),
   success("provider/preferences/update", AppServerResultSchemas["provider/preferences/update"]),
+  success("provider/local-model-visibility/read", AppServerResultSchemas["provider/local-model-visibility/read"]),
+  success("provider/local-model-visibility/set", AppServerResultSchemas["provider/local-model-visibility/set"]),
   success("provider/resolve", AppServerResultSchemas["provider/resolve"]),
 
   success("provider/credentials/list", AppServerResultSchemas["provider/credentials/list"]),

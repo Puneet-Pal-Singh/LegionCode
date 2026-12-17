@@ -1,5 +1,13 @@
+@import "./workspace/tools.css";
+@import "./account/sign-in.css";
+@import "./account/account.css";
+@import "./settings/appearance.css";
+@import "./settings/settings.css";
+@import "./settings/connections.css";
+@import "./workspace/repository-picker.css";
+
 :root {
-  font-size: 13px;
+  font-size: var(--lc-interface-size, 13px);
   color-scheme: dark;
   color: #fafafa;
   background: #000000;
@@ -7,11 +15,13 @@
     ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
   --lc-color-background: #000000;
+  --lc-composer-rgb: 14 14 15;
   --lc-color-surface: #0c0c0e;
   --lc-color-surface-elevated: #171717;
   --lc-color-border: #1a1a1a;
   --lc-color-border-subtle: #262626;
   --lc-color-accent: #10b981;
+  --lc-color-focus: #e4e4e7;
   --lc-color-text-primary: #ffffff;
   --lc-color-text-secondary: #a1a1aa;
   --lc-color-text-tertiary: #71717a;
@@ -38,7 +48,7 @@ body {
   min-height: 0;
   overflow: hidden;
   font-family: var(--lc-font-sans);
-  font-size: 13px;
+  font-size: 1rem;
 }
 
 .lc-client-shell {
@@ -134,15 +144,6 @@ body {
   font-weight: 500;
 }
 
-.lc-client-spinner {
-  width: 20px;
-  height: 20px;
-  border: 2px solid #3f3f46;
-  border-top-color: #e4e4e7;
-  border-radius: 999px;
-  animation: lc-client-spin 0.8s linear infinite;
-}
-
 .lc-client-error {
   flex-direction: column;
   gap: 12px;
@@ -178,11 +179,15 @@ body {
 }
 
 .lc-client-error button:focus-visible {
-  outline: 2px solid var(--lc-color-accent);
+  outline: 2px solid var(--lc-color-focus);
   outline-offset: 3px;
 }
 
+button:focus-visible { outline-color: var(--lc-color-focus); }
+
 .lc-workspace-frame {
+  --lc-color-surface: var(--lc-color-background);
+  --lc-workspace-panel-background: var(--lc-color-background);
   display: flex;
   width: 100%;
   height: 100%;
@@ -234,8 +239,19 @@ body {
 .lc-workspace-topbar-title { max-width: 52vw; overflow: hidden; margin: 0; color: var(--lc-color-text-primary); font-size: 0.875rem; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .lc-workspace-topbar-spacer { flex: 1; }
 .lc-workspace-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.lc-workspace-summary-layout, .lc-summary-card {
+  --lc-summary-card-width: 27.5rem;
+}
+.lc-summary-card {
+  width: min(var(--lc-summary-card-width), calc(100vw - 1rem));
+  padding: 1rem 1.75rem;
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 1.5rem;
+  background: color-mix(in srgb, var(--lc-color-surface-elevated) 94%, white);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  color: var(--lc-color-text-primary);
+}
 .lc-workspace-summary-layout {
-  --lc-summary-card-width: 21.25rem;
   --lc-summary-chat-min-width: 40rem;
   --lc-summary-card-clearance: 2rem;
   --lc-summary-edge-gap: 0.75rem;
@@ -250,7 +266,9 @@ body {
 .lc-workspace-summary-conversation { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .lc-workspace-summary-rail { width: calc(var(--lc-summary-card-width) + var(--lc-summary-card-clearance) + var(--lc-summary-edge-gap)); flex: 0 0 auto; max-height: 100%; align-self: flex-start; overflow-y: auto; padding: var(--lc-summary-edge-gap) var(--lc-summary-edge-gap) var(--lc-summary-edge-gap) var(--lc-summary-card-clearance); }
 .lc-workspace-body { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.lc-workspace-right-panel > aside { background-color: var(--lc-color-surface); }
 .lc-workspace-right-panel { display: flex; width: var(--lc-workspace-panel-width, 320px); flex: 0 0 auto; min-width: 0; min-height: 0; overflow: hidden; border-left: 1px solid var(--lc-color-border); background: var(--lc-color-surface); }
+.lc-workspace-right-panel[hidden] { display: none; }
 .lc-workspace-right-panel > * { width: 100%; min-width: 0; }
 .lc-workspace-right-panel > aside { border-left: 0; }
 @media (max-width: 767px) {
@@ -285,10 +303,10 @@ body {
 .lc-thread-sidebar-new span { display: inline-block; width: 2rem; text-align: center; }
 .lc-thread-sidebar-search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .lc-thread-sidebar-search { width: 100%; min-height: 2.25rem; border: 1px solid var(--lc-color-border-subtle); border-radius: 0.5rem; background: var(--lc-color-background); color: var(--lc-color-text-primary); font: inherit; padding: 0 0.65rem; }
-.lc-thread-sidebar-search:focus-visible { outline: 2px solid var(--lc-color-accent); outline-offset: 1px; }
+.lc-thread-sidebar-search:focus-visible { outline: 2px solid var(--lc-color-focus); outline-offset: 1px; }
 .lc-thread-sidebar-filter-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .lc-thread-sidebar-filter { min-height: 2rem; border: 1px solid var(--lc-color-border-subtle); border-radius: 0.45rem; background: var(--lc-color-background); color: var(--lc-color-text-secondary); font: inherit; padding: 0 0.5rem; }
-.lc-thread-sidebar-filter:focus-visible { outline: 2px solid var(--lc-color-accent); outline-offset: 1px; }
+.lc-thread-sidebar-filter:focus-visible { outline: 2px solid var(--lc-color-focus); outline-offset: 1px; }
 .lc-thread-sidebar-list { flex: 1; overflow: auto; padding: 0.5rem 0.75rem; }
 .lc-thread-sidebar-list ul { display: grid; gap: 0.15rem; margin: 0; padding: 0; list-style: none; }
 .lc-thread-sidebar-group { margin: 0 0 0.65rem; }
@@ -329,17 +347,6 @@ body {
   .lc-workspace-sidebar { position: static; max-width: none; flex: 0 0 auto; }
   .lc-workspace-sidebar-open { display: flex; }
   .lc-workspace-sidebar-backdrop { display: none; }
-}
-
-@keyframes lc-client-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .lc-client-spinner {
-    animation: none;
-  }
 }
 
 @layer utilities {
@@ -415,9 +422,9 @@ body {
   }
 
   .composer-surface {
-    background: #111113;
-    border-width: 0;
-    border-color: transparent;
+    background: rgb(var(--lc-composer-rgb));
+    border: 1px solid rgb(255 255 255 / 7%);
+    padding: 0.85rem 0.9rem 0.7rem;
     border-radius: 1rem;
     box-shadow:
       0 1px 0 rgb(255 255 255 / 0.025) inset,
@@ -425,22 +432,160 @@ body {
   }
 
   .composer-surface-focused {
+    border-color: rgb(255 255 255 / 15%);
     box-shadow:
       0 1px 0 rgb(255 255 255 / 0.04) inset,
       0 18px 50px rgb(0 0 0 / 0.24);
   }
 }
 
-/* Reflow by the actual conversation width, including zoom and surrounding rails. */
-.lc-composer-toolbar { container: lc-composer-toolbar / inline-size; }
-.lc-composer-hero { container: lc-composer-hero / inline-size; }
-@container lc-composer-toolbar (max-width: 24rem) {
-  .lc-composer-toolbar-controls { flex-basis: 100%; }
-  .lc-composer-toolbar-models { flex-wrap: wrap; }
-  .lc-composer-toolbar-actions { margin-inline-start: auto; }
-  .lc-composer-model-trigger { height: auto; min-height: 2rem; padding-block: 0.25rem; }
-  .lc-composer-model-label { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+/* The dock shares the composer's gutters and sits behind its top edge. */
+.lc-queue {
+  container: lc-queue / inline-size;
+  padding-inline: 1rem;
+  margin-bottom: -0.75rem;
 }
-@container lc-composer-hero (max-width: 24rem) {
-  .lc-composer-hero-heading { font-size: 1.5rem; line-height: 1.3; overflow-wrap: anywhere; }
+.lc-queue-strip {
+  margin-inline: 1rem;
+  padding: 0 0.5rem 0.75rem;
+  border: 1px solid var(--lc-color-border-subtle);
+  border-bottom: 0;
+  border-radius: 1rem 1rem 0 0;
+  background: var(--lc-color-surface-elevated);
+  color: var(--lc-color-text-primary);
+}
+.lc-queue-strip li + li {
+  border-top: 1px solid var(--lc-color-border-subtle);
+}
+.lc-queue-action {
+  color: var(--lc-color-text-secondary);
+  transition: background-color 120ms, color 120ms;
+}
+.lc-queue-action:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--lc-color-text-primary) 7%, transparent);
+  color: var(--lc-color-text-primary);
+}
+.lc-queue-action:focus-visible { outline: 1px solid var(--lc-color-focus); }
+.lc-queue-action:disabled { opacity: 0.5; }
+.lc-queue-action:enabled { cursor: pointer; }
+.lc-queue-strip .lc-queue-steer:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--lc-color-accent) 12%, transparent);
+}
+.lc-queue-steer:is(:hover, :focus-visible) svg { color: var(--lc-color-accent); }
+@container lc-queue (width < 390px) {
+  .lc-queue-strip { margin-inline: 0.25rem; padding-inline: 0.25rem; }
+  .lc-queue-strip li { gap: 0.25rem; }
+  .lc-queue-strip li > span:first-child { display: none; }
+}
+@container lc-queue (width < 300px) {
+  .lc-queue-steer span { display: none; }
+  .lc-queue-steer { padding-inline: 0.5rem; }
+}
+
+/* Reflow by the actual conversation width, including zoom and surrounding rails. */
+.composer-surface textarea {
+  display: block;
+  padding: 0.15rem 0.2rem;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+.composer-surface textarea::placeholder { color: var(--lc-color-text-secondary); }
+.lc-composer-welcome-surface { padding: 14px 14px 9px; }
+.lc-composer-welcome-surface textarea { min-height: 3.5rem; font-size: 15px; }
+.lc-composer-toolbar { container: lc-composer-toolbar / inline-size; margin-top: 6px; }
+.lc-composer-toolbar button { font-size: 1rem; }
+.lc-composer-toolbar button:focus-visible { outline: 1px solid var(--lc-color-focus); outline-offset: -2px; }
+.lc-composer-workspace-row { margin-top: 5px; }
+.lc-composer-hero {
+  container: lc-composer-hero / inline-size;
+  max-width: 736px;
+  align-items: safe center;
+  padding-block: 2rem clamp(2rem, 10dvh, 6rem);
+}
+.lc-composer-hero-heading {
+  margin-bottom: 16px;
+  color: #efeff0;
+  font-size: clamp(24px, 5cqi, 30px);
+  font-weight: 400;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.lc-composer-hero-heading button {
+  color: #e5e5e7;
+  font-weight: inherit;
+  text-decoration: none;
+}
+.lc-composer-hero-heading button:is(:hover, [aria-expanded="true"]) {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+.lc-composer-permission-menu { padding: 4px; }
+.lc-composer-permission-menu [role="menuitemradio"] { min-height: 0; padding: 7px 8px; }
+@container lc-composer-toolbar (min-width: 22rem) {
+  .lc-composer-toolbar-actions { flex: 1 1 0; flex-wrap: nowrap; }
+  .lc-composer-toolbar-models { flex: 0 1 auto; flex-wrap: nowrap; }
+}
+@container lc-composer-toolbar (max-width: 28rem) {
+  .lc-composer-permission-label { display: none; }
+  .lc-composer-toolbar-models { column-gap: 0.125rem; }
+}
+@container lc-composer-toolbar (max-width: 22rem) {
+  .lc-composer-toolbar-controls { flex-basis: 100%; }
+  .lc-composer-toolbar-actions { margin-inline-start: auto; }
+}
+
+.lc-model-picker :is(button, summary):focus-visible,
+button.lc-composer-model-trigger:focus-visible {
+  outline: 1px solid var(--lc-color-focus);
+  outline-offset: -2px;
+}
+
+.lc-composer-suggestions {
+  position: fixed;
+  z-index: 50;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  height: fit-content;
+  padding: 6px;
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-radius: 15px 15px 0 0;
+  background: linear-gradient(#151515f7, #0e0e0ff7);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 -8px 32px rgb(0 0 0 / 18%);
+  scrollbar-width: thin;
+  scrollbar-color: #333 transparent;
+  container-type: inline-size;
+}
+.lc-composer-suggestions[data-below="true"] { border-radius: 0 0 15px 15px; }
+.lc-composer-suggestions [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 29px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: #efeff0;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+}
+.lc-composer-suggestions [aria-selected="true"] { background: rgb(255 255 255 / 6%); }
+.lc-composer-suggestions [role="option"]:hover { background: rgb(255 255 255 / 8%); }
+.lc-composer-suggestion-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 1px 5px;
+  font-size: 12px;
+  line-height: 1.45;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 4%);
+}
+@container (max-width: 380px) {
+  .lc-composer-suggestion-badge span { display: none; }
 }

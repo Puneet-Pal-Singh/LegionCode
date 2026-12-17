@@ -9,6 +9,8 @@ export function ReviewPanelLayout({
   isChangesOpen = false,
   isFilesOpen = false,
   showChangesRail = true,
+  changesRailPlacement = "left",
+  changesRailClassName,
   canonicalTurn = false,
   toolbar,
   changesList,
@@ -21,6 +23,8 @@ export function ReviewPanelLayout({
   isChangesOpen?: boolean;
   isFilesOpen?: boolean;
   showChangesRail?: boolean;
+  changesRailPlacement?: "left" | "right";
+  changesRailClassName?: string;
   canonicalTurn?: boolean;
   toolbar?: ReactNode;
   changesList?: ReactNode;
@@ -31,6 +35,15 @@ export function ReviewPanelLayout({
   const showChangesList =
     showChangesRail &&
     (!showStackedReview || (mode === "modal" && isChangesOpen));
+  const changesRail = showChangesList && (mode === "modal" ? (
+    <ResizableWorkspaceRail placement={changesRailPlacement} className={changesRailClassName}>
+      {changesList}
+    </ResizableWorkspaceRail>
+  ) : (
+    <div className="ui-surface-section flex max-h-56 w-full shrink-0 flex-col overflow-y-auto scrollbar-hide">
+      {changesList}
+    </div>
+  ));
   return (
     <div
       data-testid={canonicalTurn ? "canonical-turn-review-sidebar" : undefined}
@@ -58,18 +71,9 @@ export function ReviewPanelLayout({
             {filesRail}
           </ResizableWorkspaceRail>
         ) : null}
-        {showChangesList ? (
-          mode === "modal" ? (
-            <ResizableWorkspaceRail placement="left">
-              {changesList}
-            </ResizableWorkspaceRail>
-          ) : (
-            <div className="ui-surface-section flex max-h-56 w-full shrink-0 flex-col overflow-y-auto scrollbar-hide">
-              {changesList}
-            </div>
-          )
-        ) : null}
+        {changesRailPlacement === "left" ? changesRail : null}
         {children}
+        {changesRailPlacement === "right" ? changesRail : null}
       </div>
     </div>
   );

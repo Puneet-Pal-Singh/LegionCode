@@ -17,8 +17,10 @@ export function desktopWorkspaceAvailability(
     configuration?.modes.includes("plan"));
   return {
     folderPlan,
+    threadInputs: hasGit && supports("thread-input-v1"),
     files: Boolean(ready && workspace.capabilities.includes("filesystem") && supports("workspace-files-v1")),
     gitReads: hasGit && supports("workspace-git-reads-v1"),
+    worktrees: hasGit && supports("workspace-local-worktrees-v1"),
     review: hasGit && supports("artifact-review-v1"),
     commit: hasGit && supports("artifact-commit-v1"),
     execution: folderPlan || (hasGit && supports("turn-execution-v1"))
