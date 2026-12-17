@@ -149,7 +149,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const projectName = session
     ? sessions.workspaceContext?.repository?.name ?? session.repository?.split("/").at(-1) ?? (session.workspaceId ? "Cloud project" : "No project")
     : sessions.workspaceSelection?.workspaceName.split("/").at(-1);
-  const provider = useDesktopHostedProviderSettings({ client: workspaceClient, workspaceLabel: session ? session.repository ?? projectName : sessions.workspaceSelection?.workspaceName,
+  const provider = useDesktopHostedProviderSettings({ client: workspaceClient,
     binding: binding && workspaceId ? { ...binding, workspaceId,
       ...(runId ? { runId } : {}), ...(session ? { sessionId: session.id } : {}) } : null,
     enabled: Boolean(binding && workspaceId), viewActive: active, initialSelection });

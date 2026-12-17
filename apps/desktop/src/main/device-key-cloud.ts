@@ -49,7 +49,7 @@ export async function useDeviceKeyInCloud(
   await verifyDestination();
   const choice = await dialog.showMessageBox(parent, {
     type: "question", message: `Use your ${provider.displayName} key in Cloud?`,
-    detail: `LegionCode will store an encrypted copy in Cloud for the project ${target.repository.fullName} (${scope.target}). The original stays on this device. Provider usage may incur charges.\n\nAccount ${scope.accountId}\nWorkspace ${workspaceId}`,
+    detail: `An encrypted copy will be saved for ${target.repository.fullName}.`,
     buttons: ["Cancel", "Use in Cloud"], defaultId: 0, cancelId: 0, noLink: true,
   });
   if (choice.response !== 1) return null;

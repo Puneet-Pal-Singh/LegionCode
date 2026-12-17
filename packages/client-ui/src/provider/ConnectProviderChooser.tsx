@@ -504,15 +504,7 @@ export function ConnectProviderChooser({
                 disabled={isConnecting}
                 className="mt-0.5 size-4 shrink-0 accent-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
               />
-              <span>
-                <span className="block font-medium text-neutral-100">
-                  I agree to store this key for cloud runs
-                </span>
-                <span className="mt-1 block text-neutral-400">
-                  Legion stores the key encrypted and uses it to call {selectedProvider.displayName} during cloud runs.
-                  Usage is billed by your provider. Disconnect here to remove the cloud connection.
-                </span>
-              </span>
+              <span>Save this key for Cloud runs in this project.</span>
             </label>
           )}
           {credentialStorage === "device" && (

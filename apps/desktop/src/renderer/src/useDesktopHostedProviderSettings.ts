@@ -91,12 +91,11 @@ function verifyOwner(scope: Scope, value: { userId: string; workspaceId: string 
 }
 
 /** A scope-tagged presentation projection over hosted provider SDK commands. */
-export function useDesktopHostedProviderSettings({ client, binding, enabled = true, viewActive, workspaceLabel, initialSelection }: {
+export function useDesktopHostedProviderSettings({ client, binding, enabled = true, viewActive, initialSelection }: {
   client: AppServerClient | null;
   binding: DesktopHostedProviderBinding | null;
   enabled?: boolean;
   viewActive: boolean;
-  workspaceLabel?: string;
   /** Exact prior selection supplied by the host's same-account welcome/session handoff. */
   initialSelection?: Pick<BYOKResolution, "providerId" | "credentialId" | "modelId"> | null;
 }) {
@@ -422,7 +421,6 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     status: scope ? snapshot.status : "idle", error: snapshot.error,
     credentialStorage: "cloud",
     deviceKeys: scope && viewActive && snapshot.status === "ready" ? {
-      workspaceLabel: workspaceLabel?.trim() || scope.binding.workspaceId,
       providers: deviceProvidersForCloud(snapshot),
       pendingProviderId: snapshot.copyingProviderId,
       error: snapshot.copyError ?? snapshot.device?.error,

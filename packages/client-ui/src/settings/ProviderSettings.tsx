@@ -141,9 +141,7 @@ export function ProviderSettings({ provider, isVisible, onChooseProject, onAgent
     {deviceKeys && device.length > 0 && <PreferenceGroupView title="Saved on this device">
       {device.map(({ providerId, displayName }) => <div className="lc-catalog-row" key={providerId}>
         <ProviderIcon providerId={providerId} />
-        <div className="lc-connection-label"><strong>{displayName}</strong>
-          <small>Save this key for Cloud runs in this project.</small>
-        </div>
+        <strong className="lc-connection-label">{displayName}</strong>
         <button type="button" className="lc-key-action" disabled={pending} aria-label={"Enter another " + displayName + " key"}
           onClick={() => { reset(); onSelect(providerId); }}>Enter another key</button>
         <button type="button" className="lc-key-action" aria-haspopup="dialog" disabled={pending}

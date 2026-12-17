@@ -32,7 +32,6 @@ export interface ProviderSettingsPort {
   /** Device-only keys offered for explicit copying, never usable Cloud credentials. */
   deviceKeys?: {
     providers: ReadonlyArray<Pick<ProviderRegistryEntry, "providerId" | "displayName">>;
-    workspaceLabel: string;
     pendingProviderId?: string;
     error?: string;
     requestCopy(providerId: string): void;
