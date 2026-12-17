@@ -663,6 +663,7 @@ export class RuntimeKernel {
     Omit<StartTurnResult, "workspace"> & { finalItemId: ProviderStepItemId }
   > {
     const toolResults: ToolResult[] = [];
+    let previewNumber = 0;
     for (
       let toolCallCount = 0;
       toolCallCount <= this.maxToolCalls;
@@ -681,7 +682,16 @@ export class RuntimeKernel {
           );
       this.activeContexts.set(turn.id, effectiveContext);
       await this.maybeAutomaticallyCompact(prepared, effectiveContext);
+      let previewId: ProviderStepItemId | undefined;
       const providerInput = {
+        onVisibleDelta: (delta: string) => {
+          previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);
+          return prepared.lifecycle.appendPreview(previewId, delta, prepared.executionSignal);
+        },
+        discardPreview: async () => {
+          await prepared.lifecycle.discardPreview();
+          previewId = undefined;
+        },
         run,
         runAttemptId,
         turn,
@@ -756,6 +766,7 @@ export class RuntimeKernel {
           () => this.requireNativePorts().provider.hasPendingThreadInputs?.() ?? false,
         );
         if (!reserved) {
+          await prepared.lifecycle.discardPreview();
           const flushed = await this.requireNativePorts().provider.flushThreadInputs?.();
           if (flushed) {
             toolCallCount -= 1;
@@ -795,6 +806,7 @@ export class RuntimeKernel {
           `Turn ${turn.id} exceeded ${this.maxToolCalls} tool calls`,
         );
       }
+      if (!step.commentary) await prepared.lifecycle.discardPreview();
       if (step.commentary) {
         const lifecycle = this.lifecycles.get(turn.id);
         if (!lifecycle) {
