@@ -11,7 +11,8 @@ import {
   type HostedNativeDraft,
 } from "@legioncode/client-ui";
 import { collectLifecycleTurnDiffFiles, projectApprovalPresentation, type AppServerClient } from "@legioncode/sdk";
-import type { GetTurnDiffResponse, HostedSession } from "@repo/platform-protocol";
+import type { HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget } from "@legioncode/app-server/protocol";
+import type { GetTurnDiffResponse, HostedSession, TurnDiffPayload } from "@repo/platform-protocol";
 import type { ApprovalDecisionKind, FileStatus } from "@repo/shared-types";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useDesktopHostedInputQueue, type DesktopHostedInputQueueControls, type DesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
@@ -23,6 +24,11 @@ export interface DesktopHostedReviewTurn {
   readonly files: FileStatus[];
   readonly error: string | null;
   readonly readDiff: () => Promise<GetTurnDiffResponse>;
+  readonly savedCommit?: {
+    target(diff: TurnDiffPayload): Promise<HostedSavedCommitTarget>;
+    commit(input: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    lookup(input: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+  };
 }
 export interface DesktopHostedComposerContext extends DesktopHostedInputQueueControls {
   readonly layout: "hero" | "docked";
@@ -79,18 +85,50 @@ export function DesktopHostedConversation({
   const approvalVisible = Boolean(active && mutationsAllowed && controller.historyReady && !controller.loading && approval);
   const approvalKey = approval && controller.scope
     ? JSON.stringify([scopeKey, controller.scope.turnId, controller.scope.runAttemptId, approval.approvalId]) : null;
-  const current = useRef({ active, scopeKey, approvalKey, controller });
-  current.current = { active, scopeKey, approvalKey, controller };
-  const buildReview = useCallback((turnId: string, files: FileStatus[], error: string | null): DesktopHostedReviewTurn => ({
-    turnId,
-    files,
-    error,
-    readDiff: async () => {
+  const current = useRef({ active, scopeKey, approvalKey, controller, client });
+  current.current = { active, scopeKey, approvalKey, controller, client };
+  const buildReview = useCallback((turnId: string, files: FileStatus[], error: string | null): DesktopHostedReviewTurn => {
+    function assertCurrent() {
       const view = current.current;
-      if (!view.active || view.scopeKey !== scopeKey) throw new Error("The cloud task changed before its saved review could load.");
-      return view.controller.readTurnDiff(turnId);
-    },
-  }), [scopeKey]);
+      if (!view.active || view.scopeKey !== scopeKey || view.client !== client)
+        throw new DOMException("The cloud review changed.", "AbortError");
+      return view.controller;
+    }
+    const { getHostedSavedCommitTarget, commitHostedSavedArtifact, lookupHostedSavedCommit } = client;
+    const savedCommit: DesktopHostedReviewTurn["savedCommit"] = getHostedSavedCommitTarget &&
+      commitHostedSavedArtifact && lookupHostedSavedCommit ? {
+        async target(diff) {
+          assertCurrent();
+          if (diff.turnId !== turnId) return { state: "unavailable" };
+          const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(diff)));
+          const artifactSha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+          assertCurrent();
+          const result = await getHostedSavedCommitTarget.call(client, { sessionId: session.id, turnId: diff.turnId, artifactSha256 });
+          assertCurrent();
+          return result.state === "available" && (result.sessionId !== session.id ||
+            result.turnId !== turnId || result.artifactSha256 !== artifactSha256) ? { state: "unavailable" } : result;
+        },
+        async commit(input) {
+          if (!assertCurrent().isMutationAllowed() || input.sessionId !== session.id || input.turnId !== turnId)
+            throw new Error("The cloud review cannot commit now.");
+          const result = await commitHostedSavedArtifact.call(client, input);
+          assertCurrent();
+          return result;
+        },
+        async lookup(input) {
+          assertCurrent();
+          if (input.sessionId !== session.id || input.turnId !== turnId) return { state: "unavailable" };
+          const result = await lookupHostedSavedCommit.call(client, input);
+          assertCurrent();
+          return result;
+        },
+      } : undefined;
+    return {
+      turnId, files, error,
+      readDiff: () => assertCurrent().readTurnDiff(turnId),
+      ...(savedCommit ? { savedCommit } : {}),
+    };
+  }, [client, scopeKey, session.id]);
   const { conversationTurns, projections, historyReady } = controller;
   const committedArtifactLoader = useRef<((key: string, signal?: AbortSignal) => Promise<string>) | undefined>(undefined);
   const loadArtifactContent = useMemo(() => {
