@@ -45,6 +45,8 @@ const MIN_POPOVER_WIDTH_PX = 248;
 const MODEL_DETAILS_GAP_PX = 8;
 const MODEL_DETAILS_WIDTH_PX = 256;
 const ESTIMATED_MODEL_DETAILS_HEIGHT_PX = 184;
+const COMPACT_MODEL_DETAILS_WIDTH_PX = 192;
+const COMPACT_MODEL_DETAILS_HEIGHT_PX = 126;
 
 /**
  * Props for ModelPickerPopover
@@ -74,6 +76,7 @@ export interface ModelPickerPopoverProps {
   isLoading?: boolean;
   disabled?: boolean;
   isHydratingVisibleModels?: boolean;
+  compact?: boolean;
 }
 
 /**
@@ -105,14 +108,16 @@ interface HoveredModelDetails {
 
 function resolveModelDetailsSide(
   popoverRect: DOMRect,
+  detailsWidth: number,
+  detailsHeight: number,
 ): "left" | "right" | null {
   const viewport = getVisibleViewportBounds();
   const earliestTop = Math.max(viewport.top + VIEWPORT_PADDING_PX, popoverRect.top);
-  if (viewport.bottom - VIEWPORT_PADDING_PX - earliestTop < ESTIMATED_MODEL_DETAILS_HEIGHT_PX)
+  if (viewport.bottom - VIEWPORT_PADDING_PX - earliestTop < detailsHeight)
     return null;
   const spaceRight = viewport.right - popoverRect.right - VIEWPORT_PADDING_PX;
   const spaceLeft = popoverRect.left - viewport.left - VIEWPORT_PADDING_PX;
-  const requiredWidth = MODEL_DETAILS_WIDTH_PX + MODEL_DETAILS_GAP_PX;
+  const requiredWidth = detailsWidth + MODEL_DETAILS_GAP_PX;
 
   if (spaceRight >= requiredWidth) return "right";
   if (spaceLeft >= requiredWidth) return "left";
@@ -122,11 +127,12 @@ function resolveModelDetailsSide(
 function resolveModelDetailsTop(
   rowRect: DOMRect,
   popoverRect: DOMRect,
+  detailsHeight: number,
 ): number {
   const viewport = getVisibleViewportBounds();
   const maxViewportTop = Math.max(
     viewport.top + VIEWPORT_PADDING_PX,
-    viewport.bottom - ESTIMATED_MODEL_DETAILS_HEIGHT_PX - VIEWPORT_PADDING_PX,
+    viewport.bottom - detailsHeight - VIEWPORT_PADDING_PX,
   );
   const viewportTop = Math.min(
     Math.max(viewport.top + VIEWPORT_PADDING_PX, rowRect.top),
@@ -290,7 +296,12 @@ export function ModelPickerPopover({
   isLoading = false,
   disabled = false,
   isHydratingVisibleModels = false,
+  compact = false,
 }: ModelPickerPopoverProps): React.ReactElement {
+  const detailsWidth = compact ? COMPACT_MODEL_DETAILS_WIDTH_PX : MODEL_DETAILS_WIDTH_PX;
+  const detailsHeight = compact ? COMPACT_MODEL_DETAILS_HEIGHT_PX : ESTIMATED_MODEL_DETAILS_HEIGHT_PX;
+  const popoverMaxHeight = compact ? "288px" : "24rem";
+  const loadingHeight = compact ? "100px" : "12rem";
   const [isOpen, setIsOpen] = useState(false);
   useEffect(() => { if (disabled) setIsOpen(false); }, [disabled]);
   const [searchQuery, setSearchQuery] = useState("");
@@ -310,9 +321,9 @@ export function ModelPickerPopover({
       align: "auto",
       placement: "auto",
       viewportPadding: VIEWPORT_PADDING_PX,
-      gap: POPOVER_GAP_PX,
-      preferredWidth: PREFERRED_POPOVER_WIDTH_PX,
-      minWidth: MIN_POPOVER_WIDTH_PX,
+      gap: compact ? 4 : POPOVER_GAP_PX,
+      preferredWidth: compact ? 252 : PREFERRED_POPOVER_WIDTH_PX,
+      minWidth: compact ? 208 : MIN_POPOVER_WIDTH_PX,
     },
   );
   const closePopover = useCallback(() => {
@@ -580,7 +591,7 @@ export function ModelPickerPopover({
   ): void => {
     const popoverRect = popoverContentRef.current?.getBoundingClientRect();
     if (!popoverRect) return;
-    const side = resolveModelDetailsSide(popoverRect);
+    const side = resolveModelDetailsSide(popoverRect, detailsWidth, detailsHeight);
     if (!side) {
       setHoveredModel(null);
       return;
@@ -590,7 +601,7 @@ export function ModelPickerPopover({
       model,
       providerName,
       side,
-      topPx: resolveModelDetailsTop(rowRect, popoverRect),
+      topPx: resolveModelDetailsTop(rowRect, popoverRect, detailsHeight),
     });
   };
   return (
@@ -625,7 +636,7 @@ export function ModelPickerPopover({
         ? createPortal(
             <div
               ref={popoverContentRef}
-              className="fixed z-50"
+              className={compact ? "lc-model-picker-compact fixed z-50" : "fixed z-50"}
               style={popoverPosition}
             >
           <div
@@ -633,13 +644,13 @@ export function ModelPickerPopover({
             className="ui-surface-popover flex min-h-0 max-h-96 flex-col overflow-hidden"
             style={{
               maxHeight: popoverPosition.maxHeight === undefined
-                ? undefined
-                : `min(24rem, ${popoverPosition.maxHeight}px)`,
+                ? popoverMaxHeight
+                : `min(${popoverMaxHeight}, ${popoverPosition.maxHeight}px)`,
             }}
           >
             {!isLoading && (
               <>
-                <div className="shrink-0 border-b border-neutral-800 p-2">
+                <div className="lc-model-picker-search shrink-0 border-b border-neutral-800 p-2">
                   <div className="relative flex-1">
                     <Search
                       size={15}
@@ -666,8 +677,8 @@ export function ModelPickerPopover({
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
               style={isLoading ? {
                 minHeight: popoverPosition.maxHeight === undefined
-                  ? "12rem"
-                  : `min(12rem, ${popoverPosition.maxHeight}px)`,
+                  ? loadingHeight
+                  : `min(${loadingHeight}, ${popoverPosition.maxHeight}px)`,
               } : undefined}
             >
               {isLoadingModelsInline && (
@@ -687,7 +698,7 @@ export function ModelPickerPopover({
                 }`}
               >
                 {isLoading ? (
-                  <div className="px-6 py-8 text-center">
+                  <div className="lc-model-picker-empty px-6 py-8 text-center">
                     <p className="text-sm font-medium text-neutral-200">
                       {modelLoadingLabel}
                     </p>
@@ -696,7 +707,7 @@ export function ModelPickerPopover({
                     </p>
                   </div>
                 ) : filteredGroups.length === 0 ? (
-                  <div className="p-6 text-center text-neutral-400 text-sm">
+                  <div className="lc-model-picker-empty p-6 text-center text-neutral-400 text-sm">
                     {searchQuery
                       ? "No models match your search"
                       : policy.isByokFirstProduction &&
@@ -708,7 +719,7 @@ export function ModelPickerPopover({
                   <>
                     {axisDefaultGroup && (
                       <div className="border-b border-neutral-800/80">
-                        <div className="sticky top-0 bg-[#111112] px-3 py-2">
+                        <div className="lc-model-picker-provider sticky top-0 bg-[#111112] px-3 py-2">
                           <h3 className="text-xs font-medium text-neutral-500">
                             LegionCode Axis
                           </h3>
@@ -740,7 +751,7 @@ export function ModelPickerPopover({
                                 )
                               }
                               className={`
-                            min-h-9 w-full px-3 py-1.5 text-left text-sm
+                            lc-model-picker-row min-h-9 w-full px-3 py-1.5 text-left text-sm
                             transition-colors disabled:opacity-50
                             ${
                               effectiveSelection.providerId ===
@@ -780,7 +791,7 @@ export function ModelPickerPopover({
                           key={group.providerId}
                           className="border-b border-neutral-800/80 last:border-b-0"
                         >
-                          <div className="sticky top-0 bg-[#111112] px-3 py-2">
+                          <div className="lc-model-picker-provider sticky top-0 bg-[#111112] px-3 py-2">
                             <h3 className="text-xs font-medium text-neutral-500">
                               {group.displayName}
                             </h3>
@@ -794,7 +805,7 @@ export function ModelPickerPopover({
                                   model.id === effectiveSelection.modelId,
                               ) && (
                                 <div
-                                  className="px-3 py-2 text-left text-xs bg-neutral-800 text-neutral-100"
+                                  className="lc-model-picker-row px-3 py-2 text-left text-xs bg-neutral-800 text-neutral-100"
                                   title={effectiveSelection.modelId}
                                 >
                                   <div className="flex min-w-0 items-center gap-2">
@@ -833,7 +844,7 @@ export function ModelPickerPopover({
                                   )
                                 }
                                 className={`
-                              min-h-9 w-full px-3 py-1.5 text-left text-sm
+                              lc-model-picker-row min-h-9 w-full px-3 py-1.5 text-left text-sm
                               transition-colors disabled:opacity-50
                               ${
                                 effectiveSelection.providerId ===
@@ -907,7 +918,7 @@ export function ModelPickerPopover({
                   </div>
                 )}
               {!isLoading ? (
-                <div className="flex shrink-0 items-center justify-between border-t border-neutral-800 p-2">
+                <div className="lc-model-picker-actions flex shrink-0 items-center justify-between border-t border-neutral-800 p-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -942,6 +953,7 @@ export function ModelPickerPopover({
               providerName={hoveredModel.providerName}
               side={hoveredModel.side}
               topPx={hoveredModel.topPx}
+              width={compact ? detailsWidth : undefined}
             />
           ) : null}
             </div>,

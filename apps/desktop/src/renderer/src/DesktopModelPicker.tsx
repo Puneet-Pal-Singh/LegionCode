@@ -383,6 +383,7 @@ export function DesktopModelPicker({
   const selection = selectionOverride ?? controls.selection;
   return (
     <ModelPickerPopover
+      compact
       policy={DESKTOP_PROVIDER_POLICY}
       disabled={disabled || controls.saving}
       catalog={current?.catalog ?? []}

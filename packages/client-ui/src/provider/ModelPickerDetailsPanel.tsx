@@ -7,6 +7,7 @@ export interface ModelPickerDetailsPanelProps {
   providerName: string;
   side: "left" | "right";
   topPx: number;
+  width?: number;
 }
 
 /**
@@ -19,6 +20,7 @@ export function ModelPickerDetailsPanel({
   providerName,
   side,
   topPx,
+  width,
 }: ModelPickerDetailsPanelProps) {
   const inputs = Object.entries(model.inputModalities ?? {})
     .filter(([, supported]) => supported)
@@ -36,10 +38,10 @@ export function ModelPickerDetailsPanel({
       data-model-picker-attachment={side}
       data-model-picker-anchor-top={topPx}
       className={cn(
-        "ui-surface-popover pointer-events-none absolute z-10 max-h-[calc(100vh-24px)] w-64 max-w-[calc(100vw-24px)] overflow-y-auto p-3 text-sm",
+        "lc-model-picker-details ui-surface-popover pointer-events-none absolute z-10 max-h-[calc(100vh-24px)] w-64 max-w-[calc(100vw-24px)] overflow-y-auto p-3 text-sm",
         side === "right" ? "left-full ml-2" : "right-full mr-2",
       )}
-      style={{ top: `${topPx}px` }}
+      style={{ top: topPx, width }}
     >
       <dl className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1.5">
         <ModelDetail label="Model" value={formatModelDisplayName(model)} />

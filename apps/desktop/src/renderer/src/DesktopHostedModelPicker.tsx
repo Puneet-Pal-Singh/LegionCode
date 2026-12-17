@@ -13,6 +13,7 @@ export function DesktopHostedModelPicker({ controls, disabled = false, onConnect
   const { provider, picker } = controls;
   const selected = provider.selectedProviderId;
   return <ModelPickerPopover
+    compact
     policy={policy}
     catalog={provider.catalog}
     credentials={provider.credentials}
