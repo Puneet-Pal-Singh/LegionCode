@@ -41,20 +41,12 @@ export const DesktopCredentialCommandSchema = z.discriminatedUnion("operation", 
   z.object({ operation: z.literal("list") }).strict(),
   z.object({ operation: z.literal("codex-sign-in-status") }).strict(),
   z.object({ operation: z.literal("status"), providerId: ProviderIdSchema }).strict(),
-  z.object({ operation: z.literal("legacy-import-status") }).strict(),
-  z.object({ operation: z.literal("import-legacy") }).strict(),
 ]);
 
 export const DesktopCredentialResultSchema = z.union([
   z.object({ ok: z.literal(true) }).strict(),
   DesktopCredentialStatusSchema,
   z.array(DesktopCredentialStatusSchema),
-  z.object({ legacyImport: z.enum(["available", "not_available", "failed"]) }).strict(),
-  z.object({
-    legacyImport: z.literal("import-result"),
-    count: z.number().int().nonnegative(),
-    remaining: z.number().int().nonnegative(),
-  }).strict(),
   z.object({ codexSignIn: DesktopCodexSignInStatusSchema }).strict(),
 ]);
 
