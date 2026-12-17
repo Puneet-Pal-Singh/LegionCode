@@ -76,27 +76,35 @@ static bool digest_scope(const unsigned char bytes[272], lc_host_wal_scope *scop
   return true;
 }
 
+static bool original_header(int fence, int root, int directory, uint32_t actor, lc_writer_fence_kind kind,
+    lc_host_file_identity root_identity, lc_host_file_identity namespace_identity,
+    lc_host_file_identity fence_identity, lc_child_intent *header) {
+  struct stat workspace, namespace, file;
+  if (getuid() != 0 || geteuid() != 0 ||
+      fstat(root, &workspace) || !S_ISDIR(workspace.st_mode) || workspace.st_uid != actor ||
+      !same_file(&workspace, root_identity) ||
+      fstat(directory, &namespace) || !S_ISDIR(namespace.st_mode) || namespace.st_uid != actor ||
+      (namespace.st_mode & 0777) != 0700 || !same_file(&namespace, namespace_identity) ||
+      fstat(fence, &file) || !same_file(&file, fence_identity) ||
+      !lc_writer_named_fence(fence, directory, &workspace, &file, actor, kind)) return false;
+  /* The root broker only borrows the original description. Never run the
+   * ordinary actor's byte0 acquisition while checking the packaged writer. */
+  return lc_io(fence, header->bytes, sizeof(header->bytes), 0, false) &&
+    lc_record_valid(header, 1) && header->bytes[8] == 'H' &&
+    lc_get64(header->bytes + 24) == root_identity.device &&
+    lc_get64(header->bytes + 32) == root_identity.inode &&
+    lc_get64(header->bytes + 40) == namespace_identity.device &&
+    lc_get64(header->bytes + 48) == namespace_identity.inode &&
+    lc_get64(header->bytes + 56) == fence_identity.device &&
+    lc_get64(header->bytes + 64) == fence_identity.inode;
+}
+
 static bool original_scope(int fence, int root, int directory,
-                           const lc_host_writer_binding *binding, lc_host_wal_scope *scope) {
-  unsigned char bytes[272]; struct stat workspace, namespace, file;
-  if (getuid() != 0 || geteuid() != 0 || !encode_binding(binding, bytes) ||
-      fstat(root, &workspace) || !S_ISDIR(workspace.st_mode) || workspace.st_uid != binding->actor_uid ||
-      !same_file(&workspace, binding->root) ||
-      fstat(directory, &namespace) || !S_ISDIR(namespace.st_mode) || namespace.st_uid != binding->actor_uid ||
-      (namespace.st_mode & 0777) != 0700 || !same_file(&namespace, binding->namespace) ||
-      fstat(fence, &file) || !same_file(&file, binding->fence) ||
-      !lc_writer_named_fence(fence, directory, &workspace, &file, binding->actor_uid, LC_WRITER_WORKSPACE)) return false;
-  /* Do not use lc_borrowed_header: its ordinary actor path acquires byte0.
-   * The root broker only borrows the already-owned original description. */
-  if (!lc_io(fence, scope->header.bytes, sizeof(scope->header.bytes), 0, false) ||
-      !lc_record_valid(&scope->header, 1) || scope->header.bytes[8] != 'H' ||
-      lc_get64(scope->header.bytes + 24) != binding->root.device ||
-      lc_get64(scope->header.bytes + 32) != binding->root.inode ||
-      lc_get64(scope->header.bytes + 40) != binding->namespace.device ||
-      lc_get64(scope->header.bytes + 48) != binding->namespace.inode ||
-      lc_get64(scope->header.bytes + 56) != binding->fence.device ||
-      lc_get64(scope->header.bytes + 64) != binding->fence.inode) return false;
-  return digest_scope(bytes, scope);
+    const lc_host_writer_binding *binding, lc_host_wal_scope *scope) {
+  unsigned char bytes[272];
+  return encode_binding(binding, bytes) &&
+    original_header(fence, root, directory, binding->actor_uid, LC_WRITER_WORKSPACE,
+      binding->root, binding->namespace, binding->fence, &scope->header) && digest_scope(bytes, scope);
 }
 
 #include "legioncode-host-setup-writer.h"
@@ -123,6 +131,71 @@ bool lc_writer_host_resource_complete(int fence, int root, int directory,
                                       const lc_host_writer_binding *binding) {
   return host_resource_action(fence, root, directory, binding, LC_HOST_WAL_COMPLETE);
 }
+
+static bool encode_worktree_binding(const lc_host_worktree_writer_binding *binding, unsigned char bytes[392]) {
+  if (!binding || binding->version != LC_HOST_WORKTREE_WRITER_VERSION || binding->reserved ||
+      !encode_binding(&binding->workspace, bytes + 8) ||
+      !nonzero(binding->operation_sha256, 32) || !nonzero(binding->metadata_sha256, 32) ||
+      !lc_host_worktree_writer_locations_valid(binding)) return false;
+  const lc_host_file_identity originals[] = { binding->common, binding->common_fence, binding->parent };
+  lc_put32(bytes, binding->version);
+  lc_put32(bytes + 4, 0);
+  for (size_t i = 0; i < sizeof(originals) / sizeof(originals[0]); i++) {
+    size_t offset = 280 + i * 16;
+    lc_put64(bytes + offset, originals[i].device);
+    lc_put64(bytes + offset + 8, originals[i].inode);
+  }
+  memcpy(bytes + 328, binding->operation_sha256, 32);
+  memcpy(bytes + 360, binding->metadata_sha256, 32);
+  return true;
+}
+
+static bool digest_worktree_scope(const unsigned char bytes[392], unsigned char role, lc_host_wal_scope *scope) {
+  static const unsigned char binding_domain[] = "LegionCode/worktree-writer-binding/v1";
+  static const unsigned char reservation_domain[] = "LegionCode/worktree-uid-reservation/v1";
+  CC_SHA256_CTX hash;
+  return CC_SHA256_Init(&hash) && CC_SHA256_Update(&hash, binding_domain, sizeof(binding_domain)) &&
+    CC_SHA256_Update(&hash, &role, 1) && CC_SHA256_Update(&hash, bytes, 392) && CC_SHA256_Final(scope->binding, &hash) &&
+    CC_SHA256_Init(&hash) && CC_SHA256_Update(&hash, reservation_domain, sizeof(reservation_domain)) &&
+    CC_SHA256_Update(&hash, &role, 1) && CC_SHA256_Update(&hash, bytes, 392) && CC_SHA256_Final(scope->reservation, &hash);
+}
+
+static bool worktree_wal_action(int fence, const lc_host_wal_scope *scope,
+    const lc_host_writer_binding *workspace, lc_host_wal_action action) {
+  return lc_host_resource_action(fence, &scope->header, workspace->actor_uid, workspace->execution_uid,
+    scope->binding, scope->reservation, workspace->capability_sha256, action);
+}
+
+bool lc_writer_host_worktree_resource(int source, int source_fence, int directory, int common, int common_fence, int parent,
+    const lc_host_worktree_writer_binding *binding, lc_host_worktree_writer_action action) {
+  unsigned char bytes[392]; struct stat destination_parent;
+  lc_host_wal_scope source_scope, common_scope;
+  if (!encode_worktree_binding(binding, bytes)) return false;
+  const lc_host_writer_binding *workspace = &binding->workspace;
+  if (!original_header(source_fence, source, directory, workspace->actor_uid, LC_WRITER_WORKSPACE,
+        workspace->root, workspace->namespace, workspace->fence, &source_scope.header) ||
+      !original_header(common_fence, common, directory, workspace->actor_uid, LC_WRITER_GIT_COMMON,
+        binding->common, workspace->namespace, binding->common_fence, &common_scope.header) ||
+      fstat(parent, &destination_parent) || !S_ISDIR(destination_parent.st_mode) ||
+      destination_parent.st_uid != workspace->actor_uid || !same_file(&destination_parent, binding->parent) ||
+      !digest_worktree_scope(bytes, 'S', &source_scope) || !digest_worktree_scope(bytes, 'C', &common_scope)) return false;
+  if (action == LC_HOST_WORKTREE_WRITER_PREPARE) {
+    /* A partial prepare keeps its U. Only both asserted obligations can admit
+     * a creator, and cleanup never guesses whether the second append stuck. */
+    if (!worktree_wal_action(source_fence, &source_scope, workspace, LC_HOST_WAL_PREPARE) ||
+        !worktree_wal_action(common_fence, &common_scope, workspace, LC_HOST_WAL_PREPARE)) return false;
+  } else if (action == LC_HOST_WORKTREE_WRITER_COMPLETE) {
+    /* Both halves must belong to this resource before writing either V. The
+     * original owner has already closed physical effects. Common completes
+     * first so an interrupted completion leaves the source fenced. */
+    return worktree_wal_action(source_fence, &source_scope, workspace, LC_HOST_WAL_CHECK_COMPLETION) &&
+      worktree_wal_action(common_fence, &common_scope, workspace, LC_HOST_WAL_CHECK_COMPLETION) &&
+      worktree_wal_action(common_fence, &common_scope, workspace, LC_HOST_WAL_COMPLETE) &&
+      worktree_wal_action(source_fence, &source_scope, workspace, LC_HOST_WAL_COMPLETE);
+  } else if (action != LC_HOST_WORKTREE_WRITER_ASSERT) return false;
+  return worktree_wal_action(source_fence, &source_scope, workspace, LC_HOST_WAL_ASSERT) &&
+    worktree_wal_action(common_fence, &common_scope, workspace, LC_HOST_WAL_ASSERT);
+}
 #else
 bool lc_writer_host_resource_prepare(int fence, int root, int directory, const lc_host_writer_binding *binding) {
   (void)fence; (void)root; (void)directory; (void)binding; return false;
@@ -132,5 +205,10 @@ bool lc_writer_host_resource_assert(int fence, int root, int directory, const lc
 }
 bool lc_writer_host_resource_complete(int fence, int root, int directory, const lc_host_writer_binding *binding) {
   (void)fence; (void)root; (void)directory; (void)binding; return false;
+}
+bool lc_writer_host_worktree_resource(int source, int source_fence, int directory, int common, int common_fence, int parent,
+    const lc_host_worktree_writer_binding *binding, lc_host_worktree_writer_action action) {
+  (void)source; (void)source_fence; (void)directory; (void)common; (void)common_fence; (void)parent;
+  (void)binding; (void)action; return false;
 }
 #endif
