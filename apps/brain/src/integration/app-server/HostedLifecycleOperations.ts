@@ -67,6 +67,7 @@ async function replay(
     const query = new URLSearchParams({ turnId: params.turnId });
     if (params.afterSequence != null) query.set("afterSequence", String(params.afterSequence));
     if (params.limit !== undefined) query.set("limit", String(params.limit));
+    if (params.waitForChange) query.set("waitForChange", "1");
     const response = await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
       method: "GET",
       path: `/lifecycle-events?${query.toString()}`,
