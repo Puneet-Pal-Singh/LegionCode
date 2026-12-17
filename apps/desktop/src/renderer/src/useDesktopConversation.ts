@@ -11,7 +11,7 @@ import {
   type LocalTurnStartParams,
   type LocalThreadHistoryMessagesContinuation,
 } from "@legioncode/sdk";
-import { useConversationTurnLifecycle } from "@legioncode/client-ui";
+import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/client-ui";
 import type { EventCursor, Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -227,6 +227,7 @@ export function useDesktopConversation(
     images?: LocalTurnStartParams["images"],
     queuedSource?: LocalTurnStartParams["queuedSource"],
   ): Promise<boolean> {
+    const recordTurn = beginReplyTiming("desktop");
     const controller = scope.current;
     if (
       !enabled ||
@@ -292,6 +293,7 @@ export function useDesktopConversation(
         return false;
       assertScope(admission, thread);
       assertReceiptMatchesPrompt(admission, request);
+      recordTurn(admission.turn.id);
       admittedDelivery.current = {
         client, workspaceId: thread.workspaceId, threadId: thread.id,
         turnId: admission.turn.id,

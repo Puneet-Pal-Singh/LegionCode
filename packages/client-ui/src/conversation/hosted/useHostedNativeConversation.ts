@@ -1,3 +1,4 @@
+import { beginReplyTiming } from "../firstReplyTiming.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildConversationTurns,
@@ -206,6 +207,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     }
     assertMutationAllowed(identity, recoveryObserver.selectedScope);
     // Capture caller-owned data before any await. A retry cannot replace this snapshot.
+    const recordTurn = beginReplyTiming("desktop-hosted", draft.id);
     const frozenDraft = captureHostedNativeDraft(draft);
     const fingerprint = JSON.stringify([identity.submissionKey, frozenDraft]);
     if (pendingDraft && (visibleDelivery?.fingerprint !== fingerprint || pendingDraft.id !== draft.id)) {
@@ -254,6 +256,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         if (!active(captured)) return false;
         assertMutationAllowed(identity, reserved);
         hostedConversationScope(identity, reserved, context);
+        recordTurn(reserved.turnId);
         recoveryObserver.selectReservedScope(reserved);
         updateDelivery(captured, { scope: reserved, optimisticScope: reserved });
         return true;
