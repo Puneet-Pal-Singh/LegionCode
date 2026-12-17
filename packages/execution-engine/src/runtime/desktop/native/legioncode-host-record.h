@@ -103,6 +103,8 @@ static inline bool lc_host_record_read(int state, const char *name, lc_host_scop
   return !fstat(state, &held) && !lstat(LC_HOST_STATE, &current) &&
     held.st_dev == current.st_dev && held.st_ino == current.st_ino;
 }
+#include "legioncode-host-worktree-record.h"
+
 /* History is permanent. Discovery retains an ORIGINAL read-only query and
  * yields after every directory entry; there is no app-lifetime history cap or
  * synchronous walk on the control queue. A changed directory restarts this same
@@ -162,6 +164,18 @@ static inline void lc_host_scan_step(int state, lc_host_record_scan *scan) {
     scan->phase = LC_HOST_SCAN_UNKNOWN; (void)lc_host_scan_close(scan); return;
   }
   if (strncmp(entry->d_name, "resource.", 9)) return;
+  if (lc_host_worktree_record_named(entry->d_name)) {
+    lc_host_worktree_record paired;
+    if (!lc_host_worktree_record_read(state, entry->d_name, &paired, false) ||
+        (paired.writers.workspace.actor_uid == scan->actor &&
+         !memcmp(paired.writers.workspace.scope_sha256, scan->scope, 32))) {
+      scan->phase = LC_HOST_SCAN_UNKNOWN; (void)lc_host_scan_close(scan); return;
+    }
+    /* Paired records are never native Turn receipts. Every current phase
+     * retains its protected recovery obligation. */
+    scan->unsettled = true;
+    return;
+  }
   char owner[80]; bool access = strlen(entry->d_name) == 80 && !strcmp(entry->d_name + 73, ".access");
   if (access) { memcpy(owner, entry->d_name, 73); owner[73] = 0; }
   lc_host_scope_record record;
