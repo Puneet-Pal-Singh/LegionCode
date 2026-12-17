@@ -5,6 +5,7 @@ import {
   LocalTurnConfigurationSchema,
   type LocalTurnConfiguration,
   mergeLifecycleProjections,
+  readChatImage,
   replayConversationLifecycleProjection,
   type AppServerClient,
   type LifecycleProjection,
@@ -12,11 +13,16 @@ import {
   type LocalThreadHistoryMessagesContinuation,
 } from "@legioncode/sdk";
 import { useConversationTurnLifecycle } from "@legioncode/client-ui";
-import type { EventCursor, Thread, TurnAdmission } from "@repo/platform-protocol";
+import { ChatImageAttachmentRefSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { readDesktopHistoryWindow, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
 const REPLAY_CONCURRENCY = 2;
+const unconfirmedDelivery = "Prompt delivery is unconfirmed. Reload saved history to check the earlier prompt.";
+type PendingDelivery = {
+  request: LocalTurnStartParams;
+  settleRecoveredDraft?: () => void;
+};
 
 /** Scoped SDK reads and command delivery; lifecycle truth stays in SDK replay. */
 export function useDesktopConversation(
@@ -24,6 +30,7 @@ export function useDesktopConversation(
   thread: Thread,
   enabled: boolean,
   onAdmissionConfirmed?: (admission: TurnAdmission) => void,
+  onHarnessUnavailable?: () => void,
 ) {
   const admissionConfirmed = useRef(onAdmissionConfirmed);
   admissionConfirmed.current = onAdmissionConfirmed;
@@ -52,7 +59,7 @@ export function useDesktopConversation(
   const scope = useRef<AbortController | null>(null);
   const loadedScope = useRef({ client, workspaceId: thread.workspaceId, threadId: thread.id });
   const scopeMatches = loadedScope.current.client === client && loadedScope.current.workspaceId === thread.workspaceId && loadedScope.current.threadId === thread.id;
-  const pendingRequest = useRef<LocalTurnStartParams | null>(null);
+  const pendingRequest = useRef<PendingDelivery | null>(null);
   const commandPending = useRef(false);
   const admittedDelivery = useRef<{
     client: AppServerClient;
@@ -115,10 +122,6 @@ export function useDesktopConversation(
       setHasEarlier(page.hasEarlier);
       setBody({ messages: page.messages, window: page.window });
       setCompletedNavigation(navigation);
-      if (history.some((item) => item.clientRequestId === pendingRequest.current?.clientRequestId)) {
-        pendingRequest.current = null;
-        setError(null);
-      }
       const visibleTurnIds = new Set<string>(history.map((item) => item.turn.id));
       // Retain valid snapshots for this page only. The shared live adapter adds
       // its exact currently selected turn separately, without retaining pages.
@@ -129,6 +132,24 @@ export function useDesktopConversation(
       setHistoryReady(true);
       setInitialReadSettled(true);
       setLoading(false);
+      const pending = pendingRequest.current;
+      const recovered = pending && history.find((item) => item.clientRequestId === pending.request.clientRequestId);
+      if (pending) setError((current) => current ?? unconfirmedDelivery);
+      if (pending && recovered) {
+        try {
+          assertAdmissionMatchesRequest(recovered, thread, pending.request);
+          await verifyRecoveredImages(client, recovered, pending.request, controller.signal);
+          if (controller.signal.aborted || scope.current !== controller) return;
+          if (pendingRequest.current === pending) {
+            pendingRequest.current = null;
+            setError(null);
+            pending.settleRecoveredDraft?.();
+          }
+        } catch {
+          if (controller.signal.aborted || scope.current !== controller) return;
+          setError("The saved receipt could not be matched to the earlier draft. Reload saved history to confirm delivery.");
+        }
+      }
     })().catch((error: unknown) => {
       if (controller.signal.aborted) return;
       setHistoryError(error instanceof Error ? error.message : "Saved local conversation could not be loaded.");
@@ -202,6 +223,7 @@ export function useDesktopConversation(
     configuration: LocalTurnConfiguration,
     expectedSelection: NonNullable<Awaited<ReturnType<AppServerClient["getProviderSelection"]>>>,
     images?: LocalTurnStartParams["images"],
+    settleRecoveredDraft?: () => void,
   ): Promise<boolean> {
     const controller = scope.current;
     if (
@@ -223,7 +245,10 @@ export function useDesktopConversation(
       (latest !== null && (!activeProjection || !activeProjection.terminal))
     )
       return false;
-    const retryingUnconfirmedRequest = pendingRequest.current !== null;
+    if (pendingRequest.current) {
+      setError(unconfirmedDelivery);
+      return false;
+    }
     // Local contract rejection must never claim a delivery identity or alter
     // conversation errors. Post-dispatch failures below remain unconfirmed.
     const params = LocalTurnStartParamsSchema.safeParse(
@@ -231,7 +256,7 @@ export function useDesktopConversation(
         workspaceId: thread.workspaceId,
         threadId: thread.id,
         prompt,
-        clientRequestId: pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
+        clientRequestId: crypto.randomUUID(),
         ...configuration,
         expectedSelection,
         ...(images?.length ? { images } : {}),
@@ -242,19 +267,9 @@ export function useDesktopConversation(
         params.error.issues[0]?.message ?? "Update the prompt before sending.",
       );
     }
-    if (
-      pendingRequest.current &&
-      (pendingRequest.current.prompt !== params.data.prompt ||
-        JSON.stringify(pendingRequest.current.images ?? []) !==
-          JSON.stringify(params.data.images ?? []))
-    ) {
-      setError(
-        "The previous prompt is unconfirmed. Retry its unchanged draft or reload saved history first.",
-      );
-      return false;
-    }
-    const request = pendingRequest.current ?? params.data;
-    pendingRequest.current = request;
+    const request = params.data;
+    const pending = { request, settleRecoveredDraft };
+    pendingRequest.current = pending;
     commandPending.current = true;
     setDelivering(true);
     setError(null);
@@ -262,9 +277,8 @@ export function useDesktopConversation(
       const admission = await client.startTurn(request);
       if (controller.signal.aborted || scope.current !== controller)
         return false;
-      assertScope(admission, thread);
-      if (admission.clientRequestId !== request.clientRequestId)
-        throw new Error("Admission request changed");
+      assertAdmissionMatchesRequest(admission, thread, request);
+      matchSubmittedImageReferences(admission, request);
       admittedDelivery.current = {
         client, workspaceId: thread.workspaceId, threadId: thread.id,
         turnId: admission.turn.id,
@@ -285,9 +299,8 @@ export function useDesktopConversation(
       }
       return true;
     } catch (error) {
-      if (!controller.signal.aborted && scope.current === controller) {
-        // This boundary rejection proves only the current attempt was not dispatched.
-        // An earlier uncertain attempt can still have admitted the same identity.
+      if (!controller.signal.aborted && scope.current === controller && pendingRequest.current === pending) {
+        // Only an explicit rejection of this fresh admission releases the draft.
         const operationCode =
           error instanceof AppServerClientError &&
           error.code === "server_error" &&
@@ -295,16 +308,16 @@ export function useDesktopConversation(
           "operationCode" in error.serverError
             ? error.serverError.operationCode
             : null;
-        if (
-          operationCode === "local_folder_closure_unconfirmed" &&
-          !retryingUnconfirmedRequest &&
-          pendingRequest.current?.clientRequestId === request.clientRequestId
-        ) {
+        if (operationCode === "local_harness_execution_unavailable") {
+          onHarnessUnavailable?.();
+          pendingRequest.current = null;
+          throw new Error("The saved agent is unavailable on This Mac. Your draft is still here.");
+        }
+        if (operationCode === "local_folder_closure_unconfirmed") {
           pendingRequest.current = null;
           throw new Error("Cleanup for the earlier folder task could not be confirmed. Your draft is still here.");
         }
         const freshInputRejection =
-          !retryingUnconfirmedRequest &&
           (operationCode === "local_provider_selection_changed" ||
             operationCode === "local_model_unavailable" ||
             operationCode === "local_provider_discovery_unavailable" ||
@@ -314,8 +327,7 @@ export function useDesktopConversation(
             operationCode === "local_image_validation_failed" ||
             operationCode === "local_image_model_unsupported");
         if (freshInputRejection) {
-          if (pendingRequest.current?.clientRequestId === request.clientRequestId)
-            pendingRequest.current = null;
+          pendingRequest.current = null;
           if (operationCode === "local_reasoning_effort_unsupported") {
             throw new Error("The selected model no longer supports this reasoning effort. Choose Default or another model, then retry your draft.");
           }
@@ -331,23 +343,16 @@ export function useDesktopConversation(
           );
         }
         if (
-          !retryingUnconfirmedRequest &&
           error instanceof AppServerClientError &&
           error.code === "server_error" &&
           error.serverCode === "protocol_incompatible"
         ) {
-          if (
-            pendingRequest.current?.clientRequestId === request.clientRequestId
-          ) {
-            pendingRequest.current = null;
-            throw new Error(
-              "The local runtime needs a compatible Desktop connection. Copy your draft and restart Desktop before retrying.",
-            );
-          }
+          pendingRequest.current = null;
+          throw new Error(
+            "The local runtime needs a compatible Desktop connection. Copy your draft and restart Desktop before retrying.",
+          );
         }
-        setError(
-          "Prompt delivery is unconfirmed. Retry the unchanged draft using the same request identity, or reload saved history.",
-        );
+        setError(unconfirmedDelivery);
       }
       return false;
     } finally {
@@ -390,6 +395,7 @@ export function useDesktopConversation(
   }
 
   const scopeReadable = enabled && scopeMatches;
+  const pending = scopeReadable ? pendingRequest.current?.request : undefined;
   const historyLoading = enabled && (loading || !scopeMatches);
   const submissionUnavailableReason = !scopeReadable || historyLoading
     ? "Loading saved conversation before sending."
@@ -399,13 +405,15 @@ export function useDesktopConversation(
         ? "Read saved conversation before sending another message."
         : delivering
           ? "Confirming message delivery…"
-          : nextCursor !== null || !latestPage || body.window?.hasLater
-            ? "Return to the latest turns before sending another message."
-            : awaitingActiveReplay || (latest && !activeProjection)
-              ? "Read the admitted turn's runtime status before sending another message."
-              : activeProjection && !activeProjection.terminal && !executionActive
-                ? "Waiting for the admitted turn's canonical runtime status."
-                : undefined;
+          : pending
+            ? "Reload saved history to confirm the earlier prompt."
+            : nextCursor !== null || !latestPage || body.window?.hasLater
+              ? "Return to the latest turns before sending another message."
+              : awaitingActiveReplay || (latest && !activeProjection)
+                ? "Read the admitted turn's runtime status before sending another message."
+                : activeProjection && !activeProjection.terminal && !executionActive
+                  ? "Waiting for the admitted turn's canonical runtime status."
+                  : undefined;
 
   return {
     admissions: scopeReadable ? admissions : [],
@@ -417,7 +425,7 @@ export function useDesktopConversation(
     initialLoading: historyLoading && (!initialReadSettled || !scopeMatches),
     historyReady: scopeReadable && historyReady,
     historyError: scopeReadable ? historyError : null,
-    deliveryError: scopeReadable ? deliveryError : null,
+    deliveryError: scopeReadable ? deliveryError ?? (pending && !delivering ? unconfirmedDelivery : null) : null,
     historicalReplayError: scopeReadable ? replayError : null,
     continuationError: scopeReadable ? active.error : null,
     continuation: scopeReadable ? active.continuationStatus : null,
@@ -426,14 +434,14 @@ export function useDesktopConversation(
     deliveryPending: scopeReadable && delivering,
     executionActive: scopeReadable && executionActive,
     submissionUnavailableReason,
-    nextPage: enabled && historyReady && !loading && (body.window?.hasLater || nextCursor) ? () => {
+    nextPage: enabled && historyReady && !loading && !delivering && (body.window?.hasLater || nextCursor) ? () => {
       setNavigation((value) => ({ key: value.key + 1, intent: "newer" }));
       if (body.window?.hasLater) {
         setMessagesContinuation({ turnIds: body.window.turnIds, throughCursor: body.window.throughCursor,
           direction: "forward", cursor: body.window.lastCursor });
       } else { setMessagesContinuation(null); setLatestPage(false); setAfterCursor(nextCursor); }
     } : null,
-    firstPage: enabled && historyReady && !loading && (body.window?.hasEarlier || afterCursor !== null || (latestPage && hasEarlier)) ? () => {
+    firstPage: enabled && historyReady && !loading && !delivering && (body.window?.hasEarlier || afterCursor !== null || (latestPage && hasEarlier)) ? () => {
       setNavigation((value) => ({ key: value.key + 1, intent: "earlier" }));
       if (body.window?.hasEarlier) {
         setMessagesContinuation({ turnIds: body.window.turnIds, throughCursor: body.window.throughCursor,
@@ -441,12 +449,12 @@ export function useDesktopConversation(
       } else { setMessagesContinuation(null); setLatestPage(false); setAfterCursor(null); }
     } : null,
     hasNewerPages: enabled && (nextCursor !== null || !latestPage || body.window?.hasLater === true),
-    pendingSelection: pendingRequest.current?.expectedSelection ?? null,
-    pendingConfiguration: pendingRequest.current
+    pendingSelection: pending?.expectedSelection ?? null,
+    pendingConfiguration: pending
       ? LocalTurnConfigurationSchema.parse({
-          mode: pendingRequest.current.mode,
-          productMode: pendingRequest.current.productMode,
-          reasoningEffort: pendingRequest.current.reasoningEffort,
+          mode: pending.mode,
+          productMode: pending.productMode,
+          reasoningEffort: pending.reasoningEffort,
         })
       : null,
     submit, stop, interrupting: scopeMatches && interrupting,
@@ -454,4 +462,49 @@ export function useDesktopConversation(
     retry: active.retry,
     reload: () => { setMessagesContinuation(null); setLatestPage(true); setAfterCursor(null); setNavigation((value) => ({ key: value.key + 1, intent: "latest" })); setReload((value) => value + 1); },
   };
+}
+
+function assertAdmissionMatchesRequest(admission: TurnAdmission, thread: Thread, request: LocalTurnStartParams) {
+  assertScope(admission, thread);
+  const message = admission.userMessage;
+  if (admission.clientRequestId !== request.clientRequestId ||
+      admission.run.userId !== thread.userId ||
+      message.type !== "user_message" || message.content.text !== request.prompt ||
+      admission.run.providerId !== request.expectedSelection?.providerId ||
+      admission.run.modelId !== request.expectedSelection?.modelId) {
+    throw new Error("Saved admission does not match the submitted prompt and model.");
+  }
+  const saved = LocalTurnConfigurationSchema.parse(message.content.configuration);
+  const expected = LocalTurnConfigurationSchema.parse({
+    mode: request.mode, productMode: request.productMode, reasoningEffort: request.reasoningEffort,
+  });
+  if (saved.mode !== expected.mode || saved.productMode !== expected.productMode ||
+      saved.reasoningEffort !== expected.reasoningEffort) {
+    throw new Error("Saved admission does not match the submitted execution settings.");
+  }
+}
+
+async function verifyRecoveredImages(
+  client: AppServerClient, admission: TurnAdmission, request: LocalTurnStartParams, signal: AbortSignal,
+) {
+  for (const { reference, data } of matchSubmittedImageReferences(admission, request)) {
+    const saved = await readChatImage(client, { turnId: admission.turn.id, reference }, { signal });
+    if (saved.bytes.some((byte, offset) => byte !== data.charCodeAt(offset)))
+      throw new Error("Saved image bytes do not match the submitted attachment.");
+  }
+}
+
+function matchSubmittedImageReferences(admission: TurnAdmission, request: LocalTurnStartParams) {
+  const images = request.images ?? [];
+  if (admission.userMessage.type !== "user_message") throw new Error("Saved user message is missing.");
+  const references = ChatImageAttachmentRefSchema.array().max(4).parse(admission.userMessage.content.images ?? []);
+  if (references.length !== images.length) throw new Error("Saved images do not match the submitted attachments.");
+  return references.map((reference, index) => {
+    const image = images[index]!;
+    const data = atob(image.dataUrl.slice(image.dataUrl.indexOf(",") + 1));
+    const name = image.name.replace(/[\u0000-\u001f\u007f]/g, "").trim() || "pasted-image";
+    if (reference.name !== name || reference.mediaType !== image.mediaType || reference.byteSize !== data.length)
+      throw new Error("Saved image metadata does not match the submitted attachment.");
+    return { reference, data };
+  });
 }
